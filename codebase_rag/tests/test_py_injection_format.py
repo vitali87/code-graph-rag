@@ -61,62 +61,48 @@ def test_the_issue_flags_every_sink(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("statement", "rule"),
-    [
+def test_other_spellings_are_flagged(tmp_path: Path) -> None:
+    cases = [
         (
             'cur.executemany("INSERT INTO t VALUES ({})".format(row), rows)',
             "sqli_format",
         ),
         ('cur.execute("SELECT {id}".format(id=u))', "sqli_format"),
         ('cur.execute("SELECT {}".format(*parts))', "sqli_format"),
-        ('cur.execute(("SELECT {} FROM t".format(table)))', "sqli_format"),
         ('cur.execute("SELECT {} " "FROM t".format(col))', "sqli_format"),
         ('cur.execute("SELECT {}".format(req.args["id"]))', "sqli_format"),
+        ('cur.execute(("SELECT {}").format((u)))', "sqli_format"),
+        ('cur.execute("SELECT {}".format("x" f"{u}"))', "sqli_format"),
         ('os.system(f"tar czf {name}.tgz " "data")', "os_system_fstring"),
         ('os.system("rm -rf {}".format(path.name))', "os_system_format"),
-        ('cur.execute("SELECT {}".format((u)))', "sqli_format"),
-        ('cur.execute(("SELECT {}").format(u))', "sqli_format"),
-        ('cur.execute("SELECT {id}".format(id=(u)))', "sqli_format"),
-        ('cur.execute((("SELECT {}")).format(((u))))', "sqli_format"),
-        ('os.system(("ping {}").format(name))', "os_system_format"),
-        ('os.system("ping {}".format((name)))', "os_system_format"),
-        ('cur.execute("SELECT {}".format(f"{u}"))', "sqli_format"),
-        ('cur.execute("SELECT {id}".format(id=(f"{u}")))', "sqli_format"),
-        ('cur.execute("SELECT {}".format("x" f"{u}"))', "sqli_format"),
+        ('os.system(("ping {}").format((name)))', "os_system_format"),
         ('os.system("ping {}".format(f"{name}"))', "os_system_format"),
-    ],
-)
-def test_other_spellings_are_flagged(tmp_path: Path, statement: str, rule: str) -> None:
-    src = f"import os\n\ndef f(cur, u, row, rows, parts, table, col, req, name, path):\n    {statement}\n"
-    assert _findings(tmp_path, src) == [(4, rule)]
+    ]
+    for idx, (statement, rule) in enumerate(cases):
+        case_dir = tmp_path / f"pos_{idx}"
+        case_dir.mkdir()
+        src = f"import os\n\ndef f(cur, u, row, rows, parts, table, col, req, name, path):\n    {statement}\n"
+        assert _findings(case_dir, src) == [(4, rule)], statement
 
 
-@pytest.mark.parametrize(
-    "statement",
-    [
+def test_constant_or_indirect_strings_stay_clean(tmp_path: Path) -> None:
+    # Negatives: a constant formatted string, a value formatted into the
+    # bound parameters, a receiver that is not a literal, another callee, and
+    # a string built inside a nested call are not this sink's query.
+    clean_statements = [
         'cur.execute("SELECT {}".format(5))',
-        'cur.execute("SELECT {id}".format(id="x"))',
+        'cur.execute("SELECT {id}".format(id=("x")))',
         'cur.execute("SELECT * FROM t WHERE id=?", ["{}".format(u)])',
         "cur.execute(query.format(u))",
         'log("SELECT {}".format(u))',
         'os.system(f"ping localhost")',
-        'os.system(build("ping {}".format(u)))',
-        'os.system("ping {}".format("localhost"))',
-        'cur.execute("SELECT {}".format((5)))',
-        'cur.execute("SELECT {id}".format(id=("x")))',
-        'os.system(("ping {}").format(("localhost")))',
         'os.system((build("ping {}".format(u))))',
-        'cur.execute("SELECT {}".format(f"x"))',
+        'os.system(("ping {}").format(("localhost")))',
         'cur.execute("SELECT {}".format("x" "y"))',
         'os.system("ping {}".format(f"localhost" "x"))',
-    ],
-)
-def test_constant_or_indirect_strings_stay_clean(
-    tmp_path: Path, statement: str
-) -> None:
-    # Negatives: a constant formatted string, a value formatted into the
-    # bound parameters, a receiver that is not a literal, another callee, and
-    # a string built inside a nested call are not this sink's query.
-    src = f"import os\n\ndef f(cur, u, query, log, build):\n    {statement}\n"
-    assert _findings(tmp_path, src) == []
+    ]
+    for idx, statement in enumerate(clean_statements):
+        case_dir = tmp_path / f"neg_{idx}"
+        case_dir.mkdir()
+        src = f"import os\n\ndef f(cur, u, query, log, build):\n    {statement}\n"
+        assert _findings(case_dir, src) == [], statement

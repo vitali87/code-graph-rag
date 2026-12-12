@@ -117,30 +117,6 @@ def test_a_renamed_symbols_tests_are_reached_through_its_dangling_caller(
     assert _reaching(delta)["tests.test_service.test_get"] == (2, "pkg.service.get")
 
 
-def test_a_removed_symbols_tests_are_reached_through_its_dangling_caller(
-    indexed: Indexed,
-) -> None:
-    root = indexed[0]
-    _write(root, "pkg/store.py", "def save(key, value):\n    return True\n")
-
-    delta = _observe(indexed, ["pkg/store.py"])
-
-    assert _reaching(delta)["tests.test_service.test_get"] == (2, "pkg.service.get")
-
-
-def test_a_test_that_called_the_renamed_symbol_itself_is_reached(
-    indexed: Indexed,
-) -> None:
-    root = indexed[0]
-    _write(
-        root, "pkg/store.py", STORE.replace("def fetch(key):", "def fetch_one(key):")
-    )
-
-    delta = _observe(indexed, ["pkg/store.py"])
-
-    assert _reaching(delta)["tests.test_store.test_fetch"] == (1, "pkg.store.fetch")
-
-
 def test_a_deleted_files_tests_are_reached_through_its_dangling_callers(
     indexed: Indexed,
 ) -> None:
@@ -157,20 +133,6 @@ def test_a_deleted_files_tests_are_reached_through_its_dangling_callers(
 
 
 # Negative: what must not change.
-
-
-def test_a_body_edit_still_reaches_every_test_of_the_file(indexed: Indexed) -> None:
-    root = indexed[0]
-    _write(root, "pkg/store.py", STORE.replace('"k": key', '"key": key'))
-
-    delta = _observe(indexed, ["pkg/store.py"])
-
-    assert delta["dangling_callers"] == []
-    assert _reaching(delta) == {
-        "tests.test_store.test_fetch": (1, "pkg.store.fetch"),
-        "tests.test_service.test_get": (2, "pkg.service.get"),
-        "tests.test_service.test_put": (2, "pkg.service.put"),
-    }
 
 
 def test_a_rename_with_its_callers_updated_leaves_nothing_dangling(

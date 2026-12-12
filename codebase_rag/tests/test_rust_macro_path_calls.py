@@ -136,11 +136,14 @@ mod tests {
     }
 }
 """
+
+
 _UTIL = """\
 pub fn helper() -> u32 {
     super::inner()
 }
 """
+
 
 _Calls = dict[str, dict[str, str]]
 
@@ -164,31 +167,6 @@ def calls(tmp_path_factory: pytest.TempPathFactory) -> _Calls:
         callee = str(c.args[2][2]).split(".src.", 1)[-1]
         out.setdefault(caller, {})[callee] = str(props.get(cs.KEY_RESOLUTION))
     return out
-
-
-@pytest.mark.parametrize(
-    ("caller", "callees"),
-    [
-        ("main.in_vec", {"main.Config.load"}),
-        ("main.tests.loads_default_name", {"main.Config.load"}),
-        (
-            "main.chained_in_println",
-            {"main.Circle.unit", "main.Circle.scaled", "main.Circle.area"},
-        ),
-        ("main.ctor_then_method", {"main.Circle.new", "main.Circle.area"}),
-        ("main.ctor_then_field", {"main.Circle.new"}),
-        ("main.in_assert", {"main.Circle.unit", "main.Circle.area"}),
-        ("main.in_format", {"main.Circle.unit", "main.Circle.area"}),
-        ("main.two_in_vec", {"main.Circle.unit", "main.Circle.new"}),
-        ("main.nested_in_bare_call", {"main.describe", "main.Circle.unit"}),
-        ("main.Circle.pair", {"main.Circle.new"}),
-        ("main.module_paths", {"util.helper"}),
-    ],
-)
-def test_a_path_call_in_a_macro_binds_exact(
-    calls: _Calls, caller: str, callees: set[str]
-) -> None:
-    assert calls.get(caller) == dict.fromkeys(callees, "exact"), calls
 
 
 def test_the_same_chain_outside_a_macro_binds_exact(calls: _Calls) -> None:

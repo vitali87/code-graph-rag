@@ -1,991 +1,542 @@
-"""Server route decorators must become endpoint Resource nodes (issue #425).
-
-Handlers decorated with FastAPI/Flask-style route decorators expose an HTTP
-endpoint; parsing the retained decorator text into ``METHOD /path/template``
-gives cross-project linking a server-side anchor that client request URLs
-can resolve to.
-"""
+"""Server route decorators must become endpoint Resource nodes (issue #425)."""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from codebase_rag import constants as cs
-from codebase_rag.parsers.endpoints import parse_route_decorator
+from codebase_rag.parsers.endpoints import (
+    CYPHER_DELETE_RESOLVES_TO,
+    CYPHER_LIVE_ENDPOINT_RESOURCES,
+    CYPHER_LIVE_NETWORK_RESOURCES,
+    emit_endpoints,
+    link_endpoints,
+    parse_route_decorator,
+    url_matches_template,
+)
 
 
-class TestParseRouteDecorator:
-    @pytest.mark.parametrize(
-        ("decorator", "expected"),
-        [
-            ('@app.get("/users/{id}")', [("GET", "/users/{id}")]),
-            ("@router.post('/orders')", [("POST", "/orders")]),
-            ('@api.put("/items/{item_id}/name")', [("PUT", "/items/{item_id}/name")]),
-            ('@app.delete("/users/{id}")', [("DELETE", "/users/{id}")]),
-            ('@app.patch("/users/{id}")', [("PATCH", "/users/{id}")]),
-            ('@app.route("/health")', [("GET", "/health")]),
-            (
-                '@app.route("/users", methods=["GET", "POST"])',
-                [("GET", "/users"), ("POST", "/users")],
-            ),
-            (
-                "@bp.route('/login', methods=['POST'])",
-                [("POST", "/login")],
-            ),
-        ],
-    )
-    def test_parses_route_decorators(
-        self, decorator: str, expected: list[tuple[str, str]]
-    ) -> None:
-        assert parse_route_decorator(decorator) == expected
-
-    @pytest.mark.parametrize(
-        "decorator",
-        [
-            "@staticmethod",
-            "@property",
-            '@pytest.mark.parametrize("x", [1])',
-            "@app.get",
-            "@app.get()",
-            '@task("/not/a/route")',
-            '@app.get(prefix + "/users")',
-            "@lru_cache(maxsize=128)",
-        ],
-    )
-    def test_non_routes_return_empty(self, decorator: str) -> None:
-        assert parse_route_decorator(decorator) == []
-
-    def test_websocket_route(self) -> None:
-        assert parse_route_decorator('@app.websocket("/ws")') == [("WEBSOCKET", "/ws")]
+def _net(
+    url: str,
+    directions: list[str] | None = None,
+    caller_projects: list[str] | None = None,
+) -> dict[str, object]:
+    row: dict[str, object] = {
+        "qualified_name": f"resource::NETWORK::{url}",
+        "name": url,
+        "kind": "NETWORK",
+    }
+    if directions is not None:
+        row["directions"] = directions
+    if caller_projects is not None:
+        row["caller_projects"] = caller_projects
+    return row
 
 
-class TestUrlTemplateMatch:
-    @pytest.mark.parametrize(
-        ("url", "template", "matches"),
-        [
-            ("http://user-service:8000/users/42", "/users/{id}", True),
-            ("https://api.internal/users/42", "/users/{id}", True),
-            ("http://svc/users", "/users", True),
-            ("http://svc/users/", "/users", True),
-            ("http://svc/users/42/name", "/users/{id}", False),
-            ("http://svc/orders/42", "/users/{id}", False),
-            ("http://svc/users/42?verbose=1", "/users/{id}", True),
-            ("http://svc/items/7/name", "/items/{item_id}/name", True),
-            ("not a url", "/users/{id}", False),
-            ("http://svc/", "/", True),
-        ],
-    )
-    def test_url_matches_template(self, url: str, template: str, matches: bool) -> None:
-        from codebase_rag.parsers.endpoints import url_matches_template
-
-        assert url_matches_template(url, template) is matches
-
-
-class TestEmitEndpoints:
-    def test_route_decorator_emits_endpoint_resource_and_exposes_edge(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag import constants as cs
-        from codebase_rag.parsers.endpoints import emit_endpoints
-
-        ingestor = MagicMock()
-        emit_endpoints(
-            ingestor,
-            cs.NodeLabel.FUNCTION,
-            "user-service.api.get_user",
-            ['@app.get("/users/{id}")'],
-        )
-
-        ingestor.ensure_node_batch.assert_called_once_with(
-            cs.NodeLabel.RESOURCE,
-            {
-                "qualified_name": "resource::ENDPOINT::user-service::GET /users/{id}",
-                "name": "GET /users/{id}",
-                "kind": "ENDPOINT",
-                "project": "user-service",
-            },
-        )
-        ingestor.ensure_relationship_batch.assert_called_once_with(
-            (cs.NodeLabel.FUNCTION, "qualified_name", "user-service.api.get_user"),
-            cs.RelationshipType.EXPOSES,
-            (
-                cs.NodeLabel.RESOURCE,
-                "qualified_name",
-                "resource::ENDPOINT::user-service::GET /users/{id}",
-            ),
-        )
-
-    def test_plain_decorators_emit_nothing(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag import constants as cs
-        from codebase_rag.parsers.endpoints import emit_endpoints
-
-        ingestor = MagicMock()
-        emit_endpoints(
-            ingestor, cs.NodeLabel.FUNCTION, "proj.mod.fn", ["@staticmethod"]
-        )
-
-        ingestor.ensure_node_batch.assert_not_called()
-        ingestor.ensure_relationship_batch.assert_not_called()
-
-
-class TestLinkEndpoints:
-    def test_network_urls_resolve_to_matching_endpoints(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag import constants as cs
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        network_qn = "resource::NETWORK::http://user-service:8000/users/42"
-        endpoint_qn = "resource::ENDPOINT::GET /users/{id}"
-        other_endpoint_qn = "resource::ENDPOINT::POST /orders"
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = [
-            {
-                "qualified_name": network_qn,
-                "name": "http://user-service:8000/users/42",
-                "kind": "NETWORK",
-            },
-            {
-                "qualified_name": endpoint_qn,
-                "name": "GET /users/{id}",
-                "kind": "ENDPOINT",
-            },
-            {
-                "qualified_name": other_endpoint_qn,
-                "name": "POST /orders",
-                "kind": "ENDPOINT",
-            },
-        ]
-
-        created = link_endpoints(ingestor)
-
-        assert created == 1
-        ingestor.ensure_relationship_batch.assert_called_once_with(
-            (cs.NodeLabel.RESOURCE, "qualified_name", network_qn),
-            cs.RelationshipType.RESOLVES_TO,
-            (cs.NodeLabel.RESOURCE, "qualified_name", endpoint_qn),
-        )
-
-    def test_dynamic_urls_do_not_link(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = [
-            {
-                "qualified_name": "resource::NETWORK::<dynamic>",
-                "name": "<dynamic>",
-                "kind": "NETWORK",
-            },
-            {
-                "qualified_name": "resource::ENDPOINT::GET /users/{id}",
-                "name": "GET /users/{id}",
-                "kind": "ENDPOINT",
-            },
-        ]
-
-        assert link_endpoints(ingestor) == 0
-        ingestor.ensure_relationship_batch.assert_not_called()
-
-
-class TestAllParameterTemplatesDoNotLink:
-    """Dogfood finding: a one-segment URL like ``http://host/docs`` matched
-    every one-segment wildcard template (``/{id}/``, ``/<path:path>``, ...)
-    across every indexed project, fabricating cross-service traces. A
-    template with no literal segment carries no evidence and must not link.
-    """
-
-    @staticmethod
-    def _rows(url: str, *endpoints: str) -> list[dict[str, str]]:
-        rows = [
-            {
-                "qualified_name": f"resource::NETWORK::{url}",
-                "name": url,
-                "kind": "NETWORK",
-            }
-        ]
-        rows += [
-            {
-                "qualified_name": f"resource::ENDPOINT::{identity}",
-                "name": identity,
-                "kind": "ENDPOINT",
-            }
-            for identity in endpoints
-        ]
-        return rows
-
-    def test_all_parameter_templates_do_not_link(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag import constants as cs
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = self._rows(
-            "http://localhost:8000/docs",
-            "GET /{id}/",
-            "GET /<path:path>",
-            "GET /docs",
-        )
-
-        assert link_endpoints(ingestor) == 1
-        ingestor.ensure_relationship_batch.assert_called_once_with(
-            (
-                cs.NodeLabel.RESOURCE,
-                "qualified_name",
-                "resource::NETWORK::http://localhost:8000/docs",
-            ),
-            cs.RelationshipType.RESOLVES_TO,
-            (cs.NodeLabel.RESOURCE, "qualified_name", "resource::ENDPOINT::GET /docs"),
-        )
-
-    def test_root_template_does_not_link(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = self._rows("http://svc/", "GET /")
-
-        assert link_endpoints(ingestor) == 0
-        ingestor.ensure_relationship_batch.assert_not_called()
-
-    def test_mixed_template_with_literal_segment_still_links(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = self._rows(
-            "http://user-service:8000/users/42",
-            "GET /users/{id}",
-        )
-
-        assert link_endpoints(ingestor) == 1
-
-
-class TestReviewHardening:
-    @pytest.mark.parametrize(
-        ("decorator", "expected"),
-        [
-            ('@bp.route("/login", methods=("POST",))', [("POST", "/login")]),
-            ('@bp.route("/login", methods={"POST"})', [("POST", "/login")]),
-            (
-                '@bp.route("/x", methods=("PUT", "DELETE"))',
-                [("PUT", "/x"), ("DELETE", "/x")],
-            ),
-        ],
-    )
-    def test_flask_methods_accept_any_iterable_literal(
-        self, decorator: str, expected: list[tuple[str, str]]
-    ) -> None:
-        assert parse_route_decorator(decorator) == expected
-
-    @pytest.mark.parametrize(
-        ("url", "template", "matches"),
-        [
-            ("http://svc/users/42", "/users/<int:user_id>", True),
-            ("http://svc/users/42", "/users/<user_id>", True),
-            ("http://svc/files/report", "/files/<path:name>", True),
-            ("http://svc/users/42/x", "/users/<int:user_id>", False),
-        ],
-    )
-    def test_flask_angle_bracket_variables_match(
-        self, url: str, template: str, matches: bool
-    ) -> None:
-        from codebase_rag.parsers.endpoints import url_matches_template
-
-        assert url_matches_template(url, template) is matches
-
-    def test_relink_deletes_existing_resolves_to_first(self) -> None:
-        from unittest.mock import MagicMock
-
-        from codebase_rag.parsers.endpoints import (
-            CYPHER_DELETE_RESOLVES_TO,
-            link_endpoints,
-        )
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = []
-
-        link_endpoints(ingestor)
-
-        ingestor.execute_write.assert_called_once_with(CYPHER_DELETE_RESOLVES_TO)
-
-    def test_link_only_considers_actively_referenced_resources(self) -> None:
-        # Resources whose caller or handler was deleted must not relink:
-        # the fetch queries anchor on live sink and EXPOSES edges.
-        from codebase_rag.parsers.endpoints import (
-            CYPHER_LIVE_ENDPOINT_RESOURCES,
-            CYPHER_LIVE_NETWORK_RESOURCES,
-        )
-
-        assert "READS_FROM|WRITES_TO" in CYPHER_LIVE_NETWORK_RESOURCES
-        assert "EXPOSES" in CYPHER_LIVE_ENDPOINT_RESOURCES
-
-
-class TestDirectionAwareLinking:
-    """Dogfood finding (issue #878): a ``requests.get`` URL resolved to a
-    write-only route (``DELETE /orders/{order_id}``). The only method
-    evidence on the client side is the sink edge type, so a read-only URL
-    must not link to a write-only endpoint and vice versa.
-    """
-
-    @staticmethod
-    def _network_row(url: str, directions: list[str]) -> dict[str, object]:
-        return {
-            "qualified_name": f"resource::NETWORK::{url}",
-            "name": url,
-            "kind": "NETWORK",
-            "directions": directions,
-        }
-
-    @staticmethod
-    def _endpoint_row(identity: str) -> dict[str, str]:
+def _ep(identity: str, project: str | None = None) -> dict[str, object]:
+    if project is None:
         return {
             "qualified_name": f"resource::ENDPOINT::{identity}",
             "name": identity,
             "kind": "ENDPOINT",
         }
-
-    def _link(self, rows: list[dict[str, object]]) -> tuple[int, object]:
-        from unittest.mock import MagicMock
-
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = rows
-        return link_endpoints(ingestor), ingestor
-
-    def test_read_url_does_not_link_to_write_only_endpoint(self) -> None:
-        created, ingestor = self._link(
-            [
-                self._network_row("http://svc/orders/9", ["READS_FROM"]),
-                self._endpoint_row("DELETE /orders/{order_id}"),
-            ]
-        )
-        assert created == 0
-        ingestor.ensure_relationship_batch.assert_not_called()
-
-    def test_write_url_does_not_link_to_read_only_endpoint(self) -> None:
-        created, ingestor = self._link(
-            [
-                self._network_row("http://svc/users/1", ["WRITES_TO"]),
-                self._endpoint_row("GET /users/{id}"),
-            ]
-        )
-        assert created == 0
-        ingestor.ensure_relationship_batch.assert_not_called()
-
-    def test_matching_direction_links(self) -> None:
-        created, _ = self._link(
-            [
-                self._network_row("http://svc/orders/9", ["READS_FROM"]),
-                self._endpoint_row("GET /orders/{order_id}"),
-            ]
-        )
-        assert created == 1
-
-    def test_write_url_links_to_write_endpoint(self) -> None:
-        created, _ = self._link(
-            [
-                self._network_row("http://svc/payments/5/refund", ["WRITES_TO"]),
-                self._endpoint_row("POST /payments/{id}/refund"),
-            ]
-        )
-        assert created == 1
-
-    def test_mixed_direction_url_links_to_both(self) -> None:
-        created, _ = self._link(
-            [
-                self._network_row("http://svc/items/7", ["READS_FROM", "WRITES_TO"]),
-                self._endpoint_row("GET /items/{id}"),
-                self._endpoint_row("PUT /items/{id}"),
-            ]
-        )
-        assert created == 2
-
-    def test_missing_directions_stay_permissive(self) -> None:
-        # Legacy graphs and fakes without the aggregated edge types must keep
-        # the old behaviour rather than dropping every link.
-        row: dict[str, object] = {
-            "qualified_name": "resource::NETWORK::http://svc/orders/9",
-            "name": "http://svc/orders/9",
-            "kind": "NETWORK",
-        }
-        created, _ = self._link([row, self._endpoint_row("DELETE /orders/{order_id}")])
-        assert created == 1
-
-    def test_network_query_aggregates_directions(self) -> None:
-        from codebase_rag.parsers.endpoints import CYPHER_LIVE_NETWORK_RESOURCES
-
-        assert "directions" in CYPHER_LIVE_NETWORK_RESOURCES
-
-
-class TestPerProjectEndpointIdentity:
-    def test_emit_scopes_endpoint_qn_by_project(self) -> None:
-        from codebase_rag.parsers.endpoints import emit_endpoints
-
-        ingestor = MagicMock()
-        emit_endpoints(
-            ingestor,
-            cs.NodeLabel.FUNCTION,
-            "user-service__abc.app.main.health",
-            ['@app.get("/health")'],
-        )
-        node = ingestor.ensure_node_batch.call_args.args[1]
-        assert node["qualified_name"] == (
-            "resource::ENDPOINT::user-service__abc::GET /health"
-        )
-        assert node["name"] == "GET /health"
-        assert node["project"] == "user-service__abc"
-
-
-class TestHostAwareLinking:
-    @staticmethod
-    def _network(url: str) -> dict[str, object]:
-        return {
-            "qualified_name": f"resource::NETWORK::{url}",
-            "name": url,
-            "kind": "NETWORK",
-            "directions": ["READS_FROM"],
-        }
-
-    @staticmethod
-    def _endpoint(project: str, identity: str) -> dict[str, str]:
-        return {
-            "qualified_name": f"resource::ENDPOINT::{project}::{identity}",
-            "name": identity,
-            "kind": "ENDPOINT",
-            "project": project,
-        }
-
-    def _link(self, rows: list[dict[str, object]]) -> tuple[int, object]:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = rows
-        return link_endpoints(ingestor), ingestor
-
-    def test_host_matching_a_project_links_only_that_project(self) -> None:
-        created, ingestor = self._link(
-            [
-                self._network("http://payment-service:8000/health"),
-                self._endpoint("payment-service__99e", "GET /health"),
-                self._endpoint("user-service__2ad", "GET /health"),
-            ]
-        )
-        assert created == 1
-        target = ingestor.ensure_relationship_batch.call_args.args[2][2]
-        assert "payment-service__99e" in target
-
-    def test_underscore_host_matches_dash_project(self) -> None:
-        created, _ = self._link(
-            [
-                self._network("http://cast_service:8000/api/v1/casts/5/"),
-                self._endpoint("cast-service__1a2", "GET /api/v1/casts/{id}/"),
-            ]
-        )
-        assert created == 1
-
-    def test_unmatched_host_keeps_fanout(self) -> None:
-        created, _ = self._link(
-            [
-                self._network("http://localhost:8000/health"),
-                self._endpoint("payment-service__99e", "GET /health"),
-                self._endpoint("user-service__2ad", "GET /health"),
-            ]
-        )
-        assert created == 2
-
-    def test_host_match_excludes_other_projects_tail_templates(self) -> None:
-        created, ingestor = self._link(
-            [
-                self._network("http://user-service:8000/users/42"),
-                self._endpoint("user-service__2ad", "GET /users/{user_id}"),
-                self._endpoint("fst__be7", "GET /**/users/{user_id}"),
-            ]
-        )
-        assert created == 1
-        target = ingestor.ensure_relationship_batch.call_args.args[2][2]
-        assert "user-service__2ad" in target
-
-    def test_legacy_rows_without_project_stay_permissive(self) -> None:
-        created, _ = self._link(
-            [
-                self._network("http://user-service:8000/health"),
-                {
-                    "qualified_name": "resource::ENDPOINT::GET /health",
-                    "name": "GET /health",
-                    "kind": "ENDPOINT",
-                },
-            ]
-        )
-        assert created == 1
-
-
-class TestHostAwareLinkingHardening:
-    def test_legacy_rows_stay_linkable_when_host_matches_a_project(self) -> None:
-        # A partially migrated graph: the host matches a scoped project, but
-        # a matching legacy (project-less) endpoint must not be dropped.
-        helper = TestHostAwareLinking()
-        created, _ = helper._link(
-            [
-                TestHostAwareLinking._network("http://user-service:8000/users/42"),
-                TestHostAwareLinking._endpoint("user-service__2ad", "GET /users/{id}"),
-                {
-                    "qualified_name": "resource::ENDPOINT::GET /users/{id}",
-                    "name": "GET /users/{id}",
-                    "kind": "ENDPOINT",
-                },
-            ]
-        )
-        assert created == 2
-
-    def test_project_stem_keeps_double_underscore_base_names(self) -> None:
-        helper = TestHostAwareLinking()
-        created, ingestor = helper._link(
-            [
-                TestHostAwareLinking._network("http://order--worker:8000/jobs/5"),
-                TestHostAwareLinking._endpoint(
-                    "order__worker__2adc9027", "GET /jobs/{id}"
-                ),
-                TestHostAwareLinking._endpoint("other__9f9f9f9f", "GET /jobs/{id}"),
-            ]
-        )
-        assert created == 1
-        target = ingestor.ensure_relationship_batch.call_args.args[2][2]
-        assert "order__worker__2adc9027" in target
-
-
-class TestPrefixTolerantLinking:
-    """Issue #911: infrastructure prefixes (ingress mounts, proxy rewrites)
-    put extra lead segments on the client path, so the exposed template
-    matches a tail of the URL. The suffix mode is bounded and only fires
-    when it is unambiguous.
-    """
-
-    @staticmethod
-    def _ingestor(rows: list[dict[str, object]]) -> object:
-        from unittest.mock import MagicMock
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = rows
-        return ingestor
-
-    @staticmethod
-    def _network(url: str, direction: str) -> dict[str, object]:
-        return {
-            "qualified_name": f"resource::NETWORK::{url}",
-            "name": url,
-            "kind": "NETWORK",
-            "directions": [direction],
-        }
-
-    @staticmethod
-    def _endpoint(identity: str, project: str) -> dict[str, object]:
-        return {
-            "qualified_name": f"resource::ENDPOINT::{project}::{identity}",
-            "name": identity,
-            "kind": "ENDPOINT",
-            "project": project,
-        }
-
-    def test_ingress_prefix_links_with_lead_recorded(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/y/some-service/review", "WRITES_TO"),
-                self._endpoint("POST /review", "some-service"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-        _args, kwargs = ingestor.ensure_relationship_batch.call_args
-        assert kwargs.get("properties") == {"lead_prefix": "/y/some-service"}
-
-    def test_proxy_strip_links(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/api/cases", "READS_FROM"),
-                self._endpoint("GET /cases", "backend"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-
-    def test_absolute_url_with_gateway_prefix_links(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("http://gateway/y/svc/review", "WRITES_TO"),
-                self._endpoint("POST /review", "svc"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-
-    def test_ambiguous_suffix_ties_are_dropped(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/api/cases", "READS_FROM"),
-                self._endpoint("GET /cases", "service-a"),
-                self._endpoint("GET /cases", "service-b"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 0
-
-    def test_exact_match_suppresses_suffix_candidates(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("http://svc/api/cases", "READS_FROM"),
-                self._endpoint("GET /api/cases", "svc"),
-                self._endpoint("GET /cases", "svc"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-        _args, kwargs = ingestor.ensure_relationship_batch.call_args
-        assert "resource::ENDPOINT::svc::GET /api/cases" in _args[2]
-        assert not kwargs
-
-    def test_lead_naming_a_service_breaks_ties(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/y/service-b/cases", "READS_FROM"),
-                self._endpoint("GET /cases", "service-a"),
-                self._endpoint("GET /cases", "service-b"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-        args = ingestor.ensure_relationship_batch.call_args.args
-        assert "resource::ENDPOINT::service-b::GET /cases" in args[2]
-
-    def test_lead_is_bounded_at_two_segments(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/a/b/c/users", "READS_FROM"),
-                self._endpoint("GET /users", "svc"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 0
-
-
-class TestMountPrefixLinking:
-    """Issue #923: routers mounted under an infrastructure prefix register
-    templates like ``/admin/api/v1/cases/:caseUid`` while clients speak
-    ``/api/v1/cases/{caseUid}``. The mirror of the #911 suffix mode: a
-    bounded, all-literal template-side lead, unique matches only.
-    """
-
-    _ingestor = staticmethod(TestPrefixTolerantLinking._ingestor)
-    _network = staticmethod(TestPrefixTolerantLinking._network)
-    _endpoint = staticmethod(TestPrefixTolerantLinking._endpoint)
-
-    def test_template_mount_prefix_links_with_mount_recorded(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/api/v1/otp/verify", "WRITES_TO"),
-                self._endpoint("POST /admin/api/v1/otp/verify", "gateway"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-        _args, kwargs = ingestor.ensure_relationship_batch.call_args
-        assert kwargs.get("properties") == {"mount_prefix": "/admin"}
-
-    def test_absolute_url_with_mounted_template_links(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("http://gateway/api/v1/cases", "READS_FROM"),
-                self._endpoint("GET /admin/api/v1/cases", "gateway"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-
-    def test_param_mount_prefix_is_not_evidence(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/users", "READS_FROM"),
-                self._endpoint("GET /:tenant/users", "gateway"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 0
-
-    def test_all_param_tail_is_not_evidence(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/42", "READS_FROM"),
-                self._endpoint("GET /admin/:id", "gateway"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 0
-
-    def test_mount_ambiguity_is_dropped(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/otp/verify", "WRITES_TO"),
-                self._endpoint("POST /admin/otp/verify", "service-a"),
-                self._endpoint("POST /auth/otp/verify", "service-b"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 0
-
-    def test_mount_is_bounded_at_two_segments(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/users", "READS_FROM"),
-                self._endpoint("GET /a/b/c/users", "gateway"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 0
-
-    def test_exact_match_suppresses_mount_candidates(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("http://svc/api/users", "READS_FROM"),
-                self._endpoint("GET /api/users", "svc"),
-                self._endpoint("GET /admin/api/users", "svc"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-        _args, kwargs = ingestor.ensure_relationship_batch.call_args
-        assert "resource::ENDPOINT::svc::GET /api/users" in _args[2]
-        assert not kwargs
-
-    def test_url_suffix_wins_over_template_mount(self) -> None:
-        # `/api/cases` strips its own lead to `GET /cases` before any
-        # template-side mount is considered.
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/api/cases", "READS_FROM"),
-                self._endpoint("GET /cases", "svc"),
-                self._endpoint("GET /admin/api/cases", "svc"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-        args, kwargs = ingestor.ensure_relationship_batch.call_args
-        assert "resource::ENDPOINT::svc::GET /cases" in args[2]
-        assert kwargs.get("properties") == {"lead_prefix": "/api"}
-
-
-class TestSamePathInferredGroups:
-    """Issue #925: several methods on ONE template path are the same
-    resource, not an ambiguity; an inferred match links the whole group
-    exactly like an exact match would.
-    """
-
-    _ingestor = staticmethod(TestPrefixTolerantLinking._ingestor)
-    _endpoint = staticmethod(TestPrefixTolerantLinking._endpoint)
-
-    @staticmethod
-    def _network(url: str, directions: list[str]) -> dict[str, object]:
-        return {
-            "qualified_name": f"resource::NETWORK::{url}",
-            "name": url,
-            "kind": "NETWORK",
-            "directions": directions,
-        }
-
-    def test_mount_group_on_one_path_links_every_method(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/enterprises", ["READS_FROM", "WRITES_TO"]),
-                self._endpoint("GET /admin/enterprises", "gateway"),
-                self._endpoint("POST /admin/enterprises", "gateway"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 2
-        for call in ingestor.ensure_relationship_batch.call_args_list:
-            assert call.kwargs.get("properties") == {"mount_prefix": "/admin"}
-
-    def test_suffix_group_on_one_path_links_every_method(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/api/cases", ["READS_FROM", "WRITES_TO"]),
-                self._endpoint("GET /cases", "backend"),
-                self._endpoint("POST /cases", "backend"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 2
-
-    def test_different_paths_still_drop(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/otp/verify", ["WRITES_TO"]),
-                self._endpoint("POST /admin/otp/verify", "service-a"),
-                self._endpoint("POST /auth/otp/verify", "service-b"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 0
-
-    def test_direction_filter_still_prunes_the_group(self) -> None:
-        # A read-only URL links only the GET half of the group.
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = self._ingestor(
-            [
-                self._network("/enterprises", ["READS_FROM"]),
-                self._endpoint("GET /admin/enterprises", "gateway"),
-                self._endpoint("POST /admin/enterprises", "gateway"),
-            ]
-        )
-        assert link_endpoints(ingestor) == 1
-        args = ingestor.ensure_relationship_batch.call_args.args
-        assert "GET /admin/enterprises" in args[2][2]
-
-
-class TestRootfulRelativeUrlMatch:
-    """Issue #908: same-origin clients fetch rootful relative paths.
-
-    A browser frontend's ``fetch("/api/users/42")`` carries no scheme or
-    host; the path alone must qualify as a match candidate. A schemeless
-    fragment without a leading slash stays rejected: it could be anything.
-    """
-
-    @pytest.mark.parametrize(
-        ("url", "template", "matches"),
-        [
-            ("/users/42", "/users/{id}", True),
-            ("/users/42?verbose=1", "/users/{id}", True),
-            ("/users/42/", "/users/{id}", True),
-            ("/api/users", "/users", False),
-            ("users/42", "/users/{id}", False),
-            ("not a url", "/users/{id}", False),
-            # Protocol-relative is an EXTERNAL reference, not a same-origin
-            # request; accepting it would fan out to every endpoint.
-            ("//cdn.example.com/users/42", "/users/{id}", False),
-        ],
+    return {
+        "qualified_name": f"resource::ENDPOINT::{project}::{identity}",
+        "name": identity,
+        "kind": "ENDPOINT",
+        "project": project,
+    }
+
+
+def _link(rows: list[dict[str, object]]) -> tuple[int, MagicMock]:
+    ingestor = MagicMock()
+    ingestor.fetch_all.return_value = rows
+    return link_endpoints(ingestor), ingestor
+
+
+def test_parse_route_decorator_verbs_iterables_websocket_and_negatives() -> None:
+    positives = [
+        ('@app.get("/users/{id}")', [("GET", "/users/{id}")]),
+        ("@router.post('/orders')", [("POST", "/orders")]),
+        ('@api.put("/items/{item_id}/name")', [("PUT", "/items/{item_id}/name")]),
+        ('@app.delete("/users/{id}")', [("DELETE", "/users/{id}")]),
+        ('@app.patch("/users/{id}")', [("PATCH", "/users/{id}")]),
+        ('@app.route("/health")', [("GET", "/health")]),
+        (
+            '@app.route("/users", methods=["GET", "POST"])',
+            [("GET", "/users"), ("POST", "/users")],
+        ),
+        ("@bp.route('/login', methods=['POST'])", [("POST", "/login")]),
+        ('@app.websocket("/ws")', [("WEBSOCKET", "/ws")]),
+        ('@bp.route("/login", methods=("POST",))', [("POST", "/login")]),
+        ('@bp.route("/login", methods={"POST"})', [("POST", "/login")]),
+        (
+            '@bp.route("/x", methods=("PUT", "DELETE"))',
+            [("PUT", "/x"), ("DELETE", "/x")],
+        ),
+    ]
+    for deco, expected in positives:
+        assert parse_route_decorator(deco) == expected, deco
+
+    negatives = [
+        "@staticmethod",
+        "@property",
+        '@pytest.mark.parametrize("x", [1])',
+        "@app.get",
+        "@app.get()",
+        '@task("/not/a/route")',
+        '@app.get(prefix + "/users")',
+        "@lru_cache(maxsize=128)",
+    ]
+    for deco in negatives:
+        assert parse_route_decorator(deco) == [], deco
+
+
+def test_url_matches_template_absolute_flask_and_rootful_relative() -> None:
+    cases = [
+        ("http://user-service:8000/users/42", "/users/{id}", True),
+        ("https://api.internal/users/42", "/users/{id}", True),
+        ("http://svc/users", "/users", True),
+        ("http://svc/users/", "/users", True),
+        ("http://svc/users/42/name", "/users/{id}", False),
+        ("http://svc/orders/42", "/users/{id}", False),
+        ("http://svc/users/42?verbose=1", "/users/{id}", True),
+        ("http://svc/items/7/name", "/items/{item_id}/name", True),
+        ("not a url", "/users/{id}", False),
+        ("http://svc/", "/", True),
+        ("http://svc/users/42", "/users/<int:user_id>", True),
+        ("http://svc/users/42", "/users/<user_id>", True),
+        ("http://svc/files/report", "/files/<path:name>", True),
+        ("http://svc/users/42/x", "/users/<int:user_id>", False),
+        ("/users/42", "/users/{id}", True),
+        ("/users/42?verbose=1", "/users/{id}", True),
+        ("/users/42/", "/users/{id}", True),
+        ("/api/users", "/users", False),
+        ("users/42", "/users/{id}", False),
+        ("//cdn.example.com/users/42", "/users/{id}", False),
+    ]
+    for url, tmpl, expected in cases:
+        assert url_matches_template(url, tmpl) is expected, (url, tmpl)
+
+
+def test_emit_endpoints_scoped_and_plain() -> None:
+    ingestor = MagicMock()
+    emit_endpoints(
+        ingestor,
+        cs.NodeLabel.FUNCTION,
+        "user-service.api.get_user",
+        ['@app.get("/users/{id}")'],
     )
-    def test_rootful_relative_urls(
-        self, url: str, template: str, matches: bool
-    ) -> None:
-        from codebase_rag.parsers.endpoints import url_matches_template
+    ingestor.ensure_node_batch.assert_called_once_with(
+        cs.NodeLabel.RESOURCE,
+        {
+            "qualified_name": "resource::ENDPOINT::user-service::GET /users/{id}",
+            "name": "GET /users/{id}",
+            "kind": "ENDPOINT",
+            "project": "user-service",
+        },
+    )
+    ingestor.ensure_relationship_batch.assert_called_once_with(
+        (cs.NodeLabel.FUNCTION, "qualified_name", "user-service.api.get_user"),
+        cs.RelationshipType.EXPOSES,
+        (
+            cs.NodeLabel.RESOURCE,
+            "qualified_name",
+            "resource::ENDPOINT::user-service::GET /users/{id}",
+        ),
+    )
 
-        assert url_matches_template(url, template) is matches
+    ingestor2 = MagicMock()
+    emit_endpoints(
+        ingestor2,
+        cs.NodeLabel.FUNCTION,
+        "user-service__abc.app.main.health",
+        ['@app.get("/health")'],
+    )
+    node = ingestor2.ensure_node_batch.call_args.args[1]
+    assert (
+        node["qualified_name"] == "resource::ENDPOINT::user-service__abc::GET /health"
+    )
+    assert node["project"] == "user-service__abc"
 
-    def test_rootful_relative_url_links_to_endpoint(self) -> None:
-        from unittest.mock import MagicMock
+    ingestor3 = MagicMock()
+    emit_endpoints(ingestor3, cs.NodeLabel.FUNCTION, "proj.mod.fn", ["@staticmethod"])
+    ingestor3.ensure_node_batch.assert_not_called()
+    ingestor3.ensure_relationship_batch.assert_not_called()
 
-        from codebase_rag import constants as cs
-        from codebase_rag.parsers.endpoints import link_endpoints
 
-        network_qn = "resource::NETWORK::/users/42"
-        endpoint_qn = "resource::ENDPOINT::web::GET /users/{id}"
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = [
-            {
-                "qualified_name": network_qn,
-                "name": "/users/42",
-                "kind": "NETWORK",
-                "directions": ["READS_FROM"],
-                "caller_projects": ["web"],
-            },
-            {
-                "qualified_name": endpoint_qn,
-                "name": "GET /users/{id}",
-                "kind": "ENDPOINT",
-                "project": "web",
-            },
+def test_link_endpoints_basic_relink_and_wildcard_guards() -> None:
+    # Basic match + relink deletes old RESOLVES_TO first.
+    net_qn = "resource::NETWORK::http://user-service:8000/users/42"
+    ep_qn = "resource::ENDPOINT::GET /users/{id}"
+    created, ing = _link(
+        [
+            _net("http://user-service:8000/users/42"),
+            _ep("GET /users/{id}"),
+            _ep("POST /orders"),
         ]
+    )
+    assert created == 1
+    ing.execute_write.assert_called_once_with(CYPHER_DELETE_RESOLVES_TO)
+    ing.ensure_relationship_batch.assert_called_once_with(
+        (cs.NodeLabel.RESOURCE, "qualified_name", net_qn),
+        cs.RelationshipType.RESOLVES_TO,
+        (cs.NodeLabel.RESOURCE, "qualified_name", ep_qn),
+    )
 
-        assert link_endpoints(ingestor) == 1
-        ingestor.ensure_relationship_batch.assert_called_once_with(
-            (cs.NodeLabel.RESOURCE, "qualified_name", network_qn),
-            cs.RelationshipType.RESOLVES_TO,
-            (cs.NodeLabel.RESOURCE, "qualified_name", endpoint_qn),
-        )
+    # Dynamic URL does not link.
+    c_dyn, ing_dyn = _link([_net("<dynamic>"), _ep("GET /users/{id}")])
+    assert c_dyn == 0
+    ing_dyn.ensure_relationship_batch.assert_not_called()
 
-
-class TestRootfulCandidateScoping:
-    """A rootful URL is a SAME-ORIGIN request: its candidates are the
-    endpoints of the projects that issued it (the sink edges' source
-    projects), never a global fan-out across every indexed project.
-    """
-
-    def test_rootful_links_only_within_caller_projects(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
-
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = [
-            {
-                "qualified_name": "resource::NETWORK::/users/42",
-                "name": "/users/42",
-                "kind": "NETWORK",
-                "directions": ["READS_FROM"],
-                "caller_projects": ["frontend"],
-            },
-            {
-                "qualified_name": "resource::ENDPOINT::frontend::GET /users/{id}",
-                "name": "GET /users/{id}",
-                "kind": "ENDPOINT",
-                "project": "frontend",
-            },
-            {
-                "qualified_name": "resource::ENDPOINT::other::GET /users/{id}",
-                "name": "GET /users/{id}",
-                "kind": "ENDPOINT",
-                "project": "other",
-            },
+    # All-parameter and root templates never link; literal segment still links.
+    c_wild, ing_wild = _link(
+        [
+            _net("http://localhost:8000/docs"),
+            _ep("GET /{id}/"),
+            _ep("GET /<path:path>"),
+            _ep("GET /docs"),
         ]
+    )
+    assert c_wild == 1
+    assert (
+        ing_wild.ensure_relationship_batch.call_args.args[2][2]
+        == "resource::ENDPOINT::GET /docs"
+    )
 
-        assert link_endpoints(ingestor) == 1
-        args = ingestor.ensure_relationship_batch.call_args.args
-        assert "resource::ENDPOINT::frontend::GET /users/{id}" in args[2]
+    c_root, ing_root = _link([_net("http://svc/"), _ep("GET /")])
+    assert c_root == 0
+    ing_root.ensure_relationship_batch.assert_not_called()
 
-    def test_rootful_with_unknown_callers_does_not_fan_out(self) -> None:
-        from codebase_rag.parsers.endpoints import link_endpoints
+    # Live-anchor queries require active sink / EXPOSES edges and directions.
+    assert "READS_FROM|WRITES_TO" in CYPHER_LIVE_NETWORK_RESOURCES
+    assert "directions" in CYPHER_LIVE_NETWORK_RESOURCES
+    assert "EXPOSES" in CYPHER_LIVE_ENDPOINT_RESOURCES
 
-        ingestor = MagicMock()
-        ingestor.fetch_all.return_value = [
-            {
-                "qualified_name": "resource::NETWORK::/users/42",
-                "name": "/users/42",
-                "kind": "NETWORK",
-                "directions": ["READS_FROM"],
-                "caller_projects": [],
-            },
-            {
-                "qualified_name": "resource::ENDPOINT::other::GET /users/{id}",
-                "name": "GET /users/{id}",
-                "kind": "ENDPOINT",
-                "project": "other",
-            },
+
+def test_direction_aware_linking() -> None:
+    assert (
+        _link(
+            [_net("http://svc/orders/9", ["READS_FROM"]), _ep("DELETE /orders/{id}")]
+        )[0]
+        == 0
+    )
+    assert (
+        _link([_net("http://svc/users/1", ["WRITES_TO"]), _ep("GET /users/{id}")])[0]
+        == 0
+    )
+    assert (
+        _link([_net("http://svc/orders/9", ["READS_FROM"]), _ep("GET /orders/{id}")])[0]
+        == 1
+    )
+    assert (
+        _link(
+            [
+                _net("http://svc/payments/5/refund", ["WRITES_TO"]),
+                _ep("POST /payments/{id}/refund"),
+            ]
+        )[0]
+        == 1
+    )
+    assert (
+        _link(
+            [
+                _net("http://svc/items/7", ["READS_FROM", "WRITES_TO"]),
+                _ep("GET /items/{id}"),
+                _ep("PUT /items/{id}"),
+            ]
+        )[0]
+        == 2
+    )
+    # Missing directions stay permissive for legacy graphs.
+    assert _link([_net("http://svc/orders/9"), _ep("DELETE /orders/{id}")])[0] == 1
+
+
+def test_host_aware_linking_and_legacy_hardening() -> None:
+    c, ing = _link(
+        [
+            _net("http://payment-service:8000/health", ["READS_FROM"]),
+            _ep("GET /health", "payment-service__99e"),
+            _ep("GET /health", "user-service__2ad"),
         ]
+    )
+    assert c == 1
+    assert "payment-service__99e" in ing.ensure_relationship_batch.call_args.args[2][2]
 
-        assert link_endpoints(ingestor) == 0
+    # Underscore host matches dash project.
+    assert (
+        _link(
+            [
+                _net("http://cast_service:8000/api/v1/casts/5/", ["READS_FROM"]),
+                _ep("GET /api/v1/casts/{id}/", "cast-service__1a2"),
+            ]
+        )[0]
+        == 1
+    )
+
+    # Unmatched host fans out.
+    assert (
+        _link(
+            [
+                _net("http://localhost:8000/health", ["READS_FROM"]),
+                _ep("GET /health", "payment-service__99e"),
+                _ep("GET /health", "user-service__2ad"),
+            ]
+        )[0]
+        == 2
+    )
+
+    # Host match excludes other projects' tail templates.
+    c_tail, ing_tail = _link(
+        [
+            _net("http://user-service:8000/users/42", ["READS_FROM"]),
+            _ep("GET /users/{user_id}", "user-service__2ad"),
+            _ep("GET /**/users/{user_id}", "fst__be7"),
+        ]
+    )
+    assert c_tail == 1
+    assert (
+        "user-service__2ad" in ing_tail.ensure_relationship_batch.call_args.args[2][2]
+    )
+
+    # Legacy project-less rows stay linkable alone and alongside a matched project.
+    assert (
+        _link(
+            [
+                _net("http://user-service:8000/health", ["READS_FROM"]),
+                _ep("GET /health"),
+            ]
+        )[0]
+        == 1
+    )
+    assert (
+        _link(
+            [
+                _net("http://user-service:8000/users/42", ["READS_FROM"]),
+                _ep("GET /users/{id}", "user-service__2ad"),
+                _ep("GET /users/{id}"),
+            ]
+        )[0]
+        == 2
+    )
+
+    # Double-underscore project stem keeps base name.
+    c_du, ing_du = _link(
+        [
+            _net("http://order--worker:8000/jobs/5", ["READS_FROM"]),
+            _ep("GET /jobs/{id}", "order__worker__2adc9027"),
+            _ep("GET /jobs/{id}", "other__9f9f9f9f"),
+        ]
+    )
+    assert c_du == 1
+    assert (
+        "order__worker__2adc9027"
+        in ing_du.ensure_relationship_batch.call_args.args[2][2]
+    )
+
+
+def test_prefix_tolerant_suffix_linking() -> None:
+    c, ing = _link(
+        [
+            _net("/y/some-service/review", ["WRITES_TO"]),
+            _ep("POST /review", "some-service"),
+        ]
+    )
+    assert c == 1
+    assert ing.ensure_relationship_batch.call_args.kwargs.get("properties") == {
+        "lead_prefix": "/y/some-service"
+    }
+
+    assert (
+        _link([_net("/api/cases", ["READS_FROM"]), _ep("GET /cases", "backend")])[0]
+        == 1
+    )
+    assert (
+        _link(
+            [
+                _net("http://gateway/y/svc/review", ["WRITES_TO"]),
+                _ep("POST /review", "svc"),
+            ]
+        )[0]
+        == 1
+    )
+    # Ambiguous ties dropped; service name in lead breaks ties; bounded at 2 segments.
+    assert (
+        _link(
+            [
+                _net("/api/cases", ["READS_FROM"]),
+                _ep("GET /cases", "service-a"),
+                _ep("GET /cases", "service-b"),
+            ]
+        )[0]
+        == 0
+    )
+    c_tie, ing_tie = _link(
+        [
+            _net("/y/service-b/cases", ["READS_FROM"]),
+            _ep("GET /cases", "service-a"),
+            _ep("GET /cases", "service-b"),
+        ]
+    )
+    assert c_tie == 1
+    assert (
+        "resource::ENDPOINT::service-b::GET /cases"
+        in ing_tie.ensure_relationship_batch.call_args.args[2]
+    )
+    assert (
+        _link([_net("/a/b/c/users", ["READS_FROM"]), _ep("GET /users", "svc")])[0] == 0
+    )
+
+    # Exact match suppresses suffix candidates.
+    c_ex, ing_ex = _link(
+        [
+            _net("http://svc/api/cases", ["READS_FROM"]),
+            _ep("GET /api/cases", "svc"),
+            _ep("GET /cases", "svc"),
+        ]
+    )
+    assert c_ex == 1
+    assert (
+        "resource::ENDPOINT::svc::GET /api/cases"
+        in ing_ex.ensure_relationship_batch.call_args.args[2]
+    )
+    assert not ing_ex.ensure_relationship_batch.call_args.kwargs
+
+
+def test_mount_prefix_linking_and_precedence() -> None:
+    c, ing = _link(
+        [
+            _net("/api/v1/otp/verify", ["WRITES_TO"]),
+            _ep("POST /admin/api/v1/otp/verify", "gateway"),
+        ]
+    )
+    assert c == 1
+    assert ing.ensure_relationship_batch.call_args.kwargs.get("properties") == {
+        "mount_prefix": "/admin"
+    }
+
+    assert (
+        _link(
+            [
+                _net("http://gateway/api/v1/cases", ["READS_FROM"]),
+                _ep("GET /admin/api/v1/cases", "gateway"),
+            ]
+        )[0]
+        == 1
+    )
+    # Parameter mount, all-param tail, ambiguous mounts, and >2 segments are dropped.
+    assert (
+        _link([_net("/users", ["READS_FROM"]), _ep("GET /:tenant/users", "gateway")])[0]
+        == 0
+    )
+    assert (
+        _link([_net("/42", ["READS_FROM"]), _ep("GET /admin/:id", "gateway")])[0] == 0
+    )
+    assert (
+        _link(
+            [
+                _net("/otp/verify", ["WRITES_TO"]),
+                _ep("POST /admin/otp/verify", "service-a"),
+                _ep("POST /auth/otp/verify", "service-b"),
+            ]
+        )[0]
+        == 0
+    )
+    assert (
+        _link([_net("/users", ["READS_FROM"]), _ep("GET /a/b/c/users", "gateway")])[0]
+        == 0
+    )
+
+    # Exact match beats mount; URL suffix beats template mount.
+    c_ex, ing_ex = _link(
+        [
+            _net("http://svc/api/users", ["READS_FROM"]),
+            _ep("GET /api/users", "svc"),
+            _ep("GET /admin/api/users", "svc"),
+        ]
+    )
+    assert c_ex == 1
+    assert (
+        "resource::ENDPOINT::svc::GET /api/users"
+        in ing_ex.ensure_relationship_batch.call_args.args[2]
+    )
+    assert not ing_ex.ensure_relationship_batch.call_args.kwargs
+
+    c_suf, ing_suf = _link(
+        [
+            _net("/api/cases", ["READS_FROM"]),
+            _ep("GET /cases", "svc"),
+            _ep("GET /admin/api/cases", "svc"),
+        ]
+    )
+    assert c_suf == 1
+    assert (
+        "resource::ENDPOINT::svc::GET /cases"
+        in ing_suf.ensure_relationship_batch.call_args.args[2]
+    )
+    assert ing_suf.ensure_relationship_batch.call_args.kwargs.get("properties") == {
+        "lead_prefix": "/api"
+    }
+
+
+def test_same_path_inferred_groups() -> None:
+    c_m, ing_m = _link(
+        [
+            _net("/enterprises", ["READS_FROM", "WRITES_TO"]),
+            _ep("GET /admin/enterprises", "gateway"),
+            _ep("POST /admin/enterprises", "gateway"),
+        ]
+    )
+    assert c_m == 2
+    for call in ing_m.ensure_relationship_batch.call_args_list:
+        assert call.kwargs.get("properties") == {"mount_prefix": "/admin"}
+
+    assert (
+        _link(
+            [
+                _net("/api/cases", ["READS_FROM", "WRITES_TO"]),
+                _ep("GET /cases", "backend"),
+                _ep("POST /cases", "backend"),
+            ]
+        )[0]
+        == 2
+    )
+
+    c_dir, ing_dir = _link(
+        [
+            _net("/enterprises", ["READS_FROM"]),
+            _ep("GET /admin/enterprises", "gateway"),
+            _ep("POST /admin/enterprises", "gateway"),
+        ]
+    )
+    assert c_dir == 1
+    assert (
+        "GET /admin/enterprises"
+        in ing_dir.ensure_relationship_batch.call_args.args[2][2]
+    )
+
+
+def test_rootful_candidate_scoping() -> None:
+    # Links only within caller_projects; unknown callers never fan out.
+    c, ing = _link(
+        [
+            _net("/users/42", ["READS_FROM"], caller_projects=["frontend"]),
+            _ep("GET /users/{id}", "frontend"),
+            _ep("GET /users/{id}", "other"),
+        ]
+    )
+    assert c == 1
+    assert (
+        "resource::ENDPOINT::frontend::GET /users/{id}"
+        in ing.ensure_relationship_batch.call_args.args[2]
+    )
+
+    assert (
+        _link(
+            [
+                _net("/users/42", ["READS_FROM"], caller_projects=[]),
+                _ep("GET /users/{id}", "other"),
+            ]
+        )[0]
+        == 0
+    )

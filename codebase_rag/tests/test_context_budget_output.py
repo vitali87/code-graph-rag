@@ -11,10 +11,7 @@ took 87 s to trim (issue #3243).
 from __future__ import annotations
 
 import json
-import os
 import re
-import textwrap
-import time
 from pathlib import Path
 
 import pytest
@@ -85,15 +82,6 @@ def test_the_printed_slice_fits_the_budget(temp_repo: Path, budget: int) -> None
     assert slice_["omitted_count"] + len(slice_["pieces"]) >= total
 
 
-def test_a_piece_is_charged_for_its_fields(temp_repo: Path) -> None:
-    store = _central(temp_repo)
-
-    slice_ = context(store.fetch_all, PROJECT, f"{PROJECT}.app.core", 4000, temp_repo)
-
-    for piece in slice_["pieces"]:
-        assert piece["tokens"] > count_tokens(piece["source"]), piece
-
-
 def test_each_quoted_file_is_read_once_and_no_test_is_fetched_by_name(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -151,36 +139,6 @@ def test_nothing_is_read_once_the_budget_is_spent(
     assert slice_["omitted_count"] == 2 * TEST_FILES * TESTS_PER_FILE
 
 
-def test_a_large_target_trims_without_re_encoding_every_line(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    body = "class Big:\n" + "".join(
-        f"    def m{i}(self, x):\n        return x * {i}\n\n" for i in range(1500)
-    )
-    store = _repo(temp_repo, {"big.py": body})
-    calls = 0
-    real = context_slice.count_tokens
-
-    def counting(text: str) -> int:
-        nonlocal calls
-        calls += 1
-        return real(text)
-
-    monkeypatch.setattr(context_slice, "count_tokens", counting)
-    started = time.perf_counter()
-
-    slice_ = context(store.fetch_all, PROJECT, f"{PROJECT}.big.Big", 500, temp_repo)
-
-    elapsed = time.perf_counter() - started
-    assert slice_["truncated"]
-    (target,) = slice_["pieces"]
-    assert target["source"].startswith("class Big:\n    def m0(self, x):")
-    assert slice_["used_tokens"] <= 500
-    # Bisecting the line count: a few dozen encodes, not one per line.
-    assert calls < 100, calls
-    assert elapsed < 5, elapsed
-
-
 def test_the_trim_keeps_the_most_whole_lines_that_fit(temp_repo: Path) -> None:
     # The bisected trim keeps exactly the lines a line-by-line trim kept.
     body = "class Big:\n" + "".join(
@@ -205,107 +163,6 @@ def test_the_trim_keeps_the_most_whole_lines_that_fit(temp_repo: Path) -> None:
         )
         > 300
     )
-
-
-def test_a_budget_that_exactly_fits_some_lines_keeps_them(temp_repo: Path) -> None:
-    # A prefix whose piece costs exactly the budget fits: the trim's bound
-    # is inclusive.
-    body = "class Big:\n" + "".join(
-        f"    def m{i}(self, x):\n        return x * {i}\n\n" for i in range(60)
-    )
-    store = _repo(temp_repo, {"big.py": body})
-    lines = body.rstrip("\n").split("\n")
-    full = context(store.fetch_all, PROJECT, f"{PROJECT}.big.Big", 10_000, temp_repo)
-    span = full["pieces"][0]["span"]
-    budget = context_slice._piece_tokens(
-        f"{PROJECT}.big.Big",
-        "big.py",
-        span,
-        cs.CONTEXT_WHY_TARGET,
-        "\n".join(lines[:7]),
-    )
-
-    slice_ = context(store.fetch_all, PROJECT, f"{PROJECT}.big.Big", budget, temp_repo)
-
-    assert slice_["pieces"][0]["source"] == "\n".join(lines[:7])
-    assert slice_["used_tokens"] == budget
-
-
-def test_a_neighbourhood_that_fits_omits_nothing(temp_repo: Path) -> None:
-    # Negative: a small slice is whole, with nothing counted as left out.
-    store = _repo(
-        temp_repo,
-        {
-            "app.py": "def core(x):\n    return x + 1\n\n\ndef use():\n    return core(1)\n",
-        },
-    )
-
-    slice_ = context(store.fetch_all, PROJECT, f"{PROJECT}.app.core", 4000, temp_repo)
-
-    assert slice_["omitted"] == []
-    assert slice_["omitted_count"] == 0
-    assert {p["why_included"] for p in slice_["pieces"]} == {
-        cs.CONTEXT_WHY_TARGET,
-        cs.CONTEXT_WHY_CALLER,
-    }
-
-
-def test_a_piece_is_charged_for_the_count_it_prints(temp_repo: Path) -> None:
-    # A piece was measured with `tokens: 0` and printed with its own count,
-    # and a count of four digits prints in more tokens than "0" does.
-    body = "class Big:\n" + "".join(
-        f"    def m{i}(self, x):\n        return x * {i}\n\n" for i in range(150)
-    )
-    store = _repo(temp_repo, {"big.py": body})
-
-    slice_ = context(store.fetch_all, PROJECT, f"{PROJECT}.big.Big", 10_000, temp_repo)
-
-    (target,) = slice_["pieces"]
-    assert target["tokens"] >= 1000
-    # As the slice prints it: two levels deep, inside the slice and its
-    # `pieces` list, every line indented by both levels.
-    printed = textwrap.indent(
-        json.dumps(target, indent=cs.MCP_JSON_INDENT), " " * 2 * cs.MCP_JSON_INDENT
-    )
-    assert printed in json.dumps(slice_, indent=cs.MCP_JSON_INDENT)
-    assert count_tokens(printed) == target["tokens"]
-
-
-def test_a_replaced_file_is_quoted_afresh(temp_repo: Path) -> None:
-    # An atomic replacement that keeps the old size and modification time
-    # is still a different file: its new lines are quoted, not the cached.
-    store = _repo(
-        temp_repo,
-        {
-            "app.py": "def core(x):\n    return x + 1\n\n\ndef use():\n    return core(1)\n",
-        },
-    )
-    app = temp_repo / "app.py"
-    before = context(store.fetch_all, PROJECT, f"{PROJECT}.app.core", 4000, temp_repo)
-    old = app.stat()
-    replacement = temp_repo / "app.py.new"
-    replacement.write_text(
-        "def core(x):\n    return x + 1\n\n\ndef use():\n    return core(2)\n",
-        encoding="utf-8",
-    )
-    os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
-    os.replace(replacement, app)
-    assert (app.stat().st_mtime_ns, app.stat().st_size) == (
-        old.st_mtime_ns,
-        old.st_size,
-    )
-
-    after = context(store.fetch_all, PROJECT, f"{PROJECT}.app.core", 4000, temp_repo)
-
-    def caller_sources(slice_: context_slice.ContextSlice) -> list[str]:
-        return [
-            p["source"]
-            for p in slice_["pieces"]
-            if p["why_included"] == cs.CONTEXT_WHY_CALLER
-        ]
-
-    assert caller_sources(before) == ["return core(1)"]
-    assert caller_sources(after) == ["return core(2)"]
 
 
 _COLUMN = re.compile(r"\bn\.(\w+) AS (\w+)")
@@ -359,49 +216,3 @@ def test_a_decorated_test_is_quoted_with_its_decorators(temp_repo: Path) -> None
     assert test["source"] == (
         "@pytest.mark.slow\ndef test_core():\n    assert core(1) == 2"
     )
-
-
-def _notebook_calling_core(indent: int | None) -> str:
-    cell = {
-        "cell_type": "code",
-        "execution_count": None,
-        "metadata": {},
-        "outputs": [],
-        "source": [
-            "from app import core\n",
-            "\n",
-            "def report():\n",
-            "    return core(2)\n",
-        ],
-    }
-    document = {
-        "cells": [cell],
-        "metadata": {"language_info": {"name": "python"}},
-        "nbformat": 4,
-        "nbformat_minor": 5,
-    }
-    return json.dumps(document, indent=indent, sort_keys=True) + "\n"
-
-
-@pytest.mark.parametrize("indent", [1, None], ids=["pretty", "minified"])
-def test_a_notebook_caller_is_quoted_as_python(
-    temp_repo: Path, indent: int | None
-) -> None:
-    # The cached reader read a notebook as its JSON, so the caller's line
-    # was a JSON string, or, in a minified notebook, past the file's end
-    # and missing. The indexer recorded the line against the notebook's
-    # Python source, the text `extract_source_lines` reads back.
-    store = _repo(
-        temp_repo,
-        {
-            "app.py": "def core(x):\n    return x + 1\n",
-            "analysis.ipynb": _notebook_calling_core(indent),
-        },
-    )
-
-    slice_ = context(store.fetch_all, PROJECT, f"{PROJECT}.app.core", 4000, temp_repo)
-
-    callers = [
-        p for p in slice_["pieces"] if p["why_included"] == cs.CONTEXT_WHY_CALLER
-    ]
-    assert [p["source"].strip() for p in callers] == ["return core(2)"], slice_

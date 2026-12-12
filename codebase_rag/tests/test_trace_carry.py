@@ -1,10 +1,4 @@
-"""Unit tests for carrying trace-derived CALLS edges across a re-parse (issue #2429).
-
-The end-to-end behaviour against a real Memgraph lives in
-`integration/test_trace_edges_survive_reparse_e2e.py`; these pin the carry's
-own decisions (what is kept, re-classified, graded stale or dropped) and the
-updater's failure posture without a database.
-"""
+"""Unit tests for carrying trace-derived CALLS edges across a re-parse."""
 
 from __future__ import annotations
 
@@ -22,11 +16,7 @@ from codebase_rag.cypher_queries import (
     build_trace_confirm_calls_query,
 )
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.trace.carry import (
-    CapturedTraceEdge,
-    capture_trace_edges,
-    carry_trace_edges,
-)
+from codebase_rag.trace.carry import capture_trace_edges, carry_trace_edges
 from codebase_rag.trace.resolution import ResolvedFrame
 from codebase_rag.types_defs import (
     PropertyDict,
@@ -39,13 +29,10 @@ _PREFIX = "proj."
 _CALLER = f"{_PREFIX}pkg.a.dispatch"
 _CALLEE = f"{_PREFIX}pkg.b.handle"
 _FUNCTION = cs.NodeLabel.FUNCTION.value
-
 type _Spec = tuple[str, str, PropertyValue]
 
 
 class _Store:
-    """A query-capable ingestor answering the three carry queries from lists."""
-
     def __init__(
         self,
         captured: list[ResultRow] | None = None,
@@ -97,291 +84,213 @@ class _Store:
 
 
 def _captured_row(
-    caller: str = _CALLER,
-    callee: str = _CALLEE,
-    *,
     from_hash: str | None = "ah1:caller",
     to_hash: str | None = "ah1:callee",
     **props: PropertyValue,
 ) -> ResultRow:
-    edge_props: dict[str, PropertyValue] = {
-        cs.TRACE_PROP_DYNAMIC: True,
-        cs.TRACE_PROP_CALL_COUNT: 3,
-        cs.TRACE_PROP_WORKLOADS: ["t::one"],
-        cs.TRACE_PROP_WORKLOAD_COUNT: 1,
-        cs.TRACE_PROP_RECEIVER_TYPES: [],
-        cs.TRACE_PROP_SAMPLED: False,
-        cs.TRACE_PROP_STATIC_MISSED: True,
-        cs.KEY_RESOLUTION: cs.EdgeResolution.DYNAMIC.value,
-        cs.TRACE_PROP_STALE: False,
-        **props,
-    }
     return {
         cs.KEY_FROM_LABEL: _FUNCTION,
-        cs.KEY_FROM_QN: caller,
+        cs.KEY_FROM_QN: _CALLER,
         cs.KEY_FROM_PATH: "pkg/a.py",
         cs.KEY_FROM_HASH: from_hash,
         cs.KEY_TO_LABEL: _FUNCTION,
-        cs.KEY_TO_QN: callee,
+        cs.KEY_TO_QN: _CALLEE,
         cs.KEY_TO_PATH: "pkg/b.py",
         cs.KEY_TO_HASH: to_hash,
-        cs.KEY_PROPS: edge_props,
+        cs.KEY_PROPS: {
+            cs.TRACE_PROP_DYNAMIC: True,
+            cs.TRACE_PROP_CALL_COUNT: 3,
+            cs.TRACE_PROP_WORKLOADS: ["t::one"],
+            cs.TRACE_PROP_WORKLOAD_COUNT: 1,
+            cs.TRACE_PROP_RECEIVER_TYPES: [],
+            cs.TRACE_PROP_SAMPLED: False,
+            cs.TRACE_PROP_STATIC_MISSED: True,
+            cs.KEY_RESOLUTION: cs.EdgeResolution.DYNAMIC.value,
+            cs.TRACE_PROP_STALE: False,
+            **props,
+        },
     }
 
 
-def _endpoint_row(qualified_name: str, path: str, anchor_hash: str | None) -> ResultRow:
-    return {
-        cs.KEY_LABEL: _FUNCTION,
-        cs.KEY_QUALIFIED_NAME: qualified_name,
-        cs.KEY_PATH: path,
-        cs.KEY_START_LINE: 1,
-        cs.KEY_END_LINE: 2,
-        cs.KEY_ANCHOR_HASH: anchor_hash,
-    }
-
-
-def _both_endpoints(
+def _endpoints(
     caller_hash: str | None = "ah1:caller", callee_hash: str | None = "ah1:callee"
 ) -> list[ResultRow]:
     return [
-        _endpoint_row(_CALLER, "pkg/a.py", caller_hash),
-        _endpoint_row(_CALLEE, "pkg/b.py", callee_hash),
+        {
+            cs.KEY_LABEL: _FUNCTION,
+            cs.KEY_QUALIFIED_NAME: _CALLER,
+            cs.KEY_PATH: "pkg/a.py",
+            cs.KEY_START_LINE: 1,
+            cs.KEY_END_LINE: 2,
+            cs.KEY_ANCHOR_HASH: caller_hash,
+        },
+        {
+            cs.KEY_LABEL: _FUNCTION,
+            cs.KEY_QUALIFIED_NAME: _CALLEE,
+            cs.KEY_PATH: "pkg/b.py",
+            cs.KEY_START_LINE: 1,
+            cs.KEY_END_LINE: 2,
+            cs.KEY_ANCHOR_HASH: callee_hash,
+        },
     ]
 
 
-def _capture(store: _Store) -> list[CapturedTraceEdge]:
-    return capture_trace_edges(store, ["pkg/a.py"], _PREFIX)
-
-
-def _written(store: _Store) -> PropertyDict:
-    ((_frm, rel, _to, props),) = store.edges
-    assert rel == cs.RelationshipType.CALLS
-    assert props is not None
-    return props
-
-
-def test_capture_scopes_its_read_to_the_paths_and_project() -> None:
-    store = _Store()
-
-    capture_trace_edges(store, ["pkg/a.py", "pkg/b.py"], _PREFIX)
-
-    assert store.reads == [
+def test_capture_scoping_folding_and_carry_classification(tmp_path: Path) -> None:
+    # Scoped read, folding multiple site edges into one observation, skipping malformed rows.
+    s_empty = _Store()
+    capture_trace_edges(s_empty, ["pkg/a.py", "pkg/b.py"], _PREFIX)
+    assert s_empty.reads == [
         (
             CYPHER_TRACE_EDGES_AT_PATHS,
             {cs.CYPHER_PARAM_PATHS: ["pkg/a.py", "pkg/b.py"], cs.KEY_PREFIX: _PREFIX},
         )
     ]
 
-
-def test_capture_folds_a_confirmed_pairs_sites_into_one_observation() -> None:
-    # A confirmed pair carries the observation on each static site edge.
-    store = _Store(
-        captured=[
-            _captured_row(line=3, col=4),
-            _captured_row(line=7, col=4, dynamic_stale=True),
-        ]
+    malformed = _captured_row()
+    malformed[cs.KEY_TO_QN] = None
+    assert (
+        capture_trace_edges(_Store(captured=[malformed]), ["pkg/a.py"], _PREFIX) == []
     )
 
-    (edge,) = _capture(store)
-
-    assert edge.caller == ResolvedFrame(_FUNCTION, _CALLER)
-    assert edge.callee == ResolvedFrame(_FUNCTION, _CALLEE)
-    assert edge.stale is True
-    # Only the runtime observation travels; the site, resolution and
-    # static_missed are re-derived against the re-parsed graph.
+    (edge,) = capture_trace_edges(
+        _Store(
+            captured=[
+                _captured_row(line=3, col=4),
+                _captured_row(line=7, col=4, dynamic_stale=True),
+            ]
+        ),
+        ["pkg/a.py"],
+        _PREFIX,
+    )
+    assert (edge.caller, edge.callee, edge.stale) == (
+        ResolvedFrame(_FUNCTION, _CALLER),
+        ResolvedFrame(_FUNCTION, _CALLEE),
+        True,
+    )
     assert set(edge.observation) == set(cs.TRACE_CARRIED_PROPS)
     assert edge.observation[cs.TRACE_PROP_CALL_COUNT] == 3
 
-
-def test_capture_skips_rows_without_both_endpoints() -> None:
-    malformed = _captured_row()
-    malformed[cs.KEY_TO_QN] = None
-
-    assert _capture(_Store(captured=[malformed])) == []
-
-
-def test_carry_confirms_a_pair_the_reparse_gave_a_static_edge(tmp_path: Path) -> None:
-    store = _Store(
+    # Carry confirms pair that gained a static edge (no duplicate site-less batch edge).
+    s_conf = _Store(
         captured=[_captured_row()],
-        endpoints=_both_endpoints(),
+        endpoints=_endpoints(),
         static_pairs=[{cs.KEY_FROM_QN: _CALLER, cs.KEY_TO_QN: _CALLEE}],
     )
-
-    summary = carry_trace_edges(store, _capture(store), tmp_path)
-
-    assert (summary.carried, summary.newly_stale, summary.dropped) == (1, 0, 0)
-    ((query, params),) = store.writes
-    assert query == build_trace_confirm_calls_query(_FUNCTION, _FUNCTION)
-    assert (params[cs.KEY_FROM_QN], params[cs.KEY_TO_QN]) == (_CALLER, _CALLEE)
-    # The observation goes onto the static edges with the confirmation, and
-    # no relationship row: one without a site would be a second, site-less
-    # edge beside them (issue #2879).
-    assert store.edges == []
-    props = params
-    assert props[cs.KEY_RESOLUTION] == cs.EdgeResolution.TRACE_CONFIRMED
-    assert props[cs.TRACE_PROP_STATIC_MISSED] is False
-    assert props[cs.TRACE_PROP_CALL_COUNT] == 3
-    assert props[cs.TRACE_PROP_STALE] is False
-    assert store.flushed == 1
-
-
-def test_carry_keeps_a_pair_without_a_static_edge_runtime_only(tmp_path: Path) -> None:
-    # The old edge's site is not carried: there is no source under tmp_path
-    # to find the dispatch literal in, so the rewritten edge says so.
-    store = _Store(
-        captured=[_captured_row(line=9, col=2, dispatch_literal=True)],
-        endpoints=_both_endpoints(),
+    sum_conf = carry_trace_edges(
+        s_conf, capture_trace_edges(s_conf, ["pkg/a.py"], _PREFIX), tmp_path
     )
+    assert (sum_conf.carried, sum_conf.newly_stale, sum_conf.dropped) == (1, 0, 0)
+    assert s_conf.edges == []
+    assert s_conf.flushed == 1
+    ((q, params),) = s_conf.writes
+    assert q == build_trace_confirm_calls_query(_FUNCTION, _FUNCTION)
+    assert params[cs.KEY_RESOLUTION] == cs.EdgeResolution.TRACE_CONFIRMED
+    assert params[cs.TRACE_PROP_STATIC_MISSED] is False
 
-    carry_trace_edges(store, _capture(store), tmp_path)
-
-    assert store.writes == []
-    props = _written(store)
+    # Carry keeps runtime-only edge without stale site props and logs info when fresh.
+    s_dyn = _Store(
+        captured=[_captured_row(line=9, col=2, dispatch_literal=True)],
+        endpoints=_endpoints(),
+    )
+    with patch("codebase_rag.trace.carry.logger") as log:
+        sum_dyn = carry_trace_edges(
+            s_dyn, capture_trace_edges(s_dyn, ["pkg/a.py"], _PREFIX), tmp_path
+        )
+    assert sum_dyn.newly_stale == 0
+    assert s_dyn.writes == []
+    props = s_dyn.edges[0][3]
+    assert props is not None
     assert props[cs.KEY_RESOLUTION] == cs.EdgeResolution.DYNAMIC
-    assert props[cs.TRACE_PROP_STATIC_MISSED] is True
     assert props[cs.KEY_UNLOCATABLE] is True
     assert cs.KEY_LINE not in props
     assert cs.KEY_DISPATCH_LITERAL not in props
+    assert props[cs.TRACE_PROP_STALE] is False
+    log.warning.assert_not_called()
+    log.info.assert_called_once_with(ls.TRACE_EDGES_CARRIED, carried=1)
+
+    # Empty carry does zero reads or writes.
+    s_noop = _Store()
+    assert carry_trace_edges(s_noop, [], tmp_path).carried == 0
+    assert s_noop.reads == []
+    assert s_noop.writes == []
 
 
-@pytest.mark.parametrize(
-    ("caller_hash", "callee_hash"),
-    [("ah1:caller-edited", "ah1:callee"), ("ah1:caller", "ah1:callee-edited")],
-    ids=["caller-changed", "callee-changed"],
-)
-def test_carry_grades_an_edge_stale_when_an_endpoint_changed(
-    tmp_path: Path, caller_hash: str, callee_hash: str
-) -> None:
-    store = _Store(
-        captured=[_captured_row()],
-        endpoints=_both_endpoints(caller_hash, callee_hash),
+def test_carry_staleness_dropping_and_updater_failure_posture(tmp_path: Path) -> None:
+    # Changed caller or callee anchor hash marks newly stale; already-stale stays stale; missing hash stays fresh.
+    for c_hash, e_hash in [
+        ("ah1:caller-edited", "ah1:callee"),
+        ("ah1:caller", "ah1:callee-edited"),
+    ]:
+        st = _Store(captured=[_captured_row()], endpoints=_endpoints(c_hash, e_hash))
+        res = carry_trace_edges(
+            st, capture_trace_edges(st, ["pkg/a.py"], _PREFIX), tmp_path
+        )
+        assert res.newly_stale == 1  # type: ignore[index]
+        assert st.edges[0][3][cs.TRACE_PROP_STALE] is True
+
+    s_stale = _Store(
+        captured=[_captured_row(dynamic_stale=True)], endpoints=_endpoints()
     )
-
-    summary = carry_trace_edges(store, _capture(store), tmp_path)
-
-    assert summary.newly_stale == 1
-    assert _written(store)[cs.TRACE_PROP_STALE] is True
-
-
-def test_carry_keeps_an_unchanged_edge_fresh(tmp_path: Path) -> None:
-    store = _Store(captured=[_captured_row()], endpoints=_both_endpoints())
-
-    summary = carry_trace_edges(store, _capture(store), tmp_path)
-
-    assert summary.newly_stale == 0
-    assert _written(store)[cs.TRACE_PROP_STALE] is False
-
-
-def test_carry_keeps_a_stale_edge_stale_when_nothing_changed_since(
-    tmp_path: Path,
-) -> None:
-    # An edit and its revert across two syncs must not make an observation
-    # of the edited code look current again; only a new ingest does.
-    store = _Store(
-        captured=[_captured_row(dynamic_stale=True)], endpoints=_both_endpoints()
+    assert (
+        carry_trace_edges(
+            s_stale, capture_trace_edges(s_stale, ["pkg/a.py"], _PREFIX), tmp_path
+        ).newly_stale
+        == 0
     )
+    assert s_stale.edges[0][3][cs.TRACE_PROP_STALE] is True  # type: ignore[index]
 
-    summary = carry_trace_edges(store, _capture(store), tmp_path)
-
-    assert summary.newly_stale == 0
-    assert _written(store)[cs.TRACE_PROP_STALE] is True
-
-
-def test_carry_does_not_guess_stale_without_hashes(tmp_path: Path) -> None:
-    # A Module endpoint has no anchor hash, nor does a graph written before
-    # hashes existed: no evidence of a change, so no stale flag.
-    store = _Store(
+    s_nohash = _Store(
         captured=[_captured_row(from_hash=None)],
-        endpoints=_both_endpoints(caller_hash="ah1:anything"),
+        endpoints=_endpoints(caller_hash="ah1:anything"),
     )
-
-    carry_trace_edges(store, _capture(store), tmp_path)
-
-    assert _written(store)[cs.TRACE_PROP_STALE] is False
-
-
-def test_carry_drops_an_edge_whose_endpoint_no_longer_exists(tmp_path: Path) -> None:
-    store = _Store(
-        captured=[_captured_row()],
-        endpoints=[_endpoint_row(_CALLER, "pkg/a.py", "ah1:caller")],
+    carry_trace_edges(
+        s_nohash, capture_trace_edges(s_nohash, ["pkg/a.py"], _PREFIX), tmp_path
     )
+    assert s_nohash.edges[0][3][cs.TRACE_PROP_STALE] is False  # type: ignore[index]
 
+    # Missing endpoint or gone_paths drops the edge and logs warning.
+    s_miss = _Store(captured=[_captured_row()], endpoints=[_endpoints()[0]])
     with patch("codebase_rag.trace.carry.logger") as log:
-        summary = carry_trace_edges(store, _capture(store), tmp_path)
-
-    assert (summary.carried, summary.dropped) == (0, 1)
-    assert store.edges == []
-    assert store.writes == []
+        res_m = carry_trace_edges(
+            s_miss, capture_trace_edges(s_miss, ["pkg/a.py"], _PREFIX), tmp_path
+        )
+    assert (res_m.carried, res_m.dropped) == (0, 1)
+    assert s_miss.edges == []
     log.warning.assert_called_once_with(
         ls.TRACE_EDGES_OUTDATED, carried=0, stale=0, dropped=1
     )
 
-
-def test_carry_drops_an_edge_into_a_deleted_file_whose_name_came_back(
-    tmp_path: Path,
-) -> None:
-    # A same-stem survivor can take a deleted file's qualified names; the
-    # observation was of the deleted definition and must not move onto it.
-    store = _Store(captured=[_captured_row()], endpoints=_both_endpoints())
-
-    summary = carry_trace_edges(
-        store, _capture(store), tmp_path, gone_paths=frozenset({"pkg/b.py"})
+    s_gone = _Store(captured=[_captured_row()], endpoints=_endpoints())
+    res_g = carry_trace_edges(
+        s_gone,
+        capture_trace_edges(s_gone, ["pkg/a.py"], _PREFIX),
+        tmp_path,
+        gone_paths=frozenset({"pkg/b.py"}),
     )
+    assert (res_g.carried, res_g.dropped) == (0, 1)
+    assert s_gone.edges == []
 
-    assert (summary.carried, summary.dropped) == (0, 1)
-    assert store.edges == []
-
-
-def test_carry_with_nothing_captured_reads_and_writes_nothing(tmp_path: Path) -> None:
-    store = _Store()
-
-    summary = carry_trace_edges(store, [], tmp_path)
-
-    assert (summary.carried, summary.newly_stale, summary.dropped) == (0, 0, 0)
-    assert store.reads == []
-    assert store.writes == []
-    assert store.edges == []
-
-
-def test_carry_logs_quietly_when_every_edge_is_current(tmp_path: Path) -> None:
-    store = _Store(captured=[_captured_row()], endpoints=_both_endpoints())
-
-    with patch("codebase_rag.trace.carry.logger") as log:
-        carry_trace_edges(store, _capture(store), tmp_path)
-
-    log.warning.assert_not_called()
-    log.info.assert_called_once_with(ls.TRACE_EDGES_CARRIED, carried=1)
-
-
-def _updater(store: _Store, tmp_path: Path, full_build: bool) -> GraphUpdater:
-    updater = GraphUpdater(ingestor=store, repo_path=tmp_path, parsers={}, queries={})
-    updater._is_full_build = full_build
-    return updater
-
-
-def test_a_capture_outage_aborts_an_incremental_sync(tmp_path: Path) -> None:
-    updater = _updater(_Store(fail_reads=True), tmp_path, full_build=False)
-
+    # GraphUpdater failure posture: incremental capture aborts; full-build capture & carry warn and continue.
+    u_inc = GraphUpdater(
+        ingestor=_Store(fail_reads=True), repo_path=tmp_path, parsers={}, queries={}
+    )
+    u_inc._is_full_build = False
     with pytest.raises(RuntimeError, match="store down"):
-        updater._capture_trace_edges(["pkg/a.py"])
+        u_inc._capture_trace_edges(["pkg/a.py"])
 
-
-def test_a_capture_outage_on_a_full_build_warns_and_continues(tmp_path: Path) -> None:
-    updater = _updater(_Store(fail_reads=True), tmp_path, full_build=True)
-
+    u_full = GraphUpdater(
+        ingestor=_Store(fail_reads=True), repo_path=tmp_path, parsers={}, queries={}
+    )
+    u_full._is_full_build = True
     with patch("codebase_rag.graph_updater.logger") as log:
-        assert updater._capture_trace_edges(["pkg/a.py"]) == []
-
+        assert u_full._capture_trace_edges(["pkg/a.py"]) == []
     log.warning.assert_called_once_with(ls.TRACE_CARRY_CAPTURE_FAILED)
 
-
-def test_a_carry_failure_warns_instead_of_failing_the_sync(tmp_path: Path) -> None:
-    captured = _capture(_Store(captured=[_captured_row()]))
-    updater = _updater(_Store(fail_reads=True), tmp_path, full_build=False)
-
+    captured = capture_trace_edges(
+        _Store(captured=[_captured_row()]), ["pkg/a.py"], _PREFIX
+    )
     with patch("codebase_rag.graph_updater.logger") as log:
-        updater._carry_trace_edges(captured, ())
-
+        u_inc._carry_trace_edges(captured, ())
     log.warning.assert_called_once_with(
         ls.TRACE_CARRY_FAILED.format(count=1, error="store down")
     )

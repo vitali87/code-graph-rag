@@ -258,9 +258,10 @@ def _leaks(flows: set[tuple[str, str]], var: str) -> bool:
     return (f"resource::ENV::{var}", STDOUT) in flows
 
 
-@pytest.mark.parametrize(
-    "var",
-    [
+def test_a_name_bound_by_unpacking_or_walrus_carries_its_value(
+    flows: set[tuple[str, str]],
+) -> None:
+    for var in (
         "PB_PASS",
         "PB_PAREN",
         "PB_LIST",
@@ -308,17 +309,14 @@ def _leaks(flows: set[tuple[str, str]], var: str) -> bool:
         "PB_SAVED",
         "PB_COMPOUTER",
         "PB_FILTERBODY",
-    ],
-)
-def test_a_name_bound_by_unpacking_or_walrus_carries_its_value(
-    flows: set[tuple[str, str]], var: str
+    ):
+        assert _leaks(flows, var), var
+
+
+def test_a_name_rebound_to_a_clean_value_is_clean(
+    flows: set[tuple[str, str]],
 ) -> None:
-    assert _leaks(flows, var)
-
-
-@pytest.mark.parametrize(
-    "var",
-    [
+    for var in (
         "PB_KILL",
         "PB_WKILL",
         "PB_SWAPK",
@@ -331,17 +329,14 @@ def test_a_name_bound_by_unpacking_or_walrus_carries_its_value(
         "PB_RETSTALE",
         "PB_STALE",
         "PB_CONDKILL",
-    ],
-)
-def test_a_name_rebound_to_a_clean_value_is_clean(
-    flows: set[tuple[str, str]], var: str
+    ):
+        assert not _leaks(flows, var), var
+
+
+def test_an_annotated_assignment_runs_its_annotation_and_target(
+    flows: set[tuple[str, str]],
 ) -> None:
-    assert not _leaks(flows, var)
-
-
-@pytest.mark.parametrize(
-    "var",
-    [
+    for var in (
         "PB_MODANN",
         "PB_MODANNV",
         "PB_MODLATE",
@@ -349,17 +344,14 @@ def test_a_name_rebound_to_a_clean_value_is_clean(
         "PB_LOCALTARGET",
         "PB_PARAMANN",
         "PB_FUTDEFAULT",
-    ],
-)
-def test_an_annotated_assignment_runs_its_annotation_and_target(
-    flows: set[tuple[str, str]], var: str
+    ):
+        assert _leaks(flows, var), var
+
+
+def test_an_annotation_python_never_runs_does_not_flow(
+    flows: set[tuple[str, str]],
 ) -> None:
-    assert _leaks(flows, var)
-
-
-@pytest.mark.parametrize(
-    "var",
-    [
+    for var in (
         "PB_LOCALANN",
         "PB_STRANN",
         "PB_TCANN",
@@ -367,26 +359,19 @@ def test_an_annotated_assignment_runs_its_annotation_and_target(
         "PB_FUTANN",
         "PB_FUTPARAM",
         "PB_FUTRET",
-    ],
-)
-def test_an_annotation_python_never_runs_does_not_flow(
-    flows: set[tuple[str, str]], var: str
-) -> None:
-    assert not _leaks(flows, var)
+    ):
+        assert not _leaks(flows, var), var
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize("var", ["PB_PLAIN", "PB_CHAIN_LAST"])
 def test_plain_and_chained_assignments_still_flow(
-    flows: set[tuple[str, str]], var: str
+    flows: set[tuple[str, str]],
 ) -> None:
-    assert _leaks(flows, var)
+    for var in ("PB_PLAIN", "PB_CHAIN_LAST"):
+        assert _leaks(flows, var), var
 
 
-@pytest.mark.parametrize("var", ["PB_USER", "PB_X"])
 def test_the_element_bound_to_another_name_does_not_flow(
-    flows: set[tuple[str, str]], var: str
+    flows: set[tuple[str, str]],
 ) -> None:
-    assert not _leaks(flows, var)
+    for var in ("PB_USER", "PB_X"):
+        assert not _leaks(flows, var), var

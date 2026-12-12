@@ -314,49 +314,27 @@ CASES = [
 ]
 
 
-@pytest.mark.parametrize(("function", "key"), CASES)
-def test_the_env_key_is_read(
-    edges: set[tuple[str, str, str]], function: str, key: str
+def test_all_destructured_and_aliased_env_keys_read_and_flow(
+    edges: set[tuple[str, str, str]],
 ) -> None:
-    assert f"resource::ENV::{key}" in _reads(edges, function)
+    for function, key in CASES + [("dotted", "JE_DOTTED"), ("bracket", "JE_BRACKET")]:
+        assert f"resource::ENV::{key}" in _reads(edges, function), (function, key)
+        assert _flows(edges, key), (function, key)
 
 
-@pytest.mark.parametrize(("function", "key"), CASES)
-def test_the_bound_value_flows_to_stdout(
-    edges: set[tuple[str, str, str]], function: str, key: str
-) -> None:
-    assert _flows(edges, key)
-
-
-def test_a_destructured_key_that_is_not_printed_is_still_read(
+def test_unused_and_rest_destructured_env_keys(
     edges: set[tuple[str, str, str]],
 ) -> None:
     assert "resource::ENV::JE_UNUSED" in _reads(edges, "partlyUsed")
-
-
-def test_a_rest_element_reads_the_whole_mapping(
-    edges: set[tuple[str, str, str]],
-) -> None:
+    assert not _flows(edges, "JE_UNUSED")
     assert {"resource::ENV::JE_FIRST", DYNAMIC} <= _reads(edges, "restPattern")
     assert (DYNAMIC, cs.RelationshipType.FLOWS_TO.value, STDOUT) in edges
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("function", "key"), [("dotted", "JE_DOTTED"), ("bracket", "JE_BRACKET")]
-)
-def test_member_reads_still_read_and_flow(
-    edges: set[tuple[str, str, str]], function: str, key: str
+def test_shadowed_or_non_env_mappings_read_nothing(
+    edges: set[tuple[str, str, str]],
 ) -> None:
-    assert f"resource::ENV::{key}" in _reads(edges, function)
-    assert _flows(edges, key)
-
-
-@pytest.mark.parametrize(
-    "key",
-    [
+    non_env_keys = [
         "JE_NOT",
         "JE_SHADOW",
         "JE_REBOUND",
@@ -370,25 +348,16 @@ def test_member_reads_still_read_and_flow(
         "JE_CLOSURE_REBIND",
         "JE_LOCAL_PROCESS",
         "JE_LOOP_LOCAL",
-    ],
-)
-def test_a_value_that_is_not_the_env_mapping_reads_nothing(
-    edges: set[tuple[str, str, str]], key: str
-) -> None:
-    assert not any(target == f"resource::ENV::{key}" for _s, _r, target in edges)
-
-
-def test_a_destructured_key_that_is_not_printed_does_not_flow(
-    edges: set[tuple[str, str, str]],
-) -> None:
-    assert not _flows(edges, "JE_UNUSED")
+    ]
+    for key in non_env_keys:
+        assert not any(target == f"resource::ENV::{key}" for _s, _r, target in edges), (
+            key
+        )
 
 
 def test_a_destructured_rebinding_drops_the_handle_the_name_held(
     edges: set[tuple[str, str, str]],
 ) -> None:
-    # `({ JE_STREAM: stream } = process.env)` replaces the file stream, so the
-    # later `stream.write(..)` writes no file (bot review on PR #2767).
     assert (
         "resource::ENV::JE_SECRET",
         cs.RelationshipType.FLOWS_TO.value,

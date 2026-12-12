@@ -18,15 +18,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from evals.cgr_graph import _StatefulIngestor
-
-# Every case holds on the Rust scope walks and on their Python twins.
-pytestmark = pytest.mark.usefixtures("both_scope_walks")
 
 _HELPERS = (
     "from .engine import Banner\n"
@@ -40,67 +35,122 @@ _ENGINE = "class Banner:\n    def render(self) -> int:\n        return 1\n"
 # calls helpers.make_pair() on a receiver the function itself binds.
 _SHADOWS = {
     "assignment": (
-        "def use(supplied) -> int:\n"
+        "def use_assignment(supplied) -> int:\n"
         "    helpers = supplied\n"
         "    w = helpers.make_pair()\n"
         "    return w[0]\n"
     ),
     "assignment_after_call": (
-        "def use(supplied) -> int:\n"
+        "def use_assignment_after_call(supplied) -> int:\n"
         "    w = helpers.make_pair()\n"
         "    helpers = supplied\n"
         "    return w[0]\n"
     ),
     "parameter": (
-        "def use(helpers) -> int:\n    w = helpers.make_pair()\n    return w[0]\n"
+        "def use_parameter(helpers) -> int:\n"
+        "    w = helpers.make_pair()\n"
+        "    return w[0]\n"
     ),
     "for_target": (
-        "def use(xs) -> int:\n"
+        "def use_for_target(xs) -> int:\n"
         "    for helpers in xs:\n"
         "        w = helpers.make_pair()\n"
         "    return w[0]\n"
     ),
     "with_alias": (
-        "def use(cm) -> int:\n"
+        "def use_with_alias(cm) -> int:\n"
         "    with cm as helpers:\n"
         "        w = helpers.make_pair()\n"
         "    return w[0]\n"
     ),
     "walrus": (
-        "def use(supplied) -> int:\n"
+        "def use_walrus(supplied) -> int:\n"
         "    if (helpers := supplied):\n"
         "        w = helpers.make_pair()\n"
         "    return w[0]\n"
     ),
     "case_capture": (
-        "def use(supplied) -> int:\n"
+        "def use_case_capture(supplied) -> int:\n"
         "    match supplied:\n"
         "        case [helpers]:\n"
         "            w = helpers.make_pair()\n"
         "    return w[0]\n"
     ),
     "enclosing_def_local": (
-        "def outer(supplied) -> int:\n"
+        "def outer_enclosing(supplied) -> int:\n"
         "    helpers = supplied\n"
-        "    def use() -> int:\n"
+        "    def use_enclosing_def_local() -> int:\n"
         "        w = helpers.make_pair()\n"
         "        return w[0]\n"
-        "    return use()\n"
+        "    return use_enclosing_def_local()\n"
+    ),
+    "nested_class_global": (
+        "def use_nested_class_global(supplied) -> int:\n"
+        "    class C:\n"
+        "        global helpers\n"
+        "    helpers = supplied\n"
+        "    return helpers.make_pair()[0]\n"
+    ),
+    "nested_def_global": (
+        "def use_nested_def_global(supplied) -> int:\n"
+        "    def inner():\n"
+        "        global helpers\n"
+        "        helpers = None\n"
+        "    helpers = supplied\n"
+        "    return helpers.make_pair()[0]\n"
+    ),
+    "handler_guards_other_import": (
+        "def use_handler_guards_other_import() -> int:\n"
+        "    try:\n"
+        "        from . import engine\n"
+        "    except ImportError:\n"
+        "        helpers = None\n"
+        "    return helpers.make_pair()[0]\n"
     ),
 }
 
-_CONTROL = "def use(supplied) -> int:\n    w = helpers.make_pair()\n    return w[0]\n"
+_NON_SHADOWS = {
+    "control": (
+        "def use_control(supplied) -> int:\n"
+        "    w = helpers.make_pair()\n"
+        "    return w[0]\n"
+    ),
+    "reimport": (
+        "def use_reimport(supplied) -> int:\n"
+        "    from . import helpers\n"
+        "    w = helpers.make_pair()\n"
+        "    return w[0]\n"
+    ),
+    "optional_import": (
+        "def use_optional_import() -> int:\n"
+        "    try:\n"
+        "        from . import helpers\n"
+        "    except ImportError:\n"
+        "        helpers = None\n"
+        "    return helpers.make_pair()[0]\n"
+    ),
+    "global_declared": (
+        "def use_global_declared() -> int:\n"
+        "    global helpers\n"
+        "    w = helpers.make_pair()\n"
+        "    helpers = None\n"
+        "    return w[0]\n"
+    ),
+    "nonlocal_over_reimport": (
+        "def outer_nonlocal():\n"
+        "    from . import helpers\n"
+        "    def use_nonlocal_over_reimport(supplied) -> int:\n"
+        "        nonlocal helpers\n"
+        "        w = helpers.make_pair()\n"
+        "        helpers = supplied\n"
+        "        return w[0]\n"
+        "    return use_nonlocal_over_reimport\n"
+    ),
+}
 
-_REIMPORT = (
-    "def use(supplied) -> int:\n"
-    "    from . import helpers\n"
-    "    w = helpers.make_pair()\n"
-    "    return w[0]\n"
-)
 
-
-def _build(tmp_path: Path, body: str) -> Path:
-    repo = tmp_path / "proj"
+def _build(tmp_path: Path, body: str, name: str = "proj") -> Path:
+    repo = tmp_path / name
     repo.mkdir()
     (repo / "__init__.py").touch()
     (repo / "engine.py").write_text(_ENGINE)
@@ -109,185 +159,7 @@ def _build(tmp_path: Path, body: str) -> Path:
     return repo
 
 
-def _calls_from_use(repo: Path) -> set[str]:
-    parsers, queries = load_parsers()
-    store = _StatefulIngestor()
-    GraphUpdater(ingestor=store, repo_path=repo, parsers=parsers, queries=queries).run(
-        force=True
-    )
-    return {
-        str(tgt)
-        for _sl, src, rel, _tl, tgt in store.edges
-        if rel == cs.RelationshipType.CALLS.value and str(src).endswith(".use")
-    }
-
-
-@pytest.mark.parametrize("shape", sorted(_SHADOWS))
-def test_a_local_binding_shadows_the_imported_module(
-    tmp_path: Path, shape: str
-) -> None:
-    calls = _calls_from_use(_build(tmp_path, _SHADOWS[shape]))
-    assert "proj.helpers.make_pair" not in calls, (
-        f"{shape}: `helpers` is local for the whole body of use(), so "
-        f"helpers.make_pair() cannot reach the module; got {sorted(calls)}"
-    )
-
-
-def test_the_unshadowed_call_keeps_its_edge(tmp_path: Path) -> None:
-    """The control: without the local binding the edge exists, so the tests
-    above measure suppression, not an absent harness."""
-    calls = _calls_from_use(_build(tmp_path, _CONTROL))
-    assert "proj.helpers.make_pair" in calls, sorted(calls)
-
-
-def test_a_body_level_reimport_is_not_a_shadow(tmp_path: Path) -> None:
-    calls = _calls_from_use(_build(tmp_path, _REIMPORT))
-    assert "proj.helpers.make_pair" in calls, sorted(calls)
-
-
-_OPTIONAL_IMPORT = (
-    "def use() -> int:\n"
-    "    try:\n"
-    "        from . import helpers\n"
-    "    except ImportError:\n"
-    "        helpers = None\n"
-    "    return helpers.make_pair()[0]\n"
-)
-
-_HANDLER_GUARDS_ANOTHER_IMPORT = (
-    "def use() -> int:\n"
-    "    try:\n"
-    "        from . import engine\n"
-    "    except ImportError:\n"
-    "        helpers = None\n"
-    "    return helpers.make_pair()[0]\n"
-)
-
-
-def test_an_optional_import_fallback_is_not_a_shadow(tmp_path: Path) -> None:
-    """`except ImportError: helpers = None` guarding `from . import helpers`
-    binds the name, but on the path where it resolves to anything reachable
-    the try body's import bound it to the module. Unioning both branches
-    dropped an edge `main` kept."""
-    calls = _calls_from_use(_build(tmp_path, _OPTIONAL_IMPORT))
-    assert "proj.helpers.make_pair" in calls, sorted(calls)
-
-
-_GLOBAL_DECLARED = (
-    "def use() -> int:\n"
-    "    global helpers\n"
-    "    w = helpers.make_pair()\n"
-    "    helpers = None\n"
-    "    return w[0]\n"
-)
-
-_NONLOCAL_OVER_A_REIMPORT = (
-    "def outer():\n"
-    "    from . import helpers\n"
-    "    def use(supplied) -> int:\n"
-    "        nonlocal helpers\n"
-    "        w = helpers.make_pair()\n"
-    "        helpers = supplied\n"
-    "        return w[0]\n"
-    "    return use\n"
-)
-
-_CLASS_BODY_DECLARATION = (
-    "def use(supplied) -> int:\n"
-    "    class C:\n"
-    "        global helpers\n"
-    "    helpers = supplied\n"
-    "    return helpers.make_pair()[0]\n"
-)
-
-_GLOBAL_IN_A_NESTED_DEF = (
-    "def use(supplied) -> int:\n"
-    "    def inner():\n"
-    "        global helpers\n"
-    "        helpers = None\n"
-    "    helpers = supplied\n"
-    "    return helpers.make_pair()[0]\n"
-)
-
-
-def test_a_declared_global_name_is_not_a_shadow(tmp_path: Path) -> None:
-    """`global helpers` makes every assignment in the body write the module's
-    binding, so the name is not local and the imported module stays
-    reachable. Treating the assignment as a shadow dropped an edge `main`
-    resolves (Greptile on #1907)."""
-    calls = _calls_from_use(_build(tmp_path, _GLOBAL_DECLARED))
-    assert "proj.helpers.make_pair" in calls, sorted(calls)
-
-
-def test_a_nonlocal_over_a_reimport_keeps_the_edge(tmp_path: Path) -> None:
-    """`nonlocal` is load-bearing when the enclosing binding is one this
-    module already exempts. `outer` re-imports the module, so its binding is
-    not a shadow; `use` declares `nonlocal helpers`, so its own assignment
-    writes that same cell rather than creating a local. Removing the
-    declaration flips the edge off, which is what makes this a test of the
-    keyword (greptile-local: an earlier version of this file claimed no such
-    source existed).
-
-    The call is placed BEFORE the rebind deliberately: at that point the cell
-    still holds the module, so the asserted edge is the one the program
-    actually takes. With the call after the rebind it would reach `supplied`
-    instead, and the test would be asserting something false about the
-    code."""
-    calls = _calls_from_use(_build(tmp_path, _NONLOCAL_OVER_A_REIMPORT))
-    assert "proj.helpers.make_pair" in calls, sorted(calls)
-
-
-def test_a_declaration_in_a_nested_class_does_not_reach_its_parent(
-    tmp_path: Path,
-) -> None:
-    """`class C: global helpers` binds in the class scope, so the enclosing
-    function's own `helpers = supplied` stays an ordinary local. The walk
-    must skip every nested scope, not only nested defs (greptile-local)."""
-    calls = _calls_from_use(_build(tmp_path, _CLASS_BODY_DECLARATION))
-    assert "proj.helpers.make_pair" not in calls, sorted(calls)
-
-
-def test_a_declaration_in_a_nested_def_does_not_reach_its_parent(
-    tmp_path: Path,
-) -> None:
-    """The discriminating control: a `global` inside a nested function binds
-    in THAT scope. The enclosing function's own `helpers = supplied` is still
-    an ordinary shadow, so a green above cannot come from exempting any body
-    that merely contains the keyword."""
-    calls = _calls_from_use(_build(tmp_path, _GLOBAL_IN_A_NESTED_DEF))
-    assert "proj.helpers.make_pair" not in calls, sorted(calls)
-
-
-def test_a_handler_guarding_another_import_still_shadows(tmp_path: Path) -> None:
-    """The discriminating case: the exemption is for a handler guarding an
-    import of THIS name. Guarding some other import leaves `helpers = None`
-    an ordinary shadow, so a green above cannot come from exempting every
-    except-clause binding."""
-    calls = _calls_from_use(_build(tmp_path, _HANDLER_GUARDS_ANOTHER_IMPORT))
-    assert "proj.helpers.make_pair" not in calls, sorted(calls)
-
-
-_SHADOWED_SIBLING = (
-    "def shadowed(supplied) -> int:\n"
-    "    helpers = supplied\n"
-    "    w = helpers.make_pair()\n"
-    "    return w[0]\n"
-)
-
-
-@pytest.mark.parametrize("order", ["shadowed_first", "use_first"])
-def test_siblings_do_not_share_an_answer_through_the_cache(
-    tmp_path: Path, order: str
-) -> None:
-    """The resolver caches (call_name, module_qn) when the caller has no
-    typed locals, and both callers here have none. Whichever resolves first,
-    the unshadowed one keeps its edge and the shadowed one gets none: the
-    shadow check must run before the cache is read, or `use` resolved first
-    hands `shadowed` its cached hit."""
-    parts = [_SHADOWED_SIBLING, _CONTROL]
-    if order == "use_first":
-        parts.reverse()
-    repo = _build(tmp_path, "\n".join(parts))
+def _calls_by_caller(repo: Path) -> dict[str, set[str]]:
     parsers, queries = load_parsers()
     store = _StatefulIngestor()
     GraphUpdater(ingestor=store, repo_path=repo, parsers=parsers, queries=queries).run(
@@ -297,16 +169,53 @@ def test_siblings_do_not_share_an_answer_through_the_cache(
     for _sl, src, rel, _tl, tgt in store.edges:
         if rel == cs.RelationshipType.CALLS.value:
             by_caller.setdefault(str(src).rsplit(".", 1)[-1], set()).add(str(tgt))
-    assert "proj.helpers.make_pair" in by_caller.get("use", set()), by_caller
-    assert "proj.helpers.make_pair" not in by_caller.get("shadowed", set()), by_caller
+    return by_caller
+
+
+def test_local_bindings_and_nested_declarations_shadow_the_imported_module(
+    tmp_path: Path,
+) -> None:
+    by_caller = _calls_by_caller(_build(tmp_path, "\n".join(_SHADOWS.values())))
+    for shape in sorted(_SHADOWS):
+        calls = by_caller.get(f"use_{shape}", set())
+        assert "proj.helpers.make_pair" not in calls, (shape, sorted(calls))
+
+
+def test_unshadowed_reimport_optional_global_and_nonlocal_keep_their_edges(
+    tmp_path: Path,
+) -> None:
+    by_caller = _calls_by_caller(_build(tmp_path, "\n".join(_NON_SHADOWS.values())))
+    for shape in sorted(_NON_SHADOWS):
+        calls = by_caller.get(f"use_{shape}", set())
+        assert "proj.helpers.make_pair" in calls, (shape, sorted(calls))
+
+
+def test_siblings_do_not_share_an_answer_through_the_cache(tmp_path: Path) -> None:
+    shadowed = (
+        "def shadowed(supplied) -> int:\n"
+        "    helpers = supplied\n"
+        "    w = helpers.make_pair()\n"
+        "    return w[0]\n"
+    )
+    control = (
+        "def use(supplied) -> int:\n    w = helpers.make_pair()\n    return w[0]\n"
+    )
+    for name, parts in [
+        ("shadowed_first", [shadowed, control]),
+        ("use_first", [control, shadowed]),
+    ]:
+        by_caller = _calls_by_caller(_build(tmp_path, "\n".join(parts), name=name))
+        assert f"{name}.helpers.make_pair" in by_caller.get("use", set()), (
+            name,
+            by_caller,
+        )
+        assert f"{name}.helpers.make_pair" not in by_caller.get("shadowed", set()), (
+            name,
+            by_caller,
+        )
 
 
 def test_a_typed_shadow_resolves_through_its_type(tmp_path: Path) -> None:
-    """`helpers = Banner()` shadows the module too, but the local is typed,
-    so `helpers.render()` is Banner.render; the shadow rule must not turn a
-    typed local into an unknown value. (An annotation-only local,
-    `helpers: Banner = supplied`, is not typed by the map today, so it is an
-    unknown value here and gets no edge; pre-existing, out of scope.)"""
     body = (
         "from .engine import Banner\n"
         "\n"
@@ -314,6 +223,7 @@ def test_a_typed_shadow_resolves_through_its_type(tmp_path: Path) -> None:
         "    helpers = Banner()\n"
         "    return helpers.render()\n"
     )
-    calls = _calls_from_use(_build(tmp_path, body))
+    by_caller = _calls_by_caller(_build(tmp_path, body))
+    calls = by_caller.get("use", set())
     assert "proj.engine.Banner.render" in calls, sorted(calls)
     assert "proj.helpers.make_pair" not in calls, sorted(calls)

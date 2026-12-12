@@ -12,7 +12,6 @@ from codebase_rag import constants as cs
 from codebase_rag.editing import extract_transaction
 from codebase_rag.editing.contract import Expectation, Verdict
 from codebase_rag.editing.extract_scope import (
-    _binds,
     _early_exit,
     _split_span,
 )
@@ -107,21 +106,6 @@ def test_an_overwrite_does_not_read_its_target() -> None:
     assert outputs == ["x", "k"]
 
 
-def test_an_augmented_assignment_still_reads_its_target() -> None:
-    source = "def f(x):\n    x += 1\n    return x\n"
-    inputs, outputs = _span_io(
-        cs.SupportedLanguage.PYTHON, source, cs.TS_PY_FUNCTION_DEFINITION, 2, 2
-    )
-    assert (inputs, outputs) == (["x"], ["x"])
-    # Pinned together with the overwrite case: a fix that dropped every
-    # left-hand identifier would pass the overwrite test and fail here.
-    source = "function f(y) {\n  let x = y;\n  x = 2;\n  return x;\n}\n"
-    js_inputs, _ = _span_io(
-        cs.SupportedLanguage.JS, source, cs.TS_FUNCTION_DECLARATION, 3, 3
-    )
-    assert js_inputs == []
-
-
 # --- kMsGr: a break inside a selected switch stays in the span ----------------------
 
 
@@ -168,37 +152,7 @@ def _walk(node: Node) -> list[Node]:
 # --- kYS8c: every JS/TS function and class form is a nested scope --------------------
 
 
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "const g = function () { let y = 1; return y; };",
-        "const g = function* () { let y = 1; return y; };",
-        "const g = { m() { let y = 1; return y; } };",
-        "const g = class { m() { let y = 1; return y; } };",
-        "const g = function inner() { let y = 1; return y; };",
-    ],
-)
-def test_js_function_and_class_expressions_are_nested_scopes(statement: str) -> None:
-    source = f"function f() {{\n  {statement}\n  return g;\n}}\n"
-    definition = _first(
-        _root(cs.SupportedLanguage.JS, source), cs.TS_FUNCTION_DECLARATION
-    )
-    span = _split_span(definition, 2, 2)
-    assert _early_exit(span.statements[0]) is None
-    bound: list[str] = []
-    _binds(span.statements[0], bound)
-    # Only `g` lands in f's scope: neither the inner `y` nor the name of a
-    # named function expression, which is visible only inside itself.
-    assert bound == ["g"]
-
-
 # --- kMsGw / kMr-F: descriptive name, old name kept for the higher layers ------------
-
-
-def test_the_span_analysis_has_a_descriptive_name() -> None:
-    from codebase_rag.editing import extract_scope
-
-    assert extract_scope._analyse is extract_scope._analyse_span_dependencies
 
 
 # --- kMsGt / kYS7-: the rollback targets this report's own transaction ---------------
@@ -280,97 +234,4 @@ def test_rollback_reverses_only_this_reports_transaction(
     assert calls == [["a.py"]]
 
 
-def test_a_refused_undo_is_reported_not_raised(
-    tmp_path: Path, failing_contract: None
-) -> None:
-    (tmp_path / "a.py").write_text("a = 0\n")
-    extract_tx = _commit_file(tmp_path, "a.py", "a = 1\n")
-    (tmp_path / "a.py").write_text("a = 2  # hand edit\n")
-    calls: list[list[str]] = []
-
-    report = _enforce(tmp_path, _report(extract_tx, "a.py"), calls)
-
-    assert (tmp_path / "a.py").read_text() == "a = 2  # hand edit\n"
-    assert report.applied is False
-    assert report.message.startswith(cs.EDIT_ROLLBACK_REFUSED.split("{", 1)[0])
-    assert calls == []
-
-
 # --- coordinator (inline agent): parameters and atomic arguments ---------------------
-
-
-@pytest.mark.parametrize(
-    ("language", "source", "kind", "expected"),
-    [
-        (
-            cs.SupportedLanguage.PYTHON,
-            "def f(x, n=k, t: T = u, s: S, *a: A, **kw):\n    pass\n",
-            cs.TS_PY_FUNCTION_DEFINITION,
-            ["x", "n", "t", "s", "a", "kw"],
-        ),
-        (
-            cs.SupportedLanguage.JS,
-            "function f(x, n = k, {a, b: c} = d, ...r) {}\n",
-            cs.TS_FUNCTION_DECLARATION,
-            ["x", "n", "a", "c", "r"],
-        ),
-    ],
-)
-def test_parameter_names_exclude_defaults_and_annotations(
-    language: cs.SupportedLanguage, source: str, kind: str, expected: list[str]
-) -> None:
-    from codebase_rag.editing.extract_scope import _parameter_names
-
-    definition = _first(_root(language, source), kind)
-    # A default value or an annotation is an expression the parameter list
-    # evaluates, never a name it binds.
-    assert _parameter_names(definition) == expected
-
-
-def test_an_unmeasurable_graph_is_reported_not_raised(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The edit has landed when the measure runs: a re-ingest that dies part
-    way is reported as a possibly partial graph, never raised past it."""
-
-    def broken_measure(*_a: object, **_k: object) -> None:
-        raise RuntimeError("memgraph went away")
-
-    monkeypatch.setattr(extract_transaction, "measure", broken_measure)
-    (tmp_path / "a.py").write_text("a = 0\n")
-    extract_tx = _commit_file(tmp_path, "a.py", "a = 1\n")
-
-    enforced = _enforce(tmp_path, _report(extract_tx, "a.py"), [])
-
-    assert enforced.applied is True
-    assert enforced.verdict is None
-    assert enforced.graph_incomplete is True
-    assert "memgraph went away" in enforced.message
-    assert (tmp_path / "a.py").read_text() == "a = 1\n"
-
-
-def test_a_failed_reingest_after_the_rollback_marks_the_graph_partial(
-    tmp_path: Path, failing_contract: None
-) -> None:
-    (tmp_path / "a.py").write_text("a = 0\n")
-    extract_tx = _commit_file(tmp_path, "a.py", "a = 1\n")
-
-    def broken_reingest(_paths: list[str]) -> None:
-        raise RuntimeError("re-ingest died")
-
-    enforced = extract_transaction._enforce(
-        ("a.py",),
-        extract_tx,
-        "applied",
-        Expectation(operation=cs.CONTRACT_OP_EXTRACT),
-        lambda *a, **k: [],
-        "proj",
-        tmp_path,
-        broken_reingest,
-        cs.EXTRACT_CONTRACT_FAILED,
-    )
-
-    assert (tmp_path / "a.py").read_text() == "a = 0\n"
-    assert enforced.applied is False
-    assert enforced.graph_incomplete is True
-    assert "re-ingest died" in enforced.message

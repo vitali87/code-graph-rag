@@ -289,389 +289,151 @@ def lua_imports_project(tmp_path: Path) -> Path:
 
 
 class TestJavaImportsRelationships:
-    def test_internal_import_creates_relationship(
+    def test_java_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, java_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, java_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = java_imports_project.name
         main_module = f"{project_name}.main.Main"
         utils_module = f"{project_name}.utils.StringUtils"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_module in modules, f"Utils module not found. Modules: {modules}"
-
+        assert {main_module, utils_module, "java.util"}.issubset(modules), modules
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_utils = any(
-            from_qn == main_module and to_qn == utils_module
-            for from_qn, to_qn in import_pairs
-        )
-        assert main_imports_utils, (
-            f"Expected {main_module} -> {utils_module} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_import_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, java_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, java_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        external_module = "java.util"
-        assert external_module in modules, (
-            f"Expected external module node for '{external_module}'.\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_import_creates_relationship(
-        self, memgraph_ingestor: MemgraphIngestor, java_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, java_imports_project)
-
-        imports = get_imports_relationships(memgraph_ingestor)
-        project_name = java_imports_project.name
-        main_module = f"{project_name}.main.Main"
-
-        import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_external = any(
+        assert (main_module, utils_module) in import_pairs, import_pairs
+        assert any(
             from_qn == main_module and "java" in to_qn
             for from_qn, to_qn in import_pairs
-        )
-
-        assert main_imports_external, (
-            f"Expected {main_module} -> java.util.* relationship.\n"
-            f"Found relationships: {import_pairs}"
-        )
+        ), import_pairs
 
 
 class TestPythonImportsRelationships:
-    def test_internal_import_creates_relationship(
+    def test_python_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, python_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, python_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = python_imports_project.name
         main_module = f"{project_name}.main"
         utils_module = f"{project_name}.utils"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_module in modules, f"Utils module not found. Modules: {modules}"
-
+        assert {main_module, utils_module, "os", "json", "pathlib"}.issubset(modules)
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_utils = any(
-            from_qn == main_module and to_qn == utils_module
-            for from_qn, to_qn in import_pairs
-        )
-
-        assert main_imports_utils, (
-            f"Expected {main_module} -> {utils_module} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_stdlib_import_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, python_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, python_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        stdlib_modules = {"os", "json", "pathlib"}
-        found_modules = {m for m in stdlib_modules if m in modules}
-
-        assert found_modules == stdlib_modules, (
-            f"Expected stdlib module nodes for {stdlib_modules}.\n"
-            f"Found: {found_modules}\n"
-            f"Missing: {stdlib_modules - found_modules}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_stdlib_import_creates_relationship(
-        self, memgraph_ingestor: MemgraphIngestor, python_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, python_imports_project)
-
-        imports = get_imports_relationships(memgraph_ingestor)
-        project_name = python_imports_project.name
-        main_module = f"{project_name}.main"
-
-        import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_os = any(
-            from_qn == main_module and to_qn == "os" for from_qn, to_qn in import_pairs
-        )
-
-        assert main_imports_os, (
-            f"Expected {main_module} -> os relationship.\n"
-            f"Found relationships: {import_pairs}"
-        )
+        assert (main_module, utils_module) in import_pairs, import_pairs
+        assert (main_module, "os") in import_pairs, import_pairs
 
 
 class TestJsImportsRelationships:
-    def test_internal_import_creates_relationship(
+    def test_js_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, js_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, js_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = js_imports_project.name
         main_module = f"{project_name}.main"
         utils_module = f"{project_name}.utils"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_module in modules, f"Utils module not found. Modules: {modules}"
-
+        assert {main_module, utils_module}.issubset(modules), modules
+        assert any(ext in modules for ext in ("lodash", "lodash.default")), modules
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_utils = any(
-            from_qn == main_module and to_qn == utils_module
-            for from_qn, to_qn in import_pairs
-        )
-
-        assert main_imports_utils, (
-            f"Expected {main_module} -> {utils_module} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_import_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, js_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, js_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        external_modules = ["lodash", "lodash.default"]
-        found_external = any(ext in modules for ext in external_modules)
-
-        assert found_external, (
-            f"Expected external module node for lodash.\nAvailable modules: {modules}"
-        )
+        assert (main_module, utils_module) in import_pairs, import_pairs
 
 
 class TestTsImportsRelationships:
-    def test_internal_import_creates_relationship(
+    def test_ts_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, ts_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, ts_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = ts_imports_project.name
         main_module = f"{project_name}.main"
         utils_module = f"{project_name}.utils"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_module in modules, f"Utils module not found. Modules: {modules}"
-
+        assert {main_module, utils_module, "fs"}.issubset(modules), modules
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_utils = any(
-            from_qn == main_module and to_qn == utils_module
-            for from_qn, to_qn in import_pairs
-        )
-
-        assert main_imports_utils, (
-            f"Expected {main_module} -> {utils_module} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_import_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, ts_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, ts_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        external_modules = ["fs"]
-        found_external = any(ext in modules for ext in external_modules)
-
-        assert found_external, (
-            f"Expected external module node for fs.\nAvailable modules: {modules}"
-        )
+        assert (main_module, utils_module) in import_pairs, import_pairs
 
 
 class TestRustImportsRelationships:
-    def test_internal_import_creates_relationship(
+    def test_rust_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, rust_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, rust_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = rust_imports_project.name
         main_module = f"{project_name}.src.main"
         utils_module = f"{project_name}.src.utils"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_module in modules, f"Utils module not found. Modules: {modules}"
-
+        assert {main_module, utils_module}.issubset(modules), modules
+        assert any(
+            ext in modules
+            for ext in ("std", "std::collections", "std::collections::HashMap")
+        ), modules
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_utils = any(
-            from_qn == main_module and to_qn == utils_module
-            for from_qn, to_qn in import_pairs
-        )
-
-        assert main_imports_utils, (
-            f"Expected {main_module} -> {utils_module} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_import_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, rust_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, rust_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        external_modules = ["std", "std::collections", "std::collections::HashMap"]
-        found_external = any(ext in modules for ext in external_modules)
-
-        assert found_external, (
-            f"Expected external module node for std.\nAvailable modules: {modules}"
-        )
+        assert (main_module, utils_module) in import_pairs, import_pairs
 
 
 class TestGoImportsRelationships:
-    def test_internal_import_creates_relationship(
+    def test_go_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, go_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, go_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = go_imports_project.name
         main_module = f"{project_name}.main"
         utils_module = f"{project_name}.utils.utils"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_module in modules, f"Utils module not found. Modules: {modules}"
-
+        assert {main_module, utils_module, "fmt"}.issubset(modules), modules
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_imports_utils = any(
+        assert any(
             from_qn == main_module and to_qn in {utils_module, "myproject/utils"}
             for from_qn, to_qn in import_pairs
-        )
-
-        assert main_imports_utils, (
-            f"Expected {main_module} -> {utils_module} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_import_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, go_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, go_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        external_modules = ["fmt"]
-        found_external = any(ext in modules for ext in external_modules)
-
-        assert found_external, (
-            f"Expected external module node for fmt.\nAvailable modules: {modules}"
-        )
+        ), import_pairs
 
 
 class TestCppImportsRelationships:
-    def test_internal_include_creates_relationship(
+    def test_cpp_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, cpp_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, cpp_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = cpp_imports_project.name
         main_module = f"{project_name}.main"
-        # utils.cpp claims the base qn in walk order, so the header's real
-        # module qn carries the disambiguating extension; the include edge
-        # must target the header, not the same-stem source module.
         utils_header = f"{project_name}.utils.h"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_header in modules, f"Utils header not found. Modules: {modules}"
-
+        assert {main_module, utils_header, "std.iostream", "std.vector"}.issubset(
+            modules
+        ), modules
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_includes_utils = any(
-            from_qn == main_module and to_qn == utils_header
-            for from_qn, to_qn in import_pairs
-        )
-
-        assert main_includes_utils, (
-            f"Expected {main_module} -> {utils_header} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_include_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, cpp_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, cpp_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        external_modules = {"std.iostream", "std.vector"}
-        found_modules = {m for m in external_modules if m in modules}
-
-        assert found_modules == external_modules, (
-            f"Expected external module nodes for {external_modules}.\n"
-            f"Found: {found_modules}\n"
-            f"Missing: {external_modules - found_modules}\n"
-            f"Available modules: {modules}"
-        )
+        assert (main_module, utils_header) in import_pairs, import_pairs
 
 
 class TestLuaImportsRelationships:
-    def test_internal_require_creates_relationship(
+    def test_lua_imports_relationships(
         self, memgraph_ingestor: MemgraphIngestor, lua_imports_project: Path
     ) -> None:
         index_project(memgraph_ingestor, lua_imports_project)
 
         imports = get_imports_relationships(memgraph_ingestor)
         modules = get_module_qualified_names(memgraph_ingestor)
-
         project_name = lua_imports_project.name
         main_module = f"{project_name}.main"
         utils_module = f"{project_name}.utils"
 
-        assert main_module in modules, f"Main module not found. Modules: {modules}"
-        assert utils_module in modules, f"Utils module not found. Modules: {modules}"
-
+        assert {main_module, utils_module, "json"}.issubset(modules), modules
         import_pairs = [(i["from_qn"], i["to_qn"]) for i in imports]
-        main_requires_utils = any(
-            from_qn == main_module and to_qn == utils_module
-            for from_qn, to_qn in import_pairs
-        )
-
-        assert main_requires_utils, (
-            f"Expected {main_module} -> {utils_module} relationship.\n"
-            f"Found relationships: {import_pairs}\n"
-            f"Available modules: {modules}"
-        )
-
-    def test_external_require_creates_module_node(
-        self, memgraph_ingestor: MemgraphIngestor, lua_imports_project: Path
-    ) -> None:
-        index_project(memgraph_ingestor, lua_imports_project)
-
-        modules = get_module_qualified_names(memgraph_ingestor)
-
-        external_module = "json"
-        assert external_module in modules, (
-            f"Expected external module node for '{external_module}'.\n"
-            f"Available modules: {modules}"
-        )
+        assert (main_module, utils_module) in import_pairs, import_pairs

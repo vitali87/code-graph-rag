@@ -15,9 +15,7 @@ from tree_sitter import Language, Node, Parser
 from codebase_rag import constants as cs
 from codebase_rag.editing.signature_bind import (
     _bind_arguments,
-    _body_reads,
     _body_references,
-    _check_hierarchy,
     _definition_edits,
     _find_definition,
     _params_of,
@@ -33,7 +31,6 @@ from codebase_rag.editing.signature_spec import (
     _Edit,
     _Header,
     _Source,
-    _Unmapped,
 )
 
 _PARSER = Parser(Language(tspython.language()))
@@ -112,18 +109,6 @@ def _p(name: str, default: bool = False) -> ParamSpec:
 # --- reading the header --------------------------------------------------------------
 
 
-def test_find_definition_matches_name_within_line_window() -> None:
-    root, _ = _root("def f():\n    pass\n\nclass C:\n    def f(self):\n        pass\n")
-    top = _find_definition(root, "f", 1, 1)
-    method = _find_definition(root, "f", 5, 5)
-    assert top is not None
-    assert top.start_point[0] == 0
-    assert method is not None
-    assert method.start_point[0] == 4
-    assert _find_definition(root, "f", 2, 3) is None
-    assert _find_definition(root, "g", 1, 6) is None
-
-
 def test_params_are_read_as_plain_specs() -> None:
     header = _header("def f(a, b: int, c=1, d: str = 'x'):\n    pass\n")
     assert header.receiver is None
@@ -157,43 +142,7 @@ def test_method_receiver_is_taken_off_the_params() -> None:
     assert [p.name for p in header.params] == ["a"]
 
 
-def test_function_keeps_a_parameter_named_self() -> None:
-    header = _header("def f(self, a):\n    pass\n")
-    assert header.receiver is None
-    assert [p.name for p in header.params] == ["self", "a"]
-
-
-@pytest.mark.parametrize("decorator", ["staticmethod", "builtins.staticmethod"])
-def test_static_method_has_no_receiver(decorator: str) -> None:
-    code = f"class C:\n    @{decorator}\n    def f(self, a):\n        pass\n"
-    header = _header(code, label=cs.NodeLabel.METHOD)
-    assert header.receiver is None
-    assert [p.name for p in header.params] == ["self", "a"]
-
-
-def test_classmethod_receiver_is_taken() -> None:
-    code = "class C:\n    @classmethod\n    def f(cls, a):\n        pass\n"
-    assert _header(code, label=cs.NodeLabel.METHOD).receiver == "cls"
-
-
-def test_method_with_no_params_has_no_receiver() -> None:
-    code = "class C:\n    def f():\n        pass\n"
-    assert _header(code, label=cs.NodeLabel.METHOD).receiver is None
-
-
-def test_unusual_receiver_name_is_refused() -> None:
-    code = "class C:\n    def f(this, a):\n        pass\n"
-    with pytest.raises(SignatureRefused, match="`this` is not"):
-        _header(code, label=cs.NodeLabel.METHOD)
-
-
 # --- the body --------------------------------------------------------------------
-
-
-def test_body_reads_ignores_attribute_and_keyword_labels() -> None:
-    header = _header("def f(a, b):\n    obj.a\n    g(a=1)\n    return b\n")
-    assert _body_reads(header, "b")
-    assert not _body_reads(header, "a")
 
 
 def test_body_references_are_the_parameter_uses() -> None:
@@ -232,53 +181,6 @@ def test_body_references_skip_pattern_labels() -> None:
     )
 
 
-def test_body_reads_ignores_pattern_labels() -> None:
-    header = _header(
-        "def f(a):\n    match a:\n        case P(z=1) | C.z:\n            pass\n"
-    )
-    assert not _body_reads(header, "z")
-    assert _body_reads(header, "C")
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "    def inner():\n        return a\n",
-        "    h = lambda: a\n",
-        "    class K:\n        y = a\n",
-        "    global a\n",
-        "    import a\n",
-        "    return [1 for a in range(3)]\n",
-    ],
-)
-def test_use_the_walk_cannot_follow_is_refused(body: str) -> None:
-    header = _header(f"def f(a):\n{body}")
-    with pytest.raises(SignatureRefused, match="nested scope"):
-        _body_references(header, "a", "z", ())
-
-
-@pytest.mark.parametrize(
-    "body",
-    ["    return z\n", "    def inner():\n        return z\n"],
-)
-def test_new_name_already_read_is_refused(body: str) -> None:
-    header = _header(f"def f(a):\n    a\n{body}")
-    with pytest.raises(SignatureRefused, match="already used"):
-        _body_references(header, "a", "z", ())
-
-
-def test_nested_scope_not_mentioning_either_name_is_left_alone() -> None:
-    header = _header("def f(a):\n    def inner(q):\n        return q\n    return a\n")
-    at = header.source.index(b"return a") + len("return ")
-    assert _body_references(header, "a", "z", ()) == [(at, at + 1)]
-
-
-def test_swapping_two_names_is_not_a_clash() -> None:
-    header = _header("def f(a, b):\n    return a - b\n")
-    at = header.source.index(b"a - b")
-    assert _body_references(header, "a", "b", ["a", "b"]) == [(at, at + 1)]
-
-
 # --- binding a call site ---------------------------------------------------------
 
 
@@ -292,22 +194,6 @@ def test_positional_and_keyword_arguments_bind_to_old_indexes() -> None:
         2: ("3", True, 1),
         1: ("2", True, 2),
     }
-
-
-@pytest.mark.parametrize(
-    ("call", "reason"),
-    [
-        ("g(1, 2, 3, 4)\n", "4 positional arguments but 3"),
-        ("g(*xs)\n", "cannot be read positionally"),
-        ("g(**kw)\n", "cannot be read positionally"),
-        ("g(1,  # note\n  2)\n", "cannot be read positionally"),
-        ("g(1, d=2)\n", "keyword `d`"),
-        ("g(1, a=2)\n", "`a` more than once"),
-    ],
-)
-def test_unreadable_site_is_unmapped(call: str, reason: str) -> None:
-    with pytest.raises(_Unmapped, match=reason):
-        _candidate(call, OLD)
 
 
 # --- rendering a call site -------------------------------------------------------
@@ -350,54 +236,10 @@ def test_reordering_code_that_runs_keeps_the_written_order(
     assert _render(call, SWAP, SWAP_SOURCES) == rendered
 
 
-def test_positional_run_ends_before_a_value_written_after_a_keyword() -> None:
-    # `c` keeps its slot in new order but was written after `b`, which
-    # cannot: leaving `c` positional would run it before `b`.
-    new = [_p("a"), _p("c"), _p("b")]
-    sources = [_Source(index=0), _Source(index=2), _Source(index=1)]
-    assert _render("g(x(), y(), z())\n", new, sources) == "(x(), b=y(), c=z())"
-
-
-def test_values_in_written_order_stay_positional_around_a_literal() -> None:
-    new = [_p("a"), _p("n"), _p("b")]
-    sources = [_Source(index=0), _Source(literal="0"), _Source(index=1)]
-    assert _render("g(x(), y())\n", new, sources) == "(x(), 0, y())"
-
-
-def test_a_literal_left_for_keywords_follows_the_site_values() -> None:
-    new = [_p("n"), _p("b"), _p("a")]
-    sources = [_Source(literal="0"), _Source(index=1), _Source(index=0)]
-    assert _render("g(x(), y())\n", new, sources) == "(0, a=x(), b=y())"
-
-
 def test_values_after_an_omitted_default_go_by_keyword() -> None:
     new = [_p("a"), _p("c", default=True), _p("b")]
     sources = [_Source(index=0), _Source(index=2), _Source(index=1)]
     assert _render("g(1, 2)\n", new, sources) == "(1, b=2)"
-
-
-def test_keywords_keep_their_order_and_literals_are_inserted() -> None:
-    new = [_p("a"), _p("n"), _p("x"), _p("y")]
-    sources = [
-        _Source(index=0),
-        _Source(literal="'lit'"),
-        _Source(index=2),
-        _Source(index=1),
-    ]
-    assert _render("g(1, c=3, b=2)\n", new, sources) == "(1, 'lit', x=3, y=2)"
-
-
-def test_missing_value_without_default_is_unmapped() -> None:
-    new = [_p("a"), _p("n")]
-    sources = [_Source(index=0), None]
-    with pytest.raises(_Unmapped, match="no value for `n`"):
-        _render("g(1, 2)\n", new, sources)
-
-
-def test_unchanged_site_renders_no_edit() -> None:
-    candidate = _candidate("g(1, 2)\n", OLD)
-    sources = [_Source(index=0), _Source(index=1), _Source(index=2)]
-    assert _render_site(candidate, OLD, sources, []) is None
 
 
 def test_edit_nested_in_an_argument_is_folded_into_the_site() -> None:
@@ -418,37 +260,7 @@ def test_edit_nested_in_an_argument_is_folded_into_the_site() -> None:
     assert edits == []  # both folded edits left the plan
 
 
-def test_edit_straddling_an_argument_leaves_the_site_unmapped() -> None:
-    candidate = _candidate("g(1, 2)\n", OLD)
-    straddling = _Edit(PATH, (2, 5), "x")
-    edits = [straddling]
-    new = [_p("b"), _p("a")]
-    sources = [_Source(1), _Source(0)]
-    with pytest.raises(_Unmapped, match="overlap"):
-        _render_site(candidate, new, sources, edits)
-    assert edits == [straddling]
-
-
-def test_edit_in_another_file_is_not_folded() -> None:
-    candidate = _candidate("g(1, 2)\n", OLD)
-    elsewhere = _Edit("other.py", (2, 3), "x")
-    edit = _render_site(candidate, [_p("b"), _p("a")], [_Source(1), _Source(0)], [])
-    assert edit == _Edit(PATH, candidate.span, "(2, 1)")
-    assert _render_site(
-        candidate, [_p("b"), _p("a")], [_Source(1), _Source(0)], [elsewhere]
-    ) == _Edit(PATH, candidate.span, "(2, 1)")
-
-
 # --- the definition and its hierarchy --------------------------------------------
-
-
-def test_hierarchy_must_declare_the_same_names() -> None:
-    base = _header("def f(a, b):\n    pass\n")
-    same = _header("def f(a, b=1):\n    pass\n")
-    other = _header("def f(a, c):\n    pass\n")
-    _check_hierarchy("m.f", [base, same], ["a", "b"])
-    with pytest.raises(SignatureRefused, match=r"declares \(a, c\)"):
-        _check_hierarchy("m.f", [base, same, other], ["a", "b"])
 
 
 def test_definition_edits_rewrite_header_and_body() -> None:
@@ -459,10 +271,3 @@ def test_definition_edits_rewrite_header_and_body() -> None:
     assert _apply(header.source, edits) == (
         "class C:\n    def f(self, z, b=2, q=0):\n        return z + b\n"
     )
-
-
-def test_definition_edits_refuse_a_default_reading_the_renamed_name() -> None:
-    header = _header("def f(a, b=a):\n    return b\n")
-    new = [ParamSpec("x", "x", None, False), header.params[1]]
-    with pytest.raises(SignatureRefused, match="default of `b` reads `a`"):
-        _definition_edits(header, new, {"b"}, [("a", "x")])

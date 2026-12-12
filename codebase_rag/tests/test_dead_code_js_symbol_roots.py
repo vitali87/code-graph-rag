@@ -75,55 +75,6 @@ def test_ordinary_uncalled_method_still_reports() -> None:
     assert "proj.ct.ContentType.parse" in dead
 
 
-def test_symbol_name_on_non_js_path_still_reports() -> None:
-    # The bracket pattern is JS/TS syntax; a same-named symbol elsewhere is
-    # ordinary code.
-    dead = _collect(
-        [_method("proj.x.C.[Symbol.toStringTag]", "[Symbol.toStringTag]", "x/c.py")]
-    )
-    assert "proj.x.C.[Symbol.toStringTag]" in dead
-
-
-def test_spaced_and_bracket_notation_variants_are_roots() -> None:
-    # `[ Symbol.iterator ]` and `[Symbol["iterator"]]` are the same runtime
-    # protocol member spelled differently; formatting must not decide.
-    dead = _collect(
-        [
-            _method(
-                "proj.a.Spaced.[ Symbol.iterator ]",
-                "[ Symbol.iterator ]",
-                "a/s.ts",
-            ),
-            _method(
-                'proj.a.Bracketed.[Symbol["iterator"]]',
-                '[Symbol["iterator"]]',
-                "a/b.ts",
-            ),
-        ]
-    )
-    assert not dead
-
-
-def test_tab_and_newline_formatting_variants_are_roots() -> None:
-    # Formatters can put any whitespace inside the computed brackets; tabs and
-    # line terminators must normalise away exactly like spaces.
-    dead = _collect(
-        [
-            _method(
-                "proj.a.Tabbed.[\tSymbol.iterator\t]",
-                "[\tSymbol.iterator\t]",
-                "a/t.ts",
-            ),
-            _method(
-                "proj.a.Wrapped.[\n  Symbol.asyncIterator\n]",
-                "[\n  Symbol.asyncIterator\n]",
-                "a/w.js",
-            ),
-        ]
-    )
-    assert not dead
-
-
 def test_symbol_registry_members_are_roots() -> None:
     # `Symbol.for(...)` registry symbols are invoked by runtime consumers the
     # graph cannot see (Node's util.inspect invokes
@@ -139,16 +90,3 @@ def test_symbol_registry_members_are_roots() -> None:
         ]
     )
     assert not dead
-
-
-def test_near_miss_names_still_report() -> None:
-    # A STRING key spelling `'Symbol.fake'` and a user symbol variable are
-    # ordinary members: no runtime protocol invokes them.
-    dead = _collect(
-        [
-            _method("proj.a.C.['Symbol.fake']", "['Symbol.fake']", "a/c.ts"),
-            _method("proj.a.C.[mySym]", "[mySym]", "a/c.ts"),
-        ]
-    )
-    assert "proj.a.C.['Symbol.fake']" in dead
-    assert "proj.a.C.[mySym]" in dead

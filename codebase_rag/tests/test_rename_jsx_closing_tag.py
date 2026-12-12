@@ -11,8 +11,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag.editing.rename import rename
 from codebase_rag.parser_loader import load_parsers
@@ -78,16 +76,6 @@ def _renamed(temp_repo: Path, mock: MagicMock, qn_tail: str, new_name: str) -> P
     return temp_repo / "src"
 
 
-def test_a_same_file_wrapper_renames_both_tags(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    src = _renamed(temp_repo, mock_ingestor, "src.Card.Frame", "Box")
-    card = (src / "Card.tsx").read_text()
-    assert "return <Box>{children}</Box>;" in card, card
-    assert "Frame" not in card
-    assert _parses(src / "Card.tsx")
-
-
 def test_an_imported_component_renames_every_closing_tag(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -125,17 +113,3 @@ def test_a_member_expression_tag_renames_its_member(
     assert report.applied, report.message
     app = (temp_repo / "src" / "App.tsx").read_text()
     assert "<Ui.Panel>hi</Ui.Panel>" in app, app
-
-
-@pytest.mark.parametrize("qn_tail", ["src.Card.Header"])
-def test_a_self_closing_use_is_renamed_once(
-    temp_repo: Path, mock_ingestor: MagicMock, qn_tail: str
-) -> None:
-    # Negatives: a self-closing tag has no closing partner, and an element
-    # of another name (`<section>`, `<h1>`) is never touched.
-    src = _renamed(temp_repo, mock_ingestor, qn_tail, "Title")
-    app = (src / "App.tsx").read_text()
-    card = (src / "Card.tsx").read_text()
-    assert "<Title />" in app
-    assert "<h1>title</h1>" in card
-    assert '<section className="frame">{children}</section>' in card

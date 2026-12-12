@@ -456,162 +456,32 @@ def _callees(calls: set[tuple[str, str]], caller: str) -> set[str]:
     return {callee for src, callee in calls if src == caller}
 
 
-# --- the bug: static-import calls get an edge ---------------------------------
+# --- static import binding, precedence, shadowing, layouts, and state ---------
 
 
-def test_single_static_import_call_binds(calls: set[tuple[str, str]]) -> None:
-    emit = f"{ACME}.Writer.Writer.emit(String,int)"
-    assert CHECK_ARGUMENT in _callees(calls, emit)
-
-
-def test_on_demand_static_import_calls_bind(calls: set[tuple[str, str]]) -> None:
-    emit = f"{ACME}.Writer.Writer.emit(String,int)"
-    assert {TWICE, QUOTE} <= _callees(calls, emit)
-
-
-def test_issue_repro_emit_has_exactly_the_imported_callees(
+def test_single_on_demand_cross_package_and_nested_static_imports(
     calls: set[tuple[str, str]],
 ) -> None:
     emit = f"{ACME}.Writer.Writer.emit(String,int)"
     assert _callees(calls, emit) == {CHECK_ARGUMENT, TWICE, QUOTE}
 
-
-def test_static_import_overload_picked_by_arity(calls: set[tuple[str, str]]) -> None:
     assert _callees(calls, f"{ACME}.Padder.Padder.one(int)") == {f"{UTIL_CLS}.pad(int)"}
     assert _callees(calls, f"{ACME}.Padder.Padder.two(int)") == {
         f"{UTIL_CLS}.pad(int,int)"
     }
 
-
-def test_cross_package_single_static_import_overloads(
-    calls: set[tuple[str, str]],
-) -> None:
     emitter = f"{ACME}.io.Emitter.Emitter"
     assert _callees(calls, f"{emitter}.single(Object)") == {CHECK_NOT_NULL_1}
     assert _callees(calls, f"{emitter}.singleTwo(Object)") == {CHECK_NOT_NULL_2}
     assert _callees(calls, f"{emitter}.onDemand(boolean)") == {CHECK_STATE}
 
-
-def test_cross_package_on_demand_static_import_overloads(
-    calls: set[tuple[str, str]],
-) -> None:
     only = f"{ACME}.io.OnDemandOnly.OnDemandOnly"
     assert _callees(calls, f"{only}.one(Object)") == {CHECK_NOT_NULL_1}
     assert _callees(calls, f"{only}.two(Object)") == {CHECK_NOT_NULL_2}
 
-
-def test_static_import_of_nested_class_member_binds(
-    calls: set[tuple[str, str]],
-) -> None:
     assert _callees(calls, f"{ACME}.io.NestedUser.NestedUser.use(String)") == {
         f"{ACME}.Holder.Holder.Strings.trim(String)"
     }
-
-
-def test_static_import_across_build_modules_binds(tmp_path: Path) -> None:
-    # A multi-module build (lib/src/main/java, app/src/main/java) is not a
-    # source root the import probe knows, so the import arrives unprefixed
-    # (com.lib.Checks) and must still reach the repo file of that package.
-    files = {
-        "lib/src/main/java/com/lib/Checks.java": (
-            "package com.lib;\n\n"
-            "public final class Checks {\n"
-            "  public static void require(boolean ok) {}\n"
-            "}\n"
-        ),
-        "app/src/main/java/com/app/Main.java": (
-            "package com.app;\n\n"
-            "import static com.lib.Checks.require;\n\n"
-            "public class Main {\n"
-            "  public void run() { require(true); }\n"
-            "}\n"
-        ),
-    }
-    edges = _build_calls(tmp_path / PROJECT, files)
-    caller = f"{PROJECT}.app.src.main.java.com.app.Main.Main.run()"
-    assert _callees(edges, caller) == {
-        f"{PROJECT}.lib.src.main.java.com.lib.Checks.Checks.require(boolean)"
-    }
-
-
-def test_single_static_import_shadows_on_demand(
-    calls: set[tuple[str, str]],
-) -> None:
-    assert _callees(calls, f"{ACME}.Precedence.Precedence.run()") == {
-        f"{ACME}.Second.Second.go()"
-    }
-
-
-def test_external_static_import_does_not_bind_same_file_lookalike(
-    calls: set[tuple[str, str]],
-) -> None:
-    # `Local` shares the file but is not an enclosing class, so its max /
-    # assertEquals are not in scope: the calls mean java.lang.Math.max and
-    # JUnit's assertEquals, which are not in the repo.
-    user = f"{ACME}.MathUser.MathUser"
-    assert _callees(calls, f"{user}.biggest(int,int)") == set()
-    assert _callees(calls, f"{user}.check(int)") == set()
-
-
-# --- negative: neighbouring behaviour that must not change -------------------
-
-
-def test_external_static_import_does_not_bind_first_party_lookalike_class(
-    calls: set[tuple[str, str]],
-) -> None:
-    callees = {callee for _, callee in calls}
-    assert f"{ACME}.num.Math.Math.max(int,int)" not in callees
-    assert f"{ACME}.testing.Assertions.Assertions.assertEquals(int,int)" not in callees
-
-
-def test_own_class_method_shadows_single_static_import(
-    calls: set[tuple[str, str]],
-) -> None:
-    assert _callees(calls, f"{ACME}.Shadow.Shadow.useQuote(String)") == {
-        f"{ACME}.Shadow.Shadow.quote(String)"
-    }
-
-
-def test_own_class_method_shadows_on_demand_static_import(
-    calls: set[tuple[str, str]],
-) -> None:
-    assert _callees(calls, f"{ACME}.Shadow.Shadow.useTwice(int)") == {
-        f"{ACME}.Shadow.Shadow.twice(int)"
-    }
-
-
-def test_enclosing_class_method_shadows_static_import(
-    calls: set[tuple[str, str]],
-) -> None:
-    assert _callees(calls, f"{ACME}.Outer.Outer.Inner.use(String)") == {
-        f"{ACME}.Outer.Outer.quote(String)"
-    }
-
-
-def test_inherited_method_shadows_static_import(
-    calls: set[tuple[str, str]],
-) -> None:
-    assert _callees(calls, f"{ACME}.Child.Child.use(String)") == {
-        f"{ACME}.Base.Base.quote(String)"
-    }
-
-
-def test_type_import_does_not_make_static_members_callable_bare(
-    calls: set[tuple[str, str]],
-) -> None:
-    assert _callees(calls, f"{ACME}.io.TypeImportOnly.TypeImportOnly.bare(Object)") == (
-        set()
-    )
-
-
-def test_type_on_demand_imports_do_not_make_static_members_callable_bare(
-    calls: set[tuple[str, str]],
-) -> None:
-    caller = f"{ACME}.io.PackageImportOnly.PackageImportOnly.bare(Object)"
-    assert _callees(calls, caller) == set()
-
-
-def test_qualified_static_calls_still_bind(calls: set[tuple[str, str]]) -> None:
     assert _callees(calls, f"{ACME}.Writer.Writer.qualified(String)") == {
         CHECK_ARGUMENT,
         QUOTE,
@@ -621,76 +491,86 @@ def test_qualified_static_calls_still_bind(calls: set[tuple[str, str]]) -> None:
     ) == {CHECK_NOT_NULL_1}
 
 
-def test_on_demand_static_import_skips_instance_method(
+def test_static_import_precedence_and_shadowing(
     calls: set[tuple[str, str]],
 ) -> None:
-    # InstanceM is imported first, but only StaticM.m() is static.
-    assert _callees(calls, f"{ACME}.MixedImports.MixedImports.run()") == {
-        f"{ACME}.StaticM.StaticM.m()"
+    assert _callees(calls, f"{ACME}.Precedence.Precedence.run()") == {
+        f"{ACME}.Second.Second.go()"
+    }
+    assert _callees(calls, f"{ACME}.Shadow.Shadow.useQuote(String)") == {
+        f"{ACME}.Shadow.Shadow.quote(String)"
+    }
+    assert _callees(calls, f"{ACME}.Shadow.Shadow.useTwice(int)") == {
+        f"{ACME}.Shadow.Shadow.twice(int)"
+    }
+    assert _callees(calls, f"{ACME}.Outer.Outer.Inner.use(String)") == {
+        f"{ACME}.Outer.Outer.quote(String)"
+    }
+    assert _callees(calls, f"{ACME}.Child.Child.use(String)") == {
+        f"{ACME}.Base.Base.quote(String)"
     }
 
 
-def test_on_demand_static_import_of_instance_only_class_does_not_bind(
+def test_static_import_external_type_only_and_instance_negatives(
     calls: set[tuple[str, str]],
 ) -> None:
+    # External static imports never bind same-file or first-party lookalikes.
+    user = f"{ACME}.MathUser.MathUser"
+    assert _callees(calls, f"{user}.biggest(int,int)") == set()
+    assert _callees(calls, f"{user}.check(int)") == set()
+    all_callees = {callee for _, callee in calls}
+    assert f"{ACME}.num.Math.Math.max(int,int)" not in all_callees
+    assert (
+        f"{ACME}.testing.Assertions.Assertions.assertEquals(int,int)" not in all_callees
+    )
+
+    # Plain type and package wildcard imports never make static members bare-callable.
+    assert _callees(calls, f"{ACME}.io.TypeImportOnly.TypeImportOnly.bare(Object)") == (
+        set()
+    )
+    assert (
+        _callees(calls, f"{ACME}.io.PackageImportOnly.PackageImportOnly.bare(Object)")
+        == set()
+    )
+
+    # On-demand static imports skip instance methods while binding static ones.
+    assert _callees(calls, f"{ACME}.MixedImports.MixedImports.run()") == {
+        f"{ACME}.StaticM.StaticM.m()"
+    }
     assert _callees(calls, f"{ACME}.InstanceOnlyImport.InstanceOnlyImport.run()") == (
         set()
     )
-
-
-def test_static_member_of_class_with_instance_methods_still_binds(
-    calls: set[tuple[str, str]],
-) -> None:
     assert _callees(calls, f"{ACME}.MixedImports.MixedImports.other()") == {
         f"{ACME}.InstanceM.InstanceM.s()"
     }
 
 
-def test_on_demand_static_import_picks_inherited_overload(
+def test_static_import_inherited_overloads_hiding_interfaces_and_enums(
     calls: set[tuple[str, str]],
 ) -> None:
-    user = f"{ACME}.OverUser.OverUser"
-    assert _callees(calls, f"{user}.useInt()") == {f"{ACME}.OverBase.OverBase.foo(int)"}
-
-
-def test_single_static_import_picks_inherited_overload(
-    calls: set[tuple[str, str]],
-) -> None:
-    user = f"{ACME}.OverNamedUser.OverNamedUser"
-    assert _callees(calls, f"{user}.useInt()") == {f"{ACME}.OverBase.OverBase.foo(int)"}
-
-
-def test_static_import_still_picks_declared_overload(
-    calls: set[tuple[str, str]],
-) -> None:
+    assert _callees(calls, f"{ACME}.OverUser.OverUser.useInt()") == {
+        f"{ACME}.OverBase.OverBase.foo(int)"
+    }
+    assert _callees(calls, f"{ACME}.OverNamedUser.OverNamedUser.useInt()") == {
+        f"{ACME}.OverBase.OverBase.foo(int)"
+    }
     child_foo = f"{ACME}.OverChild.OverChild.foo(String)"
     assert _callees(calls, f"{ACME}.OverUser.OverUser.useString()") == {child_foo}
     assert _callees(calls, f"{ACME}.OverNamedUser.OverNamedUser.useString()") == {
         child_foo
     }
-
-
-def test_static_import_subclass_method_hides_superclass_one(
-    calls: set[tuple[str, str]],
-) -> None:
     assert _callees(calls, f"{ACME}.OverUser.OverUser.useHidden()") == {
         f"{ACME}.OverChild.OverChild.bar(int)"
     }
-
-
-def test_static_import_binds_interface_and_enum_static_methods(
-    calls: set[tuple[str, str]],
-) -> None:
-    user = f"{ACME}.KindsUser.KindsUser"
-    assert _callees(calls, f"{user}.square(int)") == {f"{ACME}.Shapes.Shapes.area(int)"}
-    assert _callees(calls, f"{user}.color(String)") == {
+    kinds = f"{ACME}.KindsUser.KindsUser"
+    assert _callees(calls, f"{kinds}.square(int)") == {
+        f"{ACME}.Shapes.Shapes.area(int)"
+    }
+    assert _callees(calls, f"{kinds}.color(String)") == {
         f"{ACME}.Color.Color.parse(String)"
     }
 
 
-# A flat layout (no src/main/java) gives the module path no package root, so
-# the indexed suffix `foo.Foo` of com/foo/Foo.java says nothing about the
-# package: only the declared one does.
 FLAT_FOO = """package com.foo;
 
 public final class Foo {
@@ -699,81 +579,84 @@ public final class Foo {
 """
 
 
-def test_flat_layout_static_import_does_not_bind_package_suffix(
-    tmp_path: Path,
-) -> None:
-    files = {
-        "com/foo/Foo.java": FLAT_FOO,
-        "app/Main.java": (
-            "package app;\n\n"
-            "import static foo.Foo.m;\n\n"
-            "public class Main {\n"
-            "  public void run() { m(); }\n"
-            "}\n"
-        ),
-    }
-    edges = _build_calls(tmp_path / PROJECT, files)
-    assert _callees(edges, f"{PROJECT}.app.Main.Main.run()") == set()
+def test_static_import_across_build_modules_and_flat_layouts(tmp_path: Path) -> None:
+    # Multi-module build (lib/src/main/java -> app/src/main/java).
+    mod_edges = _build_calls(
+        tmp_path / "mod" / PROJECT,
+        {
+            "lib/src/main/java/com/lib/Checks.java": (
+                "package com.lib;\n\n"
+                "public final class Checks {\n"
+                "  public static void require(boolean ok) {}\n"
+                "}\n"
+            ),
+            "app/src/main/java/com/app/Main.java": (
+                "package com.app;\n\n"
+                "import static com.lib.Checks.require;\n\n"
+                "public class Main {\n"
+                "  public void run() { require(true); }\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(
+        mod_edges, f"{PROJECT}.app.src.main.java.com.app.Main.Main.run()"
+    ) == {f"{PROJECT}.lib.src.main.java.com.lib.Checks.Checks.require(boolean)"}
 
+    # Flat layout: wrong package suffix does not bind.
+    wrong_edges = _build_calls(
+        tmp_path / "flat_wrong" / PROJECT,
+        {
+            "com/foo/Foo.java": FLAT_FOO,
+            "app/Main.java": (
+                "package app;\n\n"
+                "import static foo.Foo.m;\n\n"
+                "public class Main {\n"
+                "  public void run() { m(); }\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(wrong_edges, f"{PROJECT}.app.Main.Main.run()") == set()
 
-def test_flat_layout_static_import_binds_declared_package(tmp_path: Path) -> None:
-    # The same flat layout, split into build modules: the import names the
-    # file's declared package, so it binds.
-    files = {
-        "lib/com/foo/Foo.java": FLAT_FOO,
-        "app/com/app/Main.java": (
-            "package com.app;\n\n"
-            "import static com.foo.Foo.m;\n\n"
-            "public class Main {\n"
-            "  public void run() { m(); }\n"
-            "}\n"
-        ),
-    }
-    edges = _build_calls(tmp_path / PROJECT, files)
-    assert _callees(edges, f"{PROJECT}.app.com.app.Main.Main.run()") == {
+    # Flat layout split into build modules: declared package binds.
+    right_edges = _build_calls(
+        tmp_path / "flat_right" / PROJECT,
+        {
+            "lib/com/foo/Foo.java": FLAT_FOO,
+            "app/com/app/Main.java": (
+                "package com.app;\n\n"
+                "import static com.foo.Foo.m;\n\n"
+                "public class Main {\n"
+                "  public void run() { m(); }\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _callees(right_edges, f"{PROJECT}.app.com.app.Main.Main.run()") == {
         f"{PROJECT}.lib.com.foo.Foo.Foo.m()"
     }
 
 
-# --- the recorded import state ------------------------------------------------
-
-
-def test_static_imports_recorded_apart_from_type_imports(tmp_path: Path) -> None:
+def test_static_imports_recorded_and_dropped_on_reparse(tmp_path: Path) -> None:
     parsers, queries = load_parsers()
     if cs.SupportedLanguage.JAVA not in parsers:
         pytest.skip("java parser not available")
+    java = parsers[cs.SupportedLanguage.JAVA]
     processor = ImportProcessor(tmp_path, PROJECT)
-    root = (
-        parsers[cs.SupportedLanguage.JAVA]
-        .parse(
-            b"package p;\n"
-            b"import static java.lang.Math.max;\n"
-            b"import static org.junit.Assert.*;\n"
-            b"import java.util.List;\n"
-            b"import java.util.*;\n"
-        )
-        .root_node
-    )
+    root = java.parse(
+        b"package p;\n"
+        b"import static java.lang.Math.max;\n"
+        b"import static org.junit.Assert.*;\n"
+        b"import java.util.List;\n"
+        b"import java.util.*;\n"
+    ).root_node
     processor.parse_imports(root, "repo.p.A", cs.SupportedLanguage.JAVA, queries)
     assert processor.java_static_imports["repo.p.A"] == [
         JavaStaticImport(class_path="java.lang.Math", member="max"),
         JavaStaticImport(class_path="org.junit.Assert", member=None),
     ]
 
-
-def test_reparse_drops_removed_static_imports(tmp_path: Path) -> None:
-    # A watch-mode re-parse of the same module must not keep binding bare
-    # calls through a static import the edit removed.
-    parsers, queries = load_parsers()
-    if cs.SupportedLanguage.JAVA not in parsers:
-        pytest.skip("java parser not available")
-    java = parsers[cs.SupportedLanguage.JAVA]
-    processor = ImportProcessor(tmp_path, PROJECT)
-    with_import = java.parse(b"package p;\nimport static java.lang.Math.max;\n")
-    processor.parse_imports(
-        with_import.root_node, "repo.p.A", cs.SupportedLanguage.JAVA, queries
-    )
-    assert processor.java_static_imports.get("repo.p.A")
     without_import = java.parse(b"package p;\nimport java.util.List;\n")
     processor.parse_imports(
         without_import.root_node, "repo.p.A", cs.SupportedLanguage.JAVA, queries

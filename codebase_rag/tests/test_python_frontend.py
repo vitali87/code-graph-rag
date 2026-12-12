@@ -5,6 +5,7 @@
 # heuristic; ambiguity emits no fact, never a guess.
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -66,14 +67,64 @@ def _calls_edges_for(
     }
 
 
-def test_reexport_chain_resolves_to_the_definition(tmp_path: Path) -> None:
-    files = {
-        "pkg/__init__.py": "from .impl import f\n",
-        "pkg/impl.py": "def f():\n    return 1\n",
-        "caller.py": "from pkg import f\n\n\ndef use():\n    f()\n",
-    }
-    calls = _calls_edges_for(tmp_path, files, cs.PythonFrontend.JEDI)
+_ALIASED_REEXPORT = {
+    "pkg/__init__.py": "from .impl import real_fn as f\n",
+    "pkg/impl.py": "def real_fn():\n    return 1\n",
+    "caller.py": "from pkg import f\n\n\ndef use():\n    f()\n",
+}
+
+
+def test_jedi_resolves_reexports_decorators_and_repo_local_shadow(
+    tmp_path: Path,
+) -> None:
+    # 1) Plain re-export chain resolves to the definition.
+    calls = _calls_edges_for(
+        tmp_path / "reexport",
+        {
+            "pkg/__init__.py": "from .impl import f\n",
+            "pkg/impl.py": "def f():\n    return 1\n",
+            "caller.py": "from pkg import f\n\n\ndef use():\n    f()\n",
+        },
+        cs.PythonFrontend.JEDI,
+    )
     assert ("proj.caller.use", "proj.pkg.impl.f") in calls
+
+    # 2) Aliased re-export is the JEDI vs HEURISTIC discriminator.
+    jedi_calls = _calls_edges_for(
+        tmp_path / "aliased_jedi", _ALIASED_REEXPORT, cs.PythonFrontend.JEDI
+    )
+    assert ("proj.caller.use", "proj.pkg.impl.real_fn") in jedi_calls
+    heur_calls = _calls_edges_for(
+        tmp_path / "aliased_heur", _ALIASED_REEXPORT, cs.PythonFrontend.HEURISTIC
+    )
+    assert ("proj.caller.use", "proj.pkg.impl.real_fn") not in heur_calls
+
+    # 3) Decorated callable (`@functools.wraps`) still resolves.
+    deco_calls = _calls_edges_for(
+        tmp_path / "decorated",
+        {
+            "deco.py": (
+                "import functools\n\n\ndef wrap(fn):\n"
+                "    @functools.wraps(fn)\n    def inner(*a, **k):\n"
+                "        return fn(*a, **k)\n\n    return inner\n\n\n"
+                "@wrap\ndef work():\n    return 1\n"
+            ),
+            "caller.py": "from deco import work\n\n\ndef use():\n    work()\n",
+        },
+        cs.PythonFrontend.JEDI,
+    )
+    assert ("proj.caller.use", "proj.deco.work") in deco_calls
+
+    # 4) Repo-local `os.py` shadows stdlib (script-dir precedence).
+    shadow_calls = _calls_edges_for(
+        tmp_path / "local_shadow",
+        {
+            "os.py": "def getenv(key):\n    return key\n",
+            "caller.py": 'import os\n\n\ndef use():\n    os.getenv("X")\n',
+        },
+        cs.PythonFrontend.JEDI,
+    )
+    assert ("proj.caller.use", "proj.os.getenv") in shadow_calls
 
 
 def test_stdlib_call_is_proven_external(
@@ -92,55 +143,6 @@ def test_stdlib_call_is_proven_external(
     assert not facts.resolved_call_sites
 
 
-def test_repo_local_shadow_beats_the_stdlib(tmp_path: Path) -> None:
-    # A first-party os.py next to the caller IS what `import os` binds at
-    # runtime (script-dir precedence); jedi models that, so the edge to the
-    # local module is correct, never a fabrication.
-    files = {
-        "os.py": "def getenv(key):\n    return key\n",
-        "caller.py": 'import os\n\n\ndef use():\n    os.getenv("X")\n',
-    }
-    calls = _calls_edges_for(tmp_path, files, cs.PythonFrontend.JEDI)
-    assert ("proj.caller.use", "proj.os.getenv") in calls
-
-
-def test_decorated_function_still_resolves(tmp_path: Path) -> None:
-    files = {
-        "deco.py": (
-            "import functools\n\n\ndef wrap(fn):\n"
-            "    @functools.wraps(fn)\n    def inner(*a, **k):\n"
-            "        return fn(*a, **k)\n\n    return inner\n\n\n"
-            "@wrap\ndef work():\n    return 1\n"
-        ),
-        "caller.py": "from deco import work\n\n\ndef use():\n    work()\n",
-    }
-    calls = _calls_edges_for(tmp_path, files, cs.PythonFrontend.JEDI)
-    assert ("proj.caller.use", "proj.deco.work") in calls
-
-
-_ALIASED_REEXPORT = {
-    "pkg/__init__.py": "from .impl import real_fn as f\n",
-    "pkg/impl.py": "def real_fn():\n    return 1\n",
-    "caller.py": "from pkg import f\n\n\ndef use():\n    f()\n",
-}
-
-
-def test_aliased_reexport_is_the_jedi_discriminator(tmp_path: Path) -> None:
-    # The heuristics drop an aliased re-export entirely; jedi follows the
-    # rename through __init__ to the real definition.
-    calls = _calls_edges_for(
-        tmp_path, files=_ALIASED_REEXPORT, mode=cs.PythonFrontend.JEDI
-    )
-    assert ("proj.caller.use", "proj.pkg.impl.real_fn") in calls
-
-
-def test_heuristic_mode_stays_heuristic(tmp_path: Path) -> None:
-    calls = _calls_edges_for(
-        tmp_path, files=_ALIASED_REEXPORT, mode=cs.PythonFrontend.HEURISTIC
-    )
-    assert ("proj.caller.use", "proj.pkg.impl.real_fn") not in calls
-
-
 def test_budget_exhaustion_degrades_to_heuristics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,9 +155,7 @@ def test_budget_exhaustion_degrades_to_heuristics(
     assert not facts.external_sites
 
 
-def test_call_site_walker_byte_columns_on_unicode_lines() -> None:
-    import ast
-
+def test_unicode_call_site_and_column_conversions() -> None:
     source = 'x = "café"; obj.método(1)\nfrom m import fn\nfn()\n'
     collector = _CallSite()
     collector.visit(ast.parse(source))
@@ -164,34 +164,16 @@ def test_call_site_walker_byte_columns_on_unicode_lines() -> None:
     assert ("método", 1, method_col) in sites
     assert ("fn", 3, 0) in sites
 
-
-def test_column_conversions_round_trip() -> None:
+    # Pin byte<->char column conversions both round-trip AND to absolute offsets.
     line = 'x = "café" + f("a")'
+    assert line.index("é") == 8
     for char_col in range(len(line)):
         byte_col = _char_to_byte_col(line, char_col)
         assert _byte_to_char_col(line, byte_col) == char_col
-
-
-def test_column_conversions_are_absolutely_correct() -> None:
-    """Pin the conversions to reality, not just to each other.
-
-    A round trip only proves the pair is mutually inverse, which two symmetric
-    wrongs also satisfy: replacing BOTH functions with the identity function
-    passes `test_column_conversions_round_trip` unchanged. Identity is wrong
-    here -- every column after the two-byte 'é' diverges by one -- so without an
-    absolute assertion the suite cannot tell a working conversion from no
-    conversion at all.
-    """
-    line = 'x = "café" + f("a")'
-    assert line.index("é") == 8
-
-    # Before the 'é' the two units agree, so these cannot discriminate.
     assert _char_to_byte_col(line, 8) == 8
-    # After it they must not: char 9 is the 10th byte.
     assert _char_to_byte_col(line, 9) == 10
     assert _char_to_byte_col(line, 12) == 13
     assert _char_to_byte_col(line, 15) == 16
-
     assert _byte_to_char_col(line, 10) == 9
     assert _byte_to_char_col(line, 13) == 12
     assert _byte_to_char_col(line, 16) == 15

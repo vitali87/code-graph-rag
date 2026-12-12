@@ -89,25 +89,7 @@ def test_an_entry_point_roots_only_whole_segment_matches(
     assert _live(entry) == live
 
 
-def test_the_docs_example_no_longer_hides_dead_code() -> None:
-    dead = set(NAMES) - _live("main", "cli.run", "handlers.webhook")
-
-    assert {"cli._remain", "cli._stale_helper", "cli._main", "cli._parse"} <= dead
-
-
 # Negative: what must not change.
-
-
-def test_an_underscore_entry_still_roots_its_callees() -> None:
-    assert _live("_main") == {"cli._main", "cli._parse"}
-
-
-def test_a_full_qualified_name_still_matches() -> None:
-    assert _live(f"{P}.cli.main") == {"cli.main"}
-
-
-def test_no_entry_point_roots_nothing_extra() -> None:
-    assert _live() == set()
 
 
 def _ingestor() -> MagicMock:

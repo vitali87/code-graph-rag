@@ -122,72 +122,8 @@ class TestQueryToolEndToEnd:
         assert "error" in result.summary.lower()
 
 
-class TestQueryToolWithVariousInputs:
-    async def test_query_about_functions(
-        self,
-        mock_ingestor_with_sample_data: MagicMock,
-        mock_cypher_gen_realistic: MagicMock,
-        silent_console: Console,
-    ) -> None:
-        tool = create_query_tool(
-            mock_ingestor_with_sample_data,
-            mock_cypher_gen_realistic,
-            console=silent_console,
-        )
-        result = await tool.function(
-            natural_language_query="What functions exist in the codebase?"
-        )
-        assert len(result.results) > 0
-
-    async def test_query_about_classes(
-        self,
-        mock_ingestor_with_sample_data: MagicMock,
-        mock_cypher_gen_realistic: MagicMock,
-        silent_console: Console,
-    ) -> None:
-        tool = create_query_tool(
-            mock_ingestor_with_sample_data,
-            mock_cypher_gen_realistic,
-            console=silent_console,
-        )
-        result = await tool.function(natural_language_query="Show me all classes")
-        assert len(result.results) > 0
-
-    async def test_query_with_unicode_characters(
-        self,
-        mock_ingestor_with_sample_data: MagicMock,
-        mock_cypher_gen_realistic: MagicMock,
-        silent_console: Console,
-    ) -> None:
-        tool = create_query_tool(
-            mock_ingestor_with_sample_data,
-            mock_cypher_gen_realistic,
-            console=silent_console,
-        )
-        result = await tool.function(
-            natural_language_query="Find functions with 世界 or émojis 🎉"
-        )
-        assert isinstance(result, QueryGraphData)
-
-
-class TestQueryResultStructure:
-    async def test_result_has_required_fields(
-        self,
-        mock_ingestor_with_sample_data: MagicMock,
-        mock_cypher_gen_realistic: MagicMock,
-        silent_console: Console,
-    ) -> None:
-        tool = create_query_tool(
-            mock_ingestor_with_sample_data,
-            mock_cypher_gen_realistic,
-            console=silent_console,
-        )
-        result = await tool.function(natural_language_query="Find all")
-        assert hasattr(result, "query_used")
-        assert hasattr(result, "results")
-        assert hasattr(result, "summary")
-
-    async def test_result_preserves_data_types(
+class TestQueryToolInputsAndStructure:
+    async def test_query_inputs_unicode_and_result_types(
         self,
         mock_cypher_gen_realistic: MagicMock,
         silent_console: Console,
@@ -201,7 +137,15 @@ class TestQueryResultStructure:
             mock_cypher_gen_realistic,
             console=silent_console,
         )
-        result = await tool.function(natural_language_query="Query")
-        assert result.results[0]["count"] == 42
-        assert result.results[0]["active"] is True
-        assert result.results[0]["ratio"] == 3.14
+        for prompt in (
+            "What functions exist in the codebase?",
+            "Show me all classes",
+            "Find functions with 世界 or émojis 🎉",
+        ):
+            result = await tool.function(natural_language_query=prompt)
+            assert isinstance(result, QueryGraphData)
+            assert result.query_used is not None
+            assert result.summary is not None
+            assert result.results[0]["count"] == 42
+            assert result.results[0]["active"] is True
+            assert result.results[0]["ratio"] == 3.14

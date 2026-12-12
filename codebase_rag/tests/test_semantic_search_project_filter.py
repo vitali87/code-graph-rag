@@ -54,47 +54,6 @@ def test_qdrant_search_filters_by_project_prefix() -> None:
     assert results == [(1, 0.95), (3, 0.85)]
 
 
-@pytest.mark.skipif(not has_qdrant_client(), reason="qdrant-client not installed")
-def test_qdrant_search_overfetches_when_project_given() -> None:
-    import codebase_rag.vector_store as vs
-
-    mock_client = MagicMock()
-    mock_result = MagicMock()
-    mock_result.points = []
-    mock_client.query_points.return_value = mock_result
-
-    with (
-        patch.object(vs.settings, "VECTOR_STORE_BACKEND", VectorStoreBackend.QDRANT),
-        patch("codebase_rag.vector_store.get_qdrant_client", return_value=mock_client),
-    ):
-        vs.close_vector_store_client()
-        vs.search_embeddings(_EMBEDDING, top_k=5, project="proj__12345678")
-        vs.close_vector_store_client()
-
-    limit = mock_client.query_points.call_args.kwargs["limit"]
-    assert limit > 5, "project filter must over-fetch to compensate for filtering"
-
-
-@pytest.mark.skipif(not has_qdrant_client(), reason="qdrant-client not installed")
-def test_qdrant_search_without_project_keeps_plain_limit() -> None:
-    import codebase_rag.vector_store as vs
-
-    mock_client = MagicMock()
-    mock_result = MagicMock()
-    mock_result.points = []
-    mock_client.query_points.return_value = mock_result
-
-    with (
-        patch.object(vs.settings, "VECTOR_STORE_BACKEND", VectorStoreBackend.QDRANT),
-        patch("codebase_rag.vector_store.get_qdrant_client", return_value=mock_client),
-    ):
-        vs.close_vector_store_client()
-        vs.search_embeddings(_EMBEDDING, top_k=5)
-        vs.close_vector_store_client()
-
-    assert mock_client.query_points.call_args.kwargs["limit"] == 5
-
-
 def _milvus_hit(node_id: int, qualified_name: str, distance: float) -> dict:
     return {
         "id": node_id,

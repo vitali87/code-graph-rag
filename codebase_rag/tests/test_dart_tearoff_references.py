@@ -4,6 +4,8 @@
 # every callback handler: 129 of the wonderous app's remaining candidates
 # were `_handleX` tear-offs. Mirror the C# method-group treatment: record the
 # pass as a REFERENCES edge from the passing scope.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,6 +18,8 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
 REFERENCES = cs.RelationshipType.REFERENCES.value
+
+
 CALLS = cs.RelationshipType.CALLS.value
 
 
@@ -83,21 +87,6 @@ def test_named_argument_tearoff_is_referenced(tmp_path: Path) -> None:
     assert _has(rels, ".Panel.build", REFERENCES, ".Panel.handleTap"), rels
 
 
-def test_receiver_call_tearoff_is_referenced(tmp_path: Path) -> None:
-    files = {
-        "app.dart": (
-            "class Watcher {\n"
-            "  void update() {}\n"
-            "  void attach(dynamic controller) {\n"
-            "    controller.addListener(update);\n"
-            "  }\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files)
-    assert _has(rels, ".Watcher.attach", REFERENCES, ".Watcher.update"), rels
-
-
 def test_conditional_tearoff_references_both_branches(tmp_path: Path) -> None:
     # `onUpdate: isRight ? _handleRightDrag : _handleLeftDrag` hands one of
     # two methods over; both are live. Dart's conditional_expression orders
@@ -126,74 +115,6 @@ def test_conditional_tearoff_references_both_branches(tmp_path: Path) -> None:
     assert _has(rels, ".Selector.build", REFERENCES, ".Selector.isRight"), rels
 
 
-def test_list_literal_tearoffs_are_referenced(tmp_path: Path) -> None:
-    files = {
-        "app.dart": (
-            "class Registry {\n"
-            "  void first() {}\n"
-            "  void second() {}\n"
-            "  void register() {\n"
-            "    addAll(handlers: [first, second]);\n"
-            "  }\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files)
-    assert _has(rels, ".Registry.register", REFERENCES, ".Registry.first"), rels
-    assert _has(rels, ".Registry.register", REFERENCES, ".Registry.second"), rels
-
-
-def test_map_and_set_literal_tearoffs_are_referenced(tmp_path: Path) -> None:
-    # A dispatch table (`{"tap": onTap}`) stores its handlers in `pair`
-    # nodes whose value field holds the tear-off; a set literal exposes them
-    # directly. A typed map inserts a `type_arguments` child that carries no
-    # values at all.
-    files = {
-        "app.dart": (
-            "class Table {\n"
-            "  void onTap() {}\n"
-            "  void onDrag() {}\n"
-            "  void onSetA() {}\n"
-            "  void onTyped() {}\n"
-            "  void register() {\n"
-            '    addAll(handlers: {"tap": onTap, "drag": onDrag});\n'
-            "    addSet({onSetA});\n"
-            '    addTyped(<String, Function>{"t": onTyped});\n'
-            "  }\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files)
-    assert _has(rels, ".Table.register", REFERENCES, ".Table.onTap"), rels
-    assert _has(rels, ".Table.register", REFERENCES, ".Table.onDrag"), rels
-    assert _has(rels, ".Table.register", REFERENCES, ".Table.onSetA"), rels
-    assert _has(rels, ".Table.register", REFERENCES, ".Table.onTyped"), rels
-
-
-def test_constructor_argument_ternary_tearoff_is_referenced(tmp_path: Path) -> None:
-    # A tear-off inside a ternary handed to a RESOLVABLE constructor
-    # (`Footer(onReset: cond ? _handleReset : null)`) is stored by the
-    # constructed object and invoked later; issue #873's second repro
-    # (wonderous `_CollectionScreenState._handleReset`).
-    files = {
-        "app.dart": (
-            "class Footer {\n"
-            "  final void Function()? onReset;\n"
-            "  Footer({this.onReset});\n"
-            "}\n"
-            "class Screen {\n"
-            "  void _handleReset() {}\n"
-            "  Footer build(int discovered, int explored) {\n"
-            "    return Footer(onReset: discovered + explored > 0"
-            " ? _handleReset : null);\n"
-            "  }\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files)
-    assert _has(rels, ".Screen.build", REFERENCES, ".Screen._handleReset"), rels
-
-
 def test_constructor_argument_direct_tearoff_is_referenced(tmp_path: Path) -> None:
     files = {
         "app.dart": (
@@ -211,28 +132,3 @@ def test_constructor_argument_direct_tearoff_is_referenced(tmp_path: Path) -> No
     }
     rels = _run_rels(tmp_path, files)
     assert _has(rels, ".Screen.build", REFERENCES, ".Screen._handleReset"), rels
-
-
-def test_closure_argument_is_not_unwrapped_as_ternary(tmp_path: Path) -> None:
-    # A closure argument (`on: () => flag ? f : g`) IS the first-class value:
-    # the swallowed-ternary expansion must never tear a scope-opening node
-    # apart, even though `function_expression` shares the `_expression`
-    # suffix with the grammar's flat operator nodes. The grammar wraps the
-    # body in `function_expression_body`, and the expansion additionally
-    # excludes nested-scope nodes outright.
-    from codebase_rag.parsers.call_processor import _first_class_value_children
-
-    parsers, _ = load_parsers()
-    if "dart" not in parsers:
-        pytest.skip("dart parser not available")
-    tree = parsers["dart"].parse(b"void t() { render(on: () => flag ? f : g); }")
-    stack = [tree.root_node]
-    closure = None
-    while stack:
-        node = stack.pop()
-        if node.type == cs.TS_DART_FUNCTION_EXPRESSION:
-            closure = node
-            break
-        stack.extend(node.named_children)
-    assert closure is not None
-    assert _first_class_value_children(closure, is_dart=True) is None

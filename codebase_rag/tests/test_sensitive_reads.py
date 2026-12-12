@@ -1,10 +1,4 @@
-"""Issue #3457: no approval-free read hands a credential file to the model.
-
-`read_file`, confined shell reads and MCP `read_file` all ran without
-approval, and whatever they returned went to the model provider. An
-instruction planted in the repository could ask for `.env` as easily as for
-source.
-"""
+"""Issue #3457: no approval-free read hands a credential file to the model."""
 
 from __future__ import annotations
 
@@ -37,9 +31,14 @@ SECRET = "sk-live-0123456789abcdef0123456789abcdef"
 DENIAL = "denied: nobody to approve"
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
+def _ctx(approved: bool) -> MagicMock:
+    ctx = MagicMock()
+    ctx.tool_call_approved = approved
+    return ctx
+
+
+def test_sensitive_path_classification_symlinks_and_nul_bytes(tmp_path: Path) -> None:
+    for sensitive in (
         ".env",
         "app/.env.local",
         ".env.production",
@@ -61,15 +60,12 @@ DENIAL = "denied: nobody to approve"
         "infra/terraform.tfstate",
         "infra/terraform.tfstate.backup",
         "CERTS/SERVER.PEM",
-    ],
-)
-def test_credential_stores_are_sensitive(path: str) -> None:
-    assert is_sensitive_path(Path(path))
+        ".ssh",
+        "home/.gnupg",
+    ):
+        assert is_sensitive_path(Path(sensitive)), sensitive
 
-
-@pytest.mark.parametrize(
-    "path",
-    [
+    for ordinary in (
         ".env.example",
         ".env.sample",
         ".env.template",
@@ -81,61 +77,40 @@ def test_credential_stores_are_sensitive(path: str) -> None:
         "README.md",
         "docs/environment.md",
         "credentials",
-    ],
-)
-def test_ordinary_files_are_not_sensitive(path: str) -> None:
-    assert not is_sensitive_path(Path(path))
+    ):
+        assert not is_sensitive_path(Path(ordinary)), ordinary
 
-
-@pytest.mark.parametrize(
-    "command",
-    ["uniq \x00\x00\x00\x00\x00\x00\x00\x13lo", "rg \x00\x00env \x00\x00 -rg -he +"],
-)
-def test_a_nul_byte_path_gets_a_verdict_not_an_exception(
-    tmp_path: Path, command: str
-) -> None:
-    # No file name can hold a NUL, and resolving one raises ValueError. The
-    # gate must still answer (the shell-command fuzzer found both inputs).
-    assert is_sensitive_path(tmp_path / "a\x00b") is False
-    _noninteractive_denial(command, tmp_path)
-
-
-def test_a_symlink_is_judged_by_its_target(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
     os.symlink(tmp_path / ".env", tmp_path / "notes.txt")
-
     assert is_sensitive_path(tmp_path / "notes.txt")
 
-
-def _ctx(approved: bool) -> MagicMock:
-    ctx = MagicMock()
-    ctx.tool_call_approved = approved
-    return ctx
-
-
-class TestReadFileTool:
-    async def test_a_credential_file_waits_for_approval(self, tmp_path: Path) -> None:
-        (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
-        tool = create_file_reader_tool(FileReader(str(tmp_path)))
-        ctx = _ctx(approved=False)
-
-        with pytest.raises(ApprovalRequired):
-            await tool.function(ctx, file_path=".env")
-
-    async def test_an_approved_read_returns_the_file(self, tmp_path: Path) -> None:
-        (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
-        tool = create_file_reader_tool(FileReader(str(tmp_path)))
-
-        assert SECRET in await tool.function(_ctx(approved=True), file_path=".env")
-
-    async def test_source_needs_no_approval(self, tmp_path: Path) -> None:
-        (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
-        tool = create_file_reader_tool(FileReader(str(tmp_path)))
-
-        assert "print" in await tool.function(_ctx(approved=False), file_path="app.py")
+    assert is_sensitive_path(tmp_path / "a\x00b") is False
+    for nul_cmd in (
+        "uniq \x00\x00\x00\x00\x00\x00\x00\x13lo",
+        "rg \x00\x00env \x00\x00 -rg -he +",
+    ):
+        _noninteractive_denial(nul_cmd, tmp_path)
 
 
-def _reading_agent(root: Path) -> Agent[None, str | DeferredToolRequests]:
+async def test_read_file_tool_gates_credentials_and_allows_source(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    tool = create_file_reader_tool(FileReader(str(tmp_path)))
+
+    _arg_1 = _ctx(approved=False)
+    with pytest.raises(ApprovalRequired):
+        await tool.function(_arg_1, file_path=".env")
+    assert SECRET in await tool.function(_ctx(approved=True), file_path=".env")
+    assert "print" in await tool.function(_ctx(approved=False), file_path="app.py")
+
+
+async def test_agent_noninteractive_run_enforces_denial_and_approval(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
+
     def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         returns = [
             str(part.content)
@@ -149,39 +124,23 @@ def _reading_agent(root: Path) -> Agent[None, str | DeferredToolRequests]:
             parts=[ToolCallPart("read_file", {"file_path": ".env"}, tool_call_id="c1")]
         )
 
-    return Agent[None, str | DeferredToolRequests](
+    agent = Agent[None, str | DeferredToolRequests](
         FunctionModel(model),
-        tools=[create_file_reader_tool(FileReader(str(root)))],
+        tools=[create_file_reader_tool(FileReader(str(tmp_path)))],
         output_type=[str, DeferredToolRequests],
     )
+    denied = await run_to_text_answer(agent, "show .env", approve=False, denial=DENIAL)
+    assert SECRET not in denied
+    assert DENIAL in denied
+
+    allowed = await run_to_text_answer(agent, "show .env", approve=True, denial=DENIAL)
+    assert SECRET in allowed
 
 
-class TestRunsWithNobodyToAsk:
-    """`cgr ask` and MCP `ask_agent` settle approvals without an operator."""
-
-    async def test_a_denied_run_never_sees_the_secret(self, tmp_path: Path) -> None:
-        (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
-
-        answer = await run_to_text_answer(
-            _reading_agent(tmp_path), "show .env", approve=False, denial=DENIAL
-        )
-
-        assert SECRET not in answer
-        assert DENIAL in answer
-
-    async def test_an_approving_run_reads_it(self, tmp_path: Path) -> None:
-        (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
-
-        answer = await run_to_text_answer(
-            _reading_agent(tmp_path), "show .env", approve=True, denial=DENIAL
-        )
-
-        assert SECRET in answer
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
+def test_shell_confinement_blocks_credential_reads_and_allows_metadata(
+    tmp_path: Path,
+) -> None:
+    for blocked in (
         "cat .env",
         "head -n 3 .env.local",
         "tail -- keys/id_rsa",
@@ -194,18 +153,11 @@ class TestRunsWithNobodyToAsk:
         "rg -. KEY",
         "rg --unrestricted KEY",
         "cat README.md | rg -n KEY .npmrc",
-    ],
-)
-def test_a_shell_read_of_a_credential_file_is_not_confined(
-    command: str, tmp_path: Path
-) -> None:
-    assert _noninteractive_denial(command, tmp_path) is not None
-    assert not _is_confined_read(command, tmp_path)
+    ):
+        assert _noninteractive_denial(blocked, tmp_path) is not None, blocked
+        assert not _is_confined_read(blocked, tmp_path), blocked
 
-
-@pytest.mark.parametrize(
-    "command",
-    [
+    for allowed in (
         "cat README.md",
         "head -n 5 .env.example",
         "rg .env src",
@@ -213,169 +165,98 @@ def test_a_shell_read_of_a_credential_file_is_not_confined(
         "ls .env",
         "find . -name .env",
         "wc -l .env",
-    ],
-)
-def test_reads_that_print_no_credential_file_stay_confined(
-    command: str, tmp_path: Path
+    ):
+        assert _noninteractive_denial(allowed, tmp_path) is None, allowed
+        assert _is_confined_read(allowed, tmp_path), allowed
+
+
+def test_mcp_read_file_refuses_credentials_unless_setting_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _noninteractive_denial(command, tmp_path) is None
-    assert _is_confined_read(command, tmp_path)
-
-
-@pytest.fixture
-def registry(tmp_path: Path) -> MCPToolsRegistry:
     (tmp_path / ".env").write_text(f"KEY={SECRET}\n", encoding="utf-8")
     (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
-    return MCPToolsRegistry(
+    registry = MCPToolsRegistry(
         project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
     )
 
+    for kwargs in ({}, {"offset": 0, "limit": 5}):
+        result = asyncio.run(registry.read_file(".env", **kwargs))
+        assert SECRET not in result
+        assert "CGR_ALLOW_SENSITIVE_READS" in result
+    assert "print" in asyncio.run(registry.read_file("app.py"))
 
-class TestMcpReadFile:
-    def test_a_credential_file_is_refused(self, registry: MCPToolsRegistry) -> None:
-        for kwargs in ({}, {"offset": 0, "limit": 5}):
-            result = asyncio.run(registry.read_file(".env", **kwargs))
-
-            assert SECRET not in result
-            assert "CGR_ALLOW_SENSITIVE_READS" in result
-
-    def test_the_setting_serves_it(
-        self, registry: MCPToolsRegistry, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", True)
-
-        assert SECRET in asyncio.run(registry.read_file(".env"))
-
-    def test_source_is_served(self, registry: MCPToolsRegistry) -> None:
-        assert "print" in asyncio.run(registry.read_file("app.py"))
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", True)
+    assert SECRET in asyncio.run(registry.read_file(".env"))
 
 
 @pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
-class TestRecursiveRipgrep:
-    """A ripgrep given no path, or a directory, searches every file below it
-    that is neither hidden nor ignored (Codex review on PR #3471)."""
-
-    @pytest.fixture
-    def tree(self, tmp_path: Path) -> Path:
-        (tmp_path / "certs").mkdir()
-        (tmp_path / "certs" / "server.pem").write_text(f"KEY={SECRET}\n")
-        (tmp_path / "src").mkdir()
-        (tmp_path / "src" / "app.py").write_text("print('hi')\n")
-        return tmp_path
-
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "rg KEY",
-            "rg KEY certs",
-            "rg -n '' certs/",
-            "rg -i KEY .",
-            "rg -g='*.pem' KEY",
-            "rg -ig='*.pem' KEY",
-            "rg --glob='*.pem' KEY",
-        ],
-    )
-    def test_a_search_that_reaches_a_credential_file_is_not_confined(
-        self, tree: Path, command: str
-    ) -> None:
-        assert _noninteractive_denial(command, tree) is not None
-
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "rg KEY src",
-            "rg -g '*.py' KEY",
-            "rg -t py KEY",
-            "rg --files",
-            "rg -g '=*.pem' KEY",
-            "rg --no-heading -n KEY src",
-        ],
-    )
-    def test_a_search_that_leaves_it_out_stays_confined(
-        self, tree: Path, command: str
-    ) -> None:
-        assert _noninteractive_denial(command, tree) is None
-
-    def test_an_ignored_credential_file_is_not_searched(self, tree: Path) -> None:
-        (tree / ".ignore").write_text("*.pem\n")
-
-        assert _noninteractive_denial("rg KEY", tree) is None
-
-    @pytest.mark.parametrize(
-        "command",
-        [
-            "rg --no-ignore KEY .",
-            "rg --no-ignore-dot KEY",
-            "rg --no-ignore-vcs KEY",
-            "rg --no-ignore-files KEY src",
-        ],
-    )
-    def test_a_switch_that_unignores_files_is_not_confined(
-        self, tree: Path, command: str
-    ) -> None:
-        """The file list cannot vouch for files an ignore rule hid from it
-        (CodeRabbit review on PR #3471)."""
-        (tree / ".ignore").write_text("*.pem\n")
-
-        assert _noninteractive_denial(command, tree) is not None
-
-    @pytest.mark.parametrize(
-        ("config", "command"),
-        [
-            ("--glob=!*.pem", "rg --no-config KEY"),
-            (
-                "--glob-case-insensitive\n--glob=!*.PEM",
-                "rg --no-glob-case-insensitive KEY",
-            ),
-        ],
-    )
-    def test_a_switch_that_undoes_the_ripgrep_config_reaches_the_file_list(
-        self, tree: Path, monkeypatch: pytest.MonkeyPatch, config: str, command: str
-    ) -> None:
-        """The file list reads the same ripgrep config as the search, so a
-        switch that overrides the config must reach it too (CodeRabbit review
-        on PR #3471)."""
-        (tree / "ripgreprc").write_text(f"{config}\n")
-        monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(tree / "ripgreprc"))
-
-        assert _noninteractive_denial("rg KEY", tree) is None
-        assert _noninteractive_denial(command, tree) is not None
-
-    def test_without_ripgrep_nothing_is_read(
-        self, tree: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        real_which = shutil.which
-        monkeypatch.setattr(
-            shutil,
-            "which",
-            lambda name, *a, **k: None if name == "rg" else real_which(name, *a, **k),
-        )
-
-        assert _noninteractive_denial("rg KEY", tree) is None
-
-
-def test_a_credential_directory_named_itself_is_sensitive() -> None:
-    assert is_sensitive_path(Path(".ssh"))
-    assert is_sensitive_path(Path("home/.gnupg"))
-
-
-@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
-def test_a_search_of_a_named_hidden_credential_directory_is_not_confined(
-    tmp_path: Path,
+def test_recursive_ripgrep_confinement_ignores_and_config_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ripgrep searches a hidden directory it is given by name (Greptile
-    review on PR #3471)."""
+    (tmp_path / "certs").mkdir()
+    (tmp_path / "certs" / "server.pem").write_text(f"KEY={SECRET}\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("print('hi')\n")
     (tmp_path / ".ssh").mkdir()
     (tmp_path / ".ssh" / "id_rsa").write_text(f"{SECRET}\n")
 
-    assert _noninteractive_denial("rg -e . .ssh", tmp_path) is not None
+    for blocked in (
+        "rg KEY",
+        "rg KEY certs",
+        "rg -n '' certs/",
+        "rg -i KEY .",
+        "rg -g='*.pem' KEY",
+        "rg -ig='*.pem' KEY",
+        "rg --glob='*.pem' KEY",
+        "rg -e . .ssh",
+    ):
+        assert _noninteractive_denial(blocked, tmp_path) is not None, blocked
+
+    for allowed in (
+        "rg KEY src",
+        "rg -g '*.py' KEY",
+        "rg -t py KEY",
+        "rg --files",
+        "rg -g '=*.pem' KEY",
+        "rg --no-heading -n KEY src",
+    ):
+        assert _noninteractive_denial(allowed, tmp_path) is None, allowed
+
+    # Ignore rules and un-ignore flags.
+    (tmp_path / ".ignore").write_text("*.pem\n")
+    assert _noninteractive_denial("rg KEY", tmp_path) is None
+    for unignore in (
+        "rg --no-ignore KEY .",
+        "rg --no-ignore-dot KEY",
+        "rg --no-ignore-vcs KEY",
+        "rg --no-ignore-files KEY src",
+    ):
+        assert _noninteractive_denial(unignore, tmp_path) is not None, unignore
+    (tmp_path / ".ignore").unlink()
+
+    # RIPGREP_CONFIG_PATH overrides.
+    for config, override_cmd in (
+        ("--glob=!*.pem", "rg --no-config KEY"),
+        ("--glob-case-insensitive\n--glob=!*.PEM", "rg --no-glob-case-insensitive KEY"),
+    ):
+        (tmp_path / "ripgreprc").write_text(f"{config}\n")
+        monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(tmp_path / "ripgreprc"))
+        assert _noninteractive_denial("rg KEY", tmp_path) is None
+        assert _noninteractive_denial(override_cmd, tmp_path) is not None
+
+    monkeypatch.delenv("RIPGREP_CONFIG_PATH", raising=False)
+    real_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *a, **k: None if name == "rg" else real_which(name, *a, **k),
+    )
+    assert _noninteractive_denial("rg KEY", tmp_path) is None
 
 
-def test_the_approval_prompt_shows_the_path_as_written(
+def test_approval_prompt_renders_markup_path_literally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The model chooses the path, so markup in it must not hide part of what
-    the operator approves (CodeRabbit review on PR #3471)."""
     from rich.console import Console
 
     from codebase_rag import main
@@ -389,7 +270,5 @@ def test_the_approval_prompt_shows_the_path_as_written(
     )
     names = ConfirmationToolNames("replace_code", "create_file", "shell", "sg")
     path = "notes[/][conceal]/../.env"
-
     main._display_tool_call_diff("read_file", {"file_path": path}, names)
-
     assert path in buffer.getvalue()

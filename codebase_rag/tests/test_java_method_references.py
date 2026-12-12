@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import create_and_run_updater
 from codebase_rag.types_defs import PropertyDict
@@ -101,34 +99,14 @@ def _all_outgoing(
 # --- the forms of a method reference ---------------------------------------------
 
 
-def test_static_method_reference_references_the_method(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    edges = _index(temp_repo, mock_ingestor, {"Joiner.java": _JOINER})
-    refs = _targets(edges, "REFERENCES", ".Joiner.shout(List<String>)")
-    assert _ends(refs, ".Joiner.upper(String)"), refs
-    assert refs[_ends(refs, ".Joiner.upper(String)")[0]] == cs.EdgeResolution.EXACT
-    # A reference hands the method over; it does not invoke it here.
-    calls = _targets(edges, "CALLS", ".Joiner.shout(List<String>)")
-    assert not _ends(calls, ".upper(String)"), calls
-
-
-def test_unbound_receiver_references_the_instance_methods(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    edges = _index(temp_repo, mock_ingestor, {"Joiner.java": _JOINER})
-    refs = _targets(edges, "REFERENCES", ".Joiner.joining()")
-    for member in (".Acc.add(String)", ".Acc.merge(Acc)", ".Acc.finish()"):
-        assert _ends(refs, member), (member, refs)
-
-
-def test_bound_receiver_references_the_receivers_method(
+def test_method_reference_forms_static_unbound_bound_this_super_and_expressions(
     temp_repo: Path, mock_ingestor
 ) -> None:
     edges = _index(
         temp_repo,
         mock_ingestor,
         {
+            "Joiner.java": _JOINER,
             "Sink.java": "public class Sink {\n  void accept(String s) { }\n}\n",
             "User.java": (
                 "import java.util.List;\n"
@@ -142,27 +120,7 @@ def test_bound_receiver_references_the_receivers_method(
                 "  void viaField(List<String> xs) { xs.forEach(this.field::accept); }\n"
                 "}\n"
             ),
-        },
-    )
-    for caller in (
-        ".User.viaParam(List<String>,Sink)",
-        ".User.viaLocal(List<String>)",
-        ".User.viaField(List<String>)",
-    ):
-        refs = _targets(edges, "REFERENCES", caller)
-        assert _ends(refs, ".Sink.accept(String)"), (caller, refs)
-
-
-def test_this_and_super_references_bind_the_right_class(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Base.java": (
-                "public class Base {\n  String fmt(String s) { return s; }\n}\n"
-            ),
+            "Base.java": "public class Base {\n  String fmt(String s) { return s; }\n}\n",
             "Child.java": (
                 "import java.util.List;\n"
                 "public class Child extends Base {\n"
@@ -171,84 +129,6 @@ def test_this_and_super_references_bind_the_right_class(
                 "  void parent(List<String> xs) { xs.stream().map(super::fmt); }\n"
                 "}\n"
             ),
-        },
-    )
-    mine = _targets(edges, "REFERENCES", ".Child.mine(List<String>)")
-    assert _ends(mine, ".Child.fmt(String)"), mine
-    assert not _ends(mine, ".Base.fmt(String)"), mine
-    parent = _targets(edges, "REFERENCES", ".Child.parent(List<String>)")
-    assert _ends(parent, ".Base.fmt(String)"), parent
-    # `super::fmt` names the parent's method, never the override beside it.
-    assert not _ends(parent, ".Child.fmt(String)"), parent
-
-
-def test_constructor_reference_instantiates_and_references_every_constructor(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    # The functional interface that would pick one constructor is not known to
-    # the parser, so every declared constructor is referenced, as `overload`.
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Box.java": "public class Box {\n  Box() { }\n  Box(int n) { }\n}\n",
-            "User.java": (
-                "import java.util.function.Supplier;\n"
-                "public class User {\n"
-                "  Supplier<Box> make() { return Box::new; }\n"
-                "}\n"
-            ),
-        },
-    )
-    insts = _targets(edges, "INSTANTIATES", ".User.make()")
-    assert _ends(insts, ".Box"), insts
-    refs = _targets(edges, "REFERENCES", ".User.make()")
-    ctors = {t: r for t, r in refs.items() if t.rsplit(".", 1)[-1].startswith("Box(")}
-    assert {t.rsplit(".", 1)[-1] for t in ctors} == {"Box()", "Box(int)"}, refs
-    assert set(ctors.values()) == {cs.EdgeResolution.OVERLOAD}, ctors
-    # No constructor runs at the reference site.
-    assert not _targets(edges, "CALLS", ".User.make()"), edges
-
-
-def test_generic_and_nested_constructor_references(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Outer.java": (
-                "public class Outer {\n"
-                "  static class Inner { Inner() { } }\n"
-                "  static class Cell<T> { Cell() { } }\n"
-                "}\n"
-            ),
-            "User.java": (
-                "import java.util.function.Supplier;\n"
-                "public class User {\n"
-                "  Supplier<Outer.Inner> nested() { return Outer.Inner::new; }\n"
-                "  Supplier<Outer.Cell<String>> generic() {\n"
-                "    return Outer.Cell<String>::new;\n"
-                "  }\n"
-                "}\n"
-            ),
-        },
-    )
-    assert _ends(_targets(edges, "INSTANTIATES", ".User.nested()"), ".Outer.Inner")
-    assert _ends(
-        _targets(edges, "REFERENCES", ".User.nested()"), ".Outer.Inner.Inner()"
-    )
-    assert _ends(_targets(edges, "INSTANTIATES", ".User.generic()"), ".Outer.Cell")
-    assert _ends(_targets(edges, "REFERENCES", ".User.generic()"), ".Outer.Cell.Cell()")
-
-
-def test_expression_receivers_are_typed_like_call_receivers(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
             "Svc.java": (
                 "import java.util.List;\n"
                 "public class Svc {\n"
@@ -257,16 +137,47 @@ def test_expression_receivers_are_typed_like_call_receivers(
                 "  int inst(String s) { return 2; }\n"
                 "  void chained(List<String> xs) { xs.stream().map(make()::inst); }\n"
                 "  void created(List<String> xs) { xs.stream().map(new Svc()::inst); }\n"
-                "  void cast(Object o, List<String> xs) {\n"
-                "    xs.stream().map(((Svc) o)::inst);\n"
-                "  }\n"
-                "  void typeArgs(List<String> xs) {\n"
-                "    xs.stream().map(Svc::<String>helper);\n"
-                "  }\n"
+                "  void cast(Object o, List<String> xs) { xs.stream().map(((Svc) o)::inst); }\n"
+                "  void typeArgs(List<String> xs) { xs.stream().map(Svc::<String>helper); }\n"
                 "}\n"
             ),
         },
     )
+    # Static reference emits REFERENCES (exact), not CALLS.
+    shout_refs = _targets(edges, "REFERENCES", ".Joiner.shout(List<String>)")
+    assert _ends(shout_refs, ".Joiner.upper(String)"), shout_refs
+    assert (
+        shout_refs[_ends(shout_refs, ".Joiner.upper(String)")[0]]
+        == cs.EdgeResolution.EXACT
+    )
+    assert not _ends(
+        _targets(edges, "CALLS", ".Joiner.shout(List<String>)"), ".upper(String)"
+    )
+
+    # Unbound receiver references instance methods.
+    join_refs = _targets(edges, "REFERENCES", ".Joiner.joining()")
+    for member in (".Acc.add(String)", ".Acc.merge(Acc)", ".Acc.finish()"):
+        assert _ends(join_refs, member), (member, join_refs)
+
+    # Bound receivers (param, local, field).
+    for caller in (
+        ".User.viaParam(List<String>,Sink)",
+        ".User.viaLocal(List<String>)",
+        ".User.viaField(List<String>)",
+    ):
+        assert _ends(_targets(edges, "REFERENCES", caller), ".Sink.accept(String)"), (
+            caller
+        )
+
+    # this:: vs super::.
+    mine = _targets(edges, "REFERENCES", ".Child.mine(List<String>)")
+    assert _ends(mine, ".Child.fmt(String)")
+    assert not _ends(mine, ".Base.fmt(String)")
+    parent = _targets(edges, "REFERENCES", ".Child.parent(List<String>)")
+    assert _ends(parent, ".Base.fmt(String)")
+    assert not _ends(parent, ".Child.fmt(String)")
+
+    # Expression receivers (chained, new, cast, explicit type args).
     for caller, target in (
         (".Svc.chained(List<String>)", ".Svc.inst(String)"),
         (".Svc.created(List<String>)", ".Svc.inst(String)"),
@@ -276,11 +187,57 @@ def test_expression_receivers_are_typed_like_call_receivers(
         assert _ends(_targets(edges, "REFERENCES", caller), target), (caller, edges)
 
 
-def test_reference_is_owned_by_the_scope_a_call_there_would_be(
+def test_constructor_references_overloaded_generic_nested_and_array(
     temp_repo: Path, mock_ingestor
 ) -> None:
-    # A lambda is no caller of its own, so its reference belongs to the method
-    # around it; an anonymous class's method is one, and keeps its reference.
+    edges = _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "Box.java": "public class Box {\n  Box() { }\n  Box(int n) { }\n}\n",
+            "Outer.java": (
+                "public class Outer {\n"
+                "  static class Inner { Inner() { } }\n"
+                "  static class Cell<T> { Cell() { } }\n"
+                "}\n"
+            ),
+            "User.java": (
+                "import java.util.function.IntFunction;\n"
+                "import java.util.function.Supplier;\n"
+                "public class User {\n"
+                "  Supplier<Box> make() { return Box::new; }\n"
+                "  Supplier<Outer.Inner> nested() { return Outer.Inner::new; }\n"
+                "  Supplier<Outer.Cell<String>> generic() { return Outer.Cell<String>::new; }\n"
+                "  Object primArr() { IntFunction<Object> f = int[]::new; return f; }\n"
+                "  Object refArr() { IntFunction<Object> f = Box[]::new; return f; }\n"
+                "}\n"
+            ),
+        },
+    )
+    assert _ends(_targets(edges, "INSTANTIATES", ".User.make()"), ".Box")
+    make_refs = _targets(edges, "REFERENCES", ".User.make()")
+    ctors = {
+        t: r for t, r in make_refs.items() if t.rsplit(".", 1)[-1].startswith("Box(")
+    }
+    assert {t.rsplit(".", 1)[-1] for t in ctors} == {"Box()", "Box(int)"}, make_refs
+    assert set(ctors.values()) == {cs.EdgeResolution.OVERLOAD}, ctors
+    assert not _targets(edges, "CALLS", ".User.make()")
+
+    assert _ends(_targets(edges, "INSTANTIATES", ".User.nested()"), ".Outer.Inner")
+    assert _ends(
+        _targets(edges, "REFERENCES", ".User.nested()"), ".Outer.Inner.Inner()"
+    )
+    assert _ends(_targets(edges, "INSTANTIATES", ".User.generic()"), ".Outer.Cell")
+    assert _ends(_targets(edges, "REFERENCES", ".User.generic()"), ".Outer.Cell.Cell()")
+
+    # Array constructor references emit no edges.
+    assert not _all_outgoing(edges, ".User.primArr()")
+    assert not _all_outgoing(edges, ".User.refArr()")
+
+
+def test_method_reference_scope_ownership_and_field_initializers(
+    temp_repo: Path, mock_ingestor
+) -> None:
     edges = _index(
         temp_repo,
         mock_ingestor,
@@ -289,11 +246,11 @@ def test_reference_is_owned_by_the_scope_a_call_there_would_be(
                 "import java.util.List;\n"
                 "import java.util.function.Function;\n"
                 "public class Own {\n"
+                "  static final Function<String, String> F = Own::trim;\n"
+                "  static String trim(String s) { return s.trim(); }\n"
                 "  static int a(String s) { return 1; }\n"
                 "  static int b(String s) { return 2; }\n"
-                "  void lambda(List<String> xs) {\n"
-                "    xs.forEach(x -> xs.stream().map(Own::a));\n"
-                "  }\n"
+                "  void lambda(List<String> xs) { xs.forEach(x -> xs.stream().map(Own::a)); }\n"
                 "  Runnable anon() {\n"
                 "    return new Runnable() {\n"
                 "      public void run() { Function<String, Integer> f = Own::b; }\n"
@@ -308,9 +265,14 @@ def test_reference_is_owned_by_the_scope_a_call_there_would_be(
     )
     assert _ends(_targets(edges, "REFERENCES", ".Own.anon.run"), ".Own.b(String)")
     assert not _ends(_targets(edges, "REFERENCES", ".Own.anon()"), ".Own.b(String)")
+    assert {
+        dst
+        for rel, _, dst, _ in edges
+        if rel == cs.RelationshipType.REFERENCES and dst.endswith(".trim(String)")
+    }
 
 
-def test_overloaded_method_reference_references_each_overload(
+def test_overloaded_and_inherited_method_references(
     temp_repo: Path, mock_ingestor
 ) -> None:
     edges = _index(
@@ -323,34 +285,7 @@ def test_overloaded_method_reference_references_each_overload(
                 "  static String of(String s) { return s; }\n"
                 "}\n"
             ),
-            "User.java": (
-                "import java.util.function.Function;\n"
-                "public class User {\n"
-                "  Function<String, String> pick() { return Fmt::of; }\n"
-                "}\n"
-            ),
-        },
-    )
-    refs = _targets(edges, "REFERENCES", ".User.pick()")
-    overloads = {t: r for t, r in refs.items() if ".Fmt.of(" in t}
-    assert {t.rsplit(".", 1)[-1] for t in overloads} == {"of(int)", "of(String)"}
-    assert set(overloads.values()) == {cs.EdgeResolution.OVERLOAD}, overloads
-
-
-def test_inherited_overloads_are_referenced_but_overridden_ones_are_not(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    # `Leaf::of` may denote the overload `Leaf` declares or one it inherits;
-    # the lookup stops at the first class declaring any `of`, so the parent's
-    # other overload must still be referenced. An overridden parent overload
-    # is not what the reference denotes and stays unreferenced.
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Root.java": (
-                'public class Root {\n  String of(long n) { return ""; }\n}\n'
-            ),
+            "Root.java": 'public class Root {\n  String of(long n) { return ""; }\n}\n',
             "Base.java": (
                 "public class Base extends Root {\n"
                 '  String of(int n) { return ""; }\n'
@@ -364,45 +299,35 @@ def test_inherited_overloads_are_referenced_but_overridden_ones_are_not(
             ),
             "User.java": (
                 "import java.util.function.BiFunction;\n"
+                "import java.util.function.Function;\n"
                 "public class User {\n"
-                "  BiFunction<Leaf, String, String> pick() { return Leaf::of; }\n"
+                "  Function<String, String> pickFmt() { return Fmt::of; }\n"
+                "  BiFunction<Leaf, String, String> pickLeaf() { return Leaf::of; }\n"
                 "}\n"
             ),
         },
     )
-    refs = _targets(edges, "REFERENCES", ".User.pick()")
-    overloads = {t.rsplit(".", 2)[-2] + "." + t.rsplit(".", 1)[-1] for t in refs}
-    assert overloads == {"Leaf.of(int)", "Base.of(String)", "Root.of(long)"}, refs
-    assert set(refs.values()) == {cs.EdgeResolution.OVERLOAD}, refs
+    fmt_refs = _targets(edges, "REFERENCES", ".User.pickFmt()")
+    fmt_overloads = {t: r for t, r in fmt_refs.items() if ".Fmt.of(" in t}
+    assert {t.rsplit(".", 1)[-1] for t in fmt_overloads} == {"of(int)", "of(String)"}
+    assert set(fmt_overloads.values()) == {cs.EdgeResolution.OVERLOAD}
+
+    leaf_refs = _targets(edges, "REFERENCES", ".User.pickLeaf()")
+    leaf_overloads = {
+        t.rsplit(".", 2)[-2] + "." + t.rsplit(".", 1)[-1] for t in leaf_refs
+    }
+    assert leaf_overloads == {"Leaf.of(int)", "Base.of(String)", "Root.of(long)"}, (
+        leaf_refs
+    )
+    assert set(leaf_refs.values()) == {cs.EdgeResolution.OVERLOAD}
 
 
-def test_field_initializer_method_reference_is_referenced_from_the_module(
+def test_method_reference_liveness_and_negatives(
     temp_repo: Path, mock_ingestor
 ) -> None:
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Table.java": (
-                "import java.util.function.Function;\n"
-                "public class Table {\n"
-                "  static final Function<String, String> F = Table::trim;\n"
-                "  static String trim(String s) { return s.trim(); }\n"
-                "}\n"
-            ),
-        },
-    )
-    refs = {
-        dst
-        for rel, _, dst, _ in edges
-        if rel == cs.RelationshipType.REFERENCES and dst.endswith(".trim(String)")
-    }
-    assert refs, edges
-
-
-def test_method_used_only_through_a_reference_is_not_dead(tmp_path: Path) -> None:
-    root = _write(tmp_path / "jref", {"Joiner.java": _JOINER})
-    dead = cgr_dead_code(root, "jref", default_dead_code_config(False, False))
+    # Dead-code liveness: methods used only through references stay live; unused is dead.
+    dead_root = _write(temp_repo / "jref_dead", {"Joiner.java": _JOINER})
+    dead = cgr_dead_code(dead_root, "jref_dead", default_dead_code_config(False, False))
     for member in (
         ".Acc.add(String)",
         ".Acc.merge(Acc)",
@@ -410,38 +335,12 @@ def test_method_used_only_through_a_reference_is_not_dead(tmp_path: Path) -> Non
         ".Joiner.upper(String)",
     ):
         assert not [d for d in dead if d.endswith(member)], (member, sorted(dead))
-    # A private method nothing refers to is still dead.
     assert [d for d in dead if d.endswith(".Joiner.unused()")], sorted(dead)
 
-
-# --- what must not change ----------------------------------------------------------
-
-
-@pytest.mark.parametrize("ref", ["int[]::new", "Acc[]::new"])
-def test_array_constructor_reference_emits_no_edge(
-    temp_repo: Path, mock_ingestor, ref: str
-) -> None:
-    # An array constructor reference builds an array, never an Acc.
+    # Negatives: JDK refs stay external, lambdas keep CALLS, field access is not a ref,
+    # and unrelated same-named methods are not bound.
     edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Acc.java": "public class Acc {\n  Acc() { }\n}\n",
-            "User.java": (
-                "import java.util.function.IntFunction;\n"
-                "public class User {\n"
-                f"  Object make() {{ IntFunction<Object> f = {ref}; return f; }}\n"
-                "}\n"
-            ),
-        },
-    )
-    assert not _all_outgoing(edges, ".User.make()"), edges
-
-
-def test_jdk_method_references_stay_external(temp_repo: Path, mock_ingestor) -> None:
-    # First-party methods sharing a JDK method's name must not capture it.
-    edges = _index(
-        temp_repo,
+        temp_repo / "jref_neg",
         mock_ingestor,
         {
             "Printer.java": (
@@ -451,78 +350,34 @@ def test_jdk_method_references_stay_external(temp_repo: Path, mock_ingestor) -> 
                 "  void accept(String s) { }\n"
                 "}\n"
             ),
+            "Holder.java": "public class Holder {\n  int b;\n  int b() { return 1; }\n}\n",
+            "Acc.java": "public class Acc {\n  Acc add(String s) { return this; }\n}\n",
+            "Other.java": "public class Other {\n  Other add(String s) { return this; }\n}\n",
             "User.java": (
                 "import java.util.List;\n"
+                "import java.util.function.BiFunction;\n"
                 "import java.util.function.Consumer;\n"
                 "public class User {\n"
-                "  void run(List<String> xs, Consumer<String> c) {\n"
+                "  static String foo(String s) { return s; }\n"
+                "  void jdk(List<String> xs, Consumer<String> c) {\n"
                 "    xs.forEach(System.out::println);\n"
                 "    xs.stream().map(String::valueOf);\n"
                 "    xs.forEach(c::accept);\n"
                 "  }\n"
+                "  void lambda(List<String> xs) { xs.stream().map(x -> foo(x)); }\n"
+                "  int readField(Holder a) { return a.b; }\n"
+                "  BiFunction<Acc, String, Acc> pickAcc() { return Acc::add; }\n"
                 "}\n"
             ),
         },
     )
-    outgoing = _all_outgoing(edges, ".User.run(List<String>,Consumer<String>)")
-    assert not [dst for _, dst in outgoing if ".Printer." in dst], outgoing
-
-
-def test_lambda_keeps_its_call_edge(temp_repo: Path, mock_ingestor) -> None:
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "User.java": (
-                "import java.util.List;\n"
-                "public class User {\n"
-                "  static String foo(String s) { return s; }\n"
-                "  void run(List<String> xs) { xs.stream().map(x -> foo(x)); }\n"
-                "}\n"
-            ),
-        },
-    )
-    assert _ends(_targets(edges, "CALLS", ".User.run(List<String>)"), ".foo(String)")
+    jdk_out = _all_outgoing(edges, ".User.jdk(List<String>,Consumer<String>)")
+    assert not [dst for _, dst in jdk_out if ".Printer." in dst], jdk_out
+    assert _ends(_targets(edges, "CALLS", ".User.lambda(List<String>)"), ".foo(String)")
     assert not _ends(
-        _targets(edges, "REFERENCES", ".User.run(List<String>)"), ".foo(String)"
+        _targets(edges, "REFERENCES", ".User.lambda(List<String>)"), ".foo(String)"
     )
-
-
-def test_field_access_is_not_a_method_reference(temp_repo: Path, mock_ingestor) -> None:
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Holder.java": (
-                "public class Holder {\n  int b;\n  int b() { return 1; }\n}\n"
-            ),
-            "User.java": (
-                "public class User {\n  int read(Holder a) { return a.b; }\n}\n"
-            ),
-        },
-    )
-    assert not _all_outgoing(edges, ".User.read(Holder)"), edges
-
-
-def test_same_named_method_in_an_unrelated_class_is_not_bound(
-    temp_repo: Path, mock_ingestor
-) -> None:
-    edges = _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "Acc.java": "public class Acc {\n  Acc add(String s) { return this; }\n}\n",
-            "Other.java": (
-                "public class Other {\n  Other add(String s) { return this; }\n}\n"
-            ),
-            "User.java": (
-                "import java.util.function.BiFunction;\n"
-                "public class User {\n"
-                "  BiFunction<Acc, String, Acc> pick() { return Acc::add; }\n"
-                "}\n"
-            ),
-        },
-    )
-    refs = _targets(edges, "REFERENCES", ".User.pick()")
-    assert _ends(refs, ".Acc.add(String)"), refs
-    assert not _ends(refs, ".Other.add(String)"), refs
+    assert not _all_outgoing(edges, ".User.readField(Holder)")
+    acc_refs = _targets(edges, "REFERENCES", ".User.pickAcc()")
+    assert _ends(acc_refs, ".Acc.add(String)")
+    assert not _ends(acc_refs, ".Other.add(String)")

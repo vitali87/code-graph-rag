@@ -181,24 +181,18 @@ _CASES: list[tuple[str, str, list[str]]] = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("cypher", "expected"),
-    [pytest.param(cypher, expected, id=name) for name, cypher, expected in _CASES],
-)
-def test_the_prune_keeps_what_the_per_path_walk_keeps(
-    graph: MemgraphIngestor,
-    reference: MemgraphIngestor,
-    cypher: str,
-    expected: list[str],
-) -> None:
-    graph.execute_write(cypher)
-    reference.execute_write(cypher)
-
-    prune_unanchored_resources(graph)
-    reference.execute_write(_PER_PATH_PRUNE)
-
-    assert _remaining(graph) == expected
-    assert _remaining(reference) == expected
+def test_the_prune_keeps_what_the_per_path_walk_keeps(tmp_path: Path) -> None:
+    for i, (name, cypher, expected) in enumerate(_CASES):
+        with (
+            _open(tmp_path / f"g_{i}.sqlite") as g,
+            _open(tmp_path / f"r_{i}.sqlite") as ref,
+        ):
+            g.execute_write(cypher)
+            ref.execute_write(cypher)
+            prune_unanchored_resources(g)
+            ref.execute_write(_PER_PATH_PRUNE)
+            assert _remaining(g) == expected, name
+            assert _remaining(ref) == expected, name
 
 
 def _seed_random(ingestor: MemgraphIngestor, seed: int) -> None:
@@ -232,17 +226,17 @@ def _seed_random(ingestor: MemgraphIngestor, seed: int) -> None:
         )
 
 
-@pytest.mark.parametrize("seed", range(20))
-def test_random_small_graphs_prune_alike(
-    graph: MemgraphIngestor, reference: MemgraphIngestor, seed: int
-) -> None:
-    _seed_random(graph, seed)
-    _seed_random(reference, seed)
-
-    prune_unanchored_resources(graph)
-    reference.execute_write(_PER_PATH_PRUNE)
-
-    assert _remaining(graph) == _remaining(reference)
+def test_random_small_graphs_prune_alike(tmp_path: Path) -> None:
+    for seed in range(20):
+        with (
+            _open(tmp_path / f"rg_{seed}.sqlite") as g,
+            _open(tmp_path / f"rr_{seed}.sqlite") as ref,
+        ):
+            _seed_random(g, seed)
+            _seed_random(ref, seed)
+            prune_unanchored_resources(g)
+            ref.execute_write(_PER_PATH_PRUNE)
+            assert _remaining(g) == _remaining(ref), seed
 
 
 _SOURCES = 30

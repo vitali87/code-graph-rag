@@ -145,8 +145,8 @@ def calls(indexed: MagicMock) -> _Calls:
     return out
 
 
-def test_the_compact_constructor_is_the_canonical_constructor(
-    indexed: MagicMock,
+def test_compact_constructor_is_canonical_and_owns_its_calls(
+    indexed: MagicMock, calls: _Calls
 ) -> None:
     methods = {
         _short(str(c.args[1][cs.KEY_QUALIFIED_NAME]))
@@ -154,18 +154,16 @@ def test_the_compact_constructor_is_the_canonical_constructor(
     }
     assert "Range.Range(int,int)" in methods, methods
     assert "Range.Range(int)" in methods, methods
-
-
-def test_its_calls_belong_to_it(calls: _Calls) -> None:
     assert calls.get(("Range.Range(int,int)", "Checks.ordered(int,int)")) == "exact"
     assert not [
         k for k in calls if k[1] == "Checks.ordered(int,int)" and "(" not in k[0]
     ]
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_constructor_arity_selection_delegation_varargs_and_super(
+    calls: _Calls,
+) -> None:
+    for caller, callee in (
         ("RangeTest.rejectsReversed()", "Range.Range(int,int)"),
         ("Range.Range(int)", "Range.Range(int,int)"),
         ("RangeTest.single()", "Range.Range(int)"),
@@ -174,32 +172,15 @@ def test_its_calls_belong_to_it(calls: _Calls) -> None:
         ("Use.pointOne()", "Point.Point(int)"),
         ("Use.varargs()", "Varargs.Varargs(int...)"),
         ("Child.Child(String)", "Child.Child()"),
-    ],
-    ids=[
-        "new-two-args",
-        "this-delegation",
-        "new-one-arg",
-        "this-to-implicit-canonical",
-        "new-to-implicit-canonical",
-        "new-matching-arity-only",
-        "varargs",
-        "this-in-a-class",
-    ],
-)
-def test_a_construction_reaches_the_constructor_its_arity_selects(
-    calls: _Calls, caller: str, callee: str | None
-) -> None:
-    targets = {to: res for (src, to), res in calls.items() if src == caller}
-    ctor_targets = {to: res for to, res in targets.items() if "(" in to}
-    if callee is None:
-        assert ctor_targets == {}, targets
-    else:
-        assert ctor_targets == {callee: "exact"}, targets
+    ):
+        targets = {to: res for (src, to), res in calls.items() if src == caller}
+        ctor_targets = {to: res for to, res in targets.items() if "(" in to}
+        if callee is None:
+            assert ctor_targets == {}, (caller, targets)
+        else:
+            assert ctor_targets == {callee: "exact"}, (caller, targets)
 
-
-def test_super_is_not_a_sibling_delegation(calls: _Calls) -> None:
-    # Negative: `super(1)` runs the superclass's constructor, not one of the
-    # class's own, so the `this(...)` pass gives it no edge.
+    # `super(1)` runs the superclass constructor, not a sibling `this(...)`.
     assert not [to for (src, to) in calls if src == "Child.Child()" and "(" in to]
 
 

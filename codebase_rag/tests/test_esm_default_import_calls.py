@@ -1,19 +1,6 @@
 """Issue #2724: a call through an ES-module default import reaches the
-definition the imported module default-exports.
-
-`import fmt from "./fmt"` mapped `fmt` to `<module>.default`, a name no
-definition is registered under, so `fmt()` got no CALLS edge, or a
-`heuristic` one when the local name happened to equal the exported
-function's. The CommonJS form (`module.exports = function`) already
-resolved `exact`.
-
-An incremental sync that re-parses only the importer must keep those edges:
-the exporters are unchanged, so their `export default` is not parsed again
-unless the run reads it back.
-
-The exported value can sit under parentheses or a TS cast, and the import can
-name a directory whose `index` file is the module; both missed the record.
-"""
+definition the imported module default-exports, across incremental syncs and
+scoped reingests."""
 
 from __future__ import annotations
 
@@ -38,7 +25,6 @@ FILES = {
     "src/arrow.ts": "export default (n: number): string => n.toString(16);\n",
     "src/ident.ts": "const hex = (n: number): string => n.toString(16);\nexport default hex;\n",
     "src/aliased.ts": "function pad(n: number): string {\n  return String(n);\n}\nexport { pad as default };\n",
-    # The exported value under parentheses or a TS cast.
     "src/paren.ts": "export default (() => 42);\n",
     "src/nested.ts": "export default ((() => 42));\n",
     "src/cast.ts": FN_TYPE + "export default (() => 42) as Fn;\n",
@@ -48,17 +34,13 @@ FILES = {
     "src/identcast.ts": "const hex = (n: number): string => n.toString(16);\nexport default hex as (n: number) => string;\n",
     "src/namedexpr.ts": "export default (function named() {\n  return 1;\n});\n",
     "src/classexpr.ts": "export default (class Named {\n  run() {\n    return 1;\n  }\n});\n",
-    # A directory imported by name, its module being its `index` file.
     "src/worker/index.ts": "export default () => 42;\n",
     "src/jsdir/index.js": DEFAULT_FN,
     "src/mjsdir/index.mjs": DEFAULT_FN,
     "src/tsxdir/index.tsx": DEFAULT_FN,
     "src/cjsdir/index.js": "module.exports = function () {\n  return 1;\n};\n",
-    # `dual/default.ts` is a module under the qn `import x from "./dual"`
-    # names (`dual.default`); the default export is still `dual/index.ts`'s.
     "src/dual/index.ts": DEFAULT_FN,
     "src/dual/default.ts": "export function other(): number {\n  return 3;\n}\n",
-    # `both.ts` is what `./both` names, as on disk, not `both/index.ts`.
     "src/both.ts": DEFAULT_FN,
     "src/both/index.ts": DEFAULT_FN,
     "src/cjs.js": "module.exports = function (n) {\n  return n * 2;\n};\n",
@@ -143,8 +125,6 @@ def _updater(store: _StatefulIngestor, root: Path) -> GraphUpdater:
         if lang not in parsers
     )
     if missing:
-        # A module-scoped fixture runs before the per-test grammar skip
-        # hook is installed, so a base install must skip here.
         pytest.skip(f"{', '.join(missing)} parser not available")
     return GraphUpdater(
         ingestor=store,
@@ -168,9 +148,8 @@ def _main_edges(
 
 def _exact_default_export_call(callees: dict[str, str], module: str) -> None:
     targets = {qn: res for qn, res in callees.items() if f".src.{module}." in qn}
-
-    assert len(targets) == 1, callees
-    assert set(targets.values()) == {cs.EdgeResolution.EXACT.value}, targets
+    assert len(targets) == 1, (module, callees)
+    assert set(targets.values()) == {cs.EdgeResolution.EXACT.value}, (module, targets)
 
 
 def _index_then_edit_importer(root: Path) -> _StatefulIngestor:
@@ -195,47 +174,41 @@ def indexed(tmp_path_factory: pytest.TempPathFactory) -> _StatefulIngestor:
     return store
 
 
-@pytest.fixture(scope="module")
-def callees(indexed: _StatefulIngestor) -> dict[str, str]:
-    return _main_edges(indexed)
-
-
-@pytest.mark.parametrize("module", DEFAULT_EXPORTERS)
-def test_a_default_import_call_is_an_exact_call_to_the_default_export(
-    callees: dict[str, str], module: str
-) -> None:
-    _exact_default_export_call(callees, module)
-
-
-def test_the_targets_are_the_exported_definitions(callees: dict[str, str]) -> None:
-    assert f"{PROJECT}.src.namedfn.named" in callees
-    assert f"{PROJECT}.src.ident.hex" in callees
-    assert f"{PROJECT}.src.aliased.pad" in callees
-    assert f"{PROJECT}.src.nonnull.f" in callees
-    assert f"{PROJECT}.src.identcast.hex" in callees
-    assert f"{PROJECT}.src.namedexpr.named" in callees
-
-
-def test_a_directory_import_reaches_its_index_module(callees: dict[str, str]) -> None:
-    for directory in ("worker", "jsdir", "mjsdir", "tsxdir", "dual"):
-        assert [qn for qn in callees if f".src.{directory}.index." in qn], callees
-
-
-def test_a_default_imported_class_expression_is_instantiated_exactly(
+def test_default_import_calls_casts_directories_and_cjs_resolve_exact(
     indexed: _StatefulIngestor,
 ) -> None:
-    instantiated = _main_edges(indexed, cs.RelationshipType.INSTANTIATES)
+    callees = _main_edges(indexed)
+    for module in DEFAULT_EXPORTERS:
+        _exact_default_export_call(callees, module)
 
+    for expected in (
+        f"{PROJECT}.src.namedfn.named",
+        f"{PROJECT}.src.ident.hex",
+        f"{PROJECT}.src.aliased.pad",
+        f"{PROJECT}.src.nonnull.f",
+        f"{PROJECT}.src.identcast.hex",
+        f"{PROJECT}.src.namedexpr.named",
+    ):
+        assert expected in callees, expected
+
+    for directory in ("worker", "jsdir", "mjsdir", "tsxdir", "dual", "cjsdir"):
+        assert [qn for qn in callees if f".src.{directory}.index." in qn], directory
+    _exact_default_export_call(callees, "cjsdir")
+    _exact_default_export_call(callees, "cjs")
+
+    instantiated = _main_edges(indexed, cs.RelationshipType.INSTANTIATES)
     assert instantiated.get(f"{PROJECT}.src.classexpr.Named") == (
         cs.EdgeResolution.EXACT.value
-    ), instantiated
+    )
 
 
-def test_a_commonjs_require_of_a_directory_reaches_its_index_export(
-    callees: dict[str, str],
+def test_default_import_negative_and_precedence_boundaries(
+    indexed: _StatefulIngestor,
 ) -> None:
-    _exact_default_export_call(callees, "cjsdir")
-    assert [qn for qn in callees if ".src.cjsdir.index." in qn], callees
+    callees = _main_edges(indexed)
+    assert not [qn for qn in callees if ".src.plain." in qn]
+    _exact_default_export_call(callees, "both")
+    assert not [qn for qn in callees if ".src.both.index." in qn], callees
 
 
 def test_an_incremental_sync_of_the_importer_keeps_the_default_import_calls(
@@ -243,11 +216,8 @@ def test_an_incremental_sync_of_the_importer_keeps_the_default_import_calls(
 ) -> None:
     root = tmp_path / PROJECT
     store = _index_then_edit_importer(root)
-    # A fresh updater, as `cgr start --update-graph` builds one per sync: it
-    # holds only what this run parses and reads back from the graph.
     _updater(store, root).run()
     callees = _main_edges(store)
-
     for module in DEFAULT_EXPORTERS:
         _exact_default_export_call(callees, module)
 
@@ -257,32 +227,7 @@ def test_a_scoped_reingest_of_the_importer_keeps_the_default_import_calls(
 ) -> None:
     root = tmp_path / PROJECT
     store = _index_then_edit_importer(root)
-    # The MCP path: a new updater per call re-ingests just the named file.
     _updater(store, root).reingest([IMPORTER])
     callees = _main_edges(store)
-
     for module in DEFAULT_EXPORTERS:
         _exact_default_export_call(callees, module)
-
-
-# Negative: what must not change.
-
-
-def test_the_commonjs_require_call_is_still_exact(callees: dict[str, str]) -> None:
-    targets = [qn for qn in callees if ".src.cjs." in qn]
-
-    assert len(targets) == 1
-    assert callees[targets[0]] == cs.EdgeResolution.EXACT.value
-
-
-def test_a_default_import_of_a_module_without_a_default_export_binds_nothing(
-    callees: dict[str, str],
-) -> None:
-    assert not [qn for qn in callees if ".src.plain." in qn]
-
-
-def test_a_module_file_wins_over_a_same_named_directory(
-    callees: dict[str, str],
-) -> None:
-    _exact_default_export_call(callees, "both")
-    assert not [qn for qn in callees if ".src.both.index." in qn], callees

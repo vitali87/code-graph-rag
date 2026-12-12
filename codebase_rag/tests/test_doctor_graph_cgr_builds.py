@@ -138,55 +138,33 @@ def _index(repo: Path, ingestor: MagicMock, tokens: list[str] | None = None) -> 
 # --- TypeScript heritage onto a type alias ----------------------------------
 
 
-def test_an_interface_extending_a_type_alias_is_documented() -> None:
+def test_typescript_heritage_onto_type_alias_audit(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    triples = ga.documented_relationship_triples()
     assert (
         cs.NodeLabel.INTERFACE.value,
         cs.RelationshipType.INHERITS.value,
         cs.NodeLabel.TYPE.value,
-    ) in ga.documented_relationship_triples()
-
-
-def test_a_class_implementing_a_type_alias_is_documented() -> None:
+    ) in triples
     assert (
         cs.NodeLabel.CLASS.value,
         cs.RelationshipType.IMPLEMENTS.value,
         cs.NodeLabel.TYPE.value,
-    ) in ga.documented_relationship_triples()
+    ) in triples
 
-
-def test_the_issue_typescript_repro_passes_the_audit(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
     (temp_repo / "src").mkdir()
     (temp_repo / "src" / "issues.ts").write_text(ISSUES_TS)
     _index(temp_repo, mock_ingestor)
-
     assert ga.collect_violations(*_records(mock_ingestor)) == []
-
-
-def test_the_indexer_keeps_heritage_onto_the_alias(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Negative: the schema was too narrow, the graph was right. The edges
-    # must still be written, onto the alias's Type node, and the ordinary
-    # interface-to-interface shapes keep their Interface target.
-    (temp_repo / "src").mkdir()
-    (temp_repo / "src" / "issues.ts").write_text(ISSUES_TS)
-    _index(temp_repo, mock_ingestor)
 
     inherits = _heritage(mock_ingestor, cs.RelationshipType.INHERITS)
     implements = _heritage(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-
     assert ("InvalidType", cs.NodeLabel.TYPE, "IssueBase") in inherits
     assert ("LazyPath", cs.NodeLabel.TYPE, "ParseInput") in implements
     assert ("Labelled", cs.NodeLabel.INTERFACE, "Named") in inherits
     assert ("Tag", cs.NodeLabel.INTERFACE, "Named") in implements
 
-
-def test_other_heritage_onto_a_type_is_still_flagged() -> None:
-    # Negative: only the two TypeScript shapes are documented. A class cannot
-    # `extends` a type alias and an interface never `implements`, so neither
-    # triple may ride in on the change.
     def rel(src: cs.NodeLabel, rel_type: cs.RelationshipType) -> GraphRelRecord:
         return GraphRelRecord(
             (src, cs.KEY_QUALIFIED_NAME, "proj.a.Child"),
@@ -194,44 +172,18 @@ def test_other_heritage_onto_a_type_is_still_flagged() -> None:
             (cs.NodeLabel.TYPE, cs.KEY_QUALIFIED_NAME, "proj.a.Alias"),
         )
 
-    violations = ga.find_relationship_violations(
-        [
-            rel(cs.NodeLabel.CLASS, cs.RelationshipType.INHERITS),
-            rel(cs.NodeLabel.INTERFACE, cs.RelationshipType.IMPLEMENTS),
-        ]
-    )
-
-    assert [v.check for v in violations] == [
+    assert [
+        v.check
+        for v in ga.find_relationship_violations(
+            [
+                rel(cs.NodeLabel.CLASS, cs.RelationshipType.INHERITS),
+                rel(cs.NodeLabel.INTERFACE, cs.RelationshipType.IMPLEMENTS),
+            ]
+        )
+    ] == [
         cs.AuditCheck.UNDOCUMENTED_RELATIONSHIP,
         cs.AuditCheck.UNDOCUMENTED_RELATIONSHIP,
     ]
-
-
-# --- the ENDPOINT Resource's `project` property ------------------------------
-
-
-def test_the_resource_project_property_is_documented_as_optional() -> None:
-    resource = ga.documented_node_properties()[cs.NodeLabel.RESOURCE.value]
-
-    assert resource.get(cs.KEY_PROJECT) is False
-
-
-def test_an_indexed_endpoint_resource_passes_the_property_audit(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    (temp_repo / "routes.py").write_text(ROUTES_PY)
-    _index(temp_repo, mock_ingestor, [cs.CAPTURE_TOKEN_ALL])
-    nodes, _rels = _records(mock_ingestor)
-    endpoints = [
-        node
-        for node in nodes
-        if node.label == cs.NodeLabel.RESOURCE
-        and node.properties.get("kind") == "ENDPOINT"
-    ]
-    assert endpoints, "fixture guard: the route produced no ENDPOINT resource"
-    assert all(node.properties.get(cs.KEY_PROJECT) for node in endpoints)
-
-    assert ga.find_property_violations(endpoints) == []
 
 
 def _live(rows: dict[str, list[ResultRow]]) -> Callable[[str], list[ResultRow]]:
@@ -241,62 +193,7 @@ def _live(rows: dict[str, list[ResultRow]]) -> Callable[[str], list[ResultRow]]:
     return fetch_all
 
 
-def test_doctor_accepts_a_resource_carrying_its_project() -> None:
-    fetch = _live(
-        {
-            cq.CYPHER_AUDIT_LABELS: [{"label": cs.NodeLabel.RESOURCE.value}],
-            cq.CYPHER_AUDIT_LABEL_PROPS: [
-                {"label": cs.NodeLabel.RESOURCE.value, "key": key}
-                for key in (
-                    cs.KEY_QUALIFIED_NAME,
-                    cs.KEY_NAME,
-                    "kind",
-                    cs.KEY_PROJECT,
-                )
-            ],
-        }
-    )
-
-    assert ga.collect_live_violations(fetch) == []
-
-
-def test_a_resource_without_a_project_is_not_missing_one() -> None:
-    # Negative: only ENDPOINT resources are project-scoped. A FILE or ENV
-    # resource is shared across projects and has no `project`, so the
-    # property must stay optional.
-    shared = GraphNodeRecord(
-        cs.NodeLabel.RESOURCE.value,
-        {
-            cs.KEY_QUALIFIED_NAME: "resource:ENV:HOME",
-            cs.KEY_NAME: "HOME",
-            "kind": "ENV",
-        },
-    )
-
-    assert ga.find_property_violations([shared]) == []
-
-
-def test_an_unknown_resource_property_is_still_flagged() -> None:
-    # Negative: documenting `project` must not open the label to anything.
-    node = GraphNodeRecord(
-        cs.NodeLabel.RESOURCE.value,
-        {
-            cs.KEY_QUALIFIED_NAME: "resource:ENV:HOME",
-            cs.KEY_NAME: "HOME",
-            "kind": "ENV",
-            "owner": "someone",
-        },
-    )
-
-    assert [v.check for v in ga.find_property_violations([node])] == [
-        cs.AuditCheck.UNDOCUMENTED_PROPERTY
-    ]
-
-
 def _exported_resources(repo: Path, out: Path) -> dict[str, pb.Resource]:
-    # Through the real export sink, read back from the file it writes: the
-    # sink copies only the properties its message declares, so a property the
-    # schema lists but the message lacks is dropped here without a warning.
     out.mkdir()
     parsers, queries = load_parsers()
     GraphUpdater(
@@ -315,35 +212,73 @@ def _exported_resources(repo: Path, out: Path) -> dict[str, pb.Resource]:
     }
 
 
-def test_an_endpoint_resource_keeps_its_project_through_the_export(
-    temp_repo: Path, tmp_path: Path
+def test_endpoint_resource_project_property_audit_and_export(
+    temp_repo: Path, mock_ingestor: MagicMock, tmp_path: Path
 ) -> None:
-    (temp_repo / "routes.py").write_text(ROUTES_WITH_ENV_PY)
-    resources = _exported_resources(temp_repo, tmp_path / "export")
-    endpoints = [r for r in resources.values() if r.kind == "ENDPOINT"]
-    assert endpoints, f"fixture guard: no ENDPOINT resource exported: {resources}"
-
-    assert [r.project for r in endpoints] == [temp_repo.name]
-
-
-def test_a_shared_resource_exports_without_a_project(
-    temp_repo: Path, tmp_path: Path
-) -> None:
-    # Negative: only the endpoint is project-scoped. An ENV resource is shared
-    # across projects, so nothing may be written for it, not even a project
-    # borrowed from the run.
-    (temp_repo / "routes.py").write_text(ROUTES_WITH_ENV_PY)
-    resources = _exported_resources(temp_repo, tmp_path / "export")
-    shared = [r for r in resources.values() if r.kind == "ENV"]
-    assert shared, f"fixture guard: no ENV resource exported: {resources}"
-
-    assert all(
-        cs.KEY_PROJECT not in {field.name for field, _ in r.ListFields()}
-        for r in shared
+    assert (
+        ga.documented_node_properties()[cs.NodeLabel.RESOURCE.value].get(cs.KEY_PROJECT)
+        is False
     )
 
+    (temp_repo / "routes.py").write_text(ROUTES_PY)
+    _index(temp_repo, mock_ingestor, [cs.CAPTURE_TOKEN_ALL])
+    nodes, _rels = _records(mock_ingestor)
+    endpoints = [
+        n
+        for n in nodes
+        if n.label == cs.NodeLabel.RESOURCE and n.properties.get("kind") == "ENDPOINT"
+    ]
+    assert endpoints
+    assert all(n.properties.get(cs.KEY_PROJECT) for n in endpoints)
+    assert ga.find_property_violations(endpoints) == []
 
-# --- findings across a capture-set change ------------------------------------
+    fetch = _live(
+        {
+            cq.CYPHER_AUDIT_LABELS: [{"label": cs.NodeLabel.RESOURCE.value}],
+            cq.CYPHER_AUDIT_LABEL_PROPS: [
+                {"label": cs.NodeLabel.RESOURCE.value, "key": key}
+                for key in (
+                    cs.KEY_QUALIFIED_NAME,
+                    cs.KEY_NAME,
+                    "kind",
+                    cs.KEY_PROJECT,
+                )
+            ],
+        }
+    )
+    assert ga.collect_live_violations(fetch) == []
+
+    shared = GraphNodeRecord(
+        cs.NodeLabel.RESOURCE.value,
+        {
+            cs.KEY_QUALIFIED_NAME: "resource:ENV:HOME",
+            cs.KEY_NAME: "HOME",
+            "kind": "ENV",
+        },
+    )
+    assert ga.find_property_violations([shared]) == []
+    bad = GraphNodeRecord(
+        cs.NodeLabel.RESOURCE.value,
+        {**shared.properties, "owner": "someone"},
+    )
+    assert [v.check for v in ga.find_property_violations([bad])] == [
+        cs.AuditCheck.UNDOCUMENTED_PROPERTY
+    ]
+
+    # Protobuf export keeps `project` on ENDPOINT resources and omits it on shared ENV resources.
+    export_repo = tmp_path / "exp_repo"
+    export_repo.mkdir()
+    (export_repo / "routes.py").write_text(ROUTES_WITH_ENV_PY)
+    resources = _exported_resources(export_repo, tmp_path / "export")
+    exp_endpoints = [r for r in resources.values() if r.kind == "ENDPOINT"]
+    exp_shared = [r for r in resources.values() if r.kind == "ENV"]
+    assert exp_endpoints
+    assert [r.project for r in exp_endpoints] == [export_repo.name]
+    assert exp_shared
+    assert all(
+        cs.KEY_PROJECT not in {field.name for field, _ in r.ListFields()}
+        for r in exp_shared
+    )
 
 
 def _write(repo: Path, files: dict[str, str]) -> None:
@@ -352,9 +287,6 @@ def _write(repo: Path, files: dict[str, str]) -> None:
 
 
 def _sync(store: _StatefulIngestor, repo: Path, tokens: list[str]) -> None:
-    # An incremental sync, as `cgr start --update-graph` runs one: a changed
-    # capture selection changes the parser fingerprint, and that is what
-    # re-parses the unchanged files.
     parsers, queries = load_parsers()
     GraphUpdater(
         ingestor=store,
@@ -381,94 +313,52 @@ def _attached_findings(store: _StatefulIngestor) -> set[str]:
     }
 
 
-def test_dropping_the_findings_group_deletes_its_nodes(tmp_path: Path) -> None:
-    _write(tmp_path, {"app.py": FINDINGS_PY, "other.py": PLAIN_PY})
-    store = _StatefulIngestor()
-    _sync(store, tmp_path, _WITH_FINDINGS)
-    labels = {label for (label, _uid) in store.nodes if label in _FINDING_LABELS}
-    assert {cs.NodeLabel.PATTERN.value, cs.NodeLabel.SECURITY_ISSUE.value} <= labels, (
-        "fixture guard: the findings sync produced no Pattern and SecurityIssue"
-    )
+def test_findings_lifecycle_across_capture_edits_and_deletes(tmp_path: Path) -> None:
+    # Dropping findings deletes nodes; re-enabling restores attached; editing sibling preserves unchanged module.
+    r1 = tmp_path / "r1"
+    r1.mkdir()
+    _write(r1, {"app.py": FINDINGS_PY, "other.py": PLAIN_PY})
+    s1 = _StatefulIngestor()
+    _sync(s1, r1, _WITH_FINDINGS)
+    labels = {label for (label, _uid) in s1.nodes if label in _FINDING_LABELS}
+    assert {cs.NodeLabel.PATTERN.value, cs.NodeLabel.SECURITY_ISSUE.value} <= labels
+    first = _findings(s1)
+    assert any(qn.endswith(".eval_use") for qn in first)
 
-    _sync(store, tmp_path, [])
+    _write(r1, {"other.py": PLAIN_PY + "\n\ndef more():\n    return 2\n"})
+    _sync(s1, r1, _WITH_FINDINGS)
+    assert _findings(s1) == first
+    assert _attached_findings(s1) == first
 
-    assert _findings(store) == set()
+    _sync(s1, r1, [])
+    assert _findings(s1) == set()
+    _sync(s1, r1, _WITH_FINDINGS)
+    assert _findings(s1) == first
+    assert _attached_findings(s1) == first
 
+    # Removing the offending call deletes only that finding.
+    _write(r1, {"app.py": FINDINGS_PY.replace("eval(data)", "data")})
+    _sync(s1, r1, _WITH_FINDINGS)
+    after = _findings(s1)
+    assert not any(qn.endswith(".eval_use") for qn in after)
+    assert after == _attached_findings(s1)
 
-def test_a_finding_the_source_no_longer_has_is_deleted(tmp_path: Path) -> None:
-    # The same leak without a capture change: an edit re-parses the module,
-    # and a finding its new source no longer matches was left behind.
-    _write(tmp_path, {"app.py": FINDINGS_PY})
-    store = _StatefulIngestor()
-    _sync(store, tmp_path, _WITH_FINDINGS)
-    assert any(qn.endswith(".eval_use") for qn in _findings(store)), (
-        "fixture guard: `eval(data)` produced no eval_use finding"
-    )
-
-    _write(tmp_path, {"app.py": FINDINGS_PY.replace("eval(data)", "data")})
-    _sync(store, tmp_path, _WITH_FINDINGS)
-
-    after = _findings(store)
-    assert not any(qn.endswith(".eval_use") for qn in after), after
-    assert after == _attached_findings(store)
-
-
-def test_findings_come_back_attached_when_the_group_is_re_enabled(
-    tmp_path: Path,
-) -> None:
-    # Negative: the drop removes the nodes, it does not stop the next
-    # findings sync from writing them again, each one hanging off its module.
-    _write(tmp_path, {"app.py": FINDINGS_PY})
-    store = _StatefulIngestor()
-    _sync(store, tmp_path, _WITH_FINDINGS)
-    first = _findings(store)
-
-    _sync(store, tmp_path, [])
-    _sync(store, tmp_path, _WITH_FINDINGS)
-
-    assert _findings(store) == first
-    assert _attached_findings(store) == first
-
-
-def test_an_unchanged_module_keeps_its_findings(tmp_path: Path) -> None:
-    # Negative: findings go with their module only when that module is
-    # re-parsed. Editing a sibling file must not take them.
-    _write(tmp_path, {"app.py": FINDINGS_PY, "other.py": PLAIN_PY})
-    store = _StatefulIngestor()
-    _sync(store, tmp_path, _WITH_FINDINGS)
-    first = _findings(store)
-    assert first, "fixture guard: the findings sync produced no findings"
-
-    _write(tmp_path, {"other.py": PLAIN_PY + "\n\ndef more():\n    return 2\n"})
-    _sync(store, tmp_path, _WITH_FINDINGS)
-
-    assert _findings(store) == first
-    assert _attached_findings(store) == first
-
-
-def test_the_same_finding_in_two_modules_is_two_nodes_and_outlives_either(
-    tmp_path: Path,
-) -> None:
-    # The module delete takes a finding with its module, which is safe only
-    # because no finding is shared: its qn is the module's own qn plus line,
-    # column and rule id, and only that module links to it (Greptile, PR
-    # #2572). Two files with the same source hold the same findings at the
-    # same spots; they are separate nodes, so deleting one file must leave
-    # the other's findings in place and attached.
-    _write(tmp_path, {"app.py": FINDINGS_PY, "twin.py": FINDINGS_PY})
-    store = _StatefulIngestor()
-    _sync(store, tmp_path, _WITH_FINDINGS)
+    # Identical findings in two modules stay distinct nodes and outlive deleting one module.
+    r2 = tmp_path / "r2"
+    r2.mkdir()
+    _write(r2, {"app.py": FINDINGS_PY, "twin.py": FINDINGS_PY})
+    s2 = _StatefulIngestor()
+    _sync(s2, r2, _WITH_FINDINGS)
     holders: dict[str, set[str]] = {}
-    for _sl, source, rel, target_label, target in store.edges:
+    for _sl, source, rel, target_label, target in s2.edges:
         if target_label in _FINDING_LABELS and rel in _FINDING_RELS:
             holders.setdefault(str(target), set()).add(str(source))
-    twin = f"{tmp_path.name}.twin"
+    twin = f"{r2.name}.twin"
     twin_findings = {qn for qn, modules in holders.items() if modules == {twin}}
-    assert twin_findings, "fixture guard: twin.py produced no findings"
-    assert all(len(modules) == 1 for modules in holders.values()), holders
+    assert twin_findings
+    assert all(len(modules) == 1 for modules in holders.values())
 
-    (tmp_path / "app.py").unlink()
-    _sync(store, tmp_path, _WITH_FINDINGS)
-
-    assert _findings(store) == twin_findings
-    assert _attached_findings(store) == twin_findings
+    (r2 / "app.py").unlink()
+    _sync(s2, r2, _WITH_FINDINGS)
+    assert _findings(s2) == twin_findings
+    assert _attached_findings(s2) == twin_findings

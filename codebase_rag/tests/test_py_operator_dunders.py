@@ -280,17 +280,14 @@ def _dunders(callees: dict[str, set[str]], caller: str, owner: str = "Box") -> s
     return {c for c in callees.get(caller, set()) if c.startswith(f"{owner}.__")}
 
 
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
+def test_each_protocol_calls_its_dunder_and_invents_none(
+    callees: dict[str, set[str]],
+) -> None:
+    for caller, expected in (
         ("binary", {"Box.__add__"}),
         ("reflected", {"Box.__radd__"}),
-        # `__iadd__` may return NotImplemented, and `+=` then runs `__add__`;
-        # `__radd__` never runs on operands of one type.
         ("augmented", {"Box.__iadd__", "Box.__add__"}),
         ("equality", {"Box.__eq__"}),
-        # `__lt__` may return NotImplemented, and `<` then runs the right
-        # operand's `__gt__`.
         ("ordering", {"Box.__lt__", "Box.__gt__"}),
         ("reflected_ordering", {"Box.__gt__"}),
         ("negate", {"Box.__neg__"}),
@@ -300,17 +297,13 @@ def _dunders(callees: dict[str, set[str]], caller: str, owner: str = "Box") -> s
         ("iterate_async", {"Box.__aiter__"}),
         ("enter", {"Box.__enter__", "Box.__exit__"}),
         ("enter_async", {"Box.__aenter__", "Box.__aexit__"}),
-    ],
-)
-def test_each_protocol_calls_its_dunder(
-    callees: dict[str, set[str]], caller: str, expected: set[str]
-) -> None:
-    assert _dunders(callees, caller) == expected, callees.get(caller)
+        ("subscript", {"Box.__getitem__"}),
+        ("contains_commented", {"Box.__contains__"}),
+        ("compare_commented", {"Box.__lt__", "Box.__gt__"}),
+    ):
+        assert _dunders(callees, caller) == expected, (caller, callees.get(caller))
 
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    for caller in (
         "construct",
         "class_reference",
         "plain_function",
@@ -318,113 +311,65 @@ def test_each_protocol_calls_its_dunder(
         "builtin_operands",
         "identity",
         "opened",
-    ],
-)
-def test_no_dunder_is_invented(callees: dict[str, set[str]], caller: str) -> None:
-    # Negatives: constructing a class, calling a class reference or a plain
-    # function, an operand type without the dunder, builtin operands, an
-    # identity test and a call-built context manager imply no Box dunder.
-    assert _dunders(callees, caller) == set(), callees.get(caller)
-
-
-def test_the_existing_subscript_edge_is_kept(callees: dict[str, set[str]]) -> None:
-    assert _dunders(callees, "subscript") == {"Box.__getitem__"}
-
-
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
-        ("walk", {"Walker.__iter__", "Walker.__next__"}),
-        ("walk_comprehension", {"Walker.__iter__", "Walker.__next__"}),
-        ("walk_async", {"Walker.__aiter__", "Walker.__anext__"}),
-    ],
-)
-def test_a_loop_calls_the_advancing_dunder_too(
-    callees: dict[str, set[str]], caller: str, expected: set[str]
-) -> None:
-    # A `for` calls `__iter__` once and then `__next__` on what it returned
-    # each step; an iterator that returns itself has both.
-    assert _dunders(callees, caller, "Walker") == expected, callees.get(caller)
+    ):
+        assert _dunders(callees, caller) == set(), (caller, callees.get(caller))
 
 
 def _operator_dunders(callees: dict[str, set[str]], caller: str) -> set[str]:
     return _dunders(callees, caller, "Base") | _dunders(callees, caller, "Child")
 
 
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
-        # `Base.__add__` returns NotImplemented, so Python goes on to the
-        # right operand's `__radd__`; a right operand of a subclass has its
-        # `__radd__` tried first. Either way both run.
+def test_operator_fallbacks_recorded_only_when_python_may_take_them(
+    callees: dict[str, set[str]],
+) -> None:
+    for caller, expected in (
         ("mixed_add", {"Base.__add__", "Child.__radd__"}),
-        # `+=` falls back from `__iadd__` to `__add__`, then to `__radd__`.
         ("mixed_augmented", {"Base.__iadd__", "Base.__add__", "Child.__radd__"}),
-        # A comparison falls back to the reflection whatever the types.
         ("same_type_ordering", {"Base.__lt__", "Base.__gt__"}),
-    ],
-)
-def test_a_fallback_python_may_take_is_recorded(
-    callees: dict[str, set[str]], caller: str, expected: set[str]
-) -> None:
-    assert _operator_dunders(callees, caller) == expected, callees.get(caller)
-
-
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
-        # Python never tries `__radd__` when both operands have one type.
         ("same_type_add", {"Base.__add__"}),
-        # The reflection of `==` on the same type is the method already
-        # recorded.
         ("same_type_equality", {"Base.__eq__"}),
-    ],
-)
-def test_a_fallback_python_never_takes_is_not_recorded(
-    callees: dict[str, set[str]], caller: str, expected: set[str]
+    ):
+        assert _operator_dunders(callees, caller) == expected, (
+            caller,
+            callees.get(caller),
+        )
+
+
+def test_loops_advance_self_and_returned_iterators(
+    callees: dict[str, set[str]],
 ) -> None:
-    assert _operator_dunders(callees, caller) == expected, callees.get(caller)
+    for caller, expected in (
+        ("walk", {"Walker.__iter__", "Walker.__next__"}),
+        ("walk_comprehension", {"Walker.__iter__", "Walker.__next__"}),
+        ("walk_async", {"Walker.__aiter__", "Walker.__anext__"}),
+    ):
+        assert _dunders(callees, caller, "Walker") == expected, (
+            caller,
+            callees.get(caller),
+        )
 
-
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
-        ("contains_commented", {"Box.__contains__"}),
-        ("compare_commented", {"Box.__lt__", "Box.__gt__"}),
-    ],
-)
-def test_a_comment_between_operands_keeps_the_call(
-    callees: dict[str, set[str]], caller: str, expected: set[str]
-) -> None:
-    # tree-sitter lists the comment among the comparison's named children.
-    assert _dunders(callees, caller) == expected, callees.get(caller)
-
-
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
+    for caller, expected in (
         ("loop_container", {"Container.__iter__", "Cursor.__next__"}),
         ("loop_container_async", {"Container.__aiter__", "Cursor.__anext__"}),
-        # Negative: `iter([])` is no project class, so no `__next__` is
-        # guessed, `Opaque.__next__` included.
         ("loop_opaque", {"Opaque.__iter__"}),
-        # An inherited `__iter__` returning `self` iterates as the subclass.
         ("loop_inherited", {"SelfIterBase.__iter__", "SelfIterChild.__next__"}),
         (
             "loop_inherited_async",
             {"SelfIterBase.__aiter__", "SelfIterChild.__anext__"},
         ),
-    ],
-)
-def test_a_loop_advances_the_iterator_its_iter_returns(
-    callees: dict[str, set[str]], caller: str, expected: set[str]
-) -> None:
-    found = {
-        c
-        for owner in ("Container", "Cursor", "Opaque", "SelfIterBase", "SelfIterChild")
-        for c in _dunders(callees, caller, owner)
-    }
-    assert found == expected, callees.get(caller)
+    ):
+        found = {
+            c
+            for owner in (
+                "Container",
+                "Cursor",
+                "Opaque",
+                "SelfIterBase",
+                "SelfIterChild",
+            )
+            for c in _dunders(callees, caller, owner)
+        }
+        assert found == expected, (caller, callees.get(caller))
 
 
 _REBOUND = """\

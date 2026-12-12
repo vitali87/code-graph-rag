@@ -141,7 +141,7 @@ def _io(edges: set[tuple[str, str, str]], caller: str) -> set[tuple[str, str]]:
     return {(rel, dst) for src, rel, dst in edges if src == caller}
 
 
-def test_an_inline_handle_constructor_is_the_resource(
+def test_inline_handles_streams_and_env_setdefault_io(
     edges: set[tuple[str, str, str]],
 ) -> None:
     assert _io(edges, "bound_path") == {("READS_FROM", _CONFIG)}, edges
@@ -155,18 +155,12 @@ def test_an_inline_handle_constructor_is_the_resource(
     assert ("READS_FROM", "resource::DATABASE::tool.db") in _io(edges, "inline_db"), (
         edges
     )
-
-
-def test_standard_stream_writes(edges: set[tuple[str, str, str]]) -> None:
     assert _io(edges, "write_out") == {("WRITES_TO", "resource::STDOUT::<dynamic>")}, (
         edges
     )
     assert _io(edges, "write_err") == {("WRITES_TO", "resource::STDERR::<dynamic>")}, (
         edges
     )
-
-
-def test_env_setdefault_reads_and_writes(edges: set[tuple[str, str, str]]) -> None:
     home = "resource::ENV::TOOL_HOME"
     assert _io(edges, "env_default") == {
         ("READS_FROM", home),
@@ -174,7 +168,7 @@ def test_env_setdefault_reads_and_writes(edges: set[tuple[str, str, str]]) -> No
     }, edges
 
 
-def test_subprocess_and_os_system_run_a_process(
+def test_subprocess_os_system_and_value_flows(
     edges: set[tuple[str, str, str]],
 ) -> None:
     assert ("WRITES_TO", _PROCESS) in _io(edges, "run_user_cmd"), edges
@@ -186,23 +180,10 @@ def test_subprocess_and_os_system_run_a_process(
         ("WRITES_TO", "resource::PROCESS::uptime"),
     }, edges
 
-
-def test_values_flow_into_the_process_and_the_env(
-    edges: set[tuple[str, str, str]],
-) -> None:
     flows = {(src, dst) for src, rel, dst in edges if rel == "FLOWS_TO"}
     assert ("resource::ENV::TOOL_CMD", _PROCESS) in flows, flows
-    # setdefault writes its default into the variable.
     assert ("resource::ENV::HOME", "resource::ENV::TOOL_HOME") in flows, flows
 
-
-def test_a_commands_output_carries_what_it_was_given(
-    edges: set[tuple[str, str, str]],
-) -> None:
-    # Greptile review of PR 3108: as write sinks, the runners lost the
-    # unknown-call rule that carried their arguments into their result, so a
-    # token echoed back by the command never reached stdout.
-    flows = {(src, dst) for src, rel, dst in edges if rel == "FLOWS_TO"}
     stdout = "resource::STDOUT::<dynamic>"
     for token in ("ECHO_TOKEN", "RUN_TOKEN", "POPEN_TOKEN"):
         assert (f"resource::ENV::{token}", _PROCESS) in flows, flows

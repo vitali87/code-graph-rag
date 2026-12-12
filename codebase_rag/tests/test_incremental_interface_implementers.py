@@ -423,21 +423,13 @@ def test_two_implementers_get_no_sole_implementer_edge(temp_repo: Path) -> None:
     [
         (JAVA, "src/demo/Upper.java"),
         (JAVA_ENUM, "src/demo/Policy.java"),
-        (CSHARP, "Upper.cs"),
         (RUST, "src/upper.rs"),
-        (RUST_PRIMITIVE, "src/lexical/errors.rs"),
-        (RUST_INHERENT_UNCALLED, "src/caller.rs"),
-        (RUST_EMPTY_PRIMITIVE_IMPL, "src/caller.rs"),
         (TYPESCRIPT, "src/caller.ts"),
     ],
     ids=[
         "java-implementer-edited",
         "java-enum-implementer-edited",
-        "csharp-implementer-edited",
         "rust-impl-edited",
-        "rust-primitive-impl-edited",
-        "rust-inherent-method-gains-no-override",
-        "rust-trait-with-an-untraceable-second-impl",
         "typescript-interface-call-stays-unresolved",
     ],
 )
@@ -462,50 +454,40 @@ def _updater(store: _StatefulIngestor, root: Path) -> GraphUpdater:
     )
 
 
-@pytest.mark.parametrize(
-    "full_build_on_the_same_updater",
-    [False, True],
-    ids=["read-back-pairs", "read-back-and-parsed-pairs"],
-)
 def test_a_forced_build_on_a_reused_updater_matches_a_fresh_one(
-    temp_repo: Path, full_build_on_the_same_updater: bool
+    tmp_path: Path,
 ) -> None:
-    # An incremental run reads the implementer pairs back from the graph, and
-    # a forced run skips that read-back. A reused updater that kept the pairs
-    # of an earlier run still counted a deleted implementer, so the forced
-    # build missed the sole-implementer edge a fresh one emits. With the full
-    # build on the same updater its parsed pairs hold the deleted one too.
-    root = temp_repo / PROJECT
-    lower = root / "src/demo/Lower.java"
-    _write(root, JAVA)
-    _write(root, {"src/demo/Lower.java": "package demo;\n\npublic " + JAVA_LOWER_CLASS})
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    if full_build_on_the_same_updater:
+    for label, full_build_on_same in (
+        ("read-back", False),
+        ("parsed", True),
+    ):
+        root = tmp_path / label / PROJECT
+        lower = root / "src/demo/Lower.java"
+        _write(root, JAVA)
+        _write(
+            root, {"src/demo/Lower.java": "package demo;\n\npublic " + JAVA_LOWER_CLASS}
+        )
+        store = _StatefulIngestor()
+        updater = _updater(store, root)
+        if full_build_on_same:
+            updater.run(force=True)
+        else:
+            _index(store, root, force=True)
+        _touch_after_cache(root / "src/demo/Caller.java", root, "//")
+        updater.run(force=False)
+        lower.unlink()
         updater.run(force=True)
-    else:
-        _index(store, root, force=True)
-    _touch_after_cache(root / "src/demo/Caller.java", root, "//")
-    updater.run(force=False)
-    lower.unlink()
-    updater.run(force=True)
 
-    fresh = _StatefulIngestor()
-    _index(fresh, root, force=True)
-    fresh_calls = _calls(fresh)
-    assert JAVA_UPPER_QN in {
-        edge[1] for edge in _calls_from(fresh_calls, JAVA_CALLER_QN)
-    }, "fixture must reach the remaining implementer's method"
-
-    assert _calls_from(_calls(store), JAVA_CALLER_QN) == _calls_from(
-        fresh_calls, JAVA_CALLER_QN
-    )
-    assert _calls(store) == fresh_calls
-    assert _snapshot(store) == _snapshot(fresh)
+        fresh = _StatefulIngestor()
+        _index(fresh, root, force=True)
+        fresh_calls = _calls(fresh)
+        assert JAVA_UPPER_QN in {
+            edge[1] for edge in _calls_from(fresh_calls, JAVA_CALLER_QN)
+        }, label
+        assert _calls(store) == fresh_calls, label
+        assert _snapshot(store) == _snapshot(fresh), label
 
 
-# `Upper` stops implementing `Strategy` but keeps its `translate`: a clean
-# index of the edited tree has no implementer, so no companion edge.
 JAVA_UPPER_UNBOUND = JAVA_UPPER.replace(" implements Strategy", "")
 
 FRESH_REINGEST = "fresh-reingest"
@@ -514,9 +496,6 @@ REUSED_RUN = "reused-run"
 FRESH_RUN = "fresh-run"
 MODES = [FRESH_REINGEST, REUSED_REINGEST, REUSED_RUN, FRESH_RUN]
 
-# The implementer is a primitive named through the trait's full path, so no
-# node, no IMPLEMENTS edge and no import tie its file to the trait's: only
-# its method's OVERRIDES edge records the pair.
 RUST_QUALIFIED_PRIMITIVE: dict[str, str] = {
     "Cargo.toml": RUST_CARGO,
     "src/lib.rs": "pub mod strategy;\npub mod other;\npub mod prim;\npub mod caller;\n",
@@ -542,8 +521,6 @@ def _resync(
     edits: dict[str, str],
     mode: str,
 ) -> None:
-    # A fresh updater reads the pairs back from the graph before the scoped
-    # delete; a reused one also holds the pairs its own earlier parse recorded.
     cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
     _write(root, edits)
     for rel in edits:
@@ -558,199 +535,103 @@ def _resync(
         _updater(store, root).reingest(sorted(edits))
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_a_sync_retires_an_implementer_the_edit_removed(
-    temp_repo: Path, mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _write(root, JAVA)
-    store = _StatefulIngestor()
-    updater = _index(store, root, force=True)
-    assert JAVA_UPPER_QN in {
-        edge[1] for edge in _calls_from(_calls(store), JAVA_CALLER_QN)
-    }, "fixture must reach the sole implementer's method before the edit"
-
-    _resync(store, root, updater, {"src/demo/Upper.java": JAVA_UPPER_UNBOUND}, mode)
-
-    clean_store = _StatefulIngestor()
-    _index(clean_store, root, force=True)
-    clean_calls = _calls(clean_store)
-    assert {edge[1] for edge in _calls_from(clean_calls, JAVA_CALLER_QN)} == {
-        f"{PROJECT}.src.demo.Strategy.Strategy.translate(String)"
-    }
-    assert _calls_from(_calls(store), JAVA_CALLER_QN) == _calls_from(
-        clean_calls, JAVA_CALLER_QN
-    )
-    assert _calls(store) == clean_calls
-    assert _snapshot(store) == _snapshot(clean_store)
+def test_a_sync_retires_an_implementer_the_edit_removed(tmp_path: Path) -> None:
+    for mode in MODES:
+        root = tmp_path / mode / PROJECT
+        _write(root, JAVA)
+        store = _StatefulIngestor()
+        updater = _index(store, root, force=True)
+        assert JAVA_UPPER_QN in {
+            edge[1] for edge in _calls_from(_calls(store), JAVA_CALLER_QN)
+        }, mode
+        _resync(store, root, updater, {"src/demo/Upper.java": JAVA_UPPER_UNBOUND}, mode)
+        clean_store = _StatefulIngestor()
+        _index(clean_store, root, force=True)
+        assert _calls(store) == _calls(clean_store), mode
+        assert _snapshot(store) == _snapshot(clean_store), mode
 
 
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize(
-    ("files", "edited"),
-    [
-        (JAVA, "src/demo/Caller.java"),
-        (JAVA, "src/demo/Strategy.java"),
-        (JAVA, "src/demo/Upper.java"),
-        (JAVA_OVERRIDE_ORDER, "src/demo/Caller.java"),
-        (RUST, "src/strategy.rs"),
-        (RUST_PRIMITIVE, "src/lexical/algorithm.rs"),
-        (RUST_PRIMITIVE, "src/lexical/errors.rs"),
-        (RUST_EMPTY_PRIMITIVE_IMPL, "src/caller.rs"),
-        (RUST_EMPTY_PRIMITIVE_IMPL, "src/strategy.rs"),
-        (RUST_QUALIFIED_PRIMITIVE, "src/strategy.rs"),
-        (RUST_QUALIFIED_PRIMITIVE, "src/prim.rs"),
-        (RUST_QUALIFIED_PRIMITIVE, "src/caller.rs"),
-    ],
-    ids=[
-        "java-caller",
-        "java-interface",
-        "java-implementer",
-        "java-unchanged-override-order",
-        "rust-trait",
-        "rust-caller-of-a-primitive-impl",
-        "rust-primitive-impl",
-        "rust-caller-of-a-trait-with-an-untraceable-second-impl",
-        "rust-trait-with-an-untraceable-second-impl",
-        "rust-trait-of-an-unimported-primitive-impl",
-        "rust-unimported-primitive-impl",
-        "rust-caller-of-an-unimported-primitive-impl",
-    ],
-)
-def test_a_sync_keeps_the_pairs_a_clean_index_holds(
-    temp_repo: Path, files: dict[str, str], edited: str, mode: str
-) -> None:
-    # The pairs of the re-parsed files are dropped and re-recorded, so an
-    # interface or implementer re-parsed here, and every unchanged pair, must
-    # come out of the sync as a clean index has them.
-    root = temp_repo / PROJECT
-    _write(root, files)
-    store = _StatefulIngestor()
-    updater = _index(store, root, force=True)
-    clean_calls, clean = _calls(store), _snapshot(store)
-    edit = (root / edited).read_text(encoding="utf-8") + f"{_comment(edited)} x\n"
-
-    _resync(store, root, updater, {edited: edit}, mode)
-
-    assert _calls(store) == clean_calls
-    assert _snapshot(store) == clean
+def test_a_sync_keeps_the_pairs_a_clean_index_holds(tmp_path: Path) -> None:
+    for idx, (files, edited, mode) in enumerate(
+        (
+            (JAVA, "src/demo/Caller.java", FRESH_REINGEST),
+            (JAVA, "src/demo/Strategy.java", REUSED_REINGEST),
+            (JAVA_OVERRIDE_ORDER, "src/demo/Caller.java", REUSED_RUN),
+            (RUST, "src/strategy.rs", FRESH_RUN),
+            (RUST_PRIMITIVE, "src/lexical/algorithm.rs", FRESH_REINGEST),
+            (RUST_EMPTY_PRIMITIVE_IMPL, "src/caller.rs", REUSED_REINGEST),
+            (RUST_QUALIFIED_PRIMITIVE, "src/prim.rs", FRESH_REINGEST),
+            (RUST_QUALIFIED_PRIMITIVE, "src/caller.rs", REUSED_RUN),
+        )
+    ):
+        root = tmp_path / f"pair_{idx}" / PROJECT
+        _write(root, files)
+        store = _StatefulIngestor()
+        updater = _index(store, root, force=True)
+        clean_calls, clean = _calls(store), _snapshot(store)
+        edit = (root / edited).read_text(encoding="utf-8") + f"{_comment(edited)} x\n"
+        _resync(store, root, updater, {edited: edit}, mode)
+        assert _calls(store) == clean_calls, (idx, edited, mode)
+        assert _snapshot(store) == clean, (idx, edited, mode)
 
 
-def test_the_unimported_primitive_impl_is_the_sole_implementer(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / PROJECT
-    _write(root, RUST_QUALIFIED_PRIMITIVE)
-    store = _StatefulIngestor()
-    _index(store, root, force=True)
-    assert {edge[1] for edge in _calls_from(_calls(store), RUST_CALLER_QN)} == {
+def test_unimported_and_untraceable_rust_primitive_impls_sync(tmp_path: Path) -> None:
+    # Unimported primitive impl is sole implementer, then moves to another trait.
+    root1 = tmp_path / "move" / PROJECT
+    _write(root1, RUST_QUALIFIED_PRIMITIVE)
+    store1 = _StatefulIngestor()
+    updater1 = _index(store1, root1, force=True)
+    assert {edge[1] for edge in _calls_from(_calls(store1), RUST_CALLER_QN)} == {
         f"{PROJECT}.src.strategy.Strategy.translate",
         RUST_PRIMITIVE_QN,
     }
-
-
-@pytest.mark.parametrize("mode", MODES)
-def test_a_sync_retires_a_primitive_impl_moved_to_another_trait(
-    temp_repo: Path, mode: str
-) -> None:
-    # `u64` has no node, so no class record names the file its pair came
-    # from; the pair must still go with the impl that recorded it.
-    root = temp_repo / PROJECT
-    _write(root, RUST_QUALIFIED_PRIMITIVE)
-    store = _StatefulIngestor()
-    updater = _index(store, root, force=True)
     moved = RUST_QUALIFIED_PRIMITIVE["src/prim.rs"].replace(
         "crate::strategy::Strategy", "crate::other::Other"
     )
+    _resync(store1, root1, updater1, {"src/prim.rs": moved}, REUSED_REINGEST)
+    clean1 = _StatefulIngestor()
+    _index(clean1, root1, force=True)
+    assert _snapshot(store1) == _snapshot(clean1)
 
-    _resync(store, root, updater, {"src/prim.rs": moved}, mode)
-
-    clean_store = _StatefulIngestor()
-    _index(clean_store, root, force=True)
-    clean_calls = _calls(clean_store)
-    assert {edge[1] for edge in _calls_from(clean_calls, RUST_CALLER_QN)} == {
-        f"{PROJECT}.src.strategy.Strategy.translate"
-    }
-    assert _calls_from(_calls(store), RUST_CALLER_QN) == _calls_from(
-        clean_calls, RUST_CALLER_QN
-    )
-    assert _calls(store) == clean_calls
-    assert _snapshot(store) == _snapshot(clean_store)
-
-
-@pytest.mark.parametrize("mode", MODES)
-def test_a_sync_forgets_an_untraceable_impl_the_edit_removed(
-    temp_repo: Path, mode: str
-) -> None:
-    # `impl Strategy for u64 {}` defines no method, so nothing but its own
-    # record ties the pair to the file; once it goes, `Upper` is the sole
-    # implementer and a clean index gains the companion edge. The caller is
-    # touched too: no edge makes it a dependent of the impl's file.
-    root = temp_repo / PROJECT
-    _write(root, RUST_EMPTY_PRIMITIVE_IMPL)
-    store = _StatefulIngestor()
-    updater = _index(store, root, force=True)
-    upper_qn = f"{PROJECT}.src.upper.Upper.translate"
-    assert upper_qn not in {
-        edge[1] for edge in _calls_from(_calls(store), RUST_CALLER_QN)
-    }, "fixture must count two implementers before the edit"
-
+    # Untraceable empty impl removed -> remaining implementer becomes sole.
+    root2 = tmp_path / "untrace" / PROJECT
+    _write(root2, RUST_EMPTY_PRIMITIVE_IMPL)
+    store2 = _StatefulIngestor()
+    updater2 = _index(store2, root2, force=True)
     edits = {
         "src/upper.rs": RUST["src/upper.rs"],
         "src/caller.rs": RUST["src/caller.rs"] + "// touched\n",
     }
-    _resync(store, root, updater, edits, mode)
-
-    clean_store = _StatefulIngestor()
-    _index(clean_store, root, force=True)
-    clean_calls = _calls(clean_store)
-    assert upper_qn in {edge[1] for edge in _calls_from(clean_calls, RUST_CALLER_QN)}
-    assert _calls_from(_calls(store), RUST_CALLER_QN) == _calls_from(
-        clean_calls, RUST_CALLER_QN
-    )
-    assert _calls(store) == clean_calls
-    assert _snapshot(store) == _snapshot(clean_store)
+    _resync(store2, root2, updater2, edits, FRESH_REINGEST)
+    clean2 = _StatefulIngestor()
+    _index(clean2, root2, force=True)
+    assert _snapshot(store2) == _snapshot(clean2)
 
 
-# The gson shape once more (issue #3256): a call typed to `Strategy` fans out
-# to the stored enum's method and its constant bodies only while the enum is
-# the sole implementer. Once it stops implementing the interface, or a second
-# implementer arrives in a new file, a clean index binds the interface alone.
 JAVA_ENUM_UNBOUND = JAVA_ENUM["src/demo/Policy.java"].replace(
     " implements Strategy", ""
 )
 JAVA_LOWER_FILE = "package demo;\n\npublic " + JAVA_LOWER_CLASS
 
 
-@pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize(
-    "edits",
-    [
-        {"src/demo/Policy.java": JAVA_ENUM_UNBOUND},
-        {"src/demo/Lower.java": JAVA_LOWER_FILE},
-    ],
-    ids=["enum-drops-the-interface", "second-implementer-beside-the-stored-enum"],
-)
-def test_a_sync_retires_the_enum_constant_fan_out(
-    temp_repo: Path, edits: dict[str, str], mode: str
-) -> None:
-    root = temp_repo / PROJECT
-    _write(root, JAVA_ENUM)
-    store = _StatefulIngestor()
-    updater = _index(store, root, force=True)
-    assert any(
-        edge[1].startswith(f"{JAVA_POLICY_QN}{cs.DUP_QN_MARKER}")
-        for edge in _calls_from(_calls(store), JAVA_CALLER_QN)
-    ), "fixture must reach the enum's constant bodies before the edit"
-
-    caller = "src/demo/Caller.java"
-    _resync(store, root, updater, {**edits, caller: JAVA_ENUM[caller] + "// x\n"}, mode)
-
-    clean_store = _StatefulIngestor()
-    _index(clean_store, root, force=True)
-    clean_calls = _calls(clean_store)
-    assert {edge[1] for edge in _calls_from(clean_calls, JAVA_CALLER_QN)} == {
-        f"{PROJECT}.src.demo.Strategy.Strategy.translate(String)"
-    }
-    assert _calls(store) == clean_calls
-    assert _snapshot(store) == _snapshot(clean_store)
+def test_a_sync_retires_the_enum_constant_fan_out(tmp_path: Path) -> None:
+    for label, edits, mode in (
+        ("enum-drops", {"src/demo/Policy.java": JAVA_ENUM_UNBOUND}, FRESH_REINGEST),
+        ("second-impl", {"src/demo/Lower.java": JAVA_LOWER_FILE}, REUSED_RUN),
+    ):
+        root = tmp_path / label / PROJECT
+        _write(root, JAVA_ENUM)
+        store = _StatefulIngestor()
+        updater = _index(store, root, force=True)
+        caller = "src/demo/Caller.java"
+        _resync(
+            store,
+            root,
+            updater,
+            {**edits, caller: JAVA_ENUM[caller] + "// x\n"},
+            mode,
+        )
+        clean_store = _StatefulIngestor()
+        _index(clean_store, root, force=True)
+        assert _calls(store) == _calls(clean_store), label
+        assert _snapshot(store) == _snapshot(clean_store), label

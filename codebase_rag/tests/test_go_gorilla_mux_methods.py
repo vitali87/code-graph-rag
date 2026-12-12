@@ -66,51 +66,27 @@ def exposed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[str]]:
     return out
 
 
-@pytest.mark.parametrize(
-    ("handler", "identities"),
-    [
-        ("listUsers", {"GET /users"}),
-        ("createUser", {"POST /users"}),
-        ("getUser", {"GET /users/{id}", "HEAD /users/{id}"}),
-        ("deleteUser", {"DELETE /users/{id}"}),
-        ("putUser", {"PUT /users/{id}/put"}),
-        ("traceUser", {"TRACE /users/{id}/trace"}),
-        ("propfind", {"PROPFIND /dav"}),
-        ("mixed", {"GET /mixed", "CONNECT /mixed"}),
-        ("paren", {"GET /paren"}),
-    ],
-    ids=[
-        "string-verb",
-        "http-method-constant",
-        "several-verbs",
-        "raw-string-after-another-link",
-        "lowercase-verb",
-        # gorilla/mux takes any method token, net/http's TRACE and CONNECT
-        # constants included; a route using one must not vanish.
-        "trace-constant",
-        "extension-method",
-        "connect-beside-get",
-        "parenthesized-registration",
-    ],
-)
-def test_a_methods_chain_sets_the_verb(
-    exposed: dict[str, set[str]], handler: str, identities: set[str]
-) -> None:
-    assert exposed.get(handler) == identities, exposed
+def test_a_methods_chain_sets_the_verb(exposed: dict[str, set[str]]) -> None:
+    expected = {
+        "listUsers": {"GET /users"},
+        "createUser": {"POST /users"},
+        "getUser": {"GET /users/{id}", "HEAD /users/{id}"},
+        "deleteUser": {"DELETE /users/{id}"},
+        "putUser": {"PUT /users/{id}/put"},
+        "traceUser": {"TRACE /users/{id}/trace"},
+        "propfind": {"PROPFIND /dav"},
+        "mixed": {"GET /mixed", "CONNECT /mixed"},
+        "paren": {"GET /paren"},
+    }
+    for handler, identities in expected.items():
+        assert exposed.get(handler) == identities, (handler, exposed)
 
 
 def test_a_route_without_a_methods_chain_still_serves_every_verb(
     exposed: dict[str, set[str]],
 ) -> None:
-    # Negatives: a bare HandleFunc is method-agnostic, and a Go 1.22
-    # pattern still reads its own verb.
+    # Bare HandleFunc is method-agnostic, Go 1.22 pattern reads its verb,
+    # and a runtime-only .Methods(verb) chain yields no endpoint.
     assert exposed.get("anyUser") == {"ANY /users/{id}/any"}
     assert exposed.get("health") == {"GET /health"}
-
-
-def test_an_unreadable_methods_chain_yields_no_endpoint(
-    exposed: dict[str, set[str]],
-) -> None:
-    # Negative: a verb only known at run time is the documented ceiling:
-    # nothing, rather than a wrong ANY template.
     assert "dyn" not in exposed, exposed

@@ -13,8 +13,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from codebase_rag.parsers.dependency_parser import read_manifest
 from codebase_rag.parsers.js_ts.module_paths import _read_manifest as _read_package_json
 from codebase_rag.parsers.python_source_roots import _setuptools_package_dir
@@ -47,15 +45,6 @@ MANIFESTS: dict[str, tuple[str, set[str]]] = {
     "pubspec.yaml": ("name: app\ndependencies:\n  http: ^1.0.0\n", {"http"}),
 }
 
-# The ones a BOM emptied or shortened.
-DROPPED = [
-    "requirements.txt",
-    "package.json",
-    "composer.json",
-    "pyproject.toml",
-    "Cargo.toml",
-]
-
 
 def _names(tmp_path: Path, manifest: str, bom: bool) -> set[str]:
     text, _expected = MANIFESTS[manifest]
@@ -66,50 +55,26 @@ def _names(tmp_path: Path, manifest: str, bom: bool) -> set[str]:
     return {dep.name for dep in parsed.dependencies}
 
 
-@pytest.mark.parametrize("manifest", DROPPED)
-def test_a_bom_prefixed_manifest_keeps_every_dependency(
-    tmp_path: Path, manifest: str
-) -> None:
-    assert _names(tmp_path, manifest, bom=True) == MANIFESTS[manifest][1]
+def test_every_manifest_reads_with_and_without_bom(tmp_path: Path) -> None:
+    for manifest, (_text, expected) in MANIFESTS.items():
+        for bom in (True, False):
+            sub = tmp_path / f"{manifest}_{bom}"
+            sub.mkdir()
+            assert _names(sub, manifest, bom=bom) == expected, (manifest, bom)
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize("manifest", sorted(MANIFESTS))
-def test_a_manifest_without_a_bom_reads_as_before(
-    tmp_path: Path, manifest: str
-) -> None:
-    assert _names(tmp_path, manifest, bom=False) == MANIFESTS[manifest][1]
-
-
-@pytest.mark.parametrize("manifest", sorted(set(MANIFESTS) - set(DROPPED)))
-def test_a_bom_never_hurt_the_other_manifests(tmp_path: Path, manifest: str) -> None:
-    assert _names(tmp_path, manifest, bom=True) == MANIFESTS[manifest][1]
-
-
-# The same files read for module resolution, not dependencies.
-
-
-@pytest.mark.parametrize("bom", [True, False], ids=["bom", "no-bom"])
-def test_a_package_json_read_for_module_paths_keeps_its_exports(
-    tmp_path: Path, bom: bool
-) -> None:
-    (tmp_path / "package.json").write_bytes(
-        (BOM if bom else b"") + b'{"name": "lib", "exports": {".": "./src/index.js"}}'
-    )
-    assert _read_package_json(tmp_path) == {
-        "name": "lib",
-        "exports": {".": "./src/index.js"},
-    }
-
-
-@pytest.mark.parametrize("bom", [True, False], ids=["bom", "no-bom"])
-def test_a_pyproject_read_for_source_roots_keeps_its_package_dir(
-    tmp_path: Path, bom: bool
-) -> None:
-    pyproject = tmp_path / "pyproject.toml"
-    pyproject.write_bytes(
-        (BOM if bom else b"") + b'[tool.setuptools.package-dir]\n"" = "src"\n'
-    )
-    assert _setuptools_package_dir(pyproject) == {"": "src"}
+def test_module_path_and_source_root_readers_strip_bom(tmp_path: Path) -> None:
+    for bom in (True, False):
+        prefix = BOM if bom else b""
+        sub = tmp_path / f"bom_{bom}"
+        sub.mkdir()
+        (sub / "package.json").write_bytes(
+            prefix + b'{"name": "lib", "exports": {".": "./src/index.js"}}'
+        )
+        assert _read_package_json(sub) == {
+            "name": "lib",
+            "exports": {".": "./src/index.js"},
+        }
+        pyproject = sub / "pyproject.toml"
+        pyproject.write_bytes(prefix + b'[tool.setuptools.package-dir]\n"" = "src"\n')
+        assert _setuptools_package_dir(pyproject) == {"": "src"}

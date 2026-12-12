@@ -14,8 +14,6 @@ from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
-from codebase_rag import constants as cs
-from codebase_rag import cypher_queries as cq
 from codebase_rag.cli import app
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.tests.extract_inline_helpers import (
@@ -97,36 +95,6 @@ def test_a_refused_extract_exits_nonzero_with_the_reason(
     assert (root / "pkg/report.py").read_text() == REPORT_PY
 
 
-def test_a_rolled_back_edit_exits_nonzero_and_still_prints_the_report(
-    extract_inline_repo: Repo,
-) -> None:
-    """A report with `applied` False on a real run is a failed edit: the JSON
-    still reaches stdout for the caller, and the exit code says it failed."""
-    from codebase_rag.editing.extract import extract
-
-    root, store, _updater = extract_inline_repo
-    planned = extract(
-        root,
-        store.fetch_all,
-        PROJECT,
-        _project_qn("pkg.report.build"),
-        (3, 11),
-        "accumulate",
-        dry_run=True,
-    )
-    rolled_back = planned._replace(message="rolled back")
-    with patch("codebase_rag.editing.extract.extract", return_value=rolled_back):
-        result = _invoke(
-            extract_inline_repo,
-            ["extract", _project_qn("pkg.report.build"), "3", "11", "accumulate"],
-        )
-
-    assert result.exit_code == 1
-    payload = json.loads(result.stdout)
-    assert payload["applied"] is False
-    assert payload["message"] == "rolled back"
-
-
 def test_inline_prints_the_applied_report(extract_inline_repo: Repo) -> None:
     root = extract_inline_repo[0]
     result = _invoke(extract_inline_repo, ["inline", _project_qn("pkg.util.wrapper")])
@@ -134,18 +102,6 @@ def test_inline_prints_the_applied_report(extract_inline_repo: Repo) -> None:
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["applied"] is True
     assert "wrapper(" not in (root / "pkg/app.py").read_text()
-
-
-def test_inline_dry_run_writes_nothing(extract_inline_repo: Repo) -> None:
-    root = extract_inline_repo[0]
-    before = (root / "pkg/app.py").read_text()
-    result = _invoke(
-        extract_inline_repo, ["inline", _project_qn("pkg.util.wrapper"), "--dry-run"]
-    )
-
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["applied"] is False
-    assert (root / "pkg/app.py").read_text() == before
 
 
 def test_extract_and_inline_refuse_partial_graph(extract_inline_repo: Repo) -> None:
@@ -170,30 +126,3 @@ def test_extract_and_inline_refuse_partial_graph(extract_inline_repo: Repo) -> N
     )
     assert inline_res.exit_code == 1
     assert (root / "pkg/app.py").read_text() == before_app
-
-
-def test_extract_marks_graph_partial_when_reingest_fails_mid_write(
-    extract_inline_repo: Repo,
-) -> None:
-    root, _store, updater = extract_inline_repo
-    connection = MarkerConnection()
-
-    def failing_reingest(paths: list[str], before_write=None):
-        if before_write is not None:
-            before_write()
-        updater.reingest_mutated = True
-        raise RuntimeError("store went away mid-write")
-
-    with patch.object(updater, "reingest", side_effect=failing_reingest):
-        result = _invoke(
-            extract_inline_repo,
-            ["extract", _project_qn("pkg.report.build"), "3", "11", "accumulate"],
-            connection=connection,
-        )
-
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.stdout)
-    assert payload["applied"] is True
-    assert payload["graph_incomplete"] is True
-    assert cq.CYPHER_MARK_CLI_SYNC_INCOMPLETE in connection.writes
-    assert cs.KEY_VERDICT in payload

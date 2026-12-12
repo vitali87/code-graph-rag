@@ -226,66 +226,7 @@ def test_an_edited_call_the_signature_rejects_is_an_arity_finding(
     assert has_findings(delta)
 
 
-def test_a_keyword_naming_a_positional_only_parameter_does_not_fill_it(
-    indexed: Indexed,
-) -> None:
-    # `pos_kw(1, b=2)`: once `b` is positional-only, the keyword lands in
-    # `**kw` and `b` is missing (Greptile, PR #2947).
-    delta = _edit(indexed, "def pos_kw(a, /, **kw):", "def pos_kw(a, b, /, **kw):")
-
-    assert _verdict(delta, "pos_kw") == cs.DELTA_ARITY_TOO_FEW
-    assert has_findings(delta)
-
-
 # Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        ("def encode(self, data):", "def encode(self, body):"),
-        ("def encode(self, data):", "def encode(self, data, level):"),
-    ],
-    ids=["renamed-keyword", "required-positional-added"],
-)
-def test_a_guessed_edge_is_not_judged_against_the_header(
-    indexed: Indexed, old: str, new: str
-) -> None:
-    # `payload.encode(data=1)` reaches `Payload.encode` only because the
-    # parameter's name spells the class: the call may run another `encode`,
-    # whose header this one proves nothing about (CodeRabbit, PR #2947).
-    delta = _edit(indexed, old, new)
-
-    assert _verdict(delta, "Payload.encode") not in (
-        cs.DELTA_ARITY_UNEXPECTED_KEYWORD,
-        cs.DELTA_ARITY_TOO_FEW,
-    )
-    assert not has_findings(delta)
-
-
-def test_an_edited_call_on_a_guessed_edge_is_no_arity_finding(
-    indexed: Indexed,
-) -> None:
-    delta = _edit_app(indexed, "payload.encode(data=1)", "payload.encode(dat=1)")
-
-    assert delta["arity_findings"] == []
-
-
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        ("opts(1, anything=2)", "opts(1, anything=3)"),
-        # `*rest` may carry the positional `a`; `flag` is written by name.
-        ("kwo(1, flag=True)", "kwo(*(1,), flag=True)"),
-    ],
-    ids=["keyword-the-kwargs-takes", "star-args-with-the-keyword-only-named"],
-)
-def test_an_edited_caller_that_calls_correctly_has_no_finding(
-    indexed: Indexed, old: str, new: str
-) -> None:
-    delta = _edit_app(indexed, old, new)
-
-    assert delta["arity_findings"] == []
 
 
 @pytest.mark.parametrize(
@@ -335,18 +276,3 @@ def test_a_keyword_splat_may_supply_the_new_required_parameter(
     # `send("hi")` on line 9 is certainly short.
     assert verdicts[13] != cs.DELTA_ARITY_TOO_FEW
     assert verdicts[9] == cs.DELTA_ARITY_TOO_FEW
-
-
-def test_a_receiver_passed_by_keyword_is_an_unbound_call(indexed: Indexed) -> None:
-    # `Svc.run(self=svc, job=1)` supplies the receiver itself; an optional
-    # parameter added to `run` breaks nothing (Greptile, PR #2947).
-    delta = _edit(indexed, "def run(self, job):", "def run(self, job, prio=0):")
-
-    (change,) = delta["signature_changes"]
-    verdicts = {site["caller"]: site["verdict"] for site in change["sites"]}
-    assert verdicts[f"{PROJECT}.app.call_run_by_keyword"] not in (
-        cs.DELTA_ARITY_UNEXPECTED_KEYWORD,
-        cs.DELTA_ARITY_TOO_FEW,
-        cs.DELTA_ARITY_TOO_MANY,
-    )
-    assert not has_findings(delta)

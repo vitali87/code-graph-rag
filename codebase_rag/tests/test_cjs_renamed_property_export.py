@@ -1,10 +1,4 @@
-"""Issue #2984: a CommonJS renamed property export binds its function.
-
-`module.exports = { alpha, renamed: beta }` exports `beta` under the name
-`renamed`, but the export was recorded under the key alone and never tied to
-`beta`, so `const { renamed } = require("./lib"); renamed()` bound nothing.
-The shorthand `{ alpha }` and the ESM `export { beta as renamed }` bound.
-"""
+"""Issue #2984: a CommonJS renamed property export binds its function."""
 
 from __future__ import annotations
 
@@ -23,12 +17,8 @@ FILES = {
     ),
     "app.js": (
         'const { alpha, renamed, again, inline } = require("./lib");\n'
-        "function run() {\n"
-        "  return alpha() + renamed() + again() + inline();\n"
-        "}\n"
+        "function run() {\n  return alpha() + renamed() + again() + inline();\n}\n"
     ),
-    # Bot review on PR #2994: a same-named local does not hide the published
-    # binding, and a later whole-object assignment replaces the earlier one.
     "shadow.js": (
         "function renamed() { return 1; }\n"
         "function beta() { return 2; }\n"
@@ -44,20 +34,9 @@ FILES = {
         "module.exports = { renamed: beta };\n"
         "module.exports = {};\n"
     ),
-    "user.js": (
-        'const { renamed } = require("./shadow");\n'
-        "function viaShadow() {\n  return renamed();\n}\n"
-    ),
-    "replaced_user.js": (
-        'const { renamed } = require("./replaced");\n'
-        "function viaReplaced() {\n  return renamed();\n}\n"
-    ),
-    "esm_user.mjs": (
-        'import { renamed } from "./esm_shadow.mjs";\n'
-        "export function viaEsmShadow() {\n  return renamed();\n}\n"
-    ),
-    # A published binding the graph cannot resolve (an external package's)
-    # still is not the module's own same-named local.
+    "user.js": 'const { renamed } = require("./shadow");\nfunction viaShadow() { return renamed(); }\n',
+    "replaced_user.js": 'const { renamed } = require("./replaced");\nfunction viaReplaced() { return renamed(); }\n',
+    "esm_user.mjs": 'import { renamed } from "./esm_shadow.mjs";\nexport function viaEsmShadow() { return renamed(); }\n',
     "ext_shadow.js": (
         'const { beta } = require("left-pad");\n'
         "function renamed() { return 1; }\n"
@@ -68,50 +47,21 @@ FILES = {
         "function renamed() { return 1; }\n"
         "export { beta as renamed };\n"
     ),
-    "ext_user.js": (
-        'const { renamed } = require("./ext_shadow");\n'
-        "function viaExtShadow() {\n  return renamed();\n}\n"
-    ),
-    "ext_esm_user.mjs": (
-        'import { renamed } from "./ext_esm_shadow.mjs";\n'
-        "export function viaExtEsmShadow() {\n  return renamed();\n}\n"
-    ),
+    "ext_user.js": 'const { renamed } = require("./ext_shadow");\nfunction viaExtShadow() { return renamed(); }\n',
+    "ext_esm_user.mjs": 'import { renamed } from "./ext_esm_shadow.mjs";\nexport function viaExtEsmShadow() { return renamed(); }\n',
     "ext_barrel.mjs": 'export { beta as renamed } from "left-pad";\n',
-    "ext_barrel_user.mjs": (
-        'import { renamed } from "./ext_barrel.mjs";\n'
-        "export function viaExtBarrel() {\n  return renamed();\n}\n"
-    ),
-    # Negative: a name no export walk follows keeps the name-only fallback,
-    # and so does one whose walk ends behind a non-standard scheme, which
-    # aliases first-party code the walk cannot read.
+    "ext_barrel_user.mjs": 'import { renamed } from "./ext_barrel.mjs";\nexport function viaExtBarrel() { return renamed(); }\n',
     "helpers.mjs": (
         "export function unplaced() { return 1; }\n"
         "export function aliased() { return 2; }\n"
     ),
-    "unplaced_user.mjs": (
-        'import { unplaced } from "./missing.mjs";\n'
-        "export function viaMissing() {\n  return unplaced();\n}\n"
-    ),
+    "unplaced_user.mjs": 'import { unplaced } from "./missing.mjs";\nexport function viaMissing() { return unplaced(); }\n',
     "alias_barrel.mjs": 'export { aliased } from "ext:alias/helpers.mjs";\n',
-    "alias_user.mjs": (
-        'import { aliased } from "./alias_barrel.mjs";\n'
-        "export function viaAliasBarrel() {\n  return aliased();\n}\n"
-    ),
-    # Bot review on PR #2994: `require("./target")` binds the whole module,
-    # whose qn `pkg.target` also spells the name `target` in `pkg/index.js`,
-    # which publishes another function under it. The whole-module import is
-    # not that export; a destructured require of the folder is.
+    "alias_user.mjs": 'import { aliased } from "./alias_barrel.mjs";\nexport function viaAliasBarrel() { return aliased(); }\n',
     "pkg/target.js": "module.exports = function target() { return 1; };\n",
-    "pkg/index.js": (
-        "function other() { return 2; }\nmodule.exports = { target: other };\n"
-    ),
-    "pkg/app.js": (
-        'const fn = require("./target");\nfunction runWhole() {\n  return fn();\n}\n'
-    ),
-    "pkg_user.js": (
-        'const { target } = require("./pkg");\n'
-        "function viaFolder() {\n  return target();\n}\n"
-    ),
+    "pkg/index.js": "function other() { return 2; }\nmodule.exports = { target: other };\n",
+    "pkg/app.js": 'const fn = require("./target");\nfunction runWhole() { return fn(); }\n',
+    "pkg_user.js": 'const { target } = require("./pkg");\nfunction viaFolder() { return target(); }\n',
 }
 
 
@@ -132,79 +82,35 @@ def _callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
     }
 
 
-def test_a_renamed_property_export_binds_its_function(graph: RecordedGraph) -> None:
-    assert _callees(graph, "app.run").get("lib.beta") == "exact"
+def test_renamed_property_export_and_shadowing_rules(graph: RecordedGraph) -> None:
+    app_callees = _callees(graph, "app.run")
+    assert app_callees.get("lib.beta") == "exact"
+    assert app_callees.get("lib.alpha") == "exact"
+    assert "lib.gamma" not in app_callees
 
+    for caller, module in (
+        ("user.viaShadow", "shadow"),
+        ("esm_user.viaEsmShadow", "esm_shadow"),
+    ):
+        assert _callees(graph, caller) == {f"{module}.beta": "exact"}, caller
 
-@pytest.mark.parametrize(
-    ("caller", "module"),
-    [("user.viaShadow", "shadow"), ("esm_user.viaEsmShadow", "esm_shadow")],
-    ids=["commonjs", "esm"],
-)
-def test_a_same_named_local_does_not_hide_the_published_binding(
-    graph: RecordedGraph, caller: str, module: str
-) -> None:
-    callees = _callees(graph, caller)
-    assert callees == {f"{module}.beta": "exact"}, callees
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    for caller in (
         "ext_user.viaExtShadow",
         "ext_esm_user.viaExtEsmShadow",
         "ext_barrel_user.viaExtBarrel",
-    ],
-    ids=["commonjs", "esm", "barrel"],
-)
-def test_an_unresolvable_published_binding_is_not_the_same_named_local(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # Bot review on PR #2994: nor is any other same-named function, which
-    # the name-only fallback picked as a heuristic edge.
-    callees = _callees(graph, caller)
-    assert callees == {}, callees
+    ):
+        assert _callees(graph, caller) == {}, caller
 
 
-def test_a_whole_module_require_is_not_the_folders_export_of_its_name(
+def test_folder_whole_module_fallback_and_replaced_export_boundaries(
     graph: RecordedGraph,
 ) -> None:
-    callees = _callees(graph, "pkg.app.runWhole")
-    assert callees == {"pkg.target.target": "exact"}, callees
-
-
-# Negative: what must not change.
-
-
-def test_a_named_require_of_the_folder_still_gets_its_export(
-    graph: RecordedGraph,
-) -> None:
-    callees = _callees(graph, "pkg_user.viaFolder")
-    assert callees.get("pkg.index.other") == "exact", callees
-
-
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
-        ("unplaced_user.viaMissing", "helpers.unplaced"),
-        ("alias_user.viaAliasBarrel", "helpers.aliased"),
-    ],
-    ids=["no-walk", "aliased-scheme"],
-)
-def test_a_name_no_walk_places_keeps_the_name_only_fallback(
-    graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    callees = _callees(graph, caller)
-    assert callees == {callee: "heuristic"}, callees
-
-
-def test_a_shorthand_and_an_inline_export_still_bind(graph: RecordedGraph) -> None:
-    callees = _callees(graph, "app.run")
-    assert callees.get("lib.alpha") == "exact"
-    assert "lib.gamma" not in callees
-
-
-def test_a_replaced_export_object_publishes_nothing_it_dropped(
-    graph: RecordedGraph,
-) -> None:
+    assert _callees(graph, "pkg.app.runWhole") == {"pkg.target.target": "exact"}
+    assert _callees(graph, "pkg_user.viaFolder").get("pkg.index.other") == "exact"
+    assert _callees(graph, "unplaced_user.viaMissing") == {
+        "helpers.unplaced": "heuristic"
+    }
+    assert _callees(graph, "alias_user.viaAliasBarrel") == {
+        "helpers.aliased": "heuristic"
+    }
     assert "replaced.beta" not in _callees(graph, "replaced_user.viaReplaced")

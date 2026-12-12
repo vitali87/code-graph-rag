@@ -73,51 +73,23 @@ def _run_doctor(monkeypatch: pytest.MonkeyPatch, encoding: str) -> tuple[Result,
     return result, raw.getvalue().decode(encoding, errors="replace")
 
 
-class TestMarksMatchTheConsole:
-    def test_a_stdout_that_cannot_encode_the_glyphs_gets_ascii_marks(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        result, text = _run_doctor(monkeypatch, "cp950")
-        # Only the failed check's exit may remain; any other exception is a
-        # crash, or a command that never ran.
-        assert isinstance(result.exception, SystemExit), result.exception
-        assert result.exit_code == 1, result.output
-        assert f"{cs.HEALTH_MARK_PASS_ASCII} {_PASS.name}" in text, text
-        assert f"{cs.HEALTH_MARK_FAIL_ASCII} {_FAIL.name}" in text, text
-
-    def test_a_utf8_stdout_keeps_the_glyphs(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Control: the ASCII fallback is for streams that need it only."""
-        result, text = _run_doctor(monkeypatch, cs.ENCODING_UTF8)
-        # Only the failed check's exit may remain; any other exception is a
-        # crash, or a command that never ran.
-        assert isinstance(result.exception, SystemExit), result.exception
-        assert result.exit_code == 1, result.output
-        assert f"{cs.HEALTH_MARK_PASS} {_PASS.name}" in text, text
-        assert f"{cs.HEALTH_MARK_FAIL} {_FAIL.name}" in text, text
-
-    @pytest.mark.parametrize("encoding", [cs.ENCODING_UTF8, "cp65001", "cp950"])
-    def test_doctor_picks_the_mark_the_query_table_picks(
-        self, monkeypatch: pytest.MonkeyPatch, encoding: str
-    ) -> None:
-        """One rule for both tables (#2120). `cp65001` is Windows' UTF-8 code
-        page, what a `chcp 65001` terminal reports: it carries both glyphs,
-        but its name does not start with "utf", so a rule matching the name
-        instead of asking the codec gave doctor ASCII there."""
+def test_marks_match_console_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    for encoding, expected_pass, expected_fail in (
+        ("cp950", cs.HEALTH_MARK_PASS_ASCII, cs.HEALTH_MARK_FAIL_ASCII),
+        (cs.ENCODING_UTF8, cs.HEALTH_MARK_PASS, cs.HEALTH_MARK_FAIL),
+        ("cp65001", status_mark(True, "cp65001"), status_mark(False, "cp65001")),
+    ):
         result, text = _run_doctor(monkeypatch, encoding)
-        assert isinstance(result.exception, SystemExit), result.exception
-        assert f"{status_mark(True, encoding)} {_PASS.name}" in text, text
-        assert f"{status_mark(False, encoding)} {_FAIL.name}" in text, text
+        assert isinstance(result.exception, SystemExit), (encoding, result.exception)
+        assert result.exit_code == 1, result.output
+        assert f"{expected_pass} {_PASS.name}" in text, (encoding, text)
+        assert f"{expected_fail} {_FAIL.name}" in text, (encoding, text)
+        assert f"{status_mark(True, encoding)} {_PASS.name}" in text
+        assert f"{status_mark(False, encoding)} {_FAIL.name}" in text
 
 
 @pytest.fixture
 def bare_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No role configured, no key variable set: the shipped default.
-
-    No teardown of its own: every change here is a monkeypatch one, which
-    pytest undoes when the fixture's own monkeypatch goes out of scope.
-    """
     for role in ("ORCHESTRATOR", "CYPHER"):
         monkeypatch.setattr(settings, f"{role}_PROVIDER", "")
         monkeypatch.setattr(settings, f"{role}_MODEL", "")
@@ -127,15 +99,12 @@ def bare_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_active_model(monkeypatch, "_active_cypher", None)
     for name in _KEY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
-    # These tests are about credentials; a local model is also probed
-    # (#2423), so an Ollama holding every model a test names answers here.
     monkeypatch.setattr(
         health_checker, "_ollama_models", lambda _url: [cs.DEFAULT_MODEL, "test-model"]
     )
 
 
 def _runtime_accepts(role: cs.ModelRole) -> bool:
-    """The verdict `cgr start` reaches for this role, by the same call."""
     config = (
         settings.active_orchestrator_config
         if role == cs.ModelRole.ORCHESTRATOR
@@ -154,111 +123,85 @@ def _role_results() -> dict[cs.ModelRole, HealthCheckResult]:
     return dict(zip(cs.ModelRole, results, strict=True))
 
 
-@pytest.mark.usefixtures("bare_model_env")
-class TestModelChecksAgreeWithTheStartupGate:
-    def test_the_default_local_model_needs_no_key(self) -> None:
-        results = _role_results()
-        for role, result in results.items():
-            assert result.passed, (role, result)
-            assert cs.Provider.OLLAMA in result.name, result.name
-            assert _runtime_accepts(role)
+def test_model_checks_agree_with_startup_gate_and_remediation(
+    monkeypatch: pytest.MonkeyPatch, bare_model_env: None
+) -> None:
+    # Default local Ollama needs no key.
+    for role, result in _role_results().items():
+        assert result.passed
+        assert cs.Provider.OLLAMA in result.name
+        assert _runtime_accepts(role)
 
-    def test_the_provider_variable_satisfies_the_role(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.ANTHROPIC)
-        monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", "claude-test")
-        monkeypatch.setenv(cs.ENV_ANTHROPIC_API_KEY, "placeholder-for-test")
-        result = _role_results()[cs.ModelRole.ORCHESTRATOR]
-        assert result.passed, result
+    # Provider env var satisfies orchestrator.
+    with monkeypatch.context() as mp:
+        mp.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.ANTHROPIC)
+        mp.setattr(settings, "ORCHESTRATOR_MODEL", "claude-test")
+        mp.setenv(cs.ENV_ANTHROPIC_API_KEY, "placeholder-for-test")
+        patch_active_model(mp, "_active_orchestrator", None)
+        assert _role_results()[cs.ModelRole.ORCHESTRATOR].passed
         assert _runtime_accepts(cs.ModelRole.ORCHESTRATOR)
 
-    def test_a_missing_key_fails_and_names_the_role_variable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(settings, "CYPHER_PROVIDER", cs.Provider.OPENAI)
-        monkeypatch.setattr(settings, "CYPHER_MODEL", "gpt-test")
-        result = _role_results()[cs.ModelRole.CYPHER]
-        assert not result.passed, result
-        assert "CYPHER_API_KEY" in (result.error or ""), result
-        assert f"{cs.Provider.OPENAI}:gpt-test" in result.name, result.name
+    # Missing key fails naming role var; setting role var satisfies.
+    with monkeypatch.context() as mp:
+        mp.setattr(settings, "CYPHER_PROVIDER", cs.Provider.OPENAI)
+        mp.setattr(settings, "CYPHER_MODEL", "gpt-test")
+        patch_active_model(mp, "_active_cypher", None)
+        res_fail = _role_results()[cs.ModelRole.CYPHER]
+        assert not res_fail.passed
+        assert "CYPHER_API_KEY" in (res_fail.error or "")
+        assert f"{cs.Provider.OPENAI}:gpt-test" in res_fail.name
         assert not _runtime_accepts(cs.ModelRole.CYPHER)
 
-    def test_the_role_variable_itself_satisfies_the_role(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(settings, "CYPHER_PROVIDER", cs.Provider.OPENAI)
-        monkeypatch.setattr(settings, "CYPHER_MODEL", "gpt-test")
-        monkeypatch.setattr(settings, "CYPHER_API_KEY", "placeholder-for-test")
-        result = _role_results()[cs.ModelRole.CYPHER]
-        assert result.passed, result
+        mp.setattr(settings, "CYPHER_API_KEY", "placeholder-for-test")
+        patch_active_model(mp, "_active_cypher", None)
+        assert _role_results()[cs.ModelRole.CYPHER].passed
         assert _runtime_accepts(cs.ModelRole.CYPHER)
 
-
-class TestRunAllChecksMeasuresOnlyWhatMatters:
-    def test_no_check_on_cmake_or_on_a_variable_nothing_reads(
-        self, monkeypatch: pytest.MonkeyPatch, bare_model_env: None
-    ) -> None:
-        # HealthChecker declares __slots__, so the probes are stubbed on the
-        # class: the environment-touching checks are not what is measured.
-        monkeypatch.setattr(HealthChecker, "check_docker", lambda self: _PASS)
-        monkeypatch.setattr(
-            HealthChecker, "check_memgraph_connection", lambda self: _FAIL
-        )
-        monkeypatch.setattr(HealthChecker, "check_graph_integrity", lambda self: [])
-        monkeypatch.setattr(
-            HealthChecker, "check_tree_sitter_grammars", lambda self: _PASS
-        )
-        probed: list[str] = []
-
-        def fake_tool(
-            self: HealthChecker, tool_name: str, command: str | None = None
-        ) -> HealthCheckResult:
-            probed.append(command or tool_name)
-            return HealthCheckResult(
-                name=f"{tool_name} is installed", passed=True, message="ok"
-            )
-
-        monkeypatch.setattr(HealthChecker, "check_external_tool", fake_tool)
-        monkeypatch.setenv("GEMINI_API_KEY", "placeholder-for-test")
-
-        checker = HealthChecker()
-        names = [r.name for r in checker.run_all_checks()]
-
-        assert "cmake" not in probed, probed
-        assert "rg" in probed, probed
-        assert not any("Gemini" in n or "OpenAI" in n for n in names), names
-        assert sum("model" in n for n in names) == len(cs.ModelRole), names
-        assert checker.get_summary() == (len(names) - 1, len(names))
+    # Every provider's remediation names only a variable the gate actually accepts.
+    for provider in sorted(p.value for p in cs.Provider):
+        with monkeypatch.context() as mp:
+            mp.setattr(settings, "CYPHER_PROVIDER", provider)
+            mp.setattr(settings, "CYPHER_MODEL", "test-model")
+            patch_active_model(mp, "_active_cypher", None)
+            result = HealthChecker().check_model_role(cs.ModelRole.CYPHER)
+            if result.passed:
+                continue
+            error = result.error or ""
+            assert "CYPHER_API_KEY" in error, (provider, error)
+            provider_var = PROVIDER_ENV_KEYS.get(provider)
+            if provider_var:
+                assert provider_var in error, (provider, error)
+                mp.setenv(provider_var, "placeholder-for-test")
+                patch_active_model(mp, "_active_cypher", None)
+                assert HealthChecker().check_model_role(cs.ModelRole.CYPHER).passed
+            else:
+                assert f"{provider.upper()}_API_KEY" not in error, (provider, error)
 
 
-@pytest.mark.parametrize("provider", sorted(p.value for p in cs.Provider))
-def test_the_remediation_names_a_variable_the_gate_accepts(
-    monkeypatch: pytest.MonkeyPatch, bare_model_env: None, provider: str
+def test_run_all_checks_measures_only_what_matters(
+    monkeypatch: pytest.MonkeyPatch, bare_model_env: None
 ) -> None:
-    """Doctor's advice must name a credential the runtime will actually read.
+    monkeypatch.setattr(HealthChecker, "check_docker", lambda self: _PASS)
+    monkeypatch.setattr(HealthChecker, "check_memgraph_connection", lambda self: _FAIL)
+    monkeypatch.setattr(HealthChecker, "check_graph_integrity", lambda self: [])
+    monkeypatch.setattr(HealthChecker, "check_tree_sitter_grammars", lambda self: _PASS)
+    probed: list[str] = []
 
-    The expectation is taken from the gate's own map, not restated here: for
-    a provider it covers, that variable satisfies `validate_api_key` and the
-    message must offer it; for any other, only the role variable does
-    (CodeRabbit on #1910).
-    """
-    monkeypatch.setattr(settings, "CYPHER_PROVIDER", provider)
-    monkeypatch.setattr(settings, "CYPHER_MODEL", "test-model")
-    result = HealthChecker().check_model_role(cs.ModelRole.CYPHER)
-    if result.passed:
-        pytest.skip(f"{provider} needs no key")
+    def fake_tool(
+        self: HealthChecker, tool_name: str, command: str | None = None
+    ) -> HealthCheckResult:
+        probed.append(command or tool_name)
+        return HealthCheckResult(
+            name=f"{tool_name} is installed", passed=True, message="ok"
+        )
 
-    error = result.error or ""
-    assert "CYPHER_API_KEY" in error, error
+    monkeypatch.setattr(HealthChecker, "check_external_tool", fake_tool)
+    monkeypatch.setenv("GEMINI_API_KEY", "placeholder-for-test")
 
-    provider_var = PROVIDER_ENV_KEYS.get(provider)
-    if provider_var:
-        assert provider_var in error, (provider, error)
-        # ...and it really is accepted, so the advice is not just plausible.
-        monkeypatch.setenv(provider_var, "placeholder-for-test")
-        patch_active_model(monkeypatch, "_active_cypher", None)
-        assert HealthChecker().check_model_role(cs.ModelRole.CYPHER).passed
-    else:
-        # Naming one the gate refuses would send the user in a circle.
-        assert f"{provider.upper()}_API_KEY" not in error, (provider, error)
+    checker = HealthChecker()
+    names = [r.name for r in checker.run_all_checks()]
+    assert "cmake" not in probed
+    assert "rg" in probed
+    assert not any("Gemini" in n or "OpenAI" in n for n in names)
+    assert sum("model" in n for n in names) == len(cs.ModelRole)
+    assert checker.get_summary() == (len(names) - 1, len(names))

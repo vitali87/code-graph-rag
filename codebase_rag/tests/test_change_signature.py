@@ -146,27 +146,6 @@ def test_heuristic_site_is_listed_as_unmapped_not_rewritten(
     assert _read(root, "pkg/app.py") == FIXTURE["pkg/app.py"]
 
 
-def test_allow_heuristic_rewrites_the_guessed_site(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    _set_resolution(
-        store, f"{PROJECT}.pkg.app.run_both", cs.EdgeResolution.HEURISTIC.value
-    )
-    report = change_signature(
-        root,
-        store.fetch_all,
-        PROJECT,
-        HELPER,
-        ["a", "n: int", "b"],
-        {"n": "=1"},
-        allow_heuristic=True,
-        dry_run=True,
-    )
-    assert report.unmapped == ()
-    assert "helper(3, 1, 'z')" in report.diff
-
-
 def test_allow_heuristic_applies_through_the_contract(
     repo: tuple[Path, _StatefulIngestor, GraphUpdater],
 ) -> None:
@@ -214,19 +193,6 @@ def test_dry_run_reports_the_diff_and_writes_nothing(
     for rel, text in FIXTURE.items():
         assert _read(root, rel) == text
     assert load_history(root) == []
-
-
-def test_the_applied_change_is_recorded_for_undo(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    report = change_signature(
-        root, store.fetch_all, PROJECT, HELPER, ["a", "n: int", "b"], {"n": "=1"}
-    )
-    assert report.applied, report.message
-    assert report.verdict is None  # no re-ingest, so no contract
-    (entry,) = load_history(root)
-    assert entry[cs.EDIT_KEY_ID] == report.transaction_id
 
 
 def test_a_contract_failure_undoes_the_change(

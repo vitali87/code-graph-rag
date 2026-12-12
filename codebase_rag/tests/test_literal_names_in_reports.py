@@ -85,69 +85,50 @@ def app_console(monkeypatch: pytest.MonkeyPatch) -> Console:
     return console
 
 
-class TestDeadCodeTable:
-    @pytest.mark.parametrize("segment", BRACKETED)
-    def test_bracketed_segment_survives_on_screen(
-        self, segment: str, app_console: Console
-    ) -> None:
+def test_dead_code_table_keeps_bracketed_segments_on_screen_and_in_file(
+    app_console: Console, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(cs.ENV_COLUMNS, raising=False)
+    for i, segment in enumerate(BRACKETED):
         cli._emit_dead_code(
             [_dead_row(_qn(segment), _path(segment))],
             cs.DeadCodeFormat.TABLE,
             None,
             "repo",
         )
+        assert _qn(segment) in _output(app_console), segment
 
-        assert _qn(segment) in _output(app_console)
-
-    @pytest.mark.parametrize("segment", BRACKETED)
-    def test_bracketed_segment_survives_in_the_output_file(
-        self,
-        segment: str,
-        app_console: Console,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        # A report file is laid out at its content's width only when no
-        # $COLUMNS is set, and pytest-xdist workers export COLUMNS=80, which
-        # would wrap the name across lines whatever its markup.
-        monkeypatch.delenv(cs.ENV_COLUMNS, raising=False)
-        report = tmp_path / "dead.txt"
-
+        report = tmp_path / f"dead_{i}.txt"
         cli._emit_dead_code(
             [_dead_row(_qn(segment), _path(segment))],
             cs.DeadCodeFormat.TABLE,
             report,
             "repo",
         )
+        assert _qn(segment) in report.read_text(encoding=cs.ENCODING_UTF8), segment
 
-        assert _qn(segment) in report.read_text(encoding=cs.ENCODING_UTF8)
 
-
-class TestDuplicatesTable:
-    @pytest.mark.parametrize("segment", BRACKETED)
-    def test_member_and_rootless_location_keep_the_segment(self, segment: str) -> None:
+def test_duplicates_table_keeps_bracketed_segments_with_and_without_root(
+    tmp_path: Path,
+) -> None:
+    for segment in BRACKETED:
         console = _plain_console()
-
         console.print(cli._build_duplicates_table([_group(segment)], "repo"))
-
         out = _output(console)
-        # The title names the project, so a member drops that prefix.
-        assert _qn(segment).removeprefix("repo.") in out
-        assert f"{_path(segment)}:7-9" in out
+        assert _qn(segment).removeprefix("repo.") in out, segment
+        assert f"{_path(segment)}:7-9" in out, segment
 
-    def test_linked_location_keeps_the_segment(self, tmp_path: Path) -> None:
-        console = _plain_console()
-
-        console.print(
-            cli._build_duplicates_table([_group("[id]")], "repo", root_path=tmp_path)
-        )
-
-        assert "app/[id]/page.tsx:7-9" in _output(console)
+    linked = _plain_console()
+    linked.print(
+        cli._build_duplicates_table([_group("[id]")], "repo", root_path=tmp_path)
+    )
+    assert "app/[id]/page.tsx:7-9" in _output(linked)
 
 
-class TestDiffIndexStdout:
-    # The shape diff_indexes returns, with route segments in every string.
-    DIFF = {
+def test_diff_index_stdout_json_matches_file_and_handles_empty(
+    tmp_path: Path,
+) -> None:
+    diff = {
         "nodes": {
             "added": [
                 "file::app/[id]/page.tsx::app/[id]/page.tsx",
@@ -165,101 +146,48 @@ class TestDiffIndexStdout:
         },
         "coverage": {"flow_covered_flips": {}, "per_language": {}},
     }
+    written = tmp_path / "diff.json"
+    with patch("codebase_rag.cli.diff_indexes", return_value=diff):
+        to_file = CliRunner().invoke(
+            app,
+            ["diff-index", "--old", "a", "--new", "b", "--json-out", str(written)],
+        )
+        to_stdout = CliRunner().invoke(app, ["diff-index", "--old", "a", "--new", "b"])
+    assert to_file.exit_code == 0
+    assert to_stdout.exit_code == 0
+    assert json.loads(to_stdout.stdout) == diff
+    assert to_stdout.stdout == written.read_text(encoding="utf-8")
+    assert "\x1b[" not in to_stdout.stdout
 
-    def test_stdout_is_the_json_with_every_segment(self) -> None:
-        with patch("codebase_rag.cli.diff_indexes", return_value=self.DIFF):
-            result = CliRunner().invoke(app, ["diff-index", "--old", "a", "--new", "b"])
-
-        assert result.exit_code == 0, result.output
-        assert json.loads(result.stdout) == self.DIFF
-
-    def test_stdout_matches_the_json_out_file_byte_for_byte(
-        self, tmp_path: Path
-    ) -> None:
-        written = tmp_path / "diff.json"
-        with patch("codebase_rag.cli.diff_indexes", return_value=self.DIFF):
-            to_file = CliRunner().invoke(
-                app,
-                ["diff-index", "--old", "a", "--new", "b", "--json-out", str(written)],
-            )
-            to_stdout = CliRunner().invoke(
-                app, ["diff-index", "--old", "a", "--new", "b"]
-            )
-
-        assert to_file.exit_code == 0, to_file.output
-        assert to_stdout.stdout == written.read_text(encoding="utf-8")
-
-    def test_stdout_carries_no_escape_codes(self) -> None:
-        # The JSON is data for jq or a file, so the console's syntax
-        # highlighting must not reach it.
-        with patch("codebase_rag.cli.diff_indexes", return_value=self.DIFF):
-            result = CliRunner().invoke(app, ["diff-index", "--old", "a", "--new", "b"])
-
-        assert "\x1b[" not in result.stdout
-
-    def test_an_empty_diff_leaves_stdout_parseable(self) -> None:
-        # Identical snapshots still print their status line, but stdout is
-        # the JSON alone, so the line goes to stderr instead of after it.
-        empty = {
-            "nodes": {"added": [], "removed": [], "changed": {}},
-            "relationships": {},
-            "coverage": {"flow_covered_flips": {}, "per_language": {}},
-        }
-        with patch("codebase_rag.cli.diff_indexes", return_value=empty):
-            result = CliRunner().invoke(app, ["diff-index", "--old", "a", "--new", "b"])
-
-        assert result.exit_code == 0, result.output
-        assert json.loads(result.stdout) == empty
-        assert cs.CLI_MSG_DIFF_EMPTY in result.stderr
-
-
-# Negative: what must not change.
-
-
-def test_plain_names_render_as_before() -> None:
-    console = _plain_console()
-
-    console.print(cli._build_dead_code_table([_dead_row("proj.mod.orphan")], "proj"))
-
-    out = _output(console)
-    assert "proj.mod.orphan" in out
-    assert "7-9" in out
-
-
-def test_title_markup_is_still_interpreted() -> None:
-    # Only graph-derived cells are literal; the table's own styled title must
-    # not start showing its markup tags.
-    console = _plain_console()
-
-    console.print(
-        cli._build_dead_code_table([_dead_row(_qn("[id]"), _path("[id]"))], "proj")
-    )
-
-    out = _output(console)
-    assert "Dead Code Candidates (proj)" in out
-    assert "[bold" not in out
-    assert "[/bold" not in out
-
-
-def test_name_column_keeps_its_colour() -> None:
-    console = Console(
-        file=io.StringIO(), width=200, color_system="standard", force_terminal=True
-    )
-
-    console.print(cli._build_dead_code_table([_dead_row("proj.mod.orphan")], "proj"))
-
-    cyan = "\x1b[36m"
-    assert f"{cyan}proj.mod.orphan" in _output(console)
-
-
-def test_empty_diff_still_reports_no_differences() -> None:
     empty = {
         "nodes": {"added": [], "removed": [], "changed": {}},
         "relationships": {},
         "coverage": {"flow_covered_flips": {}, "per_language": {}},
     }
     with patch("codebase_rag.cli.diff_indexes", return_value=empty):
-        result = CliRunner().invoke(app, ["diff-index", "--old", "a", "--new", "b"])
+        empty_res = CliRunner().invoke(app, ["diff-index", "--old", "a", "--new", "b"])
+    assert empty_res.exit_code == 0
+    assert json.loads(empty_res.stdout) == empty
+    assert cs.CLI_MSG_DIFF_EMPTY in empty_res.stderr
 
-    assert result.exit_code == 0, result.output
-    assert cs.CLI_MSG_DIFF_EMPTY in result.output
+
+def test_plain_names_title_markup_and_colour_survive() -> None:
+    console = _plain_console()
+    console.print(
+        cli._build_dead_code_table(
+            [_dead_row("proj.mod.orphan"), _dead_row(_qn("[id]"), _path("[id]"))],
+            "proj",
+        )
+    )
+    out = _output(console)
+    assert "proj.mod.orphan" in out
+    assert "7-9" in out
+    assert "Dead Code Candidates (proj)" in out
+    assert "[bold" not in out
+    assert "[/bold" not in out
+
+    coloured = Console(
+        file=io.StringIO(), width=200, color_system="standard", force_terminal=True
+    )
+    coloured.print(cli._build_dead_code_table([_dead_row("proj.mod.orphan")], "proj"))
+    assert "\x1b[36mproj.mod.orphan" in _output(coloured)

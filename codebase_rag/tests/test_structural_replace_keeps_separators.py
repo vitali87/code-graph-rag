@@ -48,142 +48,102 @@ def _parses(text: str, language: str) -> bool:
     return SgRoot(text, language).root().find(kind="ERROR") is None
 
 
-def test_a_js_body_without_semicolons_still_parses_after_an_identity_rewrite(
-    tmp_path: Path,
-) -> None:
-    target = tmp_path / "util.js"
-    target.write_text(UTIL_JS, encoding="utf-8")
+def _case_dir(tmp_path: Path, slug: str, filename: str, text: str) -> tuple[Path, Path]:
+    root = tmp_path / slug
+    root.mkdir()
+    target = root / filename
+    target.write_text(text, encoding="utf-8")
+    return root, target
 
+
+def test_variadic_captures_preserve_separators_and_parse(tmp_path: Path) -> None:
+    # JS body without semicolons keeps newline on identity and export rewrites.
+    r1, f1 = _case_dir(tmp_path, "js_id", "util.js", UTIL_JS)
     _replace(
-        tmp_path,
-        "function $F($$$P) { $$$B }",
-        "function $F($$$P) { $$$B }",
-        "javascript",
+        r1, "function $F($$$P) { $$$B }", "function $F($$$P) { $$$B }", "javascript"
     )
+    res1 = f1.read_text(encoding="utf-8")
+    assert res1 == UTIL_JS_REWRITTEN
+    assert _parses(res1, "javascript")
 
-    result = target.read_text(encoding="utf-8")
-    assert result == UTIL_JS_REWRITTEN
-    assert _parses(result, "javascript")
-
-
-def test_statements_keep_their_newline_in_a_new_template(tmp_path: Path) -> None:
-    target = tmp_path / "util.js"
-    target.write_text(UTIL_JS, encoding="utf-8")
-
+    r2, f2 = _case_dir(tmp_path, "js_exp", "util.js", UTIL_JS)
     _replace(
-        tmp_path,
+        r2,
         "function $F($$$P) { $$$B }",
         "export function $F($$$P) { $$$B }",
         "javascript",
     )
+    res2 = f2.read_text(encoding="utf-8")
+    assert res2 == f"export {UTIL_JS_REWRITTEN}"
+    assert _parses(res2, "javascript")
 
-    result = target.read_text(encoding="utf-8")
-    assert result == f"export {UTIL_JS_REWRITTEN}"
-    assert _parses(result, "javascript")
-
-
-@pytest.mark.parametrize(
-    ("name", "text", "pattern", "language"),
-    [
-        pytest.param(
+    # Identity rewrites equal to source around captures change nothing.
+    for slug, name, text, pattern, lang in (
+        (
+            "noop_py",
             "enc.py",
             'want_bytes(string, encoding="ascii", errors="ignore")\n',
             "want_bytes($$$A)",
             "python",
-            id="py-args",
         ),
-        pytest.param(
+        (
+            "noop_js",
             "add.js",
             "function add(a, b) { return a + b; }\n",
             "function $F($$$P) { $$$B }",
             "javascript",
-            id="js-one-line",
         ),
-    ],
-)
-def test_a_rewrite_equal_to_the_source_around_its_captures_changes_nothing(
-    tmp_path: Path, name: str, text: str, pattern: str, language: str
-) -> None:
-    target = tmp_path / name
-    target.write_text(text, encoding="utf-8")
+    ):
+        root, target = _case_dir(tmp_path, slug, name, text)
+        assert _replace(root, pattern, pattern, lang) == 0
+        assert target.read_text(encoding="utf-8") == text
 
-    assert _replace(tmp_path, pattern, pattern, language) == 0
-    assert target.read_text(encoding="utf-8") == text
-
-
-def test_arguments_keep_their_separators(tmp_path: Path) -> None:
-    target = tmp_path / "enc.py"
-    target.write_text(
-        'want_bytes(string, encoding="ascii", errors="ignore")\n', encoding="utf-8"
+    # Arguments, multi-line calls, and post-non-ASCII captures keep separators.
+    r3, f3 = _case_dir(
+        tmp_path,
+        "py_args",
+        "enc.py",
+        'want_bytes(string, encoding="ascii", errors="ignore")\n',
+    )
+    _replace(r3, "want_bytes($$$A)", "to_bytes($$$A)", "python")
+    assert (
+        f3.read_text(encoding="utf-8")
+        == 'to_bytes(string, encoding="ascii", errors="ignore")\n'
     )
 
-    _replace(tmp_path, "want_bytes($$$A)", "to_bytes($$$A)", "python")
+    r4, f4 = _case_dir(tmp_path, "py_ml", "fetch.py", FETCH_PY)
+    _replace(r4, "fetch($$$A)", "http_get($$$A)", "python")
+    res4 = f4.read_text(encoding="utf-8")
+    assert res4 == 'resp = http_get("https://example.com",\n    timeout=5,)\n'
+    assert _parses(res4, "python")
 
-    assert target.read_text(encoding="utf-8") == (
-        'to_bytes(string, encoding="ascii", errors="ignore")\n'
+    r5, f5 = _case_dir(
+        tmp_path,
+        "py_utf8",
+        "enc.py",
+        'label = "日本語"\nwant_bytes(label, errors="ignore")\n',
     )
-
-
-def test_a_multi_line_call_keeps_the_text_between_its_arguments(
-    tmp_path: Path,
-) -> None:
-    target = tmp_path / "fetch.py"
-    target.write_text(FETCH_PY, encoding="utf-8")
-
-    _replace(tmp_path, "fetch($$$A)", "http_get($$$A)", "python")
-
-    result = target.read_text(encoding="utf-8")
-    assert result == 'resp = http_get("https://example.com",\n    timeout=5,)\n'
-    assert _parses(result, "python")
-
-
-def test_a_capture_after_non_ascii_text_is_sliced_in_place(tmp_path: Path) -> None:
-    target = tmp_path / "enc.py"
-    target.write_text(
-        'label = "日本語"\nwant_bytes(label, errors="ignore")\n', encoding="utf-8"
-    )
-
-    _replace(tmp_path, "want_bytes($$$A)", "to_bytes($$$A)", "python")
-
-    assert target.read_text(encoding="utf-8") == (
-        'label = "日本語"\nto_bytes(label, errors="ignore")\n'
+    _replace(r5, "want_bytes($$$A)", "to_bytes($$$A)", "python")
+    assert (
+        f5.read_text(encoding="utf-8")
+        == 'label = "日本語"\nto_bytes(label, errors="ignore")\n'
     )
 
 
-# Negative: what must not change.
-
-
-def test_an_empty_capture_is_still_empty(tmp_path: Path) -> None:
-    target = tmp_path / "a.py"
-    target.write_text("ping()\n", encoding="utf-8")
-
-    _replace(tmp_path, "ping($$$A)", "pong($$$A)", "python")
-
-    assert target.read_text(encoding="utf-8") == "pong()\n"
-
-
-def test_a_single_capture_is_still_its_node_text(tmp_path: Path) -> None:
-    target = tmp_path / "a.py"
-    target.write_text("print(x + 1)\n", encoding="utf-8")
-
-    _replace(tmp_path, "print($A)", "log($A)", "python")
-
-    assert target.read_text(encoding="utf-8") == "log(x + 1)\n"
-
-
-def test_an_unknown_single_metavariable_is_still_left_literal(tmp_path: Path) -> None:
-    target = tmp_path / "a.py"
-    target.write_text("print(x)\n", encoding="utf-8")
-
-    _replace(tmp_path, "print($$$A)", "log($$$A, $NOPE)", "python")
-
-    assert target.read_text(encoding="utf-8") == "log(x, $NOPE)\n"
-
-
-def test_a_one_argument_call_is_rewritten_as_before(tmp_path: Path) -> None:
-    target = tmp_path / "a.py"
-    target.write_text("want_bytes(value)\n", encoding="utf-8")
-
-    _replace(tmp_path, "want_bytes($$$A)", "to_bytes($$$A)", "python")
-
-    assert target.read_text(encoding="utf-8") == "to_bytes(value)\n"
+def test_empty_single_unknown_and_one_arg_captures(tmp_path: Path) -> None:
+    cases = [
+        ("empty", "ping()\n", "ping($$$A)", "pong($$$A)", "pong()\n"),
+        ("single", "print(x + 1)\n", "print($A)", "log($A)", "log(x + 1)\n"),
+        ("unknown", "print(x)\n", "print($$$A)", "log($$$A, $NOPE)", "log(x, $NOPE)\n"),
+        (
+            "one_arg",
+            "want_bytes(value)\n",
+            "want_bytes($$$A)",
+            "to_bytes($$$A)",
+            "to_bytes(value)\n",
+        ),
+    ]
+    for slug, src, pattern, rewrite, expected in cases:
+        root, target = _case_dir(tmp_path, slug, "a.py", src)
+        _replace(root, pattern, rewrite, "python")
+        assert target.read_text(encoding="utf-8") == expected

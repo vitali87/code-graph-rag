@@ -15,8 +15,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag.dead_code import (
@@ -41,10 +39,6 @@ def _index(tmp_path: Path, files: dict[str, str]) -> _CapturingIngestor:
 def _dead(
     ingestor: _CapturingIngestor, public_roots: bool = True, include_tests: bool = True
 ) -> set[str]:
-    # Only what the dead-code fetch returns reaches the engine in
-    # production, so a rule keyed on any other property would pass here and
-    # do nothing against Memgraph. Classes are reported too: a root rule that
-    # covers members must not leave their class behind.
     nodes = {key: _node_props(props) for key, props in ingestor.nodes.items()}
     config = default_dead_code_config(include_tests, include_classes=True)
     return dead_code_from_graph(
@@ -56,7 +50,6 @@ def _dead(
 
 
 def _defined(ingestor: _CapturingIngestor, *qns: str) -> None:
-    # "Not dead" must never pass for a symbol that was not indexed at all.
     indexed = {str(uid) for _label, uid in ingestor.nodes}
     missing = [qn for qn in qns if qn not in indexed]
     assert not missing, f"not indexed: {missing}"
@@ -70,9 +63,6 @@ def _class_props(ingestor: _CapturingIngestor, qn: str) -> dict:
 
 # --- 1. A class declared under `if TYPE_CHECKING:` is a declaration --------
 
-# The shape of `_AstAnalyzerDeps` and the parser mixins: the checker reads the
-# mixin's base as the stub class, the runtime as `object`, and the concrete
-# `_lookup` arrives from a sibling base of the composed engine.
 _CHECKER_ONLY = """from __future__ import annotations
 
 import typing
@@ -116,66 +106,46 @@ def main() -> int:
 _ENGINE = f"{_PROJECT}.pkg.engine"
 
 
-@pytest.mark.parametrize("guard", ["TYPE_CHECKING", "typing.TYPE_CHECKING"])
-@pytest.mark.parametrize("public_roots", [True, False])
-def test_checker_only_class_and_its_stubs_are_not_dead(
-    tmp_path: Path, guard: str, public_roots: bool
-) -> None:
-    ingestor = _index(
-        tmp_path,
-        {"pkg/__init__.py": "", "pkg/engine.py": _CHECKER_ONLY.format(guard=guard)},
-    )
-    deps, stub = f"{_ENGINE}._EngineDeps", f"{_ENGINE}._EngineDeps._lookup"
-    _defined(ingestor, deps, stub, f"{_ENGINE}.Store._unused")
-    dead = _dead(ingestor, public_roots)
-    assert deps not in dead
-    assert stub not in dead
-    # The rule is about the checker-only block, not the stub's name or body:
-    # unused code beside it, or in the branch that runs, is still reported.
-    assert f"{_ENGINE}.Store._unused" in dead
-    assert f"{_ENGINE}._RuntimeOnly._never_called" in dead
-
-
-def test_only_the_checker_only_class_is_marked(tmp_path: Path) -> None:
-    ingestor = _index(
-        tmp_path,
-        {
-            "pkg/__init__.py": "",
-            "pkg/engine.py": _CHECKER_ONLY.format(guard="TYPE_CHECKING"),
-        },
-    )
+def test_checker_only_class_guards_marking_and_cypher_fetch(tmp_path: Path) -> None:
     marked = cs.KEY_TYPE_CHECKING_ONLY
-    assert _class_props(ingestor, f"{_ENGINE}._EngineDeps").get(marked) is True
-    for runtime_class in ("_RuntimeOnly", "LookupMixin", "Store", "Engine"):
-        props = _class_props(ingestor, f"{_ENGINE}.{runtime_class}")
-        assert marked not in props, runtime_class
+    assert f"AS {marked}" in cq.CYPHER_DEAD_CODE_NODES
 
+    for idx, guard in enumerate(("TYPE_CHECKING", "typing.TYPE_CHECKING")):
+        ingestor = _index(
+            tmp_path / f"guard_{idx}",
+            {"pkg/__init__.py": "", "pkg/engine.py": _CHECKER_ONLY.format(guard=guard)},
+        )
+        deps, stub = f"{_ENGINE}._EngineDeps", f"{_ENGINE}._EngineDeps._lookup"
+        _defined(ingestor, deps, stub, f"{_ENGINE}.Store._unused")
+        assert _class_props(ingestor, deps).get(marked) is True
+        for runtime_class in ("_RuntimeOnly", "LookupMixin", "Store", "Engine"):
+            assert marked not in _class_props(ingestor, f"{_ENGINE}.{runtime_class}")
 
-def test_a_negated_guard_runs_and_is_not_a_declaration(tmp_path: Path) -> None:
-    source = (
+        for public_roots in (True, False):
+            dead = _dead(ingestor, public_roots)
+            assert deps not in dead
+            assert stub not in dead
+            assert f"{_ENGINE}.Store._unused" in dead
+            assert f"{_ENGINE}._RuntimeOnly._never_called" in dead
+
+    # Negated guard runs at runtime and is NOT a type-checking-only declaration.
+    neg_src = (
         "from typing import TYPE_CHECKING\n\n"
         "if not TYPE_CHECKING:\n\n"
         "    class _Runtime:\n"
         "        def _never_called(self) -> int:\n"
         "            return 1\n"
     )
-    ingestor = _index(tmp_path, {"pkg/__init__.py": "", "pkg/guard.py": source})
+    ingestor = _index(
+        tmp_path / "negated", {"pkg/__init__.py": "", "pkg/guard.py": neg_src}
+    )
     qn = f"{_PROJECT}.pkg.guard._Runtime"
-    assert cs.KEY_TYPE_CHECKING_ONLY not in _class_props(ingestor, qn)
+    assert marked not in _class_props(ingestor, qn)
     assert f"{qn}._never_called" in _dead(ingestor)
-
-
-def test_the_dead_code_fetch_returns_the_checker_only_mark() -> None:
-    # `_node_props` reads the mark off the fetched row; a query that does not
-    # return it would make the rule a no-op against Memgraph.
-    assert f"AS {cs.KEY_TYPE_CHECKING_ONLY}" in cq.CYPHER_DEAD_CODE_NODES
 
 
 # --- 2. A typing.Protocol is a declaration with its members -----------------
 
-# Every spelling of the base the inheritance pass resolves to typing's or
-# typing_extensions' Protocol, generic ones included. `Implementation` names
-# a protocol without relisting Protocol, which makes it an ordinary class.
 _PROTOCOLS = """from __future__ import annotations
 
 import typing
@@ -240,27 +210,22 @@ _PROTOCOL_MEMBERS = {
 _PROTOS = f"{_PROJECT}.pkg.protos"
 
 
-@pytest.mark.parametrize("public_roots", [True, False])
-def test_protocol_classes_and_their_stubs_are_not_dead(
-    tmp_path: Path, public_roots: bool
-) -> None:
+def test_protocol_classes_and_their_stubs_are_not_dead(tmp_path: Path) -> None:
     ingestor = _index(tmp_path, {"pkg/__init__.py": "", "pkg/protos.py": _PROTOCOLS})
     declared = {f"{_PROTOS}.{cls}" for cls in _PROTOCOL_MEMBERS} | {
         f"{_PROTOS}.{cls}.{member}" for cls, member in _PROTOCOL_MEMBERS.items()
     }
     _defined(ingestor, *declared, f"{_PROTOS}.Implementation._unused")
-    dead = _dead(ingestor, public_roots)
-    assert not declared & dead, sorted(declared & dead)
-    assert f"{_PROTOS}.Implementation._unused" in dead
-    if not public_roots:
-        assert f"{_PROTOS}.Implementation" in dead
+    for public_roots in (True, False):
+        dead = _dead(ingestor, public_roots)
+        assert not declared & dead, (public_roots, sorted(declared & dead))
+        assert f"{_PROTOS}.Implementation._unused" in dead
+        if not public_roots:
+            assert f"{_PROTOS}.Implementation" in dead
 
 
 # --- 3. ast.NodeVisitor handlers are dispatched by name ---------------------
 
-# Both bases, both import spellings, and a visitor that inherits the dispatch
-# from a project visitor. Handlers are public, so only --no-public-roots
-# could ever report them.
 _VISITORS = """from __future__ import annotations
 
 import ast
@@ -329,16 +294,11 @@ def test_ast_visitor_handlers_and_their_callees_are_not_dead(
     _defined(ingestor, *dispatched, *unused)
     dead = _dead(ingestor, public_roots=False)
     assert not dispatched & dead, sorted(dispatched & dead)
-    # The name alone roots nothing: a `visit_*` method on a class that is no
-    # visitor, and a visitor's own unused helper, are still reported.
     assert unused <= dead, sorted(unused - dead)
 
 
 # --- 4. pytest hooks are called by name ------------------------------------
 
-# A plugin module (what a `pytest11` entry point names) with a plugin object
-# it registers. A conftest.py hook is test code, rooted with the tests and
-# left out without them, so it is never reported either way.
 _PLUGIN = """from __future__ import annotations
 
 
@@ -375,10 +335,7 @@ _CONFTEST = """def pytest_collection_modifyitems(items) -> None:
 _PLUGIN_QN = f"{_PROJECT}.pkg.plugin"
 
 
-@pytest.mark.parametrize("include_tests", [True, False])
-def test_pytest_hooks_and_their_callees_are_not_dead(
-    tmp_path: Path, include_tests: bool
-) -> None:
+def test_pytest_hooks_and_their_callees_are_not_dead(tmp_path: Path) -> None:
     ingestor = _index(
         tmp_path,
         {"pkg/__init__.py": "", "pkg/plugin.py": _PLUGIN, "conftest.py": _CONFTEST},
@@ -395,8 +352,8 @@ def test_pytest_hooks_and_their_callees_are_not_dead(
     conftest_hook = f"{_PROJECT}.conftest.pytest_collection_modifyitems"
     unused = {f"{_PLUGIN_QN}._unused", f"{_PLUGIN_QN}.outer.pytest_nested"}
     _defined(ingestor, *hooks, conftest_hook, *unused)
-    dead = _dead(ingestor, public_roots=False, include_tests=include_tests)
-    assert not hooks & dead, sorted(hooks & dead)
-    assert conftest_hook not in dead
-    # A function nested in another is no plugin attribute pytest could call.
-    assert unused <= dead, sorted(unused - dead)
+    for include_tests in (True, False):
+        dead = _dead(ingestor, public_roots=False, include_tests=include_tests)
+        assert not hooks & dead, (include_tests, sorted(hooks & dead))
+        assert conftest_hook not in dead
+        assert unused <= dead, (include_tests, sorted(unused - dead))

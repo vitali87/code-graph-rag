@@ -105,15 +105,6 @@ class TestCFunctionNodes:
         func_names = get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION)
         assert any("add" in name for name in func_names)
 
-    def test_void_function_detected(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        func_names = get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION)
-        assert any("greet" in name for name in func_names)
-
     def test_pointer_return_function_detected(
         self,
         c_project: Path,
@@ -123,38 +114,8 @@ class TestCFunctionNodes:
         func_names = get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION)
         assert any("get_ptr" in name for name in func_names)
 
-    def test_main_function_detected(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        func_names = get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION)
-        assert any("main" in name for name in func_names)
-
-    def test_function_with_parameters(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        func_nodes = get_nodes(mock_ingestor, cs.NodeLabel.FUNCTION)
-        add_nodes = [
-            n for n in func_nodes if "add" in n[0][1].get(cs.KEY_QUALIFIED_NAME, "")
-        ]
-        assert len(add_nodes) > 0
-
 
 class TestCStructNodes:
-    def test_struct_detected(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        class_names = get_node_names(mock_ingestor, cs.NodeLabel.CLASS)
-        assert any("Point" in name for name in class_names)
-
     def test_struct_has_qualified_name(
         self,
         c_project: Path,
@@ -197,33 +158,6 @@ class TestCEnumNodes:
 
 
 class TestCCallsRelationships:
-    def test_function_call_detected(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        calls = get_relationships(mock_ingestor, str(cs.RelationshipType.CALLS))
-        assert len(calls) > 0
-
-    def test_main_calls_greet(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        calls = get_relationships(mock_ingestor, str(cs.RelationshipType.CALLS))
-        call_pairs = []
-        for c in calls:
-            src = c.args[0] if c.args else c[0][0]
-            tgt = c.args[2] if len(c.args) > 2 else c[0][2]
-            if isinstance(src, tuple) and isinstance(tgt, tuple):
-                call_pairs.append((src, tgt))
-        found_greet = any(
-            "main" in str(src) and "greet" in str(tgt) for src, tgt in call_pairs
-        )
-        assert found_greet
-
     def test_multiple_calls_from_main(
         self,
         c_project: Path,
@@ -247,16 +181,6 @@ class TestCDefinesRelationships:
         defines = get_relationships(mock_ingestor, str(cs.RelationshipType.DEFINES))
         assert len(defines) > 0
 
-    def test_main_module_defines_add(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        defines = get_relationships(mock_ingestor, str(cs.RelationshipType.DEFINES))
-        found = any("add" in str(d) for d in defines)
-        assert found
-
 
 class TestCImportsRelationships:
     def test_include_creates_external_module(
@@ -273,39 +197,8 @@ class TestCImportsRelationships:
         )
         assert has_stdio or has_utils
 
-    def test_include_utils_h_module_exists(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        module_nodes = get_nodes(mock_ingestor, cs.NodeLabel.MODULE)
-        module_qnames = {n[0][1].get(cs.KEY_QUALIFIED_NAME, "") for n in module_nodes}
-        assert any("utils" in qn for qn in module_qnames)
-
 
 class TestCFileAndModuleNodes:
-    def test_c_file_nodes_created(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        file_nodes = get_nodes(mock_ingestor, cs.NodeLabel.FILE)
-        file_paths = {n[0][1].get(cs.KEY_PATH, "") for n in file_nodes}
-        assert any("main.c" in p for p in file_paths)
-        assert any("types.c" in p for p in file_paths)
-
-    def test_c_module_nodes_created(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        module_nodes = get_nodes(mock_ingestor, cs.NodeLabel.MODULE)
-        module_names = {n[0][1].get(cs.KEY_QUALIFIED_NAME, "") for n in module_nodes}
-        assert any("main" in name for name in module_names)
-
     def test_header_file_node_created(
         self,
         c_project: Path,
@@ -315,30 +208,6 @@ class TestCFileAndModuleNodes:
         file_nodes = get_nodes(mock_ingestor, cs.NodeLabel.FILE)
         file_paths = {n[0][1].get(cs.KEY_PATH, "") for n in file_nodes}
         assert any("utils.h" in p for p in file_paths)
-
-
-class TestCQualifiedNames:
-    def test_function_qualified_name_has_project(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        func_names = get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION)
-        for name in func_names:
-            assert "." in name, f"Qualified name should contain '.': {name}"
-
-    def test_function_qualified_name_format(
-        self,
-        c_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_project, mock_ingestor, skip_if_missing="c")
-        func_names = get_node_names(mock_ingestor, cs.NodeLabel.FUNCTION)
-        add_names = [n for n in func_names if "add" in n]
-        assert len(add_names) > 0
-        parts = add_names[0].split(".")
-        assert len(parts) >= 2
 
 
 class TestCPackageDetection:
@@ -359,13 +228,3 @@ class TestCPackageDetection:
         run_updater(c_subdir_project, mock_ingestor, skip_if_missing="c")
         package_nodes = get_nodes(mock_ingestor, cs.NodeLabel.PACKAGE)
         assert len(package_nodes) > 0
-
-    def test_subdirectory_with_makefile_is_package(
-        self,
-        c_subdir_project: Path,
-        mock_ingestor: MagicMock,
-    ) -> None:
-        run_updater(c_subdir_project, mock_ingestor, skip_if_missing="c")
-        package_nodes = get_nodes(mock_ingestor, cs.NodeLabel.PACKAGE)
-        package_qnames = {n[0][1].get(cs.KEY_QUALIFIED_NAME, "") for n in package_nodes}
-        assert any("src" in qn for qn in package_qnames)

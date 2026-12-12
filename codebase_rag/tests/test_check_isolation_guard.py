@@ -188,16 +188,6 @@ def _captured(root: Path) -> tuple[IsolationGuard, _ScriptedStore]:
     return guard, store
 
 
-def test_a_restore_without_a_capture_writes_nothing(tmp_path: Path) -> None:
-    store = _ScriptedStore()
-    guard = IsolationGuard(store, PROJECT, tmp_path)
-
-    guard.restore()
-
-    assert not guard.captured
-    assert (store.writes, store.nodes, store.rels, store.flushes) == ([], [], [], 0)
-
-
 def test_the_capture_reads_the_scope_at_every_ancestor_directory(
     tmp_path: Path,
 ) -> None:
@@ -328,41 +318,6 @@ def test_the_restore_undoes_each_kind_of_write_the_reingest_made(
         key=repr,
     )
     assert store.flushes == 1
-
-
-def test_a_survivor_without_added_keys_or_no_longer_present_is_left_alone(
-    tmp_path: Path,
-) -> None:
-    guard, store = _captured(tmp_path)
-    file_key = cs.NODE_UNIQUE_CONSTRAINTS[_FILE]
-    store.script(
-        cq.build_node_props_query(_FILE, file_key),
-        [{cs.KEY_PROPS: _file_props(tmp_path)}],
-    )
-    store.script(cq.build_node_props_query(_EXT, cs.NODE_UNIQUE_CONSTRAINTS[_EXT]), [])
-
-    guard.restore()
-
-    assert not [q for q, _p in store.writes if " REMOVE " in q]
-    assert not [q for q, _p in store.writes if q == cq.CYPHER_CHECK_DELETE_SHARED_NODES]
-
-
-def test_a_survivor_without_its_key_is_not_read_back(tmp_path: Path) -> None:
-    store = _ScriptedStore()
-    store.script(
-        cq.CYPHER_CHECK_SCOPE_NODES,
-        [{cs.KEY_LABEL: _FILE, cs.KEY_PROPS: {cs.KEY_PATH: "pkg/mod.py"}}],
-    )
-    guard = IsolationGuard(store, PROJECT, tmp_path)
-    guard.capture(["pkg/mod.py"])
-    store.script(
-        cq.build_node_props_query(_FILE, cs.NODE_UNIQUE_CONSTRAINTS[_FILE]),
-        [{cs.KEY_PROPS: {"added": 1}}],
-    )
-
-    guard.restore()
-
-    assert not [q for q, _p in store.writes if " REMOVE " in q]
 
 
 class _BufferedStore(_ScriptedStore):

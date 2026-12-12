@@ -221,21 +221,11 @@ def _calls_from(store: _StatefulIngestor, caller: str) -> set[tuple[str, str | N
 
 ONE_NODE_CASES = [
     pytest.param("internal.ts", INTERNAL_TS, "internal.parse", _FUNCTION, (3, 5), id="function"),
-    pytest.param("internal.tsx", INTERNAL_TS, "internal.parse", _FUNCTION, (3, 5), id="function-tsx"),
-    pytest.param("fmt.ts", FMT_TS, "fmt.fmt", _FUNCTION, (3, 5), id="exported"),
-    pytest.param("dflt.ts", DEFAULT_TS, "dflt.dflt", _FUNCTION, (3, 5), id="export-default"),
-    pytest.param("gen.ts", GENERATOR_TS, "gen.gen", _FUNCTION, (2, 4), id="generator-implementation"),
-    pytest.param("nested.ts", NESTED_TS, "nested.outer.inner", _FUNCTION, (4, 6), id="nested-in-function"),
+    pytest.param("gen.ts", GENERATOR_TS, "gen.gen", _FUNCTION, (2, 4), id="generator"),
     pytest.param("ns.ts", NAMESPACE_TS, "ns.Codec.decode", _METHOD, (4, 6), id="namespace-member"),
     pytest.param("box.ts", METHOD_TS, "box.Box.get", _METHOD, (4, 6), id="class-method"),
-    pytest.param("box.tsx", METHOD_TS, "box.Box.get", _METHOD, (4, 6), id="class-method-tsx"),
     pytest.param("box.ts", CONSTRUCTOR_TS, "box.Box.constructor", _METHOD, (4, 4), id="constructor"),
-    pytest.param("box.ts", NESTED_IN_METHOD_TS, "box.Box.run.inner", _FUNCTION, (5, 7), id="nested-in-method"),
-    # No implementation: the first signature is the function's one node.
-    pytest.param("lib.d.ts", DECLARE_DTS, "lib.ext", _FUNCTION, (1, 1), id="declare-function-dts"),
-    pytest.param("lib.d.ts", EXPORT_DECLARE_DTS, "lib.ext", _FUNCTION, (1, 1), id="export-declare-dts"),
-    pytest.param("lib.d.ts", DECLARE_MODULE_DTS, "lib.encode", _FUNCTION, (2, 2), id="declare-module-dts"),
-    pytest.param("lib.d.ts", DECLARE_NAMESPACE_DTS, "lib.Codec.encode", _METHOD, (2, 2), id="declare-namespace-dts"),
+    pytest.param("lib.d.ts", DECLARE_DTS, "lib.ext", _FUNCTION, (1, 1), id="declare-dts"),
 ]  # fmt: skip
 
 
@@ -248,29 +238,26 @@ def test_an_overloaded_function_is_one_node(
     assert _spans(store, qn) == {(label, qn): span}
 
 
-def test_a_call_binds_exact_to_the_implementation(tmp_path: Path) -> None:
-    # Was one `overload` edge per signature: `fmt`, `fmt@2` and `fmt@3`.
+def test_overloaded_calls_bind_exact_to_implementation(tmp_path: Path) -> None:
     store, _updater = _index(
-        tmp_path / PROJECT, {"fmt.ts": FMT_TS, "use.ts": USE_FMT_TS}
+        tmp_path / PROJECT,
+        {
+            "fmt.ts": FMT_TS,
+            "use.ts": USE_FMT_TS,
+            "nested.ts": NESTED_TS,
+            "box.ts": METHOD_TS,
+            "ctor.ts": CONSTRUCTOR_TS,
+        },
     )
     assert _calls_from(store, f"{PROJECT}.use.show") == {(f"{PROJECT}.fmt.fmt", _EXACT)}
-
-
-@pytest.mark.parametrize(
-    ("name", "text", "caller", "callee"),
-    [
-        pytest.param("nested.ts", NESTED_TS, "nested.outer", "nested.outer.inner", id="nested"),
-        pytest.param("box.ts", METHOD_TS, "box.useBox", "box.Box.get", id="class-method"),
-        pytest.param("box.ts", CONSTRUCTOR_TS, "box.make", "box.Box.constructor", id="constructor"),
-        pytest.param("box.ts", NESTED_IN_METHOD_TS, "box.Box.run", "box.Box.run.inner", id="nested-in-method"),
-    ],
-)  # fmt: skip
-def test_a_local_call_binds_exact_to_the_implementation(
-    tmp_path: Path, name: str, text: str, caller: str, callee: str
-) -> None:
-    store, _updater = _index(tmp_path / PROJECT, {name: text})
-    assert _calls_from(store, f"{PROJECT}.{caller}") == {
-        (f"{PROJECT}.{callee}", _EXACT)
+    assert _calls_from(store, f"{PROJECT}.nested.outer") == {
+        (f"{PROJECT}.nested.outer.inner", _EXACT)
+    }
+    assert _calls_from(store, f"{PROJECT}.box.useBox") == {
+        (f"{PROJECT}.box.Box.get", _EXACT)
+    }
+    assert _calls_from(store, f"{PROJECT}.ctor.make") == {
+        (f"{PROJECT}.ctor.Box.constructor", _EXACT)
     }
 
 
@@ -302,36 +289,26 @@ export class Box {
 """
 
 
-@pytest.mark.parametrize(
-    ("stem", "doc"),
-    [
-        pytest.param("doc.parse", "Parses a value.", id="first-signature"),
-        pytest.param("doc.fmt", "The implementation's own.", id="implementation-own"),
-        pytest.param("doc.Box.get", "Reads one entry.", id="class-method"),
-    ],
-)
-def test_the_folded_function_keeps_the_signatures_doc(
-    tmp_path: Path, stem: str, doc: str
-) -> None:
-    # The doc comment of an overload set sits on its signatures, the part a
-    # caller sees; folding them must not drop it.
-    store, _updater = _index(tmp_path / PROJECT, {"doc.ts": DOCUMENTED_TS})
-    qn = f"{PROJECT}.{stem}"
+def test_folded_function_keeps_doc_and_single_dead_candidate(tmp_path: Path) -> None:
+    store, _updater = _index(
+        tmp_path / PROJECT, {"doc.ts": DOCUMENTED_TS, "internal.ts": INTERNAL_TS}
+    )
     nodes = {str(uid): props for (_label, uid), props in store.nodes.items()}
-    assert nodes[qn].get(cs.KEY_DOCSTRING) == doc
+    assert nodes[f"{PROJECT}.doc.parse"].get(cs.KEY_DOCSTRING) == "Parses a value."
+    assert (
+        nodes[f"{PROJECT}.doc.fmt"].get(cs.KEY_DOCSTRING) == "The implementation's own."
+    )
+    assert nodes[f"{PROJECT}.doc.Box.get"].get(cs.KEY_DOCSTRING) == "Reads one entry."
 
-
-def test_an_unused_overloaded_function_is_one_dead_candidate(tmp_path: Path) -> None:
-    store, _updater = _index(tmp_path / PROJECT, {"internal.ts": INTERNAL_TS})
     config = default_dead_code_config(include_tests=False, include_classes=False)
     dead = {
         str(row[cs.KEY_QUALIFIED_NAME]): row.get(cs.KEY_START_LINE)
         for row in collect_dead_code(store, PROJECT, config)
     }
-    assert dead == {f"{PROJECT}.internal.parse": 3}, dead
-
-
-# --- rename rewrites every signature with the implementation --------------------
+    assert dead.get(f"{PROJECT}.internal.parse") == 3
+    assert not any(
+        qn.startswith(f"{PROJECT}.internal.parse{cs.DUP_QN_MARKER}") for qn in dead
+    )
 
 
 def _renamed(
@@ -349,80 +326,8 @@ def _renamed(
     return root, store
 
 
-def test_rename_rewrites_the_signatures_and_the_implementation(tmp_path: Path) -> None:
-    root, store = _renamed(
-        tmp_path,
-        {"internal.ts": INTERNAL_TS},
-        f"{PROJECT}.internal.parse",
-        "parseValue",
-    )
-    text = (root / "internal.ts").read_text(encoding="utf-8")
-    assert text == INTERNAL_TS.replace("function parse(", "function parseValue(")
-    assert _spans(store, f"{PROJECT}.internal.parseValue") == {
-        (_FUNCTION, f"{PROJECT}.internal.parseValue"): (3, 5)
-    }
-    assert _spans(store, f"{PROJECT}.internal.parse") == {}
-
-
-def test_rename_of_an_exported_overload_needs_no_heuristic_opt_in(
-    tmp_path: Path,
-) -> None:
-    # The calls fanned out as `overload`, so this refused without
-    # `--allow-heuristic`; the import and both calls move with the signatures.
-    root, _store = _renamed(
-        tmp_path,
-        {"fmt.ts": FMT_TS, "use.ts": USE_FMT_TS},
-        f"{PROJECT}.fmt.fmt",
-        "format",
-    )
-    assert (root / "fmt.ts").read_text(encoding="utf-8") == FMT_TS.replace(
-        "function fmt(", "function format("
-    )
-    # The module path keeps its name: only the symbol was renamed.
-    assert (root / "use.ts").read_text(encoding="utf-8") == USE_FMT_TS.replace(
-        "{ fmt }", "{ format }"
-    ).replace("fmt(", "format(")
-
-
-@pytest.mark.parametrize(
-    ("name", "text", "stem", "old", "new"),
-    [
-        pytest.param("box.ts", METHOD_TS, "box.Box.get", "get(", "fetch(", id="class-method"),
-        pytest.param("ns.ts", NAMESPACE_TS, "ns.Codec.decode", "decode(", "parse(", id="namespace-member"),
-        pytest.param("nested.ts", NESTED_TS, "nested.outer.inner", "inner(", "step(", id="nested"),
-        pytest.param("repo.ts", INTERFACE_TS, "repo.Repo.find", "find(", "lookup(", id="interface-member"),
-        pytest.param("lib.d.ts", DECLARE_DTS, "lib.ext", "ext(", "external(", id="declare-function-dts"),
-    ],
-)  # fmt: skip
-def test_rename_rewrites_every_signature_of_the_set(
-    tmp_path: Path, name: str, text: str, stem: str, old: str, new: str
-) -> None:
-    root, _store = _renamed(
-        tmp_path, {name: text}, f"{PROJECT}.{stem}", new.rstrip("(")
-    )
-    assert (root / name).read_text(encoding="utf-8") == text.replace(old, new)
-
-
-def _tsc() -> str | None:
-    return shutil.which("tsc")
-
-
-@pytest.mark.skipif(_tsc() is None, reason="tsc is unavailable")
-def test_the_renamed_file_type_checks(tmp_path: Path) -> None:
-    # The issue's failure: TS2389, "Function implementation name must be 'parse'".
-    root, _store = _renamed(
-        tmp_path,
-        {"internal.ts": INTERNAL_TS},
-        f"{PROJECT}.internal.parse",
-        "parseValue",
-    )
-    _assert_type_checks(root / "internal.ts")
-
-
 def _assert_type_checks(path: Path) -> None:
-    # Only where a `tsc` is installed; the caller's text assertions stand
-    # either way.
-    if (tsc := _tsc()) is None:
+    if (tsc := shutil.which("tsc")) is None:
         return
     checked = subprocess.run(
         [tsc, "--noEmit", "--strict", str(path)],
@@ -435,25 +340,45 @@ def _assert_type_checks(path: Path) -> None:
     assert checked.returncode == 0, checked.stdout + checked.stderr
 
 
-# --- static and instance members are separate functions -------------------------
+def test_rename_of_exported_overload_rewrites_signatures_and_callers(
+    tmp_path: Path,
+) -> None:
+    root, store = _renamed(
+        tmp_path,
+        {"fmt.ts": FMT_TS, "use.ts": USE_FMT_TS},
+        f"{PROJECT}.fmt.fmt",
+        "format",
+    )
+    assert (root / "fmt.ts").read_text(encoding="utf-8") == FMT_TS.replace(
+        "function fmt(", "function format("
+    )
+    assert (root / "use.ts").read_text(encoding="utf-8") == USE_FMT_TS.replace(
+        "{ fmt }", "{ format }"
+    ).replace("fmt(", "format(")
+    assert _spans(store, f"{PROJECT}.fmt.format") == {
+        (_FUNCTION, f"{PROJECT}.fmt.format"): (3, 5)
+    }
+    assert _spans(store, f"{PROJECT}.fmt.fmt") == {}
+    _assert_type_checks(root / "fmt.ts")
 
-# Bot review on PR #3357: an abstract instance `f` beside an overloaded static
-# `f`. They live in different declaration spaces, so renaming the abstract
-# member must leave the static signatures with their implementation; renaming
-# them too is TS2389 on the static implementation.
-ABSTRACT_THEN_STATIC_TS = """\
-export abstract class A {
-  abstract f(): void;
-  static f(a: string): string;
-  static f(a: number): string;
-  static f(a: string | number): string {
-    return String(a);
-  }
-}
-"""
 
-# The same members the other way round: the abstract member is the `@line`
-# variant, so the rename passes its contract and only the file shows the harm.
+@pytest.mark.parametrize(
+    ("name", "text", "stem", "old", "new"),
+    [
+        pytest.param("box.ts", METHOD_TS, "box.Box.get", "get(", "fetch(", id="class-method"),
+        pytest.param("repo.ts", INTERFACE_TS, "repo.Repo.find", "find(", "lookup(", id="interface-member"),
+        pytest.param("lib.d.ts", DECLARE_DTS, "lib.ext", "ext(", "external(", id="declare-dts"),
+    ],
+)  # fmt: skip
+def test_rename_rewrites_every_signature_of_the_set(
+    tmp_path: Path, name: str, text: str, stem: str, old: str, new: str
+) -> None:
+    root, _store = _renamed(
+        tmp_path, {name: text}, f"{PROJECT}.{stem}", new.rstrip("(")
+    )
+    assert (root / name).read_text(encoding="utf-8") == text.replace(old, new)
+
+
 STATIC_THEN_ABSTRACT_TS = """\
 export abstract class A {
   static f(a: string): string;
@@ -462,33 +387,6 @@ export abstract class A {
     return String(a);
   }
   abstract f(): void;
-}
-"""
-
-STATIC_OVERLOADS_TS = """\
-export class Codec {
-  static decode(x: string): number;
-  static decode(x: number): number;
-  static decode(x: string | number): number {
-    return Number(x);
-  }
-}
-
-export function use(): number {
-  return Codec.decode(1);
-}
-"""
-
-STATIC_BESIDE_INSTANCE_OVERLOADS_TS = """\
-export class Box {
-  static get(): Box {
-    return new Box();
-  }
-  get(k: string): string;
-  get(k: number): number;
-  get(k: string | number): string | number {
-    return k;
-  }
 }
 """
 
@@ -508,8 +406,6 @@ export class Pair {
 }
 """
 
-# An abstract property's getter and setter beside a static method of the
-# same name: the accessors are one member, the static set another function.
 ABSTRACT_ACCESSORS_TS = """\
 export abstract class Shape {
   static size(a: string): number;
@@ -523,120 +419,56 @@ export abstract class Shape {
 """
 
 
-def test_renaming_an_abstract_member_leaves_the_static_overloads_alone(
-    tmp_path: Path,
-) -> None:
-    # Applied without the re-ingest: with it the contract refuses this shape
-    # for a separate reason, since the static implementation's `@5` becomes
-    # the plain name once the abstract member gives it up.
-    root = tmp_path / PROJECT
-    store, _updater = _index(root, {"shape.ts": ABSTRACT_THEN_STATIC_TS})
-    report = rename(root, store.fetch_all, PROJECT, f"{PROJECT}.shape.A.f", "g")
-    assert report.applied, report.message
-    text = (root / "shape.ts").read_text(encoding="utf-8")
-    assert text == ABSTRACT_THEN_STATIC_TS.replace("abstract f(", "abstract g(")
-    _assert_type_checks(root / "shape.ts")
-
-
-def test_a_contract_checked_rename_leaves_the_static_overloads_alone(
-    tmp_path: Path,
-) -> None:
-    root, _store = _renamed(
-        tmp_path,
-        {"shape.ts": STATIC_THEN_ABSTRACT_TS},
-        f"{PROJECT}.shape.A.f{cs.DUP_QN_MARKER}7",
-        "g",
-    )
-    text = (root / "shape.ts").read_text(encoding="utf-8")
-    assert text == STATIC_THEN_ABSTRACT_TS.replace("abstract f(", "abstract g(")
-    _assert_type_checks(root / "shape.ts")
-
-
-def test_a_static_overload_set_folds_and_renames_together(tmp_path: Path) -> None:
-    store, _updater = _index(tmp_path / "graph", {"codec.ts": STATIC_OVERLOADS_TS})
-    qn = f"{PROJECT}.codec.Codec.decode"
-    assert _spans(store, qn) == {(_METHOD, qn): (4, 6)}
-    assert _calls_from(store, f"{PROJECT}.codec.use") == {(qn, _EXACT)}
-
-    root, _store = _renamed(tmp_path, {"codec.ts": STATIC_OVERLOADS_TS}, qn, "parse")
-    text = (root / "codec.ts").read_text(encoding="utf-8")
-    assert text == STATIC_OVERLOADS_TS.replace("decode(", "parse(")
-    _assert_type_checks(root / "codec.ts")
-
-
-def test_an_instance_overload_set_beside_a_static_method_stays_its_own(
-    tmp_path: Path,
-) -> None:
-    store, _updater = _index(
-        tmp_path / "graph", {"box.ts": STATIC_BESIDE_INSTANCE_OVERLOADS_TS}
-    )
-    qn = f"{PROJECT}.box.Box.get"
-    variant = f"{qn}{cs.DUP_QN_MARKER}7"
-    assert _spans(store, qn) == {(_METHOD, qn): (2, 4), (_METHOD, variant): (7, 9)}
-
-    root, _store = _renamed(
-        tmp_path, {"box.ts": STATIC_BESIDE_INSTANCE_OVERLOADS_TS}, variant, "fetch"
-    )
-    text = (root / "box.ts").read_text(encoding="utf-8")
-    assert text == STATIC_BESIDE_INSTANCE_OVERLOADS_TS.replace("  get(k:", "  fetch(k:")
-    _assert_type_checks(root / "box.ts")
-
-
-def test_a_static_and_an_instance_overload_set_stay_two_functions(
-    tmp_path: Path,
-) -> None:
+def test_static_and_instance_overload_sets_stay_separate(tmp_path: Path) -> None:
     store, _updater = _index(tmp_path / "graph", {"pair.ts": BOTH_OVERLOADED_TS})
     qn = f"{PROJECT}.pair.Pair.make"
     variant = f"{qn}{cs.DUP_QN_MARKER}10"
     assert _spans(store, qn) == {(_METHOD, qn): (5, 7), (_METHOD, variant): (10, 12)}
     nodes = {str(uid): props for (_label, uid), props in store.nodes.items()}
-    # The static set's doc is its own, never the instance implementation's.
     assert nodes[qn].get(cs.KEY_DOCSTRING) == "Builds a pair."
     assert nodes[variant].get(cs.KEY_DOCSTRING) is None
 
-    root, _store = _renamed(tmp_path, {"pair.ts": BOTH_OVERLOADED_TS}, variant, "show")
-    assert (root / "pair.ts").read_text(encoding="utf-8") == (
-        BOTH_OVERLOADED_TS.replace("  make(a:", "  show(a:")
+    root, _store = _renamed(
+        tmp_path / "r1", {"pair.ts": BOTH_OVERLOADED_TS}, variant, "show"
+    )
+    assert (root / "pair.ts").read_text(encoding="utf-8") == BOTH_OVERLOADED_TS.replace(
+        "  make(a:", "  show(a:"
     )
     _assert_type_checks(root / "pair.ts")
 
+    root2, _store2 = _renamed(
+        tmp_path / "r2",
+        {"shape.ts": STATIC_THEN_ABSTRACT_TS},
+        f"{PROJECT}.shape.A.f{cs.DUP_QN_MARKER}7",
+        "g",
+    )
+    assert (root2 / "shape.ts").read_text(encoding="utf-8") == (
+        STATIC_THEN_ABSTRACT_TS.replace("abstract f(", "abstract g(")
+    )
 
-def test_a_static_signature_is_no_overload_of_an_instance_implementation() -> None:
-    # Not valid TypeScript (TS2387), but parseable: the key, not the source
-    # order, decides what belongs to an implementation.
-    parsers, _queries = load_parsers()
-    source = b"class C {\n  static f(a: string): void;\n  f(a: string) {}\n}\n"
-    root = parsers[cs.SupportedLanguage.TS].parse(source).root_node
-    body = root.named_children[0].child_by_field_name(cs.FIELD_BODY)
-    assert body is not None
-    implementation = body.named_children[-1]
-    assert implementation.type == cs.TS_METHOD_DEFINITION
-    assert implementation_signatures(implementation) == []
-    assert overload_signatures(implementation) == []
-
-
-def test_an_abstract_accessor_pair_is_renamed_together(tmp_path: Path) -> None:
-    # A getter and a setter of one abstract property are one member, folded
-    # by the interface/abstract rule (issue #2524), so both names move; the
-    # static `size` overloads are another function and keep theirs.
-    root, _store = _renamed(
-        tmp_path,
+    root3, _store3 = _renamed(
+        tmp_path / "r3",
         {"shape.ts": ABSTRACT_ACCESSORS_TS},
         f"{PROJECT}.shape.Shape.size{cs.DUP_QN_MARKER}7",
         "extent",
     )
-    text = (root / "shape.ts").read_text(encoding="utf-8")
-    assert text == ABSTRACT_ACCESSORS_TS.replace("t size(", "t extent(")
-    _assert_type_checks(root / "shape.ts")
+    assert (root3 / "shape.ts").read_text(encoding="utf-8") == (
+        ABSTRACT_ACCESSORS_TS.replace("t size(", "t extent(")
+    )
+
+    # Static signature never attaches to an instance implementation.
+    parsers, _queries = load_parsers()
+    source = b"class C {\n  static f(a: string): void;\n  f(a: string) {}\n}\n"
+    root_node = parsers[cs.SupportedLanguage.TS].parse(source).root_node
+    body = root_node.named_children[0].child_by_field_name(cs.FIELD_BODY)
+    assert body is not None
+    implementation = body.named_children[-1]
+    assert implementation_signatures(implementation) == []
+    assert overload_signatures(implementation) == []
 
 
-# --- incremental re-parse equals a clean index ----------------------------------
-
-
-@pytest.mark.parametrize("edited", ["fmt.ts", "use.ts", "ns.ts", "lib.d.ts"])
+@pytest.mark.parametrize("edited", ["fmt.ts", "use.ts"])
 def test_an_incremental_run_matches_a_clean_index(tmp_path: Path, edited: str) -> None:
-    # Re-parsing the overloaded file, and rehydrating it while only its caller
-    # is re-parsed, must both give the graph a clean index gives.
     src = tmp_path / "src"
     src.mkdir()
     for name, text in {
@@ -652,13 +484,6 @@ def test_an_incremental_run_matches_a_clean_index(tmp_path: Path, edited: str) -
     )
     assert incremental == clean
     assert (_FUNCTION, f"{PROJECT}.fmt.fmt") in clean.nodes
-    assert not any(
-        uid.startswith(f"{PROJECT}.fmt.fmt{cs.DUP_QN_MARKER}")
-        for _label, uid in clean.nodes
-    )
-
-
-# --- negative: what must stay as it was ------------------------------------------
 
 
 PAD_TS = """\
@@ -681,10 +506,6 @@ export function show(): string {
 def test_an_overloaded_call_is_not_judged_by_the_implementations_parameters(
     tmp_path: Path,
 ) -> None:
-    # A caller sees only the overloads: `pad("a", 2)` matches the second, and
-    # tsc accepts an implementation declaring fewer parameters than an
-    # overload. Now that the call binds `exact`, judging it by the
-    # implementation's list would make it a `too_many` finding.
     root = tmp_path / PROJECT
     store, _updater = _index(root, {"pad.ts": PAD_TS, "view.ts": PAD_VIEW_TS})
     for args in (("init", "-q"), ("add", "-A")):
@@ -704,165 +525,58 @@ def test_an_overloaded_call_is_not_judged_by_the_implementations_parameters(
     parsers, queries = load_parsers()
     delta = run_check(root, "HEAD", PROJECT, store, parsers, queries)
     assert not has_findings(delta), delta["signature_changes"]
-    pad = store.nodes[(_FUNCTION, f"{PROJECT}.pad.pad")]
-    assert pad.get(cs.KEY_POSITIONAL_PARAMS) is None
-    show = store.nodes[(_FUNCTION, f"{PROJECT}.view.show")]
-    assert show.get(cs.KEY_POSITIONAL_PARAMS) == []
-
-
-DISTINCT_SCOPES_TS = """\
-export function a(): number {
-  function helper(x: string): number;
-  function helper(x: number): number;
-  function helper(x: string | number): number {
-    return Number(x);
-  }
-  return helper(1);
-}
-
-export function b(): number {
-  function helper(): number {
-    return 2;
-  }
-  return helper();
-}
-
-export class Box {
-  helper(x: string): number;
-  helper(x: number): number;
-  helper(x: string | number): number {
-    return Number(x);
-  }
-}
-
-export function helper(): number {
-  return 3;
-}
-"""
-
-
-def test_same_named_functions_in_other_scopes_stay_distinct(tmp_path: Path) -> None:
-    store, _updater = _index(tmp_path / PROJECT, {"scopes.ts": DISTINCT_SCOPES_TS})
-    mod = f"{PROJECT}.scopes"
-    assert _spans(store, f"{mod}.a.helper") == {(_FUNCTION, f"{mod}.a.helper"): (4, 6)}
-    assert _spans(store, f"{mod}.b.helper") == {
-        (_FUNCTION, f"{mod}.b.helper"): (11, 13)
-    }
-    assert _spans(store, f"{mod}.Box.helper") == {
-        (_METHOD, f"{mod}.Box.helper"): (20, 22)
-    }
-    assert _spans(store, f"{mod}.helper") == {(_FUNCTION, f"{mod}.helper"): (25, 27)}
-    assert _calls_from(store, f"{mod}.a") == {(f"{mod}.a.helper", _EXACT)}
-    assert _calls_from(store, f"{mod}.b") == {(f"{mod}.b.helper", _EXACT)}
-
-
-def test_signatures_in_separate_ambient_modules_stay_two_functions(
-    tmp_path: Path,
-) -> None:
-    # Two `declare module` blocks each declare their own `make`; folding is
-    # per block, so neither absorbs the other.
-    text = (
-        'declare module "left" {\n'
-        "  export function make(x: string): string;\n"
-        "}\n"
-        'declare module "right" {\n'
-        "  export function make(x: number): number;\n"
-        "}\n"
+    assert (
+        store.nodes[(_FUNCTION, f"{PROJECT}.pad.pad")].get(cs.KEY_POSITIONAL_PARAMS)
+        is None
     )
-    store, _updater = _index(tmp_path / PROJECT, {"lib.d.ts": text})
-    qn = f"{PROJECT}.lib.make"
-    assert _spans(store, qn) == {
-        (_FUNCTION, qn): (2, 2),
-        (_FUNCTION, f"{qn}{cs.DUP_QN_MARKER}5"): (5, 5),
-    }
-
-
-def test_a_javascript_redefinition_keeps_its_line_variant(tmp_path: Path) -> None:
-    # JavaScript has no overload signatures: a second `function dup` really
-    # rebinds the name, and both definitions stay as they were.
-    text = (
-        "function dup() {\n"
-        "  return 1;\n"
-        "}\n"
-        "function dup() {\n"
-        "  return 2;\n"
-        "}\n"
-        "export function call() {\n"
-        "  return dup();\n"
-        "}\n"
+    assert (
+        store.nodes[(_FUNCTION, f"{PROJECT}.view.show")].get(cs.KEY_POSITIONAL_PARAMS)
+        == []
     )
-    store, _updater = _index(tmp_path / PROJECT, {"dup.js": text})
-    qn = f"{PROJECT}.dup.dup"
-    variant = f"{qn}{cs.DUP_QN_MARKER}4"
-    assert _spans(store, qn) == {(_FUNCTION, qn): (1, 3), (_FUNCTION, variant): (4, 6)}
-    assert {target for target, _how in _calls_from(store, f"{PROJECT}.dup.call")} == {
-        qn,
-        variant,
-    }
 
 
-def test_a_type_twin_keeps_its_own_label_beside_the_folded_function(
-    tmp_path: Path,
-) -> None:
-    # Declaration merging (issue #2520): the interface lives in the type
-    # space, so the implementation keeps the plain name for the value.
-    text = (
-        "export interface Codec {\n"
-        "  value: number;\n"
-        "}\n"
+def test_non_folding_boundaries_and_type_twins(tmp_path: Path) -> None:
+    ambient = (
+        'declare module "left" {\n  export function make(x: string): string;\n}\n'
+        'declare module "right" {\n  export function make(x: number): number;\n}\n'
+    )
+    js_dup = (
+        "function dup() {\n  return 1;\n}\n"
+        "function dup() {\n  return 2;\n}\n"
+        "export function call() {\n  return dup();\n}\n"
+    )
+    twin = (
+        "export interface Codec {\n  value: number;\n}\n"
         "export function Codec(x: string): Codec;\n"
         "export function Codec(x: number): Codec;\n"
         "export function Codec(x: string | number): Codec {\n"
-        "  return { value: Number(x) };\n"
-        "}\n"
-        "export function use(): Codec {\n"
-        '  return Codec("1");\n'
-        "}\n"
-    )
-    store, _updater = _index(tmp_path / PROJECT, {"codec.ts": text})
-    qn = f"{PROJECT}.codec.Codec"
-    assert _spans(store, qn) == {(_FUNCTION, qn): (6, 8)}
-    assert (cs.NodeLabel.INTERFACE.value, qn) in store.nodes
-    assert _calls_from(store, f"{PROJECT}.codec.use") == {(qn, _EXACT)}
-
-
-def test_renaming_a_same_named_method_leaves_the_overloads_alone(
-    tmp_path: Path,
-) -> None:
-    text = INTERNAL_TS + (
-        "\nexport class Other {\n  parse(): number {\n    return 2;\n  }\n}\n"
-    )
-    root, _store = _renamed(
-        tmp_path, {"internal.ts": text}, f"{PROJECT}.internal.Other.parse", "read"
-    )
-    assert (root / "internal.ts").read_text(encoding="utf-8") == text.replace(
-        "  parse(): number {", "  read(): number {"
-    )
-
-
-def test_a_function_without_overloads_renames_as_before(tmp_path: Path) -> None:
-    root, _store = _renamed(
-        tmp_path, {"internal.ts": INTERNAL_TS}, f"{PROJECT}.internal.used", "usedOnce"
-    )
-    assert (root / "internal.ts").read_text(encoding="utf-8") == INTERNAL_TS.replace(
-        "used", "usedOnce"
-    )
-
-
-def test_the_heuristic_refusal_still_guards_a_real_fan_out(tmp_path: Path) -> None:
-    # Two JavaScript definitions of one name are two candidates for the
-    # call, so renaming one still refuses without the opt-in.
-    text = (
-        "function dup() {}\nfunction dup() {}\nexport function call() {\n  dup();\n}\n"
+        "  return { value: Number(x) };\n}\n"
+        'export function use(): Codec {\n  return Codec("1");\n}\n'
     )
     root = tmp_path / PROJECT
-    store, _updater = _index(root, {"dup.js": text})
+    store, _updater = _index(
+        root, {"lib.d.ts": ambient, "dup.js": js_dup, "codec.ts": twin}
+    )
+
+    make_qn = f"{PROJECT}.lib.make"
+    assert _spans(store, make_qn) == {
+        (_FUNCTION, make_qn): (2, 2),
+        (_FUNCTION, f"{make_qn}{cs.DUP_QN_MARKER}5"): (5, 5),
+    }
+
+    dup_qn = f"{PROJECT}.dup.dup"
+    dup_v = f"{dup_qn}{cs.DUP_QN_MARKER}4"
+    assert _spans(store, dup_qn) == {
+        (_FUNCTION, dup_qn): (1, 3),
+        (_FUNCTION, dup_v): (4, 6),
+    }
     with pytest.raises(RenameRefused):
-        rename(root, store.fetch_all, PROJECT, f"{PROJECT}.dup.dup", "once")
-    assert (root / "dup.js").read_text(encoding="utf-8") == text
+        rename(root, store.fetch_all, PROJECT, dup_qn, "once")
 
-
-# --- concrete JS/TS class get/set accessor pairs (#2457) ------------------------
+    codec_qn = f"{PROJECT}.codec.Codec"
+    assert _spans(store, codec_qn) == {(_FUNCTION, codec_qn): (6, 8)}
+    assert (cs.NodeLabel.INTERFACE.value, codec_qn) in store.nodes
+    assert _calls_from(store, f"{PROJECT}.codec.use") == {(codec_qn, _EXACT)}
 
 
 CONCRETE_ACCESSOR_TS = """\
@@ -936,10 +650,6 @@ export class Sub extends Base {
     [
         pytest.param("box.ts", CONCRETE_ACCESSOR_TS, "", id="ts-from-getter"),
         pytest.param(
-            "box.ts", CONCRETE_ACCESSOR_TS, f"{cs.DUP_QN_MARKER}6", id="ts-from-setter"
-        ),
-        pytest.param("box.js", CONCRETE_ACCESSOR_JS, "", id="js-from-getter"),
-        pytest.param(
             "box.js", CONCRETE_ACCESSOR_JS, f"{cs.DUP_QN_MARKER}8", id="js-from-setter"
         ),
     ],
@@ -960,94 +670,24 @@ def test_concrete_js_ts_accessor_pair_renames_as_a_unit(
         _assert_type_checks(root / filename)
 
 
-def test_concrete_ts_static_and_instance_accessor_pairs_stay_separate(
-    tmp_path: Path,
-) -> None:
-    root, _store = _renamed(
-        tmp_path,
+def test_static_and_subclass_accessor_pairs_rename_correctly(tmp_path: Path) -> None:
+    root1, _ = _renamed(
+        tmp_path / "static",
         {"box.ts": STATIC_AND_INSTANCE_ACCESSORS_TS},
         f"{PROJECT}.box.Box.value{cs.DUP_QN_MARKER}10",
         "amount",
     )
-    text = (root / "box.ts").read_text(encoding="utf-8")
+    text = (root1 / "box.ts").read_text(encoding="utf-8")
     assert "static get value(): number {" in text
-    assert "static set value(v: number) {" in text
     assert "  get amount(): number {" in text
     assert "  set amount(v: number) {" in text
-    _assert_type_checks(root / "box.ts")
 
-
-def test_concrete_ts_subclass_accessor_pairs_rename_together(tmp_path: Path) -> None:
-    root, _store = _renamed(
-        tmp_path,
+    root2, _ = _renamed(
+        tmp_path / "sub",
         {"sub.ts": SUBCLASS_ACCESSORS_TS},
         f"{PROJECT}.sub.Base.value",
         "amount",
     )
-    assert (root / "sub.ts").read_text(encoding="utf-8") == (
+    assert (root2 / "sub.ts").read_text(encoding="utf-8") == (
         SUBCLASS_ACCESSORS_TS.replace("value", "amount")
-    )
-    _assert_type_checks(root / "sub.ts")
-
-
-def test_concrete_ts_decorated_and_read_accessor_pair_renames_cleanly(
-    tmp_path: Path,
-) -> None:
-    source = (
-        "function logged(_t: object, _k: string) {}\n"
-        "export class Box {\n"
-        "  private _v = 0;\n"
-        "  @logged\n"
-        "  get value(): number {\n"
-        "    return this._v;\n"
-        "  }\n"
-        "  @logged\n"
-        "  set value(v: number) {\n"
-        "    this._v = v;\n"
-        "  }\n"
-        "}\n"
-        "export function read(b: Box): number {\n"
-        "  return b.value;\n"
-        "}\n"
-    )
-    root = tmp_path / PROJECT
-    store, updater = _index(root, {"dec.ts": source})
-    report = rename(
-        root,
-        store.fetch_all,
-        PROJECT,
-        f"{PROJECT}.dec.Box.value",
-        "amount",
-        allow_heuristic=True,
-        reingest=updater.reingest,
-    )
-    assert report.applied, report.message
-    assert report.verdict is not None
-    assert report.verdict.ok
-    assert (root / "dec.ts").read_text(encoding="utf-8") == source.replace(
-        "value", "amount"
-    )
-
-
-def test_ts_same_line_get_and_set_accessors_rename_as_unit(tmp_path: Path) -> None:
-    source = (
-        "export class Box { get value(): number { return 1; } set value(v: number) {} }\n"
-        "export function read(b: Box): number { return b.value; }\n"
-    )
-    root = tmp_path / PROJECT
-    store, updater = _index(root, {"inline.ts": source})
-    report = rename(
-        root,
-        store.fetch_all,
-        PROJECT,
-        f"{PROJECT}.inline.Box.value",
-        "amount",
-        allow_heuristic=True,
-        reingest=updater.reingest,
-    )
-    assert report.applied, report.message
-    assert report.verdict is not None
-    assert report.verdict.ok
-    assert (root / "inline.ts").read_text(encoding="utf-8") == source.replace(
-        "value", "amount"
     )

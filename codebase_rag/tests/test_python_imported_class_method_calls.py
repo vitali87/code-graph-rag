@@ -19,8 +19,8 @@ def class_method_project(temp_repo: Path) -> Path:
     models_dir.mkdir()
     (models_dir / "__init__.py").touch()
 
-    with open(models_dir / "user.py", "w") as f:
-        f.write("""
+    (models_dir / "user.py").write_text(
+        """
 class User:
     def __init__(self, name):
         self.name = name
@@ -48,14 +48,16 @@ class UserManager:
         if user.validate():
             return user.get_name()
         return None
-""")
+""",
+        encoding="utf-8",
+    )
 
     services_dir = project_path / "services"
     services_dir.mkdir()
     (services_dir / "__init__.py").touch()
 
-    with open(services_dir / "user_service.py", "w") as f:
-        f.write("""
+    (services_dir / "user_service.py").write_text(
+        """
 from models.user import User, UserManager
 
 class UserService:
@@ -63,67 +65,57 @@ class UserService:
         self.manager = UserManager()
 
     def handle_user_creation(self, name):
-        '''Create and process a user - multiple method calls on imported classes'''
-        # Direct instantiation and method calls
         user = User(name)
-        original_name = user.get_name()  # Method call on imported class instance
-
-        # Method calls via manager
-        user2 = self.manager.create_user(name)  # Method call creating imported class
-        user2.set_name("Updated " + name)  # Chained method call
-
-        # Validation
-        is_valid = user.validate()  # Another method call
-        processed = self.manager.process_user(user)  # Manager method that calls user methods
-
+        original_name = user.get_name()
+        user2 = self.manager.create_user(name)
+        user2.set_name("Updated " + name)
+        is_valid = user.validate()
+        processed = self.manager.process_user(user)
         return original_name, user2.get_name(), is_valid, processed
 
     def batch_process(self):
-        '''Batch processing with multiple instantiations'''
         users = [User(f"user{i}") for i in range(3)]
-        return [user.get_name() for user in users]  # List comprehension method calls
-""")
+        return [user.get_name() for user in users]
+""",
+        encoding="utf-8",
+    )
 
-    with open(project_path / "main.py", "w") as f:
-        f.write("""
+    (project_path / "main.py").write_text(
+        """
 from services.user_service import UserService
 from models.user import User
 
 def main():
-    '''Main function that uses imported classes'''
     service = UserService()
     result = service.handle_user_creation("John")
-
-    # Direct usage of imported class
     direct_user = User("Direct")
     direct_name = direct_user.get_name()
     direct_user.set_name("Modified Direct")
-
     batch_result = service.batch_process()
-
     return result, direct_name, batch_result
 
 if __name__ == "__main__":
     main()
-""")
+""",
+        encoding="utf-8",
+    )
 
     return project_path
 
 
-def test_imported_class_method_calls_are_detected(
+def test_imported_class_method_calls_and_chaining(
     class_method_project: Path, mock_ingestor: MagicMock
 ) -> None:
-    """
-    Tests that GraphUpdater correctly identifies method calls on imported class instances
-    across different files and modules.
-    """
+    """Verify cross-file imported class method calls, chaining, and list comprehensions."""
     run_updater(class_method_project, mock_ingestor)
 
     project_name = class_method_project.name
-
     actual_calls = get_relationships(mock_ingestor, "CALLS")
-
-    method_calls = [call for call in actual_calls if call.args[2][0] == NodeType.METHOD]
+    found_method_calls = {
+        (call.args[0][2], call.args[2][2])
+        for call in actual_calls
+        if call.args[2][0] == NodeType.METHOD
+    }
 
     expected_method_calls = [
         (
@@ -138,6 +130,10 @@ def test_imported_class_method_calls_are_detected(
             f"{project_name}.services.user_service.UserService.handle_user_creation",
             f"{project_name}.models.user.User.validate",
         ),
+        (
+            f"{project_name}.services.user_service.UserService.batch_process",
+            f"{project_name}.models.user.User.get_name",
+        ),
         (f"{project_name}.main.main", f"{project_name}.models.user.User.get_name"),
         (f"{project_name}.main.main", f"{project_name}.models.user.User.set_name"),
         (
@@ -149,149 +145,56 @@ def test_imported_class_method_calls_are_detected(
             f"{project_name}.models.user.User.get_name",
         ),
     ]
-
-    found_method_calls = set()
-    for call in method_calls:
-        caller_qn = call.args[0][2]
-        callee_qn = call.args[2][2]
-        found_method_calls.add((caller_qn, callee_qn))
-
-    missing_calls = []
-    for expected_caller, expected_callee in expected_method_calls:
-        if (expected_caller, expected_callee) not in found_method_calls:
-            missing_calls.append((expected_caller, expected_callee))
-
-    if missing_calls:
-        found_calls_list = sorted(list(found_method_calls))
-        pytest.fail(
-            f"Missing {len(missing_calls)} expected method calls on imported classes:\n"
-            f"Missing: {missing_calls}\n"
-            f"Found: {found_calls_list}"
-        )
-
-    assert len(found_method_calls) >= len(expected_method_calls), (
-        f"Expected at least {len(expected_method_calls)} method calls, "
-        f"but found {len(found_method_calls)}"
+    missing = [pair for pair in expected_method_calls if pair not in found_method_calls]
+    assert not missing, (
+        f"Missing method calls: {missing}\nFound: {sorted(found_method_calls)}"
     )
 
 
-def test_cross_file_object_method_chaining(
-    class_method_project: Path, mock_ingestor: MagicMock
-) -> None:
-    """
-    Tests that method calls on objects created from imported classes are detected,
-    including chained method calls and method calls in complex expressions.
-    """
-    run_updater(class_method_project, mock_ingestor)
-
-    project_name = class_method_project.name
-
-    actual_calls = get_relationships(mock_ingestor, "CALLS")
-
-    batch_process_calls = [
-        call
-        for call in actual_calls
-        if (
-            call.args[0][2]
-            == f"{project_name}.services.user_service.UserService.batch_process"
-            and call.args[2][2] == f"{project_name}.models.user.User.get_name"
-        )
-    ]
-
-    assert len(batch_process_calls) >= 1, (
-        "Expected at least 1 call from batch_process to User.get_name, "
-        "indicating that method calls in list comprehensions are detected"
-    )
-
-    set_name_calls = [
-        call
-        for call in actual_calls
-        if (
-            call.args[0][2]
-            == f"{project_name}.services.user_service.UserService.handle_user_creation"
-            and call.args[2][2] == f"{project_name}.models.user.User.set_name"
-        )
-    ]
-
-    assert len(set_name_calls) >= 1, (
-        "Expected at least 1 call to User.set_name from handle_user_creation, "
-        "indicating that chained method calls on imported class instances are detected"
-    )
-
-
-def test_module_qualified_construction_receiver_binds_its_own_module(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    """A `mod.Cls().method()` receiver binds the class in THAT module.
-
-    The base is an import name rather than a local, so the chained-receiver
-    path used to stop before the construction hop and emit no CALLS edge at
-    all (only INSTANTIATES). Folding the import hop fixed it for Dart's
-    prefixed form (issue #2033) and, since that path is language-agnostic,
-    for this shape too. `other.Cls` is a same-named decoy: reaching it
-    through `mod` would be worse than the previous silence, so the test
-    pins the module as well as the member.
-    """
-    # No __init__.py: with one, `modqual` is a package and the absolute
-    # `import mod` does not name `modqual.mod`, so the fixture would exercise
-    # nothing. Plain modules beside each other is the shape being tested.
-    project = temp_repo / "modqual"
-    project.mkdir()
-    (project / "mod.py").write_text(
+def test_module_qualified_construction_vs_factory_call(temp_repo: Path) -> None:
+    """`mod.Cls().method()` binds `mod.Cls`, whereas `mod2.factory().run()` never binds unrelated `mod.factory`."""
+    # 1) Module-qualified class construction binds THAT module's class, not decoy `other.Cls`.
+    modqual = temp_repo / "modqual"
+    modqual.mkdir()
+    (modqual / "mod.py").write_text(
         "class Cls:\n    def method(self):\n        return 1\n", encoding="utf-8"
     )
-    (project / "other.py").write_text(
+    (modqual / "other.py").write_text(
         "class Cls:\n    def method(self):\n        return 2\n", encoding="utf-8"
     )
-    (project / "app.py").write_text(
+    (modqual / "app.py").write_text(
         "import mod\n\n\ndef f():\n    return mod.Cls().method()\n", encoding="utf-8"
     )
-    run_updater(project, mock_ingestor)
-
-    name = project.name
+    ing1 = MagicMock()
+    run_updater(modqual, ing1)
     targets = {
         c.args[2][2]
-        for c in get_relationships(mock_ingestor, "CALLS")
-        if c.args[0][2] == f"{name}.app.f"
+        for c in get_relationships(ing1, "CALLS")
+        if c.args[0][2] == f"{modqual.name}.app.f"
     }
-    assert f"{name}.mod.Cls.method" in targets, targets
-    assert f"{name}.other.Cls.method" not in targets, targets
+    assert f"{modqual.name}.mod.Cls.method" in targets, targets
+    assert f"{modqual.name}.other.Cls.method" not in targets, targets
 
-
-def test_module_qualified_factory_call_does_not_bind_a_same_named_class(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    """`mod2.factory()` is a FUNCTION call, not a construction.
-
-    The import-prefix fold (issue #2033) types a chain from the hop after the
-    prefix. Gating that on "the registry knows this name" was not enough: the
-    registry holds functions too, so `mod2.factory().run()` bound the
-    same-named CLASS `mod.factory` in an unrelated module -- the wrong module
-    and the wrong class, where the resolver had previously emitted nothing.
-    A missing edge is a gap; a confident wrong one is a defect.
-
-    The hop must therefore name a class; a function hop types the chain by its
-    recorded return type or not at all.
-    """
-    project = temp_repo / "factoryfold"
-    project.mkdir()
-    (project / "mod.py").write_text(
+    # 2) Function hop `mod2.factory().run()` must NOT bind same-named class `mod.factory`.
+    factoryfold = temp_repo / "factoryfold"
+    factoryfold.mkdir()
+    (factoryfold / "mod.py").write_text(
         "class factory:\n    def run(self):\n        return 2\n", encoding="utf-8"
     )
-    (project / "mod2.py").write_text(
+    (factoryfold / "mod2.py").write_text(
         "class Thing:\n    def run(self):\n        return 1\n\n\n"
         "def factory():\n    return Thing()\n",
         encoding="utf-8",
     )
-    (project / "app.py").write_text(
-        "import mod2\n\n\ndef b():\n    return mod2.factory().run()\n", encoding="utf-8"
+    (factoryfold / "app.py").write_text(
+        "import mod2\n\n\ndef b():\n    return mod2.factory().run()\n",
+        encoding="utf-8",
     )
-    run_updater(project, mock_ingestor)
-
-    name = project.name
+    ing2 = MagicMock()
+    run_updater(factoryfold, ing2)
     targets = {
         c.args[2][2]
-        for c in get_relationships(mock_ingestor, "CALLS")
-        if c.args[0][2] == f"{name}.app.b"
+        for c in get_relationships(ing2, "CALLS")
+        if c.args[0][2] == f"{factoryfold.name}.app.b"
     }
-    assert f"{name}.mod.factory.run" not in targets, targets
+    assert f"{factoryfold.name}.mod.factory.run" not in targets, targets

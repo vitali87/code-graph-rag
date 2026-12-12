@@ -11,8 +11,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from codebase_rag.tests.test_js_ts_separate_export_class_members import (
     _dead,
     _index,
@@ -42,8 +40,8 @@ def entry():
 """
 
 
-def test_the_default_value_keeps_its_function_live(tmp_path: Path) -> None:
-    graph = _index(tmp_path, {"m.py": _ISSUE})
+def test_default_value_spellings_keep_functions_live(tmp_path: Path) -> None:
+    graph = _index(tmp_path / "issue", {"m.py": _ISSUE})
     assert {
         "from_qn": "p.m.App.run",
         "rel": "REFERENCES",
@@ -56,30 +54,26 @@ def test_the_default_value_keeps_its_function_live(tmp_path: Path) -> None:
     assert "m._via_default" not in dead, dead
     assert "m._via_call" not in dead, dead
 
-
-@pytest.mark.parametrize(
-    "signature",
-    [
+    spellings = (
         "def run(conv: Callable[[int], int] = _helper):",
         "def run(*, conv=_helper):",
         "def run(conv=helpers._helper):",
-    ],
-)
-def test_every_default_spelling_is_a_reference(tmp_path: Path, signature: str) -> None:
-    src = (
-        "from typing import Callable\n"
-        "from pkg import helpers\n\n\n"
-        "def _helper(x):\n    return x\n\n\n"
-        f"{signature}\n    return conv(1)\n"
     )
-    files = {
-        "m.py": src,
-        "pkg/__init__.py": "",
-        "pkg/helpers.py": "def _helper(x):\n    return x\n",
-    }
-    dead = _dead(_index(tmp_path, files))
-    used = "pkg.helpers._helper" if "helpers." in signature else "m._helper"
-    assert used not in dead, dead
+    for idx, signature in enumerate(spellings):
+        src = (
+            "from typing import Callable\n"
+            "from pkg import helpers\n\n\n"
+            "def _helper(x):\n    return x\n\n\n"
+            f"{signature}\n    return conv(1)\n"
+        )
+        files = {
+            "m.py": src,
+            "pkg/__init__.py": "",
+            "pkg/helpers.py": "def _helper(x):\n    return x\n",
+        }
+        case_dead = _dead(_index(tmp_path / f"sp_{idx}", files))
+        used = "pkg.helpers._helper" if "helpers." in signature else "m._helper"
+        assert used not in case_dead, (signature, case_dead)
 
 
 def test_an_unused_function_is_still_dead(tmp_path: Path) -> None:

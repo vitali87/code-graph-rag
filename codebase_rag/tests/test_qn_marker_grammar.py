@@ -9,8 +9,6 @@ whichever reader drifted.
 
 from __future__ import annotations
 
-import pytest
-
 from codebase_rag.utils import qn_markers
 
 # (input, end-anchored strip, strip from every segment, line of the trailing marker)
@@ -30,46 +28,23 @@ TABLE = [
 ]
 
 
-@pytest.mark.parametrize(("name", "end", "every", "line"), TABLE)
-def test_every_entry_point_reads_the_same_grammar(
-    name: str, end: str, every: str, line: int | None
-) -> None:
-    assert qn_markers.strip_dup_marker(name) == end
-    assert qn_markers.strip_all_markers(name) == every
-    assert qn_markers.marker_line(name) == line
-
-
-@pytest.mark.parametrize(("name", "end", "every", "line"), TABLE)
-def test_the_readers_agree_with_the_table(
-    name: str, end: str, every: str, line: int | None
-) -> None:
+def test_every_entry_point_and_reader_agrees_on_qn_marker_grammar() -> None:
     from codebase_rag.duplicates import _qn_normalized
     from codebase_rag.trace.resolution import _natural_qualified_name
 
-    assert _natural_qualified_name(name) == end
-    assert _qn_normalized(name) == every
+    for name, end, every, line in TABLE:
+        assert qn_markers.strip_dup_marker(name) == end, name
+        assert qn_markers.strip_all_markers(name) == every, name
+        assert qn_markers.marker_line(name) == line, name
+        assert _natural_qualified_name(name) == end, name
+        assert _qn_normalized(name) == every, name
+        position = qn_markers.marker_position(name)
+        assert (None if position is None else position[0]) == line, name
 
-
-@pytest.mark.parametrize(("name", "end", "every", "line"), TABLE)
-def test_the_marker_position_names_the_same_line(
-    name: str, end: str, every: str, line: int | None
-) -> None:
-    position = qn_markers.marker_position(name)
-    assert (None if position is None else position[0]) == line
-
-
-@pytest.mark.parametrize(
-    ("name", "position"),
-    [
+    for name, position in (
         ("Box@12", (12, -1)),
         ("Box@12_5", (12, 5)),
         ("@event@12_4", (12, 4)),
         ("proj.Lib@7.Helper", None),
-    ],
-)
-def test_a_plain_line_marker_sorts_before_its_column_twins(
-    name: str, position: tuple[int, int] | None
-) -> None:
-    # Registration hands the plain `@line` to the first twin on a line and
-    # `@line_col` to later ones, so ordering by this key is document order.
-    assert qn_markers.marker_position(name) == position
+    ):
+        assert qn_markers.marker_position(name) == position, name

@@ -1,12 +1,4 @@
-"""Issue #2418: `cgr start --workspace NAME --update-graph` syncs the
-workspace's repositories, and a sync never crawls a home directory or the
-filesystem root by accident.
-
-The update path ignored `--workspace` and synced `--repo-path`'s default,
-the current directory: run from `$HOME`, that indexed the user's whole home
-directory into the shared graph under a new project and wrote sync state
-there, while the workspace's own repositories were not synced at all.
-"""
+"""Issue #2418: `cgr start --workspace NAME --update-graph` syncs workspace repos and guards home/root."""
 
 from __future__ import annotations
 
@@ -33,6 +25,8 @@ from codebase_rag.workspaces import (
 )
 
 runner = CliRunner()
+_ANSWER = "main calls run"
+_NOT_A_GIT_REPO = "--repo-path is not a Git repository"
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +48,16 @@ def sync() -> Generator[MagicMock, None, None]:
 
 
 @pytest.fixture
+def session() -> Generator[MagicMock, None, None]:
+    with (
+        patch("codebase_rag.cli._launch_session") as launch,
+        patch("codebase_rag.cli._update_and_validate_models"),
+        patch("codebase_rag.cli._maybe_start_stack"),
+    ):
+        yield launch
+
+
+@pytest.fixture
 def shop(tmp_path: Path) -> tuple[Path, Path, Path]:
     backend, frontend, elsewhere = (
         tmp_path / "src" / "backend",
@@ -68,96 +72,11 @@ def shop(tmp_path: Path) -> tuple[Path, Path, Path]:
     return backend, frontend, elsewhere
 
 
-def _start(cwd: Path, *extra: str) -> list[str]:
-    return ["start", "--repo-path", str(cwd), "--no-start-stack", *extra]
-
-
-@pytest.mark.usefixtures("session")
-def test_update_graph_with_a_workspace_syncs_its_repositories(
-    sync: MagicMock, shop: tuple[Path, Path, Path]
-) -> None:
-    backend, frontend, elsewhere = shop
-
-    result = runner.invoke(
-        app, _start(elsewhere, "--workspace", "shop", "--update-graph")
-    )
-
-    assert result.exit_code == 0, result.output
-    synced = [call.kwargs["repo"] for call in sync.call_args_list]
-    assert synced == [backend.resolve(), frontend.resolve()]
-
-
-def test_an_unknown_workspace_syncs_nothing(
-    sync: MagicMock, shop: tuple[Path, Path, Path]
-) -> None:
-    _, _, elsewhere = shop
-
-    result = runner.invoke(
-        app, _start(elsewhere, "--workspace", "nope", "--update-graph")
-    )
-
-    assert result.exit_code == 1, result.output
-    sync.assert_not_called()
-
-
-def test_a_workspace_holding_a_dotted_project_name_syncs_nothing(
-    sync: MagicMock, tmp_path: Path
-) -> None:
-    # A workspace file written before names were checked (#2412): the
-    # update-graph sync refuses it as the chat's own workspace sync does.
-    repo = tmp_path / "web"
-    repo.mkdir()
-    create_workspace(
-        "legacy", repos=[WorkspaceRepo(path=str(repo), project_name="acme.web")]
-    )
-
-    result = runner.invoke(
-        app, _start(tmp_path, "--workspace", "legacy", "--update-graph")
-    )
-
-    assert result.exit_code == 1, result.output
-    assert "acme_web" in click.unstyle(result.output)
-    sync.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("option", "extra"),
-    [
-        ("--clean", ["--clean", "--yes"]),
-        ("--output", ["-o", "graph.json"]),
-        ("--interactive-setup", ["--interactive-setup"]),
-    ],
-)
-def test_options_a_workspace_sync_cannot_honour_are_refused(
-    sync: MagicMock, shop: tuple[Path, Path, Path], option: str, extra: list[str]
-) -> None:
-    _, _, elsewhere = shop
-
-    result = runner.invoke(
-        app, _start(elsewhere, "--workspace", "shop", "--update-graph", *extra)
-    )
-
-    assert result.exit_code == 1, result.output
-    assert option in click.unstyle(result.output)
-    sync.assert_not_called()
-
-
-def test_update_graph_without_a_workspace_syncs_the_repo_path(
-    sync: MagicMock, tmp_path: Path
-) -> None:
-    # Negative.
-    result = runner.invoke(app, _start(tmp_path, "--update-graph"))
-
-    assert result.exit_code == 0, result.output
-    assert sync.call_args.kwargs["repo"] == tmp_path.resolve()
-
-
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     user_home = tmp_path / "me"
     user_home.mkdir()
     monkeypatch.setenv("HOME", str(user_home))
-    # Windows resolves Path.home() from USERPROFILE, not HOME.
     monkeypatch.setenv("USERPROFILE", str(user_home))
     return user_home
 
@@ -173,142 +92,8 @@ def graph() -> Generator[MagicMock, None, None]:
         yield updater
 
 
-def _sync_repo(repo: Path, *, assume_yes: bool = False) -> None:
-    _run_graph_sync(
-        repo=repo,
-        project_name="p",
-        project_named=False,
-        batch_size=1,
-        exclude=None,
-        interactive_setup=False,
-        assume_yes=assume_yes,
-    )
-
-
-@pytest.mark.parametrize("target", ["home", "root"])
-def test_a_sync_of_the_home_directory_or_root_is_refused(
-    graph: MagicMock, home: Path, target: str
-) -> None:
-    repo = home if target == "home" else Path(home.anchor)
-
-    with pytest.raises(typer.Exit):
-        _sync_repo(repo)
-
-    graph.assert_not_called()
-
-
-def test_yes_indexes_the_home_directory_anyway(graph: MagicMock, home: Path) -> None:
-    _sync_repo(home, assume_yes=True)
-
-    graph.return_value.run.assert_called_once()
-
-
-def test_a_repository_inside_the_home_directory_syncs(
-    graph: MagicMock, home: Path
-) -> None:
-    # Negative: only the home directory itself is refused.
-    repo = home / "src" / "api"
-    repo.mkdir(parents=True)
-
-    _sync_repo(repo)
-
-    graph.return_value.run.assert_called_once()
-
-
-def _launched_with(session: MagicMock) -> dict[str, object]:
-    # The arguments the chat (or `-a`) was opened with, by name.
-    call = session.call_args
-    return inspect.signature(_launch_session).bind(*call.args, **call.kwargs).arguments
-
-
-@pytest.fixture
-def session() -> Generator[MagicMock, None, None]:
-    with (
-        patch("codebase_rag.cli._launch_session") as launch,
-        patch("codebase_rag.cli._update_and_validate_models"),
-        patch("codebase_rag.cli._maybe_start_stack"),
-    ):
-        yield launch
-
-
-def test_update_graph_with_a_workspace_then_opens_the_assistant_scoped_to_it(
-    sync: MagicMock, session: MagicMock, shop: tuple[Path, Path, Path]
-) -> None:
-    # Issue #2418's first option: each repository is synced, then the
-    # assistant opens on the workspace's projects, with nothing left to sync.
-    _, _, elsewhere = shop
-
-    result = runner.invoke(
-        app, _start(elsewhere, "--workspace", "shop", "--update-graph")
-    )
-
-    assert result.exit_code == 0, result.output
-    assert sync.call_count == 2
-    launched = _launched_with(session)
-    assert launched["active_projects"] == [
-        call.kwargs["project_name"] for call in sync.call_args_list
-    ]
-    assert launched["sync_task"] is None
-
-
-def test_update_graph_without_a_workspace_still_stops_after_the_sync(
-    sync: MagicMock, session: MagicMock, tmp_path: Path
-) -> None:
-    # Negative: a repository's `--update-graph` syncs and stops, as before.
-    result = runner.invoke(app, _start(tmp_path, "--update-graph"))
-
-    assert result.exit_code == 0, result.output
-    sync.assert_called_once()
-    session.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("extra", "expected"),
-    [
-        (["-a", "where is main?"], {"ask_agent": "where is main?"}),
-        (
-            ["-a", "where is main?", "--output-format", "json"],
-            {"ask_agent": "where is main?", "output_format": cs.QueryFormat.JSON},
-        ),
-        (["--projects", "alpha,beta"], {"active_projects": ["alpha", "beta"]}),
-    ],
-    ids=["ask-agent", "ask-agent-json", "projects"],
-)
-def test_the_workspace_assistant_reads_its_options_after_update_graph(
-    sync: MagicMock,
-    session: MagicMock,
-    shop: tuple[Path, Path, Path],
-    extra: list[str],
-    expected: dict[str, object],
-) -> None:
-    # #2478 refuses these with a repository's `--update-graph`, which exits
-    # before anything reads them. A workspace's opens the assistant next, so
-    # they reach it instead of being refused.
-    _, _, elsewhere = shop
-
-    result = runner.invoke(
-        app, _start(elsewhere, "--workspace", "shop", "--update-graph", *extra)
-    )
-
-    assert result.exit_code == 0, result.output
-    launched = _launched_with(session)
-    assert {name: launched[name] for name in expected} == expected
-    sync_task = launched["sync_task"]
-    if callable(sync_task):
-        # `-a` leaves the workspace's sync to the query, which keeps stdout
-        # for the answer (see the stdout tests below).
-        sync_task()
-    assert sync.call_count == 2
-
-
-_ANSWER = "main calls run"
-
-
 @pytest.fixture
 def ask(sync: MagicMock) -> Generator[MagicMock, None, None]:
-    # The sync prints what `_run_graph_sync` prints when it is done, and the
-    # query prints its answer the way `main_single_query` does, so stdout
-    # holds whatever a caller of `-a` would read.
     def sync_done(**kwargs: object) -> None:
         app_context.console.print(
             cs.CLI_MSG_SYNC_DONE.format(project=kwargs["project_name"], elapsed=0.0)
@@ -331,392 +116,349 @@ def ask(sync: MagicMock) -> Generator[MagicMock, None, None]:
         yield query
 
 
-@pytest.fixture
-def git_cwd(shop: tuple[Path, Path, Path]) -> Path:
-    # A Git checkout to start from, so `--repo-path`'s own warning stays out.
-    _, _, elsewhere = shop
-    (elsewhere / ".git").mkdir()
-    return elsewhere
-
-
-def test_a_workspace_update_graph_answer_in_json_is_all_of_stdout(
-    sync: MagicMock, ask: MagicMock, git_cwd: Path
-) -> None:
-    # Greptile review of PR 2507: the workspace's sync printed its progress
-    # and "Graph update completed!" to stdout ahead of the JSON payload.
-    result = runner.invoke(
-        app,
-        _start(
-            git_cwd,
-            *("--workspace", "shop", "--update-graph"),
-            *("-a", "where is main?", "--output-format", "json"),
-        ),
-    )
-
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == {"query": "where is main?", "response": _ANSWER}
-    assert sync.call_count == 2
-    ask.assert_called_once()
-
-
-def test_a_workspace_update_graph_answer_in_text_is_all_of_stdout(
-    sync: MagicMock, ask: MagicMock, git_cwd: Path
-) -> None:
-    result = runner.invoke(
-        app,
-        _start(
-            git_cwd, "--workspace", "shop", "--update-graph", "-a", "where is main?"
-        ),
-    )
-
-    assert result.exit_code == 0, result.output
-    assert result.stdout == f"{_ANSWER}\n"
-    assert sync.call_count == 2
-    # The progress is still shown, on stderr.
-    assert "Syncing workspace 'shop'" in result.stderr
-
-
-_NOT_A_GIT_REPO = "--repo-path is not a Git repository"
+def _start(cwd: Path, *extra: str) -> list[str]:
+    return ["start", "--repo-path", str(cwd), "--no-start-stack", *extra]
 
 
 def _words(text: str) -> str:
     return " ".join(click.unstyle(text).split())
 
 
-def test_a_json_answer_from_outside_git_is_all_of_stdout(
-    sync: MagicMock, ask: MagicMock, shop: tuple[Path, Path, Path]
-) -> None:
-    # CodeRabbit review of PR 2507: `--repo-path`, defaulting to the current
-    # directory, warned that it was no Git repository on stdout, ahead of
-    # the JSON payload, before the sync's own stderr routing began.
-    _, _, elsewhere = shop
+def _launched_with(session: MagicMock) -> dict[str, object]:
+    call = session.call_args
+    return inspect.signature(_launch_session).bind(*call.args, **call.kwargs).arguments
 
-    result = runner.invoke(
-        app,
-        _start(
-            elsewhere,
-            *("--workspace", "shop", "--update-graph"),
-            *("-a", "where is main?", "--output-format", "json"),
+
+def _sync_repo(repo: Path, *, assume_yes: bool = False) -> None:
+    _run_graph_sync(
+        repo=repo,
+        project_name="p",
+        project_named=False,
+        batch_size=1,
+        exclude=None,
+        interactive_setup=False,
+        assume_yes=assume_yes,
+    )
+
+
+def test_workspace_and_repo_update_graph_routing_and_option_guards(
+    sync: MagicMock,
+    session: MagicMock,
+    shop: tuple[Path, Path, Path],
+    tmp_path: Path,
+) -> None:
+    backend, frontend, elsewhere = shop
+
+    # Workspace --update-graph syncs its repos and opens scoped assistant with no deferred sync.
+    res = runner.invoke(app, _start(elsewhere, "--workspace", "shop", "--update-graph"))
+    assert res.exit_code == 0, res.output
+    assert [c.kwargs["repo"] for c in sync.call_args_list] == [
+        backend.resolve(),
+        frontend.resolve(),
+    ]
+    launched = _launched_with(session)
+    assert launched["active_projects"] == [
+        c.kwargs["project_name"] for c in sync.call_args_list
+    ]
+    assert launched["sync_task"] is None
+
+    # Unknown workspace and legacy dotted project name refuse without syncing.
+    sync.reset_mock()
+    assert (
+        runner.invoke(
+            app, _start(elsewhere, "--workspace", "nope", "--update-graph")
+        ).exit_code
+        == 1
+    )
+    web = tmp_path / "web"
+    web.mkdir()
+    create_workspace(
+        "legacy", repos=[WorkspaceRepo(path=str(web), project_name="acme.web")]
+    )
+    bad_name = runner.invoke(
+        app, _start(tmp_path, "--workspace", "legacy", "--update-graph")
+    )
+    assert bad_name.exit_code == 1
+    assert "acme_web" in click.unstyle(bad_name.output)
+    sync.assert_not_called()
+
+    # Workspace --update-graph refuses unsupported options and --no-sync.
+    for opt, extra in [
+        ("--clean", ["--clean", "--yes"]),
+        ("--output", ["-o", "graph.json"]),
+        ("--interactive-setup", ["--interactive-setup"]),
+    ]:
+        r = runner.invoke(
+            app, _start(elsewhere, "--workspace", "shop", "--update-graph", *extra)
+        )
+        assert r.exit_code == 1
+        assert opt in click.unstyle(r.output)
+    no_sync = runner.invoke(
+        app, _start(elsewhere, "--workspace", "shop", "--update-graph", "--no-sync")
+    )
+    out = _words(no_sync.output)
+    assert no_sync.exit_code == 1
+    assert "--no-sync cannot be combined with --workspace --update-graph" in out
+    assert "exits without starting the assistant" not in out
+    sync.assert_not_called()
+
+    # Workspace --update-graph forwards assistant options (-a, json, --projects).
+    for extra, expected in [
+        (["-a", "where is main?"], {"ask_agent": "where is main?"}),
+        (
+            ["-a", "where is main?", "--output-format", "json"],
+            {"ask_agent": "where is main?", "output_format": cs.QueryFormat.JSON},
         ),
-    )
+        (["--projects", "alpha,beta"], {"active_projects": ["alpha", "beta"]}),
+    ]:
+        sync.reset_mock()
+        r = runner.invoke(
+            app, _start(elsewhere, "--workspace", "shop", "--update-graph", *extra)
+        )
+        assert r.exit_code == 0, r.output
+        launched = _launched_with(session)
+        assert {k: launched[k] for k in expected} == expected
+        if callable(launched["sync_task"]):
+            launched["sync_task"]()
+        assert sync.call_count == 2
 
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == {"query": "where is main?", "response": _ANSWER}
-    # The warning is still shown, on stderr.
-    assert _NOT_A_GIT_REPO in _words(result.stderr)
-    ask.assert_called_once()
-
-
-def test_what_the_query_prints_on_the_console_stays_off_stdout(
-    sync: MagicMock, ask: MagicMock, git_cwd: Path
-) -> None:
-    # The query tool prints its result tables on the app console while the
-    # answer is formed: with `-a` that is stderr too, so stdout stays JSON.
-    answer = ask.side_effect
-
-    def answer_after_a_table(*args: object, **kwargs: object) -> None:
-        app_context.console.print("| name | path |")
-        answer(*args, **kwargs)
-
-    ask.side_effect = answer_after_a_table
-
-    result = runner.invoke(
-        app,
-        _start(
-            git_cwd,
-            *("--workspace", "shop", "--update-graph"),
-            *("-a", "where is main?", "--output-format", "json"),
-        ),
-    )
-
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout) == {"query": "where is main?", "response": _ANSWER}
-    assert "| name | path |" in result.stderr
-
-
-def test_the_chat_still_warns_on_stdout_outside_git(
-    sync: MagicMock, session: MagicMock, shop: tuple[Path, Path, Path]
-) -> None:
-    # Negative: without `-a` there is no answer to keep stdout for.
-    _, _, elsewhere = shop
-
-    result = runner.invoke(app, _start(elsewhere, "--workspace", "shop"))
-
-    assert result.exit_code == 0, result.output
-    assert _NOT_A_GIT_REPO in _words(result.stdout)
-    session.assert_called_once()
-
-
-def test_an_answer_hands_the_console_back_when_it_is_done(
-    sync: MagicMock, ask: MagicMock, git_cwd: Path
-) -> None:
-    # Negative: the stderr console lasts as long as the command, not longer.
-    console = app_context.console
-
-    result = runner.invoke(
-        app,
-        _start(git_cwd, "--workspace", "shop", "--update-graph", "-a", "q"),
-    )
-
-    assert result.exit_code == 0, result.output
-    assert app_context.console is console
-
-
-def test_an_interactive_workspace_update_graph_still_shows_its_progress(
-    sync: MagicMock, session: MagicMock, git_cwd: Path
-) -> None:
-    # Negative: without `-a`, the sync runs before the chat opens, on stdout.
-    result = runner.invoke(
-        app, _start(git_cwd, "--workspace", "shop", "--update-graph")
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "Syncing workspace 'shop'" in result.stdout
-    assert cs.CLI_MSG_GRAPH_UPDATED in result.stdout
-    assert sync.call_count == 2
-    assert _launched_with(session)["sync_task"] is None
-
-
-def test_a_repository_update_graph_still_reports_on_stdout(
-    sync: MagicMock, session: MagicMock, tmp_path: Path
-) -> None:
-    # Negative: a repository's `--update-graph` is unchanged.
-    result = runner.invoke(app, _start(tmp_path, "--update-graph"))
-
-    assert result.exit_code == 0, result.output
-    assert cs.CLI_MSG_GRAPH_UPDATED in result.stdout
-    sync.assert_called_once()
+    # Repo --update-graph without workspace syncs repo, stops without session, and refuses dropped flags.
+    sync.reset_mock()
+    session.reset_mock()
+    repo_res = runner.invoke(app, _start(tmp_path, "--update-graph"))
+    assert repo_res.exit_code == 0
+    assert cs.CLI_MSG_GRAPH_UPDATED in repo_res.stdout
+    assert sync.call_args.kwargs["repo"] == tmp_path.resolve()
     session.assert_not_called()
 
-
-@pytest.mark.parametrize(
-    ("extra", "option"),
-    [
+    sync.reset_mock()
+    for extra, option in [
         (["-a", "where is main?"], "--ask-agent"),
         (["--output-format", "json"], "--output-format json"),
         (["--projects", "alpha,beta"], "--projects"),
         (["--no-sync"], "--no-sync"),
-    ],
-    ids=["ask-agent", "output-format-json", "projects", "no-sync"],
-)
-def test_a_repository_update_graph_still_refuses_what_it_would_drop(
-    sync: MagicMock,
-    session: MagicMock,
-    tmp_path: Path,
-    extra: list[str],
-    option: str,
-) -> None:
-    # Negative: without `--workspace`, #2478's refusals stand.
-    result = runner.invoke(app, _start(tmp_path, "--update-graph", *extra))
-
-    out = " ".join(click.unstyle(result.output).split())
-    assert result.exit_code == 1, out
-    assert f"{option} cannot be combined with --update-graph" in out
+    ]:
+        r = runner.invoke(app, _start(tmp_path, "--update-graph", *extra))
+        assert r.exit_code == 1
+        assert f"{option} cannot be combined with --update-graph" in _words(r.output)
     sync.assert_not_called()
     session.assert_not_called()
 
-
-def test_a_workspace_update_graph_still_refuses_no_sync(
-    sync: MagicMock, session: MagicMock, shop: tuple[Path, Path, Path]
-) -> None:
-    # Negative: `--update-graph --no-sync` contradicts itself in either mode.
-    _, _, elsewhere = shop
-
-    result = runner.invoke(
-        app,
-        _start(elsewhere, "--workspace", "shop", "--update-graph", "--no-sync"),
-    )
-
-    out = " ".join(click.unstyle(result.output).split())
-    assert result.exit_code == 1, out
-    assert "--no-sync cannot be combined with --workspace --update-graph" in out
-    # #2478's wording is for a repository's sync; this one opens the assistant.
-    assert "exits without starting the assistant" not in out
-    sync.assert_not_called()
-    session.assert_not_called()
-
-
-def test_the_help_refuses_the_assistants_options_for_a_repository_only() -> None:
-    # CodeRabbit review of PR 2507: the help said --update-graph "cannot be
-    # combined with --ask-agent or --projects", with no word of the workspace
-    # update this PR lets open the assistant, which reads them as usual.
+    # Help text documents workspace vs repo flag rules accurately.
     repository, _, workspace = ch.HELP_UPDATE_GRAPH.partition("With --workspace")
-    for option in ("--ask-agent", "--output-format", "--projects"):
-        assert option in workspace, option
-    # Negative: a repository's --update-graph still refuses them, and every
-    # mode --no-sync.
+    for option in ("--ask-agent", "--output-format", "--projects", "--no-sync"):
+        assert option in workspace
     for option in ("--ask-agent", "--projects"):
-        assert option in repository, option
-    assert "--no-sync" in workspace
+        assert option in repository
 
 
-@pytest.fixture
-def home_workspace(home: Path) -> Path:
+def test_home_and_root_sync_protection_and_yes_flag(
+    graph: MagicMock, session: MagicMock, home: Path, tmp_path: Path
+) -> None:
+    for target in (home, Path(home.anchor)):
+        with pytest.raises(typer.Exit):
+            _sync_repo(target)
+    graph.assert_not_called()
+
+    _sync_repo(home, assume_yes=True)
+    assert graph.return_value.run.call_count == 1
+
+    inside = home / "src" / "api"
+    inside.mkdir(parents=True)
+    _sync_repo(inside)
+    assert graph.return_value.run.call_count == 2
+
+    # --yes reaches workspace syncs and pre-chat sync_task.
     create_workspace("dotfiles")
     add_repo("dotfiles", str(home))
-    return home
-
-
-@pytest.mark.parametrize("assume_yes", [True, False])
-def test_yes_reaches_each_repository_of_a_workspace_sync(
-    graph: MagicMock,
-    session: MagicMock,
-    home_workspace: Path,
-    tmp_path: Path,
-    assume_yes: bool,
-) -> None:
-    # CodeRabbit review of PR 2507: `--yes` was not passed on to the
-    # workspace's syncs, so a repository that is the home directory was
-    # refused even with it. Without `--yes` it still is.
-    extra = ["--yes"] if assume_yes else []
-
-    result = runner.invoke(
-        app, _start(tmp_path, "--workspace", "dotfiles", "--update-graph", *extra)
+    graph.reset_mock()
+    refused = runner.invoke(
+        app, _start(tmp_path, "--workspace", "dotfiles", "--update-graph")
     )
+    assert refused.exit_code == 1
+    assert "refusing to index" in click.unstyle(refused.output)
+    graph.assert_not_called()
 
-    if assume_yes:
-        assert result.exit_code == 0, result.output
-        graph.return_value.run.assert_called_once()
-    else:
-        assert result.exit_code == 1, result.output
-        assert "refusing to index" in click.unstyle(result.output)
-        graph.assert_not_called()
+    allowed = runner.invoke(
+        app, _start(tmp_path, "--workspace", "dotfiles", "--update-graph", "--yes")
+    )
+    assert allowed.exit_code == 0
+    graph.return_value.run.assert_called_once()
+
+    graph.reset_mock()
+    r_no = runner.invoke(app, _start(home))
+    assert r_no.exit_code == 0
+    task_no = _launched_with(session)["sync_task"]
+    assert callable(task_no)
+    with pytest.raises(typer.Exit):
+        task_no()
+    graph.assert_not_called()
+
+    r_yes = runner.invoke(app, _start(home, "--yes"))
+    assert r_yes.exit_code == 0
+    task_yes = _launched_with(session)["sync_task"]
+    assert callable(task_yes)
+    task_yes()
+    graph.return_value.run.assert_called_once()
 
 
-@pytest.mark.parametrize("assume_yes", [True, False])
-def test_yes_reaches_the_sync_before_the_chat(
-    graph: MagicMock, session: MagicMock, home: Path, assume_yes: bool
+def test_ask_agent_stdout_isolation_and_console_restoration(
+    sync: MagicMock,
+    ask: MagicMock,
+    shop: tuple[Path, Path, Path],
 ) -> None:
-    # The sync the chat runs first is guarded the same way, so `--yes` must
-    # reach it too.
-    extra = ["--yes"] if assume_yes else []
+    _, _, elsewhere = shop
+    orig_console = app_context.console
 
-    result = runner.invoke(app, _start(home, *extra))
-    assert result.exit_code == 0, result.output
-    sync_task = _launched_with(session)["sync_task"]
+    # Outside git + JSON answer: warning goes to stderr, stdout is pure JSON.
+    res_outside = runner.invoke(
+        app,
+        _start(
+            elsewhere,
+            "--workspace",
+            "shop",
+            "--update-graph",
+            "-a",
+            "where is main?",
+            "--output-format",
+            "json",
+        ),
+    )
+    assert res_outside.exit_code == 0, res_outside.output
+    assert json.loads(res_outside.stdout) == {
+        "query": "where is main?",
+        "response": _ANSWER,
+    }
+    assert _NOT_A_GIT_REPO in _words(res_outside.stderr)
+    assert app_context.console is orig_console
 
-    assert callable(sync_task)
-    if assume_yes:
-        sync_task()
-        graph.return_value.run.assert_called_once()
-    else:
-        with pytest.raises(typer.Exit):
-            sync_task()
-        graph.assert_not_called()
+    # Inside git + console table output during query: table goes to stderr, stdout stays JSON.
+    (elsewhere / ".git").mkdir()
+    base_answer = ask.side_effect
+
+    def answer_with_table(*args: object, **kwargs: object) -> None:
+        app_context.console.print("| name | path |")
+        base_answer(*args, **kwargs)
+
+    ask.side_effect = answer_with_table
+    res_table = runner.invoke(
+        app,
+        _start(
+            elsewhere,
+            "--workspace",
+            "shop",
+            "--update-graph",
+            "-a",
+            "where is main?",
+            "--output-format",
+            "json",
+        ),
+    )
+    assert res_table.exit_code == 0
+    assert json.loads(res_table.stdout) == {
+        "query": "where is main?",
+        "response": _ANSWER,
+    }
+    assert "| name | path |" in res_table.stderr
+
+    # Text answer keeps stdout clean and progress on stderr.
+    ask.side_effect = base_answer
+    res_text = runner.invoke(
+        app,
+        _start(
+            elsewhere, "--workspace", "shop", "--update-graph", "-a", "where is main?"
+        ),
+    )
+    assert res_text.exit_code == 0
+    assert res_text.stdout == f"{_ANSWER}\n"
+    assert "Syncing workspace 'shop'" in res_text.stderr
+
+    # Without -a: interactive update-graph prints progress on stdout, chat warns outside git on stdout.
+    with patch("codebase_rag.cli._launch_session") as launch:
+        res_interactive = runner.invoke(
+            app, _start(elsewhere, "--workspace", "shop", "--update-graph")
+        )
+        assert res_interactive.exit_code == 0
+        assert "Syncing workspace 'shop'" in res_interactive.stdout
+        assert cs.CLI_MSG_GRAPH_UPDATED in res_interactive.stdout
+        assert _launched_with(launch)["sync_task"] is None
+
+        (elsewhere / ".git").rmdir()
+        res_chat = runner.invoke(app, _start(elsewhere, "--workspace", "shop"))
+        assert res_chat.exit_code == 0
+        assert _NOT_A_GIT_REPO in _words(res_chat.stdout)
 
 
-@pytest.fixture
-def empty(tmp_path: Path) -> Path:
-    # A workspace with no repositories, and a directory to start from.
+def test_empty_workspace_and_non_update_chat_scoping(
+    sync: MagicMock,
+    session: MagicMock,
+    shop: tuple[Path, Path, Path],
+    tmp_path: Path,
+) -> None:
     create_workspace("empty")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    return elsewhere
+    empty_cwd = tmp_path / "empty_cwd"
+    empty_cwd.mkdir()
 
-
-@pytest.mark.parametrize(
-    "extra",
-    [
+    for extra in [
         ["--update-graph"],
         ["--update-graph", "-a", "where is main?"],
         ["--update-graph", "--projects", "alpha"],
         [],
         ["--no-sync"],
         ["-a", "where is main?"],
-    ],
-    ids=["update", "update-ask", "update-projects", "chat", "no-sync", "ask"],
-)
-def test_an_empty_workspace_opens_no_assistant(
-    sync: MagicMock, session: MagicMock, empty: Path, extra: list[str]
-) -> None:
-    # Greptile review of PR 2507: a workspace with no repositories left the
-    # project scope empty, and an empty scope is what "no scope" looks like
-    # to the assistant, so it opened on every project in the shared graph.
-    # Its `--update-graph` synced nothing and reported a completed update.
-    result = runner.invoke(app, _start(empty, "--workspace", "empty", *extra))
-
-    out = " ".join(click.unstyle(result.output).split())
-    assert result.exit_code == 1, out
-    assert "'empty' has no repositories" in out
-    assert "Graph update completed" not in out
+    ]:
+        res = runner.invoke(app, _start(empty_cwd, "--workspace", "empty", *extra))
+        out = _words(res.output)
+        assert res.exit_code == 1, out
+        assert "'empty' has no repositories" in out
+        assert "Graph update completed" not in out
     session.assert_not_called()
     sync.assert_not_called()
 
-
-def test_an_empty_workspace_with_projects_still_opens_a_chat_on_them(
-    sync: MagicMock, session: MagicMock, empty: Path
-) -> None:
-    # Negative: `--projects` names the scope of a chat that syncs nothing,
-    # as it did before (fe30ec957).
-    result = runner.invoke(
-        app, _start(empty, "--workspace", "empty", "--projects", "alpha,beta")
+    # Empty workspace with explicit --projects (without --update-graph) opens chat on them.
+    res = runner.invoke(
+        app, _start(empty_cwd, "--workspace", "empty", "--projects", "alpha,beta")
     )
-
-    assert result.exit_code == 0, result.output
+    assert res.exit_code == 0
     assert _launched_with(session)["active_projects"] == ["alpha", "beta"]
 
-
-def test_a_workspace_without_update_graph_syncs_it_before_the_chat(
-    sync: MagicMock, session: MagicMock, shop: tuple[Path, Path, Path]
-) -> None:
-    # Negative: without `--update-graph` nothing is synced up front; the chat
-    # opens on the workspace's projects and syncs its repositories first.
+    # Non-update workspace chat defers sync to sync_task; non-workspace chat scopes to --project-name.
     backend, frontend, elsewhere = shop
-
-    result = runner.invoke(app, _start(elsewhere, "--workspace", "shop"))
-
-    assert result.exit_code == 0, result.output
+    res_ws = runner.invoke(app, _start(elsewhere, "--workspace", "shop"))
+    assert res_ws.exit_code == 0
     sync.assert_not_called()
     launched = _launched_with(session)
     assert launched["active_projects"] == load_workspace("shop").project_names()
-    sync_task = launched["sync_task"]
-    assert callable(sync_task)
-    sync_task()
-    synced = [call.kwargs["repo"] for call in sync.call_args_list]
-    assert synced == [backend.resolve(), frontend.resolve()]
+    assert callable(launched["sync_task"])
+    launched["sync_task"]()
+    assert [c.kwargs["repo"] for c in sync.call_args_list] == [
+        backend.resolve(),
+        frontend.resolve(),
+    ]
 
-
-def test_start_without_a_workspace_opens_the_chat_on_the_repository(
-    sync: MagicMock, session: MagicMock, tmp_path: Path
-) -> None:
-    # Negative: the non-workspace chat is scoped to `--repo-path`'s project.
-    result = runner.invoke(app, _start(tmp_path, "--project-name", "solo"))
-
-    assert result.exit_code == 0, result.output
-    sync.assert_not_called()
-    launched = _launched_with(session)
-    assert launched["active_projects"] == ["solo"]
-    sync_task = launched["sync_task"]
-    assert callable(sync_task)
-    sync_task()
+    sync.reset_mock()
+    res_solo = runner.invoke(app, _start(tmp_path, "--project-name", "solo"))
+    assert res_solo.exit_code == 0
+    launched_solo = _launched_with(session)
+    assert launched_solo["active_projects"] == ["solo"]
+    assert callable(launched_solo["sync_task"])
+    launched_solo["sync_task"]()
     assert sync.call_args.kwargs["repo"] == tmp_path.resolve()
 
 
-def _assistant_scope_check(active_projects: list[str] | None) -> None:
-    # Stop `_initialize_services_and_agent` at its first step after the scope
-    # check, so no model or tool is built.
+def test_assistant_scope_fail_closed() -> None:
     from codebase_rag import main as main_mod
 
-    with patch.object(
-        main_mod, "_validate_provider_config", side_effect=RuntimeError("past")
-    ):
-        main_mod._initialize_services_and_agent(
-            "/repo", MagicMock(), active_projects=active_projects
-        )
+    def _scope_check(active_projects: list[str] | None) -> None:
+        with patch.object(
+            main_mod, "_validate_provider_config", side_effect=RuntimeError("past")
+        ):
+            main_mod._initialize_services_and_agent(
+                "/repo", MagicMock(), active_projects=active_projects
+            )
 
-
-def test_the_assistant_refuses_an_empty_project_scope() -> None:
-    # Fail closed: an empty scope must never be read as every project.
     with pytest.raises(ValueError, match="no project"):
-        _assistant_scope_check([])
-
-
-@pytest.mark.parametrize(
-    "active_projects", [None, ["alpha"], ["alpha", "beta"]], ids=str
-)
-def test_the_assistant_accepts_a_named_or_absent_scope(
-    active_projects: list[str] | None,
-) -> None:
-    # Negative: a named scope, or none at all (`cgr optimize`), gets past it.
-    with pytest.raises(RuntimeError, match="past"):
-        _assistant_scope_check(active_projects)
+        _scope_check([])
+    for valid in (None, ["alpha"], ["alpha", "beta"]):
+        with pytest.raises(RuntimeError, match="past"):
+            _scope_check(valid)

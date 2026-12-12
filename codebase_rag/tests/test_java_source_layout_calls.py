@@ -55,70 +55,6 @@ def _has(calls: set[tuple[str, str]], caller_suffix: str, callee_suffix: str) ->
     )
 
 
-def test_flat_layout_static_call(tmp_path: Path) -> None:
-    # Package dirs at the repo root: the import is judged local and resolves to
-    # the MODULE qn (…util.Helper) instead of the class qn (…util.Helper.Helper),
-    # so the method search misses and the cross-package call is dropped.
-    calls = _run_calls(
-        tmp_path,
-        {
-            "com/foo/util/Helper.java": HELPER,
-            "com/foo/app/Main.java": MAIN,
-        },
-    )
-    assert _has(calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
-
-
-def test_flat_layout_instance_call(tmp_path: Path) -> None:
-    # Same flat-layout failure through the declared-variable type path.
-    calls = _run_calls(
-        tmp_path,
-        {
-            "com/foo/util/Helper.java": HELPER,
-            "com/foo/app/Main.java": MAIN,
-        },
-    )
-    assert _has(calls, "app.Main.Main.runInst()", "util.Helper.Helper.inst()")
-
-
-def test_maven_layout_calls(tmp_path: Path) -> None:
-    # Regression: the standard src/main/java layout already resolves.
-    calls = _run_calls(
-        tmp_path,
-        {
-            "src/main/java/com/foo/util/Helper.java": HELPER,
-            "src/main/java/com/foo/app/Main.java": MAIN,
-        },
-    )
-    assert _has(calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
-    assert _has(calls, "app.Main.Main.runInst()", "util.Helper.Helper.inst()")
-
-
-def test_nested_unmarked_root_calls(tmp_path: Path) -> None:
-    # Regression: a package root nested under an unmarked directory (lib/).
-    calls = _run_calls(
-        tmp_path,
-        {
-            "lib/com/foo/util/Helper.java": HELPER,
-            "lib/com/foo/app/Main.java": MAIN,
-        },
-    )
-    assert _has(calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
-
-
-def test_gradle_multimodule_calls(tmp_path: Path) -> None:
-    # Regression: cross-module call between two Gradle-style modules.
-    calls = _run_calls(
-        tmp_path,
-        {
-            "svc-a/src/main/java/com/foo/util/Helper.java": HELPER,
-            "svc-b/src/main/java/com/foo/app/Main.java": MAIN,
-        },
-    )
-    assert _has(calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
-    assert _has(calls, "app.Main.Main.runInst()", "util.Helper.Helper.inst()")
-
-
 ENUM_SRC = (
     "package com.foo.util;\n\n"
     "public enum Mode {\n"
@@ -135,15 +71,58 @@ ENUM_MAIN = (
 )
 
 
-def test_flat_layout_enum_static_call(tmp_path: Path) -> None:
-    # An imported enum's static method: enums register as NodeType.ENUM, so the
-    # imported-class normalization must accept them, or the flat-layout call is
-    # still dropped.
+def test_flat_layout_calls_and_unimported_cross_package_negative(
+    tmp_path: Path,
+) -> None:
     calls = _run_calls(
         tmp_path,
         {
+            "com/foo/util/Helper.java": HELPER,
+            "com/foo/app/Main.java": MAIN,
             "com/foo/util/Mode.java": ENUM_SRC,
             "com/foo/app/EnumMain.java": ENUM_MAIN,
+            "pkgb/T.java": (
+                "package pkgb;\n"
+                "public class T { public static int make() { return 1; } }\n"
+            ),
+            "pkga/Use.java": (
+                "package pkga;\nclass Use { int run() { return T.make(); } }\n"
+            ),
         },
     )
+    assert _has(calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
+    assert _has(calls, "app.Main.Main.runInst()", "util.Helper.Helper.inst()")
     assert _has(calls, "app.EnumMain.EnumMain.pick()", "util.Mode.Mode.parse()")
+    # Unimported bare cross-package static call must not resolve.
+    assert not any(to_val.endswith("T.make()") for _, to_val in calls)
+
+
+def test_maven_unmarked_nested_and_gradle_multimodule_layouts(tmp_path: Path) -> None:
+    maven_calls = _run_calls(
+        tmp_path / "maven",
+        {
+            "src/main/java/com/foo/util/Helper.java": HELPER,
+            "src/main/java/com/foo/app/Main.java": MAIN,
+        },
+    )
+    assert _has(maven_calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
+    assert _has(maven_calls, "app.Main.Main.runInst()", "util.Helper.Helper.inst()")
+
+    nested_calls = _run_calls(
+        tmp_path / "nested",
+        {
+            "lib/com/foo/util/Helper.java": HELPER,
+            "lib/com/foo/app/Main.java": MAIN,
+        },
+    )
+    assert _has(nested_calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
+
+    gradle_calls = _run_calls(
+        tmp_path / "gradle",
+        {
+            "svc-a/src/main/java/com/foo/util/Helper.java": HELPER,
+            "svc-b/src/main/java/com/foo/app/Main.java": MAIN,
+        },
+    )
+    assert _has(gradle_calls, "app.Main.Main.run()", "util.Helper.Helper.help()")
+    assert _has(gradle_calls, "app.Main.Main.runInst()", "util.Helper.Helper.inst()")

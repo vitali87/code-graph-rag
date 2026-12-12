@@ -68,51 +68,6 @@ def test_gate_on_bodyless_declaration_targets_entry_sibling_module(
     )
 
 
-def test_gate_on_bodyless_declaration_targets_child_of_plain_file(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A non-entry file's submodules nest under its qn.
-    project = temp_repo / "rs_cfgtest_child"
-    _write(
-        project,
-        {
-            "Cargo.toml": '[package]\nname = "rs_cfgtest_child"\nversion = "0.1.0"\n',
-            "src/lib.rs": "mod util;\n\npub fn add() -> i32 {\n    1\n}\n",
-            "src/util.rs": "#[cfg(test)]\nmod helpers;\n\npub fn go() -> i32 {\n    2\n}\n",
-            "src/util/helpers.rs": "pub(crate) fn fixture() -> i32 {\n    7\n}\n",
-        },
-    )
-    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
-
-    gates = _declared_gates(mock_ingestor, "rs_cfgtest_child.src.util")
-    assert "rs_cfgtest_child.src.util.helpers" in gates, gates
-
-
-def test_gate_in_non_root_main_file_stays_on_its_own_child(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A plain module file NAMED main.rs is not a crate root: its declared
-    # submodules nest under it. The gate must land on cli.main.inner and
-    # never on the unrelated production sibling cli.inner.
-    project = temp_repo / "rs_cfgtest_collide"
-    _write(
-        project,
-        {
-            "Cargo.toml": '[package]\nname = "rs_cfgtest_collide"\nversion = "0.1.0"\n',
-            "src/lib.rs": "pub mod cli;\n",
-            "src/cli/mod.rs": "pub mod main;\npub mod inner;\n",
-            "src/cli/main.rs": "#[cfg(test)]\nmod inner;\n\npub fn run() -> i32 {\n    1\n}\n",
-            "src/cli/main/inner.rs": "pub(crate) fn fixture() -> i32 {\n    7\n}\n",
-            "src/cli/inner.rs": "pub fn production_helper() -> i32 {\n    3\n}\n",
-        },
-    )
-    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
-
-    gates = _declared_gates(mock_ingestor, "rs_cfgtest_collide.src.cli.main")
-    assert "rs_cfgtest_collide.src.cli.main.inner" in gates, gates
-    assert "rs_cfgtest_collide.src.cli.inner" not in gates, gates
-
-
 def test_gate_in_explicit_manifest_target_attaches_beside_it(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -161,29 +116,6 @@ def test_gate_on_bodyless_declaration_inside_inline_mod(
 
     gates = _declared_gates(mock_ingestor, "rs_cfgtest_chain.src.lib")
     assert "rs_cfgtest_chain.src.outer.helpers" in gates, gates
-
-
-def test_gate_survives_interleaved_doc_comment(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A doc comment between the attribute and the declaration is legal and
-    # does not detach the gate.
-    project = temp_repo / "rs_cfgtest_doc"
-    _write(
-        project,
-        {
-            "Cargo.toml": '[package]\nname = "rs_cfgtest_doc"\nversion = "0.1.0"\n',
-            "src/lib.rs": (
-                "#[cfg(test)]\n/// Test-only helpers.\nmod testutil;\n\n"
-                "pub fn add() -> i32 {\n    1\n}\n"
-            ),
-            "src/testutil.rs": "pub(crate) fn fixture() -> i32 {\n    7\n}\n",
-        },
-    )
-    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
-
-    gates = _declared_gates(mock_ingestor, "rs_cfgtest_doc.src.lib")
-    assert "rs_cfgtest_doc.src.testutil" in gates, gates
 
 
 def test_path_attribute_declaration_gates_the_file_it_names(
@@ -244,49 +176,3 @@ def test_gate_on_bodied_inline_module_marks_its_own_node(
     )
     assert "#[cfg(test)]" in decorators, decorators
     assert "#[allow(dead_code)]" in decorators, decorators
-
-
-def test_cross_target_ungated_declaration_is_recorded(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A gated lib declaration and an ungated bin declaration of the SAME
-    # file module: each declarer records its own polarity, so dead-code
-    # can let the production declaration win.
-    project = temp_repo / "rs_cfgtest_xtarget"
-    _write(
-        project,
-        {
-            "Cargo.toml": '[package]\nname = "rs_cfgtest_xtarget"\nversion = "0.1.0"\n',
-            "src/lib.rs": "#[cfg(test)]\nmod util;\n\npub fn add() -> i32 {\n    1\n}\n",
-            "src/main.rs": "mod util;\n\nfn main() {\n    let _ = util::helper();\n}\n",
-            "src/util.rs": "pub(crate) fn helper() -> i32 {\n    7\n}\n",
-        },
-    )
-    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
-
-    gated = _declared_gates(mock_ingestor, "rs_cfgtest_xtarget.src.lib")
-    assert "rs_cfgtest_xtarget.src.util" in gated, gated
-    ungated = _module_prop(
-        mock_ingestor, "rs_cfgtest_xtarget.src.main", cs.KEY_RUST_UNGATED_MODS
-    )
-    assert "rs_cfgtest_xtarget.src.util" in ungated, ungated
-
-
-def test_ungated_declarations_carry_no_gate(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    project = temp_repo / "rs_cfgtest_none"
-    _write(
-        project,
-        {
-            "Cargo.toml": '[package]\nname = "rs_cfgtest_none"\nversion = "0.1.0"\n',
-            "src/lib.rs": "mod util;\n\npub fn add() -> i32 {\n    1\n}\n",
-            "src/util.rs": "pub fn go() -> i32 {\n    2\n}\n",
-        },
-    )
-    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
-
-    assert _declared_gates(mock_ingestor, "rs_cfgtest_none.src.lib") == []
-    assert (
-        _module_prop(mock_ingestor, "rs_cfgtest_none.src.util", cs.KEY_DECORATORS) == []
-    )

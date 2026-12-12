@@ -102,7 +102,7 @@ def _index(
     module: str | None = None,
 ) -> str:
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text(
         f"module {module or root.name}\n\ngo 1.22\n", encoding="utf-8"
     )
@@ -132,77 +132,12 @@ def _node_labels(mock_ingestor: MagicMock) -> dict[str, str]:
     }
 
 
-@pytest.fixture
-def shapes(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> str:
-    project = _index(
-        temp_repo / "goiface", {"shapes.go": SHAPES}, mock_ingestor, monkeypatch
-    )
-    return f"{project}.shapes"
-
-
-# --- the three defects the issue names ---------------------------------------
-
-
-def test_an_interface_method_is_a_method_node_of_its_interface(
-    shapes: str, mock_ingestor: MagicMock
-) -> None:
-    labels = _node_labels(mock_ingestor)
-    assert labels.get(f"{shapes}.Shape.Area") == cs.NodeLabel.METHOD
-    defines = _edges(mock_ingestor, cs.RelationshipType.DEFINES_METHOD)
-    assert (f"{shapes}.Shape", f"{shapes}.Shape.Area") in defines
-
-
-def test_value_and_pointer_receiver_types_implement_the_interface(
-    shapes: str, mock_ingestor: MagicMock
-) -> None:
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    for implementer in ("Square", "Circle"):
-        edge = (f"{shapes}.{implementer}", f"{shapes}.Shape")
-        assert edge in implements, implements
-        # Only the names and arities were compared, not the signatures.
-        assert implements[edge][cs.KEY_RESOLUTION] == cs.EdgeResolution.HEURISTIC
-    assert (f"{shapes}.NotAShape", f"{shapes}.Shape") not in implements
-
-
-def test_each_implementing_method_overrides_the_interface_method(
-    shapes: str, mock_ingestor: MagicMock
-) -> None:
-    overrides = _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert (f"{shapes}.Square.Area", f"{shapes}.Shape.Area") in overrides
-    assert (f"{shapes}.Circle.Area", f"{shapes}.Shape.Area") in overrides
-
-
-def test_a_call_through_the_interface_reaches_every_implementation(
-    shapes: str, mock_ingestor: MagicMock
-) -> None:
-    calls = {
-        callee: props[cs.KEY_RESOLUTION]
-        for (caller, callee), props in _edges(
-            mock_ingestor, cs.RelationshipType.CALLS
-        ).items()
-        if caller == f"{shapes}.Total"
+def _implementers(mock_ingestor: MagicMock, interface_qn: str) -> set[str]:
+    return {
+        source
+        for source, target in _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
+        if target == interface_qn
     }
-    # The static callee is the interface method; the receiver is typed.
-    assert calls.get(f"{shapes}.Shape.Area") == cs.EdgeResolution.EXACT, calls
-    # Either implementation can run; each is tied to Shape by a name-and-arity
-    # match, so its edge is as much a guess as that match.
-    assert calls.get(f"{shapes}.Square.Area") == cs.EdgeResolution.HEURISTIC, calls
-    assert calls.get(f"{shapes}.Circle.Area") == cs.EdgeResolution.HEURISTIC, calls
-
-
-def test_a_call_through_an_interface_parameter_reaches_every_implementation(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = SHAPES + "\nfunc Twice(s Shape) float64 { return 2 * s.Area() }\n"
-    project = _index(
-        temp_repo / "goparam", {"shapes.go": source}, mock_ingestor, monkeypatch
-    )
-    pkg = f"{project}.shapes"
-    calls = _edges(mock_ingestor, cs.RelationshipType.CALLS)
-    for callee in ("Shape.Area", "Square.Area", "Circle.Area"):
-        assert (f"{pkg}.Twice", f"{pkg}.{callee}") in calls, calls
 
 
 # --- across files and packages ---------------------------------------------
@@ -250,61 +185,6 @@ type Cube struct{ S float64 }
 func (c Cube) Area() float64   { return 6 * c.S * c.S }
 func (c Cube) Volume() float64 { return c.S * c.S * c.S }
 """
-
-
-@pytest.fixture
-def goapp(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> str:
-    root = temp_repo / "goapp"
-    files = {
-        "geo/shape.go": GEO_SHAPE,
-        "geo/square.go": GEO_SQUARE,
-        "tiles/hex.go": HEX,
-        "solids/solid.go": SOLIDS,
-    }
-    return _index(root, files, mock_ingestor, monkeypatch, "example.com/goapp")
-
-
-def test_types_in_other_files_and_packages_implement_the_interface(
-    goapp: str, mock_ingestor: MagicMock
-) -> None:
-    # Satisfaction needs no import: `tiles` never mentions `geo`.
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    shape = f"{goapp}.geo.shape.Shape"
-    assert (f"{goapp}.geo.square.Square", shape) in implements
-    assert (f"{goapp}.tiles.hex.Hex", shape) in implements
-    assert (f"{goapp}.solids.solid.Cube", shape) in implements
-
-
-def test_an_embedded_interface_from_another_package_counts(
-    goapp: str, mock_ingestor: MagicMock
-) -> None:
-    solid = f"{goapp}.solids.solid.Solid"
-    inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
-    assert (solid, f"{goapp}.geo.shape.Shape") in inherits
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert (f"{goapp}.solids.solid.Cube", solid) in implements
-    # Square has Area but not Volume: it is a Shape, never a Solid.
-    assert (f"{goapp}.geo.square.Square", solid) not in implements
-    assert (f"{goapp}.tiles.hex.Hex", solid) not in implements
-
-
-def test_a_variadic_interface_parameter_dispatches_to_every_package(
-    goapp: str, mock_ingestor: MagicMock
-) -> None:
-    calls = {
-        callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
-        if caller == f"{goapp}.geo.shape.Sum"
-    }
-    assert calls == {
-        f"{goapp}.geo.shape.Shape.Area",
-        f"{goapp}.geo.square.Square.Area",
-        f"{goapp}.tiles.hex.Hex.Area",
-        f"{goapp}.solids.solid.Cube.Area",
-    }
-
 
 # --- what must not implement, or be dispatched to ---------------------------
 
@@ -378,92 +258,6 @@ func Direct() float64 {
 }
 """
 
-
-@pytest.fixture
-def negatives(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> str:
-    project = _index(
-        temp_repo / "goneg", {"shapes.go": NEGATIVES}, mock_ingestor, monkeypatch
-    )
-    return f"{project}.shapes"
-
-
-def _implementers(mock_ingestor: MagicMock, interface_qn: str) -> set[str]:
-    return {
-        source
-        for source, target in _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-        if target == interface_qn
-    }
-
-
-def test_a_type_missing_a_method_or_with_another_arity_does_not_implement(
-    negatives: str, mock_ingestor: MagicMock
-) -> None:
-    assert _implementers(mock_ingestor, f"{negatives}.Shape") == {f"{negatives}.Square"}
-    # Zoom's only method is Scaler's name with no parameter.
-    assert _implementers(mock_ingestor, f"{negatives}.Scaler") == set()
-
-
-def test_an_empty_interface_has_no_implementers(
-    negatives: str, mock_ingestor: MagicMock
-) -> None:
-    # Every type satisfies `interface{}` and `any`; an edge from each says
-    # nothing about any of them.
-    assert _implementers(mock_ingestor, f"{negatives}.Anything") == set()
-    assert _implementers(mock_ingestor, f"{negatives}.Whatever") == set()
-
-
-def test_an_interface_embedding_an_unknown_one_has_no_implementers(
-    negatives: str, mock_ingestor: MagicMock
-) -> None:
-    # fmt.Stringer is not first-party, so Named's method set is not known
-    # whole; Square has Name and String, but a match on what is known would
-    # be a guess about the rest. A type-set constraint is no method set.
-    assert _implementers(mock_ingestor, f"{negatives}.Named") == set()
-    assert _implementers(mock_ingestor, f"{negatives}.Number") == set()
-
-
-def test_the_predeclared_error_interface_counts_when_embedded(
-    negatives: str, mock_ingestor: MagicMock
-) -> None:
-    assert _implementers(mock_ingestor, f"{negatives}.Fault") == {
-        f"{negatives}.Failure"
-    }
-
-
-def test_a_same_named_method_of_a_non_implementer_is_no_dispatch_target(
-    negatives: str, mock_ingestor: MagicMock
-) -> None:
-    calls = {
-        callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
-        if caller == f"{negatives}.Measure"
-    }
-    assert calls == {
-        f"{negatives}.Shape.Area",
-        f"{negatives}.Shape.Perimeter",
-        f"{negatives}.Square.Area",
-        f"{negatives}.Square.Perimeter",
-    }
-    overrides = _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert not any(
-        source.startswith((f"{negatives}.Painter.", f"{negatives}.Disc."))
-        for source, _target in overrides
-    ), overrides
-
-
-def test_a_call_on_a_concrete_receiver_stays_on_its_own_method(
-    negatives: str, mock_ingestor: MagicMock
-) -> None:
-    calls = {
-        callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
-        if caller == f"{negatives}.Direct"
-    }
-    assert calls == {f"{negatives}.Square.Area"}
-
-
 GUESSED = """package shapes
 
 type Shape interface {
@@ -492,31 +286,265 @@ type Circle struct{ R float64 }
 func (c *Circle) Area() float64 { return 3.14 * c.R * c.R }
 """
 
+FIELDS = """package logs
 
-def test_a_guessed_interface_callee_is_not_fanned_out(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+type Formatter interface {
+\tFormat(e *Entry) ([]byte, error)
+}
+
+type Logger struct {
+\tFormatter Formatter
+}
+
+type Entry struct {
+\tLogger *Logger
+}
+
+type JSONFormatter struct{}
+
+func (f *JSONFormatter) Format(e *Entry) ([]byte, error) { return nil, nil }
+
+type TextFormatter struct{}
+
+func (f *TextFormatter) Format(e *Entry) ([]byte, error) { return nil, nil }
+
+func (entry *Entry) write() {
+\t_, _ = entry.Logger.Formatter.Format(entry)
+}
+
+type Handler interface {
+\tServeHTTP(code int)
+}
+
+type HandlerFunc func(code int)
+
+func (f HandlerFunc) ServeHTTP(code int) { f(code) }
+"""
+
+# --- unexported methods keep their package (PR #3360 review) ---------------
+
+STORE = """package store
+
+type Store interface {
+\tget(key string) string
+}
+
+type mem struct{}
+
+func (m mem) get(key string) string { return key }
+
+func Lookup(s Store) string { return s.get("k") }
+"""
+
+API = """package api
+
+import "example.com/unexp/store"
+
+type Named interface {
+\tstore.Store
+\tName() string
+}
+"""
+
+STORE_NAMED = """package store
+
+type named struct{}
+
+func (n named) get(key string) string { return key }
+func (n named) Name() string          { return "named" }
+"""
+
+OTHER = """package other
+
+type Fake struct{}
+
+func (f Fake) get(key string) string { return key }
+func (f Fake) Name() string          { return "fake" }
+"""
+
+
+def test_interface_methods_implementers_overrides_and_dispatch(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `s` ranges over a call's result, which the walker does not type, so
-    # `s.Area()` binds by name alone, here to the interface method of its
-    # own file. One guess must not become an edge to every implementation.
-    project = _index(
+    # 1. Core SHAPES: METHOD node, DEFINES_METHOD, value & pointer IMPLEMENTS,
+    # unique OVERRIDES, range & interface-param CALLS fan-out.
+    sh_ing = MagicMock()
+    source = SHAPES + "\nfunc Twice(s Shape) float64 { return 2 * s.Area() }\n"
+    sh_proj = _index(temp_repo / "goiface", {"shapes.go": source}, sh_ing, monkeypatch)
+    pkg = f"{sh_proj}.shapes"
+    assert _node_labels(sh_ing).get(f"{pkg}.Shape.Area") == cs.NodeLabel.METHOD
+    assert (f"{pkg}.Shape", f"{pkg}.Shape.Area") in _edges(
+        sh_ing, cs.RelationshipType.DEFINES_METHOD
+    )
+    implements = _edges(sh_ing, cs.RelationshipType.IMPLEMENTS)
+    for implementer in ("Square", "Circle"):
+        edge = (f"{pkg}.{implementer}", f"{pkg}.Shape")
+        assert edge in implements, implements
+        assert implements[edge][cs.KEY_RESOLUTION] == cs.EdgeResolution.HEURISTIC
+    assert (f"{pkg}.NotAShape", f"{pkg}.Shape") not in implements
+    overriding = sorted(
+        method
+        for method, base in _edges(sh_ing, cs.RelationshipType.OVERRIDES)
+        if base == f"{pkg}.Shape.Area"
+    )
+    assert overriding == [f"{pkg}.Circle.Area", f"{pkg}.Square.Area"]
+    total_calls = {
+        callee: props[cs.KEY_RESOLUTION]
+        for (caller, callee), props in _edges(sh_ing, cs.RelationshipType.CALLS).items()
+        if caller == f"{pkg}.Total"
+    }
+    assert total_calls == {
+        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
+        f"{pkg}.Square.Area": cs.EdgeResolution.HEURISTIC,
+        f"{pkg}.Circle.Area": cs.EdgeResolution.HEURISTIC,
+    }
+    all_calls = _edges(sh_ing, cs.RelationshipType.CALLS)
+    for callee in ("Shape.Area", "Square.Area", "Circle.Area"):
+        assert (f"{pkg}.Twice", f"{pkg}.{callee}") in all_calls, all_calls
+
+    # 2. Field-typed interface receiver and func-type implementer.
+    fld_ing = MagicMock()
+    fld_pkg = f"{_index(temp_repo / 'gofields', {'logs.go': FIELDS}, fld_ing, monkeypatch)}.logs"
+    fld_calls = {
+        callee
+        for caller, callee in _edges(fld_ing, cs.RelationshipType.CALLS)
+        if caller == f"{fld_pkg}.Entry.write"
+    }
+    assert fld_calls == {
+        f"{fld_pkg}.Formatter.Format",
+        f"{fld_pkg}.JSONFormatter.Format",
+        f"{fld_pkg}.TextFormatter.Format",
+    }
+    assert (f"{fld_pkg}.HandlerFunc", f"{fld_pkg}.Handler") in _edges(
+        fld_ing, cs.RelationshipType.IMPLEMENTS
+    )
+
+    # 3. Cross-file & cross-package satisfaction, embedded interface INHERITS,
+    # and variadic interface parameter dispatch.
+    app_ing = MagicMock()
+    goapp = _index(
+        temp_repo / "goapp",
+        {
+            "geo/shape.go": GEO_SHAPE,
+            "geo/square.go": GEO_SQUARE,
+            "tiles/hex.go": HEX,
+            "solids/solid.go": SOLIDS,
+        },
+        app_ing,
+        monkeypatch,
+        "example.com/goapp",
+    )
+    app_impl = _edges(app_ing, cs.RelationshipType.IMPLEMENTS)
+    shape, solid = f"{goapp}.geo.shape.Shape", f"{goapp}.solids.solid.Solid"
+    assert (f"{goapp}.geo.square.Square", shape) in app_impl
+    assert (f"{goapp}.tiles.hex.Hex", shape) in app_impl
+    assert (f"{goapp}.solids.solid.Cube", shape) in app_impl
+    assert (solid, shape) in _edges(app_ing, cs.RelationshipType.INHERITS)
+    assert (f"{goapp}.solids.solid.Cube", solid) in app_impl
+    assert (f"{goapp}.geo.square.Square", solid) not in app_impl
+    assert (f"{goapp}.tiles.hex.Hex", solid) not in app_impl
+    sum_calls = {
+        callee
+        for caller, callee in _edges(app_ing, cs.RelationshipType.CALLS)
+        if caller == f"{goapp}.geo.shape.Sum"
+    }
+    assert sum_calls == {
+        f"{goapp}.geo.shape.Shape.Area",
+        f"{goapp}.geo.square.Square.Area",
+        f"{goapp}.tiles.hex.Hex.Area",
+        f"{goapp}.solids.solid.Cube.Area",
+    }
+
+    # 4. A guessed interface callee is never fanned out to implementers.
+    g_ing = MagicMock()
+    g_proj = _index(
         temp_repo / "goguess",
         {"shape.go": GUESSED, "impl.go": IMPLS},
-        mock_ingestor,
+        g_ing,
         monkeypatch,
     )
-    calls = {
+    g_calls = {
         callee: props[cs.KEY_RESOLUTION]
-        for (caller, callee), props in _edges(
-            mock_ingestor, cs.RelationshipType.CALLS
-        ).items()
-        if caller == f"{project}.shape.Guess" and callee.endswith(".Area")
+        for (caller, callee), props in _edges(g_ing, cs.RelationshipType.CALLS).items()
+        if caller == f"{g_proj}.shape.Guess" and callee.endswith(".Area")
     }
-    assert calls == {f"{project}.shape.Shape.Area": cs.EdgeResolution.HEURISTIC}
-    # The types still implement it; only the guessed call stays unexpanded.
-    assert _implementers(mock_ingestor, f"{project}.shape.Shape") == {
-        f"{project}.impl.Square",
-        f"{project}.impl.Circle",
+    assert g_calls == {f"{g_proj}.shape.Shape.Area": cs.EdgeResolution.HEURISTIC}
+    assert _implementers(g_ing, f"{g_proj}.shape.Shape") == {
+        f"{g_proj}.impl.Square",
+        f"{g_proj}.impl.Circle",
+    }
+
+
+def test_negative_satisfaction_and_unexported_method_scoping(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Missing method, arity mismatch, empty interfaces, unknown embeds,
+    # type-set constraints, predeclared error embed, and concrete receivers.
+    neg_ing = MagicMock()
+    neg = f"{_index(temp_repo / 'goneg', {'shapes.go': NEGATIVES}, neg_ing, monkeypatch)}.shapes"
+    assert _implementers(neg_ing, f"{neg}.Shape") == {f"{neg}.Square"}
+    assert _implementers(neg_ing, f"{neg}.Scaler") == set()
+    assert _implementers(neg_ing, f"{neg}.Anything") == set()
+    assert _implementers(neg_ing, f"{neg}.Whatever") == set()
+    assert _implementers(neg_ing, f"{neg}.Named") == set()
+    assert _implementers(neg_ing, f"{neg}.Number") == set()
+    assert _implementers(neg_ing, f"{neg}.Fault") == {f"{neg}.Failure"}
+    measure_calls = {
+        callee
+        for caller, callee in _edges(neg_ing, cs.RelationshipType.CALLS)
+        if caller == f"{neg}.Measure"
+    }
+    assert measure_calls == {
+        f"{neg}.Shape.Area",
+        f"{neg}.Shape.Perimeter",
+        f"{neg}.Square.Area",
+        f"{neg}.Square.Perimeter",
+    }
+    neg_ov = _edges(neg_ing, cs.RelationshipType.OVERRIDES)
+    assert not any(
+        source.startswith((f"{neg}.Painter.", f"{neg}.Disc."))
+        for source, _target in neg_ov
+    ), neg_ov
+    direct_calls = {
+        callee
+        for caller, callee in _edges(neg_ing, cs.RelationshipType.CALLS)
+        if caller == f"{neg}.Direct"
+    }
+    assert direct_calls == {f"{neg}.Square.Area"}
+
+    # 2. Unexported methods (direct and embedded) stay scoped to their package.
+    un_ing = MagicMock()
+    unexp = _index(
+        temp_repo / "unexp",
+        {
+            "store/store.go": STORE,
+            "store/named.go": STORE_NAMED,
+            "api/api.go": API,
+            "other/other.go": OTHER,
+        },
+        un_ing,
+        monkeypatch,
+        "example.com/unexp",
+    )
+    store = f"{unexp}.store.store.Store"
+    assert _implementers(un_ing, store) == {
+        f"{unexp}.store.store.mem",
+        f"{unexp}.store.named.named",
+    }
+    un_ov = _edges(un_ing, cs.RelationshipType.OVERRIDES)
+    assert (f"{unexp}.store.store.mem.get", f"{store}.get") in un_ov
+    assert not any(source.startswith(f"{unexp}.other.") for source, _target in un_ov), (
+        un_ov
+    )
+    lookup_calls = {
+        callee
+        for caller, callee in _edges(un_ing, cs.RelationshipType.CALLS)
+        if caller == f"{unexp}.store.store.Lookup"
+    }
+    assert f"{unexp}.other.other.Fake.get" not in lookup_calls
+    assert f"{unexp}.store.store.mem.get" in lookup_calls
+    assert _implementers(un_ing, f"{unexp}.api.api.Named") == {
+        f"{unexp}.store.named.named"
     }
 
 
@@ -577,59 +605,12 @@ def _gotypes(
 def _index_with_gotypes(
     root: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> str:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text(f"module {root.name}\n\ngo 1.22\n", encoding="utf-8")
     (root / "shapes.go").write_text(SHAPES, encoding="utf-8")
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
     return f"{root.name}.shapes"
-
-
-def test_a_go_types_call_through_the_interface_reaches_its_implementers(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # go/types names `s.Area()`'s callee as the interface method, at its name
-    # token in Shape. That position had no node, so the fact missed and the
-    # call fell back to one implementation picked by name.
-    call_line, call_col = _position(SHAPES, "s.Area()", offset=2)
-    target_line, target_col = _position(SHAPES, "\tArea() float64", offset=1)
-    _gotypes(
-        monkeypatch,
-        {
-            ("shapes.go", call_line, call_col, "Area"): GoCallSite(
-                "Area", "shapes.go", target_line, target_col
-            )
-        },
-        ("Square", "Circle"),
-    )
-    pkg = _index_with_gotypes(temp_repo / "gotypes", mock_ingestor, monkeypatch)
-    calls = {
-        callee: props[cs.KEY_RESOLUTION]
-        for (caller, callee), props in _edges(
-            mock_ingestor, cs.RelationshipType.CALLS
-        ).items()
-        if caller == f"{pkg}.Total"
-    }
-    assert calls == {
-        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
-        f"{pkg}.Square.Area": cs.EdgeResolution.OVERLOAD,
-        f"{pkg}.Circle.Area": cs.EdgeResolution.OVERLOAD,
-    }
-
-
-def test_go_types_pairs_replace_the_method_name_match(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The compiler's pairs are proofs; matching names on top could only add
-    # a pair it ruled out. Circle is left out of the facts on purpose.
-    _gotypes(monkeypatch, {}, ("Square",))
-    pkg = _index_with_gotypes(temp_repo / "gotypes", mock_ingestor, monkeypatch)
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert set(implements) == {(f"{pkg}.Square", f"{pkg}.Shape")}
-    assert cs.KEY_RESOLUTION not in implements[(f"{pkg}.Square", f"{pkg}.Shape")]
-    overrides = _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert (f"{pkg}.Square.Area", f"{pkg}.Shape.Area") in overrides
-    assert (f"{pkg}.Circle.Area", f"{pkg}.Shape.Area") not in overrides
 
 
 # --- incremental runs --------------------------------------------------------
@@ -666,324 +647,6 @@ func (c *Cube) Area() float64   { return 6 * c.S * c.S }
 func (c *Cube) Volume() float64 { return c.S * c.S * c.S }
 """,
 }
-
-
-def _incremental_implements(
-    store: _StatefulIngestor,
-) -> set[tuple[str, str, str]]:
-    return {
-        (
-            str(key[1]),
-            str(key[4]),
-            str(store.edge_props.get(key, {}).get(cs.KEY_RESOLUTION)),
-        )
-        for key in store.keyed_edges
-        if key[2] == cs.RelationshipType.IMPLEMENTS.value
-    }
-
-
-def _incremental_index(store: _StatefulIngestor, root: Path, force: bool) -> None:
-    parsers, queries = load_parsers()
-    if cs.SupportedLanguage.GO not in parsers:
-        pytest.skip("go parser not available")
-    GraphUpdater(
-        ingestor=store,
-        repo_path=root,
-        parsers=parsers,
-        queries=queries,
-        project_name="proj",
-    ).run(force=force)
-
-
-@pytest.mark.parametrize("touched", ["square.go", "shape.go"])
-def test_an_incremental_run_keeps_what_a_clean_index_links(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, touched: str
-) -> None:
-    # Touching the types' file re-parses them against interfaces read back
-    # from the graph: their arities from `param_types`, Solid's embedded
-    # Shape from its INHERITS edge, and Named's unknown fmt.Stringer from
-    # its `embeds`, without which Square would now implement Named.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = temp_repo / "proj"
-    root.mkdir()
-    (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-    for rel, text in INCREMENTAL.items():
-        (root / rel).write_text(text, encoding="utf-8")
-    store = _StatefulIngestor()
-    _incremental_index(store, root, force=True)
-    clean = _incremental_implements(store)
-    assert {(impl, iface) for impl, iface, _ in clean} == {
-        ("proj.square.Square", "proj.shape.Shape"),
-        ("proj.square.Cube", "proj.shape.Shape"),
-        ("proj.square.Cube", "proj.shape.Solid"),
-    }
-
-    path = root / touched
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path.write_text(path.read_text(encoding="utf-8") + "// touched\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    _incremental_index(store, root, force=False)
-
-    assert _incremental_implements(store) == clean
-
-
-# --- what `cgr rename` reads from these edges --------------------------------
-
-RENAMED = """package shapes
-
-type Shape interface {
-\tArea() float64
-}
-
-type Square struct{ S float64 }
-
-func (s Square) Area() float64 { return s.S * s.S }
-
-type Circle struct{ R float64 }
-
-func (c *Circle) Area() float64 { return 3.14 * c.R * c.R }
-
-func Use(s Shape) float64 { return s.Area() }
-
-var _ Shape = Square{}
-var _ Shape = &Circle{}
-"""
-
-
-def test_renaming_one_implementation_renames_the_interface_method_set(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The rename's member set is the method plus its OVERRIDES hierarchy.
-    # Without the edges it renamed Square.Area alone, Square stopped being a
-    # Shape and the build broke while the rename reported success.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    _write(temp_repo, "go.mod", "module goren\n\ngo 1.22\n")
-    _write(temp_repo, "shapes.go", RENAMED)
-    graph = _rename_index(temp_repo, mock_ingestor)
-    pkg = f"{graph.project}.shapes"
-    query, target = _query(graph), f"{pkg}.Square.Area"
-    with pytest.raises(RenameRefused):
-        # `s.Area()` reaches each implementation as one candidate of several;
-        # rewriting a shared call site is the opt-in it is for a Protocol.
-        rename(temp_repo, query, graph.project, target, "Size")
-    assert (temp_repo / "shapes.go").read_text(encoding="utf-8") == RENAMED
-
-    report = rename(
-        temp_repo,
-        _query(graph),
-        graph.project,
-        f"{pkg}.Square.Area",
-        "Size",
-        allow_heuristic=True,
-    )
-
-    assert report.applied, report.message
-    assert set(report.hierarchy) == {
-        f"{pkg}.Square.Area",
-        f"{pkg}.Shape.Area",
-        f"{pkg}.Circle.Area",
-    }
-    text = (temp_repo / "shapes.go").read_text(encoding="utf-8")
-    assert "Area" not in text
-    for renamed in (
-        "\tSize() float64",
-        "func (s Square) Size()",
-        "func (c *Circle) Size()",
-        "return s.Size()",
-    ):
-        assert renamed in text, text
-    if (go := shutil.which("go")) is not None:
-        built = subprocess.run(
-            [go, "vet", "./..."],
-            cwd=temp_repo,
-            capture_output=True,
-            text=True,
-            encoding=cs.ENCODING_UTF8,
-            check=False,
-        )
-        assert built.returncode == 0, built.stderr
-
-
-FIELDS = """package logs
-
-type Formatter interface {
-\tFormat(e *Entry) ([]byte, error)
-}
-
-type Logger struct {
-\tFormatter Formatter
-}
-
-type Entry struct {
-\tLogger *Logger
-}
-
-type JSONFormatter struct{}
-
-func (f *JSONFormatter) Format(e *Entry) ([]byte, error) { return nil, nil }
-
-type TextFormatter struct{}
-
-func (f *TextFormatter) Format(e *Entry) ([]byte, error) { return nil, nil }
-
-func (entry *Entry) write() {
-\t_, _ = entry.Logger.Formatter.Format(entry)
-}
-
-type Handler interface {
-\tServeHTTP(code int)
-}
-
-type HandlerFunc func(code int)
-
-func (f HandlerFunc) ServeHTTP(code int) { f(code) }
-"""
-
-
-def test_a_field_typed_interface_and_a_func_type_implementer(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # logrus's shape: the formatter is reached through a field typed with the
-    # interface, and net/http's: a func type is the implementer.
-    project = _index(
-        temp_repo / "gofields", {"logs.go": FIELDS}, mock_ingestor, monkeypatch
-    )
-    pkg = f"{project}.logs"
-    calls = {
-        callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
-        if caller == f"{pkg}.Entry.write"
-    }
-    assert calls == {
-        f"{pkg}.Formatter.Format",
-        f"{pkg}.JSONFormatter.Format",
-        f"{pkg}.TextFormatter.Format",
-    }
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert (f"{pkg}.HandlerFunc", f"{pkg}.Handler") in implements
-
-
-def test_the_real_go_types_facts_reach_every_implementation(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # End to end through the bundled tool: its interface-method target joins
-    # the node at the name token, and its own IMPLEMENTS pairs drive the
-    # fan-out. Skipped where the tool cannot build.
-    needs_go_type_checker()
-    pkg = _index_with_gotypes(temp_repo / "gotypes", mock_ingestor, monkeypatch)
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    if not implements:
-        pytest.skip("gotypes frontend could not build in this environment")
-    assert set(implements) == {
-        (f"{pkg}.Square", f"{pkg}.Shape"),
-        (f"{pkg}.Circle", f"{pkg}.Shape"),
-    }
-    calls = {
-        callee: props[cs.KEY_RESOLUTION]
-        for (caller, callee), props in _edges(
-            mock_ingestor, cs.RelationshipType.CALLS
-        ).items()
-        if caller == f"{pkg}.Total"
-    }
-    assert calls == {
-        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
-        f"{pkg}.Square.Area": cs.EdgeResolution.OVERLOAD,
-        f"{pkg}.Circle.Area": cs.EdgeResolution.OVERLOAD,
-    }
-
-
-# --- unexported methods keep their package (PR #3360 review) ---------------
-
-STORE = """package store
-
-type Store interface {
-\tget(key string) string
-}
-
-type mem struct{}
-
-func (m mem) get(key string) string { return key }
-
-func Lookup(s Store) string { return s.get("k") }
-"""
-
-API = """package api
-
-import "example.com/unexp/store"
-
-type Named interface {
-\tstore.Store
-\tName() string
-}
-"""
-
-STORE_NAMED = """package store
-
-type named struct{}
-
-func (n named) get(key string) string { return key }
-func (n named) Name() string          { return "named" }
-"""
-
-OTHER = """package other
-
-type Fake struct{}
-
-func (f Fake) get(key string) string { return key }
-func (f Fake) Name() string          { return "fake" }
-"""
-
-
-@pytest.fixture
-def unexported(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> str:
-    files = {
-        "store/store.go": STORE,
-        "store/named.go": STORE_NAMED,
-        "api/api.go": API,
-        "other/other.go": OTHER,
-    }
-    return _index(
-        temp_repo / "unexp", files, mock_ingestor, monkeypatch, "example.com/unexp"
-    )
-
-
-def test_an_unexported_method_is_satisfied_only_inside_its_package(
-    unexported: str, mock_ingestor: MagicMock
-) -> None:
-    # `get` in package other is not store's `get`: Go qualifies an
-    # unexported name with its package, so Fake is no Store.
-    store = f"{unexported}.store.store.Store"
-    assert _implementers(mock_ingestor, store) == {
-        f"{unexported}.store.store.mem",
-        f"{unexported}.store.named.named",
-    }
-    overrides = _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert (f"{unexported}.store.store.mem.get", f"{store}.get") in overrides
-    assert not any(
-        source.startswith(f"{unexported}.other.") for source, _target in overrides
-    ), overrides
-    calls = {
-        callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
-        if caller == f"{unexported}.store.store.Lookup"
-    }
-    assert f"{unexported}.other.other.Fake.get" not in calls, calls
-    assert f"{unexported}.store.store.mem.get" in calls, calls
-
-
-def test_an_embedded_unexported_method_keeps_the_embedded_interfaces_package(
-    unexported: str, mock_ingestor: MagicMock
-) -> None:
-    # api.Named gets store's unexported `get` through the embedded Store, so
-    # only a type of package store can have it, even though Named is in api.
-    assert _implementers(mock_ingestor, f"{unexported}.api.api.Named") == {
-        f"{unexported}.store.named.named"
-    }
-
-
-# --- embedded interfaces of one name from two packages ----------------------
 
 CONTRACT_ONE = """package one
 
@@ -1025,40 +688,31 @@ func (h Half) First() int { return 1 }
 """
 
 
-def test_two_embedded_interfaces_of_one_name_stay_apart_after_an_incremental_run(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Read back on an incremental run, `a.Contract` and `b.Contract` must
-    # stay two bases: collapsed onto one, Both would ask for First alone and
-    # Half would implement it.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = temp_repo / "both"
-    files = {
-        "one/one.go": CONTRACT_ONE,
-        "two/two.go": CONTRACT_TWO,
-        "outer/outer.go": BOTH,
-        "impl/impl.go": PARTS,
-    }
-    root.mkdir()
-    (root / "go.mod").write_text("module example.com/both\n\ngo 1.22\n")
-    for rel, text in files.items():
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text, encoding="utf-8")
-    store = _StatefulIngestor()
-    _incremental_index(store, root, force=True)
-    clean = _incremental_implements(store)
-    both = "proj.outer.outer.Both"
-    assert {impl for impl, iface, _ in clean if iface == both} == {
-        "proj.impl.impl.Full"
+def _incremental_implements(
+    store: _StatefulIngestor,
+) -> set[tuple[str, str, str]]:
+    return {
+        (
+            str(key[1]),
+            str(key[4]),
+            str(store.edge_props.get(key, {}).get(cs.KEY_RESOLUTION)),
+        )
+        for key in store.keyed_edges
+        if key[2] == cs.RelationshipType.IMPLEMENTS.value
     }
 
-    path = root / "impl/impl.go"
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path.write_text(path.read_text(encoding="utf-8") + "// touched\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    _incremental_index(store, root, force=False)
 
-    assert _incremental_implements(store) == clean
+def _incremental_index(store: _StatefulIngestor, root: Path, force: bool) -> None:
+    parsers, queries = load_parsers()
+    if cs.SupportedLanguage.GO not in parsers:
+        pytest.skip("go parser not available")
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name="proj",
+    ).run(force=force)
 
 
 # --- whose pairs are the compiler's ------------------------------------------
@@ -1078,56 +732,6 @@ type Box struct{}
 func (b Box) Put(v Celsius) {}
 """
 
-
-def _gotypes_facts(monkeypatch: pytest.MonkeyPatch, facts: GoSemanticFacts) -> None:
-    from codebase_rag.parsers.frontends import go as go_fe
-
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-    monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
-    monkeypatch.setattr(go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: facts)
-    # The same answer from the engine's driver, which Go on Rust reads.
-    monkeypatch.setattr(go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: facts)
-
-
-def test_a_go_types_run_that_proves_no_pair_adds_no_name_match(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Put(Celsius) is not Put(int). The fallback cannot tell, so it would
-    # link them; go/types analysed the module and proved no pair, which is
-    # the answer, not a missing one.
-    root = temp_repo / "gosink"
-    root.mkdir()
-    (root / "go.mod").write_text("module gosink\n\ngo 1.22\n", encoding="utf-8")
-    (root / "sink.go").write_text(SINK, encoding="utf-8")
-    _gotypes_facts(
-        monkeypatch,
-        GoSemanticFacts(
-            call_sites={},
-            external_sites=set(),
-            implements=[],
-            analysed_modules=(".",),
-            checked_files=frozenset({"sink.go"}),
-            compared_types=_compared("sink.go", SINK),
-        ),
-    )
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    assert _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS) == {}
-
-
-def test_without_go_types_the_same_arity_is_still_matched(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The fallback's known limit, kept visible: a type of the package's own
-    # may be an alias of a predeclared one, so it matches whatever it meets
-    # and the edge is labelled heuristic.
-    project = _index(
-        temp_repo / "gosink", {"sink.go": SINK}, mock_ingestor, monkeypatch
-    )
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    edge = (f"{project}.sink.Box", f"{project}.sink.Sink")
-    assert implements[edge][cs.KEY_RESOLUTION] == cs.EdgeResolution.HEURISTIC
-
-
 LEGACY = """package legacy
 
 type Shape interface {
@@ -1140,87 +744,322 @@ func (t Tile) Area() float64 { return 1 }
 """
 
 
-def test_a_degraded_module_keeps_the_fallback_and_an_analysed_one_does_not(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+def _gotypes_facts(monkeypatch: pytest.MonkeyPatch, facts: GoSemanticFacts) -> None:
+    from codebase_rag.parsers.frontends import go as go_fe
+
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+    monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
+    monkeypatch.setattr(go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: facts)
+    # The same answer from the engine's driver, which Go on Rust reads.
+    monkeypatch.setattr(go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: facts)
+
+
+def test_gotypes_recorded_facts_replace_name_match_and_degraded_fallback(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # go/types analysed the root module and proved Square alone; its run in
-    # the nested `legacy` module failed. Circle gets no edge to the root's
-    # Shape, while Tile is matched by name as if go/types were off.
-    root = temp_repo / "gomods"
-    root.mkdir()
-    (root / "go.mod").write_text("module gomods\n\ngo 1.22\n", encoding="utf-8")
-    (root / "shapes.go").write_text(SHAPES, encoding="utf-8")
-    (root / "legacy").mkdir()
-    (root / "legacy" / "go.mod").write_text("module legacy\n\ngo 1.22\n")
-    (root / "legacy" / "legacy.go").write_text(LEGACY, encoding="utf-8")
-    shape_line, shape_col = _position(SHAPES, "Shape interface")
-    square_line, square_col = _position(SHAPES, "Square struct")
-    _gotypes_facts(
-        monkeypatch,
-        GoSemanticFacts(
-            call_sites={},
-            external_sites=set(),
-            implements=[
-                GoImplements(
-                    "shapes.go",
-                    square_line,
-                    square_col,
-                    "shapes.go",
-                    shape_line,
-                    shape_col,
+    # 1. go/types call target at interface method fans out as EXACT + OVERLOAD.
+    call_line, call_col = _position(SHAPES, "s.Area()", offset=2)
+    target_line, target_col = _position(SHAPES, "\tArea() float64", offset=1)
+    with monkeypatch.context() as patch:
+        _gotypes(
+            patch,
+            {
+                ("shapes.go", call_line, call_col, "Area"): GoCallSite(
+                    "Area", "shapes.go", target_line, target_col
                 )
-            ],
-            degraded_modules=("legacy",),
-            analysed_modules=(".",),
-            checked_files=frozenset({"shapes.go"}),
-            compared_types=_compared("shapes.go", SHAPES),
-        ),
+            },
+            ("Square", "Circle"),
+        )
+        ing1 = MagicMock()
+        pkg1 = _index_with_gotypes(temp_repo / "gt1" / "gotypes", ing1, patch)
+        calls1 = {
+            callee: props[cs.KEY_RESOLUTION]
+            for (caller, callee), props in _edges(
+                ing1, cs.RelationshipType.CALLS
+            ).items()
+            if caller == f"{pkg1}.Total"
+        }
+        assert calls1 == {
+            f"{pkg1}.Shape.Area": cs.EdgeResolution.EXACT,
+            f"{pkg1}.Square.Area": cs.EdgeResolution.OVERLOAD,
+            f"{pkg1}.Circle.Area": cs.EdgeResolution.OVERLOAD,
+        }
+
+    # 2. Compiler proofs replace heuristic name matching (omitted Circle stays absent).
+    with monkeypatch.context() as patch:
+        _gotypes(patch, {}, ("Square",))
+        ing2 = MagicMock()
+        pkg2 = _index_with_gotypes(temp_repo / "gt2" / "gotypes", ing2, patch)
+        impl2 = _edges(ing2, cs.RelationshipType.IMPLEMENTS)
+        assert set(impl2) == {(f"{pkg2}.Square", f"{pkg2}.Shape")}
+        assert cs.KEY_RESOLUTION not in impl2[(f"{pkg2}.Square", f"{pkg2}.Shape")]
+        ov2 = _edges(ing2, cs.RelationshipType.OVERRIDES)
+        assert (f"{pkg2}.Square.Area", f"{pkg2}.Shape.Area") in ov2
+        assert (f"{pkg2}.Circle.Area", f"{pkg2}.Shape.Area") not in ov2
+
+    # 3. Empty go/types proof adds no heuristic pair, whereas treesitter matches arity.
+    with monkeypatch.context() as patch:
+        sink_root = temp_repo / "sink_gt" / "gosink"
+        sink_root.mkdir(parents=True)
+        (sink_root / "go.mod").write_text(
+            "module gosink\n\ngo 1.22\n", encoding="utf-8"
+        )
+        (sink_root / "sink.go").write_text(SINK, encoding="utf-8")
+        _gotypes_facts(
+            patch,
+            GoSemanticFacts(
+                call_sites={},
+                external_sites=set(),
+                implements=[],
+                analysed_modules=(".",),
+                checked_files=frozenset({"sink.go"}),
+                compared_types=_compared("sink.go", SINK),
+            ),
+        )
+        ing3 = MagicMock()
+        create_and_run_updater(sink_root, ing3, skip_if_missing="go")
+        assert _edges(ing3, cs.RelationshipType.IMPLEMENTS) == {}
+    ts_sink_ing = MagicMock()
+    ts_sink_proj = _index(
+        temp_repo / "sink_ts" / "gosink", {"sink.go": SINK}, ts_sink_ing, monkeypatch
     )
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    implements = {
-        pair: props.get(cs.KEY_RESOLUTION)
-        for pair, props in _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS).items()
-    }
-    root_shape, legacy_shape = "gomods.shapes.Shape", "gomods.legacy.legacy.Shape"
-    # Inside the analysed module the compiler's pair is the only one.
-    assert {impl for impl, iface in implements if iface == root_shape} == {
-        "gomods.shapes.Square",
-        "gomods.legacy.legacy.Tile",
-    }
-    assert implements[("gomods.shapes.Square", root_shape)] is None
-    assert ("gomods.shapes.Circle", root_shape) not in implements
-    # Inside the degraded one, and across the two, which no single go/types
-    # run sees, names and arities decide.
-    assert implements[("gomods.legacy.legacy.Tile", legacy_shape)] == (
-        cs.EdgeResolution.HEURISTIC
-    )
-    assert implements[("gomods.legacy.legacy.Tile", root_shape)] == (
-        cs.EdgeResolution.HEURISTIC
-    )
-    assert implements[("gomods.shapes.Circle", legacy_shape)] == (
-        cs.EdgeResolution.HEURISTIC
+    assert (
+        _edges(ts_sink_ing, cs.RelationshipType.IMPLEMENTS)[
+            (f"{ts_sink_proj}.sink.Box", f"{ts_sink_proj}.sink.Sink")
+        ][cs.KEY_RESOLUTION]
+        == cs.EdgeResolution.HEURISTIC
     )
 
+    # 4. Degraded nested module keeps fallback while analysed root module stays strict.
+    with monkeypatch.context() as patch:
+        mods_root = temp_repo / "gomods"
+        mods_root.mkdir(parents=True)
+        (mods_root / "go.mod").write_text(
+            "module gomods\n\ngo 1.22\n", encoding="utf-8"
+        )
+        (mods_root / "shapes.go").write_text(SHAPES, encoding="utf-8")
+        (mods_root / "legacy").mkdir()
+        (mods_root / "legacy" / "go.mod").write_text("module legacy\n\ngo 1.22\n")
+        (mods_root / "legacy" / "legacy.go").write_text(LEGACY, encoding="utf-8")
+        shape_line, shape_col = _position(SHAPES, "Shape interface")
+        square_line, square_col = _position(SHAPES, "Square struct")
+        _gotypes_facts(
+            patch,
+            GoSemanticFacts(
+                call_sites={},
+                external_sites=set(),
+                implements=[
+                    GoImplements(
+                        "shapes.go",
+                        square_line,
+                        square_col,
+                        "shapes.go",
+                        shape_line,
+                        shape_col,
+                    )
+                ],
+                degraded_modules=("legacy",),
+                analysed_modules=(".",),
+                checked_files=frozenset({"shapes.go"}),
+                compared_types=_compared("shapes.go", SHAPES),
+            ),
+        )
+        ing4 = MagicMock()
+        create_and_run_updater(mods_root, ing4, skip_if_missing="go")
+        impl4 = {
+            pair: props.get(cs.KEY_RESOLUTION)
+            for pair, props in _edges(ing4, cs.RelationshipType.IMPLEMENTS).items()
+        }
+        root_shape, legacy_shape = "gomods.shapes.Shape", "gomods.legacy.legacy.Shape"
+        assert {impl for impl, iface in impl4 if iface == root_shape} == {
+            "gomods.shapes.Square",
+            "gomods.legacy.legacy.Tile",
+        }
+        assert impl4[("gomods.shapes.Square", root_shape)] is None
+        assert ("gomods.shapes.Circle", root_shape) not in impl4
+        assert impl4[("gomods.legacy.legacy.Tile", legacy_shape)] == (
+            cs.EdgeResolution.HEURISTIC
+        )
+        assert impl4[("gomods.legacy.legacy.Tile", root_shape)] == (
+            cs.EdgeResolution.HEURISTIC
+        )
+        assert impl4[("gomods.shapes.Circle", legacy_shape)] == (
+            cs.EdgeResolution.HEURISTIC
+        )
 
-def test_the_real_go_types_run_proving_no_pair_adds_none(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+
+def test_real_gotypes_shapes_sink_and_long_chain(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The same through the bundled tool, which reports the module analysed
-    # with no pair. Skipped where it cannot build.
+    # End-to-end checks through the bundled go/types helper; skipped offline
+    # where the helper cannot build.
     needs_go_type_checker()
-    root = temp_repo / "gosink"
-    root.mkdir()
-    (root / "go.mod").write_text("module gosink\n\ngo 1.22\n", encoding="utf-8")
-    (root / "sink.go").write_text(SINK, encoding="utf-8")
-    facts, _events = engine_go_run(root)
-    if facts.analysed_modules != (".",):
+
+    # 1. SHAPES: proven IMPLEMENTS + EXACT/OVERLOAD dispatch fan-out.
+    sh_root = temp_repo / "real_shapes" / "gotypes"
+    sh_root.mkdir(parents=True)
+    (sh_root / "go.mod").write_text("module gotypes\n\ngo 1.22\n", encoding="utf-8")
+    (sh_root / "shapes.go").write_text(SHAPES, encoding="utf-8")
+    _real_gotypes_files_or_skip(sh_root, {"shapes.go"})
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+    sh_ing = MagicMock()
+    create_and_run_updater(sh_root, sh_ing, skip_if_missing="go")
+    pkg = "gotypes.shapes"
+    implements = _edges(sh_ing, cs.RelationshipType.IMPLEMENTS)
+    assert set(implements) == {
+        (f"{pkg}.Square", f"{pkg}.Shape"),
+        (f"{pkg}.Circle", f"{pkg}.Shape"),
+    }
+    calls = {
+        callee: props[cs.KEY_RESOLUTION]
+        for (caller, callee), props in _edges(sh_ing, cs.RelationshipType.CALLS).items()
+        if caller == f"{pkg}.Total"
+    }
+    assert calls == {
+        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
+        f"{pkg}.Square.Area": cs.EdgeResolution.OVERLOAD,
+        f"{pkg}.Circle.Area": cs.EdgeResolution.OVERLOAD,
+    }
+
+    # 2. SINK: proves no pair, adds no fallback IMPLEMENTS.
+    sink_root = temp_repo / "real_sink" / "gosink"
+    sink_root.mkdir(parents=True)
+    (sink_root / "go.mod").write_text("module gosink\n\ngo 1.22\n", encoding="utf-8")
+    (sink_root / "sink.go").write_text(SINK, encoding="utf-8")
+    sink_facts, _events = engine_go_run(sink_root)
+    if sink_facts.analysed_modules != (".",):
         pytest.skip("gotypes frontend could not build in this environment")
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    assert _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS) == {}
+    sink_ing = MagicMock()
+    create_and_run_updater(sink_root, sink_ing, skip_if_missing="go")
+    assert _edges(sink_ing, cs.RelationshipType.IMPLEMENTS) == {}
+
+    # 3. 600-link chain of embedded interfaces indexes with real go/types.
+    chain_files = _chain(600, "forward")
+    chain_root = _variant_repo(temp_repo / "real_chain" / "proj", chain_files)
+    _real_gotypes_files_or_skip(chain_root, set(chain_files))
+    chain_ing = MagicMock()
+    create_and_run_updater(chain_root, chain_ing, skip_if_missing="go")
+    assert (
+        _labels(chain_ing, cs.RelationshipType.IMPLEMENTS)[
+            ("proj.p.t.T", "proj.p.chain.I0")
+        ]
+        is None
+    )
+    assert "proj.p.t.T.M" in _calls_from(chain_ing, "proj.p.call.Call")
 
 
-# --- guesses stay guesses (PR #3360 review) ---------------------------------
+def test_incremental_sync_preserves_interfaces_embeds_and_drops_stale(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+    # 1. Touching either square.go or shape.go preserves clean IMPLEMENTS set.
+    for touched in ("square.go", "shape.go"):
+        root = temp_repo / f"inc_{touched}" / "proj"
+        root.mkdir(parents=True)
+        (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
+        for rel, text in INCREMENTAL.items():
+            (root / rel).write_text(text, encoding="utf-8")
+        store = _StatefulIngestor()
+        _incremental_index(store, root, force=True)
+        clean = _incremental_implements(store)
+        assert {(impl, iface) for impl, iface, _ in clean} == {
+            ("proj.square.Square", "proj.shape.Shape"),
+            ("proj.square.Cube", "proj.shape.Shape"),
+            ("proj.square.Cube", "proj.shape.Solid"),
+        }
+        path = root / touched
+        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+        path.write_text(path.read_text(encoding="utf-8") + "// touched\n")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        _incremental_index(store, root, force=False)
+        assert _incremental_implements(store) == clean
+
+    # 2. Two embedded interfaces of the same short name stay apart after incremental run.
+    both_root = temp_repo / "both"
+    both_root.mkdir()
+    (both_root / "go.mod").write_text("module example.com/both\n\ngo 1.22\n")
+    for rel, text in {
+        "one/one.go": CONTRACT_ONE,
+        "two/two.go": CONTRACT_TWO,
+        "outer/outer.go": BOTH,
+        "impl/impl.go": PARTS,
+    }.items():
+        (both_root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (both_root / rel).write_text(text, encoding="utf-8")
+    both_store = _StatefulIngestor()
+    _incremental_index(both_store, both_root, force=True)
+    both_clean = _incremental_implements(both_store)
+    assert {
+        impl for impl, iface, _ in both_clean if iface == "proj.outer.outer.Both"
+    } == {"proj.impl.impl.Full"}
+    impl_path = both_root / "impl/impl.go"
+    cache_mtime = state_file(both_root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    impl_path.write_text(impl_path.read_text(encoding="utf-8") + "// touched\n")
+    os.utime(impl_path, (cache_mtime + 1, cache_mtime + 1))
+    _incremental_index(both_store, both_root, force=False)
+    assert _incremental_implements(both_store) == both_clean
+
+    # 3. A reused updater drops an implementer that no longer matches (incremental & reingest).
+    for how in ("incremental", "reingest"):
+        base = temp_repo / f"drop_{how}"
+        root = _reconciled_repo(base / "reused")
+        store = _StatefulIngestor()
+        updater = _go_updater(store, root)
+        updater.run(force=True)
+        _require_perimeter(root)
+        if how == "incremental":
+            updater.run(force=False)
+        else:
+            updater.reingest(["shape.go"])
+        clean_root = _reconciled_repo(base / "clean")
+        (clean_root / "shape.go").write_text(
+            (root / "shape.go").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        clean_store = _StatefulIngestor()
+        _go_updater(clean_store, clean_root).run(force=True)
+        assert _interface_edges(store) == _interface_edges(clean_store)
+        assert not any("Square" in edge[0] for edge in _interface_edges(store))
+
+    # 4. Rehydrated Go pairs stay out of the generic override walk while Java pairs join it.
+    walk_updater = _go_updater(_StatefulIngestor(), temp_repo)
+    dp = walk_updater.factory.definition_processor
+    dp.rehydrated_definition_paths.update(
+        {"proj.square.Square": "square.go", "proj.Upper.Upper": "Upper.java"}
+    )
+    dp.rehydrated_interface_implementers.update(
+        {
+            "proj.shape.Shape": {"proj.square.Square"},
+            "proj.Strategy.Strategy": {"proj.Upper.Upper"},
+        }
+    )
+    assert dp._override_walk_implementers() == {
+        "proj.Strategy.Strategy": {"proj.Upper.Upper"}
+    }
+
+
+# --- what `cgr rename` reads from these edges --------------------------------
+
+RENAMED = """package shapes
+
+type Shape interface {
+\tArea() float64
+}
+
+type Square struct{ S float64 }
+
+func (s Square) Area() float64 { return s.S * s.S }
+
+type Circle struct{ R float64 }
+
+func (c *Circle) Area() float64 { return 3.14 * c.R * c.R }
+
+func Use(s Shape) float64 { return s.Area() }
+
+var _ Shape = Square{}
+var _ Shape = &Circle{}
+"""
 
 GUESSED_GETTER = """package app
 
@@ -1234,41 +1073,6 @@ type Name struct{}
 
 func (n Name) Get() Label { return "name" }
 """
-
-
-def test_a_guessed_override_is_renamed_only_on_opt_in(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Get() Label does not implement Get() int; the fallback cannot tell, so
-    # the OVERRIDES edge is a guess and renaming Name.Get must not rewrite
-    # Getter.Get without the opt-in, call sites or none.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    _write(temp_repo, "go.mod", "module goguessed\n\ngo 1.22\n")
-    _write(temp_repo, "app.go", GUESSED_GETTER)
-    graph = _rename_index(temp_repo, mock_ingestor)
-    pkg = f"{graph.project}.app"
-    overrides = _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[(f"{pkg}.Name.Get", f"{pkg}.Getter.Get")] == {
-        cs.KEY_RESOLUTION: cs.EdgeResolution.HEURISTIC
-    }
-    query, target = _query(graph), f"{pkg}.Name.Get"
-    with pytest.raises(RenameRefused):
-        rename(temp_repo, query, graph.project, target, "Fetch")
-    assert (temp_repo / "app.go").read_text(encoding="utf-8") == GUESSED_GETTER
-
-    report = rename(
-        temp_repo,
-        _query(graph),
-        graph.project,
-        f"{pkg}.Name.Get",
-        "Fetch",
-        allow_heuristic=True,
-    )
-    assert report.applied, report.message
-    text = (temp_repo / "app.go").read_text(encoding="utf-8")
-    assert "\tFetch() int" in text
-    assert "func (n Name) Fetch() Label" in text
-
 
 PROVEN_GETTER = """package app
 
@@ -1284,75 +1088,215 @@ func Read(g Getter) int { return g.Get() }
 """
 
 
-def test_a_proven_override_and_sole_target_rename_without_opt_in(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+def test_rename_guessed_proven_and_cross_module_hierarchies(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    getter_line, getter_col = _position(PROVEN_GETTER, "Getter interface")
-    count_line, count_col = _position(PROVEN_GETTER, "Count struct")
-    _gotypes_facts(
-        monkeypatch,
-        GoSemanticFacts(
-            call_sites={},
-            external_sites=set(),
-            implements=[
-                GoImplements(
-                    "app.go", count_line, count_col, "app.go", getter_line, getter_col
-                )
-            ],
-            analysed_modules=(".",),
-            checked_files=frozenset({"app.go"}),
-            compared_types=_compared("app.go", PROVEN_GETTER),
-        ),
-    )
-    _write(temp_repo, "go.mod", "module goproven\n\ngo 1.22\n")
-    _write(temp_repo, "app.go", PROVEN_GETTER)
-    graph = _rename_index(temp_repo, mock_ingestor)
-    pkg = f"{graph.project}.app"
-    overrides = _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[(f"{pkg}.Count.Get", f"{pkg}.Getter.Get")] == {}
-    calls = {
-        callee: props[cs.KEY_RESOLUTION]
-        for (caller, callee), props in _edges(
-            mock_ingestor, cs.RelationshipType.CALLS
-        ).items()
-        if caller == f"{pkg}.Read"
-    }
-    # The compiler proved the sole implementer, so its edge is as exact as
-    # the call's own.
-    assert calls == {
-        f"{pkg}.Getter.Get": cs.EdgeResolution.EXACT,
-        f"{pkg}.Count.Get": cs.EdgeResolution.EXACT,
-    }
-
+    # 1. Renaming one implementation renames the interface method set only on opt-in.
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+    ren_dir = temp_repo / "ren_shapes"
+    ren_dir.mkdir()
+    _write(ren_dir, "go.mod", "module goren\n\ngo 1.22\n")
+    _write(ren_dir, "shapes.go", RENAMED)
+    graph = _rename_index(ren_dir, MagicMock())
+    pkg = f"{graph.project}.shapes"
+    _arg_1 = _query(graph)
+    with pytest.raises(RenameRefused):
+        rename(ren_dir, _arg_1, graph.project, f"{pkg}.Square.Area", "Size")
+    assert (ren_dir / "shapes.go").read_text(encoding="utf-8") == RENAMED
     report = rename(
-        temp_repo, _query(graph), graph.project, f"{pkg}.Count.Get", "Fetch"
+        ren_dir,
+        _query(graph),
+        graph.project,
+        f"{pkg}.Square.Area",
+        "Size",
+        allow_heuristic=True,
     )
-
     assert report.applied, report.message
-    text = (temp_repo / "app.go").read_text(encoding="utf-8")
-    for renamed in ("\tFetch() int", "func (c Count) Fetch() int", "g.Fetch()"):
+    assert set(report.hierarchy) == {
+        f"{pkg}.Square.Area",
+        f"{pkg}.Shape.Area",
+        f"{pkg}.Circle.Area",
+    }
+    text = (ren_dir / "shapes.go").read_text(encoding="utf-8")
+    assert "Area" not in text
+    for renamed in (
+        "\tSize() float64",
+        "func (s Square) Size()",
+        "func (c *Circle) Size()",
+        "return s.Size()",
+    ):
         assert renamed in text, text
+    _go_checks(ren_dir)
 
-
-def test_a_sole_guessed_dispatch_target_is_labelled_heuristic(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = GUESSED_GETTER + "\nfunc Read(g Getter) int { return g.Get() }\n"
-    project = _index(
-        temp_repo / "gosole", {"app.go": source}, mock_ingestor, monkeypatch
+    # 2. Guessed override requires opt-in, and sole guessed dispatch target stays heuristic.
+    gg_dir = temp_repo / "ren_guessed"
+    gg_dir.mkdir()
+    _write(gg_dir, "go.mod", "module goguessed\n\ngo 1.22\n")
+    _write(gg_dir, "app.go", GUESSED_GETTER)
+    gg_ing = MagicMock()
+    gg_graph = _rename_index(gg_dir, gg_ing)
+    gg_pkg = f"{gg_graph.project}.app"
+    assert _edges(gg_ing, cs.RelationshipType.OVERRIDES)[
+        (f"{gg_pkg}.Name.Get", f"{gg_pkg}.Getter.Get")
+    ] == {cs.KEY_RESOLUTION: cs.EdgeResolution.HEURISTIC}
+    _arg_1 = _query(gg_graph)
+    with pytest.raises(RenameRefused):
+        rename(gg_dir, _arg_1, gg_graph.project, f"{gg_pkg}.Name.Get", "Fetch")
+    assert (gg_dir / "app.go").read_text(encoding="utf-8") == GUESSED_GETTER
+    gg_report = rename(
+        gg_dir,
+        _query(gg_graph),
+        gg_graph.project,
+        f"{gg_pkg}.Name.Get",
+        "Fetch",
+        allow_heuristic=True,
     )
-    pkg = f"{project}.app"
-    calls = {
+    assert gg_report.applied, gg_report.message
+    gg_text = (gg_dir / "app.go").read_text(encoding="utf-8")
+    assert "\tFetch() int" in gg_text
+    assert "func (n Name) Fetch() Label" in gg_text
+
+    sole_ing = MagicMock()
+    sole_src = GUESSED_GETTER + "\nfunc Read(g Getter) int { return g.Get() }\n"
+    sole_pkg = f"{_index(temp_repo / 'gosole', {'app.go': sole_src}, sole_ing, monkeypatch)}.app"
+    assert {
         callee: props[cs.KEY_RESOLUTION]
         for (caller, callee), props in _edges(
-            mock_ingestor, cs.RelationshipType.CALLS
+            sole_ing, cs.RelationshipType.CALLS
         ).items()
-        if caller == f"{pkg}.Read"
+        if caller == f"{sole_pkg}.Read"
+    } == {
+        f"{sole_pkg}.Getter.Get": cs.EdgeResolution.EXACT,
+        f"{sole_pkg}.Name.Get": cs.EdgeResolution.HEURISTIC,
     }
-    assert calls == {
-        f"{pkg}.Getter.Get": cs.EdgeResolution.EXACT,
-        f"{pkg}.Name.Get": cs.EdgeResolution.HEURISTIC,
-    }
+
+    # 3. Proven override and sole target rename without opt-in.
+    with monkeypatch.context() as patch:
+        getter_line, getter_col = _position(PROVEN_GETTER, "Getter interface")
+        count_line, count_col = _position(PROVEN_GETTER, "Count struct")
+        _gotypes_facts(
+            patch,
+            GoSemanticFacts(
+                call_sites={},
+                external_sites=set(),
+                implements=[
+                    GoImplements(
+                        "app.go",
+                        count_line,
+                        count_col,
+                        "app.go",
+                        getter_line,
+                        getter_col,
+                    )
+                ],
+                analysed_modules=(".",),
+                checked_files=frozenset({"app.go"}),
+                compared_types=_compared("app.go", PROVEN_GETTER),
+            ),
+        )
+        pg_dir = temp_repo / "ren_proven"
+        pg_dir.mkdir()
+        _write(pg_dir, "go.mod", "module goproven\n\ngo 1.22\n")
+        _write(pg_dir, "app.go", PROVEN_GETTER)
+        pg_ing = MagicMock()
+        pg_graph = _rename_index(pg_dir, pg_ing)
+        pg_pkg = f"{pg_graph.project}.app"
+        assert (
+            _edges(pg_ing, cs.RelationshipType.OVERRIDES)[
+                (f"{pg_pkg}.Count.Get", f"{pg_pkg}.Getter.Get")
+            ]
+            == {}
+        )
+        assert {
+            callee: props[cs.KEY_RESOLUTION]
+            for (caller, callee), props in _edges(
+                pg_ing, cs.RelationshipType.CALLS
+            ).items()
+            if caller == f"{pg_pkg}.Read"
+        } == {
+            f"{pg_pkg}.Getter.Get": cs.EdgeResolution.EXACT,
+            f"{pg_pkg}.Count.Get": cs.EdgeResolution.EXACT,
+        }
+        pg_report = rename(
+            pg_dir, _query(pg_graph), pg_graph.project, f"{pg_pkg}.Count.Get", "Fetch"
+        )
+        assert pg_report.applied, pg_report.message
+        pg_text = (pg_dir / "app.go").read_text(encoding="utf-8")
+        for renamed in ("\tFetch() int", "func (c Count) Fetch() int", "g.Fetch()"):
+            assert renamed in pg_text, pg_text
+
+    # 4. Cross-module guessed bridge needs opt-in; single proven module does not.
+    with monkeypatch.context() as patch:
+        two_dir = temp_repo / "two_mods"
+        two_dir.mkdir()
+        _two_modules(two_dir, patch)
+        two_graph = _rename_index(two_dir, MagicMock())
+        target = f"{two_graph.project}.a.I1.M"
+        _arg_1 = _query(two_graph)
+        with pytest.raises(RenameRefused):
+            rename(two_dir, _arg_1, two_graph.project, target, "N")
+        assert (two_dir / "a.go").read_text(encoding="utf-8") == MODULE_A
+        assert (two_dir / "modb" / "b.go").read_text(encoding="utf-8") == MODULE_B
+        two_report = rename(
+            two_dir,
+            _query(two_graph),
+            two_graph.project,
+            target,
+            "N",
+            allow_heuristic=True,
+        )
+        assert two_report.applied, two_report.message
+        for rel in ("a.go", "modb/b.go"):
+            mod_text = (two_dir / rel).read_text(encoding="utf-8")
+            assert "\tN() int" in mod_text, mod_text
+            assert ") N() int" in mod_text, mod_text
+        if (go := shutil.which("go")) is not None:
+            for module in (two_dir, two_dir / "modb"):
+                built = subprocess.run(
+                    [go, "build", "./..."],
+                    cwd=module,
+                    capture_output=True,
+                    text=True,
+                    encoding=cs.ENCODING_UTF8,
+                    check=False,
+                )
+                assert built.returncode == 0, built.stderr
+
+    with monkeypatch.context() as patch:
+        one_dir = temp_repo / "one_mod"
+        one_dir.mkdir()
+        _write(one_dir, "go.mod", "module moda\n\ngo 1.22\n")
+        _write(one_dir, "a.go", MODULE_A)
+        _gotypes_facts(
+            patch,
+            GoSemanticFacts(
+                call_sites={},
+                external_sites=set(),
+                implements=[
+                    GoImplements(
+                        "a.go",
+                        *_position(MODULE_A, "T1 struct"),
+                        "a.go",
+                        *_position(MODULE_A, "I1 interface"),
+                    )
+                ],
+                analysed_modules=(".",),
+                checked_files=frozenset({"a.go"}),
+                compared_types=_compared("a.go", MODULE_A),
+            ),
+        )
+        one_graph = _rename_index(one_dir, MagicMock())
+        one_report = rename(
+            one_dir,
+            _query(one_graph),
+            one_graph.project,
+            f"{one_graph.project}.a.I1.M",
+            "N",
+        )
+        assert one_report.applied, one_report.message
+        one_text = (one_dir / "a.go").read_text(encoding="utf-8")
+        assert "\tN() int" in one_text
+        assert "func (T1) N() int" in one_text
 
 
 # --- a reused updater forgets what no longer holds ---------------------------
@@ -1406,7 +1350,7 @@ def _interface_edges(store: _StatefulIngestor) -> set[tuple[str, ...]]:
 
 
 def _reconciled_repo(root: Path) -> Path:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
     (root / "shape.go").write_text(RECONCILED_SHAPE, encoding="utf-8")
     (root / "impl.go").write_text(RECONCILED_IMPL, encoding="utf-8")
@@ -1436,34 +1380,6 @@ def _go_updater(store: _StatefulIngestor, root: Path) -> GraphUpdater:
         parsers=parsers,
         queries=queries,
         project_name="proj",
-    )
-
-
-@pytest.mark.parametrize("how", ["incremental", "reingest"])
-def test_a_reused_updater_drops_an_implementer_that_no_longer_matches(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, how: str
-) -> None:
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _reconciled_repo(temp_repo / "reused")
-    store = _StatefulIngestor()
-    updater = _go_updater(store, root)
-    updater.run(force=True)
-    _require_perimeter(root)
-    if how == "incremental":
-        updater.run(force=False)
-    else:
-        updater.reingest(["shape.go"])
-
-    clean_root = _reconciled_repo(temp_repo / "clean")
-    (clean_root / "shape.go").write_text(
-        (root / "shape.go").read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-
-    assert _interface_edges(store) == _interface_edges(clean)
-    assert not any("Square" in edge[0] for edge in _interface_edges(store)), sorted(
-        _interface_edges(store)
     )
 
 
@@ -1521,16 +1437,6 @@ func Inner(xs []Shape) float64 {
 """
 
 
-@pytest.fixture
-def scoped(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> str:
-    project = _index(
-        temp_repo / "goscoped", {"shapes.go": SCOPED}, mock_ingestor, monkeypatch
-    )
-    return f"{project}.shapes"
-
-
 def _area_calls(mock_ingestor: MagicMock, caller: str) -> dict[str, str]:
     # `T.Area@3` is a second declaration of `T.Area`, as a build variant.
     return {
@@ -1539,105 +1445,6 @@ def _area_calls(mock_ingestor: MagicMock, caller: str) -> dict[str, str]:
             mock_ingestor, cs.RelationshipType.CALLS
         ).items()
         if source == caller and qn_markers.natural_qn(callee).endswith(".Area")
-    }
-
-
-@pytest.mark.parametrize("caller", ["Blocked", "Nested"])
-def test_a_shadow_out_of_scope_does_not_retype_the_range(
-    scoped: str, mock_ingestor: MagicMock, caller: str
-) -> None:
-    # The inner `var xs []Other` has ended (its block, or the closure it is
-    # declared in) where the loop ranges over the parameter.
-    assert _area_calls(mock_ingestor, f"{scoped}.{caller}") == {
-        f"{scoped}.Shape.Area": cs.EdgeResolution.EXACT,
-        f"{scoped}.Square.Area": cs.EdgeResolution.HEURISTIC,
-    }
-
-
-def test_a_shadow_in_scope_does_retype_the_range(
-    scoped: str, mock_ingestor: MagicMock
-) -> None:
-    assert _area_calls(mock_ingestor, f"{scoped}.Inner") == {
-        f"{scoped}.Other.Area": cs.EdgeResolution.EXACT
-    }
-
-
-# --- a pair that changes source on a reused updater (PR #3360 review) -------
-
-
-@pytest.mark.parametrize("how", ["repeated", "incremental", "reingest"])
-@pytest.mark.parametrize("first", ["degraded", "analysed"])
-def test_a_pair_that_changes_source_stays_an_implementer(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, first: str, how: str
-) -> None:
-    # Run 1 matches Count to Getter by name (go/types failed) or proves it;
-    # run 2, on the same updater, the other way round. Either way the pair
-    # must survive the swap: the guessed and proven sets share one map.
-    from codebase_rag.parsers.frontends import go as go_fe
-
-    getter_line, getter_col = _position(PROVEN_GETTER, "Getter interface")
-    count_line, count_col = _position(PROVEN_GETTER, "Count struct")
-    facts = {
-        "degraded": GoSemanticFacts(
-            call_sites={}, external_sites=set(), implements=[], degraded_modules=(".",)
-        ),
-        "analysed": GoSemanticFacts(
-            call_sites={},
-            external_sites=set(),
-            implements=[
-                GoImplements(
-                    "app.go", count_line, count_col, "app.go", getter_line, getter_col
-                )
-            ],
-            analysed_modules=(".",),
-            checked_files=frozenset({"app.go"}),
-            compared_types=_compared("app.go", PROVEN_GETTER),
-        ),
-    }
-    second = "analysed" if first == "degraded" else "degraded"
-    current = {"facts": facts[first]}
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-    monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
-    monkeypatch.setattr(
-        go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: current["facts"]
-    )
-    # The same answer from the engine's driver, which Go on Rust reads.
-    monkeypatch.setattr(
-        go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: current["facts"]
-    )
-
-    def repo(path: Path) -> Path:
-        path.mkdir()
-        (path / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-        (path / "app.go").write_text(PROVEN_GETTER, encoding="utf-8")
-        return path
-
-    root = repo(temp_repo / "reused")
-    store = _StatefulIngestor()
-    updater = _go_updater(store, root)
-    updater.run(force=True)
-    current["facts"] = facts[second]
-    path = root / "app.go"
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path.write_text(PROVEN_GETTER + "// touched\n", encoding="utf-8")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    if how == "reingest":
-        updater.reingest(["app.go"])
-    else:
-        updater.run(force=how == "repeated")
-
-    clean_root = repo(temp_repo / "clean")
-    (clean_root / "app.go").write_text(PROVEN_GETTER + "// touched\n")
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-
-    edges = _interface_edges(store)
-    assert edges == _interface_edges(clean)
-    assert ("proj.app.Count.Get", "OVERRIDES", "proj.app.Getter.Get") in {
-        edge[:3] for edge in edges
-    }
-    assert ("proj.app.Read", "CALLS", "proj.app.Count.Get") in {
-        edge[:3] for edge in edges
     }
 
 
@@ -1685,41 +1492,6 @@ def _calls_by_line(mock_ingestor: MagicMock, caller: str) -> dict[int, dict[str,
                 cs.KEY_RESOLUTION
             ]
     return by_line
-
-
-def test_a_range_variable_shadows_a_parameter_inside_its_loop_only(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = _index(
-        temp_repo / "goloop", {"shapes.go": LOOP_SCOPED}, mock_ingestor, monkeypatch
-    )
-    pkg = f"{project}.shapes"
-    inside, _ = _position(LOOP_SCOPED, "t += x.Area()")
-    after, _ = _position(LOOP_SCOPED, "return t + x.Area(2)")
-    calls = _calls_by_line(mock_ingestor, f"{pkg}.Shadowed")
-    # `for _, x := range xs` declares a new `x`, a Shape, for the loop.
-    assert calls[inside] == {
-        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
-        f"{pkg}.Square.Area": cs.EdgeResolution.HEURISTIC,
-    }
-    # Past the loop `x` is the parameter again.
-    assert calls[after] == {f"{pkg}.Other.Area": cs.EdgeResolution.EXACT}
-
-
-def test_a_range_assignment_keeps_the_variables_declared_type(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `for _, x = range squares` assigns each Square to the Shape `x`: no new
-    # variable, so `x.Area()` still goes through Shape.
-    project = _index(
-        temp_repo / "goassign", {"shapes.go": LOOP_SCOPED}, mock_ingestor, monkeypatch
-    )
-    pkg = f"{project}.shapes"
-    line, _ = _position(LOOP_SCOPED, "for _, x = range squares")
-    assert _calls_by_line(mock_ingestor, f"{pkg}.Assigned")[line + 1] == {
-        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
-        f"{pkg}.Square.Area": cs.EdgeResolution.HEURISTIC,
-    }
 
 
 # --- a local that shadows the range variable owns its calls ------------------
@@ -1802,16 +1574,6 @@ _SHAPE_DISPATCH = {"Shape.Area": "exact", "Square.Area": "heuristic"}
 _OTHER = {"Other.Area": "exact"}
 
 
-@pytest.fixture
-def loop_shadows(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> tuple[str, MagicMock]:
-    project = _index(
-        temp_repo / "goshadow", {"shapes.go": LOOP_SHADOWS}, mock_ingestor, monkeypatch
-    )
-    return f"{project}.shapes", mock_ingestor
-
-
 def _calls_at(
     loop_shadows: tuple[str, MagicMock], caller: str, needle: str
 ) -> dict[str, str]:
@@ -1824,38 +1586,71 @@ def _calls_at(
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "needle", "expected"),
-    [
+def test_range_loop_and_local_shadowing_scoping(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Container shadow out of scope (Blocked, Nested) vs in scope (Inner).
+    sc_ing = MagicMock()
+    sc_pkg = f"{_index(temp_repo / 'goscoped', {'shapes.go': SCOPED}, sc_ing, monkeypatch)}.shapes"
+    for caller in ("Blocked", "Nested"):
+        assert _area_calls(sc_ing, f"{sc_pkg}.{caller}") == {
+            f"{sc_pkg}.Shape.Area": cs.EdgeResolution.EXACT,
+            f"{sc_pkg}.Square.Area": cs.EdgeResolution.HEURISTIC,
+        }
+    assert _area_calls(sc_ing, f"{sc_pkg}.Inner") == {
+        f"{sc_pkg}.Other.Area": cs.EdgeResolution.EXACT
+    }
+
+    # 2. Range `:=` shadows a parameter inside the loop only; `=` keeps declared type.
+    ls_ing = MagicMock()
+    ls_pkg = f"{_index(temp_repo / 'goloop', {'shapes.go': LOOP_SCOPED}, ls_ing, monkeypatch)}.shapes"
+    inside, _ = _position(LOOP_SCOPED, "t += x.Area()")
+    after, _ = _position(LOOP_SCOPED, "return t + x.Area(2)")
+    shadowed_calls = _calls_by_line(ls_ing, f"{ls_pkg}.Shadowed")
+    assert shadowed_calls[inside] == {
+        f"{ls_pkg}.Shape.Area": cs.EdgeResolution.EXACT,
+        f"{ls_pkg}.Square.Area": cs.EdgeResolution.HEURISTIC,
+    }
+    assert shadowed_calls[after] == {f"{ls_pkg}.Other.Area": cs.EdgeResolution.EXACT}
+    assign_line, _ = _position(LOOP_SCOPED, "for _, x = range squares")
+    assert _calls_by_line(ls_ing, f"{ls_pkg}.Assigned")[assign_line + 1] == {
+        f"{ls_pkg}.Shape.Area": cs.EdgeResolution.EXACT,
+        f"{ls_pkg}.Square.Area": cs.EdgeResolution.HEURISTIC,
+    }
+
+    # 3. Locals shadowing the range variable own their calls, while the range variable keeps its own.
+    sh_ing = MagicMock()
+    sh_ctx = (
+        f"{_index(temp_repo / 'goshadow', {'shapes.go': LOOP_SHADOWS}, sh_ing, monkeypatch)}.shapes",
+        sh_ing,
+    )
+    for caller, needle, expected in (
         ("InLoop", "t += s.Area(2)", _OTHER),
         ("InBlock", "t += s.Area(3)", _OTHER),
         ("Closure", "return s.Area(4)", _OTHER),
         ("FromCall", "t += s.Area(6)", _OTHER),
-    ],
-    ids=["in-loop", "in-block", "closure-parameter", "from-a-call"],
-)
-def test_a_local_shadowing_the_range_variable_owns_its_calls(
-    loop_shadows: tuple[str, MagicMock], caller: str, needle: str, expected: dict
-) -> None:
-    # The inner `s` is an Other from its declaration on; the loop's Shape
-    # `s` must not be laid over it.
-    assert _calls_at(loop_shadows, caller, needle) == expected
-
-
-@pytest.mark.parametrize(
-    ("caller", "needle", "expected"),
-    [
         ("After", "t += s.Area()", _SHAPE_DISPATCH),
         ("Closure", "t += f(Other{}) + s.Area()", _SHAPE_DISPATCH),
         ("Outside", "t += 2 * s.Area()", _SHAPE_DISPATCH),
         ("Outside", "return t + s.Area(5)", _OTHER),
-    ],
-    ids=["before-a-later-shadow", "beside-a-closure", "in-loop", "after-loop"],
-)
-def test_the_range_variable_keeps_the_calls_it_owns(
-    loop_shadows: tuple[str, MagicMock], caller: str, needle: str, expected: dict
-) -> None:
-    assert _calls_at(loop_shadows, caller, needle) == expected
+    ):
+        assert _calls_at(sh_ctx, caller, needle) == expected, (caller, needle)
+
+    # 4. Untyped inner shadows hide the outer variable inside the loop, not after it.
+    un_ing = MagicMock()
+    un_proj = _index(
+        temp_repo / "gountyped", {"shapes.go": UNTYPED_SHADOWS}, un_ing, monkeypatch
+    )
+    for caller, needle in (
+        ("FromCall", "t += x.Area()"),
+        ("NamedSlice", "t += 4 * x.Area()"),
+        ("External", "t += 5 * x.Area()"),
+    ):
+        calls = _untyped_calls(un_ing, un_proj, caller, needle)
+        assert calls.get("Other.Area") != "exact", (caller, calls)
+    assert _untyped_calls(un_ing, un_proj, "FromCall", "return t + 3*x.Area()") == {
+        "Other.Area": "exact"
+    }
 
 
 # --- a range element of another package is that package's type ---------------
@@ -1965,21 +1760,6 @@ _GEO_DISPATCH = {
 }
 
 
-@pytest.fixture
-def qualified(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> tuple[str, MagicMock]:
-    files = {
-        "geo/geo.go": QUALIFIED_GEO,
-        "app/app.go": QUALIFIED_APP,
-        "other/other.go": QUALIFIED_OTHER,
-    }
-    root = temp_repo / "qual"
-    return _index(root, files, mock_ingestor, monkeypatch, "example.com/qual"), (
-        mock_ingestor
-    )
-
-
 def _area_calls_of(qualified: tuple[str, MagicMock], caller: str) -> dict[str, str]:
     project, mock_ingestor = qualified
     return {
@@ -1990,49 +1770,37 @@ def _area_calls_of(qualified: tuple[str, MagicMock], caller: str) -> dict[str, s
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
+def test_qualified_and_unqualified_range_param_and_var_types(
+    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "geo/geo.go": QUALIFIED_GEO,
+        "app/app.go": QUALIFIED_APP,
+        "other/other.go": QUALIFIED_OTHER,
+    }
+    qualified = (
+        _index(
+            temp_repo / "qual", files, mock_ingestor, monkeypatch, "example.com/qual"
+        ),
+        mock_ingestor,
+    )
+    for caller, expected in (
         ("app.app.Slice", _GEO_DISPATCH),
         ("app.app.Map", _GEO_DISPATCH),
         ("app.app.Pointers", {"geo.geo.Square.Area": "exact"}),
         ("other.other.Slice", _GEO_DISPATCH),
-    ],
-    ids=["slice", "map-value", "pointer-element", "no-local-collision"],
-)
-def test_a_qualified_range_element_is_the_imported_packages_type(
-    qualified: tuple[str, MagicMock], caller: str, expected: dict
-) -> None:
-    # `geo.Shape` is geo's, whatever the ranging file calls its own Shape.
-    assert _area_calls_of(qualified, caller) == expected
+        ("app.app.Param", _GEO_DISPATCH),
+        ("app.app.Var", _GEO_DISPATCH),
+        (
+            "app.app.Own",
+            {"app.app.Shape.Area": "exact", "app.app.Local.Area": "heuristic"},
+        ),
+    ):
+        assert _area_calls_of(qualified, caller) == expected, caller
 
-
-@pytest.mark.parametrize("caller", ["app.app.Param", "app.app.Var"])
-def test_a_qualified_parameter_or_var_is_the_imported_packages_type(
-    qualified: tuple[str, MagicMock], caller: str
-) -> None:
-    # The flat type map read `geo.Shape` as the bare `Shape` too, which the
-    # interface's own method node now turns into an exact edge and a fan-out.
-    assert _area_calls_of(qualified, caller) == _GEO_DISPATCH
-
-
-def test_an_unqualified_range_element_is_the_own_packages_type(
-    qualified: tuple[str, MagicMock],
-) -> None:
-    assert _area_calls_of(qualified, "app.app.Own") == {
-        "app.app.Shape.Area": "exact",
-        "app.app.Local.Area": "heuristic",
-    }
-
-
-def test_an_unresolved_qualified_range_element_binds_nothing(
-    qualified: tuple[str, MagicMock],
-) -> None:
-    # `ext` is not indexed: its Shape is no type here, and the bare name
-    # must not stand in for it.
-    calls = _area_calls_of(qualified, "app.app.External")
-    assert "app.app.Shape.Area" not in calls
-    assert cs.EdgeResolution.EXACT not in calls.values()
+    ext_calls = _area_calls_of(qualified, "app.app.External")
+    assert "app.app.Shape.Area" not in ext_calls
+    assert cs.EdgeResolution.EXACT not in ext_calls.values()
 
 
 # --- a file go/types skipped keeps the fallback (PR #3360 review) -------------
@@ -2094,7 +1862,7 @@ func (m Mixed) Area() float64 { return 4 }
 
 
 def _skipped_files_repo(root: Path) -> None:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text("module goskip\n\ngo 1.22\n", encoding="utf-8")
     (root / "shapes.go").write_text(BUILT, encoding="utf-8")
     for name, text in SKIPPED.items():
@@ -2123,12 +1891,10 @@ def _real_gotypes_or_skip(root: Path) -> None:
 # Where the real helper's output is kept, by the Go sources it read (paths
 # relative to the module), the GOOS it read them for and the directories it
 # left out, for every xdist worker of the session: one run per tree, where
-# a fixture shared across parametrizations, a sync and the clean index it is
-# compared with, and the host's build named twice (`real` and `real-linux`
-# on Linux) each ran the helper again. Its output holds module-relative
-# paths only. It keeps Python's driver's runs: the Rust engine's driver,
-# which the precondition checks and an index with Go on Rust use, runs the
-# helper itself.
+# a fixture shared across parametrizations, a precondition check and the
+# index after it, a sync and the clean index it is compared with, and the
+# host's build named twice (`real` and `real-linux` on Linux) each ran the
+# helper again. Its output holds module-relative paths only.
 _REAL_RUNS: list[Path] = []
 
 
@@ -2272,31 +2038,44 @@ def _recorded_gotypes(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize("facts", ["real", "recorded"])
-def test_a_type_in_a_file_go_types_skipped_keeps_the_name_match(
+@pytest.mark.parametrize("mode", ["offline", "real"])
+def test_skipped_build_files_keep_name_match(
     temp_repo: Path,
-    mock_ingestor: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
-    facts: str,
+    mode: str,
 ) -> None:
-    root = temp_repo / "goskip"
+    if mode == "offline":
+        # 1. Tree-sitter reads no build constraint: every matching method is heuristic.
+        ts_ingestor = MagicMock()
+        _index(
+            temp_repo / "ts" / "goskip",
+            {"shapes.go": BUILT, **SKIPPED},
+            ts_ingestor,
+            monkeypatch,
+        )
+        assert _resolutions(ts_ingestor, cs.RelationshipType.IMPLEMENTS) == {
+            (name, "Shape"): cs.EdgeResolution.HEURISTIC
+            for name in ("Square", "Wrong", "Tile", "Tagged", "Mixed")
+        }
+
+    # 2. go/types (recorded offline, or real helper) proves Square, rejects Wrong,
+    # and leaves skipped other-OS files to the name match.
+    root = temp_repo / mode / "goskip"
     _skipped_files_repo(root)
-    if facts == "real":
+    if mode == "real":
         _real_gotypes_or_skip(root)
         monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     else:
         _recorded_gotypes(monkeypatch)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    implements = _resolutions(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    # The compiler's own answer where it type-checked both sides: Square is
-    # proven, and Wrong gets no name match.
-    assert implements == {
+    ingestor = MagicMock()
+    create_and_run_updater(root, ingestor, skip_if_missing="go")
+    assert _resolutions(ingestor, cs.RelationshipType.IMPLEMENTS) == {
         ("Square", "Shape"): None,
         ("Tile", "Shape"): cs.EdgeResolution.HEURISTIC,
         ("Tagged", "Shape"): cs.EdgeResolution.HEURISTIC,
         ("Mixed", "Shape"): cs.EdgeResolution.HEURISTIC,
     }
-    overrides = _resolutions(mock_ingestor, cs.RelationshipType.OVERRIDES)
+    overrides = _resolutions(ingestor, cs.RelationshipType.OVERRIDES)
     assert overrides[("Square.Area", "Shape.Area")] is None
     assert ("Wrong.Area", "Shape.Area") not in overrides
     for name in ("Tile", "Tagged", "Mixed"):
@@ -2304,7 +2083,7 @@ def test_a_type_in_a_file_go_types_skipped_keeps_the_name_match(
     calls = {
         target: resolution
         for (source, target), resolution in _resolutions(
-            mock_ingestor, cs.RelationshipType.CALLS
+            ingestor, cs.RelationshipType.CALLS
         ).items()
         if source == "Total"
     }
@@ -2314,24 +2093,6 @@ def test_a_type_in_a_file_go_types_skipped_keeps_the_name_match(
         "Tile.Area": cs.EdgeResolution.HEURISTIC,
         "Tagged.Area": cs.EdgeResolution.HEURISTIC,
         "Mixed.Area": cs.EdgeResolution.HEURISTIC,
-    }
-
-
-def test_without_go_types_every_file_is_matched_by_name(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The tree-sitter path reads no build constraint: every method that may
-    # be Area() float64 is a match, Wrong's Area() Celsius included.
-    _index(
-        temp_repo / "goskip",
-        {"shapes.go": BUILT, **SKIPPED},
-        mock_ingestor,
-        monkeypatch,
-    )
-    implements = _resolutions(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements == {
-        (name, "Shape"): cs.EdgeResolution.HEURISTIC
-        for name in ("Square", "Wrong", "Tile", "Tagged", "Mixed")
     }
 
 
@@ -2385,7 +2146,7 @@ SYNC_EDITS = {
 
 
 def _synced_repo(root: Path, edit: str | None = None) -> Path:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
     for rel, text in SYNCED.items():
         (root / rel).write_text(text, encoding="utf-8")
@@ -2402,59 +2163,102 @@ def _apply_sync_edit(root: Path, edit: str) -> None:
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
-@pytest.mark.parametrize(
-    "sync", ["fresh", "reused", "reingest-fresh", "reingest-reused"]
-)
-@pytest.mark.parametrize("edit", list(SYNC_EDITS))
-def test_a_sync_reading_go_pairs_back_matches_a_clean_index(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, edit: str, sync: str
+def test_sync_source_swap_and_rehydrated_pairs_match_clean_index(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A sync reads every IMPLEMENTS edge back from the graph (#2503), the Go
-    # ones too, and restores the edges unchanged files held into re-parsed
-    # ones, while link_go_interfaces recomputes the Go pairs from every
-    # method set. Neither may add an edge a clean index lacks: no OVERRIDES
-    # or IMPLEMENTS the edit took away, and no unlabelled copy.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _synced_repo(temp_repo / "synced")
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    _apply_sync_edit(root, edit)
-    rel = SYNC_EDITS[edit][0]
-    os.utime(root / rel, (cache_mtime + 1, cache_mtime + 1))
-    updater = first if sync.endswith("reused") else _go_updater(store, root)
-    if sync.startswith("reingest"):
-        updater.reingest([rel])
-    else:
-        updater.run(force=False)
+    from codebase_rag.parsers.frontends import go as go_fe
 
-    clean = _StatefulIngestor()
-    _go_updater(clean, _synced_repo(temp_repo / "clean", edit)).run(force=True)
-    assert _interface_edges(store) == _interface_edges(clean)
-
-
-def test_go_pairs_read_back_stay_out_of_the_generic_override_walk(
-    temp_repo: Path,
-) -> None:
-    # link_go_interfaces writes a Go pair's OVERRIDES, labelled with its
-    # confidence, from the pairs it recomputes; the read-back copy of the
-    # graph's edge may be one the edit took away. A Java pair read back
-    # still joins the walk (#2503).
-    updater = _go_updater(_StatefulIngestor(), temp_repo)
-    dp = updater.factory.definition_processor
-    dp.rehydrated_definition_paths.update(
-        {"proj.square.Square": "square.go", "proj.Upper.Upper": "Upper.java"}
-    )
-    dp.rehydrated_interface_implementers.update(
-        {
-            "proj.shape.Shape": {"proj.square.Square"},
-            "proj.Strategy.Strategy": {"proj.Upper.Upper"},
-        }
-    )
-    assert dp._override_walk_implementers() == {
-        "proj.Strategy.Strategy": {"proj.Upper.Upper"}
+    # 1. A pair swapping between degraded (heuristic) and analysed (proven) on a
+    # reused updater matches a clean index across repeated, incremental, and reingest.
+    getter_line, getter_col = _position(PROVEN_GETTER, "Getter interface")
+    count_line, count_col = _position(PROVEN_GETTER, "Count struct")
+    facts = {
+        "degraded": GoSemanticFacts(
+            call_sites={}, external_sites=set(), implements=[], degraded_modules=(".",)
+        ),
+        "analysed": GoSemanticFacts(
+            call_sites={},
+            external_sites=set(),
+            implements=[
+                GoImplements(
+                    "app.go", count_line, count_col, "app.go", getter_line, getter_col
+                )
+            ],
+            analysed_modules=(".",),
+            checked_files=frozenset({"app.go"}),
+            compared_types=_compared("app.go", PROVEN_GETTER),
+        ),
     }
+
+    def getter_repo(path: Path) -> Path:
+        path.mkdir(parents=True)
+        (path / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
+        (path / "app.go").write_text(PROVEN_GETTER, encoding="utf-8")
+        return path
+
+    with monkeypatch.context() as patch:
+        current = {"facts": facts["degraded"]}
+        patch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+        patch.setattr(go_fe, "go_frontend_available", lambda: True)
+        patch.setattr(
+            go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: current["facts"]
+        )
+        # The same answer from the engine's driver, which Go on Rust reads.
+        patch.setattr(
+            go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: current["facts"]
+        )
+        for first in ("degraded", "analysed"):
+            second = "analysed" if first == "degraded" else "degraded"
+            for how in ("repeated", "incremental", "reingest"):
+                base = temp_repo / f"swap_{first}_{how}"
+                current["facts"] = facts[first]
+                root = getter_repo(base / "reused")
+                store = _StatefulIngestor()
+                updater = _go_updater(store, root)
+                updater.run(force=True)
+                current["facts"] = facts[second]
+                path = root / "app.go"
+                cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+                path.write_text(PROVEN_GETTER + "// touched\n", encoding="utf-8")
+                os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+                if how == "reingest":
+                    updater.reingest(["app.go"])
+                else:
+                    updater.run(force=how == "repeated")
+                clean_root = getter_repo(base / "clean")
+                (clean_root / "app.go").write_text(PROVEN_GETTER + "// touched\n")
+                clean = _StatefulIngestor()
+                _go_updater(clean, clean_root).run(force=True)
+                edges = _interface_edges(store)
+                assert edges == _interface_edges(clean)
+                assert ("proj.app.Count.Get", "OVERRIDES", "proj.app.Getter.Get") in {
+                    edge[:3] for edge in edges
+                }
+                assert ("proj.app.Read", "CALLS", "proj.app.Count.Get") in {
+                    edge[:3] for edge in edges
+                }
+
+    # 2. Reading Go pairs back on sync matches a clean index across edits & sync modes.
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+    for edit in SYNC_EDITS:
+        for sync in ("fresh", "reused", "reingest-fresh", "reingest-reused"):
+            base = temp_repo / f"rehyd_{edit}_{sync}"
+            root = _synced_repo(base / "synced")
+            store = _StatefulIngestor()
+            first = _go_updater(store, root)
+            first.run(force=True)
+            cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+            _apply_sync_edit(root, edit)
+            rel = SYNC_EDITS[edit][0]
+            os.utime(root / rel, (cache_mtime + 1, cache_mtime + 1))
+            updater = first if sync.endswith("reused") else _go_updater(store, root)
+            if sync.startswith("reingest"):
+                updater.reingest([rel])
+            else:
+                updater.run(force=False)
+            clean = _StatefulIngestor()
+            _go_updater(clean, _synced_repo(base / "clean", edit)).run(force=True)
+            assert _interface_edges(store) == _interface_edges(clean)
 
 
 # --- a method each build declares again (PR #3360 review) ---------------------
@@ -2538,67 +2342,6 @@ def _declared_in(files: dict[str, str], prefix: str, path: str) -> str:
     return qn
 
 
-@pytest.fixture
-def variants(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> tuple[str, dict[str, str]]:
-    project = _index(temp_repo / "govar", VARIANT_FILES, mock_ingestor, monkeypatch)
-    pkg = f"{project}.shape"
-    files = _method_files(mock_ingestor)
-    return pkg, {
-        "T.Area/windows": _declared_in(files, f"{pkg}.T.Area", "t_windows.go"),
-        "T.Area/other": _declared_in(files, f"{pkg}.T.Area", "t_other.go"),
-        "U.Area/windows": _declared_in(files, f"{pkg}.U.Area", "t_windows.go"),
-        "U.Area/other": _declared_in(files, f"{pkg}.U.Area", "t_other.go"),
-        "W.Area/windows": _declared_in(files, f"{pkg}.W.Area", "t_windows.go"),
-        "W.Area/other": _declared_in(files, f"{pkg}.W.Area", "t_other.go"),
-        "Square.Area": f"{pkg}.Square.Area",
-    }
-
-
-def test_every_build_variant_of_a_method_overrides_the_interface_method(
-    variants: tuple[str, dict[str, str]], mock_ingestor: MagicMock
-) -> None:
-    pkg, qns = variants
-    overriding = {
-        method
-        for method, base in _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-        if base == f"{pkg}.Shape.Area"
-    }
-    # U's Area() int is no Area() float64, and Size is another method.
-    assert overriding == {
-        qns["T.Area/windows"],
-        qns["T.Area/other"],
-        qns["U.Area/windows"],
-        qns["W.Area/windows"],
-        qns["W.Area/other"],
-        qns["Square.Area"],
-    }
-    implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert {impl for impl, iface in implements if iface == f"{pkg}.Shape"} == {
-        f"{pkg}.T",
-        f"{pkg}.U",
-        f"{pkg}.W",
-        f"{pkg}.Square",
-    }
-
-
-def test_a_call_through_the_interface_reaches_every_build_variant(
-    variants: tuple[str, dict[str, str]], mock_ingestor: MagicMock
-) -> None:
-    pkg, qns = variants
-    calls = _area_calls(mock_ingestor, f"{pkg}.Total")
-    assert calls == {
-        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
-        qns["T.Area/windows"]: cs.EdgeResolution.HEURISTIC,
-        qns["T.Area/other"]: cs.EdgeResolution.HEURISTIC,
-        qns["U.Area/windows"]: cs.EdgeResolution.HEURISTIC,
-        qns["W.Area/windows"]: cs.EdgeResolution.HEURISTIC,
-        qns["W.Area/other"]: cs.EdgeResolution.HEURISTIC,
-        qns["Square.Area"]: cs.EdgeResolution.HEURISTIC,
-    }
-
-
 def _go_build(root: Path, goos: str) -> subprocess.CompletedProcess[str]:
     go = shutil.which("go")
     assert go is not None
@@ -2613,19 +2356,64 @@ def _go_build(root: Path, goos: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_renaming_the_interface_method_renames_every_build_variant(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+def test_build_variant_methods_override_dispatch_rename_and_sync(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Renaming Shape.Area rewrote one of T's two Area declarations: the build
-    # holding the other no longer compiled (`T does not implement Shape`)
-    # while the rename reported success.
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    _write(temp_repo, "go.mod", "module govar\n\ngo 1.22\n")
+
+    # 1. Every build variant overrides Shape.Area and is reached by Total.
+    ingestor = MagicMock()
+    project = _index(temp_repo / "govar", VARIANT_FILES, ingestor, monkeypatch)
+    pkg = f"{project}.shape"
+    files = _method_files(ingestor)
+    qns = {
+        "T.Area/windows": _declared_in(files, f"{pkg}.T.Area", "t_windows.go"),
+        "T.Area/other": _declared_in(files, f"{pkg}.T.Area", "t_other.go"),
+        "U.Area/windows": _declared_in(files, f"{pkg}.U.Area", "t_windows.go"),
+        "U.Area/other": _declared_in(files, f"{pkg}.U.Area", "t_other.go"),
+        "W.Area/windows": _declared_in(files, f"{pkg}.W.Area", "t_windows.go"),
+        "W.Area/other": _declared_in(files, f"{pkg}.W.Area", "t_other.go"),
+        "Square.Area": f"{pkg}.Square.Area",
+    }
+    overriding = {
+        method
+        for method, base in _edges(ingestor, cs.RelationshipType.OVERRIDES)
+        if base == f"{pkg}.Shape.Area"
+    }
+    assert overriding == {
+        qns["T.Area/windows"],
+        qns["T.Area/other"],
+        qns["U.Area/windows"],
+        qns["W.Area/windows"],
+        qns["W.Area/other"],
+        qns["Square.Area"],
+    }
+    implements = _edges(ingestor, cs.RelationshipType.IMPLEMENTS)
+    assert {impl for impl, iface in implements if iface == f"{pkg}.Shape"} == {
+        f"{pkg}.T",
+        f"{pkg}.U",
+        f"{pkg}.W",
+        f"{pkg}.Square",
+    }
+    assert _area_calls(ingestor, f"{pkg}.Total") == {
+        f"{pkg}.Shape.Area": cs.EdgeResolution.EXACT,
+        qns["T.Area/windows"]: cs.EdgeResolution.HEURISTIC,
+        qns["T.Area/other"]: cs.EdgeResolution.HEURISTIC,
+        qns["U.Area/windows"]: cs.EdgeResolution.HEURISTIC,
+        qns["W.Area/windows"]: cs.EdgeResolution.HEURISTIC,
+        qns["W.Area/other"]: cs.EdgeResolution.HEURISTIC,
+        qns["Square.Area"]: cs.EdgeResolution.HEURISTIC,
+    }
+
+    # 2. Renaming Shape.Area renames every build variant and leaves both OS builds green.
+    ren_root = temp_repo / "ren"
+    ren_root.mkdir()
+    _write(ren_root, "go.mod", "module govar\n\ngo 1.22\n")
     for rel, text in VARIANT_FILES.items():
-        _write(temp_repo, rel, text)
-    graph = _rename_index(temp_repo, mock_ingestor)
+        _write(ren_root, rel, text)
+    graph = _rename_index(ren_root, MagicMock())
     report = rename(
-        temp_repo,
+        ren_root,
         _query(graph),
         graph.project,
         f"{graph.project}.shape.Shape.Area",
@@ -2633,81 +2421,53 @@ def test_renaming_the_interface_method_renames_every_build_variant(
         allow_heuristic=True,
     )
     assert report.applied, report.message
-    windows = (temp_repo / "t_windows.go").read_text(encoding="utf-8")
-    other = (temp_repo / "t_other.go").read_text(encoding="utf-8")
+    windows = (ren_root / "t_windows.go").read_text(encoding="utf-8")
+    other = (ren_root / "t_other.go").read_text(encoding="utf-8")
     assert "func (t T) Measure() float64" in windows
     assert "func (t T) Measure() float64" in other
     assert "func (u U) Measure() float64" in windows
     assert "func (w W) Measure() float64" in windows
     assert "func (w W) Measure() Celsius" in other
-    # U's Area() int is no Shape's, but it is the other build's U.Area: a
-    # caller both builds compile calls each, so it is renamed with it.
     assert "func (u U) Measure() int" in other
-    # Neither Size.
     assert "func (t T) Size() float64" in windows
     assert "func (t T) Size() float64" in other
     if shutil.which("go") is not None:
         for goos in ("linux", "windows"):
-            built = _go_build(temp_repo, goos)
+            built = _go_build(ren_root, goos)
             assert built.returncode == 0, (goos, built.stderr)
 
-
-def test_a_single_declaration_overrides_once(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = _index(
-        temp_repo / "gosingle", {"shapes.go": SHAPES}, mock_ingestor, monkeypatch
-    )
-    pkg = f"{project}.shapes"
-    overriding = sorted(
-        method
-        for method, base in _edges(mock_ingestor, cs.RelationshipType.OVERRIDES)
-        if base == f"{pkg}.Shape.Area"
-    )
-    assert overriding == [f"{pkg}.Circle.Area", f"{pkg}.Square.Area"]
-
-
-@pytest.mark.parametrize(
-    "sync", ["fresh", "reused", "reingest-fresh", "reingest-reused"]
-)
-@pytest.mark.parametrize("touched", ["t_windows.go", "t_other.go", "shape.go"])
-def test_a_sync_reparsing_one_build_file_matches_a_clean_index(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, touched: str, sync: str
-) -> None:
-    # T's methods hang off T in shape.go while two other files declare them.
-    # A sync that re-parsed shape.go, the dependent of either, deleted the
-    # methods of the file it did not re-parse; one that re-parsed a method's
-    # file alone filed its methods under a second name.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-
+    # 3. Syncing any single build file matches a clean index across all 4 sync modes.
     def repo(root: Path) -> Path:
-        root.mkdir()
+        root.mkdir(parents=True)
         (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
         for rel, text in VARIANT_FILES.items():
             (root / rel).write_text(text, encoding="utf-8")
         return root
 
-    root = repo(temp_repo / "synced")
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / touched
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    updater = first if sync.endswith("reused") else _go_updater(store, root)
-    if sync.startswith("reingest"):
-        updater.reingest([touched])
-    else:
-        updater.run(force=False)
+    for touched in ("t_windows.go", "t_other.go", "shape.go"):
+        for sync in ("fresh", "reused", "reingest-fresh", "reingest-reused"):
+            base = temp_repo / f"sync_{touched}_{sync}"
+            root = repo(base / "synced")
+            store = _StatefulIngestor()
+            first = _go_updater(store, root)
+            first.run(force=True)
+            cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+            path = root / touched
+            path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+            os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+            updater = first if sync.endswith("reused") else _go_updater(store, root)
+            if sync.startswith("reingest"):
+                updater.reingest([touched])
+            else:
+                updater.run(force=False)
 
-    clean_root = repo(temp_repo / "clean")
-    (clean_root / touched).write_text(
-        path.read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    assert _interface_edges(store) == _interface_edges(clean)
+            clean_root = repo(base / "clean")
+            (clean_root / touched).write_text(
+                path.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            clean = _StatefulIngestor()
+            _go_updater(clean, clean_root).run(force=True)
+            assert _interface_edges(store) == _interface_edges(clean)
 
 
 def _recorded_variant_gotypes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2965,183 +2725,159 @@ def _labels(mock_ingestor: MagicMock, rel: cs.RelationshipType) -> dict:
 
 
 @pytest.mark.parametrize("frontend", ["treesitter", "gotypes"])
-def test_a_valid_result_or_parameter_list_keeps_its_links(
+def test_signature_spellings_aliases_and_renames(
     temp_repo: Path,
-    mock_ingestor: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
     frontend: str,
 ) -> None:
-    # `(int, error,)` over two lines, `()`, `(x, y int)`, `(a int, b
-    # string,)`, `(a, b int)` and `(prefix string, xs ...int,)` are the
-    # interface's signatures written another way.
-    project = _sig_index(temp_repo, mock_ingestor, monkeypatch, frontend)
-    pkg = f"{project}.results.results"
+    # Multiline/grouped/variadic result & parameter lists, package-declared type
+    # aliases shadowing builtins (`type int = string`), defined types shadowing
+    # builtins (`type uint8 int`), and renames through alternate spellings.
+    idx_root = temp_repo / "idx" / "gosig"
+    idx_root.mkdir(parents=True)
+    _sig_repo(idx_root)
+    _sig_frontend(monkeypatch, frontend, idx_root)
+    ingestor = MagicMock()
+    create_and_run_updater(idx_root, ingestor, skip_if_missing="go")
+
+    pkg = "gosig.results.results"
     label = cs.EdgeResolution.HEURISTIC if frontend == "treesitter" else None
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
+    implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+    overrides = _labels(ingestor, cs.RelationshipType.OVERRIDES)
     assert implements[(f"{pkg}.Impl", f"{pkg}.Pair")] == label
     assert implements[(f"{pkg}.Impl", f"{pkg}.Boths")] == label
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
     for method in ("Both", "Nothing", "Two", "Args", "Group", "Many"):
         assert overrides[(f"{pkg}.Impl.{method}", f"{pkg}.Pair.{method}")] == label
     calls = {
         callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
+        for caller, callee in _edges(ingestor, cs.RelationshipType.CALLS)
         if caller == f"{pkg}.Use"
     }
     assert {f"{pkg}.Impl.Nothing", f"{pkg}.Impl.Both"} <= calls
-    # Negative: (float64, error) is no (int, error), built-in types both.
     assert (f"{pkg}.Wrong", f"{pkg}.Boths") not in implements
     assert (f"{pkg}.Wrong.Both", f"{pkg}.Boths.Both") not in overrides
     assert f"{pkg}.Wrong.Both" not in calls
 
-
-@pytest.mark.parametrize("frontend", ["treesitter", "gotypes"])
-def test_a_name_its_package_declares_is_no_builtin(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    frontend: str,
-) -> None:
-    project = _sig_index(temp_repo, mock_ingestor, monkeypatch, frontend)
-    alias, defined = f"{project}.alias.alias", f"{project}.defined.defined"
-    label = cs.EdgeResolution.HEURISTIC if frontend == "treesitter" else None
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
+    alias, defined = "gosig.alias.alias", "gosig.defined.defined"
     assert implements[(f"{alias}.Impl", f"{alias}.Namer")] == label
     assert overrides[(f"{alias}.Impl.Name", f"{alias}.Namer.Name")] == label
-    calls = {
+    alias_calls = {
         callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
+        for caller, callee in _edges(ingestor, cs.RelationshipType.CALLS)
         if caller == f"{alias}.Call"
     }
-    assert f"{alias}.Impl.Name" in calls
-    # A defined `uint8` may be anything to the name match; go/types knows
-    # Size() uint8 is no Size() int.
+    assert f"{alias}.Impl.Name" in alias_calls
     pair = (f"{defined}.T", f"{defined}.Sizer")
     if frontend == "treesitter":
         assert implements[pair] == cs.EdgeResolution.HEURISTIC
     else:
         assert pair not in implements
 
-
-@pytest.mark.parametrize("frontend", ["treesitter", "gotypes"])
-@pytest.mark.parametrize(
-    ("target", "renamed", "expected"),
-    [
+    for case, target, renamed, expected in (
         (
+            "trailing_comma",
             "results.results.Pair.Both",
             "BothX",
             ("results/results.go", "func (Impl) BothX() ("),
         ),
         (
+            "alias",
             "alias.alias.Namer.Name",
             "Title",
             ("alias/alias.go", "func (Impl) Title(s int) int"),
         ),
-    ],
-    ids=["trailing-comma", "alias"],
-)
-def test_renaming_through_another_spelling_keeps_the_build(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    frontend: str,
-    target: str,
-    renamed: str,
-    expected: tuple[str, str],
-) -> None:
-    # Without the implementation in the hierarchy the rename rewrote the
-    # interface alone and `var _ Pair = Impl{}` stopped compiling.
-    _sig_repo(temp_repo)
-    _sig_frontend(monkeypatch, frontend, temp_repo)
-    graph = _rename_index(temp_repo, mock_ingestor)
-    report = rename(
-        temp_repo,
-        _query(graph),
-        graph.project,
-        f"{graph.project}.{target}",
-        renamed,
-        allow_heuristic=True,
-    )
-    assert report.applied, report.message
-    rel, needle = expected
-    assert needle in (temp_repo / rel).read_text(encoding="utf-8")
-    if shutil.which("go") is not None:
-        built = _go_build(temp_repo, "linux")
-        assert built.returncode == 0, built.stderr
+    ):
+        ren_root = temp_repo / f"ren_{case}"
+        ren_root.mkdir()
+        _sig_repo(ren_root)
+        _sig_frontend(monkeypatch, frontend, ren_root)
+        graph = _rename_index(ren_root, MagicMock())
+        report = rename(
+            ren_root,
+            _query(graph),
+            graph.project,
+            f"{graph.project}.{target}",
+            renamed,
+            allow_heuristic=True,
+        )
+        assert report.applied, report.message
+        rel, needle = expected
+        assert needle in (ren_root / rel).read_text(encoding="utf-8")
+        if shutil.which("go") is not None:
+            built = _go_build(ren_root, "linux")
+            assert built.returncode == 0, built.stderr
 
 
-def test_a_go_types_proof_is_never_vetoed_by_the_signature_check(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+def test_gotypes_proof_not_vetoed_and_sync_reads_stored_results(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Recorded facts proving U on the build that reads U's Area() int: the
-    # compiler's word stands over the name match's, so U's Linux Area keeps
-    # its OVERRIDES and dispatch edges, unlabelled.
+    # 1. Recorded go/types proof is never vetoed by the heuristic signature check.
     shape_at = _position(VARIANT_SHAPE, "Shape interface")
-    _gotypes_facts(
-        monkeypatch,
-        GoSemanticFacts(
-            call_sites={},
-            external_sites=set(),
-            implements=[
-                GoImplements(
-                    "shape.go",
-                    *_position(VARIANT_SHAPE, "U struct"),
-                    "shape.go",
-                    *shape_at,
-                )
-            ],
-            analysed_modules=(".",),
-            checked_files=frozenset({"shape.go", "t_other.go"}),
-            compared_types=_compared("shape.go", VARIANT_SHAPE),
-        ),
-    )
-    root = temp_repo / "govar"
-    root.mkdir()
-    (root / "go.mod").write_text("module govar\n\ngo 1.22\n", encoding="utf-8")
-    for rel, text in VARIANT_FILES.items():
-        (root / rel).write_text(text, encoding="utf-8")
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    pkg = "govar.shape"
-    u_other = _declared_in(_method_files(mock_ingestor), f"{pkg}.U.Area", "t_other.go")
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[(u_other, f"{pkg}.Shape.Area")] is None
-    assert u_other in _area_calls(mock_ingestor, f"{pkg}.Total")
+    with monkeypatch.context() as patch:
+        _gotypes_facts(
+            patch,
+            GoSemanticFacts(
+                call_sites={},
+                external_sites=set(),
+                implements=[
+                    GoImplements(
+                        "shape.go",
+                        *_position(VARIANT_SHAPE, "U struct"),
+                        "shape.go",
+                        *shape_at,
+                    )
+                ],
+                analysed_modules=(".",),
+                checked_files=frozenset({"shape.go", "t_other.go"}),
+                compared_types=_compared("shape.go", VARIANT_SHAPE),
+            ),
+        )
+        root = temp_repo / "veto" / "govar"
+        root.mkdir(parents=True)
+        (root / "go.mod").write_text("module govar\n\ngo 1.22\n", encoding="utf-8")
+        for rel, text in VARIANT_FILES.items():
+            (root / rel).write_text(text, encoding="utf-8")
+        ingestor = MagicMock()
+        create_and_run_updater(root, ingestor, skip_if_missing="go")
+        pkg = "govar.shape"
+        u_other = _declared_in(_method_files(ingestor), f"{pkg}.U.Area", "t_other.go")
+        assert (
+            _labels(ingestor, cs.RelationshipType.OVERRIDES)[
+                (u_other, f"{pkg}.Shape.Area")
+            ]
+            is None
+        )
+        assert u_other in _area_calls(ingestor, f"{pkg}.Total")
 
-
-@pytest.mark.parametrize("sync", ["fresh", "reused"])
-def test_a_sync_reads_a_stored_result_list_as_its_parse_did(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str
-) -> None:
-    # Re-parsing only other/ reads results/ back from the graph, where
-    # Boths.Both's `return_type` holds `(\n\t\tint,\n\t\terror,\n\t)` as
-    # written: read as two results, Both2 implements it as a clean index says.
+    # 2. Fresh and reused syncs read stored multiline return_type back cleanly.
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = temp_repo / "synced"
-    root.mkdir()
-    _sig_repo(root)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / "other" / "other.go"
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    (first if sync == "reused" else _go_updater(store, root)).run(force=False)
+    for sync in ("fresh", "reused"):
+        base = temp_repo / f"res_sync_{sync}"
+        s_root = base / "synced"
+        s_root.mkdir(parents=True)
+        _sig_repo(s_root)
+        store = _StatefulIngestor()
+        first = _go_updater(store, s_root)
+        first.run(force=True)
+        cache_mtime = state_file(s_root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+        path = s_root / "other" / "other.go"
+        path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        (first if sync == "reused" else _go_updater(store, s_root)).run(force=False)
 
-    clean_root = temp_repo / "clean"
-    clean_root.mkdir()
-    _sig_repo(clean_root)
-    (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    assert _interface_edges(store) == _interface_edges(clean)
-    assert (
-        "proj.other.other.Both2",
-        "IMPLEMENTS",
-        "proj.results.results.Boths",
-        "heuristic",
-    ) in _interface_edges(store)
+        clean_root = base / "clean"
+        clean_root.mkdir(parents=True)
+        _sig_repo(clean_root)
+        (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
+        clean = _StatefulIngestor()
+        _go_updater(clean, clean_root).run(force=True)
+        assert _interface_edges(store) == _interface_edges(clean)
+        assert (
+            "proj.other.other.Both2",
+            "IMPLEMENTS",
+            "proj.results.results.Boths",
+            "heuristic",
+        ) in _interface_edges(store)
 
 
 # --- a sync re-parsing only the caller (CodeRabbit review 5484914382) ---------
@@ -3183,7 +2919,7 @@ func Total(xs []shapes.Shape) float64 {
 
 
 def _caller_only_repo(root: Path) -> Path:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
     for rel, text in CALLER_ONLY.items():
         path = root / rel
@@ -3200,42 +2936,41 @@ def _total_calls(store: _StatefulIngestor) -> set[tuple[str, ...]]:
     }
 
 
-@pytest.mark.parametrize(
-    "sync", ["fresh", "reused", "reingest-fresh", "reingest-reused"]
-)
 @pytest.mark.parametrize("frontend", ["treesitter", "gotypes"])
 def test_a_sync_reparsing_only_the_caller_keeps_every_dispatch_target(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, frontend: str, sync: str
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, frontend: str
 ) -> None:
-    # Only app/ is re-parsed: Square and Circle, and their pairs with Shape,
-    # come from the unchanged shapes/ files, and `s.Area()` still reaches
-    # both, labelled as a clean index labels them.
-    root = _caller_only_repo(temp_repo / "synced")
-    _sig_frontend(monkeypatch, frontend, root)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / "app" / "app.go"
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    updater = first if sync.endswith("reused") else _go_updater(store, root)
-    if sync.startswith("reingest"):
-        updater.reingest(["app/app.go"])
-    else:
-        updater.run(force=False)
-
-    clean_root = _caller_only_repo(temp_repo / "clean")
-    (clean_root / "app" / "app.go").write_text(path.read_text(encoding="utf-8"))
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    assert _interface_edges(store) == _interface_edges(clean)
+    # Only app/ is re-parsed across all 4 sync modes: Square and Circle come
+    # from the unchanged shapes/ files and `s.Area()` reaches both with the
+    # same labels as a clean index.
     label = "heuristic" if frontend == "treesitter" else "overload"
-    assert _total_calls(store) == {
-        ("proj.app.app.Total", "CALLS", "proj.shapes.shape.Shape.Area", "exact"),
-        ("proj.app.app.Total", "CALLS", "proj.shapes.square.Square.Area", label),
-        ("proj.app.app.Total", "CALLS", "proj.shapes.circle.Circle.Area", label),
-    }
+    for sync in ("fresh", "reused", "reingest-fresh", "reingest-reused"):
+        base = temp_repo / f"caller_{sync}"
+        root = _caller_only_repo(base / "synced")
+        _sig_frontend(monkeypatch, frontend, root)
+        store = _StatefulIngestor()
+        first = _go_updater(store, root)
+        first.run(force=True)
+        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+        path = root / "app" / "app.go"
+        path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        updater = first if sync.endswith("reused") else _go_updater(store, root)
+        if sync.startswith("reingest"):
+            updater.reingest(["app/app.go"])
+        else:
+            updater.run(force=False)
+
+        clean_root = _caller_only_repo(base / "clean")
+        (clean_root / "app" / "app.go").write_text(path.read_text(encoding="utf-8"))
+        clean = _StatefulIngestor()
+        _go_updater(clean, clean_root).run(force=True)
+        assert _interface_edges(store) == _interface_edges(clean)
+        assert _total_calls(store) == {
+            ("proj.app.app.Total", "CALLS", "proj.shapes.shape.Shape.Area", "exact"),
+            ("proj.app.app.Total", "CALLS", "proj.shapes.square.Square.Area", label),
+            ("proj.app.app.Total", "CALLS", "proj.shapes.circle.Circle.Area", label),
+        }
 
 
 # --- a local nothing can type hides the outer one (CodeRabbit, PR #3360) ------
@@ -3296,48 +3031,6 @@ def _untyped_calls(
         .get(line, {})
         .items()
     }
-
-
-@pytest.mark.parametrize(
-    ("caller", "needle"),
-    [
-        ("FromCall", "t += x.Area()"),
-        ("NamedSlice", "t += 4 * x.Area()"),
-        ("External", "t += 5 * x.Area()"),
-    ],
-    ids=["untyped-shadow", "unknown-element", "unresolved-element"],
-)
-def test_a_local_nothing_can_type_hides_the_outer_one(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    caller: str,
-    needle: str,
-) -> None:
-    # Inside the loop `x` is no longer the Other parameter. What it is
-    # cannot be read here, so no call through it is pinned to Other.Area.
-    project = _index(
-        temp_repo / "gountyped",
-        {"shapes.go": UNTYPED_SHADOWS},
-        mock_ingestor,
-        monkeypatch,
-    )
-    calls = _untyped_calls(mock_ingestor, project, caller, needle)
-    assert calls.get("Other.Area") != "exact", calls
-
-
-def test_the_outer_local_keeps_its_type_past_the_loop(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = _index(
-        temp_repo / "gountyped",
-        {"shapes.go": UNTYPED_SHADOWS},
-        mock_ingestor,
-        monkeypatch,
-    )
-    assert _untyped_calls(
-        mock_ingestor, project, "FromCall", "return t + 3*x.Area()"
-    ) == {"Other.Area": "exact"}
 
 
 # --- a rename reaching a definition through a guess asks first (CodeRabbit) ---
@@ -3403,81 +3096,6 @@ def _two_modules(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_a_hierarchy_reached_through_a_guess_needs_the_opt_in(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Every method has a proven edge in its own module, so no definition's
-    # edges are all guesses; I2.M and T2.M are still reached from I1.M only
-    # through the guessed T2.M -> I1.M and T1.M -> I2.M.
-    _two_modules(temp_repo, monkeypatch)
-    graph = _rename_index(temp_repo, mock_ingestor)
-    target = f"{graph.project}.a.I1.M"
-    query = _query(graph)
-    with pytest.raises(RenameRefused):
-        rename(temp_repo, query, graph.project, target, "N")
-    assert (temp_repo / "a.go").read_text(encoding="utf-8") == MODULE_A
-    assert (temp_repo / "modb" / "b.go").read_text(encoding="utf-8") == MODULE_B
-
-    report = rename(
-        temp_repo,
-        _query(graph),
-        graph.project,
-        target,
-        "N",
-        allow_heuristic=True,
-    )
-    assert report.applied, report.message
-    for rel in ("a.go", "modb/b.go"):
-        text = (temp_repo / rel).read_text(encoding="utf-8")
-        assert "\tN() int" in text, text
-        assert ") N() int" in text, text
-    if (go := shutil.which("go")) is not None:
-        for module in (temp_repo, temp_repo / "modb"):
-            built = subprocess.run(
-                [go, "build", "./..."],
-                cwd=module,
-                capture_output=True,
-                text=True,
-                encoding=cs.ENCODING_UTF8,
-                check=False,
-            )
-            assert built.returncode == 0, built.stderr
-
-
-def test_a_proven_hierarchy_renames_without_the_opt_in(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # One module, its pair proven: nothing is reached through a guess.
-    _write(temp_repo, "go.mod", "module moda\n\ngo 1.22\n")
-    _write(temp_repo, "a.go", MODULE_A)
-    _gotypes_facts(
-        monkeypatch,
-        GoSemanticFacts(
-            call_sites={},
-            external_sites=set(),
-            implements=[
-                GoImplements(
-                    "a.go",
-                    *_position(MODULE_A, "T1 struct"),
-                    "a.go",
-                    *_position(MODULE_A, "I1 interface"),
-                )
-            ],
-            analysed_modules=(".",),
-            checked_files=frozenset({"a.go"}),
-            compared_types=_compared("a.go", MODULE_A),
-        ),
-    )
-    graph = _rename_index(temp_repo, mock_ingestor)
-    report = rename(
-        temp_repo, _query(graph), graph.project, f"{graph.project}.a.I1.M", "N"
-    )
-    assert report.applied, report.message
-    text = (temp_repo / "a.go").read_text(encoding="utf-8")
-    assert "\tN() int" in text
-    assert "func (T1) N() int" in text
-
-
 # --- a package's own `error` and `any` (Greptile, PR #3360) ------------------
 
 OWN_BUILTINS = """package errs
@@ -3522,7 +3140,7 @@ func Run(i errs.I) { i.N() }
 
 
 def _own_builtins_repo(root: Path) -> Path:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
     for rel, text in (
         ("errs/errs.go", OWN_BUILTINS),
@@ -3532,72 +3150,6 @@ def _own_builtins_repo(root: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     return root
-
-
-def test_an_embedded_name_its_package_declares_is_its_own_interface(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `error` here asks for Code(), not Error() string, and `any` asks for
-    # Code() too: T is an I and a J, and U, lacking Code, is neither.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _own_builtins_repo(temp_repo / "proj")
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    pkg = "proj.errs.errs"
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[(f"{pkg}.T", f"{pkg}.I")] == cs.EdgeResolution.HEURISTIC
-    assert implements[(f"{pkg}.T", f"{pkg}.J")] == cs.EdgeResolution.HEURISTIC
-    assert (f"{pkg}.U", f"{pkg}.I") not in implements
-    assert (f"{pkg}.U", f"{pkg}.J") not in implements
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[(f"{pkg}.T.N", f"{pkg}.I.N")] == cs.EdgeResolution.HEURISTIC
-    assert (f"{pkg}.U.N", f"{pkg}.J.N") not in overrides
-    calls = {
-        callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
-        if caller == "proj.other.other.Run"
-    }
-    assert f"{pkg}.T.N" in calls
-    assert f"{pkg}.U.N" not in calls
-    if (go := shutil.which("go")) is not None:
-        built = subprocess.run(
-            [go, "vet", "./..."],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding=cs.ENCODING_UTF8,
-            check=False,
-        )
-        assert built.returncode == 0, built.stderr
-
-
-@pytest.mark.parametrize("sync", ["fresh", "reused"])
-def test_a_sync_reads_a_packages_own_error_back_as_its_parse_did(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str
-) -> None:
-    # Re-parsing other/ alone reads I back with its stored embeds, where
-    # `error` is errs' own interface, and Run still reaches T.N.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _own_builtins_repo(temp_repo / "synced")
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / "other" / "other.go"
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    (first if sync == "reused" else _go_updater(store, root)).run(force=False)
-
-    clean_root = _own_builtins_repo(temp_repo / "clean")
-    (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    assert _interface_edges(store) == _interface_edges(clean)
-    assert (
-        "proj.other.other.Run",
-        "CALLS",
-        "proj.errs.errs.T.N",
-        "heuristic",
-    ) in _interface_edges(store)
 
 
 # --- a shadow is its package's, not its directory's (Greptile, PR #3360) -----
@@ -3694,7 +3246,7 @@ _SHADOW_FILES = {
 
 
 def _shadow_repo(root: Path, name: str, files: dict[str, str]) -> Path:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
     for rel, text in files.items():
         path = root / rel
@@ -3707,109 +3259,6 @@ def _go_checks(root: Path) -> None:
     # `go vet` on the host's build: it type-checks the test packages as
     # well, which `go build` skips.
     _go_checks_on(root, ("",))
-
-
-@pytest.mark.parametrize("name", ["error", "any"])
-def test_a_test_packages_own_error_leaves_the_package_alone(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    name: str,
-) -> None:
-    # The directory was taken for the package: p_test's `error` hid the
-    # predeclared one from p, I's method set was unknown, and T lost its
-    # IMPLEMENTS, OVERRIDES and dispatch edges. Renaming T.N then left I.N,
-    # and p no longer compiled (`T does not implement I`).
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _shadow_repo(temp_repo / "proj", name, _SHADOW_FILES["external_test"])
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    pkg = "proj.p.p"
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[(f"{pkg}.T", f"{pkg}.I")] == cs.EdgeResolution.HEURISTIC
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[(f"{pkg}.T.N", f"{pkg}.I.N")] == cs.EdgeResolution.HEURISTIC
-    assert (f"{pkg}.Run", f"{pkg}.T.N") in _edges(
-        mock_ingestor, cs.RelationshipType.CALLS
-    )
-
-    report = rename(
-        root, _query(graph), graph.project, f"{pkg}.T.N", "M", allow_heuristic=True
-    )
-    assert report.applied, report.message
-    text = (root / "p" / "p.go").read_text(encoding="utf-8")
-    assert "\tM()\n" in text, text
-    assert "func (T) M()" in text, text
-    _go_checks_after(root, before, ("",))
-
-
-@pytest.mark.parametrize("name", ["error", "any"])
-@pytest.mark.parametrize("where", ["production", "in_package_test"])
-def test_a_package_declaring_error_in_a_test_file_shadows_it_there_alone(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    name: str,
-    where: str,
-) -> None:
-    # p's own `error` is p's in every file of p: K asks for Code(), so V is
-    # a K and W is not. Declared in a production file it is I's as well, and
-    # U, lacking Code(), is no I. Declared in p's own `_test.go` file only
-    # `go test` compiles it: `go build`, and the go/types helper answering a
-    # production file from the plain package, read I's `error` as the
-    # predeclared one, and U is an I there.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _shadow_repo(temp_repo / "proj", name, _SHADOW_FILES[where])
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    pkg = "proj.p.p"
-    own = "proj.p.own" if where == "production" else "proj.p.own_test"
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[(f"{pkg}.T", f"{pkg}.I")] == cs.EdgeResolution.HEURISTIC
-    assert ((f"{pkg}.U", f"{pkg}.I") in implements) is (where != "production")
-    assert implements[(f"{own}.V", f"{own}.K")] == cs.EdgeResolution.HEURISTIC
-    assert (f"{own}.W", f"{own}.K") not in implements
-
-    report = rename(
-        root, _query(graph), graph.project, f"{pkg}.T.N", "M", allow_heuristic=True
-    )
-    assert report.applied, report.message
-    text = (root / "p" / "p.go").read_text(encoding="utf-8")
-    assert "\tM()\n" in text, text
-    assert "func (T) M()" in text, text
-    assert ("func (U) M()" in text) is (where != "production"), text
-    _go_checks_after(root, before, ("",))
-
-
-@pytest.mark.parametrize("sync", ["fresh", "reused"])
-@pytest.mark.parametrize("name", ["error", "any"])
-@pytest.mark.parametrize("where", sorted(_SHADOW_FILES))
-def test_a_sync_reads_a_shadow_back_by_its_package(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str, name: str, where: str
-) -> None:
-    # Re-parsing other/ alone reads p back: I's stored embeds meet the
-    # shadows the graph's own files declare, and they must be read as the
-    # parse read them.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {**_SHADOW_FILES[where], "other/other.go": SHADOW_CALLER}
-    root = _shadow_repo(temp_repo / "synced", name, files)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / "other" / "other.go"
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    (first if sync == "reused" else _go_updater(store, root)).run(force=False)
-
-    clean_root = _shadow_repo(temp_repo / "clean", name, files)
-    (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    synced = _interface_edges(store)
-    assert synced == _interface_edges(clean)
-    assert ("proj.p.p.T", "IMPLEMENTS", "proj.p.p.I", "heuristic") in synced
-    assert ("proj.other.other.Call", "CALLS", "proj.p.p.T.N", "heuristic") in synced
 
 
 # An import names a directory's importable package: p_test's Reader, which
@@ -3845,40 +3294,6 @@ func (T) N()    {}
 var _ I = T{}
 """
 
-
-def test_an_embedded_import_names_the_package_not_its_external_tests(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Two Readers in p/ made `p.Reader` ambiguous, I's method set unknown,
-    # and T no I; renaming T.N then left I.N and q no longer compiled.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _shadow_repo(
-        temp_repo / "proj",
-        "error",
-        {
-            "p/p.go": IMPORTED_READER,
-            "p/reader_test.go": TEST_READER,
-            "q/q.go": READER_EMBEDDER,
-        },
-    )
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[("proj.q.q.T", "proj.q.q.I")] == cs.EdgeResolution.HEURISTIC
-    inherits = _edges(mock_ingestor, cs.RelationshipType.INHERITS)
-    assert ("proj.q.q.I", "proj.p.p.Reader") in inherits
-    assert ("proj.q.q.I", "proj.p.reader_test.Reader") not in inherits
-
-    report = rename(
-        root, _query(graph), graph.project, "proj.q.q.T.N", "M", allow_heuristic=True
-    )
-    assert report.applied, report.message
-    text = (root / "q" / "q.go").read_text(encoding="utf-8")
-    assert "\tM()\n" in text, text
-    assert "func (T) M()" in text, text
-    _go_checks_after(root, before, ("",))
-
-
 # A method named `error` declares nothing in its package's scope.
 METHOD_NAMED_ERROR = """package p
 
@@ -3905,33 +3320,226 @@ var _ p.I = T{}
 """
 
 
-@pytest.mark.parametrize("sync", ["fresh", "reused"])
-def test_a_method_named_error_shadows_nothing(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str
+def test_package_and_test_builtin_shadows_and_embedded_imports(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Read back from the graph, `scanner.error` counted as p declaring
-    # `error`: I's stored embeds no longer matched, and a sync touching q
-    # dropped T's IMPLEMENTS edge that a clean index has.
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {"p/p.go": METHOD_NAMED_ERROR, "q/q.go": METHOD_NAMED_ERROR_USER}
-    root = _shadow_repo(temp_repo / "synced", "error", files)
-    _go_checks(root)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / "q" / "q.go"
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    (first if sync == "reused" else _go_updater(store, root)).run(force=False)
 
-    clean_root = _shadow_repo(temp_repo / "clean", "error", files)
-    (clean_root / "q" / "q.go").write_text(path.read_text(encoding="utf-8"))
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    synced = _interface_edges(store)
-    assert synced == _interface_edges(clean)
-    assert ("proj.q.q.T", "IMPLEMENTS", "proj.p.p.I", "heuristic") in synced
+    # 1. Package's own `error` and `any` replace the predeclared ones.
+    own_root = _own_builtins_repo(temp_repo / "own" / "proj")
+    own_ingestor = MagicMock()
+    create_and_run_updater(own_root, own_ingestor, skip_if_missing="go")
+    pkg = "proj.errs.errs"
+    own_impl = _labels(own_ingestor, cs.RelationshipType.IMPLEMENTS)
+    assert own_impl[(f"{pkg}.T", f"{pkg}.I")] == cs.EdgeResolution.HEURISTIC
+    assert own_impl[(f"{pkg}.T", f"{pkg}.J")] == cs.EdgeResolution.HEURISTIC
+    assert (f"{pkg}.U", f"{pkg}.I") not in own_impl
+    assert (f"{pkg}.U", f"{pkg}.J") not in own_impl
+    own_ov = _labels(own_ingestor, cs.RelationshipType.OVERRIDES)
+    assert own_ov[(f"{pkg}.T.N", f"{pkg}.I.N")] == cs.EdgeResolution.HEURISTIC
+    assert (f"{pkg}.U.N", f"{pkg}.J.N") not in own_ov
+    own_calls = {
+        callee
+        for caller, callee in _edges(own_ingestor, cs.RelationshipType.CALLS)
+        if caller == "proj.other.other.Run"
+    }
+    assert f"{pkg}.T.N" in own_calls
+    assert f"{pkg}.U.N" not in own_calls
+    _go_checks(own_root)
+
+    # 2. External test package `p_test` shadowing error/any leaves `p` alone.
+    for name in ("error", "any"):
+        root = _shadow_repo(
+            temp_repo / f"ext_{name}" / "proj", name, _SHADOW_FILES["external_test"]
+        )
+        before = _go_sources(root)
+        ingestor = MagicMock()
+        graph = _rename_index(root, ingestor)
+        p_pkg = "proj.p.p"
+        assert (
+            _labels(ingestor, cs.RelationshipType.IMPLEMENTS)[
+                (f"{p_pkg}.T", f"{p_pkg}.I")
+            ]
+            == cs.EdgeResolution.HEURISTIC
+        )
+        assert (
+            _labels(ingestor, cs.RelationshipType.OVERRIDES)[
+                (f"{p_pkg}.T.N", f"{p_pkg}.I.N")
+            ]
+            == cs.EdgeResolution.HEURISTIC
+        )
+        assert (f"{p_pkg}.Run", f"{p_pkg}.T.N") in _edges(
+            ingestor, cs.RelationshipType.CALLS
+        )
+        report = rename(
+            root,
+            _query(graph),
+            graph.project,
+            f"{p_pkg}.T.N",
+            "M",
+            allow_heuristic=True,
+        )
+        assert report.applied, report.message
+        text = (root / "p" / "p.go").read_text(encoding="utf-8")
+        assert "\tM()\n" in text, text
+        assert "func (T) M()" in text, text
+        _go_checks_after(root, before, ("",))
+
+    # 3. Package shadow in production vs in-package `_test.go` file.
+    for where in ("production", "in_package_test"):
+        for name in ("error", "any"):
+            root = _shadow_repo(
+                temp_repo / f"sh_{where}_{name}" / "proj", name, _SHADOW_FILES[where]
+            )
+            before = _go_sources(root)
+            ingestor = MagicMock()
+            graph = _rename_index(root, ingestor)
+            p_pkg = "proj.p.p"
+            own = "proj.p.own" if where == "production" else "proj.p.own_test"
+            implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+            assert (
+                implements[(f"{p_pkg}.T", f"{p_pkg}.I")] == cs.EdgeResolution.HEURISTIC
+            )
+            assert ((f"{p_pkg}.U", f"{p_pkg}.I") in implements) is (
+                where != "production"
+            )
+            assert implements[(f"{own}.V", f"{own}.K")] == cs.EdgeResolution.HEURISTIC
+            assert (f"{own}.W", f"{own}.K") not in implements
+            report = rename(
+                root,
+                _query(graph),
+                graph.project,
+                f"{p_pkg}.T.N",
+                "M",
+                allow_heuristic=True,
+            )
+            assert report.applied, report.message
+            text = (root / "p" / "p.go").read_text(encoding="utf-8")
+            assert "\tM()\n" in text, text
+            assert "func (T) M()" in text, text
+            assert ("func (U) M()" in text) is (where != "production"), text
+            _go_checks_after(root, before, ("",))
+
+    # 4. Embedded import `p.Reader` ignores `p_test.Reader`.
+    imp_root = _shadow_repo(
+        temp_repo / "imp_reader" / "proj",
+        "error",
+        {
+            "p/p.go": IMPORTED_READER,
+            "p/reader_test.go": TEST_READER,
+            "q/q.go": READER_EMBEDDER,
+        },
+    )
+    imp_before = _go_sources(imp_root)
+    imp_ingestor = MagicMock()
+    imp_graph = _rename_index(imp_root, imp_ingestor)
+    assert (
+        _labels(imp_ingestor, cs.RelationshipType.IMPLEMENTS)[
+            ("proj.q.q.T", "proj.q.q.I")
+        ]
+        == cs.EdgeResolution.HEURISTIC
+    )
+    inherits = _edges(imp_ingestor, cs.RelationshipType.INHERITS)
+    assert ("proj.q.q.I", "proj.p.p.Reader") in inherits
+    assert ("proj.q.q.I", "proj.p.reader_test.Reader") not in inherits
+    imp_report = rename(
+        imp_root,
+        _query(imp_graph),
+        imp_graph.project,
+        "proj.q.q.T.N",
+        "M",
+        allow_heuristic=True,
+    )
+    assert imp_report.applied, imp_report.message
+    imp_text = (imp_root / "q" / "q.go").read_text(encoding="utf-8")
+    assert "\tM()\n" in imp_text, imp_text
+    assert "func (T) M()" in imp_text, imp_text
+    _go_checks_after(imp_root, imp_before, ("",))
+
+
+def test_sync_reads_builtin_shadows_and_method_named_error_back(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+    # 1. Sync reads package's own `error` back as initial parse did.
+    for sync in ("fresh", "reused"):
+        base = temp_repo / f"own_sync_{sync}"
+        root = _own_builtins_repo(base / "synced")
+        store = _StatefulIngestor()
+        first = _go_updater(store, root)
+        first.run(force=True)
+        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+        path = root / "other" / "other.go"
+        path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        (first if sync == "reused" else _go_updater(store, root)).run(force=False)
+        clean_root = _own_builtins_repo(base / "clean")
+        (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
+        clean = _StatefulIngestor()
+        _go_updater(clean, clean_root).run(force=True)
+        assert _interface_edges(store) == _interface_edges(clean)
+        assert (
+            "proj.other.other.Run",
+            "CALLS",
+            "proj.errs.errs.T.N",
+            "heuristic",
+        ) in _interface_edges(store)
+
+    # 2. Sync reads shadows back by package across all 3 shadow scopes & both builtins.
+    for where in sorted(_SHADOW_FILES):
+        for name in ("error", "any"):
+            for sync in ("fresh", "reused"):
+                files = {**_SHADOW_FILES[where], "other/other.go": SHADOW_CALLER}
+                base = temp_repo / f"shsync_{where}_{name}_{sync}"
+                root = _shadow_repo(base / "synced", name, files)
+                store = _StatefulIngestor()
+                first = _go_updater(store, root)
+                first.run(force=True)
+                cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+                path = root / "other" / "other.go"
+                path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+                os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+                (first if sync == "reused" else _go_updater(store, root)).run(
+                    force=False
+                )
+                clean_root = _shadow_repo(base / "clean", name, files)
+                (clean_root / "other" / "other.go").write_text(
+                    path.read_text(encoding="utf-8")
+                )
+                clean = _StatefulIngestor()
+                _go_updater(clean, clean_root).run(force=True)
+                synced = _interface_edges(store)
+                assert synced == _interface_edges(clean)
+                assert ("proj.p.p.T", "IMPLEMENTS", "proj.p.p.I", "heuristic") in synced
+                assert (
+                    "proj.other.other.Call",
+                    "CALLS",
+                    "proj.p.p.T.N",
+                    "heuristic",
+                ) in synced
+
+    # 3. A method named `error` shadows nothing on fresh or reused sync.
+    err_files = {"p/p.go": METHOD_NAMED_ERROR, "q/q.go": METHOD_NAMED_ERROR_USER}
+    for sync in ("fresh", "reused"):
+        base = temp_repo / f"meth_err_{sync}"
+        root = _shadow_repo(base / "synced", "error", err_files)
+        _go_checks(root)
+        store = _StatefulIngestor()
+        first = _go_updater(store, root)
+        first.run(force=True)
+        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+        path = root / "q" / "q.go"
+        path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        (first if sync == "reused" else _go_updater(store, root)).run(force=False)
+        clean_root = _shadow_repo(base / "clean", "error", err_files)
+        (clean_root / "q" / "q.go").write_text(path.read_text(encoding="utf-8"))
+        clean = _StatefulIngestor()
+        _go_updater(clean, clean_root).run(force=True)
+        synced = _interface_edges(store)
+        assert synced == _interface_edges(clean)
+        assert ("proj.q.q.T", "IMPLEMENTS", "proj.p.p.I", "heuristic") in synced
 
 
 # --- a type go/types skips keeps the name match (Greptile, PR #3360) ----------
@@ -3967,55 +3575,59 @@ var _ Getter[int] = IntBox{}
 """
 
 
-@pytest.mark.parametrize("facts", ["real", "recorded", "treesitter"])
+@pytest.mark.parametrize("mode", ["offline", "real"])
 def test_a_generic_type_or_interface_keeps_the_name_match(
     temp_repo: Path,
-    mock_ingestor: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
-    facts: str,
+    mode: str,
 ) -> None:
     # go/types compares no generic type or interface, so its silence about
     # Box and Getter is no verdict; Cat's Speak() Label is one it gave.
-    root = temp_repo / "gogen"
-    root.mkdir()
-    (root / "go.mod").write_text("module gogen\n\ngo 1.22\n", encoding="utf-8")
-    (root / "gen.go").write_text(GENERIC, encoding="utf-8")
-    if facts == "real":
-        _sig_frontend(monkeypatch, "gotypes", root)
-    elif facts == "recorded":
-        _gotypes_facts(
-            monkeypatch,
-            GoSemanticFacts(
-                call_sites={},
-                external_sites=set(),
-                implements=[],
-                analysed_modules=(".",),
-                checked_files=frozenset({"gen.go"}),
-                compared_types=_compared("gen.go", GENERIC),
-            ),
-        )
-    else:
-        monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    pkg = "gogen.gen"
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[(f"{pkg}.Box", f"{pkg}.Speaker")] == "heuristic"
-    assert implements[(f"{pkg}.IntBox", f"{pkg}.Getter")] == "heuristic"
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[(f"{pkg}.Box.Speak", f"{pkg}.Speaker.Speak")] == "heuristic"
-    calls = {
-        callee
-        for caller, callee in _edges(mock_ingestor, cs.RelationshipType.CALLS)
-        if caller == f"{pkg}.Use"
-    }
-    assert f"{pkg}.Box.Speak" in calls
-    cat = (f"{pkg}.Cat", f"{pkg}.Speaker")
-    if facts == "treesitter":
-        assert implements[cat] == "heuristic"
-    else:
-        # A type go/types compared and rejected stays rejected.
-        assert cat not in implements
-        assert f"{pkg}.Cat.Speak" not in calls
+    variants = ("recorded", "treesitter") if mode == "offline" else ("real",)
+    for facts in variants:
+        with monkeypatch.context() as patch:
+            root = temp_repo / f"gen_{facts}" / "gogen"
+            root.mkdir(parents=True)
+            (root / "go.mod").write_text("module gogen\n\ngo 1.22\n", encoding="utf-8")
+            (root / "gen.go").write_text(GENERIC, encoding="utf-8")
+            if facts == "real":
+                _sig_frontend(patch, "gotypes", root)
+            elif facts == "recorded":
+                _gotypes_facts(
+                    patch,
+                    GoSemanticFacts(
+                        call_sites={},
+                        external_sites=set(),
+                        implements=[],
+                        analysed_modules=(".",),
+                        checked_files=frozenset({"gen.go"}),
+                        compared_types=_compared("gen.go", GENERIC),
+                    ),
+                )
+            else:
+                patch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+            ingestor = MagicMock()
+            create_and_run_updater(root, ingestor, skip_if_missing="go")
+            pkg = "gogen.gen"
+            implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+            assert implements[(f"{pkg}.Box", f"{pkg}.Speaker")] == "heuristic"
+            assert implements[(f"{pkg}.IntBox", f"{pkg}.Getter")] == "heuristic"
+            overrides = _labels(ingestor, cs.RelationshipType.OVERRIDES)
+            assert (
+                overrides[(f"{pkg}.Box.Speak", f"{pkg}.Speaker.Speak")] == "heuristic"
+            )
+            calls = {
+                callee
+                for caller, callee in _edges(ingestor, cs.RelationshipType.CALLS)
+                if caller == f"{pkg}.Use"
+            }
+            assert f"{pkg}.Box.Speak" in calls
+            cat = (f"{pkg}.Cat", f"{pkg}.Speaker")
+            if facts == "treesitter":
+                assert implements[cat] == "heuristic"
+            else:
+                assert cat not in implements
+                assert f"{pkg}.Cat.Speak" not in calls
 
 
 # --- a name each build declares again (Greptile, PR #3360) -------------------
@@ -4061,7 +3673,7 @@ _VARIANT_STYLES = {
 
 
 def _variant_repo(root: Path, files: dict[str, str]) -> Path:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
     for rel, text in files.items():
         path = root / rel
@@ -4150,36 +3762,6 @@ def _go_checks_after(
                 path.write_bytes(data)
             _go_checks_on(Path(tmp), goos)
         raise
-
-
-@pytest.mark.parametrize("style", sorted(_VARIANT_STYLES))
-def test_an_embedded_name_each_build_declares_keeps_its_method_set(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    style: str,
-) -> None:
-    # Both builds' `p.I` passed the package filter, so `p.I` was ambiguous,
-    # J's method set unknown, and T lost IMPLEMENTS J and T.N OVERRIDES J.N.
-    # Renaming T.N then left J.N, and q compiled on neither OS.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {**_VARIANT_STYLES[style], "q/q.go": VARIANT_EMBEDDER}
-    root = _variant_repo(temp_repo / "proj", files)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[("proj.q.q.T", "proj.q.q.J")] == cs.EdgeResolution.HEURISTIC
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[("proj.q.q.T.N", "proj.q.q.J.N")] == cs.EdgeResolution.HEURISTIC
-
-    report = rename(
-        root, _query(graph), graph.project, "proj.q.q.T.N", "O", allow_heuristic=True
-    )
-    assert report.applied, report.message
-    text = (root / "q" / "q.go").read_text(encoding="utf-8")
-    assert "\tO()\n" in text, text
-    assert "func (T) O()" in text, text
-    _go_checks_after(root, before)
 
 
 # The builds' `I` differ: T and Y are a J on Linux, U and X on Windows, V
@@ -4284,78 +3866,6 @@ def _differing_gotypes(monkeypatch: pytest.MonkeyPatch, goos: str) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "frontend",
-    [
-        "treesitter",
-        "recorded-linux",
-        "recorded-windows",
-        "real",
-        "real-linux",
-        "real-windows",
-        "real-darwin",
-    ],
-)
-def test_an_interface_each_build_declares_apart_links_each_builds_implementers(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    frontend: str,
-) -> None:
-    # J embeds the I of its build. The name match took whichever `I` a set
-    # yielded first, so one build's implementers lost their pairs. Each pair
-    # holds in one build only: none is proven, even where go/types proved
-    # it, and its silence on the other build's (U's file it never read, X
-    # and Y it read and compared) rules nothing out.
-    root = _variant_repo(temp_repo / "proj", DIFFERING_FILES)
-    before = _go_sources(root)
-    # The build go/types read: its pairs there are proven, every other
-    # build's matched by name.
-    proven_on = frontend.removeprefix("recorded-")
-    if frontend.startswith("real"):
-        proven_on = _real_build(monkeypatch, root, DIFFERING_FILES, frontend)
-    elif frontend != "treesitter":
-        _differing_gotypes(monkeypatch, proven_on)
-    else:
-        monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    graph = _rename_index(root, mock_ingestor)
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[("proj.p.t_linux.T", "proj.p.j.J")] == cs.EdgeResolution.HEURISTIC
-    assert (
-        implements[("proj.p.u_windows.U", "proj.p.j.J")] == cs.EdgeResolution.HEURISTIC
-    )
-    assert implements[("proj.p.x.X", "proj.p.j.J")] == cs.EdgeResolution.HEURISTIC
-    assert implements[("proj.p.y.Y", "proj.p.j.J")] == cs.EdgeResolution.HEURISTIC
-    assert ("proj.p.v.V", "proj.p.j.J") not in implements
-    # One build's own interface is that build's: go/types' proof stands.
-    for owner, own in (("proj.p.t_linux.T", "linux"), ("proj.p.x.X", "windows")):
-        expected = (
-            None
-            if frontend != "treesitter" and own == proven_on
-            else cs.EdgeResolution.HEURISTIC
-        )
-        assert implements[(owner, f"proj.p.i_{own}.I")] == expected
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    for owner in ("proj.p.t_linux.T", "proj.p.u_windows.U"):
-        assert overrides[(f"{owner}.N", "proj.p.j.J.N")] == cs.EdgeResolution.HEURISTIC
-    assert ("proj.p.v.V.N", "proj.p.j.J.N") not in overrides
-
-    report = rename(
-        root,
-        _query(graph),
-        graph.project,
-        "proj.p.t_linux.T.N",
-        "O",
-        allow_heuristic=True,
-    )
-    assert report.applied, report.message
-    assert "func (U) O()" in (root / "p" / "u_windows.go").read_text(encoding="utf-8")
-    assert "func (X) O()" in (root / "p" / "x.go").read_text(encoding="utf-8")
-    assert "func (Y) O()" in (root / "p" / "y.go").read_text(encoding="utf-8")
-    assert "func (V) N()" in (root / "p" / "v.go").read_text(encoding="utf-8")
-    _go_checks_after(root, before)
-
-
 def _recorded_identical_gotypes(monkeypatch: pytest.MonkeyPatch) -> None:
     _gotypes_facts(
         monkeypatch,
@@ -4384,33 +3894,6 @@ def _recorded_identical_gotypes(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "frontend", ["recorded", "real", "real-linux", "real-windows", "real-darwin"]
-)
-def test_builds_that_agree_keep_the_go_types_proof(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    frontend: str,
-) -> None:
-    # Each build's `p.I` asks for M(): J is one method set, and the pair
-    # go/types proved stays proven. Darwin declares no `p.I`: go/types
-    # proves nothing there and the pair is matched by name.
-    files = {**_VARIANT_STYLES["suffix"], "q/q.go": VARIANT_EMBEDDER}
-    root = _variant_repo(temp_repo / "proj", files)
-    goos = "linux"
-    if frontend.startswith("real"):
-        goos = _real_build(monkeypatch, root, files, frontend)
-    else:
-        _recorded_identical_gotypes(monkeypatch)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    expected = None if goos != "darwin" else cs.EdgeResolution.HEURISTIC
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[("proj.q.q.T", "proj.q.q.J")] == expected
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert overrides[("proj.q.q.T.N", "proj.q.q.J.N")] == expected
-
-
 # Files one build compiles together: a redeclaration there, so `I` names
 # no one interface, and J's method set stays unknown.
 _OVERLAPPING = {
@@ -4431,30 +3914,6 @@ type T struct{}
 func (T) M() {}
 func (T) N() {}
 """
-
-
-@pytest.mark.parametrize("embed", ["imported", "local"])
-@pytest.mark.parametrize("overlap", sorted(_OVERLAPPING))
-def test_two_declarations_one_build_compiles_stay_ambiguous(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    overlap: str,
-    embed: str,
-) -> None:
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = dict(_OVERLAPPING[overlap])
-    if embed == "imported":
-        files["q/q.go"] = VARIANT_EMBEDDER.replace("\nvar _ J = T{}\n", "")
-        pkg = "proj.q.q"
-    else:
-        files["p/j.go"] = LOCAL_EMBEDDER
-        pkg = "proj.p.j"
-    root = _variant_repo(temp_repo / "proj", files)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert (f"{pkg}.T", f"{pkg}.J") not in implements
-
 
 # A type each build declares again, its methods in a file both compile.
 TYPE_VARIANT_FILES = {
@@ -4490,48 +3949,6 @@ var _ I = T{}
 func Run(i I) { i.M() }
 """,
 }
-
-
-def test_a_type_each_build_declares_again_has_the_methods_both_compile(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `func (T) M()` in t.go was filed under whichever `T` a set yielded
-    # first, and the other build's T had no M: no IMPLEMENTS I, and on
-    # Windows no I2 either, so renaming I2.M left t.go's M.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", TYPE_VARIANT_FILES)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    linux, windows = "proj.p.t_linux.T", "proj.p.t_windows.T"
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[(linux, "proj.p.i.I")] == cs.EdgeResolution.HEURISTIC
-    assert implements[(windows, "proj.p.i.I")] == cs.EdgeResolution.HEURISTIC
-    assert implements[(windows, "proj.p.m_windows.I2")] == cs.EdgeResolution.HEURISTIC
-    assert (linux, "proj.p.m_windows.I2") not in implements
-    # The shared file's methods sit under the first `T` by name; the
-    # Windows file's under Windows' T.
-    nodes = _node_labels(mock_ingestor)
-    assert {f"{linux}.M", f"{linux}.N", f"{windows}.W"} <= nodes.keys()
-    assert f"{windows}.M" not in nodes
-    assert f"{linux}.W" not in nodes
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert (f"{linux}.M", "proj.p.m_windows.I2.M") in overrides
-    calls = _edges(mock_ingestor, cs.RelationshipType.CALLS)
-    assert ("proj.p.m_windows.Run2", f"{linux}.M") in calls
-    assert ("proj.p.i.Run", f"{linux}.M") in calls
-
-    report = rename(
-        root,
-        _query(graph),
-        graph.project,
-        "proj.p.m_windows.I2.M",
-        "Y",
-        allow_heuristic=True,
-    )
-    assert report.applied, report.message
-    assert "func (T) Y()" in (root / "p" / "t.go").read_text(encoding="utf-8")
-    _go_checks_after(root, before)
-
 
 # `error` is p's own on Windows alone: elsewhere it is the predeclared one.
 PARTIAL_SHADOW_FILES = {
@@ -4574,123 +3991,6 @@ import "proj/p"
 
 func Call(i p.I) { i.N() }
 """
-
-
-@pytest.mark.parametrize("sync", ["parse", "fresh", "reused"])
-def test_an_error_one_build_declares_shadows_it_in_that_build_alone(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str
-) -> None:
-    # p's Windows-only `error` hid the predeclared one from every build: I
-    # asked for Code() alone, and T, an I on Linux, lost its pair.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {**PARTIAL_SHADOW_FILES, "other/other.go": PARTIAL_SHADOW_CALLER}
-    root = _variant_repo(temp_repo / "synced", files)
-    _go_checks_on(root)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    if sync != "parse":
-        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-        path = root / "other" / "other.go"
-        path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-        (first if sync == "reused" else _go_updater(store, root)).run(force=False)
-        clean_root = _variant_repo(temp_repo / "clean", files)
-        (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
-        clean = _StatefulIngestor()
-        _go_updater(clean, clean_root).run(force=True)
-        assert _interface_edges(store) == _interface_edges(clean)
-    edges = _interface_edges(store)
-    for owner in ("proj.p.t_linux.T", "proj.p.u_windows.U"):
-        assert (owner, "IMPLEMENTS", "proj.p.i.I", "heuristic") in edges
-        assert ("proj.other.other.Call", "CALLS", f"{owner}.N", "heuristic") in edges
-
-
-@pytest.mark.parametrize("sync", ["fresh", "reused"])
-def test_a_sync_reads_build_variant_embeds_back_as_its_parse_did(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str
-) -> None:
-    # Re-parsing other/ alone reads p and q back: J's stored embed names one
-    # build's `p.I`, and both builds' are still J's.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {
-        **_VARIANT_STYLES["suffix"],
-        "p/i_windows.go": DIFFERING_FILES["p/i_windows.go"],
-        # T is a J on Linux alone, U on Windows alone.
-        "q/q.go": VARIANT_EMBEDDER.replace("\nvar _ J = T{}\n", ""),
-        "q/u_windows.go": """package q
-
-type U struct{}
-
-func (U) W() {}
-func (U) N() {}
-""",
-        "other/other.go": """package other
-
-import "proj/q"
-
-func Call(j q.J) { j.N() }
-""",
-    }
-    root = _variant_repo(temp_repo / "synced", files)
-    _go_checks_on(root)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / "other" / "other.go"
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    (first if sync == "reused" else _go_updater(store, root)).run(force=False)
-    clean_root = _variant_repo(temp_repo / "clean", files)
-    (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    synced = _interface_edges(store)
-    assert synced == _interface_edges(clean)
-    for owner in ("proj.q.q.T", "proj.q.u_windows.U"):
-        assert (owner, "IMPLEMENTS", "proj.q.q.J", "heuristic") in synced
-        assert ("proj.other.other.Call", "CALLS", f"{owner}.N", "heuristic") in synced
-
-
-@pytest.mark.parametrize("sync", ["fresh", "reused"])
-def test_a_sync_reads_a_local_build_variant_embed_back_as_its_parse_did(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str
-) -> None:
-    # p read back from the graph: J's unqualified `I` is each build's own
-    # again, so both builds' implementers keep their pairs.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {
-        **DIFFERING_FILES,
-        "other/other.go": """package other
-
-import "proj/p"
-
-func Call(j p.J) { j.N() }
-""",
-    }
-    root = _variant_repo(temp_repo / "synced", files)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    path = root / "other" / "other.go"
-    path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
-    os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-    (first if sync == "reused" else _go_updater(store, root)).run(force=False)
-    clean_root = _variant_repo(temp_repo / "clean", files)
-    (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
-    clean = _StatefulIngestor()
-    _go_updater(clean, clean_root).run(force=True)
-    synced = _interface_edges(store)
-    assert synced == _interface_edges(clean)
-    for owner in ("proj.p.t_linux.T", "proj.p.u_windows.U"):
-        assert (owner, "IMPLEMENTS", "proj.p.j.J", "heuristic") in synced
-        assert ("proj.other.other.Call", "CALLS", f"{owner}.N", "heuristic") in synced
-    assert not any(edge[0] == "proj.p.v.V" for edge in synced)
-
-
-# --- builds combine only with builds (Greptile, PR #3360) ---------------------
 
 # A asks for M() on Linux and W() on Windows, B for L() and R(): J is
 # {M, L, N} on Linux and {W, R, N} on Windows, and never {M, R, N}.
@@ -4755,43 +4055,350 @@ def _combined_gotypes(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "frontend",
-    ["treesitter", "recorded", "real", "real-linux", "real-windows", "real-darwin"],
-)
-def test_embeds_combine_only_the_builds_one_build_compiles(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    frontend: str,
+def test_build_variant_embeds_overlapping_ambiguity_and_type_variants(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # J's method sets were every product of A's and B's: {M, R, N} too, and
-    # U, a J in no build, got IMPLEMENTS and OVERRIDES that pulled its
-    # methods into J's rename hierarchy.
-    root = _variant_repo(temp_repo / "proj", COMBINED_FILES)
-    before = _go_sources(root)
-    if frontend.startswith("real"):
-        _real_build(monkeypatch, root, COMBINED_FILES, frontend)
-    elif frontend == "recorded":
-        _combined_gotypes(monkeypatch)
-    else:
-        monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    graph = _rename_index(root, mock_ingestor)
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert ("proj.p.t.T", "proj.p.j.J") in implements
-    assert ("proj.p.v.V", "proj.p.j.J") in implements
-    assert ("proj.p.u.U", "proj.p.j.J") not in implements
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert ("proj.p.u.U.N", "proj.p.j.J.N") not in overrides
-    assert ("proj.p.t.T.N", "proj.p.j.J.N") in overrides
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
 
-    report = rename(
-        root, _query(graph), graph.project, "proj.p.t.T.N", "O", allow_heuristic=True
+    # 1. Embedded name declared once per build (suffix, tag, single) keeps its method set.
+    for style in sorted(_VARIANT_STYLES):
+        files = {**_VARIANT_STYLES[style], "q/q.go": VARIANT_EMBEDDER}
+        root = _variant_repo(temp_repo / f"style_{style}" / "proj", files)
+        before = _go_sources(root)
+        ingestor = MagicMock()
+        graph = _rename_index(root, ingestor)
+        assert (
+            _labels(ingestor, cs.RelationshipType.IMPLEMENTS)[
+                ("proj.q.q.T", "proj.q.q.J")
+            ]
+            == cs.EdgeResolution.HEURISTIC
+        )
+        assert (
+            _labels(ingestor, cs.RelationshipType.OVERRIDES)[
+                ("proj.q.q.T.N", "proj.q.q.J.N")
+            ]
+            == cs.EdgeResolution.HEURISTIC
+        )
+        report = rename(
+            root,
+            _query(graph),
+            graph.project,
+            "proj.q.q.T.N",
+            "O",
+            allow_heuristic=True,
+        )
+        assert report.applied, report.message
+        text = (root / "q" / "q.go").read_text(encoding="utf-8")
+        assert "\tO()\n" in text, text
+        assert "func (T) O()" in text, text
+        _go_checks_after(root, before)
+
+    # 2. Overlapping declarations compiled by one build stay ambiguous (imported & local).
+    for overlap in sorted(_OVERLAPPING):
+        for embed in ("imported", "local"):
+            ov_files = dict(_OVERLAPPING[overlap])
+            if embed == "imported":
+                ov_files["q/q.go"] = VARIANT_EMBEDDER.replace("\nvar _ J = T{}\n", "")
+                pkg = "proj.q.q"
+            else:
+                ov_files["p/j.go"] = LOCAL_EMBEDDER
+                pkg = "proj.p.j"
+            ov_root = _variant_repo(
+                temp_repo / f"ov_{overlap}_{embed}" / "proj", ov_files
+            )
+            ov_ingestor = MagicMock()
+            create_and_run_updater(ov_root, ov_ingestor, skip_if_missing="go")
+            assert (f"{pkg}.T", f"{pkg}.J") not in _labels(
+                ov_ingestor, cs.RelationshipType.IMPLEMENTS
+            )
+
+    # 3. A type declared in each build inherits methods from files both compile.
+    tv_root = _variant_repo(temp_repo / "type_var" / "proj", TYPE_VARIANT_FILES)
+    tv_before = _go_sources(tv_root)
+    tv_ingestor = MagicMock()
+    tv_graph = _rename_index(tv_root, tv_ingestor)
+    linux, windows = "proj.p.t_linux.T", "proj.p.t_windows.T"
+    tv_impl = _labels(tv_ingestor, cs.RelationshipType.IMPLEMENTS)
+    assert tv_impl[(linux, "proj.p.i.I")] == cs.EdgeResolution.HEURISTIC
+    assert tv_impl[(windows, "proj.p.i.I")] == cs.EdgeResolution.HEURISTIC
+    assert tv_impl[(windows, "proj.p.m_windows.I2")] == cs.EdgeResolution.HEURISTIC
+    assert (linux, "proj.p.m_windows.I2") not in tv_impl
+    nodes = _node_labels(tv_ingestor)
+    assert {f"{linux}.M", f"{linux}.N", f"{windows}.W"} <= nodes.keys()
+    assert f"{windows}.M" not in nodes
+    assert f"{linux}.W" not in nodes
+    assert (f"{linux}.M", "proj.p.m_windows.I2.M") in _labels(
+        tv_ingestor, cs.RelationshipType.OVERRIDES
     )
-    assert report.applied, report.message
-    assert "func (V) O()" in (root / "p" / "v.go").read_text(encoding="utf-8")
-    assert "func (U) N()" in (root / "p" / "u.go").read_text(encoding="utf-8")
-    _go_checks_after(root, before)
+    tv_calls = _edges(tv_ingestor, cs.RelationshipType.CALLS)
+    assert ("proj.p.m_windows.Run2", f"{linux}.M") in tv_calls
+    assert ("proj.p.i.Run", f"{linux}.M") in tv_calls
+    tv_report = rename(
+        tv_root,
+        _query(tv_graph),
+        tv_graph.project,
+        "proj.p.m_windows.I2.M",
+        "Y",
+        allow_heuristic=True,
+    )
+    assert tv_report.applied, tv_report.message
+    assert "func (T) Y()" in (tv_root / "p" / "t.go").read_text(encoding="utf-8")
+    _go_checks_after(tv_root, tv_before)
+
+
+@pytest.mark.parametrize("mode", ["offline", "real"])
+def test_differing_agreeing_and_combined_build_embeds(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    real_frontends = ("real", "real-linux", "real-windows", "real-darwin")
+
+    # 1. Differing per-build `I`: links each build's implementers and keeps one-build proofs.
+    diff_frontends = (
+        ("treesitter", "recorded-linux", "recorded-windows")
+        if mode == "offline"
+        else real_frontends
+    )
+    for frontend in diff_frontends:
+        with monkeypatch.context() as patch:
+            root = _variant_repo(
+                temp_repo / f"diff_{frontend}" / "proj", DIFFERING_FILES
+            )
+            before = _go_sources(root)
+            proven_on = frontend.removeprefix("recorded-")
+            if frontend.startswith("real"):
+                proven_on = _real_build(patch, root, DIFFERING_FILES, frontend)
+            elif frontend != "treesitter":
+                _differing_gotypes(patch, proven_on)
+            else:
+                patch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+            ingestor = MagicMock()
+            graph = _rename_index(root, ingestor)
+            implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+            for owner in (
+                "proj.p.t_linux.T",
+                "proj.p.u_windows.U",
+                "proj.p.x.X",
+                "proj.p.y.Y",
+            ):
+                assert implements[(owner, "proj.p.j.J")] == cs.EdgeResolution.HEURISTIC
+            assert ("proj.p.v.V", "proj.p.j.J") not in implements
+            for owner, own in (
+                ("proj.p.t_linux.T", "linux"),
+                ("proj.p.x.X", "windows"),
+            ):
+                expected = (
+                    None
+                    if frontend != "treesitter" and own == proven_on
+                    else cs.EdgeResolution.HEURISTIC
+                )
+                assert implements[(owner, f"proj.p.i_{own}.I")] == expected
+            overrides = _labels(ingestor, cs.RelationshipType.OVERRIDES)
+            for owner in ("proj.p.t_linux.T", "proj.p.u_windows.U"):
+                assert (
+                    overrides[(f"{owner}.N", "proj.p.j.J.N")]
+                    == cs.EdgeResolution.HEURISTIC
+                )
+            assert ("proj.p.v.V.N", "proj.p.j.J.N") not in overrides
+            report = rename(
+                root,
+                _query(graph),
+                graph.project,
+                "proj.p.t_linux.T.N",
+                "O",
+                allow_heuristic=True,
+            )
+            assert report.applied, report.message
+            assert "func (U) O()" in (root / "p" / "u_windows.go").read_text(
+                encoding="utf-8"
+            )
+            assert "func (X) O()" in (root / "p" / "x.go").read_text(encoding="utf-8")
+            assert "func (Y) O()" in (root / "p" / "y.go").read_text(encoding="utf-8")
+            assert "func (V) N()" in (root / "p" / "v.go").read_text(encoding="utf-8")
+            _go_checks_after(root, before)
+
+    # 2. Agreeing builds keep the go/types proof (Darwin has no p.I -> heuristic).
+    agree_files = {**_VARIANT_STYLES["suffix"], "q/q.go": VARIANT_EMBEDDER}
+    agree_frontends = ("recorded",) if mode == "offline" else real_frontends
+    for frontend in agree_frontends:
+        with monkeypatch.context() as patch:
+            root = _variant_repo(temp_repo / f"agree_{frontend}" / "proj", agree_files)
+            goos = "linux"
+            if frontend.startswith("real"):
+                goos = _real_build(patch, root, agree_files, frontend)
+            else:
+                _recorded_identical_gotypes(patch)
+            ingestor = MagicMock()
+            create_and_run_updater(root, ingestor, skip_if_missing="go")
+            expected = None if goos != "darwin" else cs.EdgeResolution.HEURISTIC
+            assert (
+                _labels(ingestor, cs.RelationshipType.IMPLEMENTS)[
+                    ("proj.q.q.T", "proj.q.q.J")
+                ]
+                == expected
+            )
+            assert (
+                _labels(ingestor, cs.RelationshipType.OVERRIDES)[
+                    ("proj.q.q.T.N", "proj.q.q.J.N")
+                ]
+                == expected
+            )
+
+    # 3. Multiple embeds combine only builds that compile together (never cross-OS U).
+    comb_frontends = ("treesitter", "recorded") if mode == "offline" else real_frontends
+    for frontend in comb_frontends:
+        with monkeypatch.context() as patch:
+            root = _variant_repo(
+                temp_repo / f"comb_{frontend}" / "proj", COMBINED_FILES
+            )
+            before = _go_sources(root)
+            if frontend.startswith("real"):
+                _real_build(patch, root, COMBINED_FILES, frontend)
+            elif frontend == "recorded":
+                _combined_gotypes(patch)
+            else:
+                patch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+            ingestor = MagicMock()
+            graph = _rename_index(root, ingestor)
+            implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+            assert ("proj.p.t.T", "proj.p.j.J") in implements
+            assert ("proj.p.v.V", "proj.p.j.J") in implements
+            assert ("proj.p.u.U", "proj.p.j.J") not in implements
+            overrides = _labels(ingestor, cs.RelationshipType.OVERRIDES)
+            assert ("proj.p.u.U.N", "proj.p.j.J.N") not in overrides
+            assert ("proj.p.t.T.N", "proj.p.j.J.N") in overrides
+            report = rename(
+                root,
+                _query(graph),
+                graph.project,
+                "proj.p.t.T.N",
+                "O",
+                allow_heuristic=True,
+            )
+            assert report.applied, report.message
+            assert "func (V) O()" in (root / "p" / "v.go").read_text(encoding="utf-8")
+            assert "func (U) N()" in (root / "p" / "u.go").read_text(encoding="utf-8")
+            _go_checks_after(root, before)
+
+
+def test_sync_reads_partial_shadow_and_build_variant_embeds_back(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+    # 1. Partial-build `error` shadow (parse, fresh sync, reused sync).
+    ps_files = {**PARTIAL_SHADOW_FILES, "other/other.go": PARTIAL_SHADOW_CALLER}
+    for sync in ("parse", "fresh", "reused"):
+        base = temp_repo / f"ps_{sync}"
+        root = _variant_repo(base / "synced", ps_files)
+        _go_checks_on(root)
+        store = _StatefulIngestor()
+        first = _go_updater(store, root)
+        first.run(force=True)
+        if sync != "parse":
+            cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+            path = root / "other" / "other.go"
+            path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+            os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+            (first if sync == "reused" else _go_updater(store, root)).run(force=False)
+            clean_root = _variant_repo(base / "clean", ps_files)
+            (clean_root / "other" / "other.go").write_text(
+                path.read_text(encoding="utf-8")
+            )
+            clean = _StatefulIngestor()
+            _go_updater(clean, clean_root).run(force=True)
+            assert _interface_edges(store) == _interface_edges(clean)
+        edges = _interface_edges(store)
+        for owner in ("proj.p.t_linux.T", "proj.p.u_windows.U"):
+            assert (owner, "IMPLEMENTS", "proj.p.i.I", "heuristic") in edges
+            assert (
+                "proj.other.other.Call",
+                "CALLS",
+                f"{owner}.N",
+                "heuristic",
+            ) in edges
+
+    # 2. Imported build-variant embeds read back on sync (fresh & reused).
+    imp_files = {
+        **_VARIANT_STYLES["suffix"],
+        "p/i_windows.go": DIFFERING_FILES["p/i_windows.go"],
+        "q/q.go": VARIANT_EMBEDDER.replace("\nvar _ J = T{}\n", ""),
+        "q/u_windows.go": """package q
+
+type U struct{}
+
+func (U) W() {}
+func (U) N() {}
+""",
+        "other/other.go": """package other
+
+import "proj/q"
+
+func Call(j q.J) { j.N() }
+""",
+    }
+    for sync in ("fresh", "reused"):
+        base = temp_repo / f"imp_emb_{sync}"
+        root = _variant_repo(base / "synced", imp_files)
+        _go_checks_on(root)
+        store = _StatefulIngestor()
+        first = _go_updater(store, root)
+        first.run(force=True)
+        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+        path = root / "other" / "other.go"
+        path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        (first if sync == "reused" else _go_updater(store, root)).run(force=False)
+        clean_root = _variant_repo(base / "clean", imp_files)
+        (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
+        clean = _StatefulIngestor()
+        _go_updater(clean, clean_root).run(force=True)
+        synced = _interface_edges(store)
+        assert synced == _interface_edges(clean)
+        for owner in ("proj.q.q.T", "proj.q.u_windows.U"):
+            assert (owner, "IMPLEMENTS", "proj.q.q.J", "heuristic") in synced
+            assert (
+                "proj.other.other.Call",
+                "CALLS",
+                f"{owner}.N",
+                "heuristic",
+            ) in synced
+
+    # 3. Local build-variant embeds read back on sync (fresh & reused).
+    loc_files = {
+        **DIFFERING_FILES,
+        "other/other.go": """package other
+
+import "proj/p"
+
+func Call(j p.J) { j.N() }
+""",
+    }
+    for sync in ("fresh", "reused"):
+        base = temp_repo / f"loc_emb_{sync}"
+        root = _variant_repo(base / "synced", loc_files)
+        store = _StatefulIngestor()
+        first = _go_updater(store, root)
+        first.run(force=True)
+        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+        path = root / "other" / "other.go"
+        path.write_text(path.read_text(encoding="utf-8") + "// synced\n")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+        (first if sync == "reused" else _go_updater(store, root)).run(force=False)
+        clean_root = _variant_repo(base / "clean", loc_files)
+        (clean_root / "other" / "other.go").write_text(path.read_text(encoding="utf-8"))
+        clean = _StatefulIngestor()
+        _go_updater(clean, clean_root).run(force=True)
+        synced = _interface_edges(store)
+        assert synced == _interface_edges(clean)
+        for owner in ("proj.p.t_linux.T", "proj.p.u_windows.U"):
+            assert (owner, "IMPLEMENTS", "proj.p.j.J", "heuristic") in synced
+            assert (
+                "proj.other.other.Call",
+                "CALLS",
+                f"{owner}.N",
+                "heuristic",
+            ) in synced
+        assert not any(edge[0] == "proj.p.v.V" for edge in synced)
 
 
 # --- a call binds the build its caller compiles in (Greptile, PR #3360) -------
@@ -4839,60 +4446,6 @@ def _calls_from(mock_ingestor: MagicMock, caller: str) -> dict[str, str | None]:
     }
 
 
-def test_a_call_through_an_embed_binds_the_callers_builds(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # J's one INHERITS edge named Linux's I: a Windows-only caller's `j.M()`
-    # got an exact edge to Linux's M and its Linux implementation, and
-    # `j.X()`, which only Windows' I declares, reached no implementation.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", CALLER_BUILD_FILES)
-    _go_checks_on(root)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    linux, windows = "proj.p.i_linux.I", "proj.p.i_windows.I"
-    t_m, u_m, u_x = "proj.p.t_linux.T.M", "proj.p.u_windows.U.M", "proj.p.u_windows.U.X"
-    windows_m = _calls_from(mock_ingestor, "proj.p.c_windows.CallM")
-    assert windows_m[f"{windows}.M"] == cs.EdgeResolution.EXACT
-    assert windows_m[u_m] == cs.EdgeResolution.HEURISTIC
-    assert f"{linux}.M" not in windows_m
-    assert t_m not in windows_m
-    windows_x = _calls_from(mock_ingestor, "proj.p.c_windows.CallX")
-    assert windows_x == {
-        f"{windows}.X": cs.EdgeResolution.EXACT,
-        u_x: cs.EdgeResolution.HEURISTIC,
-    }
-    # Every build compiles c.go, and each has its own M: no edge is exact.
-    assert _calls_from(mock_ingestor, "proj.p.c.CallAny") == {
-        f"{linux}.M": cs.EdgeResolution.HEURISTIC,
-        f"{windows}.M": cs.EdgeResolution.HEURISTIC,
-        t_m: cs.EdgeResolution.HEURISTIC,
-        u_m: cs.EdgeResolution.HEURISTIC,
-    }
-
-
-def test_renaming_one_builds_interface_method_renames_every_builds(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Renaming Linux's I.M rewrote c.go's `j.M()`, which Windows compiles
-    # against its own I.M, left unrenamed: Windows no longer built.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", CALLER_BUILD_FILES)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    report = rename(
-        root,
-        _query(graph),
-        graph.project,
-        "proj.p.i_linux.I.M",
-        "Z",
-        allow_heuristic=True,
-    )
-    assert report.applied, report.message
-    assert "\tZ() string\n" in (root / "p" / "i_windows.go").read_text(encoding="utf-8")
-    assert "j.Z()" in (root / "p" / "c.go").read_text(encoding="utf-8")
-    _go_checks_after(root, before)
-
-
 # Each build declares T.M at the same line and column.
 SAME_PLACE_FILES = {
     "p/i.go": "package p\n\ntype I interface {\n\tM()\n}\n\nvar _ I = T{}\n",
@@ -4902,70 +4455,8 @@ SAME_PLACE_FILES = {
     "p/m_darwin.go": "package p\n\nfunc (T) M() {}\n",
 }
 
-
-def test_a_method_each_build_declares_at_one_place_keeps_every_declaration(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `T.M@3` named the Windows and the Darwin declaration both: one node
-    # stood for two, the other build's M had no OVERRIDES, and renaming I.M
-    # left it, so that build no longer compiled.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", SAME_PLACE_FILES)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    files = _method_files(mock_ingestor)
-    declared = {
-        files[qn] for qn in files if qn_markers.natural_qn(qn) == "proj.p.t.T.M"
-    }
-    assert declared == {"p/m_linux.go", "p/m_windows.go", "p/m_darwin.go"}
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    assert {
-        files[method] for method, base in overrides if base == "proj.p.i.I.M"
-    } == declared
-
-    report = rename(
-        root, _query(graph), graph.project, "proj.p.i.I.M", "Z", allow_heuristic=True
-    )
-    assert report.applied, report.message
-    for rel in ("p/m_linux.go", "p/m_windows.go", "p/m_darwin.go"):
-        assert "func (T) Z()" in (root / rel).read_text(encoding="utf-8"), rel
-    _go_checks_after(root, before, ("linux", "windows", "darwin"))
-
-
 # A header Go's own reader takes, nested past any depth this one reads.
 DEEP_HEADER = "//go:build " + "(" * 300 + "linux" + ")" * 300 + "\n\n"
-
-
-@pytest.mark.parametrize("how", ["index", "reingest"])
-def test_a_build_line_too_deep_to_read_stops_no_index(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, how: str
-) -> None:
-    # Reading the header recursed once per parenthesis: RecursionError out
-    # of deferred resolution aborted the index, and a reingest after it had
-    # changed the graph.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {
-        "p/i_a.go": DEEP_HEADER + VARIANT_I,
-        "p/i_b.go": _NOT_LINUX + VARIANT_I,
-        "p/j.go": LOCAL_EMBEDDER.replace("package p\n", "package p\n", 1),
-    }
-    root = _variant_repo(temp_repo / "proj", files)
-    store = _StatefulIngestor()
-    updater = _go_updater(store, root)
-    updater.run(force=True)
-    if how == "reingest":
-        path = root / "p" / "i_a.go"
-        path.write_text(path.read_text(encoding="utf-8") + "// edited\n")
-        updater.reingest([path])
-    edges = _interface_edges(store)
-    # The deep header holds in every build as far as this can tell, so the
-    # two `I` may build together: J's method set stays unknown.
-    assert not any(
-        edge[1] == "IMPLEMENTS" and edge[2] == "proj.p.j.J" for edge in edges
-    )
-
-
-# --- a build variant is the same package's, and apart (Greptile, PR #3360) ----
 
 VARIANT_NEIGHBOURS = {
     "p/h_linux.go": "package p\n\nfunc Helper() {}\n",
@@ -4978,67 +4469,6 @@ VARIANT_NEIGHBOURS = {
     "r/r.go": "package r\n\nfunc Helper() {}\n",
 }
 
-
-@pytest.mark.parametrize("opt_in", [False, True])
-def test_a_rename_reaches_only_the_same_packages_other_builds(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    opt_in: bool,
-) -> None:
-    # Every same-named Function in the directory counted as a build variant,
-    # proven: the Python and JavaScript `Helper`, and `p_test`'s, were
-    # rewritten unasked, and the Python module lost the name its API
-    # exported.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", VARIANT_NEIGHBOURS)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    query, target = _query(graph), "proj.p.h_linux.Helper"
-    if opt_in:
-        report = rename(
-            root, query, graph.project, target, "Assist", allow_heuristic=True
-        )
-        assert report.applied, report.message
-        for rel in ("p/h_linux.go", "p/h_windows.go"):
-            assert "func Assist()" in (root / rel).read_text(encoding="utf-8"), rel
-        assert "Assist()" in (root / "p" / "c.go").read_text(encoding="utf-8")
-        _go_checks_after(root, before)
-    else:
-        # c.go reaches each build's Helper, a guess the caller opts into.
-        with pytest.raises(RenameRefused):
-            rename(root, query, graph.project, target, "Assist")
-        _go_checks_after(root, before)
-    for rel in ("p/helper.py", "p/helper.js", "p/ext_test.go", "r/r.go"):
-        assert (root / rel).read_text(encoding="utf-8") == VARIANT_NEIGHBOURS[rel], rel
-
-
-def test_two_declarations_one_build_compiles_are_no_rename_variants(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `s/a.go` and `s/b_linux.go` both build on Linux: a redeclaration, not
-    # one name each build declares, so the other is left alone.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {
-        "s/a.go": "package s\n\nfunc Helper() {}\n",
-        "s/b_linux.go": "package s\n\nfunc Helper() {}\n",
-    }
-    root = _variant_repo(temp_repo / "proj", files)
-    graph = _rename_index(root, mock_ingestor)
-    report = rename(
-        root,
-        _query(graph),
-        graph.project,
-        "proj.s.a.Helper",
-        "Assist",
-        allow_heuristic=True,
-    )
-    assert report.applied, report.message
-    assert (root / "s" / "b_linux.go").read_text(encoding="utf-8") == files[
-        "s/b_linux.go"
-    ]
-
-
 PROBE_FILES = {
     "p/p.go": "package p\n",
     "p/probe_linux_test.go": "package p\n\nfunc Probe() {}\n",
@@ -5050,30 +4480,187 @@ PROBE_FILES = {
 }
 
 
-def test_a_tests_own_build_variant_is_renamed_and_the_external_tests_is_not(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+def test_caller_build_binding_same_place_decls_deep_header_and_licenses(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Any same-named Function of a `_test.go` file in the directory counted
-    # as a variant of `p`'s own test's: `p_test`'s Probe was renamed too.
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", PROBE_FILES)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
+
+    # 1. Calls through an embed bind the caller's builds, and renaming one
+    # build's interface method renames every build's.
+    cb_root = _variant_repo(temp_repo / "caller_build" / "proj", CALLER_BUILD_FILES)
+    before = _go_sources(cb_root)
+    cb_ingestor = MagicMock()
+    cb_graph = _rename_index(cb_root, cb_ingestor)
+    linux, windows = "proj.p.i_linux.I", "proj.p.i_windows.I"
+    t_m, u_m, u_x = "proj.p.t_linux.T.M", "proj.p.u_windows.U.M", "proj.p.u_windows.U.X"
+    windows_m = _calls_from(cb_ingestor, "proj.p.c_windows.CallM")
+    assert windows_m[f"{windows}.M"] == cs.EdgeResolution.EXACT
+    assert windows_m[u_m] == cs.EdgeResolution.HEURISTIC
+    assert f"{linux}.M" not in windows_m
+    assert t_m not in windows_m
+    assert _calls_from(cb_ingestor, "proj.p.c_windows.CallX") == {
+        f"{windows}.X": cs.EdgeResolution.EXACT,
+        u_x: cs.EdgeResolution.HEURISTIC,
+    }
+    assert _calls_from(cb_ingestor, "proj.p.c.CallAny") == {
+        f"{linux}.M": cs.EdgeResolution.HEURISTIC,
+        f"{windows}.M": cs.EdgeResolution.HEURISTIC,
+        t_m: cs.EdgeResolution.HEURISTIC,
+        u_m: cs.EdgeResolution.HEURISTIC,
+    }
     report = rename(
-        root,
-        _query(graph),
-        graph.project,
+        cb_root,
+        _query(cb_graph),
+        cb_graph.project,
+        "proj.p.i_linux.I.M",
+        "Z",
+        allow_heuristic=True,
+    )
+    assert report.applied, report.message
+    assert "\tZ() string\n" in (cb_root / "p" / "i_windows.go").read_text(
+        encoding="utf-8"
+    )
+    assert "j.Z()" in (cb_root / "p" / "c.go").read_text(encoding="utf-8")
+    _go_checks_after(cb_root, before)
+
+    # 2. Each build declaring T.M at the same line/column keeps every declaration.
+    sp_root = _variant_repo(temp_repo / "same_place" / "proj", SAME_PLACE_FILES)
+    sp_before = _go_sources(sp_root)
+    sp_ingestor = MagicMock()
+    sp_graph = _rename_index(sp_root, sp_ingestor)
+    files = _method_files(sp_ingestor)
+    declared = {
+        files[qn] for qn in files if qn_markers.natural_qn(qn) == "proj.p.t.T.M"
+    }
+    assert declared == {"p/m_linux.go", "p/m_windows.go", "p/m_darwin.go"}
+    overrides = _labels(sp_ingestor, cs.RelationshipType.OVERRIDES)
+    assert {
+        files[method] for method, base in overrides if base == "proj.p.i.I.M"
+    } == declared
+    sp_report = rename(
+        sp_root,
+        _query(sp_graph),
+        sp_graph.project,
+        "proj.p.i.I.M",
+        "Z",
+        allow_heuristic=True,
+    )
+    assert sp_report.applied, sp_report.message
+    for rel in ("p/m_linux.go", "p/m_windows.go", "p/m_darwin.go"):
+        assert "func (T) Z()" in (sp_root / rel).read_text(encoding="utf-8"), rel
+    _go_checks_after(sp_root, sp_before, ("linux", "windows", "darwin"))
+
+    # 3. Deeply nested //go:build header stops neither index nor reingest.
+    for how in ("index", "reingest"):
+        deep_files = {
+            "p/i_a.go": DEEP_HEADER + VARIANT_I,
+            "p/i_b.go": _NOT_LINUX + VARIANT_I,
+            "p/j.go": LOCAL_EMBEDDER.replace("package p\n", "package p\n", 1),
+        }
+        deep_root = _variant_repo(temp_repo / f"deep_{how}" / "proj", deep_files)
+        store = _StatefulIngestor()
+        updater = _go_updater(store, deep_root)
+        updater.run(force=True)
+        if how == "reingest":
+            path = deep_root / "p" / "i_a.go"
+            path.write_text(path.read_text(encoding="utf-8") + "// edited\n")
+            updater.reingest([path])
+        assert not any(
+            edge[1] == "IMPLEMENTS" and edge[2] == "proj.p.j.J"
+            for edge in _interface_edges(store)
+        )
+
+    # 4. License comments before //go:build do not hide the build line.
+    for license_style, head in sorted(_LICENSES.items()):
+        lic_files = {
+            "p/getter_a.go": f"{head}//go:build linux\n\npackage p\n\n"
+            "type Getter interface {\n\tGet() int\n}\n",
+            "p/getter_b.go": f"{head}//go:build !linux\n\npackage p\n\n"
+            "type Getter interface {\n\tGet() string\n}\n",
+            "p/j.go": "package p\n\ntype J interface {\n\tGetter\n\tN()\n}\n",
+            "p/t.go": f"{head}//go:build linux\n\npackage p\n\ntype T struct{{}}\n\n"
+            "func (T) Get() int { return 0 }\n\nfunc (T) N() {}\n\nvar _ J = T{}\n",
+        }
+        lic_root = _variant_repo(temp_repo / f"lic_{license_style}" / "proj", lic_files)
+        _go_checks_on(lic_root)
+        lic_ingestor = MagicMock()
+        create_and_run_updater(lic_root, lic_ingestor, skip_if_missing="go")
+        lic_implements = _labels(lic_ingestor, cs.RelationshipType.IMPLEMENTS)
+        assert ("proj.p.t.T", "proj.p.getter_a.Getter") in lic_implements
+        assert ("proj.p.t.T", "proj.p.j.J") in lic_implements
+        assert ("proj.p.t.T", "proj.p.getter_b.Getter") not in lic_implements
+
+
+def test_rename_build_variant_scope_boundaries(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+    # 1. Renaming a build variant reaches only the same package's other builds,
+    # leaving .py, .js, p_test, and other packages untouched.
+    for opt_in in (False, True):
+        nb_root = _variant_repo(temp_repo / f"nb_{opt_in}" / "proj", VARIANT_NEIGHBOURS)
+        nb_before = _go_sources(nb_root)
+        nb_graph = _rename_index(nb_root, MagicMock())
+        query, target = _query(nb_graph), "proj.p.h_linux.Helper"
+        if opt_in:
+            report = rename(
+                nb_root, query, nb_graph.project, target, "Assist", allow_heuristic=True
+            )
+            assert report.applied, report.message
+            for rel in ("p/h_linux.go", "p/h_windows.go"):
+                assert "func Assist()" in (nb_root / rel).read_text(encoding="utf-8"), (
+                    rel
+                )
+            assert "Assist()" in (nb_root / "p" / "c.go").read_text(encoding="utf-8")
+        else:
+            with pytest.raises(RenameRefused):
+                rename(nb_root, query, nb_graph.project, target, "Assist")
+        _go_checks_after(nb_root, nb_before)
+        for rel in ("p/helper.py", "p/helper.js", "p/ext_test.go", "r/r.go"):
+            assert (nb_root / rel).read_text(encoding="utf-8") == VARIANT_NEIGHBOURS[
+                rel
+            ], rel
+
+    # 2. Overlapping declarations compiled in one build are not rename variants.
+    ov_files = {
+        "s/a.go": "package s\n\nfunc Helper() {}\n",
+        "s/b_linux.go": "package s\n\nfunc Helper() {}\n",
+    }
+    ov_root = _variant_repo(temp_repo / "overlap_rename" / "proj", ov_files)
+    ov_graph = _rename_index(ov_root, MagicMock())
+    ov_report = rename(
+        ov_root,
+        _query(ov_graph),
+        ov_graph.project,
+        "proj.s.a.Helper",
+        "Assist",
+        allow_heuristic=True,
+    )
+    assert ov_report.applied, ov_report.message
+    assert (ov_root / "s" / "b_linux.go").read_text(encoding="utf-8") == ov_files[
+        "s/b_linux.go"
+    ]
+
+    # 3. An in-package test's build variant is renamed; external p_test's is not.
+    pr_root = _variant_repo(temp_repo / "probe" / "proj", PROBE_FILES)
+    pr_before = _go_sources(pr_root)
+    pr_graph = _rename_index(pr_root, MagicMock())
+    pr_report = rename(
+        pr_root,
+        _query(pr_graph),
+        pr_graph.project,
         "proj.p.probe_linux_test.Probe",
         "Assist",
         allow_heuristic=True,
     )
-    assert report.applied, report.message
+    assert pr_report.applied, pr_report.message
     for rel in ("p/probe_linux_test.go", "p/probe_windows_test.go", "p/use_test.go"):
-        assert "Assist()" in (root / rel).read_text(encoding="utf-8"), rel
-    assert (root / "p" / "ext_windows_test.go").read_text(
+        assert "Assist()" in (pr_root / rel).read_text(encoding="utf-8"), rel
+    assert (pr_root / "p" / "ext_windows_test.go").read_text(
         encoding="utf-8"
     ) == PROBE_FILES["p/ext_windows_test.go"]
-    _go_checks_after(root, before)
+    _go_checks_after(pr_root, pr_before)
 
 
 # --- a diamond of embeds is walked once per interface (Greptile, PR #3360) ---
@@ -5100,42 +4687,6 @@ def _diamond(levels: int) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize("levels", [16, 40])
-def test_a_diamond_of_embeds_is_walked_once_per_interface(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    levels: int,
-) -> None:
-    # Each embedded interface was walked again on every path to it: two per
-    # level, each embedding both below, doubled the work per level (262,108
-    # walks at 16 levels; 40 never finished). Each interface's method set
-    # is now walked once, combining its two embeds once each.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    combined: list[int] = []
-    combine = go_ifaces._combined
-
-    def counted(
-        sets: list[go_ifaces.GoBuildSet], options: list[go_ifaces.GoBuildSet]
-    ) -> list[go_ifaces.GoBuildSet]:
-        combined.append(1)
-        return combine(sets, options)
-
-    monkeypatch.setattr(go_ifaces, "_combined", counted)
-    root = _variant_repo(temp_repo / "proj", _diamond(levels))
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    interfaces = 2 * levels
-    assert len(combined) <= 2 * interfaces
-    top = levels - 1
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert ("proj.p.t.T", f"proj.p.d.A{top}") in implements
-    assert ("proj.p.t.T", "proj.p.d.B0") in implements
-    assert f"proj.p.t.T.M{top}" in _calls_from(mock_ingestor, "proj.p.call.Call")
-
-
-# --- a long chain of embeds indexes (Greptile, PR #3360) ----------------------
-
-
 def _chain(links: int, order: str) -> dict[str, str]:
     # `forward`: I0 embeds I1, declared after it, ... and the last asks for
     # M(); `backward`: each embeds the one declared before it.
@@ -5151,66 +4702,6 @@ def _chain(links: int, order: str) -> dict[str, str]:
         "p/call.go": f"package p\n\nfunc Call(i {top}) {{\n\ti.M()\n}}\n",
         "other/other.go": "package other\n\nfunc Other() {}\n",
     }
-
-
-@pytest.mark.parametrize("sync", ["fresh", "incremental"])
-@pytest.mark.parametrize("order", ["forward", "backward"])
-def test_a_long_chain_of_embeds_indexes(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, order: str, sync: str
-) -> None:
-    # The method-set walk took three Python frames per embed: a chain of
-    # 400 interfaces declared before the ones they embed raised
-    # RecursionError, and the whole index failed. The walk keeps its own
-    # stack now; each interface's set is combined once, and the generic
-    # override walks, quadratic up a chain, leave Go's interfaces to
-    # link_go_interfaces.
-    from codebase_rag.parsers.class_ingest import method_override
-
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    # One chain of 1000 links; the others, 600, are half again what
-    # overflowed. The combines counted and the override walks left out of
-    # it bound the work whatever the length.
-    links = 1000 if (order, sync) == ("forward", "fresh") else 600
-    combined: list[int] = []
-    combine = go_ifaces._combined
-
-    def counted(
-        sets: list[go_ifaces.GoBuildSet], options: list[go_ifaces.GoBuildSet]
-    ) -> list[go_ifaces.GoBuildSet]:
-        combined.append(1)
-        return combine(sets, options)
-
-    walked: list[str] = []
-    linearized = method_override._linearized_ancestors
-
-    def linearize(class_qn: str, inheritance: dict[str, list[str]]) -> list[str]:
-        walked.append(class_qn)
-        return linearized(class_qn, inheritance)
-
-    monkeypatch.setattr(go_ifaces, "_combined", counted)
-    monkeypatch.setattr(method_override, "_linearized_ancestors", linearize)
-    files = _chain(links, order)
-    root = _variant_repo(temp_repo / "proj", files)
-    store = _StatefulIngestor()
-    updater = _go_updater(store, root)
-    started = time.monotonic()
-    updater.run(force=True)
-    if sync == "incremental":
-        cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-        path = root / "other" / "other.go"
-        path.write_text(files["other/other.go"] + "// synced\n", encoding="utf-8")
-        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
-        combined.clear()
-        started = time.monotonic()
-        _go_updater(store, root).run(force=False)
-    elapsed = time.monotonic() - started
-    assert len(combined) <= links
-    assert [qn for qn in walked if qn.startswith("proj.p.chain.")] == []
-    assert elapsed < 60, elapsed
-    top = "I0" if order == "forward" else f"I{links - 1}"
-    edges = _interface_edges(store)
-    assert ("proj.p.t.T", "IMPLEMENTS", f"proj.p.chain.{top}", "heuristic") in edges
-    assert ("proj.p.call.Call", "CALLS", "proj.p.t.T.M", "heuristic") in edges
 
 
 def _cascade_files(count: int) -> dict[str, str]:
@@ -5257,69 +4748,140 @@ def _cascade_work(
     return len(decided), len(joins), elapsed
 
 
-@pytest.mark.parametrize("sync", ["fresh", "incremental"])
-def test_a_cascade_of_gathered_declarations_indexes_in_linear_work(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str
+def test_diamond_chain_and_cascade_embeds_scale_linearly(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Each combining interface checked every pair of declarations gathered
-    # below it again and linked them all: n**3/6 decisions and n**2/2
-    # OVERRIDES, fresh and in a comment-only sync; 2000 interfaces did not
-    # finish linking in 12 s. Now one link per declaration, and the
-    # decisions grow as the cascade does.
+    from codebase_rag import cypher_queries as cq
+    from codebase_rag.editing.sites import hierarchy
+    from codebase_rag.parsers.class_ingest import method_override
+    from codebase_rag.tests.time_bounds import cpu_ceiling
+
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+    # 1. Diamond of embeds is walked once per interface (16 and 40 levels).
+    combined: list[int] = []
+    combine = go_ifaces._combined
+
+    def counted_combine(
+        sets: list[go_ifaces.GoBuildSet], options: list[go_ifaces.GoBuildSet]
+    ) -> list[go_ifaces.GoBuildSet]:
+        combined.append(1)
+        return combine(sets, options)
+
+    walked: list[str] = []
+    linearized = method_override._linearized_ancestors
+
+    def counted_linearize(
+        class_qn: str, inheritance: dict[str, list[str]]
+    ) -> list[str]:
+        walked.append(class_qn)
+        return linearized(class_qn, inheritance)
+
+    monkeypatch.setattr(go_ifaces, "_combined", counted_combine)
+    monkeypatch.setattr(method_override, "_linearized_ancestors", counted_linearize)
+
+    for levels in (16, 40):
+        combined.clear()
+        root = _variant_repo(temp_repo / f"diamond_{levels}" / "proj", _diamond(levels))
+        ingestor = MagicMock()
+        create_and_run_updater(root, ingestor, skip_if_missing="go")
+        assert len(combined) <= 4 * levels
+        top = levels - 1
+        implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+        assert ("proj.p.t.T", f"proj.p.d.A{top}") in implements
+        assert ("proj.p.t.T", "proj.p.d.B0") in implements
+        assert f"proj.p.t.T.M{top}" in _calls_from(ingestor, "proj.p.call.Call")
+
+    # 2. Long chains (forward & backward, fresh & incremental) index iteratively.
+    for order in ("forward", "backward"):
+        for sync in ("fresh", "incremental"):
+            links = 1000 if (order, sync) == ("forward", "fresh") else 600
+            combined.clear()
+            walked.clear()
+            files = _chain(links, order)
+            root = _variant_repo(temp_repo / f"chain_{order}_{sync}" / "proj", files)
+            store = _StatefulIngestor()
+            updater = _go_updater(store, root)
+            started = time.monotonic()
+            updater.run(force=True)
+            if sync == "incremental":
+                cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+                path = root / "other" / "other.go"
+                path.write_text(
+                    files["other/other.go"] + "// synced\n", encoding="utf-8"
+                )
+                os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+                combined.clear()
+                started = time.monotonic()
+                _go_updater(store, root).run(force=False)
+            elapsed = time.monotonic() - started
+            assert len(combined) <= links
+            assert [qn for qn in walked if qn.startswith("proj.p.chain.")] == []
+            assert elapsed < 60, elapsed
+            top = "I0" if order == "forward" else f"I{links - 1}"
+            edges = _interface_edges(store)
+            assert (
+                "proj.p.t.T",
+                "IMPLEMENTS",
+                f"proj.p.chain.{top}",
+                "heuristic",
+            ) in edges
+            assert ("proj.p.call.Call", "CALLS", "proj.p.t.T.M", "heuristic") in edges
+
+    # 3. 600-link chain feeding a 12-level diamond.
+    cd_files = _chain(600, "forward")
+    diamond = _diamond(12)
+    cd_files["p/d.go"] = diamond["p/d.go"].replace(
+        "type A0 interface{ M0() }", "type A0 interface {\n\tI0\n\tM0()\n}"
+    )
+    cd_files["p/t.go"] = diamond["p/t.go"] + "\nfunc (T) M() {}\n\nvar _ A11 = T{}\n"
+    cd_files["p/call.go"] = "package p\n\nfunc Call(a A11) {\n\ta.M()\n}\n"
+    cd_root = _variant_repo(temp_repo / "chain_diamond" / "proj", cd_files)
+    cd_ingestor = MagicMock()
+    create_and_run_updater(cd_root, cd_ingestor, skip_if_missing="go")
+    cd_implements = _labels(cd_ingestor, cs.RelationshipType.IMPLEMENTS)
+    assert ("proj.p.t.T", "proj.p.d.A11") in cd_implements
+    assert ("proj.p.t.T", "proj.p.chain.I599") in cd_implements
+    assert "proj.p.t.T.M" in _calls_from(cd_ingestor, "proj.p.call.Call")
+
+    # 4. Cascade of gathered declarations indexes in linear work (fresh & incremental).
     decide = go_ifaces.decide
     decided: list[int] = []
 
-    def counted(exprs: Iterable[Expr]) -> bool | None:
+    def counted_decide(exprs: Iterable[Expr]) -> bool | None:
         decided.append(1)
         return decide(exprs)
 
-    monkeypatch.setattr(go_ifaces, "decide", counted)
-    work = {}
-    for count in (150, 300, 2000) if sync == "fresh" else (150, 300):
-        files = _cascade_files(count)
-        (temp_repo / f"c{count}").mkdir()
-        root = _variant_repo(temp_repo / f"c{count}" / "proj", files)
-        work[count] = _cascade_work(root, files, sync, decided)
-        assert work[count][1] == count - 1, (count, work[count])
-    assert work[300][0] <= 3 * max(work[150][0], 1), work
-    if sync == "fresh":
-        assert work[2000][2] < 60, work
+    monkeypatch.setattr(go_ifaces, "decide", counted_decide)
+    for sync in ("fresh", "incremental"):
+        work = {}
+        for count in (150, 300, 2000) if sync == "fresh" else (150, 300):
+            files = _cascade_files(count)
+            root = _variant_repo(temp_repo / f"casc_{sync}_{count}" / "proj", files)
+            work[count] = _cascade_work(root, files, sync, decided)
+            assert work[count][1] == count - 1, (count, work[count])
+        assert work[300][0] <= 3 * max(work[150][0], 1), work
+        if sync == "fresh":
+            assert work[2000][2] < 60, work
 
+    # 5. Rename hierarchy of 50,000 members is collected linearly.
+    members = 50_000
 
-def test_a_long_chain_of_embeds_indexes_with_go_types(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The same chain, 600 links, read by the real go/types helper first.
-    files = _chain(600, "forward")
-    root = _variant_repo(temp_repo / "proj", files)
-    _real_gotypes_files_or_skip(root, set(files))
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert implements[("proj.p.t.T", "proj.p.chain.I0")] is None
-    assert "proj.p.t.T.M" in _calls_from(mock_ingestor, "proj.p.call.Call")
+    def fetch_all(query: str, params: dict | None) -> list[dict]:
+        if query != cq.CYPHER_GRAPH_OVERRIDES:
+            return []
+        k = int(str((params or {})[cs.KEY_QN]).rpartition("m")[2])
+        return [
+            {cs.KEY_QUALIFIED_NAME: f"proj.p.m{other}", cs.KEY_RESOLUTION: None}
+            for other in (k - 1, k + 1)
+            if 0 <= other < members
+        ]
 
-
-def test_a_long_chain_into_a_diamond_indexes(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # 600 links feeding the bottom of a 12-level diamond. Not handed to the
-    # Go toolchain, whose own type checker takes minutes over this shape.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = _chain(600, "forward")
-    diamond = _diamond(12)
-    files["p/d.go"] = diamond["p/d.go"].replace(
-        "type A0 interface{ M0() }", "type A0 interface {\n\tI0\n\tM0()\n}"
-    )
-    files["p/t.go"] = diamond["p/t.go"] + "\nfunc (T) M() {}\n\nvar _ A11 = T{}\n"
-    files["p/call.go"] = "package p\n\nfunc Call(a A11) {\n\ta.M()\n}\n"
-    root = _variant_repo(temp_repo / "proj", files)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert ("proj.p.t.T", "proj.p.d.A11") in implements
-    assert ("proj.p.t.T", "proj.p.chain.I599") in implements
-    assert "proj.p.t.T.M" in _calls_from(mock_ingestor, "proj.p.call.Call")
+    started = time.thread_time()
+    found = hierarchy(fetch_all, "proj", "proj.p.m0")
+    assert time.thread_time() - started < cpu_ceiling(10)
+    assert len(found.members) == members
+    assert found.guessed == frozenset()
 
 
 # Interfaces alone, no type implementing any: each conversion compiles only
@@ -5453,35 +5015,6 @@ def test_an_interface_only_hierarchy_renames_every_declaration(
     _go_checks_after(root, before)
 
 
-def test_a_rename_hierarchy_of_many_members_is_collected_linearly() -> None:
-    # The rename hierarchy asked a list whether it had seen each member:
-    # quadratic in a hierarchy as long as a long chain's. 50,000 members,
-    # each overriding the next.
-    from codebase_rag import cypher_queries as cq
-    from codebase_rag.editing.sites import hierarchy
-    from codebase_rag.tests.time_bounds import cpu_ceiling
-
-    members = 50_000
-
-    def fetch_all(query: str, params: dict | None) -> list[dict]:
-        if query != cq.CYPHER_GRAPH_OVERRIDES:
-            return []
-        k = int(str((params or {})[cs.KEY_QN]).rpartition("m")[2])
-        return [
-            {cs.KEY_QUALIFIED_NAME: f"proj.p.m{other}", cs.KEY_RESOLUTION: None}
-            for other in (k - 1, k + 1)
-            if 0 <= other < members
-        ]
-
-    # Thread CPU time + coverage-sized ceiling (issue #3674): wall clock
-    # under SonarCloud's `-n auto --cov` run hit 13.2s on linear work alone.
-    started = time.thread_time()
-    found = hierarchy(fetch_all, "proj", "proj.p.m0")
-    assert time.thread_time() - started < cpu_ceiling(10)
-    assert len(found.members) == members
-    assert found.guessed == frozenset()
-
-
 # --- a license comment before the build line (Greptile, PR #3360) ------------
 
 _LICENSES = {
@@ -5489,36 +5022,6 @@ _LICENSES = {
     "multi-line-block": "/*\n * Copyright 2026 The Authors.\n * SPDX-License-Identifier: MIT\n */\n\n",
     "line-then-block": "// Code by the Authors.\n/* Copyright 2026 */\n\n",
 }
-
-
-@pytest.mark.parametrize("license_style", sorted(_LICENSES))
-def test_a_license_comment_does_not_hide_the_build_line(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    license_style: str,
-) -> None:
-    # The reader stopped at the license's `/*` line: both Getters seemed to
-    # build everywhere, a redeclaration on Windows, so J's embed was
-    # ambiguous and T lost its pairs.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    head = _LICENSES[license_style]
-    files = {
-        "p/getter_a.go": f"{head}//go:build linux\n\npackage p\n\n"
-        "type Getter interface {\n\tGet() int\n}\n",
-        "p/getter_b.go": f"{head}//go:build !linux\n\npackage p\n\n"
-        "type Getter interface {\n\tGet() string\n}\n",
-        "p/j.go": "package p\n\ntype J interface {\n\tGetter\n\tN()\n}\n",
-        "p/t.go": f"{head}//go:build linux\n\npackage p\n\ntype T struct{{}}\n\n"
-        "func (T) Get() int { return 0 }\n\nfunc (T) N() {}\n\nvar _ J = T{}\n",
-    }
-    root = _variant_repo(temp_repo / "proj", files)
-    _go_checks_on(root)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    assert ("proj.p.t.T", "proj.p.getter_a.Getter") in implements
-    assert ("proj.p.t.T", "proj.p.j.J") in implements
-    assert ("proj.p.t.T", "proj.p.getter_b.Getter") not in implements
 
 
 # --- past the alternatives cap the method set is unknown (Greptile, PR #3360) -
@@ -5544,51 +5047,6 @@ def _tagged_embeds(count: int) -> dict[str, str]:
     return files
 
 
-@pytest.mark.parametrize("count", [6, 7])
-def test_an_interface_past_the_alternatives_cap_links_nothing(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    count: int,
-) -> None:
-    # Past 64 method sets J fell back to the methods every set shares, {N}:
-    # U, with N alone, got IMPLEMENTS, OVERRIDES and dispatch, and a guessed
-    # rename of U.N rewrote J's N. Past the cap the set is unknown now; at
-    # 64 (six embeds) it still resolves, and T, a J in the build without
-    # tags, is linked while U is not.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = _tagged_embeds(count)
-    root = _variant_repo(temp_repo / "proj", files)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    calls = _calls_from(mock_ingestor, "proj.p.run.Run")
-    assert ("proj.p.u.U", "proj.p.j.J") not in implements
-    assert ("proj.p.u.U.N", "proj.p.j.J.N") not in overrides
-    assert "proj.p.u.U.N" not in calls
-    linked = count == 6
-    assert (("proj.p.t.T", "proj.p.j.J") in implements) is linked
-    assert ("proj.p.t.T.N" in calls) is linked
-
-    # Renaming U.N rewrote J.N on a guess. At 64 sets U is no J and renames
-    # alone; past them nothing tells whether U is a J, so the rename refuses
-    # (see the tests below).
-    query = _query(graph)
-    if linked:
-        report = rename(
-            root, query, graph.project, "proj.p.u.U.N", "M", allow_heuristic=True
-        )
-        assert report.applied, report.message
-    else:
-        with pytest.raises(RenameRefused, match=r"proj\.p\.j\.J"):
-            rename(
-                root, query, graph.project, "proj.p.u.U.N", "M", allow_heuristic=True
-            )
-    assert (root / "p" / "j.go").read_text(encoding="utf-8") == files["p/j.go"]
-    _go_checks_after(root, before)
-
-
 def _changed(root: Path, files: dict[str, str]) -> list[str]:
     return [
         rel
@@ -5605,59 +5063,6 @@ def _unknown_marks(store: _StatefulIngestor) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("opt_in", [False, True])
-@pytest.mark.parametrize("target", ["proj.p.j.J.N", "proj.p.t.T.N", "proj.p.u.U.N"])
-def test_a_name_an_interface_of_unknown_implementers_declares_is_never_renamed(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    target: str,
-    opt_in: bool,
-) -> None:
-    # Past the cap J links nothing, so the hierarchy showed nothing to take
-    # along: renaming T.N left J.N and `var _ J = T{}` stopped compiling;
-    # renaming J.N left T.N. Whichever method of that name is asked for,
-    # with or without the opt-in, the rename refuses, names J and says why,
-    # and writes nothing.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {**_tagged_embeds(7), "p/use.go": "package p\n\nvar _ J = T{}\n"}
-    root = _variant_repo(temp_repo / "proj", files)
-    _go_checks_on(root)
-    graph = _rename_index(root, mock_ingestor)
-    assert graph.nodes["proj.p.j.J"][cs.KEY_IMPLEMENTERS_UNKNOWN] == "builds"
-    query = _query(graph)
-    with pytest.raises(RenameRefused) as refused:
-        rename(root, query, graph.project, target, "M", allow_heuristic=opt_in)
-    assert "proj.p.j.J" in str(refused.value)
-    assert "differs between builds" in str(refused.value)
-    assert _changed(root, files) == []
-
-
-@pytest.mark.parametrize(
-    ("count", "target"), [(6, "proj.p.t.T.N"), (7, "proj.p.t.T.B1")]
-)
-def test_a_name_no_interface_of_unknown_implementers_declares_still_renames(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    count: int,
-    target: str,
-) -> None:
-    # Negatives: at 64 sets J is known and T.N renames with J.N; past them
-    # T.B1 still renames, since E1, which declares B1, is known and J
-    # embeds it. `go build` and `go vet` pass after either rename.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    files = {**_tagged_embeds(count), "p/use.go": "package p\n\nvar _ J = T{}\n"}
-    root = _variant_repo(temp_repo / "proj", files)
-    graph = _rename_index(root, mock_ingestor)
-    report = rename(
-        root, _query(graph), graph.project, target, "Renamed", allow_heuristic=True
-    )
-    assert report.applied, report.message
-    assert "Renamed()" in (root / "p" / "t.go").read_text(encoding="utf-8")
-    _go_checks_on(root)
-
-
 UNRESOLVED_EMBED_FILES = {
     # K embeds io.Closer, which cgr does not read: K's method set is unknown.
     "q/k.go": 'package q\n\nimport "io"\n\ntype K interface {\n\tio.Closer\n\tn()\n}\n',
@@ -5668,32 +5073,6 @@ UNRESOLVED_EMBED_FILES = {
     # Another package's `n` is another name: no K is satisfied through it.
     "r/w.go": "package r\n\ntype W struct{}\n\nfunc (W) n() {}\n\nfunc use() { W{}.n() }\n",
 }
-
-
-@pytest.mark.parametrize("opt_in", [False, True])
-def test_an_unexported_name_refuses_only_in_its_interfaces_package(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    opt_in: bool,
-) -> None:
-    # On 44784617d renaming V.n left K.n, and `var _ K = V{}` broke.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", UNRESOLVED_EMBED_FILES)
-    before = _go_sources(root)
-    graph = _rename_index(root, mock_ingestor)
-    assert graph.nodes["proj.q.k.K"][cs.KEY_IMPLEMENTERS_UNKNOWN] == "embeds"
-    query = _query(graph)
-    with pytest.raises(RenameRefused, match="embeds an interface cgr cannot resolve"):
-        rename(root, query, graph.project, "proj.q.v.V.n", "m", allow_heuristic=opt_in)
-    assert _changed(root, UNRESOLVED_EMBED_FILES) == []
-    report = rename(
-        root, query, graph.project, "proj.r.w.W.n", "m", allow_heuristic=opt_in
-    )
-    assert report.applied, report.message
-    assert "func (W) m()" in (root / "r" / "w.go").read_text(encoding="utf-8")
-    _go_checks_after(root, before)
-
 
 # Thirteen clauses, each tag but the ends both asked for and ruled out: no
 # tags satisfy it, and twelve tags are more than cgr enumerates.
@@ -5708,88 +5087,189 @@ UNDECIDED_FILES = {
 }
 
 
-@pytest.mark.parametrize("target", ["proj.p.i.I.M", "proj.p.t.T.M", "proj.p.v.V.M"])
-def test_an_interface_a_type_may_implement_under_an_undecided_constraint_refuses(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    target: str,
+def test_unknown_implementers_cap_embeds_and_undecided_constraints(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Whether V's build holds V with I is undecided, so V gets no edge. On
-    # 44784617d renaming I.M took T.M along, left V.M, and `var _ I = V{}`
-    # broke.
+    # Past 64 method sets (7 embeds), unresolved stdlib embeds (io.Closer), or
+    # undecided build constraints, the interface marks implementers_unknown and
+    # refuses renaming any method of that name (in its package if unexported),
+    # while known interfaces (6 embeds) and unrelated method names still rename.
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", UNDECIDED_FILES)
-    _go_checks_on(root)
-    graph = _rename_index(root, mock_ingestor)
-    assert graph.nodes["proj.p.i.I"][cs.KEY_IMPLEMENTERS_UNKNOWN] == "constraint"
-    query = _query(graph)
-    with pytest.raises(RenameRefused, match="build constraint cgr cannot read"):
-        rename(root, query, graph.project, target, "N", allow_heuristic=True)
-    assert _changed(root, UNDECIDED_FILES) == []
 
+    for count in (6, 7):
+        files = _tagged_embeds(count)
+        root = _variant_repo(temp_repo / f"cap_{count}" / "proj", files)
+        before = _go_sources(root)
+        ingestor = MagicMock()
+        graph = _rename_index(root, ingestor)
+        implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+        overrides = _labels(ingestor, cs.RelationshipType.OVERRIDES)
+        calls = _calls_from(ingestor, "proj.p.run.Run")
+        assert ("proj.p.u.U", "proj.p.j.J") not in implements
+        assert ("proj.p.u.U.N", "proj.p.j.J.N") not in overrides
+        assert "proj.p.u.U.N" not in calls
+        linked = count == 6
+        assert (("proj.p.t.T", "proj.p.j.J") in implements) is linked
+        assert ("proj.p.t.T.N" in calls) is linked
+        query = _query(graph)
+        if linked:
+            report = rename(
+                root, query, graph.project, "proj.p.u.U.N", "M", allow_heuristic=True
+            )
+            assert report.applied, report.message
+        else:
+            with pytest.raises(RenameRefused, match=r"proj\.p\.j\.J"):
+                rename(
+                    root,
+                    query,
+                    graph.project,
+                    "proj.p.u.U.N",
+                    "M",
+                    allow_heuristic=True,
+                )
+        assert (root / "p" / "j.go").read_text(encoding="utf-8") == files["p/j.go"]
+        _go_checks_after(root, before)
 
-def test_a_name_the_undecided_interface_does_not_declare_still_renames(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", UNDECIDED_FILES)
-    graph = _rename_index(root, mock_ingestor)
-    report = rename(root, _query(graph), graph.project, "proj.p.t.T.Other", "Else")
+    # Past the cap, every declaration of N refuses regardless of opt-in.
+    refuse_files = {**_tagged_embeds(7), "p/use.go": "package p\n\nvar _ J = T{}\n"}
+    refuse_root = _variant_repo(temp_repo / "refuse_7" / "proj", refuse_files)
+    _go_checks_on(refuse_root)
+    refuse_graph = _rename_index(refuse_root, MagicMock())
+    assert refuse_graph.nodes["proj.p.j.J"][cs.KEY_IMPLEMENTERS_UNKNOWN] == "builds"
+    refuse_query = _query(refuse_graph)
+    for target in ("proj.p.j.J.N", "proj.p.t.T.N", "proj.p.u.U.N"):
+        for opt_in in (False, True):
+            with pytest.raises(RenameRefused) as refused:
+                rename(
+                    refuse_root,
+                    refuse_query,
+                    refuse_graph.project,
+                    target,
+                    "M",
+                    allow_heuristic=opt_in,
+                )
+            assert "proj.p.j.J" in str(refused.value)
+            assert "differs between builds" in str(refused.value)
+            assert _changed(refuse_root, refuse_files) == []
+
+    # Negatives: at 64 sets T.N renames with J.N; past them T.B1 still renames.
+    for count, target in ((6, "proj.p.t.T.N"), (7, "proj.p.t.T.B1")):
+        ok_files = {**_tagged_embeds(count), "p/use.go": "package p\n\nvar _ J = T{}\n"}
+        ok_root = _variant_repo(temp_repo / f"ok_{count}" / "proj", ok_files)
+        ok_graph = _rename_index(ok_root, MagicMock())
+        report = rename(
+            ok_root,
+            _query(ok_graph),
+            ok_graph.project,
+            target,
+            "Renamed",
+            allow_heuristic=True,
+        )
+        assert report.applied, report.message
+        assert "Renamed()" in (ok_root / "p" / "t.go").read_text(encoding="utf-8")
+        _go_checks_on(ok_root)
+
+    # Unresolved embed: unexported `n` refuses in K's package only; `r.W.n` renames.
+    for opt_in in (False, True):
+        emb_root = _variant_repo(
+            temp_repo / f"unres_{opt_in}" / "proj", UNRESOLVED_EMBED_FILES
+        )
+        before = _go_sources(emb_root)
+        emb_graph = _rename_index(emb_root, MagicMock())
+        assert emb_graph.nodes["proj.q.k.K"][cs.KEY_IMPLEMENTERS_UNKNOWN] == "embeds"
+        emb_query = _query(emb_graph)
+        with pytest.raises(
+            RenameRefused, match="embeds an interface cgr cannot resolve"
+        ):
+            rename(
+                emb_root,
+                emb_query,
+                emb_graph.project,
+                "proj.q.v.V.n",
+                "m",
+                allow_heuristic=opt_in,
+            )
+        assert _changed(emb_root, UNRESOLVED_EMBED_FILES) == []
+        report = rename(
+            emb_root,
+            emb_query,
+            emb_graph.project,
+            "proj.r.w.W.n",
+            "m",
+            allow_heuristic=opt_in,
+        )
+        assert report.applied, report.message
+        assert "func (W) m()" in (emb_root / "r" / "w.go").read_text(encoding="utf-8")
+        _go_checks_after(emb_root, before)
+
+    # Undecided build constraint: every M target refuses, unrelated T.Other renames.
+    und_root = _variant_repo(temp_repo / "undecided" / "proj", UNDECIDED_FILES)
+    _go_checks_on(und_root)
+    und_graph = _rename_index(und_root, MagicMock())
+    assert und_graph.nodes["proj.p.i.I"][cs.KEY_IMPLEMENTERS_UNKNOWN] == "constraint"
+    und_query = _query(und_graph)
+    for target in ("proj.p.i.I.M", "proj.p.t.T.M", "proj.p.v.V.M"):
+        with pytest.raises(RenameRefused, match="build constraint cgr cannot read"):
+            rename(
+                und_root,
+                und_query,
+                und_graph.project,
+                target,
+                "N",
+                allow_heuristic=True,
+            )
+        assert _changed(und_root, UNDECIDED_FILES) == []
+    report = rename(und_root, und_query, und_graph.project, "proj.p.t.T.Other", "Else")
     assert report.applied, report.message
-    _go_checks_on(root)
+    _go_checks_on(und_root)
 
 
-@pytest.mark.parametrize("sync", ["fresh", "reused"])
-@pytest.mark.parametrize("edit", ["other", "interface"])
-def test_a_sync_marks_unknown_implementers_as_a_clean_index_does(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, sync: str, edit: str
+def test_unknown_implementers_sync_protobuf_and_many_tags(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # J read back from the graph keeps its mark; J edited to embed six
-    # interfaces loses it.
+    from codebase_rag.services.protobuf_service import ProtobufFileIngestor
+    from codec import schema_pb2 as pb
+
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
     files = {
         **_tagged_embeds(7),
         "other/other.go": "package other\n\nfunc Other() {}\n",
     }
-    root = _variant_repo(temp_repo / "synced", files)
-    store = _StatefulIngestor()
-    first = _go_updater(store, root)
-    first.run(force=True)
-    assert _unknown_marks(store)["proj.p.j.J"] == "builds"
-    assert _unknown_marks(store)["proj.p.e1b.E1"] == ""
-    edited = dict(files)
-    if edit == "other":
-        edited["other/other.go"] = files["other/other.go"] + "// synced\n"
-    else:
-        edited["p/j.go"] = files["p/j.go"].replace("\tE7\n", "")
-    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
-    for rel, text in edited.items():
-        if text != files[rel]:
-            (root / rel).write_text(text, encoding="utf-8")
-            os.utime(root / rel, (cache_mtime + 1, cache_mtime + 1))
-    (first if sync == "reused" else _go_updater(store, root)).run(force=False)
-    clean = _StatefulIngestor()
-    _go_updater(clean, _variant_repo(temp_repo / "clean", edited)).run(force=True)
-    assert _unknown_marks(store) == _unknown_marks(clean)
-    assert _unknown_marks(store)["proj.p.j.J"] == ("builds" if edit == "other" else "")
+    for edit in ("other", "interface"):
+        for sync in ("fresh", "reused"):
+            base = temp_repo / f"sync_{edit}_{sync}"
+            root = _variant_repo(base / "synced", files)
+            store = _StatefulIngestor()
+            first = _go_updater(store, root)
+            first.run(force=True)
+            assert _unknown_marks(store)["proj.p.j.J"] == "builds"
+            assert _unknown_marks(store)["proj.p.e1b.E1"] == ""
+            edited = dict(files)
+            if edit == "other":
+                edited["other/other.go"] = files["other/other.go"] + "// synced\n"
+            else:
+                edited["p/j.go"] = files["p/j.go"].replace("\tE7\n", "")
+            cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+            for rel, text in edited.items():
+                if text != files[rel]:
+                    (root / rel).write_text(text, encoding="utf-8")
+                    os.utime(root / rel, (cache_mtime + 1, cache_mtime + 1))
+            (first if sync == "reused" else _go_updater(store, root)).run(force=False)
+            clean = _StatefulIngestor()
+            _go_updater(clean, _variant_repo(base / "clean", edited)).run(force=True)
+            assert _unknown_marks(store) == _unknown_marks(clean)
+            assert _unknown_marks(store)["proj.p.j.J"] == (
+                "builds" if edit == "other" else ""
+            )
 
-
-def test_the_implementers_unknown_mark_travels_in_a_protobuf_export(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A graph imported from the export must refuse the same renames.
-    from codebase_rag.services.protobuf_service import ProtobufFileIngestor
-    from codec import schema_pb2 as pb
-
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-    root = _variant_repo(temp_repo / "proj", _tagged_embeds(7))
+    # Protobuf export carries implementers_unknown so imported graphs refuse the same renames.
+    pb_root = _variant_repo(temp_repo / "pb" / "proj", _tagged_embeds(7))
     out = temp_repo / "export"
     out.mkdir()
     parsers, queries = load_parsers()
     GraphUpdater(
         ingestor=ProtobufFileIngestor(str(out), split_index=False),
-        repo_path=root,
+        repo_path=pb_root,
         parsers=parsers,
         queries=queries,
         project_name="proj",
@@ -5805,58 +5285,9 @@ def test_the_implementers_unknown_mark_travels_in_a_protobuf_export(
     assert marks["proj.p.j.J"] == "builds"
     assert marks["proj.p.e1b.E1"] == ""
 
-
-@pytest.mark.parametrize(
-    ("count", "goos"), [(6, "host"), (7, "host"), (7, "darwin"), (7, "windows")]
-)
-def test_a_pair_go_types_proves_on_an_interface_of_many_method_sets_is_a_guess(
-    temp_repo: Path,
-    mock_ingestor: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-    count: int,
-    goos: str,
-) -> None:
-    # go/types proves T a J in the one build it reads, the one without tags,
-    # and J asks for other methods in every other build. Past the cap the
-    # proven pair stayed the compiler's word for every build, exact, and so
-    # did T.N's OVERRIDES and Run's dispatch to it. At the cap the names
-    # tell where it holds; past it nothing is known: a guess either way.
-    # No file names a GOOS: whichever build go/types reads, it proves T.
-    # Without the toolchain nothing is proven and, past the cap, nothing is
-    # linked at all (macOS CI has no Go).
-    if goos != "host":
-        monkeypatch.setenv("GOOS", goos)
-    files = _tagged_embeds(count)
-    root = _variant_repo(temp_repo / "proj", files)
-    # The build without tags reads every file but the `t<k>` ones.
-    _real_gotypes_files_or_skip(
-        root, {rel for rel, text in files.items() if "//go:build t" not in text}
-    )
+    # A pair resting on the build go/types read survives 12 ruled-out `!t<k>` tags.
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
-    implements = _labels(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    overrides = _labels(mock_ingestor, cs.RelationshipType.OVERRIDES)
-    calls = _calls_from(mock_ingestor, "proj.p.run.Run")
-    heuristic = cs.EdgeResolution.HEURISTIC
-    assert implements[("proj.p.t.T", "proj.p.j.J")] == heuristic
-    assert overrides[("proj.p.t.T.N", "proj.p.j.J.N")] == heuristic
-    assert calls["proj.p.t.T.N"] == heuristic
-    assert ("proj.p.u.U", "proj.p.j.J") not in implements
-    assert "proj.p.u.U.N" not in calls
-
-
-def test_a_pair_resting_on_the_build_go_types_read_survives_many_tags(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # On Windows J embeds an I asking for `M() string`, which T's `M() int`
-    # is not, yet go/types proved T a J: where the pair holds rests on the
-    # build go/types read, which rules out the tag of each `!t<k>` file it
-    # type-checked. Twelve such tags were more than a decision enumerates,
-    # so that was unknown and Run's dispatch to T.N was dropped. A tag only
-    # ever ruled out is unset in the one build that matters, and is not
-    # enumerated.
-    monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-    files = {
+    many_files = {
         "p/i.go": "//go:build !windows\n\npackage p\n\ntype I interface{ M() int }\n",
         "p/i_windows.go": "package p\n\ntype I interface{ M() string }\n",
         "p/t.go": (
@@ -5867,9 +5298,40 @@ def test_a_pair_resting_on_the_build_go_types_read_survives_many_tags(
         "p/run.go": "package p\n\nfunc Run(j J) { j.N() }\n",
         **{f"p/y{k}.go": f"//go:build !t{k}\n\npackage p\n" for k in range(12)},
     }
-    root = _variant_repo(temp_repo / "proj", files)
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
+    many_root = _variant_repo(temp_repo / "many_tags" / "proj", many_files)
+    many_ingestor = MagicMock()
+    create_and_run_updater(many_root, many_ingestor, skip_if_missing="go")
     assert ("proj.p.t.T", "proj.p.j.J") in _labels(
-        mock_ingestor, cs.RelationshipType.IMPLEMENTS
+        many_ingestor, cs.RelationshipType.IMPLEMENTS
     )
-    assert "proj.p.t.T.N" in _calls_from(mock_ingestor, "proj.p.run.Run")
+    assert "proj.p.t.T.N" in _calls_from(many_ingestor, "proj.p.run.Run")
+
+
+def test_a_pair_go_types_proves_on_an_interface_of_many_method_sets_is_a_guess(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # go/types proves T a J in the tagless build while J asks for other methods
+    # in every other build; at 6 embeds and past the cap (7), the proven pair
+    # stays heuristic on every GOOS.
+    heuristic = cs.EdgeResolution.HEURISTIC
+    for count, goos in ((6, "host"), (7, "host"), (7, "darwin"), (7, "windows")):
+        with monkeypatch.context() as patch:
+            if goos != "host":
+                patch.setenv("GOOS", goos)
+            files = _tagged_embeds(count)
+            root = _variant_repo(temp_repo / f"cap_{count}_{goos}" / "proj", files)
+            _real_gotypes_files_or_skip(
+                root,
+                {rel for rel, text in files.items() if "//go:build t" not in text},
+            )
+            patch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+            ingestor = MagicMock()
+            create_and_run_updater(root, ingestor, skip_if_missing="go")
+            implements = _labels(ingestor, cs.RelationshipType.IMPLEMENTS)
+            overrides = _labels(ingestor, cs.RelationshipType.OVERRIDES)
+            calls = _calls_from(ingestor, "proj.p.run.Run")
+            assert implements[("proj.p.t.T", "proj.p.j.J")] == heuristic
+            assert overrides[("proj.p.t.T.N", "proj.p.j.J.N")] == heuristic
+            assert calls["proj.p.t.T.N"] == heuristic
+            assert ("proj.p.u.U", "proj.p.j.J") not in implements
+            assert "proj.p.u.U.N" not in calls

@@ -90,14 +90,14 @@ _NETWORKX_SHAPE = (
 _Edges = dict[tuple[str, str, str], str | None]
 
 
-def _index(
-    temp_repo: Path, mock_ingestor: MagicMock, source: str, project: str = PROJECT
-) -> None:
-    root = temp_repo / project
+def _index_case(base_dir: Path, case_name: str, source: str) -> MagicMock:
+    ingestor = MagicMock()
+    root = base_dir / case_name / PROJECT
     (root / "pkg").mkdir(parents=True)
     (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (root / "pkg" / "disp.py").write_text(source, encoding="utf-8")
-    create_and_run_updater(root, mock_ingestor, skip_if_missing="python")
+    create_and_run_updater(root, ingestor, skip_if_missing="python")
+    return ingestor
 
 
 def _edges(mock_ingestor: MagicMock, rel: str) -> _Edges:
@@ -180,44 +180,29 @@ def _dead(mock_ingestor: MagicMock) -> set[str]:
 
 
 class TestAliasReferences:
-    def test_issue_repro_references_every_aliased_method(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(temp_repo, mock_ingestor, _ISSUE_REPRO)
-
-        refs = _targets(_edges(mock_ingestor, _REFERENCES), MODULE)
-
+    def test_alias_references_and_dead_code_across_forms(self, temp_repo: Path) -> None:
+        # Issue reproduction: refs from module, none reported dead.
+        ing = _index_case(temp_repo, "issue_repro", _ISSUE_REPRO)
+        ref_edges = _edges(ing, _REFERENCES)
+        refs = _targets(ref_edges, MODULE)
         for method in ("_fast", "_slow", "_plain"):
             assert f"{CLS}.{method}" in refs, refs
-        assert (_MODULE, MODULE, f"{CLS}._plain") in _edges(mock_ingestor, _REFERENCES)
-
-    def test_issue_repro_reports_no_aliased_method_dead(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(temp_repo, mock_ingestor, _ISSUE_REPRO)
-
-        dead = _dead(mock_ingestor)
-
+        assert (_MODULE, MODULE, f"{CLS}._plain") in ref_edges
+        dead = _dead(ing)
         assert not {f"{CLS}._fast", f"{CLS}._slow", f"{CLS}._plain"} & dead, dead
 
-    def test_networkx_annotated_conditional_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(temp_repo, mock_ingestor, _NETWORKX_SHAPE)
-
-        refs = _targets(_edges(mock_ingestor, _REFERENCES), MODULE)
+        # networkx annotated, parenthesised conditional alias.
+        ing = _index_case(temp_repo, "networkx", _NETWORKX_SHAPE)
+        refs = _targets(_edges(ing, _REFERENCES), MODULE)
         any_qn = f"{CLS}._call_if_any_backends_installed"
         none_qn = f"{CLS}._call_if_no_backends_installed"
-
         assert {any_qn, none_qn} <= set(refs), refs
-        assert not {any_qn, none_qn} & _dead(mock_ingestor)
+        assert not {any_qn, none_qn} & _dead(ing)
 
-    def test_boolean_operator_alias_references_both_operands(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Boolean operator alias references both operands.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "bool_op",
             "class Dispatcher:\n"
             "    def _a(self):\n"
             "        return 1\n"
@@ -225,44 +210,33 @@ class TestAliasReferences:
             "        return 2\n"
             "    run = _a or _b\n",
         )
-
-        refs = _targets(_edges(mock_ingestor, _REFERENCES), MODULE)
-
+        refs = _targets(_edges(ing, _REFERENCES), MODULE)
         assert {f"{CLS}._a", f"{CLS}._b"} <= set(refs), refs
 
-    def test_decorated_method_and_chained_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `a = b = _impl` binds both names; an alias of an alias still names
-        # the method underneath.
-        _index(
+        # Decorated method and chained alias (`a = b = _impl`, `go = run`).
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "chained",
             "class Dispatcher:\n"
             "    @staticmethod\n"
             "    def _impl(x):\n"
             "        return x\n"
             "    run = execute = _impl\n"
-            "    go = run\n"
-            "\n"
+            "    go = run\n\n"
             "def use():\n"
             "    return Dispatcher().go(1) + Dispatcher().execute(2)\n",
         )
+        assert f"{CLS}._impl" in _targets(_edges(ing, _REFERENCES), MODULE)
+        assert (
+            _targets(_edges(ing, _CALLS), f"{MODULE}.use").get(f"{CLS}._impl")
+            == cs.EdgeResolution.EXACT
+        )
 
-        refs = _targets(_edges(mock_ingestor, _REFERENCES), MODULE)
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use")
-
-        assert f"{CLS}._impl" in refs, refs
-        assert calls.get(f"{CLS}._impl") == cs.EdgeResolution.EXACT, calls
-
-    def test_alias_in_a_conditional_block_binds_every_branch(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Conditional block alias binds every branch as OVERLOAD.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            "FAST = True\n"
-            "\n"
+            "cond_block",
+            "FAST = True\n\n"
             "class Dispatcher:\n"
             "    def _fast(self):\n"
             "        return 1\n"
@@ -271,28 +245,20 @@ class TestAliasReferences:
             "    if FAST:\n"
             "        run = _fast\n"
             "    else:\n"
-            "        run = _slow\n"
-            "\n"
+            "        run = _slow\n\n"
             "def use():\n"
             "    return Dispatcher().run()\n",
         )
-
-        refs = _targets(_edges(mock_ingestor, _REFERENCES), MODULE)
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use")
-
+        refs = _targets(_edges(ing, _REFERENCES), MODULE)
+        calls = _targets(_edges(ing, _CALLS), f"{MODULE}.use")
         assert {f"{CLS}._fast", f"{CLS}._slow"} <= set(refs), refs
         assert calls.get(f"{CLS}._fast") == cs.EdgeResolution.OVERLOAD, calls
         assert calls.get(f"{CLS}._slow") == cs.EdgeResolution.OVERLOAD, calls
 
-    def test_class_inside_a_function_references_from_that_function(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # The body of a function-local class runs when the function runs, so
-        # the function holds the reference: a dead factory keeps its class's
-        # implementation dead.
-        _index(
+        # Class inside a function references from that function, not the module.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "fn_local_class",
             "def make():\n"
             "    class Local:\n"
             "        def _impl(self):\n"
@@ -300,12 +266,10 @@ class TestAliasReferences:
             "        run = _impl\n"
             "    return Local\n",
         )
-
-        refs = _edges(mock_ingestor, _REFERENCES)
+        ref_edges = _edges(ing, _REFERENCES)
         impl = f"{MODULE}.make.Local._impl"
-
-        assert (_FUNCTION, f"{MODULE}.make", impl) in refs, refs
-        assert (_MODULE, MODULE, impl) not in refs, refs
+        assert (_FUNCTION, f"{MODULE}.make", impl) in ref_edges, ref_edges
+        assert (_MODULE, MODULE, impl) not in ref_edges, ref_edges
 
 
 # ---------------------------------------------------------------------------
@@ -314,31 +278,30 @@ class TestAliasReferences:
 
 
 class TestCallsThroughAlias:
-    def test_member_call_through_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
+    def test_calls_through_direct_self_inherited_and_dunder_call_aliases(
+        self, temp_repo: Path
     ) -> None:
-        _index(
+        # Member call, variable call, instance call via `__call__` alias, and subclass.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "issue_plus_sub",
             _ISSUE_REPRO
-            + "\ndef use_var():\n    d = Dispatcher()\n    return d.run(3)\n",
+            + "\nclass Sub(Dispatcher):\n    pass\n"
+            + "\ndef use_var():\n    d = Dispatcher()\n    return d.run(3) + d(4)\n"
+            + "\ndef use_sub():\n    return Sub().run(1)\n",
         )
+        calls = _edges(ing, _CALLS)
+        for caller in (f"{MODULE}.use", f"{MODULE}.use_var"):
+            targets = _targets(calls, caller)
+            assert targets.get(f"{CLS}._plain") == cs.EdgeResolution.EXACT, targets
+            assert targets.get(f"{CLS}._fast") == cs.EdgeResolution.OVERLOAD, targets
+            assert targets.get(f"{CLS}._slow") == cs.EdgeResolution.OVERLOAD, targets
+        assert f"{CLS}._plain" in _targets(calls, f"{MODULE}.use_sub"), calls
 
-        calls = _edges(mock_ingestor, _CALLS)
-
-        assert _targets(calls, f"{MODULE}.use").get(f"{CLS}._plain") == (
-            cs.EdgeResolution.EXACT
-        ), calls
-        assert _targets(calls, f"{MODULE}.use_var").get(f"{CLS}._plain") == (
-            cs.EdgeResolution.EXACT
-        ), calls
-
-    def test_self_call_through_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # `self.run()` through alias.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "self_alias",
             "class Dispatcher:\n"
             "    def _plain(self):\n"
             "        return 1\n"
@@ -346,100 +309,91 @@ class TestCallsThroughAlias:
             "    def go(self):\n"
             "        return self.run()\n",
         )
+        assert f"{CLS}._plain" in _targets(_edges(ing, _CALLS), f"{CLS}.go")
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{CLS}.go")
-
-        assert f"{CLS}._plain" in calls, calls
-
-    def test_inherited_alias(self, temp_repo: Path, mock_ingestor: MagicMock) -> None:
-        _index(
+        # Defined `def __call__` resolves EXACT for both variable and direct instance call.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            _ISSUE_REPRO + "\nclass Sub(Dispatcher):\n    pass\n"
-            "\ndef use_sub():\n    return Sub().run(1)\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use_sub")
-
-        assert f"{CLS}._plain" in calls, calls
-
-    def test_instance_call_through_call_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `obj(...)` runs type(obj).__call__; the alias picks one of two
-        # methods at class creation, so both are candidates.
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _ISSUE_REPRO + "\ndef use_var():\n    d = Dispatcher()\n    return d(3)\n",
-        )
-
-        calls = _edges(mock_ingestor, _CALLS)
-
-        for caller in (f"{MODULE}.use", f"{MODULE}.use_var"):
-            targets = _targets(calls, caller)
-            assert targets.get(f"{CLS}._fast") == cs.EdgeResolution.OVERLOAD, targets
-            assert targets.get(f"{CLS}._slow") == cs.EdgeResolution.OVERLOAD, targets
-
-    def test_instance_call_reaches_a_defined_call_method(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
+            "def_call",
             "class Dispatcher:\n"
             "    def __call__(self, x):\n"
-            "        return x\n"
-            "\n"
+            "        return x\n\n"
             "def use():\n"
             "    d = Dispatcher()\n"
             "    return d(1) + Dispatcher()(2)\n",
         )
+        assert (
+            _targets(_edges(ing, _CALLS), f"{MODULE}.use").get(f"{CLS}.__call__")
+            == cs.EdgeResolution.EXACT
+        )
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use")
-
-        assert calls.get(f"{CLS}.__call__") == cs.EdgeResolution.EXACT, calls
-
-    def test_incremental_run_keeps_calls_through_an_unchanged_alias(
+    def test_incremental_runs_preserve_unchanged_aliases_and_subclass_values(
         self, temp_repo: Path
     ) -> None:
-        # Re-parsing only the caller leaves the class's file to rehydration
-        # from the graph, so the alias has to survive that round trip.
         parsers, queries = load_parsers()
         if cs.SupportedLanguage.PYTHON not in parsers:
             pytest.skip("python parser not available")
-        root = temp_repo / PROJECT
-        (root / "pkg").mkdir(parents=True)
-        (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
-        (root / "pkg" / "disp.py").write_text(_ISSUE_REPRO, encoding="utf-8")
-        app_source = (
-            "from pkg.disp import Dispatcher\n"
-            "\n"
+
+        def calls_from(store: _StatefulIngestor, caller: str) -> set[str]:
+            return {
+                str(target)
+                for _, source, rel, _, target in store.edges
+                if rel == _CALLS and str(source) == f"{PROJECT}.app.{caller}"
+            }
+
+        # 1) Unchanged alias survives rehydration when only caller changes.
+        root1 = temp_repo / "inc_alias" / PROJECT
+        (root1 / "pkg").mkdir(parents=True)
+        (root1 / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (root1 / "pkg" / "disp.py").write_text(_ISSUE_REPRO, encoding="utf-8")
+        app1 = (
+            "from pkg.disp import Dispatcher\n\n"
             "def caller():\n"
             "    d = Dispatcher()\n"
             "    return d.run(1) + d(2)\n"
         )
-        (root / "app.py").write_text(app_source, encoding="utf-8")
-
-        def calls_from_caller(store: _StatefulIngestor) -> set[str]:
-            return {
-                str(target)
-                for _, source, rel, _, target in store.edges
-                if rel == _CALLS and str(source) == f"{PROJECT}.app.caller"
-            }
-
-        store = _StatefulIngestor()
+        (root1 / "app.py").write_text(app1, encoding="utf-8")
+        store1 = _StatefulIngestor()
         GraphUpdater(
-            ingestor=store, repo_path=root, parsers=parsers, queries=queries
+            ingestor=store1, repo_path=root1, parsers=parsers, queries=queries
         ).run(force=True)
         expected = {f"{CLS}._plain", f"{CLS}._fast", f"{CLS}._slow"}
-        assert expected <= calls_from_caller(store)
+        assert expected <= calls_from(store1, "caller")
 
-        (root / "app.py").write_text(app_source + "# touched\n", encoding="utf-8")
+        (root1 / "app.py").write_text(app1 + "# touched\n", encoding="utf-8")
         GraphUpdater(
-            ingestor=store, repo_path=root, parsers=parsers, queries=queries
+            ingestor=store1, repo_path=root1, parsers=parsers, queries=queries
         ).run(force=False)
-        assert expected <= calls_from_caller(store)
+        assert expected <= calls_from(store1, "caller")
+
+        # 2) Unchanged subclass `run = None` binding survives rehydration.
+        root2 = temp_repo / "inc_shadow" / PROJECT
+        (root2 / "pkg").mkdir(parents=True)
+        (root2 / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+        (root2 / "pkg" / "disp.py").write_text(
+            _SHADOW_BASE + "class Sub(Base):\n    run = None\n", encoding="utf-8"
+        )
+        app2 = (
+            "from pkg.disp import Base, Sub\n\n"
+            "def use_sub():\n"
+            "    return Sub().run()\n\n"
+            "def use_base():\n"
+            "    return Base().run()\n"
+        )
+        (root2 / "app.py").write_text(app2, encoding="utf-8")
+        store2 = _StatefulIngestor()
+        GraphUpdater(
+            ingestor=store2, repo_path=root2, parsers=parsers, queries=queries
+        ).run(force=True)
+        assert f"{BASE}._plain" not in calls_from(store2, "use_sub")
+        assert f"{BASE}._plain" in calls_from(store2, "use_base")
+
+        (root2 / "app.py").write_text(app2 + "# touched\n", encoding="utf-8")
+        GraphUpdater(
+            ingestor=store2, repo_path=root2, parsers=parsers, queries=queries
+        ).run(force=False)
+        assert f"{BASE}._plain" not in calls_from(store2, "use_sub")
+        assert f"{BASE}._plain" in calls_from(store2, "use_base")
 
 
 # ---------------------------------------------------------------------------
@@ -448,223 +402,129 @@ class TestCallsThroughAlias:
 
 
 class TestNeighboursUnchanged:
-    def test_method_defined_after_the_alias_is_not_its_target(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # At `run = _helper` the class namespace has no `_helper` yet, so the
-        # name is the module's function; the later method is not referenced.
-        _index(
+    def test_alias_negative_boundaries_and_super_call(self, temp_repo: Path) -> None:
+        # Method defined after alias is not its target.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            "def _helper(x):\n"
-            "    return x\n"
-            "\n"
+            "after_alias",
+            "def _helper(x):\n    return x\n\n"
             "class Dispatcher:\n"
             "    run = _helper\n"
             "    def _helper(self):\n"
             "        return 1\n",
         )
-
-        refs = _edges(mock_ingestor, _REFERENCES)
-
-        assert not any(target == f"{CLS}._helper" for _, _, target in refs), refs
-        assert f"{CLS}._helper" in _dead(mock_ingestor)
-
-    def test_later_definition_replaces_the_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            "class Dispatcher:\n"
-            "    def _plain(self):\n"
-            "        return 1\n"
-            "    run = _plain\n"
-            "    def run(self):\n"
-            "        return 2\n"
-            "\n"
-            "def use():\n"
-            "    return Dispatcher().run()\n",
+        assert not any(
+            target == f"{CLS}._helper" for _, _, target in _edges(ing, _REFERENCES)
         )
+        assert f"{CLS}._helper" in _dead(ing)
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use")
-
-        assert f"{CLS}.run" in calls, calls
-        assert f"{CLS}._plain" not in calls, calls
-
-    def test_condition_of_a_conditional_alias_is_not_referenced(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # Only the branches are bound; the condition is truthiness-tested.
-        _index(
+        # Later `def` replaces the alias.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "later_def",
             "class Dispatcher:\n"
-            "    def _probe(self):\n"
-            "        return True\n"
-            "    def _fast(self):\n"
-            "        return 1\n"
-            "    def _slow(self):\n"
-            "        return 2\n"
+            "    def _plain(self):\n        return 1\n"
+            "    run = _plain\n"
+            "    def run(self):\n        return 2\n\n"
+            "def use():\n    return Dispatcher().run()\n",
+        )
+        calls = _targets(_edges(ing, _CALLS), f"{MODULE}.use")
+        assert f"{CLS}.run" in calls
+        assert f"{CLS}._plain" not in calls
+
+        # Condition of a conditional alias is not referenced.
+        ing = _index_case(
+            temp_repo,
+            "cond_probe",
+            "class Dispatcher:\n"
+            "    def _probe(self):\n        return True\n"
+            "    def _fast(self):\n        return 1\n"
+            "    def _slow(self):\n        return 2\n"
             "    run = _fast if _probe else _slow\n",
         )
+        refs = _targets(_edges(ing, _REFERENCES), MODULE)
+        assert {f"{CLS}._fast", f"{CLS}._slow"} <= set(refs)
+        assert f"{CLS}._probe" not in refs
 
-        refs = _targets(_edges(mock_ingestor, _REFERENCES), MODULE)
-
-        assert {f"{CLS}._fast", f"{CLS}._slow"} <= set(refs), refs
-        assert f"{CLS}._probe" not in refs, refs
-
-    def test_plain_data_attributes_add_no_edge(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Plain data attributes add no REFERENCES edge.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            "LIMIT = 3\n"
-            "\n"
+            "plain_data",
+            "LIMIT = 3\n\n"
             "class Dispatcher:\n"
             "    limit = 10\n"
             "    label = 'x'\n"
             "    other = LIMIT\n"
-            "    def _impl(self):\n"
-            "        return 1\n",
-        )
-
-        refs = _edges(mock_ingestor, _REFERENCES)
-
-        assert not any(target.startswith(CLS) for _, _, target in refs), refs
-        assert f"{CLS}._impl" in _dead(mock_ingestor)
-
-    def test_constructing_the_class_is_not_an_instance_call(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _ISSUE_REPRO.replace(
-                "Dispatcher()(1) + Dispatcher().run(2)", "Dispatcher()"
-            ),
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use")
-        instantiates = _targets(
-            _edges(mock_ingestor, cs.RelationshipType.INSTANTIATES.value),
-            f"{MODULE}.use",
-        )
-
-        assert CLS in instantiates, instantiates
-        assert not any(target.startswith(f"{CLS}.") for target in calls), calls
-
-    @pytest.mark.parametrize(
-        ("caller", "source"),
-        [
-            (
-                f"{CLS}.make",
-                "    @classmethod\n    def make(cls):\n        return cls(1)\n",
-            ),
-            (
-                f"{MODULE}.by_class_ref",
-                "\ndef by_class_ref():\n    k = Dispatcher\n    return k(1)\n",
-            ),
-        ],
-        ids=["cls-in-classmethod", "variable-holding-the-class"],
-    )
-    def test_calling_a_class_object_is_not_an_instance_call(
-        self, temp_repo: Path, mock_ingestor: MagicMock, caller: str, source: str
-    ) -> None:
-        # `cls(1)` and `k(1)` with `k = Dispatcher` construct; neither runs
-        # __call__ or what it aliases.
-        body = (
-            _ISSUE_REPRO.replace("    run = _plain\n", "    run = _plain\n" + source)
-            if source.startswith("    ")
-            else _ISSUE_REPRO + source
-        )
-        _index(temp_repo, mock_ingestor, body)
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), caller)
-
-        assert not {f"{CLS}._fast", f"{CLS}._slow"} & set(calls), calls
-
-    def test_untyped_callable_call_adds_no_edge(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _ISSUE_REPRO + "\ndef apply(fn):\n    return fn(1)\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.apply")
-
-        assert not any(target.startswith(f"{CLS}.") for target in calls), calls
-
-    def test_other_classes_members_stay_their_own(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _ISSUE_REPRO + "\nclass Other:\n"
-            "    def run(self):\n"
-            "        return 0\n"
-            "\nclass Plain:\n"
-            "    pass\n"
-            "\ndef use_other():\n"
-            "    return Other().run()\n"
-            "\ndef use_plain():\n"
-            "    return Plain().run()\n",
-        )
-
-        calls = _edges(mock_ingestor, _CALLS)
-
-        assert set(_targets(calls, f"{MODULE}.use_other")) == {f"{MODULE}.Other.run"}, (
-            calls
+            "    def _impl(self):\n        return 1\n",
         )
         assert not any(
-            target.startswith(f"{CLS}.")
-            for target in _targets(calls, f"{MODULE}.use_plain")
-        ), calls
+            target.startswith(CLS) for _, _, target in _edges(ing, _REFERENCES)
+        )
+        assert f"{CLS}._impl" in _dead(ing)
 
-    def test_super_call_skips_the_subclass_own_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Constructing class, calling class object (`cls(1)`, `k(1)`), untyped `fn(1)`,
+        # and other classes' members (`Other.run`, `Plain().run`) stay unchanged.
+        body = (
+            _ISSUE_REPRO.replace(
+                "Dispatcher()(1) + Dispatcher().run(2)", "Dispatcher()"
+            ).replace(
+                "    run = _plain\n",
+                "    run = _plain\n"
+                "    @classmethod\n"
+                "    def make(cls):\n"
+                "        return cls(1)\n",
+            )
+            + "\ndef by_class_ref():\n    k = Dispatcher\n    return k(1)\n"
+            + "\ndef apply(fn):\n    return fn(1)\n"
+            + "\nclass Other:\n    def run(self):\n        return 0\n"
+            + "\nclass Plain:\n    pass\n"
+            + "\ndef use_other():\n    return Other().run()\n"
+            + "\ndef use_plain():\n    return Plain().run()\n"
+        )
+        ing = _index_case(temp_repo, "ctor_and_others", body)
+        calls = _edges(ing, _CALLS)
+        instantiates = _targets(
+            _edges(ing, cs.RelationshipType.INSTANTIATES.value), f"{MODULE}.use"
+        )
+        assert CLS in instantiates
+        assert not any(
+            target.startswith(f"{CLS}.") for target in _targets(calls, f"{MODULE}.use")
+        )
+        for caller in (f"{CLS}.make", f"{MODULE}.by_class_ref"):
+            assert not {f"{CLS}._fast", f"{CLS}._slow"} & set(_targets(calls, caller))
+        for caller in (f"{MODULE}.apply", f"{MODULE}.use_plain"):
+            assert not any(
+                target.startswith(f"{CLS}.") for target in _targets(calls, caller)
+            )
+        assert set(_targets(calls, f"{MODULE}.use_other")) == {f"{MODULE}.Other.run"}
+
+        # `super().run()` skips subclass's own alias.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            "class Base:\n"
-            "    def run(self):\n"
-            "        return 1\n"
-            "\n"
+            "super_skip",
+            "class Base:\n    def run(self):\n        return 1\n\n"
             "class Dispatcher(Base):\n"
-            "    def _impl(self):\n"
-            "        return super().run()\n"
+            "    def _impl(self):\n        return super().run()\n"
             "    run = _impl\n",
         )
+        calls = _targets(_edges(ing, _CALLS), f"{CLS}._impl")
+        assert f"{MODULE}.Base.run" in calls
+        assert f"{CLS}._impl" not in calls
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{CLS}._impl")
+        # `prop = property(_get, _set)` keeps heuristic call edges.
+        ing = _index_case(
+            temp_repo,
+            "property_args",
+            "class Dispatcher:\n"
+            "    def _get(self):\n        return 1\n"
+            "    def _set(self, value):\n        pass\n"
+            "    prop = property(_get, _set)\n",
+        )
+        calls = _targets(_edges(ing, _CALLS), MODULE)
+        assert calls.get(f"{CLS}._get") == cs.EdgeResolution.HEURISTIC
+        assert calls.get(f"{CLS}._set") == cs.EdgeResolution.HEURISTIC
 
-        assert f"{MODULE}.Base.run" in calls, calls
-        assert f"{CLS}._impl" not in calls, calls
-
-    def test_removing_a_method_drops_it_from_its_aliases(self) -> None:
-        # A re-parsed file registers its aliases again with its methods, so a
-        # swept method must not leave a stale alias behind.
-        registry = FunctionRegistryTrie()
-        registry[f"{CLS}._fast"] = NodeType.METHOD
-        registry[f"{CLS}._slow"] = NodeType.METHOD
-        registry.add_member_alias(f"{CLS}.__call__", f"{CLS}._fast")
-        registry.add_member_alias(f"{CLS}.__call__", f"{CLS}._slow")
-        registry.add_member_alias(f"{CLS}.run", f"{CLS}._fast")
-
-        del registry[f"{CLS}._fast"]
-
-        assert registry.member_alias_targets(f"{CLS}.__call__") == (f"{CLS}._slow",)
-        assert registry.member_alias_targets(f"{CLS}.run") == ()
-
-    def test_removing_an_alias_last_target_drops_its_holder(self) -> None:
-        # Which classes alias a name decides whether a lookup of it walks
-        # the C3 MRO, so a swept alias stops counting; one with a target
-        # left still counts.
+    def test_registry_alias_and_non_method_cleanup(self) -> None:
         registry = FunctionRegistryTrie()
         registry[f"{CLS}._fast"] = NodeType.METHOD
         registry[f"{CLS}._slow"] = NodeType.METHOD
@@ -674,272 +534,109 @@ class TestNeighboursUnchanged:
         assert registry.alias_holders("run") == frozenset({CLS})
 
         del registry[f"{CLS}._fast"]
-
+        assert registry.member_alias_targets(f"{CLS}.__call__") == (f"{CLS}._slow",)
+        assert registry.member_alias_targets(f"{CLS}.run") == ()
         assert registry.alias_holders("run") == frozenset()
         assert registry.alias_holders("__call__") == frozenset({CLS})
 
-    def test_call_argument_form_is_unchanged(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `prop = property(_get, _set)` was already handled by the call pass.
-        _index(
-            temp_repo,
-            mock_ingestor,
-            "class Dispatcher:\n"
-            "    def _get(self):\n"
-            "        return 1\n"
-            "    def _set(self, value):\n"
-            "        pass\n"
-            "    prop = property(_get, _set)\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), MODULE)
-
-        assert calls.get(f"{CLS}._get") == cs.EdgeResolution.HEURISTIC, calls
-        assert calls.get(f"{CLS}._set") == cs.EdgeResolution.HEURISTIC, calls
+        registry[SUB] = NodeType.CLASS
+        registry.set_non_method_members(SUB, ("run",))
+        assert registry.binds_non_method(SUB, "run")
+        del registry[SUB]
+        assert not registry.binds_non_method(SUB, "run")
 
 
 # ---------------------------------------------------------------------------
 # A subclass that binds the name to a value hides what it inherits
 # ---------------------------------------------------------------------------
 
-# Attribute lookup stops at the first class in the MRO whose body binds the
-# name, whatever it binds it to: `run = None` in a subclass hides the base's
-# `run`, so `Sub().run()` runs nothing of the base's.
 _SHADOW_BASE = (
-    "FLAG = True\n"
-    "\n"
+    "FLAG = True\n\n"
     "class Base:\n"
     "    def _plain(self):\n"
     "        return 1\n"
-    "    run = _plain\n"
-    "\n"
+    "    run = _plain\n\n"
 )
 BASE = f"{MODULE}.Base"
 SUB = f"{MODULE}.Sub"
 
 
 class TestSubclassBindingHidesInheritedMember:
-    def test_subclass_value_hides_an_inherited_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _SHADOW_BASE + "class Sub(Base):\n"
-            "    run = None\n"
-            "\n"
-            "def use_sub():\n"
-            "    return Sub().run()\n"
-            "\n"
-            "def use_base():\n"
-            "    return Base().run()\n",
-        )
-
-        calls = _edges(mock_ingestor, _CALLS)
-
-        assert f"{BASE}._plain" not in _targets(calls, f"{MODULE}.use_sub"), calls
-        assert f"{BASE}._plain" in _targets(calls, f"{MODULE}.use_base"), calls
-
-    def test_self_call_in_a_shadowing_subclass_binds_nothing(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _SHADOW_BASE + "class Sub(Base):\n"
-            "    run = None\n"
-            "    def go(self):\n"
-            "        return self.run()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{SUB}.go")
-
-        assert f"{BASE}._plain" not in calls, calls
-
-    def test_subclass_value_hides_an_inherited_def(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # The same lookup rule for a base `def run`, which main already got
-        # wrong before any alias was involved.
-        _index(
-            temp_repo,
-            mock_ingestor,
-            "class Base:\n"
-            "    def run(self):\n"
-            "        return 1\n"
-            "\n"
-            "class Sub(Base):\n"
-            "    run = None\n"
-            "    def go(self):\n"
-            "        return self.run()\n"
-            "\n"
-            "def use_sub():\n"
-            "    return Sub().run()\n"
-            "\n"
-            "def use_base():\n"
-            "    return Base().run()\n",
-        )
-
-        calls = _edges(mock_ingestor, _CALLS)
-
-        assert f"{BASE}.run" not in _targets(calls, f"{MODULE}.use_sub"), calls
-        assert f"{BASE}.run" not in _targets(calls, f"{SUB}.go"), calls
-        assert f"{BASE}.run" in _targets(calls, f"{MODULE}.use_base"), calls
-
-    def test_incremental_run_keeps_an_unchanged_subclass_value(
+    def test_subclass_value_hiding_and_inheritance_boundaries(
         self, temp_repo: Path
     ) -> None:
-        # Re-parsing only the caller leaves both classes to rehydration from
-        # the graph, so the subclass's binding has to survive the round trip.
-        parsers, queries = load_parsers()
-        if cs.SupportedLanguage.PYTHON not in parsers:
-            pytest.skip("python parser not available")
-        root = temp_repo / PROJECT
-        (root / "pkg").mkdir(parents=True)
-        (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
-        (root / "pkg" / "disp.py").write_text(
-            _SHADOW_BASE + "class Sub(Base):\n    run = None\n", encoding="utf-8"
-        )
-        app_source = (
-            "from pkg.disp import Base, Sub\n"
-            "\n"
-            "def use_sub():\n"
-            "    return Sub().run()\n"
-            "\n"
-            "def use_base():\n"
-            "    return Base().run()\n"
-        )
-        (root / "app.py").write_text(app_source, encoding="utf-8")
-
-        def calls_from(store: _StatefulIngestor, caller: str) -> set[str]:
-            return {
-                str(target)
-                for _, source, rel, _, target in store.edges
-                if rel == _CALLS and str(source) == f"{PROJECT}.app.{caller}"
-            }
-
-        store = _StatefulIngestor()
-        GraphUpdater(
-            ingestor=store, repo_path=root, parsers=parsers, queries=queries
-        ).run(force=True)
-        assert f"{BASE}._plain" not in calls_from(store, "use_sub")
-        assert f"{BASE}._plain" in calls_from(store, "use_base")
-
-        (root / "app.py").write_text(app_source + "# touched\n", encoding="utf-8")
-        GraphUpdater(
-            ingestor=store, repo_path=root, parsers=parsers, queries=queries
-        ).run(force=False)
-        assert f"{BASE}._plain" not in calls_from(store, "use_sub")
-        assert f"{BASE}._plain" in calls_from(store, "use_base")
-
-    def test_removing_a_class_drops_its_non_method_members(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry[SUB] = NodeType.CLASS
-        registry.set_non_method_members(SUB, ("run",))
-        assert registry.binds_non_method(SUB, "run")
-
-        del registry[SUB]
-
-        assert not registry.binds_non_method(SUB, "run")
-
-    # Negative tests: everything that does not bind the name keeps inheriting.
-
-    def test_subclass_without_the_name_still_inherits_the_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # Other names, and an annotation alone (which binds nothing), leave
-        # `run` to the base.
-        _index(
+        # Subclass `run = None` hides inherited alias for both external and `self.run()`,
+        # while `super().run()` still reaches `Base._plain`.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            _SHADOW_BASE + "class Sub(Base):\n"
-            "    other = None\n"
-            "    run: object\n"
-            "\n"
-            "def use_sub():\n"
-            "    return Sub().run()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use_sub")
-
-        assert f"{BASE}._plain" in calls, calls
-
-    def test_subclass_alias_resolves_to_its_own_target(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _SHADOW_BASE + "class Sub(Base):\n"
-            "    def _own(self):\n"
-            "        return 2\n"
-            "    run = _own\n"
-            "\n"
-            "def use_sub():\n"
-            "    return Sub().run()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use_sub")
-
-        assert calls.get(f"{SUB}._own") == cs.EdgeResolution.EXACT, calls
-        assert f"{BASE}._plain" not in calls, calls
-
-    def test_super_call_from_a_shadowing_subclass_reaches_the_base(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
+            "hide_alias",
             _SHADOW_BASE + "class Sub(Base):\n"
             "    run = None\n"
-            "    def go(self):\n"
-            "        return super().run()\n",
+            "    def go(self):\n        return self.run()\n"
+            "    def go_super(self):\n        return super().run()\n\n"
+            "def use_sub():\n    return Sub().run()\n\n"
+            "def use_base():\n    return Base().run()\n",
         )
+        calls = _edges(ing, _CALLS)
+        assert f"{BASE}._plain" not in _targets(calls, f"{MODULE}.use_sub")
+        assert f"{BASE}._plain" not in _targets(calls, f"{SUB}.go")
+        assert f"{BASE}._plain" in _targets(calls, f"{MODULE}.use_base")
+        assert f"{BASE}._plain" in _targets(calls, f"{SUB}.go_super")
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{SUB}.go")
-
-        assert f"{BASE}._plain" in calls, calls
-
-    def test_conditional_value_keeps_the_inherited_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # When FLAG is false Sub binds nothing, so the base's `run` may run.
-        _index(
+        # Subclass `run = None` hides an inherited `def run`.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "hide_def",
+            "class Base:\n    def run(self):\n        return 1\n\n"
+            "class Sub(Base):\n"
+            "    run = None\n"
+            "    def go(self):\n        return self.run()\n\n"
+            "def use_sub():\n    return Sub().run()\n\n"
+            "def use_base():\n    return Base().run()\n",
+        )
+        calls = _edges(ing, _CALLS)
+        assert f"{BASE}.run" not in _targets(calls, f"{MODULE}.use_sub")
+        assert f"{BASE}.run" not in _targets(calls, f"{SUB}.go")
+        assert f"{BASE}.run" in _targets(calls, f"{MODULE}.use_base")
+
+        # Annotation-only `run: object` and conditional `if FLAG: run = None` keep base alias.
+        for case_name, sub_body in (
+            ("annotation_only", "    other = None\n    run: object\n"),
+            ("conditional_none", "    if FLAG:\n        run = None\n"),
+        ):
+            ing = _index_case(
+                temp_repo,
+                case_name,
+                _SHADOW_BASE + f"class Sub(Base):\n{sub_body}\n"
+                "def use_sub():\n    return Sub().run()\n",
+            )
+            assert f"{BASE}._plain" in _targets(
+                _edges(ing, _CALLS), f"{MODULE}.use_sub"
+            ), case_name
+
+        # Subclass's own alias resolves to its own target, not Base's.
+        ing = _index_case(
+            temp_repo,
+            "sub_own_alias",
             _SHADOW_BASE + "class Sub(Base):\n"
-            "    if FLAG:\n"
-            "        run = None\n"
-            "\n"
-            "def use_sub():\n"
-            "    return Sub().run()\n",
+            "    def _own(self):\n        return 2\n"
+            "    run = _own\n\n"
+            "def use_sub():\n    return Sub().run()\n",
         )
+        sub_calls = _targets(_edges(ing, _CALLS), f"{MODULE}.use_sub")
+        assert sub_calls.get(f"{SUB}._own") == cs.EdgeResolution.EXACT
+        assert f"{BASE}._plain" not in sub_calls
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use_sub")
-
-        assert f"{BASE}._plain" in calls, calls
-
-    def test_own_def_rewrapped_in_the_body_still_resolves(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `tidy = staticmethod(tidy)` rebinds the class's own def to a
-        # wrapper of itself; the def stays the call's target.
-        _index(
+        # `tidy = staticmethod(tidy)` rewrapping own def keeps the def as target.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "rewrap_staticmethod",
             "class Dispatcher:\n"
-            "    def tidy(value):\n"
-            "        return value\n"
-            "    tidy = staticmethod(tidy)\n"
-            "\n"
-            "def use():\n"
-            "    return Dispatcher().tidy(1)\n",
+            "    def tidy(value):\n        return value\n"
+            "    tidy = staticmethod(tidy)\n\n"
+            "def use():\n    return Dispatcher().tidy(1)\n",
         )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.use")
-
-        assert f"{CLS}.tidy" in calls, calls
+        assert f"{CLS}.tidy" in _targets(_edges(ing, _CALLS), f"{MODULE}.use")
 
 
 # ---------------------------------------------------------------------------
@@ -947,72 +644,58 @@ class TestSubclassBindingHidesInheritedMember:
 # ---------------------------------------------------------------------------
 
 _CONDITIONAL_DEF_AFTER_ALIAS = (
-    "FLAG = True\n"
-    "\n"
+    "FLAG = True\n\n"
     "class Dispatcher:\n"
-    "    def _impl(self):\n"
-    "        return 1\n"
+    "    def _impl(self):\n        return 1\n"
     "    run = _impl\n"
     "    if FLAG:\n"
-    "        def run(self):\n"
-    "            return 2\n"
+    "        def run(self):\n            return 2\n"
 )
 _CONDITIONAL_ALIAS_AFTER_DEF = (
-    "FLAG = True\n"
-    "\n"
+    "FLAG = True\n\n"
     "class Dispatcher:\n"
-    "    def _impl(self):\n"
-    "        return 1\n"
-    "    def run(self):\n"
-    "        return 2\n"
+    "    def _impl(self):\n        return 1\n"
+    "    def run(self):\n        return 2\n"
     "    if FLAG:\n"
     "        run = _impl\n"
 )
 _CALLERS = (
-    "    def go(self):\n"
-    "        return self.run()\n"
-    "\n"
-    "def use():\n"
-    "    return Dispatcher().run()\n"
+    "    def go(self):\n        return self.run()\n\n"
+    "def use():\n    return Dispatcher().run()\n"
 )
 
 
 class TestDefinitionBesideAlias:
-    @pytest.mark.parametrize(
-        "body",
-        [_CONDITIONAL_DEF_AFTER_ALIAS, _CONDITIONAL_ALIAS_AFTER_DEF],
-        ids=["conditional-def-after-alias", "conditional-alias-after-def"],
-    )
-    def test_either_binding_may_run(
-        self, temp_repo: Path, mock_ingestor: MagicMock, body: str
+    def test_conditional_and_unconditional_def_beside_alias(
+        self, temp_repo: Path
     ) -> None:
-        # Which of the two the class ends up with depends on FLAG, so a call
-        # through `run` may run either one.
-        _index(temp_repo, mock_ingestor, body + _CALLERS)
+        for case_name, body in (
+            ("cond_def_after_alias", _CONDITIONAL_DEF_AFTER_ALIAS),
+            ("cond_alias_after_def", _CONDITIONAL_ALIAS_AFTER_DEF),
+        ):
+            ing = _index_case(temp_repo, case_name, body + _CALLERS)
+            calls = _edges(ing, _CALLS)
+            for caller in (f"{CLS}.go", f"{MODULE}.use"):
+                targets = _targets(calls, caller)
+                assert targets.get(f"{CLS}.run") == cs.EdgeResolution.OVERLOAD, (
+                    case_name,
+                    targets,
+                )
+                assert targets.get(f"{CLS}._impl") == cs.EdgeResolution.OVERLOAD, (
+                    case_name,
+                    targets,
+                )
 
-        calls = _edges(mock_ingestor, _CALLS)
-
-        for caller in (f"{CLS}.go", f"{MODULE}.use"):
-            targets = _targets(calls, caller)
-            assert targets.get(f"{CLS}.run") == cs.EdgeResolution.OVERLOAD, targets
-            assert targets.get(f"{CLS}._impl") == cs.EdgeResolution.OVERLOAD, targets
-
-    def test_later_alias_replaces_the_def(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Unconditional later alias replaces the earlier `def`.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "later_alias_replaces_def",
             "class Dispatcher:\n"
-            "    def run(self):\n"
-            "        return 2\n"
-            "    def _impl(self):\n"
-            "        return 1\n"
+            "    def run(self):\n        return 2\n"
+            "    def _impl(self):\n        return 1\n"
             "    run = _impl\n" + _CALLERS,
         )
-
-        calls = _edges(mock_ingestor, _CALLS)
-
+        calls = _edges(ing, _CALLS)
         for caller in (f"{CLS}.go", f"{MODULE}.use"):
             targets = _targets(calls, caller)
             assert targets.get(f"{CLS}._impl") == cs.EdgeResolution.EXACT, targets
@@ -1025,12 +708,9 @@ class TestDefinitionBesideAlias:
 
 _HOST = (
     "class Other:\n"
-    "    def run(self):\n"
-    "        return 3\n"
-    "\n"
+    "    def run(self):\n        return 3\n\n"
     "class Host:\n"
-    "    def _own(self):\n"
-    "        return 4\n"
+    "    def _own(self):\n        return 4\n"
     "    run = _own\n"
 )
 HOST = f"{MODULE}.Host"
@@ -1038,167 +718,86 @@ OTHER = f"{MODULE}.Other"
 
 
 class TestTypedReceiverBeforeEnclosingAlias:
-    def test_rebound_self_resolves_through_its_type(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+    def test_rebound_self_vs_plain_self_and_typed_local(self, temp_repo: Path) -> None:
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            _HOST + "    def go(self):\n"
+            "host_alias",
+            _HOST + "    def rebound(self):\n"
             "        self = Other()\n"
-            "        return self.run()\n",
+            "        return self.run()\n"
+            "    def plain(self):\n"
+            "        return self.run()\n"
+            "    def typed_local(self):\n"
+            "        o: Other = Other()\n"
+            "        return o.run()\n",
         )
+        calls = _edges(ing, _CALLS)
+        rebound = _targets(calls, f"{HOST}.rebound")
+        assert f"{OTHER}.run" in rebound
+        assert f"{HOST}._own" not in rebound
+        plain = _targets(calls, f"{HOST}.plain")
+        assert plain.get(f"{HOST}._own") == cs.EdgeResolution.EXACT
+        assert f"{OTHER}.run" not in plain
+        typed_local = _targets(calls, f"{HOST}.typed_local")
+        assert f"{OTHER}.run" in typed_local
+        assert f"{HOST}._own" not in typed_local
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
-
-        assert f"{OTHER}.run" in calls, calls
-        assert f"{HOST}._own" not in calls, calls
-
-    def test_rebound_self_skips_the_enclosing_def(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # The same rule for a plain `def run` on the enclosing class, whose
-        # self-dispatch edge main added beside the right one.
-        _index(
+        # Rebound `self = Other()` also skips a plain `def run` on the enclosing class.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            "class Other:\n"
-            "    def run(self):\n"
-            "        return 3\n"
-            "\n"
+            "host_def",
+            "class Other:\n    def run(self):\n        return 3\n\n"
             "class Host:\n"
-            "    def run(self):\n"
-            "        return 4\n"
+            "    def run(self):\n        return 4\n"
             "    def go(self):\n"
             "        self = Other()\n"
             "        return self.run()\n",
         )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
-
-        assert f"{OTHER}.run" in calls, calls
-        assert f"{HOST}.run" not in calls, calls
-
-    # Negative tests: an untouched `self` keeps the class's own alias, and any
-    # other typed local resolves through its own class.
-
-    def test_plain_self_keeps_the_own_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _HOST + "    def go(self):\n        return self.run()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
-
-        assert calls.get(f"{HOST}._own") == cs.EdgeResolution.EXACT, calls
-        assert f"{OTHER}.run" not in calls, calls
-
-    def test_typed_local_resolves_through_its_own_class(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _HOST + "    def go(self):\n"
-            "        o: Other = Other()\n"
-            "        return o.run()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
-
-        assert f"{OTHER}.run" in calls, calls
-        assert f"{HOST}._own" not in calls, calls
+        go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
+        assert f"{OTHER}.run" in go
+        assert f"{HOST}.run" not in go
 
 
 # ---------------------------------------------------------------------------
 # Which class binds the name first follows Python's MRO (C3)
 # ---------------------------------------------------------------------------
 
-# `class C(A, B)` linearises to C, A, Grandparent, B: A's whole chain comes
-# before B, so a `run` that A inherits wins over B's `run = None`.
 _MRO_CLASSES = (
-    "class Grandparent:\n"
-    "    def run(self):\n"
-    "        return 1\n"
-    "\n"
-    "class A(Grandparent):\n"
-    "    pass\n"
-    "\n"
-    "class B:\n"
-    "    run = None\n"
-    "\n"
+    "class Grandparent:\n    def run(self):\n        return 1\n\n"
+    "class A(Grandparent):\n    pass\n\n"
+    "class B:\n    run = None\n\n"
 )
 GRANDPARENT_RUN = f"{MODULE}.Grandparent.run"
 
 
 class TestValueLookupFollowsTheMro:
-    def test_inherited_def_before_a_later_base_value(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+    def test_value_and_def_lookup_follows_c3_mro(self, temp_repo: Path) -> None:
+        # C(A, B) -> [C, A, Grandparent, B]; D(B, A) -> [D, B, A, Grandparent].
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "mro_c_and_d",
             _MRO_CLASSES + "class C(A, B):\n"
-            "    def go(self):\n"
-            "        return self.run()\n"
-            "\n"
-            "def via_c():\n"
-            "    return C().run()\n",
+            "    def go(self):\n        return self.run()\n\n"
+            "class D(B, A):\n    pass\n\n"
+            "def via_c():\n    return C().run()\n\n"
+            "def via_d():\n    return D().run()\n",
         )
+        calls = _edges(ing, _CALLS)
+        assert GRANDPARENT_RUN in _targets(calls, f"{MODULE}.via_c")
+        assert GRANDPARENT_RUN in _targets(calls, f"{MODULE}.C.go")
+        assert GRANDPARENT_RUN not in _targets(calls, f"{MODULE}.via_d")
 
-        calls = _edges(mock_ingestor, _CALLS)
-
-        assert GRANDPARENT_RUN in _targets(calls, f"{MODULE}.via_c"), calls
-        assert GRANDPARENT_RUN in _targets(calls, f"{MODULE}.C.go"), calls
-
-    def test_value_deep_in_the_first_base_hides_a_later_base_def(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # C, A, V, B: V's `run = None` comes before B's `def run`.
-        _index(
+        # C, A, V, B: V's `run = None` hides B's `def run`.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            "class V:\n"
-            "    run = None\n"
-            "\n"
-            "class A(V):\n"
-            "    pass\n"
-            "\n"
-            "class B:\n"
-            "    def run(self):\n"
-            "        return 2\n"
-            "\n"
-            "class C(A, B):\n"
-            "    pass\n"
-            "\n"
-            "def via_c():\n"
-            "    return C().run()\n",
+            "mro_deep_value",
+            "class V:\n    run = None\n\n"
+            "class A(V):\n    pass\n\n"
+            "class B:\n    def run(self):\n        return 2\n\n"
+            "class C(A, B):\n    pass\n\n"
+            "def via_c():\n    return C().run()\n",
         )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.via_c")
-
-        assert f"{MODULE}.B.run" not in calls, calls
-
-    def test_value_in_the_first_base_still_hides(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # D, B, A, Grandparent: B's value comes first.
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _MRO_CLASSES + "class D(B, A):\n"
-            "    pass\n"
-            "\n"
-            "def via_d():\n"
-            "    return D().run()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.via_d")
-
-        assert GRANDPARENT_RUN not in calls, calls
+        assert f"{MODULE}.B.run" not in _targets(_edges(ing, _CALLS), f"{MODULE}.via_c")
 
 
 # ---------------------------------------------------------------------------
@@ -1210,102 +809,81 @@ SUBHOST_RUN = f"{MODULE}.SubHost.run"
 
 
 class TestReceiverRebindingIsPositional:
-    def test_call_before_the_rebinding_keeps_the_class_targets(
-        self, temp_repo: Path, mock_ingestor: MagicMock
+    def test_receiver_rebinding_is_positional_across_paths(
+        self, temp_repo: Path
     ) -> None:
-        _index(
+        # Call before rebinding keeps class alias + subclass targets, excludes Other.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "before_rebind_alias",
             _HOST + "    def go(self):\n"
             "        result = self.run()\n"
             "        self = Other()\n"
             "        return result\n" + _SUBHOST,
         )
+        go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
+        assert go.get(f"{HOST}._own") == cs.EdgeResolution.EXACT
+        assert SUBHOST_RUN in go
+        assert f"{OTHER}.run" not in go
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
-
-        assert calls.get(f"{HOST}._own") == cs.EdgeResolution.EXACT, calls
-        assert SUBHOST_RUN in calls, calls
-        assert f"{OTHER}.run" not in calls, calls
-
-    def test_call_before_the_rebinding_reaches_the_class_def(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Call before rebinding reaches class `def` and subclass override.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            "class Other:\n"
-            "    def run(self):\n"
-            "        return 3\n"
-            "\n"
+            "before_rebind_def",
+            "class Other:\n    def run(self):\n        return 3\n\n"
             "class Host:\n"
-            "    def run(self):\n"
-            "        return 4\n"
+            "    def run(self):\n        return 4\n"
             "    def go(self):\n"
             "        result = self.run()\n"
             "        self = Other()\n"
             "        return result\n" + _SUBHOST,
         )
+        go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
+        assert f"{HOST}.run" in go
+        assert SUBHOST_RUN in go
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
+        # Partial-path rebinding (loop body or conditional) keeps both targets.
+        for case_name, method in (
+            (
+                "later_in_loop",
+                "    def go(self, items):\n"
+                "        for _ in items:\n"
+                "            self.run()\n"
+                "            self = Other()\n",
+            ),
+            (
+                "conditional_before",
+                "    def go(self, flag):\n"
+                "        if flag:\n"
+                "            self = Other()\n"
+                "        return self.run()\n",
+            ),
+        ):
+            ing = _index_case(temp_repo, case_name, _HOST + method)
+            go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
+            assert f"{HOST}._own" in go, (case_name, go)
+            assert f"{OTHER}.run" in go, (case_name, go)
 
-        assert f"{HOST}.run" in calls, calls
-        assert SUBHOST_RUN in calls, calls
-
-    @pytest.mark.parametrize(
-        "method",
-        [
-            "    def go(self, items):\n"
-            "        for _ in items:\n"
-            "            self.run()\n"
-            "            self = Other()\n",
-            "    def go(self, flag):\n"
-            "        if flag:\n"
-            "            self = Other()\n"
-            "        return self.run()\n",
-        ],
-        ids=["later-in-a-loop", "conditional-before"],
-    )
-    def test_rebinding_on_some_paths_keeps_both(
-        self, temp_repo: Path, mock_ingestor: MagicMock, method: str
-    ) -> None:
-        _index(temp_repo, mock_ingestor, _HOST + method)
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
-
-        assert f"{HOST}._own" in calls, calls
-        assert f"{OTHER}.run" in calls, calls
-
-    # Negative: a rebinding that runs first on every path, even one in an
-    # enclosing block of a nested call, retypes the receiver alone.
-
-    def test_rebinding_in_an_enclosing_block_retypes_a_nested_call(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Unconditional rebinding in enclosing block retypes nested call alone.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
+            "enclosing_rebind",
             _HOST + "    def go(self, items):\n"
             "        self = Other()\n"
             "        for _ in items:\n"
             "            if items:\n"
             "                self.run()\n" + _SUBHOST,
         )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{HOST}.go")
-
-        assert f"{OTHER}.run" in calls, calls
-        assert f"{HOST}._own" not in calls, calls
-        assert SUBHOST_RUN not in calls, calls
+        go = _targets(_edges(ing, _CALLS), f"{HOST}.go")
+        assert f"{OTHER}.run" in go
+        assert f"{HOST}._own" not in go
+        assert SUBHOST_RUN not in go
 
 
 # ---------------------------------------------------------------------------
 # A value the class binds ends the lookup even when no base binds the name
 # ---------------------------------------------------------------------------
 
-# `execute = None` is the member `self.execute` reads, so the call reaches no
-# method at all; the module-level `execute` the bare name would find is not
-# what the attribute lookup returns.
 _VALUE_OVER_MODULE_FUNCTION = (
     "def execute():\n    return 0\n\nclass Base:\n    pass\n\n"
 )
@@ -1313,86 +891,50 @@ MODULE_EXECUTE = f"{MODULE}.execute"
 
 
 class TestValueBindingEndsTheLookup:
-    @pytest.mark.parametrize("bases", ["", "(Base)"])
-    def test_self_call_through_a_value_reaches_no_module_function(
-        self, temp_repo: Path, mock_ingestor: MagicMock, bases: str
+    def test_value_binding_stops_module_fallback_without_breaking_bare_or_base_calls(
+        self, temp_repo: Path
     ) -> None:
-        _index(
+        # `execute = None` on Sub (with or without Base) stops `self.execute()` from
+        # reaching module `execute`, while bare `execute()` still reaches it.
+        for case_name, bases in (("no_base", ""), ("with_base", "(Base)")):
+            ing = _index_case(
+                temp_repo,
+                case_name,
+                _VALUE_OVER_MODULE_FUNCTION + f"class Sub{bases}:\n"
+                "    execute = None\n"
+                "    def use(self):\n        return self.execute()\n"
+                "    def use_bare(self):\n        return execute()\n",
+            )
+            calls = _edges(ing, _CALLS)
+            assert MODULE_EXECUTE not in _targets(calls, f"{SUB}.use"), case_name
+            assert MODULE_EXECUTE in _targets(calls, f"{SUB}.use_bare"), case_name
+
+        # Inherited `Mid.execute = None` also stops module fallback.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            _VALUE_OVER_MODULE_FUNCTION + f"class Sub{bases}:\n"
-            "    execute = None\n"
-            "    def use(self):\n"
-            "        return self.execute()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{SUB}.use")
-
-        assert MODULE_EXECUTE not in calls, calls
-
-    def test_inherited_value_reaches_no_module_function(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _VALUE_OVER_MODULE_FUNCTION + "class Mid(Base):\n"
-            "    execute = None\n"
-            "\n"
+            "inherited_value",
+            _VALUE_OVER_MODULE_FUNCTION + "class Mid(Base):\n    execute = None\n\n"
             "class Sub(Mid):\n"
-            "    def use(self):\n"
-            "        return self.execute()\n",
+            "    def use(self):\n        return self.execute()\n",
         )
+        assert MODULE_EXECUTE not in _targets(_edges(ing, _CALLS), f"{SUB}.use")
 
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{SUB}.use")
-
-        assert MODULE_EXECUTE not in calls, calls
-
-    # Negative: without the value binding the module function stays a plain
-    # call's target, and a base's def still answers `self.execute()`.
-
-    def test_bare_call_still_reaches_the_module_function(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Without a value binding, base `Mid.execute` def still resolves.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            _VALUE_OVER_MODULE_FUNCTION + "class Sub(Base):\n"
-            "    execute = None\n"
-            "    def use(self):\n"
-            "        return execute()\n",
-        )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{SUB}.use")
-
-        assert MODULE_EXECUTE in calls, calls
-
-    def test_base_def_below_no_value_still_resolves(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
-            temp_repo,
-            mock_ingestor,
-            _VALUE_OVER_MODULE_FUNCTION + "class Mid(Base):\n"
-            "    def execute(self):\n"
-            "        return 1\n"
-            "\n"
+            "base_def",
+            _VALUE_OVER_MODULE_FUNCTION
+            + "class Mid(Base):\n    def execute(self):\n        return 1\n\n"
             "class Sub(Mid):\n"
-            "    def use(self):\n"
-            "        return self.execute()\n",
+            "    def use(self):\n        return self.execute()\n",
         )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{SUB}.use")
-
-        assert f"{MODULE}.Mid.execute" in calls, calls
+        assert f"{MODULE}.Mid.execute" in _targets(_edges(ing, _CALLS), f"{SUB}.use")
 
 
 # ---------------------------------------------------------------------------
 # An inherited alias follows the C3 MRO even when no class binds a value
 # ---------------------------------------------------------------------------
 
-# `class C(A, B)` with `A(Base)` linearises to C, A, Base, B, so Base's `run`
-# comes before B's whatever form either takes.
 _ALIAS_BASE = (
     "class Base:\n    def _base_impl(self):\n        return 1\n    run = _base_impl\n\n"
 )
@@ -1400,67 +942,39 @@ _DEF_BASE = "class Base:\n    def run(self):\n        return 1\n\n"
 _ALIAS_B = "class B:\n    def _b_impl(self):\n        return 2\n    run = _b_impl\n\n"
 _DEF_B = "class B:\n    def run(self):\n        return 2\n\n"
 _DIAMOND_TAIL = (
-    "class A(Base):\n"
-    "    pass\n"
-    "\n"
+    "class A(Base):\n    pass\n\n"
     "class C(A, B):\n"
-    "    def go(self):\n"
-    "        return self.run()\n"
-    "\n"
-    "def via_c():\n"
-    "    return C().run()\n"
+    "    def go(self):\n        return self.run()\n\n"
+    "def via_c():\n    return C().run()\n"
 )
 
 
 class TestInheritedAliasFollowsTheMro:
-    @pytest.mark.parametrize(
-        ("base", "b", "wanted", "unwanted"),
-        [
-            (_ALIAS_BASE, _ALIAS_B, "Base._base_impl", "B._b_impl"),
-            (_ALIAS_BASE, _DEF_B, "Base._base_impl", "B.run"),
-            (_DEF_BASE, _ALIAS_B, "Base.run", "B._b_impl"),
-        ],
-        ids=["alias-alias", "alias-def", "def-alias"],
-    )
-    def test_first_base_chain_wins(
-        self,
-        temp_repo: Path,
-        mock_ingestor: MagicMock,
-        base: str,
-        b: str,
-        wanted: str,
-        unwanted: str,
-    ) -> None:
-        _index(temp_repo, mock_ingestor, base + b + _DIAMOND_TAIL)
+    def test_inherited_alias_and_def_follow_c3_mro(self, temp_repo: Path) -> None:
+        for case_name, base, b, wanted, unwanted in (
+            ("alias_alias", _ALIAS_BASE, _ALIAS_B, "Base._base_impl", "B._b_impl"),
+            ("alias_def", _ALIAS_BASE, _DEF_B, "Base._base_impl", "B.run"),
+            ("def_alias", _DEF_BASE, _ALIAS_B, "Base.run", "B._b_impl"),
+        ):
+            ing = _index_case(temp_repo, case_name, base + b + _DIAMOND_TAIL)
+            calls = _edges(ing, _CALLS)
+            for caller in (f"{MODULE}.via_c", f"{MODULE}.C.go"):
+                targets = _targets(calls, caller)
+                assert f"{MODULE}.{wanted}" in targets, (case_name, caller, targets)
+                assert f"{MODULE}.{unwanted}" not in targets, (
+                    case_name,
+                    caller,
+                    targets,
+                )
 
-        calls = _edges(mock_ingestor, _CALLS)
-        via_c = _targets(calls, f"{MODULE}.via_c")
-        go = _targets(calls, f"{MODULE}.C.go")
-
-        assert f"{MODULE}.{wanted}" in via_c, calls
-        assert f"{MODULE}.{unwanted}" not in via_c, calls
-        assert f"{MODULE}.{wanted}" in go, calls
-        assert f"{MODULE}.{unwanted}" not in go, calls
-
-    # Negative: listing B first puts B's alias ahead of Base's in the MRO.
-
-    def test_swapped_bases_pick_the_other_alias(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        _index(
+        # Swapped bases `D(B, A)` put B's alias ahead of Base's in the MRO.
+        ing = _index_case(
             temp_repo,
-            mock_ingestor,
-            _ALIAS_BASE + _ALIAS_B + "class A(Base):\n"
-            "    pass\n"
-            "\n"
-            "class D(B, A):\n"
-            "    pass\n"
-            "\n"
-            "def via_d():\n"
-            "    return D().run()\n",
+            "swapped_bases",
+            _ALIAS_BASE + _ALIAS_B + "class A(Base):\n    pass\n\n"
+            "class D(B, A):\n    pass\n\n"
+            "def via_d():\n    return D().run()\n",
         )
-
-        calls = _targets(_edges(mock_ingestor, _CALLS), f"{MODULE}.via_d")
-
-        assert f"{MODULE}.B._b_impl" in calls, calls
-        assert f"{MODULE}.Base._base_impl" not in calls, calls
+        via_d = _targets(_edges(ing, _CALLS), f"{MODULE}.via_d")
+        assert f"{MODULE}.B._b_impl" in via_d
+        assert f"{MODULE}.Base._base_impl" not in via_d

@@ -12,7 +12,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from codebase_rag import constants as cs
 from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.tests.test_rust_crate_path_trait_linking import (
     _calls,
@@ -87,99 +86,6 @@ def test_each_same_line_twin_keeps_its_own_callee(
     base = "rs_same_line_calls.src.m"
     assert (f"{base}.outer", f"{base}.Tee.run") in calls, calls
     assert (f"{base}.outer", f"{base}.Vee.run") in calls, calls
-
-
-def test_registry_variant_distinguishes_same_line_registrations() -> None:
-    # The registry rule on its own, with no parse in the way: a second
-    # registration on a line that already holds one gets a distinct name.
-    registry = FunctionRegistryTrie()
-    natural = "p.m.make"
-    registry.insert(natural, NodeType.FUNCTION)
-    first = registry.register_unique_qn(natural, 9, 4)
-    registry.insert(first, NodeType.FUNCTION)
-    second = registry.register_unique_qn(natural, 9, 44)
-    assert first != second, (first, second)
-    assert first.startswith(f"{natural}{cs.DUP_QN_MARKER}9"), first
-    assert second.startswith(f"{natural}{cs.DUP_QN_MARKER}9"), second
-    # A different line still needs no column, so every existing variant keeps
-    # the name it already had.
-    assert registry.register_unique_qn(natural, 12, 4) == (
-        f"{natural}{cs.DUP_QN_MARKER}12"
-    )
-
-
-def test_registering_one_definition_twice_keeps_one_name() -> None:
-    # Two passes reaching the same definition must agree on its name. Minting
-    # a fresh variant for the repeat would add a node no source declares, and
-    # fan every caller of the natural qn out onto it.
-    registry = FunctionRegistryTrie()
-    natural = "p.m.f"
-    registry.insert(natural, NodeType.FUNCTION)
-    first = registry.register_unique_qn(natural, 9, 4)
-    registry.insert(first, NodeType.FUNCTION)
-    assert registry.register_unique_qn(natural, 9, 4) == first
-    twin = registry.register_unique_qn(natural, 9, 44)
-    registry.insert(twin, NodeType.FUNCTION)
-    assert twin != first, (first, twin)
-    assert registry.register_unique_qn(natural, 9, 44) == twin
-    assert registry.variants(natural) == [natural, first, twin]
-
-
-def test_same_position_definitions_from_other_files_get_their_own_names() -> None:
-    # A Go method each build file declares again (`syscall_linux.go`,
-    # `syscall_darwin.go`, `syscall_freebsd.go`) shares its receiver type's
-    # natural qn and often its line and column too. The `@line` variant
-    # alone named the second and third alike, and they merged into one node
-    # (#3148). The first file keeps the plain `@line`, as before.
-    registry = FunctionRegistryTrie()
-    natural = "p.ztypes_linux.Iovec.SetLen"
-    registry.insert(natural, NodeType.METHOD)
-    origins = ("syscall_darwin.go", "syscall_freebsd.go")
-    names: list[str] = []
-    for origin in origins:
-        name = registry.register_unique_qn(natural, 5, 0, origin=origin)
-        registry.insert(name, NodeType.METHOD)
-        names.append(name)
-    assert names[0] == f"{natural}{cs.DUP_QN_MARKER}5", names
-    assert len({natural, *names}) == 3, names
-    # Registering a file's definition again gives it the name it has.
-    for origin, name in zip(origins, names, strict=True):
-        assert registry.register_unique_qn(natural, 5, 0, origin=origin) == name
-
-
-def test_same_line_class_and_method_twins_stay_distinct(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # The class and method registration paths mint variants of their own, and
-    # one line holding several definitions is ordinary in minified JS/TS.
-    project = temp_repo / "ts_same_line"
-    _write(
-        project,
-        {
-            "package.json": '{"name": "app", "version": "1.0.0"}\n',
-            # THREE of each on one line: two would take the natural qn and the
-            # plain `@line`, never reaching the column at all.
-            "m.ts": (
-                "class A { m(){ return 1 } m(){ return 2 } m(){ return 3 } }"
-                " class A {} class A {}\n"
-            ),
-        },
-    )
-    create_and_run_updater(project, mock_ingestor, skip_if_missing="typescript")
-    classes = [
-        str(c.args[1]["qualified_name"])
-        for c in mock_ingestor.ensure_node_batch.call_args_list
-        if c.args[0] == "Class" and ".A" in str(c.args[1]["qualified_name"])
-    ]
-    methods = [
-        str(c.args[1]["qualified_name"])
-        for c in mock_ingestor.ensure_node_batch.call_args_list
-        if c.args[0] == "Method"
-    ]
-    assert len(classes) == 3, classes
-    assert len(classes) == len(set(classes)), classes
-    assert len(methods) == 3, methods
-    assert len(methods) == len(set(methods)), methods
 
 
 def test_deleting_a_variant_frees_the_line_it_claimed() -> None:

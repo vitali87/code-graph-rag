@@ -45,147 +45,91 @@ def sample_python_file(temp_project_root: Path) -> Path:
     return file_path
 
 
-class TestFileReaderInit:
-    def test_init_resolves_project_root(self, temp_project_root: Path) -> None:
-        reader = FileReader(str(temp_project_root))
-        assert reader.project_root == temp_project_root.resolve()
+def test_file_reader_init_and_schema(temp_project_root: Path) -> None:
+    assert (
+        FileReader(str(temp_project_root)).project_root == temp_project_root.resolve()
+    )
+    assert FileReader(".").project_root == Path(".").resolve()
+    assert {".pdf", ".png", ".jpg", ".jpeg"} <= cs.BINARY_EXTENSIONS
 
-    def test_init_with_relative_path(self) -> None:
-        reader = FileReader(".")
-        assert reader.project_root == Path(".").resolve()
-
-    def test_binary_extensions_set(self) -> None:
-        assert ".pdf" in cs.BINARY_EXTENSIONS
-        assert ".png" in cs.BINARY_EXTENSIONS
-        assert ".jpg" in cs.BINARY_EXTENSIONS
-        assert ".jpeg" in cs.BINARY_EXTENSIONS
-
-
-class TestFileReadResult:
-    def test_success_result(self) -> None:
-        result = FileReadResult(file_path="test.txt", content="Hello")
-        assert result.file_path == "test.txt"
-        assert result.content == "Hello"
-        assert result.error_message is None
-
-    def test_error_result(self) -> None:
-        result = FileReadResult(file_path="test.txt", error_message="File not found")
-        assert result.file_path == "test.txt"
-        assert result.content is None
-        assert result.error_message == "File not found"
+    ok = FileReadResult(file_path="test.txt", content="Hello")
+    assert ok.file_path == "test.txt"
+    assert ok.content == "Hello"
+    assert ok.error_message is None
+    err = FileReadResult(file_path="test.txt", error_message="File not found")
+    assert err.content is None
+    assert err.error_message == "File not found"
 
 
-class TestReadFile:
-    async def test_read_existing_text_file(
-        self, file_reader: FileReader, sample_text_file: Path
-    ) -> None:
-        result = await file_reader.read_file("sample.txt")
-        assert result.content == "Hello, World!\nLine 2\nLine 3"
-        assert result.error_message is None
+async def test_read_file_success_and_error_cases(
+    file_reader: FileReader,
+    temp_project_root: Path,
+    sample_text_file: Path,
+    sample_python_file: Path,
+) -> None:
+    res = await file_reader.read_file("sample.txt")
+    assert res.content == "Hello, World!\nLine 2\nLine 3"
+    assert res.error_message is None
 
-    async def test_read_python_file(
-        self, file_reader: FileReader, sample_python_file: Path
-    ) -> None:
-        result = await file_reader.read_file("sample.py")
-        assert "def hello():" in str(result.content)
-        assert result.error_message is None
+    py = await file_reader.read_file("sample.py")
+    assert "def hello():" in str(py.content)
+    assert py.error_message is None
 
-    async def test_read_nonexistent_file(self, file_reader: FileReader) -> None:
-        result = await file_reader.read_file("nonexistent.txt")
-        assert result.content is None
-        assert result.error_message is not None
-        assert "not found" in result.error_message.lower()
+    (temp_project_root / "unicode.txt").write_text(
+        "Hello 世界\nПривет мир", encoding="utf-8"
+    )
+    uni = await file_reader.read_file("unicode.txt")
+    assert "Hello 世界" in str(uni.content)
+    assert "Привет мир" in str(uni.content)
 
-    async def test_read_file_outside_root(self, file_reader: FileReader) -> None:
-        result = await file_reader.read_file("../../../etc/passwd")
-        assert result.content is None
-        assert result.error_message is not None
-        assert "security" in result.error_message.lower()
+    (temp_project_root / "empty.txt").write_text("", encoding="utf-8")
+    empty = await file_reader.read_file("empty.txt")
+    assert empty.content == ""
+    assert empty.error_message is None
 
-    async def test_read_binary_pdf_file(
-        self, file_reader: FileReader, temp_project_root: Path
-    ) -> None:
-        pdf_file = temp_project_root / "document.pdf"
-        pdf_file.write_bytes(b"%PDF-1.4 binary content")
-        result = await file_reader.read_file("document.pdf")
-        assert result.content is None
-        assert result.error_message is not None
-        assert "binary" in result.error_message.lower()
+    subdir = temp_project_root / "subdir"
+    subdir.mkdir()
+    (subdir / "nested.txt").write_text("Nested content", encoding="utf-8")
+    nested = await file_reader.read_file("subdir/nested.txt")
+    assert nested.content == "Nested content"
+    assert nested.error_message is None
 
-    async def test_read_binary_png_file(
-        self, file_reader: FileReader, temp_project_root: Path
-    ) -> None:
-        png_file = temp_project_root / "image.png"
-        png_file.write_bytes(b"\x89PNG\r\n\x1a\n binary content")
-        result = await file_reader.read_file("image.png")
-        assert result.content is None
-        assert result.error_message is not None
-        assert "binary" in result.error_message.lower()
+    # Errors: missing, traversal, binary files, directory
+    missing = await file_reader.read_file("nonexistent.txt")
+    assert missing.content is None
+    assert "not found" in str(missing.error_message).lower()
 
-    async def test_read_file_with_unicode(
-        self, file_reader: FileReader, temp_project_root: Path
-    ) -> None:
-        unicode_file = temp_project_root / "unicode.txt"
-        unicode_file.write_text("Hello 世界\nПривет мир", encoding="utf-8")
-        result = await file_reader.read_file("unicode.txt")
-        assert "Hello 世界" in str(result.content)
-        assert "Привет мир" in str(result.content)
-        assert result.error_message is None
+    traversal = await file_reader.read_file("../../../etc/passwd")
+    assert traversal.content is None
+    assert "security" in str(traversal.error_message).lower()
 
-    async def test_read_empty_file(
-        self, file_reader: FileReader, temp_project_root: Path
-    ) -> None:
-        empty_file = temp_project_root / "empty.txt"
-        empty_file.write_text("", encoding="utf-8")
-        result = await file_reader.read_file("empty.txt")
-        assert result.content == ""
-        assert result.error_message is None
+    for fname, raw in (
+        ("document.pdf", b"%PDF-1.4 binary content"),
+        ("image.png", b"\x89PNG\r\n\x1a\n binary content"),
+    ):
+        (temp_project_root / fname).write_bytes(raw)
+        bin_res = await file_reader.read_file(fname)
+        assert bin_res.content is None
+        assert "binary" in str(bin_res.error_message).lower()
 
-    async def test_read_file_in_subdirectory(
-        self, file_reader: FileReader, temp_project_root: Path
-    ) -> None:
-        subdir = temp_project_root / "subdir"
-        subdir.mkdir()
-        nested_file = subdir / "nested.txt"
-        nested_file.write_text("Nested content", encoding="utf-8")
-        result = await file_reader.read_file("subdir/nested.txt")
-        assert result.content == "Nested content"
-        assert result.error_message is None
-
-    async def test_read_directory_returns_error(
-        self, file_reader: FileReader, temp_project_root: Path
-    ) -> None:
-        subdir = temp_project_root / "subdir"
-        subdir.mkdir()
-        result = await file_reader.read_file("subdir")
-        assert result.content is None
-        assert result.error_message is not None
+    dir_res = await file_reader.read_file("subdir")
+    assert dir_res.content is None
+    assert dir_res.error_message is not None
 
 
-class TestCreateFileReaderTool:
-    def test_creates_tool_instance(self, file_reader: FileReader) -> None:
-        tool = create_file_reader_tool(file_reader)
-        assert isinstance(tool, Tool)
+async def test_create_file_reader_tool(
+    file_reader: FileReader, sample_text_file: Path
+) -> None:
+    tool = create_file_reader_tool(file_reader)
+    assert isinstance(tool, Tool)
+    assert tool.description is not None
+    assert "read" in tool.description.lower()
 
-    def test_tool_has_description(self, file_reader: FileReader) -> None:
-        tool = create_file_reader_tool(file_reader)
-        assert tool.description is not None
-        assert "read" in tool.description.lower()
-
-    async def test_tool_function_returns_content(
-        self, file_reader: FileReader, sample_text_file: Path
-    ) -> None:
-        tool = create_file_reader_tool(file_reader)
-        result = await tool.function(
-            MagicMock(tool_call_approved=False), file_path="sample.txt"
-        )
-        assert "Hello, World!" in result
-
-    async def test_tool_function_returns_error_string(
-        self, file_reader: FileReader
-    ) -> None:
-        tool = create_file_reader_tool(file_reader)
-        result = await tool.function(
-            MagicMock(tool_call_approved=False), file_path="nonexistent.txt"
-        )
-        assert "Error:" in result
+    ok = await tool.function(
+        MagicMock(tool_call_approved=False), file_path="sample.txt"
+    )
+    assert "Hello, World!" in ok
+    err = await tool.function(
+        MagicMock(tool_call_approved=False), file_path="nonexistent.txt"
+    )
+    assert "Error:" in err

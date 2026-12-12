@@ -37,15 +37,10 @@ _LATIN1 = "latin-1"
 
 
 def _write_menu(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
     path = root / "menu.py"
     path.write_bytes(_MENU.encode(_LATIN1))
     return path
-
-
-@pytest.fixture
-def latin_repo(temp_repo: Path, mock_ingestor: MagicMock) -> tuple[Path, RecordedGraph]:
-    _write_menu(temp_repo)
-    return temp_repo, _index(temp_repo, mock_ingestor)
 
 
 def _rename(
@@ -62,40 +57,38 @@ def _on_disk(root: Path) -> str:
     return data.decode(_LATIN1)
 
 
-def test_renaming_an_ascii_name_in_a_latin1_module(
-    latin_repo: tuple[Path, RecordedGraph],
+def test_renaming_ascii_non_ascii_and_unencodable_in_latin1_module(
+    temp_repo: Path,
 ) -> None:
-    root, graph = latin_repo
-    preview = _rename(root, graph, f"{graph.project}.menu.menu", "main_menu", True)
+    # 1) ASCII rename (dry-run + write) preserves latin-1 encoding on disk.
+    r1 = temp_repo / "ascii"
+    _write_menu(r1)
+    g1 = _index(r1, MagicMock())
+    preview = _rename(r1, g1, f"{g1.project}.menu.menu", "main_menu", True)
     assert "+def main_menu():" in preview.diff, preview.diff
+    _rename(r1, g1, f"{g1.project}.menu.menu", "main_menu", False)
+    text = _on_disk(r1)
+    assert "def main_menu():" in text
+    assert "def café(price):" in text
 
-    _rename(root, graph, f"{graph.project}.menu.menu", "main_menu", False)
-    text = _on_disk(root)
-    assert "def main_menu():" in text, text
-    assert "def café(price):" in text, text
+    # 2) Non-ASCII identifier rename updates definition and call site cleanly.
+    r2 = temp_repo / "non_ascii"
+    _write_menu(r2)
+    g2 = _index(r2, MagicMock())
+    _rename(r2, g2, f"{g2.project}.menu.café", "price_twice", False)
+    text = _on_disk(r2)
+    assert "def price_twice(price):" in text
+    assert "return price_twice(3)" in text
+    assert "café" not in text
 
-
-def test_renaming_a_non_ascii_name_in_a_latin1_module(
-    latin_repo: tuple[Path, RecordedGraph],
-) -> None:
-    root, graph = latin_repo
-    _rename(root, graph, f"{graph.project}.menu.café", "price_twice", False)
-    text = _on_disk(root)
-    assert "def price_twice(price):" in text, text
-    assert "return price_twice(3)" in text, text
-    assert "café" not in text, text
-
-
-def test_a_name_the_declared_encoding_cannot_hold_is_refused(
-    latin_repo: tuple[Path, RecordedGraph],
-) -> None:
-    # Negative: latin-1 has no `ő`; writing it would need another encoding,
-    # so nothing is written.
-    root, graph = latin_repo
-    before = (root / "menu.py").read_bytes()
+    # 3) Unencodable replacement (`ű` in latin-1) is refused without modifying disk.
+    r3 = temp_repo / "refused"
+    _write_menu(r3)
+    g3 = _index(r3, MagicMock())
+    before = (r3 / "menu.py").read_bytes()
     with pytest.raises(RenameRefused):
-        _rename(root, graph, f"{graph.project}.menu.menu", "menű", False)
-    assert (root / "menu.py").read_bytes() == before
+        _rename(r3, g3, f"{g3.project}.menu.menu", "menű", False)
+    assert (r3 / "menu.py").read_bytes() == before
 
 
 @pytest.mark.asyncio
@@ -113,26 +106,23 @@ async def test_get_code_snippet_reads_the_declared_encoding(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_read_file_reads_the_declared_encoding(tmp_path: Path) -> None:
+async def test_file_reader_handles_declared_undeclared_and_utf8_python(
+    tmp_path: Path,
+) -> None:
     _write_menu(tmp_path)
-    result = await FileReader(str(tmp_path)).read_file("menu.py")
-    assert result.error_message is None, result.error_message
-    assert result.content == _MENU
+    reader = FileReader(str(tmp_path))
 
+    declared = await reader.read_file("menu.py")
+    assert declared.error_message is None, declared.error_message
+    assert declared.content == _MENU
 
-@pytest.mark.asyncio
-async def test_undeclared_non_utf8_python_is_still_reported(tmp_path: Path) -> None:
-    # Negative: without a cookie the file IS UTF-8 to CPython, so latin-1
-    # bytes there are an undecodable file, not a declared one.
+    # Without a cookie, latin-1 bytes are invalid UTF-8 and must report an error.
     (tmp_path / "raw.py").write_bytes("x = 'café'\n".encode(_LATIN1))
-    result = await FileReader(str(tmp_path)).read_file("raw.py")
-    assert result.content is None
-    assert result.error_message is not None
+    raw = await reader.read_file("raw.py")
+    assert raw.content is None
+    assert raw.error_message is not None
 
-
-@pytest.mark.asyncio
-async def test_utf8_python_reads_unchanged(tmp_path: Path) -> None:
-    # Negative: the common case keeps reading exactly as before.
+    # Plain UTF-8 files continue reading unchanged.
     (tmp_path / "plain.py").write_text("x = 'café'\n", encoding="utf-8")
-    result = await FileReader(str(tmp_path)).read_file("plain.py")
-    assert result.content == "x = 'café'\n"
+    plain = await reader.read_file("plain.py")
+    assert plain.content == "x = 'café'\n"

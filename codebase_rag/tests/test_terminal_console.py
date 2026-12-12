@@ -43,85 +43,77 @@ def _neutral_colour_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_a_file_receives_plain_text() -> None:
-    buffer = io.StringIO()
-    console = terminal_aware_console(file=buffer)
-
-    console.print(STYLED_LINE)
-
-    assert ESC not in buffer.getvalue()
-    assert "4.05s" in buffer.getvalue()
-
-
-def test_force_color_opts_a_file_back_into_styling(
+def test_terminal_console_styling_and_wrapping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("FORCE_COLOR", "1")
-    buffer = io.StringIO()
-    console = terminal_aware_console(file=buffer)
+    # Plain file receives no ANSI escapes and does not hard-wrap plain messages.
+    buf = io.StringIO()
+    terminal_aware_console(file=buf).print(STYLED_LINE)
+    assert ESC not in buf.getvalue()
+    assert "4.05s" in buf.getvalue()
 
-    console.print(STYLED_LINE)
+    long_buf = io.StringIO()
+    terminal_aware_console(file=long_buf).print(LONG_LINE)
+    assert long_buf.getvalue() == LONG_LINE + "\n"
 
-    assert ESC in buffer.getvalue()
+    # Explicit soft_wrap=False wraps in a file; panels & mixed renderables wrap cleanly.
+    nowrap_buf = io.StringIO()
+    terminal_aware_console(file=nowrap_buf).print(LONG_LINE, soft_wrap=False)
+    assert len(nowrap_buf.getvalue().splitlines()) > 1
 
+    words = [f"w{i}" for i in range(60)]
+    panel_buf = io.StringIO()
+    panel_console = terminal_aware_console(file=panel_buf)
+    panel_console.print(Panel(" ".join(words)))
+    rendered = panel_buf.getvalue()
+    assert all(word in rendered for word in words)
+    assert max(len(line) for line in rendered.splitlines()) <= panel_console.width
 
-def test_a_terminal_is_still_styled() -> None:
+    mixed_buf = io.StringIO()
+    terminal_aware_console(file=mixed_buf).print("heading", Panel(" ".join(words)))
+    assert all(word in mixed_buf.getvalue() for word in words)
+
+    # FORCE_COLOR opts a file back into styling.
+    with monkeypatch.context() as mp:
+        mp.setenv("FORCE_COLOR", "1")
+        forced = io.StringIO()
+        terminal_aware_console(file=forced).print(STYLED_LINE)
+        assert ESC in forced.getvalue()
+
+    # Interactive terminal is styled and wraps long plain messages.
     tty = _FakeTTY()
-    console = terminal_aware_console(file=tty)
-
-    console.print(STYLED_LINE)
-
+    terminal_aware_console(file=tty).print(STYLED_LINE)
     assert ESC in tty.getvalue()
 
+    wrap_tty = _FakeTTY()
+    terminal_aware_console(file=wrap_tty).print(LONG_LINE)
+    assert len(wrap_tty.getvalue().splitlines()) > 1
 
-def test_no_color_on_a_terminal_drops_every_colour(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("NO_COLOR", "1")
-    tty = _FakeTTY()
-    console = terminal_aware_console(file=tty)
+    # NO_COLOR drops colours; TERM=dumb writes no escapes on a terminal.
+    with monkeypatch.context() as mp:
+        mp.setenv("NO_COLOR", "1")
+        nc_tty = _FakeTTY()
+        terminal_aware_console(file=nc_tty).print(STYLED_LINE)
+        assert "\x1b[36m" not in nc_tty.getvalue()
 
-    console.print(STYLED_LINE)
-
-    assert "\x1b[36m" not in tty.getvalue()
-
-
-def test_a_plain_message_is_not_hard_wrapped_in_a_file() -> None:
-    buffer = io.StringIO()
-    console = terminal_aware_console(file=buffer)
-
-    console.print(LONG_LINE)
-
-    assert buffer.getvalue() == LONG_LINE + "\n"
+    with monkeypatch.context() as mp:
+        mp.setenv("TERM", "dumb")
+        dumb_tty = _FakeTTY()
+        terminal_aware_console(file=dumb_tty).print(STYLED_LINE)
+        assert ESC not in dumb_tty.getvalue()
 
 
-def test_a_panel_in_a_file_still_wraps_its_body_rather_than_cropping() -> None:
-    buffer = io.StringIO()
-    console = terminal_aware_console(file=buffer)
-    words = [f"w{i}" for i in range(60)]
-
-    console.print(Panel(" ".join(words)))
-
-    rendered = buffer.getvalue()
-    assert all(word in rendered for word in words)
-    assert max(len(line) for line in rendered.splitlines()) <= console.width
-
-
-def test_the_app_console_is_terminal_aware() -> None:
+def test_app_console_is_terminal_aware_and_pipe_clean() -> None:
     console = AppContext().console
-
     assert isinstance(console, TerminalAwareConsole)
     assert console.is_terminal == sys.stdout.isatty()
 
-
-def test_the_app_console_writes_no_escapes_into_a_pipe() -> None:
     env = {k: v for k, v in os.environ.items() if k not in _COLOUR_VARS}
     script = (
         "from codebase_rag.main import app_context\n"
         f"app_context.console.print({STYLED_LINE!r})\n"
         f"app_context.console.print({LONG_LINE!r})\n"
     )
-
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
@@ -130,47 +122,5 @@ def test_the_app_console_writes_no_escapes_into_a_pipe() -> None:
         check=True,
         stdin=subprocess.DEVNULL,
     )
-
     assert ESC not in result.stdout
     assert LONG_LINE in result.stdout.splitlines()
-
-
-def test_term_dumb_on_a_terminal_writes_no_escapes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("TERM", "dumb")
-    tty = _FakeTTY()
-    console = terminal_aware_console(file=tty)
-
-    console.print(STYLED_LINE)
-
-    assert ESC not in tty.getvalue()
-
-
-def test_a_terminal_still_wraps_a_long_plain_message() -> None:
-    tty = _FakeTTY()
-    console = terminal_aware_console(file=tty)
-
-    console.print(LONG_LINE)
-
-    assert len(tty.getvalue().splitlines()) > 1
-
-
-def test_an_explicit_soft_wrap_false_is_respected_in_a_file() -> None:
-    buffer = io.StringIO()
-    console = terminal_aware_console(file=buffer)
-
-    console.print(LONG_LINE, soft_wrap=False)
-
-    assert len(buffer.getvalue().splitlines()) > 1
-
-
-def test_a_renderable_mixed_with_text_is_not_soft_wrapped() -> None:
-    buffer = io.StringIO()
-    console = terminal_aware_console(file=buffer)
-    words = [f"w{i}" for i in range(60)]
-
-    console.print("heading", Panel(" ".join(words)))
-
-    rendered = buffer.getvalue()
-    assert all(word in rendered for word in words)

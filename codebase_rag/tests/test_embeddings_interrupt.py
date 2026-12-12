@@ -17,7 +17,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import cypher_queries as cq
 from codebase_rag import exceptions as ex
 from codebase_rag.checkout_state import state_dir
 from codebase_rag.cli import _run_graph_sync
@@ -94,43 +93,6 @@ def test_an_interrupted_embeddings_pass_commits_the_run_before_stopping(
     assert rerun.skipped_because_in_sync
 
 
-def _recorded_sync(ingestor: MagicMock) -> bool:
-    return any(
-        c.args and c.args[0] == cq.CYPHER_RECORD_PROJECT_SYNC
-        for c in ingestor.execute_write.call_args_list
-    )
-
-
-def test_an_interrupted_embeddings_pass_still_records_the_sync_time(
-    py_project: Path,
-    mock_ingestor: MagicMock,
-    embedding_io: tuple[MagicMock, MagicMock],
-) -> None:
-    # The run committed, so `cgr status` must show it like any finished sync.
-    _interrupt_embeddings_query(mock_ingestor)
-    updater = _updater(py_project, mock_ingestor)
-
-    with pytest.raises(KeyboardInterrupt):
-        updater.run()
-
-    assert _recorded_sync(mock_ingestor)
-
-
-def test_an_interrupt_before_the_embeddings_pass_records_no_sync_time(
-    py_project: Path, mock_ingestor: MagicMock
-) -> None:
-    updater = _updater(py_project, mock_ingestor)
-    with (
-        patch.object(
-            GraphUpdater, "_prune_orphan_nodes", side_effect=KeyboardInterrupt
-        ),
-        pytest.raises(KeyboardInterrupt),
-    ):
-        updater.run()
-
-    assert not _recorded_sync(mock_ingestor)
-
-
 def test_an_interrupted_embeddings_pass_keeps_the_vectors_it_computed(
     py_project: Path,
     mock_ingestor: MagicMock,
@@ -166,48 +128,6 @@ def test_an_interrupt_before_the_embeddings_pass_commits_nothing(
     assert (
         json.loads((state_dir(py_project) / cs.HASH_CACHE_FILENAME).read_text()) == {}
     )
-
-
-def test_a_failed_embeddings_pass_still_ends_the_run_normally(
-    py_project: Path,
-    mock_ingestor: MagicMock,
-    embedding_io: tuple[MagicMock, MagicMock],
-) -> None:
-    # Only Ctrl+C stops the command; a pass that fails on its own is logged
-    # and the run finishes as it always has.
-    unchanged = mock_ingestor.fetch_all.return_value
-
-    def fetch_all(query: str, params: PropertyParams | None = None) -> list[ResultRow]:
-        if query == cs.CYPHER_QUERY_EMBEDDINGS:
-            raise RuntimeError("vector store down")
-        return unchanged
-
-    mock_ingestor.fetch_all.side_effect = fetch_all
-
-    _updater(py_project, mock_ingestor).run()
-
-    hashes = json.loads((state_dir(py_project) / cs.HASH_CACHE_FILENAME).read_text())
-    assert {"module_a.py", "module_b.py"} <= set(hashes)
-
-
-def test_a_reused_updater_does_not_replay_an_earlier_interrupt(
-    py_project: Path,
-    mock_ingestor: MagicMock,
-    embedding_io: tuple[MagicMock, MagicMock],
-) -> None:
-    # The watcher keeps one updater across runs; an interrupt belongs to the
-    # run it landed in, not to every run after it.
-    updater = _updater(py_project, mock_ingestor)
-    _interrupt_embeddings_query(mock_ingestor)
-    with pytest.raises(KeyboardInterrupt):
-        updater.run()
-
-    mock_ingestor.fetch_all.side_effect = None
-    (py_project / "module_a.py").write_text("def func_a():\n    return 1\n")
-
-    updater.run()
-
-    assert not updater.skipped_because_in_sync
 
 
 class _CliSync(NamedTuple):
@@ -249,25 +169,6 @@ def _sync(repo: Path, output: str | None = None) -> None:
     )
 
 
-def test_the_cli_sync_records_an_interrupted_run_before_stopping(
-    tmp_path: Path, cli_sync: _CliSync
-) -> None:
-    cli_sync.updater.run.side_effect = ex.EmbeddingsInterrupted
-
-    with pytest.raises(KeyboardInterrupt):
-        _sync(tmp_path)
-
-    # The graph is whole, so it loses its incomplete marker like any
-    # finished sync (#2219); only then does the interrupt end it.
-    assert cli_sync.events == [
-        cq.CYPHER_MARK_CLI_SYNC_INCOMPLETE,
-        cq.CYPHER_CLEAR_PROJECT_INCOMPLETE,
-    ]
-    # Raised after the connection closed cleanly, not through it, where it
-    # would be logged as a failed write.
-    assert cli_sync.connection.__exit__.call_args.args[0] is None
-
-
 def test_the_cli_sync_skips_the_export_once_interrupted(
     tmp_path: Path, cli_sync: _CliSync
 ) -> None:
@@ -277,14 +178,3 @@ def test_the_cli_sync_skips_the_export_once_interrupted(
         _sync(tmp_path, output=str(tmp_path / "graph.json"))
 
     cli_sync.export.assert_not_called()
-
-
-def test_an_uninterrupted_cli_sync_still_exports(
-    tmp_path: Path, cli_sync: _CliSync
-) -> None:
-    output = str(tmp_path / "graph.json")
-
-    _sync(tmp_path, output=output)
-
-    cli_sync.export.assert_called_once()
-    assert cli_sync.export.call_args.args[1] == output

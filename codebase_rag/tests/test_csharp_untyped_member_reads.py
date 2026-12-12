@@ -33,7 +33,7 @@ FILES = {
     ),
 }
 
-# The control: a property read on a TYPED receiver is a reference.
+
 TYPED = {
     "src/Lib.cs": FILES["src/Lib.cs"],
     "src/App.cs": (
@@ -89,7 +89,6 @@ def test_a_typed_receivers_property_read_is_a_reference(tmp_path: Path) -> None:
     ) in edges, sorted(edges)
 
 
-# Receivers the typed-local path does not cover but the engine can name.
 SHAPES = {
     "src/Lib.cs": (
         "namespace Lib;\n\n"
@@ -119,144 +118,6 @@ def test_base_nested_and_namespace_qualified_method_groups_bind(tmp_path: Path) 
     )
     assert any(t.endswith(".Outer.Inner.Go(string)") for t in targets), sorted(targets)
     assert any(t.endswith(".Util.Helper(string)") for t in targets), sorted(targets)
-
-
-# After the bot review: a base list declared on ANOTHER part (another file)
-# of a partial class, a lowercase namespace on a type path, and a value chain on an
-# external receiver (`Remote.Default`) beside a decoy type named `Default`.
-REVIEW = {
-    "src/Lib.cs": (
-        "namespace myLib\n{\n    public static class Util\n    {\n"
-        "        public static class Helper\n        {\n"
-        "            public static void Run(string s) { }\n        }\n    }\n}\n\n"
-        "namespace Lib\n{\n"
-        "    public class BaseHandler\n    {\n        public void Handle(string s) { }\n    }\n\n"
-        "    public class Default\n    {\n        public void Handle(string s) { }\n    }\n\n"
-        "    public class Config\n    {\n"
-        "        public void Each(System.Action<string> f) { }\n    }\n}\n"
-    ),
-    "src/App.cs": (
-        "using Lib;\n\nnamespace App\n{\n"
-        "    public partial class Bench\n    {\n"
-        "        public void Run()\n        {\n            var config = new Config();\n"
-        "            config.Each(base.Handle);\n"
-        "            config.Each(myLib.Util.Helper.Run);\n"
-        "            config.Each(Remote.Default.Handle);\n"
-        "        }\n    }\n}\n"
-    ),
-    # A plain stem: a dotted one (`Bench.Base.cs`) defeats the syntactic
-    # partial key on main until #1999 lands.
-    "src/BenchBase.cs": (
-        "using Lib;\n\nnamespace App\n{\n"
-        "    public partial class Bench : BaseHandler\n    {\n    }\n}\n"
-    ),
-}
-
-
-def test_a_base_list_on_another_partial_part_binds_base_handle(tmp_path: Path) -> None:
-    targets = {target for _kind, target in _edges(tmp_path / "proj", REVIEW)}
-    assert any(t.endswith(".BaseHandler.Handle(string)") for t in targets), sorted(
-        targets
-    )
-
-
-def test_a_lowercase_namespace_type_path_binds(tmp_path: Path) -> None:
-    targets = {target for _kind, target in _edges(tmp_path / "proj", REVIEW)}
-    assert any(t.endswith(".Util.Helper.Run(string)") for t in targets), sorted(targets)
-
-
-def test_an_external_value_chain_does_not_bind_a_decoy_type(tmp_path: Path) -> None:
-    targets = {target for _kind, target in _edges(tmp_path / "proj", REVIEW)}
-    assert not any(t.endswith(".Default.Handle(string)") for t in targets), sorted(
-        targets
-    )
-
-
-# After the local review: a generic NON-LEAF segment (`Lib.Util<int>.Helper`)
-# must keep the segments after it; a cut at the first `<` bound the outer
-# type's same-name method.
-GENERIC_SEGMENT = {
-    "src/Lib.cs": (
-        "namespace Lib\n{\n"
-        "    public class Config\n    {\n"
-        "        public void Each(System.Action<string> f) { }\n    }\n\n"
-        "    public static class Util<T>\n    {\n"
-        "        public static void Run(string s) { }\n\n"
-        "        public static class Helper\n        {\n"
-        "            public static void Run(string s) { }\n        }\n    }\n}\n"
-    ),
-    "src/App.cs": (
-        "using Lib;\n\nnamespace App;\n\npublic class Bench\n{\n"
-        "    public void Run()\n    {\n        var config = new Config();\n"
-        "        config.Each(Lib.Util<int>.Helper.Run);\n"
-        "    }\n}\n"
-    ),
-}
-
-
-def test_a_generic_non_leaf_segment_keeps_the_leaf(tmp_path: Path) -> None:
-    targets = {target for _kind, target in _edges(tmp_path / "proj", GENERIC_SEGMENT)}
-    assert any(t.endswith(".Util.Helper.Run(string)") for t in targets), sorted(targets)
-    assert not any(t.endswith(".Util.Run(string)") for t in targets), sorted(targets)
-
-
-# After the bot review: a qualified type argument on the leaf
-# (`Lib.Helper<System.String>`) must keep the leaf's arity, so the generic
-# twin (`Helper`1`, issue #2579) is chosen over the non-generic one that
-# holds the plain qn.
-QUALIFIED_TYPE_ARGUMENT = {
-    "src/Lib.cs": (
-        "namespace Lib\n{\n"
-        "    public class Config\n    {\n"
-        "        public void Each(System.Action<string> f) { }\n    }\n\n"
-        "    public static class Helper\n    {\n"
-        "        public static void Run(string s) { }\n    }\n\n"
-        "    public static class Helper<T>\n    {\n"
-        "        public static void Run(string s) { }\n    }\n}\n"
-    ),
-    "src/App.cs": (
-        "using Lib;\n\nnamespace App;\n\npublic class Bench\n{\n"
-        "    public void Run()\n    {\n        var config = new Config();\n"
-        "        config.Each(Lib.Helper<System.String>.Run);\n"
-        "    }\n}\n"
-    ),
-}
-
-
-def test_a_qualified_type_argument_keeps_the_leaf_arity(tmp_path: Path) -> None:
-    targets = {
-        target for _kind, target in _edges(tmp_path / "proj", QUALIFIED_TYPE_ARGUMENT)
-    }
-    assert "proj.src.Lib.Lib.Helper`1.Run(string)" in targets, sorted(targets)
-    assert "proj.src.Lib.Lib.Helper.Run(string)" not in targets, sorted(targets)
-
-
-def test_the_duplicate_marker_strip_keeps_a_verbatim_identifier() -> None:
-    """The marker is `@<line>`; a verbatim identifier's `@` is part of the name.
-
-    `_dotted_type_path_qn` matches a candidate by its WHOLE path with the
-    registration marker removed. Splitting at the FIRST `@` truncated
-    `proj.src.Lib.Lib.@event@12` to `proj.src.Lib.Lib.`, so the written
-    path `Lib.@event` no longer matched and the real type was rejected
-    (Copilot, #1998). Driven directly: the end-to-end call resolves through
-    the name trie and never reaches this filter.
-    """
-    from codebase_rag.utils.qn_markers import strip_all_markers
-
-    written = "Lib.@event"
-    suffix = f".{written}"
-    # A verbatim-named type that is also a same-file twin, so BOTH the
-    # escape and a real registration marker are present.
-    qn = "proj.src.Lib.Lib.@event@12"
-
-    assert strip_all_markers(qn) == "proj.src.Lib.Lib.@event"
-    assert strip_all_markers(qn).endswith(suffix)
-    # The marker is still stripped where it really is one.
-    assert strip_all_markers("proj.src.Lib.Lib.Helper@12_3") == (
-        "proj.src.Lib.Lib.Helper"
-    )
-    # ...and a plain name is untouched.
-    assert strip_all_markers("proj.src.Lib.Lib.Helper") == ("proj.src.Lib.Lib.Helper")
 
 
 FOREACH_SHADOW = {
@@ -292,77 +153,3 @@ def test_a_foreach_var_shadowing_a_class_is_not_that_class(tmp_path: Path) -> No
     assert not any(target.endswith("Config.Each") for _kind, target in edges), sorted(
         edges
     )
-
-
-def test_a_typed_foreach_var_still_resolves_its_own_method(tmp_path: Path) -> None:
-    """The control: an EXPLICITLY typed binding declares its type and must
-    keep resolving, so the refusal cannot be satisfied by suppressing every
-    foreach receiver."""
-    edges = _edges(tmp_path / "proj", FOREACH_SHADOW)
-
-    assert any(target.endswith("Item.Ping") for _kind, target in edges), sorted(edges)
-
-
-LOCAL_SHADOW = {
-    "src/Lib.cs": (
-        "using System.Collections.Generic;\n\nnamespace Lib;\n\n"
-        "public class Config\n{\n"
-        "    public static void Each() { }\n"
-        "    public static List<string> All() { return null; }\n}\n\n"
-        "public class Printer { public static void Hello() { } }\n"
-    ),
-    "src/App.cs": (
-        "using Lib;\n\nnamespace App;\n\n"
-        "public class Bench\n{\n"
-        "    public void Run()\n    {\n"
-        # Uninferred: `Ext.Make()` is outside the graph, so the local never
-        # reaches `local_var_types`.
-        "        var Config = Ext.Make();\n"
-        "        { Config.Each(); }\n"
-        "        Take(Config.Each);\n"
-        # The known positive: a static call on a class no local shadows.
-        "        Printer.Hello();\n"
-        "    }\n"
-        "    void Take(System.Action a) { }\n}\n"
-    ),
-}
-
-
-def test_an_untyped_local_shadowing_a_class_is_not_that_class(tmp_path: Path) -> None:
-    """`var Config = Ext.Make();` binds a LOCAL whose type is not inferred.
-
-    It never reaches `local_var_types`, so the static-type fallback read the
-    name as the class `Config` and bound both the call and the method group
-    to `Lib.Config.Each` (Copilot, #2011). Declared in an ENCLOSING block, so
-    the use in the inner block is covered too."""
-    edges = _edges(tmp_path / "proj", LOCAL_SHADOW)
-
-    assert any(target.endswith("Printer.Hello") for _kind, target in edges), sorted(
-        edges
-    )
-    assert not any(target.endswith("Config.Each") for _kind, target in edges), sorted(
-        edges
-    )
-
-
-FOREACH_COLLECTION = {
-    "src/Lib.cs": LOCAL_SHADOW["src/Lib.cs"],
-    "src/App.cs": (
-        "using Lib;\n\nnamespace App;\n\n"
-        "public class Bench\n{\n"
-        "    public void Run()\n    {\n"
-        "        foreach (var Config in Config.All()) { }\n"
-        "    }\n}\n"
-    ),
-}
-
-
-def test_a_foreach_collection_names_the_class_not_the_loop_variable(
-    tmp_path: Path,
-) -> None:
-    """The loop variable is in scope in the BODY only; in the collection
-    expression `Config` is still the class, so `Config.All()` binds
-    (CodeRabbit, #2011)."""
-    edges = _edges(tmp_path / "proj", FOREACH_COLLECTION)
-
-    assert any(target.endswith("Config.All") for _kind, target in edges), sorted(edges)

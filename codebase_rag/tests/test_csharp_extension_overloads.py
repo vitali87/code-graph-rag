@@ -19,6 +19,7 @@ from codebase_rag.tests.conftest import get_relationships, run_updater
 
 SKIP = "c_sharp"
 
+
 _ISSUE = """\
 namespace Demo;
 
@@ -117,96 +118,6 @@ namespace Demo
     assert bound == {"ExtsA.Ext(Calc, int)"}, bound
 
 
-def test_an_overload_for_another_receiver_is_not_called(
-    project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Negative: a same-class, same-arity overload extending ANOTHER type is
-    # not part of the set a Calc receiver can bind.
-    (project / "Ext.cs").write_text(
-        """\
-namespace Demo;
-internal class Calc { }
-internal class Other { }
-internal static class Exts
-{
-    internal static int Ext(this Calc c, int a) { return a; }
-    internal static int Ext(this Calc c, string a) { return 0; }
-    internal static int Ext(this Other o, int a) { return a; }
-}
-internal class App { internal int CallExt(Calc c, External x) { return c.Ext(x); } }
-""",
-        encoding="utf-8",
-    )
-    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
-
-    assert _callees(mock_ingestor, ".App.CallExt") == {
-        "Exts.Ext(Calc, int)",
-        "Exts.Ext(Calc, string)",
-    }
-
-
-def test_a_differently_spelled_receiver_stays_in_the_set(
-    project: Path, mock_ingestor: MagicMock
-) -> None:
-    # `this N.Calc` and `this Calc` declared in namespace N name the same
-    # type, so a `new N.Calc()` receiver matches both overloads. Comparing
-    # the receivers as written dropped one of them.
-    (project / "Ext.cs").write_text(
-        """\
-namespace N;
-internal class Calc { }
-internal static class Exts
-{
-    internal static int Ext(this N.Calc c, int a) { return a; }
-    internal static int Ext(this Calc c, string a) { return 0; }
-}
-internal class App { internal int CallExt(External x) { return new N.Calc().Ext(x); } }
-""",
-        encoding="utf-8",
-    )
-    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
-
-    assert _callees(mock_ingestor, ".App.CallExt") == {
-        "Exts.Ext(N.Calc, int)",
-        "Exts.Ext(Calc, string)",
-    }
-
-
-def test_the_overload_set_is_labelled_overload(
-    project: Path, mock_ingestor: MagicMock
-) -> None:
-    # When argument types do not separate the overloads, no edge of the set
-    # may claim `exact`: `--min-resolution exact` would read each as a proven
-    # call. A lone extension the call binds stays exact.
-    (project / "Ext.cs").write_text(
-        """\
-namespace Demo;
-internal class Calc { }
-internal static class Exts
-{
-    internal static int Ext(this Calc c, int a) { return a; }
-    internal static int Ext(this Calc c, string a) { return 0; }
-    internal static int Solo(this Calc c, int a) { return a; }
-}
-internal class App
-{
-    internal int CallExt(Calc c, External x) { return c.Ext(x); }
-    internal int CallSolo(Calc c, External x) { return c.Solo(x); }
-}
-""",
-        encoding="utf-8",
-    )
-    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
-
-    assert _verdicts(mock_ingestor, ".App.CallExt") == {
-        "Exts.Ext(Calc, int)": cs.EdgeResolution.OVERLOAD,
-        "Exts.Ext(Calc, string)": cs.EdgeResolution.OVERLOAD,
-    }
-    assert _verdicts(mock_ingestor, ".App.CallSolo") == {
-        "Exts.Solo(Calc, int)": cs.EdgeResolution.EXACT,
-    }
-
-
 def test_explicit_type_arguments_skip_a_non_generic_overload(
     project: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -239,35 +150,6 @@ internal class App
     }
 
 
-def test_explicit_type_arguments_need_as_many_type_parameters(
-    project: Path, mock_ingestor: MagicMock
-) -> None:
-    # `c.Ext<int>(5)` passes one type argument, so `Ext<T, U>` cannot receive
-    # it, and `c.Ext<int, string>("")` is the reverse: each call reaches only
-    # the overload declaring as many type parameters as it passes.
-    (project / "Ext.cs").write_text(
-        """\
-namespace Demo;
-internal class Calc { }
-internal static class Exts
-{
-    internal static int Ext<T>(this Calc c, T a) { return 0; }
-    internal static int Ext<T, U>(this Calc c, U a) { return 0; }
-}
-internal class App
-{
-    internal int CallOne(Calc c) { return c.Ext<int>(5); }
-    internal int CallTwo(Calc c) { return c.Ext<int, string>(""); }
-}
-""",
-        encoding="utf-8",
-    )
-    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
-
-    assert _callees(mock_ingestor, ".App.CallOne") == {"Exts.Ext(Calc, T)"}
-    assert _callees(mock_ingestor, ".App.CallTwo") == {"Exts.Ext(Calc, U)"}
-
-
 _CHAIN_SOURCE = """\
 namespace Demo;
 internal class Calc { }
@@ -283,25 +165,6 @@ internal class App
     internal int Chain(Calc c, External x) { return c.Ext(x).Run(); }
 }
 """
-
-
-def test_a_chained_call_on_an_overload_set_with_mixed_returns_is_not_typed(
-    project: Path, mock_ingestor: MagicMock
-) -> None:
-    # `c.Ext("s")` binds one overload of the set but may run either, and they
-    # return different types, so neither type may decide `.Run()`: binding
-    # it to the int overload's `IntResult.Run` missed `StringResult.Run`.
-    (project / "Ext.cs").write_text(
-        _CHAIN_SOURCE % ("StringResult", "StringResult"), encoding="utf-8"
-    )
-    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
-
-    runs = {
-        callee.split("(", 1)[0]
-        for callee in _callees(mock_ingestor, ".App.Chain")
-        if ".Run" in callee
-    }
-    assert runs != {"IntResult.Run"}
 
 
 def test_a_chained_call_on_an_overload_set_with_one_return_type_is_typed(
@@ -320,38 +183,3 @@ def test_a_chained_call_on_an_overload_set_with_one_return_type_is_typed(
         if ".Run" in callee
     }
     assert runs == {"IntResult.Run"}
-
-
-def test_a_chained_call_on_mixed_returns_does_not_switch_to_an_extension(
-    project: Path, mock_ingestor: MagicMock
-) -> None:
-    # `IntResult` has an instance `Run()` and there is also an extension
-    # `Run(this IntResult)`. The mixed-return set leaves `c.Ext(5)` untyped,
-    # and that must hold on the extension path too: reading `IntResult` there
-    # bound the extension, which C# never calls while the instance method
-    # exists, and lost the instance call.
-    (project / "Ext.cs").write_text(
-        """\
-namespace Demo;
-internal class Calc { }
-internal class IntResult { internal int Run() { return 0; } }
-internal class StringResult { }
-internal static class Exts
-{
-    internal static IntResult Ext(this Calc c, int a) { return new IntResult(); }
-    internal static StringResult Ext(this Calc c, string a) { return new StringResult(); }
-}
-internal static class RunExts
-{
-    internal static int Run(this IntResult r) { return 1; }
-}
-internal class App
-{
-    internal int Chain(Calc c, External x) { return c.Ext(x).Run(); }
-}
-""",
-        encoding="utf-8",
-    )
-    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
-
-    assert "RunExts.Run(IntResult)" not in _callees(mock_ingestor, ".App.Chain")

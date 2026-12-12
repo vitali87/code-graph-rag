@@ -434,18 +434,51 @@ def _go_kinds(lines: list[str], kind: cs.HandoffKind) -> list[str]:
     return [line for line in lines if line.startswith(f"{kind}\t")]
 
 
+_LINK_BUCKETS: dict[str, tuple[str, ...]] = {
+    "core_shapes": (
+        "shapes",
+        "other_packages",
+        "negatives",
+        "unexported",
+        "own_error",
+        "interface_methods",
+        "promoted",
+        "cycle",
+    ),
+    "builds_and_chains": (
+        "build_variants",
+        "cap_at_64",
+        "past_the_cap",
+        "undecided",
+        "cascade",
+        "diamond",
+        "forward_chain",
+        "backward_chain",
+    ),
+    "pass2_corners": tuple(
+        sorted(f"corner_{name}" for name in CORNERS if not name.startswith("handoff_"))
+    ),
+    "handoff_and_held": (
+        *sorted(f"handoff_{name}" for name in GO_SECTION_FIXTURES),
+        *sorted(f"held_{name}" for name in HELD_CORNERS),
+    ),
+}
+
+
 @pytest.mark.usefixtures("go_previewed")
 class TestTheEnginesLinkIsPythons:
-    @pytest.mark.parametrize("corner", sorted(LINK_CORNERS))
+    @pytest.mark.parametrize("bucket", sorted(_LINK_BUCKETS))
     def test_on_each_shape_of_the_link(
-        self, corner: str, tmp_path: Path, linked: Links
+        self, bucket: str, tmp_path: Path, linked: Links
     ) -> None:
-        repo = _write(tmp_path / "repo", LINK_CORNERS[corner])
+        for corner in _LINK_BUCKETS[bucket]:
+            case_dir = tmp_path / corner
+            repo = _write(case_dir / "repo", LINK_CORNERS[corner])
 
-        python, rust = _both(repo, tmp_path)
+            python, rust = _both(repo, case_dir)
 
-        assert len(linked.of(rust.updater)) == 1
-        _assert_same(python, rust)
+            assert len(linked.of(rust.updater)) == 1, corner
+            _assert_same(python, rust)
 
     def test_the_shapes_hold_what_the_link_decides(
         self, tmp_path: Path, linked: Links
@@ -480,26 +513,27 @@ class TestTheEnginesLinkIsPythons:
         assert _go_kinds(rust.index, cs.HandoffKind.GO_IMPLEMENTS)
         assert _go_kinds(rust.index, cs.HandoffKind.GO_INTERFACE)
 
-    @pytest.mark.parametrize("corner", sorted(HELD_CORNERS))
     def test_what_another_language_holds_under_a_go_module_counts_as_in_python(
-        self, corner: str, tmp_path: Path, linked: Links
+        self, tmp_path: Path, linked: Links
     ) -> None:
-        repo = _write(tmp_path / "repo", HELD_CORNERS[corner])
+        for corner in sorted(HELD_CORNERS):
+            case_dir = tmp_path / corner
+            repo = _write(case_dir / "repo", HELD_CORNERS[corner])
 
-        python, rust = _both(repo, tmp_path)
+            python, rust = _both(repo, case_dir)
 
-        assert len(linked.of(rust.updater)) == 1
-        tables = _tables(rust)
-        assert tables == _tables(python)
-        # The C# declaration is one of the package's to the link.
-        match corner:
-            case "embed":
-                assert not tables.implementers.get("demo.Core.Util.ReadCloser")
-            case "shadow":
-                assert "error" in tables.shadows["Core:util"]
-            case "variant":
-                (group,) = tables.declaration_variants.values()
-                assert "demo.Core.Util.Shape" in group
+            assert len(linked.of(rust.updater)) == 1, corner
+            tables = _tables(rust)
+            assert tables == _tables(python), corner
+            # The C# declaration is one of the package's to the link.
+            match corner:
+                case "embed":
+                    assert not tables.implementers.get("demo.Core.Util.ReadCloser")
+                case "shadow":
+                    assert "error" in tables.shadows["Core:util"]
+                case "variant":
+                    (group,) = tables.declaration_variants.values()
+                    assert "demo.Core.Util.Shape" in group
 
     def test_on_every_go_snippet_the_tests_write(
         self, tmp_path: Path, linked: Links
@@ -521,44 +555,42 @@ class TestTheEnginesLinkIsPythons:
         _assert_same(python, rust)
 
 
+_GO_TYPES_BUCKETS: dict[str, tuple[str, ...]] = {
+    "core": ("shapes", "other_packages", "negatives"),
+    "advanced": ("unexported", "build_variants", "promoted"),
+}
+
+
 @pytest.mark.usefixtures("go_previewed")
 class TestWithTheTypeChecker:
-    @pytest.mark.parametrize(
-        "corner",
-        [
-            "shapes",
-            "other_packages",
-            "negatives",
-            "unexported",
-            "build_variants",
-            "promoted",
-        ],
-    )
+    @pytest.mark.parametrize("bucket", sorted(_GO_TYPES_BUCKETS))
     def test_its_proven_pairs_join_as_pythons_do(
         self,
-        corner: str,
+        bucket: str,
         tmp_path: Path,
         linked: Links,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
-        repo = _write(
-            tmp_path / "repo", {**LINK_CORNERS[corner], "go.mod": _GO_TYPES_MODULE}
-        )
+        for corner in _GO_TYPES_BUCKETS[bucket]:
+            case_dir = tmp_path / corner
+            repo = _write(
+                case_dir / "repo", {**LINK_CORNERS[corner], "go.mod": _GO_TYPES_MODULE}
+            )
 
-        python, rust = _both(repo, tmp_path)
+            python, rust = _both(repo, case_dir)
 
-        (link,) = linked.of(rust.updater)
-        if not link.proven:
-            pytest.skip("the go/types helper could not build here")
-        proven = [
-            line
-            for line in _go_kinds(python.index, cs.HandoffKind.GO_IMPLEMENTS)
-            if cs.GoPairSource.PROVEN in line
-        ]
-        assert proven
-        _assert_same(python, rust)
+            (link,) = linked.of(rust.updater)
+            if not link.proven:
+                pytest.skip("the go/types helper could not build here")
+            proven = [
+                line
+                for line in _go_kinds(python.index, cs.HandoffKind.GO_IMPLEMENTS)
+                if cs.GoPairSource.PROVEN in line
+            ]
+            assert proven, corner
+            _assert_same(python, rust)
 
     def test_a_module_it_failed_on_keeps_the_name_match(
         self, tmp_path: Path, linked: Links, monkeypatch: pytest.MonkeyPatch
@@ -652,10 +684,11 @@ class TestTheRunTakesTheEnginesLink:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: Links
     ) -> None:
         monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
-        repo = _write(tmp_path / "repo", LINK_CORNERS["shapes"])
-
-        Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
-
+        Indexed(
+            _write(tmp_path / "no_preview_repo", LINK_CORNERS["shapes"]),
+            tmp_path / "no_preview",
+            f"{L.GO}=rust",
+        )
         assert linked.made == []
 
 
@@ -700,16 +733,16 @@ def link_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 class TestTheEnginesLinkIsTheSameEverywhere:
-    def test_on_one_thread_two_and_every_core(self, link_repo: Path) -> None:
+    def test_on_one_thread_two_and_every_core(
+        self, link_repo: Path, tmp_path: Path
+    ) -> None:
         one = _engine_link(link_repo, 1)
 
         assert len(one.relationships) > 500
         assert _engine_link(link_repo, 2) == one
         assert _engine_link(link_repo, 0) == one
 
-    def test_at_another_path_and_under_another_hash_seed(
-        self, link_repo: Path, tmp_path: Path
-    ) -> None:
+        # Same at another path and under another hash seed.
         moved = tmp_path / "elsewhere" / "repo"
         shutil.copytree(link_repo, moved)
         written = []
@@ -776,10 +809,6 @@ class TestTheNames:
         }
         assert dict(type(made).GO_LINK_NAMES) == names
 
-    def test_the_predeclared_names_are_pythons(self) -> None:
-        made = engine_frame.engine()
-        if made is None or not hasattr(made, cs.EG_RUST_GO_LINK):
-            pytest.skip("the extension lacks the Go engine's link")
         types, aliases, interfaces = type(made).GO_PREDECLARED
         assert frozenset(types) == cs.GO_PREDECLARED_TYPES
         assert dict(aliases) == cs.GO_PREDECLARED_ALIASES

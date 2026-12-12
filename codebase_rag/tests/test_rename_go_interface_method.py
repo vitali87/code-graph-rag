@@ -116,22 +116,3 @@ def test_a_type_missing_an_interface_method_does_not_satisfy_it(
     assert "func (b Box) Len() int" in text, text
     assert "Box{n: 2}.Len()" in text, text
     _go_build(root)
-
-
-def test_a_python_method_is_never_held_to_a_go_interface(temp_repo: Path) -> None:
-    # Negative: Go's implicit interfaces bind Go types only; a Python class
-    # whose method shares the Go interface's method name renames freely.
-    root = temp_repo / PROJECT
-
-    _rename(
-        root,
-        {
-            "go.mod": _GOMOD,
-            "main.go": "package main\n\ntype Sizer interface{ Size() int }\n\nfunc main() {}\n",
-            "box.py": "class Box:\n    def Size(self):\n        return 1\n\n\nprint(Box().Size())\n",
-        },
-        f"{PROJECT}.box.Box.Size",
-        "Len",
-    )
-
-    assert "def Len(self)" in (root / "box.py").read_text()

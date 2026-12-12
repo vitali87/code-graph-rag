@@ -97,21 +97,17 @@ def _registry(root: Path, store: Store) -> MCPToolsRegistry:
 # --- the MCP server's full update and re-index ----------------------------------
 
 
-async def test_an_update_over_a_stranded_run_rebuilds_then_retires_it(
+async def test_mcp_update_handles_stranded_live_empty_and_failing_runs(
     project_root: Path,
 ) -> None:
     dead = _gone_pid()
+    # Stranded run forces full rebuild and retires it after clearing own marker.
     store = Store([_marker(DEAD_RUN, dead)])
     registry = _registry(project_root, store)
-
     with patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls:
         result = await registry.update_repository()
-
     assert "Error" not in result, result
-    # Forced: an incremental run skips the unchanged dependents a stopped
-    # re-ingest may have deleted.
     updater_cls.return_value.run.assert_called_once_with(force=True)
-    # Its own run id is not stranded: that marker is this update's to clear.
     assert store.reads == [
         {
             cs.KEY_PROJECT_NAME: derive_project_name(project_root),
@@ -122,111 +118,80 @@ async def test_an_update_over_a_stranded_run_rebuilds_then_retires_it(
     assert queries.index(cq.CYPHER_RETIRE_STRANDED_RUN) > queries.index(
         cq.CYPHER_CLEAR_PROJECT_INCOMPLETE
     )
-    # Deleted only while the marker still names the process that exited.
     assert store.writes[-1] == (
         cq.CYPHER_RETIRE_STRANDED_RUN,
         {cs.KEY_PROJECT_NAME: derive_project_name(project_root)}
         | _marker(DEAD_RUN, dead),
     )
 
-
-async def test_the_servers_marker_names_its_process(project_root: Path) -> None:
-    # Review of PR #3496: what lets a later rebuild tell a run whose process
-    # exited from one still writing.
-    store = Store([])
-    registry = _registry(project_root, store)
-
-    with patch("codebase_rag.mcp.tools.GraphUpdater"):
-        await registry.update_repository()
-
+    # Empty store: stays incremental, marks own process owner, retires nothing.
+    empty_store = Store([])
+    empty_reg = _registry(project_root, empty_store)
+    with patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls:
+        await empty_reg.update_repository()
+    updater_cls.return_value.run.assert_called_once_with(force=False)
+    assert cq.CYPHER_RETIRE_STRANDED_RUN not in empty_store.queries()
     marks = [
         params
-        for query, params in store.writes
+        for query, params in empty_store.writes
         if query == cq.CYPHER_MARK_RUN_INCOMPLETE
     ]
     assert marks
     for params in marks:
-        assert params[cs.KEY_RUN_ID] == registry._run_id
+        assert params[cs.KEY_RUN_ID] == empty_reg._run_id
         assert params[cs.KEY_OWNER_HOST] == process_host()
         assert params[cs.KEY_OWNER_PID] == os.getpid()
 
-
-async def test_an_update_with_nothing_stranded_stays_incremental(
-    project_root: Path,
-) -> None:
-    store = Store([])
-    registry = _registry(project_root, store)
-
+    # Live run on another process is left untouched and stays incremental.
+    live_store = Store([_marker("mcp-elsewhere", os.getppid())])
+    live_reg = _registry(project_root, live_store)
     with patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls:
-        await registry.update_repository()
-
+        await live_reg.update_repository()
     updater_cls.return_value.run.assert_called_once_with(force=False)
-    assert cq.CYPHER_RETIRE_STRANDED_RUN not in store.queries()
+    assert cq.CYPHER_RETIRE_STRANDED_RUN not in live_store.queries()
 
-
-async def test_an_update_that_fails_retires_nothing(project_root: Path) -> None:
-    store = Store([_marker(DEAD_RUN, _gone_pid())])
-    registry = _registry(project_root, store)
-
+    # Failing update retires nothing.
+    fail_store = Store([_marker(DEAD_RUN, dead)])
+    fail_reg = _registry(project_root, fail_store)
     with patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls:
         updater_cls.return_value.run.side_effect = RuntimeError("update died")
-        result = await registry.update_repository()
+        fail_result = await fail_reg.update_repository()
+    assert "update died" in fail_result
+    assert cq.CYPHER_RETIRE_STRANDED_RUN not in fail_store.queries()
 
-    assert "update died" in result
-    assert cq.CYPHER_RETIRE_STRANDED_RUN not in store.queries()
 
-
-async def test_an_update_leaves_a_run_whose_process_still_runs(
+async def test_mcp_reindex_retires_stranded_on_success_not_failure(
     project_root: Path,
 ) -> None:
-    # Review of PR #3496: the checkout's lock holds off only this checkout's
-    # writers under this CGR_HOME. A run of the project from anywhere else may
-    # still be writing, and would lose the marker guarding what it leaves.
-    store = Store([_marker("mcp-elsewhere", os.getppid())])
+    dead = _gone_pid()
+    store = Store([_marker(DEAD_RUN, dead)])
     registry = _registry(project_root, store)
-
-    with patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls:
-        await registry.update_repository()
-
-    updater_cls.return_value.run.assert_called_once_with(force=False)
-    assert cq.CYPHER_RETIRE_STRANDED_RUN not in store.queries()
-
-
-async def test_a_reindex_retires_the_runs_it_supersedes(project_root: Path) -> None:
-    store = Store([_marker(DEAD_RUN, _gone_pid())])
-    registry = _registry(project_root, store)
-
     with (
         patch("codebase_rag.mcp.tools.GraphUpdater"),
         patch("codebase_rag.mcp.tools.delete_project_embeddings"),
     ):
         result = await registry.index_repository()
-
     assert "Error" not in result, result
     queries = store.queries()
     assert queries.index(cq.CYPHER_RETIRE_STRANDED_RUN) > queries.index(
         cq.CYPHER_CLEAR_PROJECT_INCOMPLETE
     )
 
-
-async def test_a_reindex_that_fails_retires_nothing(project_root: Path) -> None:
-    store = Store([_marker(DEAD_RUN, _gone_pid())])
-    registry = _registry(project_root, store)
-
+    fail_store = Store([_marker(DEAD_RUN, dead)])
+    fail_reg = _registry(project_root, fail_store)
     with (
         patch("codebase_rag.mcp.tools.GraphUpdater") as updater_cls,
         patch("codebase_rag.mcp.tools.delete_project_embeddings"),
     ):
         updater_cls.return_value.run.side_effect = RuntimeError("index died")
-        await registry.index_repository()
-
-    assert cq.CYPHER_RETIRE_STRANDED_RUN not in store.queries()
+        await fail_reg.index_repository()
+    assert cq.CYPHER_RETIRE_STRANDED_RUN not in fail_store.queries()
 
 
 # --- the helpers ----------------------------------------------------------------
 
 
-def test_stranded_runs_are_the_other_runs_whose_process_exited() -> None:
+def test_stranded_runs_and_retire_helpers() -> None:
     dead = _gone_pid()
     store = Store(
         [
@@ -237,57 +202,34 @@ def test_stranded_runs_are_the_other_runs_whose_process_exited() -> None:
             {cs.KEY_RUN_ID: "old"},
         ]
     )
-
     assert stranded_runs(store.ingestor, "proj", "own") == [
         StrandedRun("dead", process_host(), dead)
     ]
     assert store.reads == [{cs.KEY_PROJECT_NAME: "proj", cs.KEY_RUN_ID: "own"}]
 
-
-def test_where_the_process_table_cannot_be_told_apart_nothing_is_stranded() -> None:
-    # Review of PR #3496: under a hostname alone, a run on another machine of
-    # the same name reads as local, and its pid, absent here, as exited.
-    store = Store([_marker(DEAD_RUN, _gone_pid())])
-
     with patch("codebase_rag.sync_guard.process_table_identified", return_value=False):
-        assert stranded_runs(store.ingestor, "proj", "own") == []
+        assert (
+            stranded_runs(Store([_marker(DEAD_RUN, dead)]).ingestor, "proj", "own")
+            == []
+        )
 
+    broken = MagicMock()
+    broken.fetch_all.side_effect = ConnectionError("graph unreachable")
+    assert stranded_runs(broken, "proj", "own") == []
 
-def test_a_store_that_cannot_answer_strands_nothing() -> None:
-    # The rebuild then runs as it did before, and the markers stay for the
-    # next one rather than being cleared on a guess.
-    ingestor = MagicMock()
-    ingestor.fetch_all.side_effect = ConnectionError("graph unreachable")
+    noop = MagicMock()
+    retire_stranded_runs(noop, "proj", [])
+    noop.execute_write.assert_not_called()
 
-    assert stranded_runs(ingestor, "proj", "own") == []
+    failing = MagicMock()
+    failing.execute_write.side_effect = ConnectionError("graph unreachable")
+    retire_stranded_runs(failing, "proj", [StrandedRun(DEAD_RUN, "host", 4242)])
+    failing.execute_write.assert_called_once()
 
-
-def test_retiring_no_runs_writes_nothing() -> None:
-    ingestor = MagicMock()
-
-    retire_stranded_runs(ingestor, "proj", [])
-
-    ingestor.execute_write.assert_not_called()
-
-
-def test_a_retire_that_fails_does_not_fail_the_rebuild() -> None:
-    ingestor = MagicMock()
-    ingestor.execute_write.side_effect = ConnectionError("graph unreachable")
-
-    retire_stranded_runs(ingestor, "proj", [StrandedRun(DEAD_RUN, "host", 4242)])
-
-    ingestor.execute_write.assert_called_once()
-
-
-def test_each_run_is_retired_against_the_process_it_named() -> None:
-    # The CLI sync's run id is shared by every CLI writer of the project, so
-    # one that started since re-marked it under its own process and keeps it.
-    store = Store([])
+    retire_store = Store([])
     runs = [StrandedRun("run-a", "host", 4242), StrandedRun("run-b", "host", 4243)]
-
-    retire_stranded_runs(store.ingestor, "proj", runs)
-
-    assert store.writes == [
+    retire_stranded_runs(retire_store.ingestor, "proj", runs)
+    assert retire_store.writes == [
         (
             cq.CYPHER_RETIRE_STRANDED_RUN,
             {

@@ -29,66 +29,66 @@ def _hits(tmp_path: Path, rule: str, src: str) -> list[int]:
     )
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
+def test_yaml_load_distinguishes_safe_and_unsafe_loaders(tmp_path: Path) -> None:
+    safe_calls = (
         "yaml.load(f, Loader=yaml.SafeLoader)",
         "yaml.load(f, Loader=yaml.CSafeLoader)",
         "yaml.load(f, Loader=SafeLoader)",
         "yaml.load(f, yaml.SafeLoader)",
-    ],
-)
-def test_a_safe_loader_is_not_a_finding(tmp_path: Path, call: str) -> None:
-    assert _hits(tmp_path, "yaml_load", f"import yaml\n{call}\n") == []
+    )
+    for idx, call in enumerate(safe_calls):
+        d = tmp_path / f"safe_{idx}"
+        d.mkdir()
+        assert _hits(d, "yaml_load", f"import yaml\n{call}\n") == [], call
+
+    unsafe_calls = (
+        "yaml.load(f)",
+        "yaml.load(f, Loader=yaml.Loader)",
+        "yaml.load(f, Loader=yaml.FullLoader)",
+        "yaml.load(f, Loader=yaml.UnsafeLoader)",
+    )
+    for idx, call in enumerate(unsafe_calls):
+        d = tmp_path / f"unsafe_{idx}"
+        d.mkdir()
+        assert _hits(d, "yaml_load", f"import yaml\n{call}\n") == [2], call
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
+def test_an_execute_without_an_f_string_argument_is_not_a_finding(
+    tmp_path: Path,
+) -> None:
+    calls = (
         'scheduler.submit(f"nightly-{name}", execute=True)',
         'log.info(f"checked {n} rows", cursor.execute("SELECT 1"))',
         'cursor.execute("SELECT 1", (f"{uid}",))',
         'cursor.execute("SELECT 1", ((f"{uid}",)))',
         'run(f"{x}", lambda: execute)',
-    ],
-)
-def test_an_execute_without_an_f_string_argument_is_not_a_finding(
-    tmp_path: Path, call: str
-) -> None:
-    assert _hits(tmp_path, "sqli_fstring", f"{call}\n") == []
+    )
+    for idx, call in enumerate(calls):
+        d = tmp_path / f"clean_{idx}"
+        d.mkdir()
+        assert _hits(d, "sqli_fstring", f"{call}\n") == [], call
 
 
-def test_a_nested_execute_is_one_finding(tmp_path: Path) -> None:
-    src = 'results.append(cursor.execute(f"SELECT * FROM t WHERE id = {uid}"))\n'
+def test_nested_and_executemany_fstring_findings(tmp_path: Path) -> None:
+    d1 = tmp_path / "nested"
+    d1.mkdir()
+    assert _hits(
+        d1,
+        "sqli_fstring",
+        'results.append(cursor.execute(f"SELECT * FROM t WHERE id = {uid}"))\n',
+    ) == [1]
 
-    assert _hits(tmp_path, "sqli_fstring", src) == [1]
-
-
-def test_executemany_with_an_f_string_is_a_finding(tmp_path: Path) -> None:
-    src = 'cursor.executemany(f"INSERT INTO {table} VALUES (?)", rows)\n'
-
-    assert _hits(tmp_path, "sqli_fstring", src) == [1]
-
-
-# Negative: what must still be found.
-
-
-@pytest.mark.parametrize(
-    "call",
-    [
-        "yaml.load(f)",
-        "yaml.load(f, Loader=yaml.Loader)",
-        "yaml.load(f, Loader=yaml.FullLoader)",
-        "yaml.load(f, Loader=yaml.UnsafeLoader)",
-    ],
-)
-def test_an_unsafe_load_is_still_a_finding(tmp_path: Path, call: str) -> None:
-    assert _hits(tmp_path, "yaml_load", f"import yaml\n{call}\n") == [2]
+    d2 = tmp_path / "executemany"
+    d2.mkdir()
+    assert _hits(
+        d2,
+        "sqli_fstring",
+        'cursor.executemany(f"INSERT INTO {table} VALUES (?)", rows)\n',
+    ) == [1]
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
+def test_execute_with_an_f_string_is_still_a_finding(tmp_path: Path) -> None:
+    calls = (
         'cursor.execute(f"SELECT * FROM users WHERE id = {uid}")',
         'execute(f"DELETE FROM t WHERE id = {uid}")',
         'self.db.execute(f"SELECT {col} FROM t")',
@@ -96,7 +96,8 @@ def test_an_unsafe_load_is_still_a_finding(tmp_path: Path, call: str) -> None:
         'cursor.execute(f"SELECT * FROM users WHERE id = {uid}" " LIMIT 1")',
         'cursor.execute((f"SELECT * FROM users WHERE id = {uid}"))',
         'cursor.execute((f"SELECT {col} " "FROM t"), params)',
-    ],
-)
-def test_execute_with_an_f_string_is_still_a_finding(tmp_path: Path, call: str) -> None:
-    assert _hits(tmp_path, "sqli_fstring", f"{call}\n") == [1]
+    )
+    for idx, call in enumerate(calls):
+        d = tmp_path / f"hit_{idx}"
+        d.mkdir()
+        assert _hits(d, "sqli_fstring", f"{call}\n") == [1], call

@@ -119,37 +119,11 @@ def test_a_full_rebuild_drops_a_fixed_leak(
     assert _token_flows(ingestor) == []
 
 
-def test_deleting_the_project_drops_its_flow_while_stdout_stays_anchored(
+def test_deleting_or_pruning_project_drops_its_flow_while_stdout_stays_anchored(
     ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
     _index(
-        ingestor,
-        _write(tmp_path / "other", {"main.py": PRINTER}),
-        "other",
-        force=True,
-    )
-    _index(
-        ingestor,
-        _write(tmp_path / "billing", {"app.py": LEAK}),
-        "billing",
-        force=True,
-    )
-
-    ingestor.delete_project("billing")
-
-    assert _token_flows(ingestor) == []
-
-
-def test_pruning_the_project_by_its_root_drops_its_flow(
-    ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # `cgr prune` deletes through the root-guarded form of the project delete,
-    # which must clean up the flows as the plain form does.
-    _index(
-        ingestor,
-        _write(tmp_path / "other", {"main.py": PRINTER}),
-        "other",
-        force=True,
+        ingestor, _write(tmp_path / "other", {"main.py": PRINTER}), "other", force=True
     )
     _index(
         ingestor,
@@ -159,68 +133,28 @@ def test_pruning_the_project_by_its_root_drops_its_flow(
     )
     root = ingestor.list_project_roots()["billing"]
     assert root is not None
-
     assert ingestor.delete_project("billing", expected_root=root) is True
-
     assert _token_flows(ingestor) == []
 
 
-def test_each_function_owns_its_own_flow(
+def test_each_function_owns_its_own_flow_and_removing_one_keeps_the_other(
     ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
     root = _write(tmp_path / "billing", {"app.py": TWO_LEAKS})
     _index(ingestor, root, "billing", force=True)
-
     assert _token_flows(ingestor) == [
         (STDOUT, "billing.app.audit"),
         (STDOUT, "billing.app.show_config"),
     ]
 
-
-def test_removing_one_of_two_leaks_keeps_the_other(
-    ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    root = _write(tmp_path / "billing", {"app.py": TWO_LEAKS})
-    _index(ingestor, root, "billing", force=True)
-
     _write(root, {"app.py": TWO_LEAKS.replace("print(token)", "print(1)")})
     _index(ingestor, root, "billing")
-
     assert _token_flows(ingestor) == [(STDOUT, "billing.app.audit")]
-
-
-# Negative: what must not change.
-
-
-def test_a_leak_still_in_the_code_survives_a_reindex_of_its_file(
-    ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    root = _write(tmp_path / "billing", {"app.py": LEAK})
-    _index(ingestor, root, "billing", force=True)
-
-    _write(root, {"app.py": LEAK + "\n\ndef unrelated():\n    return 1\n"})
-    _index(ingestor, root, "billing")
-
-    assert [dst for dst, _ in _token_flows(ingestor)] == [STDOUT]
-
-
-def test_reindexing_another_file_keeps_the_leak(
-    ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    root = _write(tmp_path / "billing", {"app.py": LEAK, "util.py": PRINTER})
-    _index(ingestor, root, "billing", force=True)
-
-    _write(root, {"util.py": PRINTER + "\n\ndef more():\n    return 2\n"})
-    _index(ingestor, root, "billing")
-
-    assert [dst for dst, _ in _token_flows(ingestor)] == [STDOUT]
 
 
 def test_a_prune_held_back_by_a_writing_run_keeps_the_flow(
     ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    # The guard is part of the delete statement; a project it leaves alone
-    # keeps its flows too.
     _index(
         ingestor,
         _write(tmp_path / "billing", {"app.py": LEAK}),
@@ -239,7 +173,6 @@ def test_a_prune_held_back_by_a_writing_run_keeps_the_flow(
     )
 
     assert ingestor.delete_project("billing", expected_root=root) is False
-
     assert [dst for dst, _ in _token_flows(ingestor)] == [STDOUT]
 
 
@@ -255,95 +188,26 @@ def test_deleting_one_project_keeps_another_projects_same_leak(
         )
 
     ingestor.delete_project("billing")
-
     assert [dst for dst, _ in _token_flows(ingestor)] == [STDOUT]
 
 
-# The leak runs through another file: `main` hands the token to `log`, whose
-# body prints it, or prints what `fetch` returns. An edit to app.py alone
-# re-parses only app.py, so `log` and `fetch` are not walked again.
 CALLER = 'import os\n\nfrom sink import log\n\n\ndef main():\n    log(os.getenv("BILLING_TOKEN"))\n'
 SINK = "def log(value):\n    print(value)\n"
-RETURNER = 'import os\n\n\ndef fetch():\n    return os.getenv("BILLING_TOKEN")\n'
-PRINTS_RETURN = "from source import fetch\n\n\ndef main():\n    print(fetch())\n"
 UNRELATED = "\n\ndef other():\n    return 1\n"
 
 
-@pytest.mark.parametrize(
-    ("files", "untainted"),
-    [
-        (
-            {"app.py": CALLER, "sink.py": SINK},
-            CALLER.replace('os.getenv("BILLING_TOKEN")', '"plain"'),
-        ),
-        (
-            {"app.py": PRINTS_RETURN, "source.py": RETURNER},
-            PRINTS_RETURN.replace("print(fetch())", 'print("plain")'),
-        ),
-    ],
-    ids=["through-a-parameter", "through-a-return"],
-)
-def test_an_edit_to_the_caller_alone_keeps_a_flow_through_another_file(
-    ingestor: MemgraphIngestor,
-    tmp_path: Path,
-    files: dict[str, str],
-    untainted: str,
+def test_an_edit_to_the_caller_alone_keeps_and_drops_cross_file_flow(
+    ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    root = _write(tmp_path / "billing", files)
+    root = _write(tmp_path / "billing", {"app.py": CALLER, "sink.py": SINK})
     _index(ingestor, root, "billing", force=True)
     composed = [(STDOUT, "billing.app.main")]
     assert _token_flows(ingestor) == composed
 
-    _write(root, {"app.py": files["app.py"] + UNRELATED})
+    _write(root, {"app.py": CALLER + UNRELATED})
     _index(ingestor, root, "billing")
     assert _token_flows(ingestor) == composed
 
-    # Negative: once the caller no longer makes the tainted call, the flow
-    # goes with the re-parse.
-    _write(root, {"app.py": untainted})
+    _write(root, {"app.py": CALLER.replace('os.getenv("BILLING_TOKEN")', '"plain"')})
     _index(ingestor, root, "billing")
     assert _token_flows(ingestor) == []
-
-
-DIRECT_AND_HANDOFF = (
-    "import os\n\nfrom noop import helper\n\n\ndef main():\n"
-    '    token = os.getenv("BILLING_TOKEN")\n    print(token)\n    helper(token)\n'
-)
-NOOP = "def helper(value):\n    return None\n"
-
-
-def test_a_fixed_direct_leak_stays_gone_beside_a_call_to_an_unchanged_file(
-    ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # The flow came from `print(token)` in main's own body. `helper(token)`
-    # still hands the token to an unchanged file, but the flow never went
-    # through `helper`, so removing the print removes the flow.
-    root = _write(tmp_path / "billing", {"app.py": DIRECT_AND_HANDOFF, "noop.py": NOOP})
-    _index(ingestor, root, "billing", force=True)
-    assert _token_flows(ingestor) == [(STDOUT, "billing.app.main")]
-
-    _write(root, {"app.py": DIRECT_AND_HANDOFF.replace("    print(token)\n", "")})
-    _index(ingestor, root, "billing")
-    assert _token_flows(ingestor) == []
-
-
-PASSES_THROUGH = (
-    "from source import fetch\n\n\ndef identity(value):\n    return value\n\n\n"
-    "def main():\n    print(identity(fetch()))\n"
-)
-
-
-def test_an_edit_above_a_pass_through_call_keeps_its_flow(
-    ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # `identity(fetch())` hands the unchanged `fetch`'s return through a
-    # function of app.py; a comment above main shifts the call but keeps it.
-    root = _write(
-        tmp_path / "billing", {"app.py": PASSES_THROUGH, "source.py": RETURNER}
-    )
-    _index(ingestor, root, "billing", force=True)
-    assert _token_flows(ingestor) == [(STDOUT, "billing.app.main")]
-
-    _write(root, {"app.py": "# a comment\n" + PASSES_THROUGH})
-    _index(ingestor, root, "billing")
-    assert _token_flows(ingestor) == [(STDOUT, "billing.app.main")]

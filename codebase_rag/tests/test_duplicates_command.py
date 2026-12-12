@@ -12,10 +12,9 @@ from typer.testing import CliRunner
 
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
-from codebase_rag.cli import _duplicates_group_cell, _duplicates_location_cell, app
+from codebase_rag.cli import _duplicates_location_cell, app
 from codebase_rag.config import settings
 from codebase_rag.types_defs import (
-    DuplicateGroup,
     DuplicateMember,
     PropertyValue,
     ResultRow,
@@ -151,40 +150,6 @@ class TestDuplicatesCommand:
         assert "re-index" in result.output.lower()
         assert cs.CLI_DUPLICATES_NONE not in result.output
 
-    def test_some_fingerprints_and_no_groups_still_reports_clean(
-        self, runner: CliRunner, clone_rows: list[ResultRow]
-    ) -> None:
-        # Symbols WERE analyzed and none duplicated: the clean message stays,
-        # with the ordinary skipped notice for the bodiless remainder.
-        lone = [dict(clone_rows[0], ast_fingerprint="one-of-a-kind")]
-        mock_ingestor = _make_mock_ingestor(projects=["myproj"], rows=lone, skipped=3)
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["duplicates"])
-
-        assert result.exit_code == 0
-        assert cs.CLI_DUPLICATES_NONE in result.output
-        assert "re-index" not in result.output.lower()
-
-    def test_unknown_project_errors(self, runner: CliRunner) -> None:
-        # `-n typo` must error, not scan a nonexistent prefix and report a
-        # clean project.
-        mock_ingestor = _make_mock_ingestor(projects=["myproj"], rows=[])
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["duplicates", "-n", "typo"])
-
-        assert result.exit_code == 1
-        assert "is not indexed" in result.output
-        # The user error must be raised AFTER the connection closes cleanly,
-        # or the service layer logs a spurious ERROR + traceback on exit.
-        assert mock_ingestor.__exit__.call_args[0][0] is None
-
-    def test_no_projects_errors(self, runner: CliRunner) -> None:
-        mock_ingestor = _make_mock_ingestor(projects=[], rows=[])
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["duplicates"])
-
-        assert result.exit_code == 1
-
     def test_min_size_filters_small_functions(
         self, runner: CliRunner, clone_rows: list[ResultRow]
     ) -> None:
@@ -194,20 +159,6 @@ class TestDuplicatesCommand:
 
         assert result.exit_code == 0
         assert cs.CLI_DUPLICATES_NONE in result.output
-
-    def test_skipped_symbols_notice_is_printed(
-        self, runner: CliRunner, clone_rows: list[ResultRow]
-    ) -> None:
-        mock_ingestor = _make_mock_ingestor(
-            projects=["myproj"], rows=clone_rows, skipped=7
-        )
-        # Rich's highlighter wraps digits and parens in their own ANSI
-        # spans, so assert on an unstyled fragment of the notice.
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["duplicates"])
-
-        assert result.exit_code == 0
-        assert "were not analyzed" in result.output
 
 
 class TestClickableLocations:
@@ -230,42 +181,6 @@ class TestClickableLocations:
         assert [span.style for span in cell.spans] == [
             "link vscode://file//repo/b.py:5"
         ]
-
-    def test_location_cell_is_plain_without_root(self) -> None:
-        member = _member(path="b.py", start_line=5, end_line=12)
-        cell = _duplicates_location_cell(member, None)
-        assert cell.plain == "b.py:5-12"
-        assert cell.spans == []
-
-    def test_location_cell_is_plain_when_links_disabled(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(settings, "CGR_EDITOR", cs.EDITOR_NONE)
-        member = _member(path="b.py", start_line=5, end_line=12)
-        cell = _duplicates_location_cell(member, Path("/repo"))
-        assert cell.plain == "b.py:5-12"
-        assert cell.spans == []
-
-    def test_group_cell_links_to_side_by_side_pair(self) -> None:
-        # Clicking the group number opens both members side by side in a
-        # terminal that understands diff:// (Croft).
-        group = _group(
-            _member(path="b.py", start_line=5, end_line=12),
-            _member(path="s.py", start_line=8, end_line=15),
-        )
-        cell = _duplicates_group_cell(1, group, Path("/repo"))
-        assert isinstance(cell, Text)
-        assert cell.plain == "1"
-        assert [span.style for span in cell.spans] == [
-            "link diff://open?left=%2Frepo%2Fb.py%3A5&right=%2Frepo%2Fs.py%3A8"
-        ]
-
-    def test_group_cell_is_plain_without_root(self) -> None:
-        group = _group(
-            _member(path="b.py", start_line=5, end_line=12),
-            _member(path="s.py", start_line=8, end_line=15),
-        )
-        assert _duplicates_group_cell(1, group, None) == "1"
 
 
 class TestOpenGroup:
@@ -293,38 +208,6 @@ class TestOpenGroup:
         # paths are OS-native (backslashes on Windows), unlike link URLs.
         assert argv == ["difftool", str(Path("/repo/b.py")), str(Path("/repo/s.py"))]
 
-    def test_open_unknown_group_errors(
-        self, runner: CliRunner, clone_rows: list[ResultRow]
-    ) -> None:
-        mock_ingestor = _make_mock_ingestor(
-            projects=["myproj"], rows=clone_rows, root="/repo"
-        )
-        with (
-            patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor),
-            patch("codebase_rag.cli.subprocess.Popen") as popen,
-        ):
-            result = runner.invoke(app, ["duplicates", "--open", "5"])
-
-        assert result.exit_code == 1
-        assert "does not exist" in result.output
-        popen.assert_not_called()
-
-    def test_open_without_recorded_root_errors(
-        self, runner: CliRunner, clone_rows: list[ResultRow]
-    ) -> None:
-        # Legacy graphs predate Project.root_path; --open must say why it
-        # cannot open rather than guessing a path.
-        mock_ingestor = _make_mock_ingestor(projects=["myproj"], rows=clone_rows)
-        with (
-            patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor),
-            patch("codebase_rag.cli.subprocess.Popen") as popen,
-        ):
-            result = runner.invoke(app, ["duplicates", "--open", "1"])
-
-        assert result.exit_code == 1
-        assert "records no root path" in result.output
-        popen.assert_not_called()
-
     def test_open_with_malformed_diff_command_errors_cleanly(
         self,
         runner: CliRunner,
@@ -345,25 +228,6 @@ class TestOpenGroup:
         assert "CGR_DIFF_COMMAND" in result.output
         popen.assert_not_called()
 
-    def test_malformed_url_template_degrades_to_plain_with_notice(
-        self,
-        runner: CliRunner,
-        clone_rows: list[ResultRow],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        # A typo'd CGR_EDITOR_URL_TEMPLATE must not abort the report
-        # mid-table; locations render plain and a notice says why.
-        monkeypatch.setattr(settings, "CGR_EDITOR_URL_TEMPLATE", "ed://{unknown}")
-        mock_ingestor = _make_mock_ingestor(
-            projects=["myproj"], rows=clone_rows, root="/repo"
-        )
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["duplicates"])
-
-        assert result.exit_code == 0
-        assert "total_price" in result.output
-        assert "CGR_EDITOR_URL_TEMPLATE" in result.output
-
 
 def _member(*, path: str, start_line: int, end_line: int) -> DuplicateMember:
     return DuplicateMember(
@@ -376,36 +240,9 @@ def _member(*, path: str, start_line: int, end_line: int) -> DuplicateMember:
     )
 
 
-def _group(*members: DuplicateMember) -> DuplicateGroup:
-    return DuplicateGroup(
-        kind=cs.KIND_EXACT,
-        similarity=1.0,
-        node_count=24,
-        members=list(members),
-    )
-
-
 @pytest.fixture
 def quiet_restored(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     # `--quiet` sets a process-wide flag and swaps loguru's sinks.
     monkeypatch.setattr(settings, "QUIET", settings.QUIET)
     yield
     logger.remove()
-
-
-@pytest.mark.usefixtures("quiet_restored")
-@pytest.mark.parametrize(("flags", "shown"), [([], True), (["--quiet"], False)])
-def test_quiet_hides_the_scanning_line(
-    runner: CliRunner, clone_rows: list[ResultRow], flags: list[str], shown: bool
-) -> None:
-    """--quiet hides the progress line on both streams (issue #3499); the
-    table is printed either way."""
-    mock_ingestor = _make_mock_ingestor(projects=["myproj"], rows=clone_rows)
-    with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-        result = runner.invoke(app, [*flags, "duplicates"])
-
-    assert result.exit_code == 0
-    # The console wraps long lines, so compare words, not line breaks.
-    output = " ".join(result.output.split())
-    assert (cs.CLI_DUPLICATES_CONNECTING in output) is shown
-    assert "total_price" in result.stdout

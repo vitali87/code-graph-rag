@@ -132,9 +132,10 @@ def exported(tmp_path: Path) -> dict[str, bool]:
     )
 
 
-@pytest.mark.parametrize(
-    "symbol",
-    [
+def test_an_underscore_name_in_dunder_all_is_exported(
+    exported: dict[str, bool],
+) -> None:
+    for symbol in (
         "lib._explicitly_exported",
         "lib._added",
         "lib._extended",
@@ -146,20 +147,17 @@ def exported(tmp_path: Path) -> dict[str, bool]:
         "ext._first",
         "ext._second",
         "ext._third",
-    ],
-)
-def test_an_underscore_name_in_dunder_all_is_exported(
-    exported: dict[str, bool], symbol: str
-) -> None:
-    assert exported[_qn(exported, symbol)] is True
+    ):
+        assert exported[_qn(exported, symbol)] is True, symbol
 
 
 # Negative: what must not change.
 
 
-@pytest.mark.parametrize(
-    ("symbol", "is_exported"),
-    [
+def test_names_dunder_all_does_not_list_keep_their_rule(
+    exported: dict[str, bool],
+) -> None:
+    for symbol, is_exported in (
         ("lib.public_api", True),
         ("lib._truly_private", False),
         ("lib._Exported._helper", False),
@@ -168,12 +166,8 @@ def test_an_underscore_name_in_dunder_all_is_exported(
         ("other._explicitly_exported", False),
         ("repl._old", False),
         ("repl._foo", False),
-    ],
-)
-def test_names_dunder_all_does_not_list_keep_their_rule(
-    exported: dict[str, bool], symbol: str, is_exported: bool
-) -> None:
-    assert exported[_qn(exported, symbol)] is is_exported
+    ):
+        assert exported[_qn(exported, symbol)] is is_exported, symbol
 
 
 def _qn(exported: dict[str, bool], symbol: str) -> str:

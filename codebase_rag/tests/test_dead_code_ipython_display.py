@@ -10,8 +10,6 @@ helper only they reach with them.
 
 from __future__ import annotations
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag.dead_code import _NodeId, _RelTuple
 from codebase_rag.tests.test_dead_code_eval import _CONFIG, _MODULE, _PREFIX, _method
@@ -42,15 +40,11 @@ def _module() -> tuple:
     return ((_MODULE, "proj.m"), {cs.KEY_QUALIFIED_NAME: "proj.m", cs.KEY_PATH: "m.py"})
 
 
-@pytest.mark.parametrize("name", PROTOCOL)
-def test_a_display_protocol_method_is_a_root(name: str) -> None:
-    nodes = dict([_module(), _method(f"proj.m.Widget.{name}")])
+def test_display_protocol_methods_and_callees_are_rooted() -> None:
+    for name in PROTOCOL:
+        nodes = dict([_module(), _method(f"proj.m.Widget.{name}")])
+        assert dead_code_from_graph(nodes, [], _PREFIX, _CONFIG) == set(), name
 
-    assert dead_code_from_graph(nodes, [], _PREFIX, _CONFIG) == set()
-
-
-def test_what_only_the_protocol_reaches_is_live() -> None:
-    # The issue's Widget: `_render` is called from the protocol methods alone.
     nodes = dict(
         [
             _module(),
@@ -65,33 +59,21 @@ def test_what_only_the_protocol_reaches_is_live() -> None:
         (_METHOD, f"proj.m.Widget.{caller}", _CALLS, _METHOD, "proj.m.Widget._render")
         for caller in ("_repr_html_", "_repr_mimebundle_", "_ipython_display_")
     ]
-
     assert dead_code_from_graph(nodes, rels, _PREFIX, _CONFIG) == {
         "proj.m.Widget._genuinely_dead"
     }
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("uid", "path"),
-    [
+def test_lookalikes_and_module_functions_stay_candidates() -> None:
+    for uid, path in [
         ("proj.m.Widget._repr_custom", "m.py"),
         ("proj.m.Widget._repr_", "m.py"),
         ("proj.m.Widget._ipython_helper_", "m.py"),
         ("proj.m.Widget._repr_html_", "m.js"),
-    ],
-    ids=["no-trailing-underscore", "bare-prefix", "unknown-ipython-hook", "not-python"],
-)
-def test_a_lookalike_is_still_a_candidate(uid: str, path: str) -> None:
-    nodes = dict([_module(), _method(uid, path=path)])
+    ]:
+        nodes = dict([_module(), _method(uid, path=path)])
+        assert dead_code_from_graph(nodes, [], _PREFIX, _CONFIG) == {uid}
 
-    assert dead_code_from_graph(nodes, [], _PREFIX, _CONFIG) == {uid}
-
-
-def test_a_module_level_function_of_that_name_is_still_a_candidate() -> None:
-    # Only a method is looked up on the displayed object.
     uid = "proj.m._repr_html_"
     nodes: dict[_NodeId, PropertyDict] = dict(
         [
@@ -107,5 +89,4 @@ def test_a_module_level_function_of_that_name_is_still_a_candidate() -> None:
             ),
         ]
     )
-
     assert dead_code_from_graph(nodes, [], _PREFIX, _CONFIG) == {uid}

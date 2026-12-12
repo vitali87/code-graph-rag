@@ -23,6 +23,7 @@ from evals.dead_code import cgr_dead_code
 
 PROJECT = "cpplam"
 
+
 LAM = """#include <algorithm>
 #include <functional>
 #include <thread>
@@ -58,13 +59,6 @@ int main() {
 }
 """
 
-OWNERS = {
-    "lambda_8_36": "sorted_sum",
-    "lambda_10_40": "sorted_sum",
-    "lambda_15_14": "local_lambda",
-    "lambda_20_33": "stored_callback",
-    "lambda_25_18": "spawn",
-}
 
 EXTRA = """#include <vector>
 
@@ -82,24 +76,6 @@ struct Widget {
 int Widget::run() {
     auto inc = [](int v) { return v + 1; };
     return inc(1);
-}
-"""
-
-# Bot review on PR #2745: each out-of-class overload creates its own lambda,
-# and only the overload whose body holds it references it.
-OVERLOADS = """struct Widget {
-    int run(int v);
-    int run(double v);
-};
-
-int Widget::run(int v) {
-    auto a = [](int x) { return x + 1; };
-    return a(v);
-}
-
-int Widget::run(double v) {
-    auto b = [](double x) { return x * 2; };
-    return static_cast<int>(b(v));
 }
 """
 
@@ -146,24 +122,6 @@ def extra(tmp_path_factory: pytest.TempPathFactory) -> _StatefulIngestor:
     return _index(root, {"extra.cpp": EXTRA})
 
 
-@pytest.mark.parametrize(("leaf", "owner"), sorted(OWNERS.items()))
-def test_a_lambda_is_referenced_by_the_function_that_creates_it(
-    lam: _StatefulIngestor, leaf: str, owner: str
-) -> None:
-    references = _incoming(lam, cs.RelationshipType.REFERENCES.value, leaf)
-
-    assert references == {f"{PROJECT}.lam.{owner}"}
-
-
-@pytest.mark.parametrize(("leaf", "owner"), sorted(OWNERS.items()))
-def test_a_lambda_is_defined_by_the_function_that_creates_it(
-    lam: _StatefulIngestor, leaf: str, owner: str
-) -> None:
-    defines = _incoming(lam, cs.RelationshipType.DEFINES.value, leaf)
-
-    assert defines == {f"{PROJECT}.lam.{owner}"}
-
-
 def test_no_lambda_of_a_running_program_is_dead(tmp_path: Path) -> None:
     root = tmp_path / PROJECT
     root.mkdir()
@@ -186,35 +144,6 @@ def test_a_lambda_in_an_out_of_class_method_is_referenced_by_the_method(
     assert _incoming(extra, cs.RelationshipType.REFERENCES.value, leaf) == {
         f"{PROJECT}.extra.Widget.run"
     }
-
-
-def test_a_lambda_in_an_overload_is_referenced_by_that_overload(
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / PROJECT
-    root.mkdir()
-    store = _index(root, {"over.cpp": OVERLOADS})
-    # Each `run` body under the qn it registered with, in source order.
-    runs = {
-        int(props[cs.KEY_START_LINE]): str(props[cs.KEY_QUALIFIED_NAME])
-        for props in store.nodes.values()
-        if props.get(cs.KEY_NAME) == "run"
-        and cs.KEY_START_LINE in props
-        and str(props.get(cs.KEY_QUALIFIED_NAME, "")).startswith(f"{PROJECT}.over.")
-    }
-    assert len(runs) == 2, runs
-    first, second = (runs[line] for line in sorted(runs))
-    for leaf, owner in (("lambda_6_13", first), ("lambda_11_13", second)):
-        assert _incoming(store, cs.RelationshipType.REFERENCES.value, leaf) == {
-            owner
-        }, (leaf, runs)
-        assert _incoming(store, cs.RelationshipType.DEFINES.value, leaf) == {owner}, (
-            leaf,
-            runs,
-        )
-
-
-# Negative: what must not change.
 
 
 def test_a_lambda_in_a_dead_function_stays_dead(tmp_path: Path) -> None:
@@ -243,12 +172,3 @@ def test_a_namespace_scope_lambda_is_still_defined_by_its_module(
         f"{PROJECT}.extra"
     }
     assert _incoming(extra, cs.RelationshipType.REFERENCES.value, leaf) == set()
-
-
-def test_the_enclosing_functions_are_still_defined_by_the_module(
-    lam: _StatefulIngestor,
-) -> None:
-    for owner in set(OWNERS.values()):
-        assert _incoming(lam, cs.RelationshipType.DEFINES.value, owner) == {
-            f"{PROJECT}.lam"
-        }

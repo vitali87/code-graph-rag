@@ -1,12 +1,4 @@
-"""Issue #2894: a TS/JS class extending an export-renamed base inherits from it.
-
-`class Animal {}` + `export { Animal as AnimalBase }` publishes the class
-under a name nothing is registered under. `import { AnimalBase }` maps the
-name to `base.AnimalBase`, and the parent lookup searched `base` for a class
-literally called `AnimalBase`: no INHERITS edge, so every inherited-method
-call on a subclass instance resolved to nothing. hono's `Hono extends
-HonoBase` (`export { Hono as HonoBase }`) lost its whole base-class surface.
-"""
+"""Issue #2894: a TS/JS class extending an export-renamed base inherits from it."""
 
 from __future__ import annotations
 
@@ -22,7 +14,6 @@ from evals.cgr_graph import _StatefulIngestor
 INHERITS = cs.RelationshipType.INHERITS.value
 CALLS = cs.RelationshipType.CALLS.value
 
-# The issue's minimal repro, verbatim.
 ISSUE_FILES = {
     "base.ts": (
         'export class Vehicle { move(): string { return "go"; } }\n'
@@ -39,35 +30,22 @@ ISSUE_FILES = {
     ),
 }
 
-# hono's shape: the subclass takes the base's declared name.
 HONO_FILES = {
     "src/hono-base.ts": (
         "class Hono {\n"
         "  onError(handler: string): Hono { return this; }\n"
         "  mount(path: string): Hono { return this; }\n"
-        "}\n"
-        "export { Hono as HonoBase };\n"
+        "}\nexport { Hono as HonoBase };\n"
     ),
-    "src/hono.ts": (
-        'import { HonoBase } from "./hono-base";\n'
-        "export class Hono extends HonoBase { }\n"
-    ),
+    "src/hono.ts": 'import { HonoBase } from "./hono-base";\nexport class Hono extends HonoBase { }\n',
     "src/app.ts": (
         'import { Hono } from "./hono";\n'
-        "export function build() {\n"
-        "  const app = new Hono();\n"
-        '  app.onError("e");\n'
-        '  return app.mount("/v1");\n'
-        "}\n"
+        'export function build() { const app = new Hono(); app.onError("e"); return app.mount("/v1"); }\n'
     ),
 }
 
-# The alias reached through a barrel that renames it again, and the plain
-# JavaScript spelling.
 CHAIN_FILES = {
-    "zoo/base.js": (
-        "class Animal { speak() { return 1; } }\nexport { Animal as AnimalBase };\n"
-    ),
+    "zoo/base.js": "class Animal { speak() { return 1; } }\nexport { Animal as AnimalBase };\n",
     "zoo/index.js": 'export { AnimalBase as Beast } from "./base.js";\n',
     "cat.js": (
         'import { Beast } from "./zoo/index.js";\n'
@@ -78,10 +56,8 @@ CHAIN_FILES = {
 
 NEGATIVE_FILES = {
     "lib.ts": (
-        "const LIMIT = 3;\n"
-        "export { LIMIT as Limit };\n"
-        "class Engine { start(): number { return 1; } }\n"
-        "export { Engine };\n"
+        "const LIMIT = 3;\nexport { LIMIT as Limit };\n"
+        "class Engine { start(): number { return 1; } }\nexport { Engine };\n"
     ),
     "use.ts": (
         'import { Limit, Engine as EngineBase } from "./lib";\n'
@@ -120,51 +96,34 @@ def _edges(store: _StatefulIngestor, rel_type: str) -> set[tuple[str, str]]:
     }
 
 
-def test_the_issue_subclass_inherits_from_the_aliased_class(tmp_path: Path) -> None:
-    root = tmp_path / "zoo"
-    store = _index(root, ISSUE_FILES)
-    inherits = _edges(store, INHERITS)
-    assert ("zoo.app.Dog", "zoo.base.Animal") in inherits, inherits
-    # The control the issue's table starts from.
-    assert ("zoo.app.Car", "zoo.base.Vehicle") in inherits, inherits
+def test_export_aliased_base_inherits_and_dispatches_across_hono_and_barrels(
+    tmp_path: Path,
+) -> None:
+    zoo = _index(tmp_path / "zoo", ISSUE_FILES)
+    assert {
+        ("zoo.app.Dog", "zoo.base.Animal"),
+        ("zoo.app.Car", "zoo.base.Vehicle"),
+    } <= _edges(zoo, INHERITS)
+    assert {
+        ("zoo.app", "zoo.base.Animal.speak"),
+        ("zoo.app", "zoo.base.Vehicle.move"),
+    } <= _edges(zoo, CALLS)
 
+    hono = _index(tmp_path / "hono", HONO_FILES)
+    assert ("hono.src.hono.Hono", "hono.src.hono-base.Hono") in _edges(hono, INHERITS)
+    hono_calls = _edges(hono, CALLS)
+    assert ("hono.src.app.build", "hono.src.hono-base.Hono.onError") in hono_calls
+    assert ("hono.src.app.build", "hono.src.hono-base.Hono.mount") in hono_calls
 
-def test_the_inherited_call_reaches_the_aliased_class(tmp_path: Path) -> None:
-    root = tmp_path / "zoo"
-    calls = _edges(_index(root, ISSUE_FILES), CALLS)
-    assert ("zoo.app", "zoo.base.Animal.speak") in calls, calls
-    assert ("zoo.app", "zoo.base.Vehicle.move") in calls, calls
-
-
-def test_hono_keeps_its_base_class_surface(tmp_path: Path) -> None:
-    root = tmp_path / "hono"
-    store = _index(root, HONO_FILES)
-    assert ("hono.src.hono.Hono", "hono.src.hono-base.Hono") in _edges(store, INHERITS)
-    calls = _edges(store, CALLS)
-    for method in ("onError", "mount"):
-        target = f"hono.src.hono-base.Hono.{method}"
-        assert ("hono.src.app.build", target) in calls, (method, calls)
-
-
-def test_an_alias_renamed_again_by_a_barrel_is_followed(tmp_path: Path) -> None:
-    root = tmp_path / "pets"
-    store = _index(root, CHAIN_FILES)
-    assert ("pets.cat.Cat", "pets.zoo.base.Animal") in _edges(store, INHERITS)
-    calls = _edges(store, CALLS)
-    assert ("pets.cat.purr", "pets.zoo.base.Animal.speak") in calls, calls
+    pets = _index(tmp_path / "pets", CHAIN_FILES)
+    assert ("pets.cat.Cat", "pets.zoo.base.Animal") in _edges(pets, INHERITS)
+    assert ("pets.cat.purr", "pets.zoo.base.Animal.speak") in _edges(pets, CALLS)
 
 
 def test_only_a_class_behind_the_alias_is_a_base(tmp_path: Path) -> None:
-    # Negatives: an aliased constant is no base (an aliased function would
-    # be: JS classes extend constructor functions), and a name the module
-    # never exports binds nothing first-party; an import-side rename still
-    # works.
-    root = tmp_path / "neg"
-    inherits = _edges(_index(root, NEGATIVE_FILES), INHERITS)
+    inherits = _edges(_index(tmp_path / "neg", NEGATIVE_FILES), INHERITS)
     assert not {
         p for c, p in inherits if c == "neg.use.NotAClass" and p.startswith("neg.")
-    }, inherits
-    assert not {
-        p for c, p in inherits if c == "neg.use.Ghost" and p.startswith("neg.")
-    }, inherits
-    assert ("neg.use.Car", "neg.lib.Engine") in inherits, inherits
+    }
+    assert not {p for c, p in inherits if c == "neg.use.Ghost" and p.startswith("neg.")}
+    assert ("neg.use.Car", "neg.lib.Engine") in inherits

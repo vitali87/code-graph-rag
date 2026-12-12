@@ -12,7 +12,6 @@ the outcome does not depend on which typer is installed.
 
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import click
@@ -35,9 +34,30 @@ def _ctx(path: str, args: list[str]) -> MagicMock:
     return ctx
 
 
-@pytest.mark.parametrize(
-    ("group", "path", "args", "usage", "error"),
-    [
+@click.group()
+def _prompting() -> None:
+    pass
+
+
+@_prompting.command()
+def ask() -> None:
+    raise click.Abort
+
+
+@_prompting.command()
+def boom() -> None:
+    raise RuntimeError("real failure")
+
+
+@_prompting.command()
+def fine() -> None:
+    click.echo("done")
+
+
+def test_run_delegated_group_handles_usage_abort_failure_and_success(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    usage_cases = [
         (
             graph_cli,
             "cgr graph",
@@ -66,100 +86,51 @@ def _ctx(path: str, args: list[str]) -> MagicMock:
             "Usage: cgr daemon up",
             "No such option",
         ),
-    ],
-)
-def test_a_usage_error_is_a_usage_message_and_exit_2(
-    capsys: pytest.CaptureFixture[str],
-    group: click.Group,
-    path: str,
-    args: list[str],
-    usage: str,
-    error: str,
-) -> None:
-    ctx = _ctx(path, args)
+    ]
+    for group, path, args, usage, error in usage_cases:
+        _arg_1 = _ctx(path, args)
+        with pytest.raises(typer.Exit) as raised:
+            _run_delegated_group(group, _arg_1)
+        assert raised.value.exit_code == 2
+        err = capsys.readouterr().err
+        assert usage in err
+        assert error in err
+        assert "Traceback" not in err
+
+    # Aborted prompt exits 1 with Aborted!.
+    _arg_1 = _ctx("cgr prompting", ["ask"])
     with pytest.raises(typer.Exit) as raised:
-        _run_delegated_group(group, ctx)
-
-    assert raised.value.exit_code == 2
-    err = capsys.readouterr().err
-    assert usage in err
-    assert error in err
-    assert "Traceback" not in err
-
-
-@click.group()
-def _prompting() -> None:
-    pass
-
-
-@_prompting.command()
-def ask() -> None:
-    raise click.Abort
-
-
-@_prompting.command()
-def boom() -> None:
-    raise RuntimeError("real failure")
-
-
-@_prompting.command()
-def fine() -> None:
-    click.echo("done")
-
-
-def test_an_aborted_prompt_is_aborted_and_exit_1(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    # Ctrl+D at `click.confirm` (e.g. `cgr language add-grammar`).
-    ctx = _ctx("cgr prompting", ["ask"])
-    with pytest.raises(typer.Exit) as raised:
-        _run_delegated_group(_prompting, ctx)
-
+        _run_delegated_group(_prompting, _arg_1)
     assert raised.value.exit_code == 1
     assert "Aborted!" in capsys.readouterr().err
 
-
-def test_a_real_failure_still_propagates() -> None:
-    # Negative: only click's own usage and abort signals are handled here.
-    ctx = _ctx("cgr prompting", ["boom"])
+    # Real failures propagate; valid commands succeed.
+    _arg_1 = _ctx("cgr prompting", ["boom"])
     with pytest.raises(RuntimeError, match="real failure"):
-        _run_delegated_group(_prompting, ctx)
+        _run_delegated_group(_prompting, _arg_1)
 
-
-def test_a_valid_command_still_runs(capsys: pytest.CaptureFixture[str]) -> None:
-    # Negative.
     _run_delegated_group(_prompting, _ctx("cgr prompting", ["fine"]))
-
     assert capsys.readouterr().out == "done\n"
 
 
-@pytest.mark.parametrize("group", ["graph", "workspace", "daemon", "language"])
-def test_group_help_still_exits_0(group: str) -> None:
-    # Negative: `--help` ends in click's own Exit(0), not an error.
-    result = runner.invoke(app, [group, "--help"])
+def test_cli_group_help_usage_error_and_typo_suggestion() -> None:
+    for group in ("graph", "workspace", "daemon", "language"):
+        result = runner.invoke(app, [group, "--help"])
+        assert result.exit_code == 0, result.output
+        assert "Usage:" in result.output
 
-    assert result.exit_code == 0, result.output
-    assert "Usage:" in result.output
+    usage_res = runner.invoke(app, ["graph", "callers"])
+    assert usage_res.exit_code == 2
+    assert "Missing argument" in click.unstyle(usage_res.output)
 
-
-def test_through_the_cli_the_usage_error_exits_2(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["graph", "callers"])
-
-    assert result.exit_code == 2
-    assert "Missing argument" in click.unstyle(result.output)
-
-
-def test_typo_subcommand_suggestion_uses_plain_command_name() -> None:
-    # Issue #3935: registering StrEnum instances as command names makes Click 8.4+
-    # format `Did you mean <CLICommandName.EDITS: 'edits'>?`.
+    # Issue #3935: StrEnum command names must be plain strings so typo suggestions stay clean.
     click_app = typer.main.get_command(app)
     assert isinstance(click_app, typer.core.TyperGroup)
     assert click_app.commands
     assert all(type(name) is str for name in click_app.commands)
 
-    result = runner.invoke(app, ["edit"])
-
-    assert result.exit_code == 2
-    plain = click.unstyle(result.output)
+    typo_res = runner.invoke(app, ["edit"])
+    assert typo_res.exit_code == 2
+    plain = click.unstyle(typo_res.output)
     assert "Did you mean 'edits'?" in plain
     assert "CLICommandName" not in plain

@@ -23,56 +23,28 @@ if TYPE_CHECKING:
     from codebase_rag.services.graph_service import MemgraphIngestor
 
 
-class TestBuildConstraintQueryUnit:
-    def test_file_path_constraint(self) -> None:
-        result = build_constraint_query("File", "path")
-
-        assert result == "CREATE CONSTRAINT ON (n:File) ASSERT n.path IS UNIQUE;"
-
-    def test_function_qualified_name_constraint(self) -> None:
-        result = build_constraint_query("Function", "qualified_name")
-
+class TestCypherQueryBuildersUnit:
+    def test_constraint_and_merge_node_queries(self) -> None:
         assert (
-            result
-            == "CREATE CONSTRAINT ON (n:Function) ASSERT n.qualified_name IS UNIQUE;"
+            build_constraint_query("File", "path")
+            == "CREATE CONSTRAINT ON (n:File) ASSERT n.path IS UNIQUE;"
         )
-
-
-class TestBuildMergeNodeQueryUnit:
-    def test_file_node_query(self) -> None:
-        result = build_merge_node_query("File", "path")
-
-        assert result == "MERGE (n:File {path: row.id})\nSET n += row.props"
-
-    def test_function_node_query(self) -> None:
-        result = build_merge_node_query("Function", "qualified_name")
-
         assert (
-            result == "MERGE (n:Function {qualified_name: row.id})\nSET n += row.props"
+            build_merge_node_query("Function", "qualified_name")
+            == "MERGE (n:Function {qualified_name: row.id})\nSET n += row.props"
         )
+        ids_q = build_nodes_by_ids_query([1, 2, 3])
+        assert "[$0, $1, $2]" in ids_q
+        assert "qualified_name" in ids_q
 
-
-class TestBuildMergeRelationshipQueryUnit:
-    def test_module_defines_function_no_props(self) -> None:
-        result = build_merge_relationship_query(
-            "Module",
-            "qualified_name",
-            "DEFINES",
-            "Function",
-            "qualified_name",
-            has_props=False,
+    def test_merge_relationship_query_variants(self) -> None:
+        no_props = build_merge_relationship_query(
+            "Module", "qualified_name", "DEFINES", "Function", "qualified_name"
         )
+        assert "MERGE (a)-[r:DEFINES]->(b)" in no_props
+        assert "SET r +=" not in no_props
 
-        expected = (
-            "MATCH (a:Module {qualified_name: row.from_val}), "
-            "(b:Function {qualified_name: row.to_val})\n"
-            "MERGE (a)-[r:DEFINES]->(b)\n"
-            "RETURN count(DISTINCT coalesce(row.row_index, row)) as created"
-        )
-        assert result == expected
-
-    def test_function_calls_function_with_props(self) -> None:
-        result = build_merge_relationship_query(
+        with_props = build_merge_relationship_query(
             "Function",
             "qualified_name",
             "CALLS",
@@ -80,18 +52,9 @@ class TestBuildMergeRelationshipQueryUnit:
             "qualified_name",
             has_props=True,
         )
+        assert "SET r += row.props" in with_props
 
-        expected = (
-            "MATCH (a:Function {qualified_name: row.from_val}), "
-            "(b:Function {qualified_name: row.to_val})\n"
-            "MERGE (a)-[r:CALLS]->(b)\n"
-            "SET r += row.props\n"
-            "RETURN count(DISTINCT coalesce(row.row_index, row)) as created"
-        )
-        assert result == expected
-
-    def test_flows_to_with_merge_key_props(self) -> None:
-        result = build_merge_relationship_query(
+        keyed = build_merge_relationship_query(
             "Function",
             "qualified_name",
             "FLOWS_TO",
@@ -100,29 +63,10 @@ class TestBuildMergeRelationshipQueryUnit:
             has_props=True,
             merge_key_props=("via", "kind"),
         )
-
-        expected = (
-            "MATCH (a:Function {qualified_name: row.from_val}), "
-            "(b:Function {qualified_name: row.to_val})\n"
-            "MERGE (a)-[r:FLOWS_TO {via: row.props.via, kind: row.props.kind}]->(b)\n"
-            "SET r += row.props\n"
-            "RETURN count(DISTINCT coalesce(row.row_index, row)) as created"
+        assert (
+            "MERGE (a)-[r:FLOWS_TO {via: row.props.via, kind: row.props.kind}]->(b)"
+            in keyed
         )
-        assert result == expected
-
-
-class TestBuildNodesByIdsQueryUnit:
-    def test_single_node_id(self) -> None:
-        result = build_nodes_by_ids_query([42])
-
-        assert "[$0]" in result
-        assert "node_id" in result
-        assert "qualified_name" in result
-
-    def test_multiple_node_ids(self) -> None:
-        result = build_nodes_by_ids_query([1, 2, 3])
-
-        assert "[$0, $1, $2]" in result
 
 
 @pytest.mark.integration
@@ -147,33 +91,21 @@ class TestCypherDeleteAllIntegration:
 
 @pytest.mark.integration
 class TestCypherExportNodesIntegration:
-    def test_exports_node_with_labels_and_properties(
+    def test_exports_nodes_with_labels_and_properties(
         self, memgraph_ingestor: MemgraphIngestor
     ) -> None:
         memgraph_ingestor._execute_query(
-            "CREATE (n:Function {qualified_name: 'module.func', name: 'func'})"
-        )
-
-        results = memgraph_ingestor._execute_query(CYPHER_EXPORT_NODES)
-
-        assert len(results) == 1
-        assert "node_id" in results[0]
-        assert results[0]["labels"] == ["Function"]
-        assert results[0]["properties"]["qualified_name"] == "module.func"
-        assert results[0]["properties"]["name"] == "func"
-
-    def test_exports_multiple_nodes(self, memgraph_ingestor: MemgraphIngestor) -> None:
-        memgraph_ingestor._execute_query(
-            "CREATE (a:Class {qualified_name: 'MyClass'}), "
-            "(b:Method {qualified_name: 'MyClass.method'})"
+            "CREATE (n:Function {qualified_name: 'module.func', name: 'func'}), "
+            "(c:Class {qualified_name: 'MyClass'})"
         )
 
         results = memgraph_ingestor._execute_query(CYPHER_EXPORT_NODES)
 
         assert len(results) == 2
-        labels = {tuple(r["labels"]) for r in results}
-        assert ("Class",) in labels
-        assert ("Method",) in labels
+        by_qn = {r["properties"]["qualified_name"]: r for r in results}
+        assert by_qn["module.func"]["labels"] == ["Function"]
+        assert by_qn["module.func"]["properties"]["name"] == "func"
+        assert by_qn["MyClass"]["labels"] == ["Class"]
 
 
 @pytest.mark.integration
@@ -196,113 +128,74 @@ class TestCypherExportRelationshipsIntegration:
 
 @pytest.mark.integration
 class TestCypherFindByQualifiedNameIntegration:
-    def test_finds_function_by_qualified_name(
+    def test_finds_function_and_nested_method_paths(
         self, memgraph_ingestor: MemgraphIngestor
     ) -> None:
         memgraph_ingestor._execute_query(
             "CREATE (m:Module {qualified_name: 'mymodule', path: 'src/mymodule.py'})"
             "-[:DEFINES]->"
             "(f:Function {qualified_name: 'mymodule.calculate', name: 'calculate', "
-            "start_line: 10, end_line: 20})"
+            "start_line: 10, end_line: 20}), "
+            "(m)-[:DEFINES]->(c:Class {qualified_name: 'mymodule.Box', name: 'Box'})"
+            "-[:DEFINES_METHOD]->"
+            "(meth:Method {qualified_name: 'mymodule.Box.open', name: 'open', "
+            "start_line: 5, end_line: 9})"
         )
 
-        results = memgraph_ingestor._execute_query(
+        fn_res = memgraph_ingestor._execute_query(
             CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "mymodule.calculate"}
         )
-
-        assert len(results) == 1
-        assert results[0]["name"] == "calculate"
-        assert results[0]["start"] == 10
-        assert results[0]["end"] == 20
-        assert results[0]["path"] == "src/mymodule.py"
-
-    def test_finds_module_with_no_path_to_another_module(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        # `OPTIONAL MATCH (m:Module)-[*]-(n)` binds nothing here, so the
-        # projection has only the matched node's own path to read (issue
-        # #1934).
-        memgraph_ingestor._execute_query(
-            "CREATE (m:Module {qualified_name: 'lonely', name: 'lonely.py', "
-            "path: 'src/lonely.py', start_line: 1, end_line: 40})"
+        assert len(fn_res) == 1
+        assert (
+            fn_res[0]["name"],
+            fn_res[0]["start"],
+            fn_res[0]["end"],
+            fn_res[0]["path"],
+        ) == (
+            "calculate",
+            10,
+            20,
+            "src/mymodule.py",
+        )
+        meth_res = memgraph_ingestor._execute_query(
+            CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "mymodule.Box.open"}
+        )
+        assert len(meth_res) == 1
+        assert meth_res[0]["path"] == "src/mymodule.py"
+        assert (
+            memgraph_ingestor._execute_query(
+                CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "nonexistent.func"}
+            )
+            == []
         )
 
-        results = memgraph_ingestor._execute_query(
-            CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "lonely"}
-        )
-
-        assert len(results) == 1
-        assert results[0]["path"] == "src/lonely.py"
-
-    def test_prefers_the_matched_nodes_own_path(
+    def test_prefers_own_path_and_ignores_call_only_module(
         self, memgraph_ingestor: MemgraphIngestor
     ) -> None:
-        # The traversal is unbounded, so the Module it reaches need not be the
-        # file the matched node lives in.
         memgraph_ingestor._execute_query(
             "CREATE (a:Module {qualified_name: 'pkg.own', name: 'own.py', "
             "path: 'src/own.py', start_line: 1, end_line: 40})"
             "-[:IMPORTS]->"
             "(b:Module {qualified_name: 'pkg.neighbour', name: 'neighbour.py', "
-            "path: 'src/neighbour.py', start_line: 1, end_line: 40})"
-        )
-
-        results = memgraph_ingestor._execute_query(
-            CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "pkg.own"}
-        )
-
-        assert len(results) == 1
-        assert results[0]["path"] == "src/own.py"
-
-    def test_falls_back_to_the_defining_module_through_nesting(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        memgraph_ingestor._execute_query(
-            "CREATE (m:Module {qualified_name: 'pkg.mod', path: 'src/mod.py'})"
-            "-[:DEFINES]->(c:Class {qualified_name: 'pkg.mod.Box', name: 'Box'})"
-            "-[:DEFINES_METHOD]->"
-            "(f:Method {qualified_name: 'pkg.mod.Box.open', name: 'open', "
-            "start_line: 5, end_line: 9})"
-        )
-
-        results = memgraph_ingestor._execute_query(
-            CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "pkg.mod.Box.open"}
-        )
-
-        assert len(results) == 1
-        assert results[0]["path"] == "src/mod.py"
-
-    def test_a_module_reached_only_through_calls_supplies_no_path(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        # The unbounded `-[*]-` walked CALLS back to the caller's Module and
-        # reported the caller's file as the callee's (issue #2196).
-        memgraph_ingestor._execute_query(
-            "CREATE (m:Module {qualified_name: 'pkg.caller', path: 'src/caller.py'})"
-            "-[:DEFINES]->"
-            "(a:Function {qualified_name: 'pkg.caller.run', name: 'run', "
-            "path: 'src/caller.py', start_line: 1, end_line: 3})"
+            "path: 'src/neighbour.py', start_line: 1, end_line: 40}), "
+            "(a)-[:DEFINES]->"
+            "(r:Function {qualified_name: 'pkg.own.run', name: 'run', "
+            "path: 'src/own.py', start_line: 1, end_line: 3})"
             "-[:CALLS]->"
-            "(f:Function {qualified_name: 'pkg.orphan.helper', name: 'helper', "
+            "(orphan:Function {qualified_name: 'pkg.orphan.helper', name: 'helper', "
             "start_line: 1, end_line: 2})"
         )
 
-        results = memgraph_ingestor._execute_query(
+        own_res = memgraph_ingestor._execute_query(
+            CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "pkg.own"}
+        )
+        assert len(own_res) == 1
+        assert own_res[0]["path"] == "src/own.py"
+        orphan_res = memgraph_ingestor._execute_query(
             CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "pkg.orphan.helper"}
         )
-
-        assert len(results) == 1
-        assert results[0]["name"] == "helper"
-        assert results[0]["path"] is None
-
-    def test_returns_empty_for_nonexistent_name(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        results = memgraph_ingestor._execute_query(
-            CYPHER_FIND_BY_QUALIFIED_NAME, {"qn": "nonexistent.func"}
-        )
-
-        assert len(results) == 0
+        assert len(orphan_res) == 1
+        assert orphan_res[0]["path"] is None
 
 
 @pytest.mark.integration
@@ -335,7 +228,9 @@ class TestCypherGetFunctionSourceLocationIntegration:
 
 @pytest.mark.integration
 class TestBuildMergeNodeQueryIntegration:
-    def test_merge_creates_new_node(self, memgraph_ingestor: MemgraphIngestor) -> None:
+    def test_merge_creates_and_updates_node(
+        self, memgraph_ingestor: MemgraphIngestor
+    ) -> None:
         query = build_merge_node_query("Function", "qualified_name")
 
         memgraph_ingestor._execute_query(
@@ -349,74 +244,39 @@ class TestBuildMergeNodeQueryIntegration:
                 ]
             },
         )
+        memgraph_ingestor._execute_query(
+            wrap_with_unwind(query),
+            {"batch": [{"id": "mymodule.myfunc", "props": {"name": "new_name"}}]},
+        )
 
         results = memgraph_ingestor._execute_query(
             "MATCH (f:Function) RETURN f.qualified_name as qn, f.name as name, "
             "f.start_line as start"
         )
-
-        assert len(results) == 1
-        assert results[0]["qn"] == "mymodule.myfunc"
-        assert results[0]["name"] == "myfunc"
-        assert results[0]["start"] == 1
-
-    def test_merge_updates_existing_node(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        memgraph_ingestor._execute_query(
-            "CREATE (f:Function {qualified_name: 'mod.func', name: 'old_name'})"
-        )
-
-        query = build_merge_node_query("Function", "qualified_name")
-
-        memgraph_ingestor._execute_query(
-            wrap_with_unwind(query),
-            {"batch": [{"id": "mod.func", "props": {"name": "new_name"}}]},
-        )
-
-        results = memgraph_ingestor._execute_query(
-            "MATCH (f:Function) RETURN f.name as name"
-        )
-
-        assert len(results) == 1
-        assert results[0]["name"] == "new_name"
+        assert results == [{"qn": "mymodule.myfunc", "name": "new_name", "start": 1}]
 
 
 @pytest.mark.integration
 class TestBuildMergeRelationshipQueryIntegration:
-    def test_creates_relationship_between_nodes(
+    def test_creates_relationships_with_and_without_properties(
         self, memgraph_ingestor: MemgraphIngestor
     ) -> None:
         memgraph_ingestor._execute_query(
             "CREATE (m:Module {qualified_name: 'mymod'}), "
-            "(f:Function {qualified_name: 'mymod.func'})"
+            "(f1:Function {qualified_name: 'mymod.caller'}), "
+            "(f2:Function {qualified_name: 'mymod.callee'})"
         )
 
-        query = build_merge_relationship_query(
+        def_q = build_merge_relationship_query(
             "Module", "qualified_name", "DEFINES", "Function", "qualified_name"
         )
-
-        results = memgraph_ingestor._execute_query(
-            wrap_with_unwind(query),
-            {"batch": [{"from_val": "mymod", "to_val": "mymod.func", "props": {}}]},
+        res = memgraph_ingestor._execute_query(
+            wrap_with_unwind(def_q),
+            {"batch": [{"from_val": "mymod", "to_val": "mymod.caller", "props": {}}]},
         )
+        assert res[0]["created"] == 1
 
-        assert results[0]["created"] == 1
-
-        verify = memgraph_ingestor._execute_query(
-            "MATCH (m:Module)-[r:DEFINES]->(f:Function) RETURN count(r) as count"
-        )
-        assert verify[0]["count"] == 1
-
-    def test_creates_calls_relationship_with_properties(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        memgraph_ingestor._execute_query(
-            "CREATE (f1:Function {qualified_name: 'mod.caller'}), "
-            "(f2:Function {qualified_name: 'mod.callee'})"
-        )
-
-        query = build_merge_relationship_query(
+        call_q = build_merge_relationship_query(
             "Function",
             "qualified_name",
             "CALLS",
@@ -424,38 +284,22 @@ class TestBuildMergeRelationshipQueryIntegration:
             "qualified_name",
             has_props=True,
         )
-
         memgraph_ingestor._execute_query(
-            wrap_with_unwind(query),
+            wrap_with_unwind(call_q),
             {
                 "batch": [
                     {
-                        "from_val": "mod.caller",
-                        "to_val": "mod.callee",
+                        "from_val": "mymod.caller",
+                        "to_val": "mymod.callee",
                         "props": {"line": 42},
                     }
                 ]
             },
         )
-
         verify = memgraph_ingestor._execute_query(
             "MATCH (:Function)-[r:CALLS]->(:Function) RETURN r.line as line"
         )
         assert verify[0]["line"] == 42
-
-
-class TestTestPathPatternsUnit:
-    def test_test_patterns_cover_js_ts_convention(self) -> None:
-        from codebase_rag.path_filters import matches_test_path
-
-        # *.test.ts / *.spec.tsx / __tests__/ are test files; without these
-        # rules every symbol in them is wrongly reported as dead.
-        for path in (
-            "src/solution.test.ts",
-            "app/foo.spec.tsx",
-            "src/__tests__/helper.ts",
-        ):
-            assert matches_test_path(path), path
 
 
 def _dead_code_config(
@@ -475,10 +319,6 @@ def _dead_code_config(
 @pytest.mark.integration
 class TestCollectDeadCodeIntegration:
     def _seed(self, ingestor: MemgraphIngestor) -> None:
-        # called -> live; orphan -> dead; handler is a @task root;
-        # routed is a @app.route root calling routed_callee (decorators are
-        # stored @-prefixed and dotted, exactly as the parser emits them);
-        # test_runs is a test root that calls helper (so helper is live)
         ingestor._execute_query(
             "CREATE "
             "(m:Module {qualified_name: 'proj.mod', path: 'proj/mod.py'}), "
@@ -524,45 +364,31 @@ class TestCollectDeadCodeIntegration:
             "proj",
             _dead_code_config(include_tests=True, **self._SEED_CONFIG_ARGS),
         )
+        assert len(rows) == 1
+        row = rows[0]
+        assert (
+            row["qualified_name"],
+            row["label"],
+            row["name"],
+            row["start_line"],
+            row["end_line"],
+        ) == (
+            "proj.mod.orphan",
+            "Function",
+            "orphan",
+            9,
+            11,
+        )
 
-        names = {r["qualified_name"] for r in rows}
-        assert names == {"proj.mod.orphan"}
-
-    def test_excluding_tests_reports_orphan_and_test_only_code(
-        self, memgraph_ingestor: MemgraphIngestor
-    ) -> None:
-        self._seed(memgraph_ingestor)
-
-        rows = collect_dead_code(
+        excluded = collect_dead_code(
             memgraph_ingestor,
             "proj",
             _dead_code_config(include_tests=False, **self._SEED_CONFIG_ARGS),
         )
-
-        names = {r["qualified_name"] for r in rows}
-        # without test roots, production code reached only from tests (helper)
-        # is reported; the test fn itself is test infrastructure, filtered
-        # from candidates by path.
-        assert names == {
+        assert {r["qualified_name"] for r in excluded} == {
             "proj.mod.orphan",
             "proj.mod.helper",
         }
-
-    def test_returns_row_shape(self, memgraph_ingestor: MemgraphIngestor) -> None:
-        self._seed(memgraph_ingestor)
-
-        rows = collect_dead_code(
-            memgraph_ingestor,
-            "proj",
-            _dead_code_config(include_tests=True, **self._SEED_CONFIG_ARGS),
-        )
-
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["label"] == "Function"
-        assert row["name"] == "orphan"
-        assert row["start_line"] == 9
-        assert row["end_line"] == 11
 
     def test_test_module_call_is_not_a_root_when_excluding_tests(
         self, memgraph_ingestor: MemgraphIngestor

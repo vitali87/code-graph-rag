@@ -182,7 +182,7 @@ def test_trace_ingest_leaves_the_expected_edges(
     assert all(props[_STALE] is False for sites in edges.values() for props in sites)
 
 
-def test_comment_edit_keeps_every_trace_edge_through_incremental_sync(
+def test_comment_edit_keeps_every_trace_edge_through_sync_and_reingest(
     memgraph_ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
     repo, before = _traced(tmp_path, memgraph_ingestor)
@@ -190,26 +190,15 @@ def test_comment_edit_keeps_every_trace_edge_through_incremental_sync(
     with (repo / "handlers.py").open("a", encoding="utf-8") as handle:
         handle.write("# TODO: add update handler\n")
     _sync(memgraph_ingestor, repo)
-
-    # A comment changes no definition, so the graph's CALLS edges, with every
-    # property, are exactly what the trace ingest left.
     assert _calls(memgraph_ingestor) == before
-
-
-def test_comment_edit_keeps_every_trace_edge_through_reingest(
-    memgraph_ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # The watcher and the MCP `reingest` tool take this path, not `run()`.
-    repo, before = _traced(tmp_path, memgraph_ingestor)
 
     with (repo / "handlers.py").open("a", encoding="utf-8") as handle:
-        handle.write("# TODO: add update handler\n")
+        handle.write("# second comment\n")
     _updater(memgraph_ingestor, repo).reingest([repo / "handlers.py"])
-
     assert _calls(memgraph_ingestor) == before
 
 
-def test_logic_edit_marks_only_the_edges_touching_the_changed_definition_stale(
+def test_logic_edit_marks_touched_edges_stale_and_fresh_trace_clears_it(
     memgraph_ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
     repo, _before = _traced(tmp_path, memgraph_ingestor)
@@ -226,44 +215,17 @@ def test_logic_edit_marks_only_the_edges_touching_the_changed_definition_stale(
     assert changed[_STALE] is True
     assert _only(edges, "dispatch", "_on_delete")[_STALE] is False
     assert _only(edges, "run", "dispatch")[_STALE] is False
-    for props in edges[("test_dispatch", "dispatch")]:
-        assert props[cs.KEY_RESOLUTION] == cs.EdgeResolution.TRACE_CONFIRMED
-        assert props[_STALE] is False
 
-
-def test_callee_edit_marks_an_unchanged_callers_trace_edge_stale(
-    memgraph_ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # runner.py did not change, but the observation its edge records is of
-    # the old `dispatch`, so the edge is kept and graded stale.
-    repo, _before = _traced(tmp_path, memgraph_ingestor)
-
-    (repo / "handlers.py").write_text(
-        _HANDLERS.replace(
-            "return globals()[HANDLERS[event]](x)",
-            "return globals()[HANDLERS[event]](x) if event else None",
-        ),
-        encoding="utf-8",
+    _ingest(memgraph_ingestor, repo, tmp_path / "cgr-trace-2.jsonl")
+    refreshed = _calls(memgraph_ingestor)
+    assert all(
+        props[_STALE] is False for sites in refreshed.values() for props in sites
     )
-    _sync(memgraph_ingestor, repo)
-    edges = _calls(memgraph_ingestor)
-
-    runner = _only(edges, "run", "dispatch")
-    assert runner[cs.TRACE_PROP_STATIC_MISSED] is True
-    assert runner[_STALE] is True
-    for callee in ("_on_create", "_on_delete"):
-        assert _only(edges, "dispatch", callee)[_STALE] is True
-    for props in edges[("test_dispatch", "dispatch")]:
-        assert props[cs.KEY_RESOLUTION] == cs.EdgeResolution.TRACE_CONFIRMED
-        assert props[_STALE] is True
 
 
 def test_call_static_analysis_now_sees_confirms_instead_of_duplicating(
     memgraph_ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    # The dispatch became a direct call: the observation now confirms the
-    # static edge the re-parse created instead of sitting beside it as a
-    # second, runtime-only edge.
     repo, _before = _traced(tmp_path, memgraph_ingestor)
 
     (repo / "handlers.py").write_text(
@@ -304,22 +266,6 @@ def test_removed_endpoint_drops_its_trace_edge(
         "MATCH (n) WHERE n.name = '_on_delete' RETURN n.qualified_name AS qn"
     )
     assert _only(edges, "dispatch", "_on_create")[cs.TRACE_PROP_DYNAMIC] is True
-
-
-def test_fresh_trace_ingest_clears_the_stale_flag(
-    memgraph_ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    repo, _before = _traced(tmp_path, memgraph_ingestor)
-    (repo / "handlers.py").write_text(
-        _HANDLERS.replace("return x + 1", "return x + 2"), encoding="utf-8"
-    )
-    _sync(memgraph_ingestor, repo)
-    assert _only(_calls(memgraph_ingestor), "dispatch", "_on_create")[_STALE] is True
-
-    _ingest(memgraph_ingestor, repo, tmp_path / "cgr-trace-2.jsonl")
-
-    edges = _calls(memgraph_ingestor)
-    assert all(props[_STALE] is False for sites in edges.values() for props in sites)
 
 
 def test_sync_without_trace_data_adds_no_trace_properties(

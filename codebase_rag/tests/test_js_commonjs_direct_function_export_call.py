@@ -1,9 +1,6 @@
-# A module exporting a function expression directly (`module.exports =
-# function name () {...}`) is consumed as `const f = require('./mod'); f(x)`;
-# the call must link to the exported function or it (and everything nested in
-# it) reports dead. Found dogfooding fastify: lib/error-serializer.js is
-# exactly `module.exports = function anonymous (...) {...}`, consumed by
-# lib/error-handler.js as `serializeError({...})`. Issue #991.
+# Direct CommonJS function/arrow/IIFE exports (`module.exports = function ...`)
+# link to consumers, respect module-scope boundaries, and survive reindex
+# without leaving stale aliases or resurrecting sparse nodes (issue #991).
 from __future__ import annotations
 
 from pathlib import Path
@@ -48,14 +45,16 @@ class _Capture:
         return None
 
 
-def _run(tmp_path: Path, files: dict[str, str]) -> _Capture:
-    for name, src in files.items():
-        (tmp_path / name).write_text(src)
+def _run(tmp_path: Path, name: str, files: dict[str, str]) -> _Capture:
+    repo = tmp_path / name
+    repo.mkdir(parents=True, exist_ok=True)
+    for fname, src in files.items():
+        (repo / fname).write_text(src)
     parsers, queries = load_parsers()
     cap = _Capture()
     GraphUpdater(
         ingestor=cap,
-        repo_path=tmp_path,
+        repo_path=repo,
         parsers=parsers,
         queries=queries,
         project_name=PROJECT,
@@ -72,253 +71,190 @@ def _linked(cap: _Capture, caller_leaf: str, target_qn: str) -> bool:
     )
 
 
-def test_direct_function_export_called_via_required_alias(tmp_path: Path) -> None:
-    cap = _run(
+def test_direct_function_arrow_and_object_exports_link(tmp_path: Path) -> None:
+    fn_cap = _run(
         tmp_path,
+        "direct_fn",
         {
-            "ser.js": """'use strict'
-module.exports = function anonymous (v) { return String(v) }
-""",
-            "b.js": """'use strict'
-const serialize = require('./ser')
-function main () { return serialize(1) }
-module.exports = { main }
-""",
+            "ser.js": "'use strict'\nmodule.exports = function anonymous (v) { return String(v) }\n",
+            "b.js": "'use strict'\nconst serialize = require('./ser')\nfunction main () { return serialize(1) }\nmodule.exports = { main }\n",
         },
     )
-    assert _linked(cap, "main", "p.ser.anonymous")
+    assert _linked(fn_cap, "main", "p.ser.anonymous")
 
-
-def test_direct_arrow_export_called_via_required_alias(tmp_path: Path) -> None:
-    cap = _run(
+    arrow_cap = _run(
         tmp_path,
+        "direct_arrow",
         {
-            "ser.js": """'use strict'
-module.exports = (v) => String(v)
-""",
-            "b.js": """'use strict'
-const serialize = require('./ser')
-function main () { return serialize(1) }
-module.exports = { main }
-""",
+            "ser.js": "'use strict'\nmodule.exports = (v) => String(v)\n",
+            "b.js": "'use strict'\nconst serialize = require('./ser')\nfunction main () { return serialize(1) }\nmodule.exports = { main }\n",
         },
     )
-    # The anonymous arrow registers positionally under the module; any
-    # non-DEFINES edge from main into a ser-module function keeps it alive.
     assert any(
         str(frm).rsplit(cs.SEPARATOR_DOT, 1)[-1] == "main"
         and str(to).startswith("p.ser.")
         and rel != str(cs.RelationshipType.DEFINES)
-        for frm, rel, to in cap.rels
+        for frm, rel, to in arrow_cap.rels
     )
 
-
-def test_object_export_call_still_links(tmp_path: Path) -> None:
-    # The already-working shape: `module.exports = { fn }` consumed via
-    # destructuring keeps its edge.
-    cap = _run(
+    obj_cap = _run(
         tmp_path,
+        "obj_export",
         {
-            "lib.js": """'use strict'
-function fn (v) { return v }
-module.exports = { fn }
-""",
-            "b.js": """'use strict'
-const { fn } = require('./lib')
-function main () { return fn(1) }
-module.exports = { main }
-""",
+            "lib.js": "'use strict'\nfunction fn (v) { return v }\nmodule.exports = { fn }\n",
+            "b.js": "'use strict'\nconst { fn } = require('./lib')\nfunction main () { return fn(1) }\nmodule.exports = { main }\n",
         },
     )
-    assert _linked(cap, "main", "p.lib.fn")
+    assert _linked(obj_cap, "main", "p.lib.fn")
 
 
-def test_iife_module_export_calls_the_wrapped_function(tmp_path: Path) -> None:
-    # The generated fast-json-stringify shape (fastify's error-serializer):
-    # the export is the RESULT of immediately invoking the function, so the
-    # module must gain a CALLS edge onto the wrapped function; its returned
-    # inner callable stays alive transitively through the internal reference.
-    cap = _run(
+def test_iife_and_parenthesized_iife_module_exports_link(tmp_path: Path) -> None:
+    calls = str(cs.RelationshipType.CALLS)
+
+    iife_cap = _run(
         tmp_path,
+        "iife_wrap",
         {
-            "ser.js": """'use strict'
-const validator = null
-const serializer = null
-module.exports = function anonymous(validator, serializer) {
-  function anonymous0 (input) { return String(input) }
-  const main = anonymous0
-  return main
-}(validator, serializer)
-""",
+            "ser.js": (
+                "'use strict'\nconst validator = null\nconst serializer = null\n"
+                "module.exports = function anonymous(validator, serializer) {\n"
+                "  function anonymous0 (input) { return String(input) }\n"
+                "  const main = anonymous0\n  return main\n}(validator, serializer)\n"
+            )
         },
     )
     assert any(
-        str(to) == "p.ser.anonymous" and rel == str(cs.RelationshipType.CALLS)
-        for _frm, rel, to in cap.rels
+        str(to) == "p.ser.anonymous" and rel == calls for _f, rel, to in iife_cap.rels
     )
 
-
-def test_iife_wrapper_collision_targets_the_wrapper_variant(tmp_path: Path) -> None:
-    # The wrapper's own name collides with an unrelated top-level function;
-    # the module CALLS edge must target the qn actually minted for the
-    # WRAPPER (a duplicate variant), never the namesake.
-    cap = _run(
+    coll_cap = _run(
         tmp_path,
+        "iife_coll",
         {
-            "ser.js": """'use strict'
-function build (v) { return v }
-module.exports = function build (validator) {
-  function inner (x) { return x }
-  return inner
-}(1)
-""",
+            "ser.js": (
+                "'use strict'\nfunction build (v) { return v }\n"
+                "module.exports = function build (validator) {\n"
+                "  function inner (x) { return x }\n  return inner\n}(1)\n"
+            )
         },
     )
-    calls = str(cs.RelationshipType.CALLS)
-    module_calls = {
-        str(to) for frm, rel, to in cap.rels if rel == calls and str(frm) == "p.ser"
+    mod_calls = {
+        str(to)
+        for frm, rel, to in coll_cap.rels
+        if rel == calls and str(frm) == "p.ser"
     }
-    assert "p.ser.build" not in module_calls
-    assert any(t.startswith("p.ser.build") for t in module_calls)
+    assert "p.ser.build" not in mod_calls
+    assert any(t.startswith("p.ser.build") for t in mod_calls)
 
-
-def test_export_inside_function_emits_nothing(tmp_path: Path) -> None:
-    # `module.exports = ...` INSIDE a function is not a module-load export;
-    # no module CALLS edge and no phantom qn may be emitted.
-    cap = _run(
+    paren_fn_cap = _run(
         tmp_path,
+        "paren_fn",
         {
-            "ser.js": """'use strict'
-function setup () {
-  module.exports = function wrapped (v) { return v }(1)
-}
-setup()
-""",
+            "ser.js": "'use strict'\nmodule.exports = (function wrapped (v) { return v })(1)\n"
         },
     )
+    assert any(
+        rel == calls and str(frm) == "p.ser" and str(to).endswith(".wrapped")
+        for frm, rel, to in paren_fn_cap.rels
+    )
+
+    paren_arrow_cap = _run(
+        tmp_path,
+        "paren_arrow",
+        {"ser.js": "'use strict'\nmodule.exports = ((v) => v)(1)\n"},
+    )
+    assert any(
+        rel == calls and str(frm) == "p.ser" and str(to).startswith("p.ser.")
+        for frm, rel, to in paren_arrow_cap.rels
+    )
+
+
+def test_inside_function_exports_emit_no_module_call_or_alias(tmp_path: Path) -> None:
     calls = str(cs.RelationshipType.CALLS)
+    iife_cap = _run(
+        tmp_path,
+        "fn_iife",
+        {
+            "ser.js": (
+                "'use strict'\nfunction setup () {\n"
+                "  module.exports = function wrapped (v) { return v }(1)\n}\nsetup()\n"
+            )
+        },
+    )
     assert not any(
         rel == calls and str(frm) == "p.ser" and "wrapped" in str(to)
-        for frm, rel, to in cap.rels
+        for frm, rel, to in iife_cap.rels
     )
 
-
-def test_inside_function_export_does_not_map_alias(tmp_path: Path) -> None:
-    # The refused registration must not leave a guessed alias mapping behind
-    # that points a consumer call at an unrelated top-level namesake.
-    cap = _run(
+    alias_cap = _run(
         tmp_path,
+        "fn_alias",
         {
-            "m.js": """'use strict'
-function handler (v) { return 'top' }
-function setup () {
-  module.exports = function handler (v) { return 'inner' }
-}
-setup()
-""",
-            "b.js": """'use strict'
-const h = require('./m')
-function main () { return h(1) }
-module.exports = { main }
-""",
+            "m.js": (
+                "'use strict'\nfunction handler (v) { return 'top' }\n"
+                "function setup () { module.exports = function handler (v) { return 'inner' } }\n"
+                "setup()\n"
+            ),
+            "b.js": "'use strict'\nconst h = require('./m')\nfunction main () { return h(1) }\nmodule.exports = { main }\n",
         },
     )
     assert not any(
         str(frm).endswith(".main") and str(to) == "p.m.handler"
-        for frm, _rel, to in cap.rels
+        for frm, _r, to in alias_cap.rels
     )
 
 
-def test_reindex_clears_direct_export_map(tmp_path: Path) -> None:
-    # A re-parsed module that no longer directly exports a function must not
-    # leave the stale alias mapping behind (watch mode).
-    (tmp_path / "ser.js").write_text("""'use strict'
-module.exports = function serialize (v) { return String(v) }
-""")
-    (tmp_path / "b.js").write_text("""'use strict'
-const s = require('./ser')
-function main () { return s(1) }
-module.exports = { main }
-""")
+def test_reindex_clears_direct_export_map_and_avoids_sparse_resurrection(
+    tmp_path: Path,
+) -> None:
     parsers, queries = load_parsers()
-    cap = _Capture()
-    updater = GraphUpdater(
-        ingestor=cap,
-        repo_path=tmp_path,
+
+    r1 = tmp_path / "clear"
+    r1.mkdir()
+    (r1 / "ser.js").write_text(
+        "'use strict'\nmodule.exports = function serialize (v) { return String(v) }\n"
+    )
+    (r1 / "b.js").write_text(
+        "'use strict'\nconst s = require('./ser')\nfunction main () { return s(1) }\nmodule.exports = { main }\n"
+    )
+    cap1 = _Capture()
+    upd1 = GraphUpdater(
+        ingestor=cap1,
+        repo_path=r1,
         parsers=parsers,
         queries=queries,
         project_name=PROJECT,
     )
-    updater.run(force=True)
-    (tmp_path / "ser.js").write_text("""'use strict'
-function serialize (v) { return String(v) }
-module.exports = { other: (v) => v }
-""")
-    cap.rels.clear()
-    updater.run(force=True)
+    upd1.run(force=True)
+    (r1 / "ser.js").write_text(
+        "'use strict'\nfunction serialize (v) { return String(v) }\nmodule.exports = { other: (v) => v }\n"
+    )
+    cap1.rels.clear()
+    upd1.run(force=True)
     assert not any(
         str(frm).endswith(".main") and str(to) == "p.ser.serialize"
-        for frm, _rel, to in cap.rels
+        for frm, _r, to in cap1.rels
     )
 
-
-def test_parenthesised_iife_export_links(tmp_path: Path) -> None:
-    # The canonical hand-written IIFE: `(function wrapped () {...})(1)`.
-    cap = _run(
-        tmp_path,
-        {
-            "ser.js": """'use strict'
-module.exports = (function wrapped (v) { return v })(1)
-""",
-        },
+    r2 = tmp_path / "sparse"
+    r2.mkdir()
+    (r2 / "ser.js").write_text("module.exports = (v) => String(v)\n")
+    (r2 / "b.js").write_text(
+        "'use strict'\nconst s = require('./ser')\nfunction main () { return s(1) }\nmodule.exports = { main }\n"
     )
-    calls = str(cs.RelationshipType.CALLS)
-    assert any(
-        rel == calls and str(frm) == "p.ser" and str(to).endswith(".wrapped")
-        for frm, rel, to in cap.rels
-    )
-
-
-def test_parenthesised_arrow_iife_export_links(tmp_path: Path) -> None:
-    cap = _run(
-        tmp_path,
-        {
-            "ser.js": """'use strict'
-module.exports = ((v) => v)(1)
-""",
-        },
-    )
-    calls = str(cs.RelationshipType.CALLS)
-    assert any(
-        rel == calls and str(frm) == "p.ser" and str(to).startswith("p.ser.")
-        for frm, rel, to in cap.rels
-    )
-
-
-def test_reindex_does_not_resurrect_sparse_export_node(tmp_path: Path) -> None:
-    # A reused updater re-parses the file; the stale span claim refuses
-    # re-registration, so finalisation must NOT write an exported node (or
-    # repopulate the alias map) for a qn absent from the registry.
-    (tmp_path / "ser.js").write_text("module.exports = (v) => String(v)\n")
-    (tmp_path / "b.js").write_text("""'use strict'
-const s = require('./ser')
-function main () { return s(1) }
-module.exports = { main }
-""")
-    parsers, queries = load_parsers()
-    cap = _Capture()
-    updater = GraphUpdater(
-        ingestor=cap,
-        repo_path=tmp_path,
+    cap2 = _Capture()
+    upd2 = GraphUpdater(
+        ingestor=cap2,
+        repo_path=r2,
         parsers=parsers,
         queries=queries,
         project_name=PROJECT,
     )
-    updater.run(force=True)
-    (tmp_path / "ser.js").write_text("module.exports = (v) => String(v) + ''\n")
-    updater.remove_file_from_state(tmp_path / "ser.js")
-    cap.exported_nodes.clear()
-    updater.run(force=True)
-    registry = updater.factory.call_processor._resolver.function_registry
-    for qn in cap.exported_nodes:
+    upd2.run(force=True)
+    (r2 / "ser.js").write_text("module.exports = (v) => String(v) + ''\n")
+    upd2.remove_file_from_state(r2 / "ser.js")
+    cap2.exported_nodes.clear()
+    upd2.run(force=True)
+    registry = upd2.factory.call_processor._resolver.function_registry
+    for qn in cap2.exported_nodes:
         assert qn in registry

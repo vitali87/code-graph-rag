@@ -166,16 +166,14 @@ def _edges(graph: RecordedGraph, caller: str, rel: str = "CALLS") -> dict[str, s
     }
 
 
-@pytest.mark.parametrize("caller", ["ctx.use", "ctx.use_async"])
-def test_an_annotated_self_type_enter_types_the_with_target(
-    graph: RecordedGraph, caller: str
+def test_annotated_names_and_enter_self_types_bind_exactly(
+    graph: RecordedGraph,
 ) -> None:
-    assert _edges(graph, caller).get("ctx.Session.run") == "exact"
+    for caller in ("ctx.use", "ctx.use_async"):
+        assert _edges(graph, caller).get("ctx.Session.run") == "exact", caller
 
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    for caller in (
+        "m.User.by_direct",
         "m.User.by_annotated",
         "m.User.by_annotated_str",
         "m.User.by_typing",
@@ -188,17 +186,14 @@ def test_an_annotated_self_type_enter_types_the_with_target(
         "m.Holder.via_quoted_attribute",
         "m.fn",
         "m.outer.inner",
-    ],
-)
-def test_a_call_on_an_annotated_name_binds_the_annotated_type(
-    graph: RecordedGraph, caller: str
+    ):
+        assert _edges(graph, caller).get(HANDLER) == "exact", caller
+
+
+def test_annotation_metadata_is_not_a_call_the_function_makes(
+    graph: RecordedGraph,
 ) -> None:
-    assert _edges(graph, caller).get(HANDLER) == "exact"
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    for caller in (
         "m.User.by_annotated",
         "m.User.by_typing",
         "m.User.by_default",
@@ -207,32 +202,18 @@ def test_a_call_on_an_annotated_name_binds_the_annotated_type(
         "m.User.local",
         "m.fn",
         "m.outer.inner",
-    ],
-)
-def test_annotation_metadata_is_not_a_call_the_function_makes(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert DOC_INIT not in _edges(graph, caller)
-    assert "m.Doc" not in _edges(graph, caller, "INSTANTIATES")
+    ):
+        assert DOC_INIT not in _edges(graph, caller), caller
+        assert "m.Doc" not in _edges(graph, caller, "INSTANTIATES"), caller
 
 
-# Negative: what must not change.
-
-
-def test_a_plain_annotation_still_binds(graph: RecordedGraph) -> None:
-    assert _edges(graph, "m.User.by_direct") == {HANDLER: "exact"}
-
-
-def test_the_def_time_evaluation_stays_with_the_enclosing_scope(
+def test_def_time_and_default_value_calls_stay_in_their_scopes(
     graph: RecordedGraph,
 ) -> None:
     # A signature's annotations run when the `def` runs: at import for a
     # top-level or class-body `def`, and when `outer` runs for `inner`.
     assert DOC_INIT in _edges(graph, "m")
     assert DOC_INIT in _edges(graph, "m.outer")
-
-
-def test_a_default_value_call_is_left_as_it_was(graph: RecordedGraph) -> None:
     assert "m.build" in _edges(graph, "m.User.with_default")
 
 

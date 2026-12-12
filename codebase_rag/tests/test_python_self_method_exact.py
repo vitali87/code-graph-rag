@@ -232,9 +232,10 @@ def _calls(graph: RecordedGraph, caller: str) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_self_calls_on_enclosing_and_inherited_classes_are_exact(
+    graph: RecordedGraph,
+) -> None:
+    for caller, callee in (
         ("leaf.Leaf.run", "leaf.Leaf.helper"),
         ("leaf.Leaf.run", "leaf.Leaf._private"),
         ("leaf.Leaf.run", "leaf.Leaf.__mangled"),
@@ -248,12 +249,8 @@ def _calls(graph: RecordedGraph, caller: str) -> dict[str, str]:
         ("nested_self.NHolder.run_comp_iter", "nested_self.NHolder.pool"),
         ("nested_self.NHolder.run_comp_attr", "nested_self.NHolder.nm"),
         ("nested_self.NHolder.run_lambda_walrus_other", "nested_self.NHolder.nm"),
-    ],
-)
-def test_a_self_call_on_the_enclosing_class_is_exact(
-    graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    assert _calls(graph, caller)[callee] == "exact"
+    ):
+        assert _calls(graph, caller)[callee] == "exact", (caller, callee)
 
 
 def test_a_leaf_method_renames_without_allow_heuristic(
@@ -280,74 +277,29 @@ def test_a_leaf_method_renames_without_allow_heuristic(
     }
 
 
-# Negative: what must not change.
-
-
-def test_a_self_call_the_class_does_not_define_stays_heuristic(
-    graph: RecordedGraph,
-) -> None:
-    assert _calls(graph, "nodef.NoDef.run") == {"other.Other.orphan": "heuristic"}
-
-
-def test_a_self_call_through_a_rebound_receiver_stays_heuristic(
-    graph: RecordedGraph,
-) -> None:
-    assert _calls(graph, "rebound.Rebound.run")["rebound.Rebound.rb_m"] == ("heuristic")
-
-
-def test_a_self_call_an_unknown_earlier_base_may_take_stays_heuristic(
-    graph: RecordedGraph,
-) -> None:
-    assert _calls(graph, "extbase.ExternalFirst.run")["extbase.Local.ext_m"] == (
-        "heuristic"
-    )
-
-
-def test_an_abstract_self_call_still_reaches_the_implementation(
+def test_dispatch_mixins_mro_and_overrides_still_resolve(
     graph: RecordedGraph,
 ) -> None:
     assert _calls(graph, "abstract.Step.run") == {"abstract.Impl.step": "exact"}
-
-
-def test_a_sibling_mixin_self_call_still_resolves(graph: RecordedGraph) -> None:
     assert _calls(graph, "mixin.A.run") == {"mixin.B.helper2": "exact"}
-
-
-def test_a_subclassed_base_self_call_is_still_exact(graph: RecordedGraph) -> None:
     assert _calls(graph, "derived.Base2.run") == {"derived.Base2.helper": "exact"}
-
-
-def test_an_override_is_still_a_dispatch_target(graph: RecordedGraph) -> None:
     assert _calls(graph, "overridden.P.run")["overridden.Q.hook"] == "exact"
 
-
-def test_an_annotated_receiver_binds_its_own_type(graph: RecordedGraph) -> None:
-    # `self: Other2` in a method of `Mine` names the receiver's type; the
-    # enclosing class must not take the call (Greptile, PR #2953).
-    assert _calls(graph, "annotated.Mine.typed").get("annotated.Other2.m") == "exact"
+    mro_calls = _calls(graph, "mro.D.run")
+    assert mro_calls.get("mro.A.m") == "exact"
+    assert "mro.C.m" not in mro_calls
 
 
-def test_an_inherited_self_call_follows_the_python_mro(graph: RecordedGraph) -> None:
-    calls = _calls(graph, "mro.D.run")
-    assert calls.get("mro.A.m") == "exact"
-    assert "mro.C.m" not in calls
-
-
-def test_a_static_methods_typed_self_binds_its_type(graph: RecordedGraph) -> None:
-    calls = _calls(graph, "static_self.Host.run")
-    assert calls.get("static_self.Other.m") == "exact"
-    assert "static_self.Host.m" not in calls
-
-
-def test_an_annotation_naming_the_class_still_dispatches_to_overrides(
+def test_heuristic_and_non_exact_self_call_cases(
     graph: RecordedGraph,
 ) -> None:
-    assert "annotated_own.OwnSub.hook2" in _calls(graph, "annotated_own.OwnBase.run")
+    assert _calls(graph, "nodef.NoDef.run") == {"other.Other.orphan": "heuristic"}
+    assert _calls(graph, "rebound.Rebound.run")["rebound.Rebound.rb_m"] == "heuristic"
+    assert (
+        _calls(graph, "extbase.ExternalFirst.run")["extbase.Local.ext_m"] == "heuristic"
+    )
 
-
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+    for caller, callee in (
         ("rebind_later.RHost.run", "rebind_later.RB.m2"),
         ("shadowed.Holder.run", "shadowed.Holder.m3"),
         ("mangled.MD.run", "mangled.MB.__pm"),
@@ -363,60 +315,34 @@ def test_an_annotation_naming_the_class_still_dispatches_to_overrides(
         ("nested_self.NHolder.run_comp", "nested_self.NHolder.nm"),
         ("nested_self.NHolder.run_comp_iter", "nested_self.NHolder.nm"),
         ("nested_self.NHolder.run_lambda_walrus", "nested_self.NHolder.nm"),
-    ],
-    ids=[
-        "later-rebinding",
-        "instance-attribute",
-        "mangled-private",
-        "pattern-binding",
-        "static-untyped-self",
-        "tuple-target-attribute",
-        "write-through-another-receiver-name",
-        "for-target-attribute",
-        "unbound-cls-parameter",
-        "conditional-method-write",
-        "lambda-own-self",
-        "nested-def-own-self",
-        "comprehension-target-self",
-        "comprehension-target-self-past-its-iterable",
-        "lambda-walrus-self",
-    ],
-)
-def test_a_self_call_the_class_may_not_answer_is_not_exact(
-    graph: RecordedGraph, caller: str, callee: str
+    ):
+        assert _calls(graph, caller).get(callee) != "exact", (caller, callee)
+
+
+def test_annotated_and_static_receivers_bind_and_dispatch(
+    graph: RecordedGraph,
 ) -> None:
-    assert _calls(graph, caller).get(callee) != "exact"
+    assert _calls(graph, "annotated.Mine.typed").get("annotated.Other2.m") == "exact"
 
+    static_calls = _calls(graph, "static_self.Host.run")
+    assert static_calls.get("static_self.Other.m") == "exact"
+    assert "static_self.Host.m" not in static_calls
 
-@pytest.mark.parametrize(
-    ("annotation", "named"),
-    [
+    assert "annotated_own.OwnSub.hook2" in _calls(graph, "annotated_own.OwnBase.run")
+    qual_calls = _calls(graph, "qualpkg.qbase.QBase.run")
+    assert "qualpkg.qbase.QSub.qh" in qual_calls, qual_calls
+
+    parsers, _ = load_parsers()
+    for annotation, named in (
         ('type["TBase"]', "TBase"),
         ("typing.Type[TBase]", "TBase"),
         ('"pkg.Host"', "pkg.Host"),
         ("Other", "Other"),
-    ],
-)
-def test_a_receiver_annotation_names_the_class_it_holds(
-    annotation: str, named: str
-) -> None:
-    # `type[X]` holds the class X itself, so a classmethod's `cls: type[X]`
-    # names X; a qualifier is kept for the full-name check (CodeRabbit,
-    # Greptile, PR #2908).
-    parsers, _ = load_parsers()
-    source = f"def run(cls: {annotation}):\n    return cls.m()\n".encode()
-    tree = parsers[cs.SupportedLanguage.PYTHON].parse(source)
-    call = tree.root_node.descendant_for_byte_range(
-        source.index(b"cls.m()"), source.index(b"cls.m()") + len(b"cls.m()")
-    )
-    assert call is not None
-    assert receiver_annotation(call, "cls") == named
-
-
-def test_a_qualified_annotation_naming_the_class_still_dispatches(
-    graph: RecordedGraph,
-) -> None:
-    # `self: "qualpkg.qbase.QBase"` ends the class's qn: overrides still get
-    # their edges (Greptile, PR #2908).
-    calls = _calls(graph, "qualpkg.qbase.QBase.run")
-    assert "qualpkg.qbase.QSub.qh" in calls, calls
+    ):
+        source = f"def run(cls: {annotation}):\n    return cls.m()\n".encode()
+        tree = parsers[cs.SupportedLanguage.PYTHON].parse(source)
+        call = tree.root_node.descendant_for_byte_range(
+            source.index(b"cls.m()"), source.index(b"cls.m()") + len(b"cls.m()")
+        )
+        assert call is not None
+        assert receiver_annotation(call, "cls") == named, annotation

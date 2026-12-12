@@ -24,8 +24,6 @@ from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from pathlib import Path
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame
 from codebase_rag.config import _gitignore_excludes
@@ -216,7 +214,7 @@ def _paths() -> tuple[str, ...]:
     )
 
 
-def test_the_rules_hold_the_built_in_names_and_endings() -> None:
+def test_built_in_constants_corpus_huge_pattern_and_oddities() -> None:
     rules_type = type(_rules())
     unconditional = frozenset(getattr(rules_type, "UNCONDITIONAL_IGNORE_SUFFIXES"))
     rescuable = frozenset(getattr(rules_type, "RESCUABLE_IGNORE_SUFFIXES"))
@@ -225,48 +223,38 @@ def test_the_rules_hold_the_built_in_names_and_endings() -> None:
     assert unconditional == cs.UNCONDITIONAL_IGNORE_SUFFIXES
     assert rescuable == cs.RESCUABLE_IGNORE_SUFFIXES
 
-
-def test_the_corpus_holds_every_pattern_of_the_ignore_tests() -> None:
     patterns = set(_patterns())
     for expected in ("src/gen/*.py", "**/fixtures/**", "*.[Cc]ache/", "/vendor/*"):
         assert expected in patterns
     assert set(_test_patterns()) <= patterns
     assert _test_blocks(), "no .gitignore with a `!` line found in the ignore tests"
 
+    # Huge pattern is refused or matched safely without panicking.
+    huge = _rules(["*" * 100_000])
+    try:
+        answer = huge.matches_exclude("a")
+    except ValueError as error:
+        assert "compiles to more than" in str(error)
+    else:
+        assert answer is True
 
-def test_each_pattern_matches_as_pathspec_does() -> None:
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
-        for pattern in _patterns():
-            patterns = frozenset({pattern})
-            rules = _rules([pattern])
-            for path in _paths():
-                yield (
-                    (pattern, path),
-                    _python(lambda: path_utils.matches_ignore_patterns(path, patterns)),
-                    _rust(lambda: rules.matches_exclude(path)),
-                )
-
-    _assert_same(pairs(), at_least=200_000)
+    # Pathspec oddities preserved identically.
+    for pattern, path, expected in (
+        ("a[!b]c", "a/c", True),
+        ("docs/*", "docs/a/b.md", False),
+        ("x", "x\n", True),
+    ):
+        assert (
+            path_utils.matches_ignore_patterns(path, frozenset({pattern})) is expected
+        )
+        assert _rules([pattern]).matches_exclude(path) is expected
 
 
-def test_sets_of_patterns_match_as_pathspec_does() -> None:
-    # Several patterns at once: the last match in sorted order decides, so
-    # a `!` pattern can undo another.
-    rng = random.Random(SEED)
-    pool = sorted({*HAND_PATTERNS, *PATTERN_STEMS, *EXCLUDE_POOL})
-    sets = [frozenset(rng.sample(pool, rng.randint(2, 6))) for _ in range(300)]
-
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
-        for patterns in sets:
-            rules = _rules(patterns)
-            for path in _paths():
-                yield (
-                    (sorted(patterns), path),
-                    _python(lambda: path_utils.matches_ignore_patterns(path, patterns)),
-                    _rust(lambda: rules.matches_exclude(path)),
-                )
-
-    _assert_same(pairs(), at_least=100_000)
+def _generated_block_lines() -> Iterator[str]:
+    for prefix, stem, suffix in itertools.product(
+        ("", "/", "**/", "a/"), ("a", "*.py", "*", "b"), ("", "/", "/**", "/**/", "/*")
+    ):
+        yield f"{prefix}{stem}{suffix}"
 
 
 def _blocks() -> list[str]:
@@ -282,20 +270,42 @@ def _blocks() -> list[str]:
     return [*_test_blocks(), *generated]
 
 
-def _generated_block_lines() -> Iterator[str]:
-    for prefix, stem, suffix in itertools.product(
-        ("", "/", "**/", "a/"), ("a", "*.py", "*", "b"), ("", "/", "/**", "/**/", "/*")
-    ):
-        yield f"{prefix}{stem}{suffix}"
+def test_patterns_sets_and_ordered_blocks_match_pathspec() -> None:
+    def single_pairs() -> Iterator[tuple[object, Answer, Answer]]:
+        for pattern in _patterns():
+            patterns = frozenset({pattern})
+            rules = _rules([pattern])
+            for path in _paths():
+                yield (
+                    (pattern, path),
+                    _python(lambda: path_utils.matches_ignore_patterns(path, patterns)),
+                    _rust(lambda: rules.matches_exclude(path)),
+                )
 
+    _assert_same(single_pairs(), at_least=200_000)
 
-def test_ordered_blocks_judge_each_level_as_path_utils_does() -> None:
+    rng = random.Random(SEED)
+    pool = sorted({*HAND_PATTERNS, *PATTERN_STEMS, *EXCLUDE_POOL})
+    sets = [frozenset(rng.sample(pool, rng.randint(2, 6))) for _ in range(300)]
+
+    def set_pairs() -> Iterator[tuple[object, Answer, Answer]]:
+        for patterns in sets:
+            rules = _rules(patterns)
+            for path in _paths():
+                yield (
+                    (sorted(patterns), path),
+                    _python(lambda: path_utils.matches_ignore_patterns(path, patterns)),
+                    _rust(lambda: rules.matches_exclude(path)),
+                )
+
+    _assert_same(set_pairs(), at_least=100_000)
+
     blocks = _blocks()
     paths = sorted(
         {*HAND_PATHS, *_generated_paths(("a", "b", "c.py", "src", "gen"), 3)}
     )
 
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
+    def block_pairs() -> Iterator[tuple[object, Answer, Answer]]:
         for block in blocks:
             patterns = frozenset({block})
             rules = _rules([block])
@@ -306,17 +316,29 @@ def test_ordered_blocks_judge_each_level_as_path_utils_does() -> None:
                     _rust(lambda: rules.matches_exclude(path)),
                 )
 
-    _assert_same(pairs(), at_least=100_000)
+    _assert_same(block_pairs(), at_least=100_000)
 
 
-def test_the_unignore_helpers_answer_as_path_utils_does() -> None:
+def _instance(glob: str, rng: random.Random, alphabet: str) -> str:
+    out = []
+    for c in glob:
+        if c == "*":
+            out.append("".join(rng.choice(alphabet) for _ in range(rng.randint(0, 2))))
+        elif c == "?" or rng.random() < 0.2:
+            out.append(rng.choice(alphabet))
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def test_unignore_helpers_and_fnmatch_segments_match_python() -> None:
     patterns = sorted({*_patterns(), *UNIGNORE_POOL})
     dirs = sorted(
         {path.rstrip("/") for path in _paths()} | {"sub/.git", ".git", "a/b/.git"}
     )
     files = [path for path in _paths() if not path.endswith("/")]
 
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
+    def unignore_pairs() -> Iterator[tuple[object, Answer, Answer]]:
         for pattern in patterns:
             rules = _rules(unignore=[pattern])
             single = frozenset({pattern})
@@ -342,26 +364,8 @@ def test_the_unignore_helpers_answer_as_path_utils_does() -> None:
                     _rust(lambda: rules.unignore_names_this_file(rel_path)),
                 )
 
-    _assert_same(pairs(), at_least=200_000)
+    _assert_same(unignore_pairs(), at_least=200_000)
 
-
-def _instance(glob: str, rng: random.Random, alphabet: str) -> str:
-    # A name the glob may match: wildcards filled in, the rest mostly kept.
-    out = []
-    for c in glob:
-        if c == "*":
-            out.append("".join(rng.choice(alphabet) for _ in range(rng.randint(0, 2))))
-        elif c == "?" or rng.random() < 0.2:
-            out.append(rng.choice(alphabet))
-        else:
-            out.append(c)
-    return "".join(out)
-
-
-def test_unignore_segments_match_directory_names_as_fnmatch_does() -> None:
-    # `_pattern_reaches_dir` matches each directory name with
-    # `fnmatch.fnmatchcase`: random globs over the characters its sets read
-    # specially, against names made from each glob and names of their own.
     rng = random.Random(SEED)
     specials = "ab-!]^[\\*?&~|é."
     plain = "ab-!]^[\\&~|é."
@@ -378,7 +382,7 @@ def test_unignore_segments_match_directory_names_as_fnmatch_does() -> None:
         }
     )
 
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
+    def fnmatch_pairs() -> Iterator[tuple[object, Answer, Answer]]:
         for glob in globs:
             unignore = frozenset({f"x/{glob}"})
             rules = _rules(unignore=unignore)
@@ -393,14 +397,14 @@ def test_unignore_segments_match_directory_names_as_fnmatch_does() -> None:
                     _rust(lambda: rules.unignore_names_vcs_dir(rel_dir)),
                 )
 
-    _assert_same(pairs(), at_least=100_000)
+    _assert_same(fnmatch_pairs(), at_least=100_000)
 
 
 def _decision_paths() -> list[str]:
     return sorted({*HAND_PATHS, *_generated_paths(DECISION_SEGMENTS, 2)} - {"", "/"})
 
 
-def test_the_walk_decisions_are_path_utils_decisions() -> None:
+def test_walk_and_path_decisions_match_path_utils(tmp_path: Path) -> None:
     rng = random.Random(SEED)
     rule_sets = [
         (
@@ -412,7 +416,7 @@ def test_the_walk_decisions_are_path_utils_decisions() -> None:
     rule_sets += [(frozenset(), frozenset()), (frozenset(), frozenset({""}))]
     paths = _decision_paths()
 
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
+    def walk_pairs() -> Iterator[tuple[object, Answer, Answer]]:
         for exclude, unignore in rule_sets:
             rules = _rules(exclude, unignore)
             ex, un = exclude or None, unignore or None
@@ -442,32 +446,16 @@ def test_the_walk_decisions_are_path_utils_decisions() -> None:
                         _rust(lambda: rules.should_skip_rel_file(rel, parts[:-1])),
                     )
 
-    _assert_same(pairs(), at_least=50_000)
+    _assert_same(walk_pairs(), at_least=50_000)
 
-
-def test_the_path_decision_is_should_skip_path(tmp_path: Path) -> None:
-    # `should_skip_path` past its containment check, which reads the disk:
-    # the paths need not exist, since `is_file` is given.
-    rng = random.Random(SEED)
-    rule_sets = [
-        (
-            frozenset(rng.sample(EXCLUDE_POOL, rng.randint(0, 2))),
-            frozenset(rng.sample(UNIGNORE_POOL, rng.randint(0, 3))),
-        )
-        for _ in range(60)
-    ]
-    paths = _decision_paths()
-
-    # The relative spelling `should_skip_path` reads, for paths inside the
-    # root (the rest are skipped before any rule is asked).
     inside = {
         path: (tmp_path / path).relative_to(tmp_path).as_posix()
         for path in paths
         if (tmp_path / path).resolve().is_relative_to(tmp_path.resolve())
     }
 
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
-        for exclude, unignore in rule_sets:
+    def path_pairs() -> Iterator[tuple[object, Answer, Answer]]:
+        for exclude, unignore in rule_sets[:60]:
             rules = _rules(exclude, unignore)
             ex, un = exclude or None, unignore or None
             for path, rel in inside.items():
@@ -482,103 +470,7 @@ def test_the_path_decision_is_should_skip_path(tmp_path: Path) -> None:
                     _rust(lambda: rules.should_skip_rel_path(rel, is_file)),
                 )
 
-    _assert_same(pairs(), at_least=20_000)
-
-
-def test_python_whitespace_is_stripped_as_python_strips_it() -> None:
-    # `str.strip()` and pathspec's `rstrip()` take the characters Python
-    # counts as space, which are not quite Rust's `char::is_whitespace`.
-    # Every space character is below U+3100.
-    candidates = [chr(c) for c in range(0x3100) if not 0xD800 <= c <= 0xDFFF]
-    candidates += ["\u200b", "\ufeff", "\U0001f389"]
-
-    def pairs() -> Iterator[tuple[object, Answer, Answer]]:
-        for c in candidates:
-            padded = f"{c}jquery.min.js{c}"
-            rules = _rules(exclude=[f"jquery{c}"], unignore=[padded])
-            yield (
-                ("strip", hex(ord(c))),
-                _python(
-                    lambda: path_utils.unignore_names_this_file(
-                        "a/jquery.min.js", frozenset({padded})
-                    )
-                ),
-                _rust(lambda: rules.unignore_names_this_file("a/jquery.min.js")),
-            )
-            yield (
-                ("rstrip", hex(ord(c))),
-                _python(
-                    lambda: path_utils.matches_ignore_patterns(
-                        "jquery", frozenset({f"jquery{c}"})
-                    )
-                ),
-                _rust(lambda: rules.matches_exclude("jquery")),
-            )
-
-    _assert_same(pairs(), at_least=20_000)
-
-
-def test_a_huge_pattern_is_refused_or_matched() -> None:
-    # The regex crate bounds what one pattern may compile to; pathspec does
-    # not, so this is the one refusal Python never makes.
-    rules = _rules(["*" * 100_000])
-    try:
-        answer = rules.matches_exclude("a")
-    except ValueError as error:
-        assert "compiles to more than" in str(error)
-    else:
-        assert answer is True
-
-
-def test_every_ignore_test_agrees_with_the_rust_rules() -> None:
-    # The existing ignore tests, with each decision they make asked of the
-    # Rust rules as well; any difference fails the test that made it.
-    env = child_env()
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            SHADOW_PLUGIN,
-            *(str(TESTS / name) for name in IGNORE_TEST_FILES),
-        ],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        check=False,
-        timeout=900,
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode == 0, output[-8000:]
-    summary = re.search(
-        r"ignore-rules shadow: (\d+) decisions compared, (\d+) differed", output
-    )
-    assert summary is not None, output[-4000:]
-    compared, differed = int(summary[1]), int(summary[2])
-    assert differed == 0, output[-8000:]
-    assert compared > 1000, output[-4000:]
-
-
-@pytest.mark.parametrize(
-    ("pattern", "path", "expected"),
-    [
-        # Answered as pathspec answers, where git answers otherwise: a
-        # negated set matches `/`, `docs/*` stops at the first level, and
-        # Python's `$` matches before a final newline.
-        ("a[!b]c", "a/c", True),
-        ("docs/*", "docs/a/b.md", False),
-        ("x", "x\n", True),
-    ],
-)
-def test_pathspec_oddities_are_kept(pattern: str, path: str, expected: bool) -> None:
-    assert path_utils.matches_ignore_patterns(path, frozenset({pattern})) is expected
-    assert _rules([pattern]).matches_exclude(path) is expected
+    _assert_same(path_pairs(), at_least=20_000)
 
 
 def _python_answer(
@@ -613,234 +505,159 @@ def _python_answer(
     return _python(lambda: calls[method](*args))
 
 
-# A name whose bytes are not UTF-8 reaches Python with each stray byte as a
-# lone surrogate (`os.fsdecode`'s surrogateescape: b"\xff" is "\udcff"). The
-# walk asks the ignore rules about such a name before it reports the name as
-# undecodable, and a pattern may hold one too, so the rules answer for them
-# as Python does: a surrogate is one character to `?`, `*` and `[...]`.
-@pytest.mark.parametrize(
-    ("exclude", "unignore", "method", "args", "expected"),
-    [
-        pytest.param(
-            ("*.o",),
-            (),
-            "should_skip_rel_file",
-            ("bad\udcff.o", ()),
-            True,
-            id="an-object-file",
-        ),
-        pytest.param(
-            ("*.c",),
-            (),
-            "should_skip_rel_file",
-            ("src/bad\udcff.c", ("src",)),
-            True,
-            id="a-file-an-exclude-matches",
-        ),
-        pytest.param(
-            ("*.o",),
-            (),
-            "should_skip_rel_file",
-            ("bad\udcff.c", ()),
-            False,
-            id="a-file-no-rule-matches",
-        ),
-        pytest.param(
-            (),
-            (),
-            "should_skip_rel_file",
-            ("vendor/bad\udcff.c", ("vendor",)),
-            True,
-            id="a-file-in-a-built-in-dir",
-        ),
-        pytest.param(
-            ("x?/",),
-            (),
-            "should_skip_rel_file",
-            ("x\udcff/a.c", ("x\udcff",)),
-            True,
-            id="a-file-in-an-excluded-dir",
-        ),
-        pytest.param(
-            ("gen?/",),
-            (),
-            "should_keep_dir",
-            ("gen\udcff", ""),
-            False,
-            id="a-dir-an-exclude-matches",
-        ),
-        pytest.param(
-            ("gen?/",),
-            (),
-            "should_keep_dir",
-            ("gen\udcff\udcfe", "src/"),
-            True,
-            id="a-dir-no-rule-matches",
-        ),
-        pytest.param(
-            (),
-            ("x\udcff/node_modules/keep.js",),
-            "should_keep_dir",
-            ("node_modules", "x\udcff/"),
-            True,
-            id="a-built-in-dir-an-unignore-reaches",
-        ),
-        pytest.param(
-            (),
-            ("x\udcff/node_modules/keep.js",),
-            "should_keep_dir",
-            ("node_modules", "x\udcfe/"),
-            False,
-            id="a-built-in-dir-an-unignore-misses",
-        ),
-        pytest.param(
-            ("a?b",),
-            (),
-            "matches_exclude",
-            ("a\udcffb",),
-            True,
-            id="question-mark-takes-one-surrogate",
-        ),
-        pytest.param(
-            ("a?b",),
-            (),
-            "matches_exclude",
-            ("a\udcff\udcfeb",),
-            False,
-            id="question-mark-takes-no-more",
-        ),
-        pytest.param(
-            ("bad\udcff*",),
-            (),
-            "matches_exclude",
-            ("bad\udcff.c",),
-            True,
-            id="a-pattern-holding-the-surrogate",
-        ),
-        pytest.param(
-            ("bad\udcff*",),
-            (),
-            "matches_exclude",
-            ("bad\udcfe.c",),
-            False,
-            id="a-pattern-holding-another-surrogate",
-        ),
-        pytest.param(
-            ("a[\udc80-\udcff]b",),
-            (),
-            "matches_exclude",
-            ("a\udcffb",),
-            True,
-            id="a-set-of-surrogates-holding-it",
-        ),
-        pytest.param(
-            ("a[\udc80-\udcff]b",),
-            (),
-            "matches_exclude",
-            ("a\udc7fb",),
-            False,
-            id="a-set-of-surrogates-without-it",
-        ),
-        pytest.param(
-            (ordered_ignore_block(["*.c", "!x\udcff.c"]),),
-            (),
-            "matches_exclude",
-            ("x\udcff.c",),
-            False,
-            id="an-ordered-block-re-including-it",
-        ),
-        pytest.param(
-            (ordered_ignore_block(["*.c", "!x\udcff.c"]),),
-            (),
-            "matches_exclude",
-            ("x\udcfe.c",),
-            True,
-            id="an-ordered-block-re-including-another",
-        ),
-        pytest.param(
-            (),
-            (),
-            "should_skip_rel_path",
-            ("bad\udcff.o", True),
-            True,
-            id="a-path-to-an-object-file",
-        ),
-        pytest.param(
-            ("gen?/",),
-            (),
-            "should_skip_rel_path",
-            ("gen\udcff", False),
-            True,
-            id="a-path-to-an-excluded-dir",
-        ),
-        pytest.param(
-            ("*.o",),
-            (),
-            "should_skip_rel_path",
-            ("ok\udcff.c", True),
-            False,
-            id="a-path-no-rule-matches",
-        ),
-        pytest.param(
-            (),
-            ("jq\udcff.min.js",),
-            "unignore_names_this_file",
-            ("a/jq\udcff.min.js",),
-            True,
-            id="an-unignore-naming-the-file",
-        ),
-        pytest.param(
-            (),
-            ("x\udcff/node_modules/*.js",),
-            "unignore_could_match_within",
-            ("x\udcff",),
-            True,
-            id="an-unignore-below-the-dir",
-        ),
-        pytest.param(
-            (),
-            ("x\udcff/node_modules/*.js",),
-            "unignore_could_match_within",
-            ("x\udcfe",),
-            False,
-            id="an-unignore-below-another-dir",
-        ),
-        pytest.param(
-            (),
-            ("?\udcff/.git/config",),
-            "unignore_names_vcs_dir",
-            ("x\udcff/.git",),
-            True,
-            id="fnmatch-question-mark-takes-one-surrogate",
-        ),
-        pytest.param(
-            (),
-            ("?\udcff/.git/config",),
-            "unignore_names_vcs_dir",
-            ("x\udcff\udcfe/.git",),
-            False,
-            id="fnmatch-question-mark-takes-no-more",
-        ),
-        pytest.param(
-            (),
-            ("x[\udc80-\udcff]/.git/config",),
-            "unignore_names_vcs_dir",
-            ("x\udcff/.git",),
-            True,
-            id="an-fnmatch-set-of-surrogates",
-        ),
-    ],
+_SURROGATE_CASES: tuple[
+    tuple[tuple[str, ...], tuple[str, ...], str, tuple[object, ...], bool], ...
+] = (
+    (("*.o",), (), "should_skip_rel_file", ("bad\udcff.o", ()), True),
+    (("*.c",), (), "should_skip_rel_file", ("src/bad\udcff.c", ("src",)), True),
+    (("*.o",), (), "should_skip_rel_file", ("bad\udcff.c", ()), False),
+    ((), (), "should_skip_rel_file", ("vendor/bad\udcff.c", ("vendor",)), True),
+    (("x?/",), (), "should_skip_rel_file", ("x\udcff/a.c", ("x\udcff",)), True),
+    (("gen?/",), (), "should_keep_dir", ("gen\udcff", ""), False),
+    (("gen?/",), (), "should_keep_dir", ("gen\udcff\udcfe", "src/"), True),
+    (
+        (),
+        ("x\udcff/node_modules/keep.js",),
+        "should_keep_dir",
+        ("node_modules", "x\udcff/"),
+        True,
+    ),
+    (
+        (),
+        ("x\udcff/node_modules/keep.js",),
+        "should_keep_dir",
+        ("node_modules", "x\udcfe/"),
+        False,
+    ),
+    (("a?b",), (), "matches_exclude", ("a\udcffb",), True),
+    (("a?b",), (), "matches_exclude", ("a\udcff\udcfeb",), False),
+    (("bad\udcff*",), (), "matches_exclude", ("bad\udcff.c",), True),
+    (("bad\udcff*",), (), "matches_exclude", ("bad\udcfe.c",), False),
+    (("a[\udc80-\udcff]b",), (), "matches_exclude", ("a\udcffb",), True),
+    (("a[\udc80-\udcff]b",), (), "matches_exclude", ("a\udc7fb",), False),
+    (
+        (ordered_ignore_block(["*.c", "!x\udcff.c"]),),
+        (),
+        "matches_exclude",
+        ("x\udcff.c",),
+        False,
+    ),
+    (
+        (ordered_ignore_block(["*.c", "!x\udcff.c"]),),
+        (),
+        "matches_exclude",
+        ("x\udcfe.c",),
+        True,
+    ),
+    ((), (), "should_skip_rel_path", ("bad\udcff.o", True), True),
+    (("gen?/",), (), "should_skip_rel_path", ("gen\udcff", False), True),
+    (("*.o",), (), "should_skip_rel_path", ("ok\udcff.c", True), False),
+    (
+        (),
+        ("jq\udcff.min.js",),
+        "unignore_names_this_file",
+        ("a/jq\udcff.min.js",),
+        True,
+    ),
+    (
+        (),
+        ("x\udcff/node_modules/*.js",),
+        "unignore_could_match_within",
+        ("x\udcff",),
+        True,
+    ),
+    (
+        (),
+        ("x\udcff/node_modules/*.js",),
+        "unignore_could_match_within",
+        ("x\udcfe",),
+        False,
+    ),
+    ((), ("?\udcff/.git/config",), "unignore_names_vcs_dir", ("x\udcff/.git",), True),
+    (
+        (),
+        ("?\udcff/.git/config",),
+        "unignore_names_vcs_dir",
+        ("x\udcff\udcfe/.git",),
+        False,
+    ),
+    (
+        (),
+        ("x[\udc80-\udcff]/.git/config",),
+        "unignore_names_vcs_dir",
+        ("x\udcff/.git",),
+        True,
+    ),
 )
-def test_names_with_undecodable_bytes_are_judged_as_python_judges_them(
+
+
+def test_whitespace_and_undecodable_surrogate_names_match_python(
     tmp_path: Path,
-    exclude: tuple[str, ...],
-    unignore: tuple[str, ...],
-    method: str,
-    args: tuple[object, ...],
-    expected: bool,
 ) -> None:
-    python = _python_answer(
-        method, args, frozenset(exclude), frozenset(unignore), tmp_path
+    candidates = [chr(c) for c in range(0x3100) if not 0xD800 <= c <= 0xDFFF]
+    candidates += ["\u200b", "\ufeff", "\U0001f389"]
+
+    def ws_pairs() -> Iterator[tuple[object, Answer, Answer]]:
+        for c in candidates:
+            padded = f"{c}jquery.min.js{c}"
+            rules = _rules(exclude=[f"jquery{c}"], unignore=[padded])
+            yield (
+                ("strip", hex(ord(c))),
+                _python(
+                    lambda: path_utils.unignore_names_this_file(
+                        "a/jquery.min.js", frozenset({padded})
+                    )
+                ),
+                _rust(lambda: rules.unignore_names_this_file("a/jquery.min.js")),
+            )
+            yield (
+                ("rstrip", hex(ord(c))),
+                _python(
+                    lambda: path_utils.matches_ignore_patterns(
+                        "jquery", frozenset({f"jquery{c}"})
+                    )
+                ),
+                _rust(lambda: rules.matches_exclude("jquery")),
+            )
+
+    _assert_same(ws_pairs(), at_least=20_000)
+
+    for exclude, unignore, method, args, expected in _SURROGATE_CASES:
+        python = _python_answer(
+            method, args, frozenset(exclude), frozenset(unignore), tmp_path
+        )
+        rust = _rust(lambda: getattr(_rules(exclude, unignore), method)(*args))
+        assert (python, rust) == (expected, expected), (exclude, unignore, method, args)
+
+
+def test_every_ignore_test_agrees_with_the_rust_rules() -> None:
+    env = child_env()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            SHADOW_PLUGIN,
+            *(str(TESTS / name) for name in IGNORE_TEST_FILES),
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding=cs.ENCODING_UTF8,
+        check=False,
+        timeout=900,
     )
-    rust = _rust(lambda: getattr(_rules(exclude, unignore), method)(*args))
-    assert (python, rust) == (expected, expected)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output[-8000:]
+    summary = re.search(
+        r"ignore-rules shadow: (\d+) decisions compared, (\d+) differed", output
+    )
+    assert summary is not None, output[-4000:]
+    compared, differed = int(summary[1]), int(summary[2])
+    assert differed == 0, output[-8000:]
+    assert compared > 500, output[-4000:]

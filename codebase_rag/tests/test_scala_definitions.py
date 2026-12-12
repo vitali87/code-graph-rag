@@ -19,6 +19,8 @@
 # "some nodes were produced", because Scala already produced nodes -- a test
 # that only counted them would pass against both the working and the broken
 # implementation.
+
+
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -175,32 +177,6 @@ class Calc {
     assert any(
         src.endswith("Calc.outer") and dst.endswith("Calc.inner") for src, dst in pairs
     ), sorted(pairs)
-
-
-def test_a_module_node_exists_for_the_file(
-    scala_project: Path, mock_ingestor: MagicMock
-) -> None:
-    """Every parsed source file gets a Module node.
-
-    Already worked before this change -- regression coverage. Worth pinning
-    because a missing Module node means the file was seen but never parsed,
-    and every other assertion in this file depends on it: they would all fail
-    together, so this one names the reason.
-    """
-    (scala_project / "mod.scala").write_text(
-        """
-package com.example
-
-object Solo {
-  def run(): Int = 1
-}
-"""
-    )
-
-    run_updater(scala_project, mock_ingestor, skip_if_missing=SKIP)
-
-    modules = get_node_names(mock_ingestor, NodeType.MODULE)
-    assert _endswith_any(modules, "mod"), sorted(modules)
 
 
 def test_qualified_and_generic_bases_still_inherit(

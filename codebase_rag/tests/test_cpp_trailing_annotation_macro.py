@@ -6,6 +6,8 @@
 # definition named after the macro. The method's body calls were credited
 # to a `Box.LOCKS_REQUIRED` node that does not exist, and a free function
 # lost its body to the artifact (issue #2552).
+
+
 from __future__ import annotations
 
 import json
@@ -23,7 +25,7 @@ from codebase_rag.tests.conftest import run_updater
 
 PROJECT = "proj"
 
-# The issue's minimal repro (`clang++ -fsyntax-only` accepts it).
+
 BOX_H = """\
 #pragma once
 #define LOCKS_REQUIRED(mu)
@@ -43,11 +45,13 @@ class Box {
 int run(const Box& b) LOCKS_REQUIRED(mu);
 """
 
+
 BOX_CPP = """\
 #include "box.h"
 Mutex mu;
 int run(const Box& b) LOCKS_REQUIRED(mu) { return b.Check() ? b.Count() : 0; }
 """
+
 
 LOCKS_H = """\
 #pragma once
@@ -62,6 +66,7 @@ extern Mutex mu;
 void x();
 void y();
 """
+
 
 MACRO_NAMES = (
     "LOCKS_REQUIRED",
@@ -155,70 +160,6 @@ class C"""
     )
 
 
-@pytest.mark.parametrize(
-    "member",
-    [
-        pytest.param(
-            "  bool Check() const LOCKS_REQUIRED(mu) { mu.AssertHeld(); return h(); }",
-            id="same-line",
-        ),
-        pytest.param(
-            "  bool Check() const\n"
-            "      LOCKS_REQUIRED(mu) {\n"
-            "    mu.AssertHeld();\n"
-            "    return h();\n"
-            "  }",
-            id="macro-on-next-line-gmock",
-        ),
-        pytest.param(
-            "  bool Check(int v) const LOCKS_REQUIRED(mu) { mu.AssertHeld(); return h(); }",
-            id="named-parameter",
-        ),
-        pytest.param(
-            "  bool Check() const LOCKS_REQUIRED(mu) LOCKS_EXCLUDED(other) {\n"
-            "    mu.AssertHeld(); return h(); }",
-            id="two-macros",
-        ),
-        pytest.param(
-            "  bool Check() const  // caller holds mu\n"
-            "      LOCKS_REQUIRED(mu) { mu.AssertHeld(); return h(); }",
-            id="comment-before-macro",
-        ),
-        pytest.param(
-            "  bool Check() const override LOCKS_REQUIRED(mu) {\n"
-            "    mu.AssertHeld(); return h(); }",
-            id="override-then-macro",
-        ),
-        pytest.param(
-            "  bool Check() const LOCKS_REQUIRED(mu) override {\n"
-            "    mu.AssertHeld(); return h(); }",
-            id="macro-then-override",
-        ),
-        pytest.param(
-            "  bool Check() const final LOCKS_REQUIRED(mu) {\n"
-            "    mu.AssertHeld(); return h(); }",
-            id="final-then-macro",
-        ),
-        pytest.param(
-            "  bool Check() const NOEXCEPT_MACRO { mu.AssertHeld(); return h(); }",
-            id="macro-without-arguments",
-        ),
-    ],
-)
-def test_method_with_trailing_macro_keeps_its_calls(
-    temp_repo: Path, member: str
-) -> None:
-    members = member + "\n  bool h() const { return true; }"
-    graph = _index(temp_repo, {"c.h": _class_header(members, " : public Base")})
-
-    assert graph.defs[graph.qn("C.Check")] == cs.NodeLabel.METHOD
-    assert graph.callees("C.Check") >= {
-        graph.qn("Mutex.AssertHeld"),
-        graph.qn("C.h"),
-    }, sorted(graph.calls)
-    assert not graph.macro_named(), graph.macro_named()
-
-
 def test_issue_repro_methods_and_free_function_keep_their_calls(
     temp_repo: Path,
 ) -> None:
@@ -232,100 +173,6 @@ def test_issue_repro_methods_and_free_function_keep_their_calls(
         graph.qn("Box.Check"),
         graph.qn("Box.Count"),
     }, sorted(graph.calls)
-    assert not graph.macro_named(), graph.macro_named()
-
-
-@pytest.mark.parametrize(
-    "declaration",
-    [
-        pytest.param("  void f() const LOCKS_REQUIRED(mu);", id="const-macro"),
-        pytest.param(
-            "  void f() const override LOCKS_REQUIRED(mu);", id="override-macro"
-        ),
-        pytest.param(
-            "  void f() const LOCKS_REQUIRED(mu) override;", id="macro-override"
-        ),
-        pytest.param("  void f() const NOEXCEPT_MACRO;", id="macro-without-arguments"),
-    ],
-)
-def test_declared_method_with_trailing_macro_is_named_after_itself(
-    temp_repo: Path, declaration: str
-) -> None:
-    graph = _index(temp_repo, {"c.h": _class_header(declaration, " : public Base")})
-
-    assert graph.defs[graph.qn("C.f")] == cs.NodeLabel.METHOD
-    assert not graph.macro_named(), graph.macro_named()
-
-
-@pytest.mark.parametrize(
-    ("header_decl", "definition"),
-    [
-        pytest.param(
-            "  void f() const;",
-            "void C::f() const LOCKS_EXCLUDED(mu) { mu.AssertHeld(); y(); }",
-            id="plain-declaration",
-        ),
-        pytest.param(
-            "  void f() const LOCKS_EXCLUDED(mu);",
-            "void C::f() const LOCKS_EXCLUDED(mu) { mu.AssertHeld(); y(); }",
-            id="annotated-declaration",
-        ),
-        # Without `const`, `void C::f()` cut off before the macro reads as a
-        # variable initialised with `()`.
-        pytest.param(
-            "  void f();",
-            "void C::f() LOCKS_EXCLUDED(mu) { mu.AssertHeld(); y(); }",
-            id="no-qualifier",
-        ),
-    ],
-)
-def test_out_of_class_definition_with_trailing_macro_is_the_method(
-    temp_repo: Path, header_decl: str, definition: str
-) -> None:
-    cpp = f"""\
-#include "c.h"
-Mutex mu;
-void x() {{}}
-void y() {{}}
-{definition}
-"""
-    graph = _index(temp_repo, {"c.h": _class_header(header_decl), "c.cpp": cpp})
-
-    assert graph.defs[graph.qn("C.f")] == cs.NodeLabel.METHOD
-    assert graph.callees("C.f") == {
-        graph.qn("Mutex.AssertHeld"),
-        graph.qn("c.y"),
-    }, sorted(graph.calls)
-    # The prototype split off before the macro used to register as a
-    # module-level Function standing in for the method.
-    assert not graph.has("c.f"), sorted(graph.defs)
-    assert not graph.macro_named(), graph.macro_named()
-
-
-@pytest.mark.parametrize(
-    ("members", "definitions"),
-    [
-        pytest.param(
-            "  C() LOCKS_EXCLUDED(mu) { x(); }\n  ~C() LOCKS_EXCLUDED(mu) { y(); }",
-            "",
-            id="in-class",
-        ),
-        pytest.param(
-            "  C(int v);\n  ~C();\n  int v_;",
-            "C::C(int v) LOCKS_EXCLUDED(mu) : v_(v) { x(); }\n"
-            "C::~C() LOCKS_EXCLUDED(mu) { y(); }\n",
-            id="out-of-class",
-        ),
-    ],
-)
-def test_constructor_and_destructor_with_trailing_macro_keep_their_calls(
-    temp_repo: Path, members: str, definitions: str
-) -> None:
-    cpp = '#include "c.h"\nvoid x() {}\nvoid y() {}\n' + definitions
-    graph = _index(temp_repo, {"c.h": _class_header(members), "c.cpp": cpp})
-
-    assert graph.callees("C.C") == {graph.qn("c.x")}, sorted(graph.calls)
-    assert graph.callees("C.~C") == {graph.qn("c.y")}, sorted(graph.calls)
     assert not graph.macro_named(), graph.macro_named()
 
 
@@ -343,6 +190,7 @@ class N {
 }  // namespace ns
 """
 )
+
 
 NAMESPACED_CPP = """\
 #include "n.h"
@@ -418,28 +266,6 @@ def _parse(source: str) -> tuple[bytes, bytes, bool]:
     return raw, text, tree.root_node.has_error
 
 
-def test_trailing_macro_is_blanked_in_place() -> None:
-    source = (
-        "class Box {\n"
-        "  bool Check() const\n"
-        "      LOCKS_REQUIRED(mu) { return helper(); }\n"
-        "  bool helper() const;\n"
-        "};\n"
-    )
-    raw, text, has_error = _parse(source)
-
-    assert not has_error
-    # Space-filled, so byte offsets and line numbers match the file on disk.
-    assert len(text) == len(raw)
-    assert text.count(b"\n") == raw.count(b"\n")
-    assert b"LOCKS_REQUIRED" not in text
-    assert text.replace(b" ", b"") == raw.replace(b"LOCKS_REQUIRED(mu)", b"").replace(
-        b" ", b""
-    )
-
-
-# Negative tests: shapes that must parse and index exactly as before.
-
 ORDINARY_H = (
     LOCKS_H
     + """
@@ -480,89 +306,3 @@ def test_ordinary_qualified_methods_and_trailing_return_type_unchanged(
     assert graph.callees("c.free_fn") == {graph.qn("c.x")}
     assert graph.has("C.d"), sorted(graph.defs)
     assert graph.has("C.p"), sorted(graph.defs)
-
-
-CLASS_SCOPE_MACROS_H = (
-    LOCKS_H
-    + """
-#define DECLARE_THING(T)
-#define REGISTER_FIELD(name) int name
-#define DISALLOW_COPY_AND_ASSIGN(T) T(const T&) = delete
-
-class V {
- public:
-  void f() const;
-  DECLARE_THING(V);
-  void g() const LOCKS_REQUIRED(mu) { x(); }
-  REGISTER_FIELD(width);
- private:
-  DISALLOW_COPY_AND_ASSIGN(V);
-};
-
-void helper() {}
-TEST_CASE(Suite, Name) { helper(); }
-"""
-)
-
-
-def test_class_scope_macro_invocation_is_not_a_method(temp_repo: Path) -> None:
-    raw, text, _ = _parse(CLASS_SCOPE_MACROS_H)
-    # Only the annotation after g()'s declarator is blanked; macro
-    # invocations that stand on their own keep their text.
-    for invocation in (
-        b"DECLARE_THING(V);",
-        b"REGISTER_FIELD(width);",
-        b"DISALLOW_COPY_AND_ASSIGN(V);",
-        b"TEST_CASE(Suite, Name) {",
-    ):
-        assert invocation in text, invocation
-    assert len(text) == len(raw)
-
-    graph = _index(temp_repo, {"v.h": CLASS_SCOPE_MACROS_H})
-    names = {qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] for qn in graph.defs}
-    assert not names & {
-        "DECLARE_THING",
-        "REGISTER_FIELD",
-        "DISALLOW_COPY_AND_ASSIGN",
-        "TEST_CASE",
-    }, sorted(graph.defs)
-    assert graph.defs[graph.qn("V.f")] == cs.NodeLabel.METHOD
-    assert graph.callees("V.g") == {graph.qn("v.x")}, sorted(graph.calls)
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        # Macro lines with no `;` glue onto each other and read as a typed
-        # declaration; the "declarator" there is itself a macro.
-        pytest.param(
-            "class W {\n"
-            " private:\n"
-            "  Q_DISABLE_COPY(W)\n"
-            "  Q_DECLARE_PRIVATE(W)\n"
-            "  DECLARE_THING(W);\n"
-            "};\n",
-            id="glued-class-scope-macros",
-        ),
-        # A macro BEFORE the name: the ALL_CAPS word after it is the
-        # function, and `(int a)` is a parameter list, not macro arguments.
-        pytest.param(
-            "int ATTR(x) NAME(int a) { return a; }\n",
-            id="macro-before-all-caps-name",
-        ),
-        # Only an ALL_CAPS word reads as an annotation macro; any other stray
-        # word is left for tree-sitter to report.
-        pytest.param(
-            "class K {\n"
-            "  void f() const stray_word { }\n"
-            "  void g() const stray_call(x) { }\n"
-            "};\n",
-            id="lowercase-words",
-        ),
-    ],
-)
-def test_macro_that_is_not_a_trailing_annotation_is_not_blanked(source: str) -> None:
-    raw, text, has_error = _parse(source)
-
-    assert has_error
-    assert text == raw

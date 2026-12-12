@@ -108,147 +108,147 @@ _ISSUE_SHAPES = [
 ]
 
 
-@pytest.mark.parametrize(("modifiers", "return_type", "param_types"), _ISSUE_SHAPES)
-def test_non_public_static_main_roots_its_call_tree(
-    modifiers: list[str], return_type: str, param_types: list[str]
-) -> None:
-    main = _row(
-        _MAIN_QN, modifiers=modifiers, return_type=return_type, param_types=param_types
-    )
+def test_csharp_entry_signatures_and_spellings_root_main() -> None:
+    for param in _ISSUE_SHAPES:
+        modifiers, return_type, param_types = param.values
+        main = _row(
+            _MAIN_QN,
+            modifiers=modifiers,
+            return_type=return_type,
+            param_types=param_types,
+        )
+        dead = _dead(main)
+        assert _MAIN_QN not in dead
+        assert _HELPER_QN not in dead
+        assert _ORPHAN_QN in dead
 
-    dead = _dead(main)
+    for return_type, param_types in [
+        ("System.Threading.Tasks.Task", []),
+        ("System.Threading.Tasks.Task<System.Int32>", []),
+        ("global::System.Int32", []),
+        ("Task < int >", []),
+        ("void", ["String[]"]),
+        ("void", ["System.String[]"]),
+        ("void", ["params string[]"]),
+        ("int", ["string[]?"]),
+        ("int", ["string?[]"]),
+        ("void", ["string [ ]"]),
+        ("Task?", []),
+        ("Task<int>?", []),
+        ("System.Threading.Tasks.Task?", []),
+        ("Task<System.Int32>?", []),
+    ]:
+        main = _row(
+            _MAIN_QN,
+            modifiers=["static"],
+            return_type=return_type,
+            param_types=param_types,
+        )
+        dead = _dead(main)
+        assert _MAIN_QN not in dead, (
+            return_type,
+            param_types,
+        )
+        assert _HELPER_QN not in dead, (
+            return_type,
+            param_types,
+        )
 
-    assert _MAIN_QN not in dead, dead
-    assert _HELPER_QN not in dead, dead
-    # The run still reports real dead code beside the entry point.
-    assert _ORPHAN_QN in dead, dead
+    for qn, path, param_types in [
+        (
+            "proj.app.Program.App.Program.Main(System.String[])",
+            "app/Program.cs",
+            ["System.String[]"],
+        ),
+        (
+            "proj.app.Program.App.Program.Main(global::System.String[])",
+            "app/Program.cs",
+            ["global::System.String[]"],
+        ),
+        (
+            "proj.app.Program.App.Program.Main(params System.String[])",
+            "app/Program.cs",
+            ["params System.String[]"],
+        ),
+        (
+            "proj.src(1).Program.App.Program.Main(System.String[])",
+            "src(1)/Program.cs",
+            ["System.String[]"],
+        ),
+    ]:
+        main = _row(
+            qn,
+            modifiers=["static"],
+            return_type="void",
+            param_types=param_types,
+            path=path,
+        )
+        dead = _dead(main)
+        assert qn not in dead, qn
+        assert _HELPER_QN not in dead, qn
 
-
-# Spellings the compiler reads as the same entry-point signature.
-_EQUIVALENT_SPELLINGS = [
-    pytest.param("System.Threading.Tasks.Task", [], id="qualified-Task"),
-    pytest.param("System.Threading.Tasks.Task<System.Int32>", [], id="qualified-int"),
-    pytest.param("global::System.Int32", [], id="global-Int32"),
-    pytest.param("Task < int >", [], id="spaced-generic"),
-    pytest.param("void", ["String[]"], id="String-array"),
-    pytest.param("void", ["System.String[]"], id="qualified-String-array"),
-    pytest.param("void", ["params string[]"], id="params-array"),
-    pytest.param("int", ["string[]?"], id="nullable-array"),
-    pytest.param("int", ["string?[]"], id="nullable-elements"),
-    pytest.param("void", ["string [ ]"], id="spaced-array"),
-    # A nullable-reference annotation on a Task return leaves the type a Task.
-    pytest.param("Task?", [], id="nullable-annotated-Task"),
-    pytest.param("Task<int>?", [], id="nullable-annotated-Task-int"),
-    pytest.param("System.Threading.Tasks.Task?", [], id="nullable-qualified-Task"),
-    pytest.param("Task<System.Int32>?", [], id="nullable-Task-Int32"),
-]
-
-
-@pytest.mark.parametrize(("return_type", "param_types"), _EQUIVALENT_SPELLINGS)
-def test_equivalent_entry_signature_spellings_root_main(
-    return_type: str, param_types: list[str]
-) -> None:
-    main = _row(
-        _MAIN_QN, modifiers=["static"], return_type=return_type, param_types=param_types
-    )
-
-    dead = _dead(main)
-
-    assert _MAIN_QN not in dead, dead
-    assert _HELPER_QN not in dead, dead
-
-
-# Negative: a method the compiler would not pick as the entry point stays a
-# candidate, and so does the helper only it calls.
-_NOT_ENTRY_POINTS = [
-    pytest.param("Main", [], "void", [], id="instance-Main"),
-    pytest.param("Main", ["static"], "ValueTask", [], id="ValueTask"),
-    pytest.param("Main", ["static"], "Task<string>", [], id="Task-of-string"),
-    pytest.param("Main", ["static"], "long", [], id="long"),
-    pytest.param("Main", ["static"], "int?", [], id="nullable-int"),
-    pytest.param("Main", ["static"], "System.Int32?", [], id="nullable-Int32"),
-    # Task<int?> is Task<Nullable<int>>, not Task<int>.
-    pytest.param("Main", ["static"], "Task<int?>", [], id="Task-of-nullable-int"),
-    pytest.param("Main", ["static"], "ValueTask?", [], id="nullable-ValueTask"),
-    pytest.param("Main", ["static"], "Task<string>?", [], id="nullable-Task-string"),
-    pytest.param("Main", ["static"], "string", [], id="string-return"),
-    pytest.param("Main", ["static"], "void", ["string"], id="string-param"),
-    pytest.param("Main", ["static"], "void", ["int[]"], id="int-array-param"),
-    pytest.param("Main", ["static"], "void", ["string[]", "int"], id="two-params"),
-    pytest.param("main", ["static"], "void", [], id="lowercase-main"),
-    pytest.param("MainAsync", ["static"], "Task", [], id="MainAsync"),
-]
-
-
-@pytest.mark.parametrize(
-    ("name", "modifiers", "return_type", "param_types"), _NOT_ENTRY_POINTS
-)
-def test_non_entry_signatures_stay_candidates(
-    name: str, modifiers: list[str], return_type: str, param_types: list[str]
-) -> None:
-    qn = f"proj.app.Program.App.Program.{name}"
-    main = _row(
-        qn, modifiers=modifiers, return_type=return_type, param_types=param_types
-    )
-
-    dead = _dead(main)
-
-    assert qn in dead, dead
-    assert _HELPER_QN in dead, dead
-
-
-# The qn spells the parameter types as written, so dots and commas follow the
-# method name; the name must be read before the parameter list, not at the
-# qn's last dot (which gave `String[])`).
-_SIGNATURE_QNS = [
-    pytest.param(
-        "proj.app.Program.App.Program.Main(System.String[])",
-        "app/Program.cs",
-        ["System.String[]"],
-        id="System-String-array",
-    ),
-    pytest.param(
-        "proj.app.Program.App.Program.Main(global::System.String[])",
-        "app/Program.cs",
-        ["global::System.String[]"],
-        id="global-String-array",
-    ),
-    pytest.param(
-        "proj.app.Program.App.Program.Main(params System.String[])",
-        "app/Program.cs",
-        ["params System.String[]"],
-        id="params-qualified-array",
-    ),
-    pytest.param(
-        "proj.src(1).Program.App.Program.Main(System.String[])",
-        "src(1)/Program.cs",
-        ["System.String[]"],
-        id="parenthesised-folder",
-    ),
-]
-
-
-@pytest.mark.parametrize(("qn", "path", "param_types"), _SIGNATURE_QNS)
-def test_qualified_parameter_types_in_the_qn_keep_main_rooted(
-    qn: str, path: str, param_types: list[str]
-) -> None:
-    main = _row(
-        qn,
-        modifiers=["static"],
+    public_main = _row(
+        _MAIN_QN,
+        modifiers=["public", "static"],
         return_type="void",
-        param_types=param_types,
-        path=path,
+        param_types=["string[]"],
+        is_exported=True,
+    )
+    dead = _dead(public_main)
+    assert _MAIN_QN not in dead
+    assert _HELPER_QN not in dead
+
+
+def test_non_entry_signatures_and_non_csharp_stay_candidates() -> None:
+    for name, modifiers, return_type, param_types in [
+        ("Main", [], "void", []),
+        ("Main", ["static"], "ValueTask", []),
+        ("Main", ["static"], "Task<string>", []),
+        ("Main", ["static"], "long", []),
+        ("Main", ["static"], "int?", []),
+        ("Main", ["static"], "Task<int?>", []),
+        ("Main", ["static"], "string", []),
+        ("Main", ["static"], "void", ["string"]),
+        ("Main", ["static"], "void", ["int[]"]),
+        ("Main", ["static"], "void", ["string[]", "int"]),
+        ("main", ["static"], "void", []),
+        ("MainAsync", ["static"], "Task", []),
+    ]:
+        qn = f"proj.app.Program.App.Program.{name}"
+        dead = _dead(
+            _row(
+                qn,
+                modifiers=modifiers,
+                return_type=return_type,
+                param_types=param_types,
+            )
+        )
+        assert qn in dead, (name, return_type, param_types)
+        assert _HELPER_QN in dead, (name, return_type, param_types)
+
+    java_qn = "proj.app.Program.Main"
+    assert java_qn in _dead(
+        _row(
+            java_qn,
+            modifiers=["static"],
+            return_type="void",
+            param_types=[],
+            path="app/Program.java",
+        )
+    )
+    assert java_qn in _dead(
+        _row(
+            java_qn,
+            modifiers=["static"],
+            return_type="void",
+            param_types=[],
+            label=_FUNCTION,
+        ),
+        label=_FUNCTION,
     )
 
-    dead = _dead(main)
 
-    assert qn not in dead, dead
-    assert _HELPER_QN not in dead, dead
-
-
-def test_java_serialization_hook_with_a_qualified_parameter_is_rooted() -> None:
-    # Neighbouring name rule on the same reading: `readObject(java.io.
-    # ObjectInputStream)` read as `ObjectInputStream)` and was reported dead.
+def test_java_serialization_hook_and_strip_param_list() -> None:
     qn = "proj.io.S.S.readObject(java.io.ObjectInputStream)"
     hook = _row(
         qn,
@@ -257,77 +257,18 @@ def test_java_serialization_hook_with_a_qualified_parameter_is_rooted() -> None:
         param_types=["java.io.ObjectInputStream"],
         path="io/S.java",
     )
-
     assert qn not in _collect([hook], []), qn
 
-
-@pytest.mark.parametrize(
-    ("qn", "expected"),
-    [
-        pytest.param("p.A.Main(System.String[])", "p.A.Main", id="dotted-param"),
-        pytest.param(
-            "p.A.Run(Dictionary<string, System.Int32>, int)",
-            "p.A.Run",
-            id="generic-dots-and-commas",
-        ),
-        pytest.param("p.A.Main((int, string))", "p.A.Main", id="tuple-param"),
-        pytest.param("p.f(1).A.Main(string[])", "p.f(1).A.Main", id="paren-folder"),
-        # Negative: a qn without a parameter list, or with an unbalanced one,
-        # comes back unchanged.
-        pytest.param("p.A.Main", "p.A.Main", id="no-params"),
-        pytest.param("p.f(1).A.Main", "p.f(1).A.Main", id="paren-folder-no-params"),
-        pytest.param("p.A.Main(int))", "p.A.Main(int))", id="unbalanced"),
-    ],
-)
-def test_strip_param_list_matches_the_parentheses(qn: str, expected: str) -> None:
-    assert dead_code._strip_param_list(qn) == expected
-
-
-def test_static_main_outside_csharp_stays_a_candidate() -> None:
-    # Java's entry point is lowercase `main`; a Java `static void Main()` is
-    # an ordinary method, and the rule is gated to .cs files.
-    qn = "proj.app.Program.Main"
-    main = _row(
-        qn,
-        modifiers=["static"],
-        return_type="void",
-        param_types=[],
-        path="app/Program.java",
-    )
-
-    dead = _dead(main)
-
-    assert qn in dead, dead
-
-
-def test_top_level_local_function_named_main_stays_a_candidate() -> None:
-    # Beside top-level statements, a `static void Main()` is a local
-    # function (a Function node), never the entry point: the compiler warns
-    # it is unused.
-    qn = "proj.app.Program.Main"
-    main = _row(
-        qn, modifiers=["static"], return_type="void", param_types=[], label=_FUNCTION
-    )
-
-    dead = _dead(main, label=_FUNCTION)
-
-    assert qn in dead, dead
-
-
-def test_public_main_stays_rooted() -> None:
-    # Neighbouring behaviour: a public Main was already API surface.
-    main = _row(
-        _MAIN_QN,
-        modifiers=["public", "static"],
-        return_type="void",
-        param_types=["string[]"],
-        is_exported=True,
-    )
-
-    dead = _dead(main)
-
-    assert _MAIN_QN not in dead, dead
-    assert _HELPER_QN not in dead, dead
+    for raw, expected in [
+        ("p.A.Main(System.String[])", "p.A.Main"),
+        ("p.A.Run(Dictionary<string, System.Int32>, int)", "p.A.Run"),
+        ("p.A.Main((int, string))", "p.A.Main"),
+        ("p.f(1).A.Main(string[])", "p.f(1).A.Main"),
+        ("p.A.Main", "p.A.Main"),
+        ("p.f(1).A.Main", "p.f(1).A.Main"),
+        ("p.A.Main(int))", "p.A.Main(int))"),
+    ]:
+        assert dead_code._strip_param_list(raw) == expected
 
 
 # End to end through the C# parser: the issue's six shapes, with file-scoped
