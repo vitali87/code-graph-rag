@@ -602,10 +602,11 @@ class TestTheRunWritesTheEnginesRows:
         # The run plans from its own read of p/p.go, which defines no
         # `Helper`, so the caller waiting on that name in q/q.go, which holds
         # no edge into p with IMPORTS off, is not planned. The engine reads
-        # the file after an edit gives it `Helper`, and its rows write it:
-        # the next sync's plan finds the name in the graph already, so the
-        # run marks the waiting caller for it, and the next sync binds the
-        # call as a fresh index does.
+        # the file after an edit gives it `Helper`: read apart from what the
+        # run hashed, its package is left alone, so no row writes `Helper`
+        # ahead of the plan that would offer it to its caller. The next sync
+        # re-parses p/p.go, finds the new name, and binds the call as a fresh
+        # index does.
         without_imports = resolve_capture(["-imports"])
         monkeypatch.setattr(graph_updater, "default_capture", lambda: without_imports)
         gained = "package p\n\n// touched\nfunc Old() {}\n\nfunc Helper() {}\n"
@@ -641,7 +642,8 @@ class TestTheRunWritesTheEnginesRows:
                     encoding=cs.ENCODING_UTF8
                 )
             )
-            assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+            assert hashes["p/p.go"] == cs.HASH_CACHE_UNREADABLE
+            assert not any(f"{_PROJECT}.p.p.Helper" in line for line in rust.graph)
 
             rust.run()
 
@@ -651,16 +653,16 @@ class TestTheRunWritesTheEnginesRows:
             "CALLS" in line and f"{_PROJECT}.p.p.Helper" in line for line in rust.graph
         )
 
-    def test_an_unchanged_caller_whose_edge_the_engines_read_drops_is_read_again(
+    def test_an_unchanged_caller_keeps_its_edge_into_a_package_read_apart(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # q/q.go's `Use` takes a `p.Helper`, an ACCEPTS edge that makes it no
         # dependent of p/p.go, nor does an import with IMPORTS off, so the
-        # sync leaves it unparsed and captures the edge. `Helper` is gone when
-        # the engine reads p/p.go and back after: the engine's rows lack it,
-        # and the captured edge has no target. As for a file the engine could
-        # not read at stage 6, the run marks the caller of an edge it could
-        # not restore, and the next sync leaves what a fresh index does.
+        # sync leaves it unparsed. `Helper` is gone when the engine reads
+        # p/p.go and back after: read apart from what the run hashed, the
+        # package is left alone, so `Helper` and the edge into it stay, which
+        # no later sync would find q/q.go to rebuild. The next sync leaves
+        # what a fresh index does.
         without_imports = resolve_capture(["-imports"])
         monkeypatch.setattr(graph_updater, "default_capture", lambda: without_imports)
         touched = "package p\n\n// touched\ntype Helper struct{}\n\nfunc Old() {}\n"
@@ -704,7 +706,11 @@ class TestTheRunWritesTheEnginesRows:
                     encoding=cs.ENCODING_UTF8
                 )
             )
-            assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+            assert hashes["p/p.go"] == cs.HASH_CACHE_UNREADABLE
+            assert any(
+                "ACCEPTS" in line and f"{_PROJECT}.p.p.Helper" in line
+                for line in rust.graph
+            )
 
             rust.run()
 

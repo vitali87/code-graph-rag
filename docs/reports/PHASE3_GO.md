@@ -409,12 +409,19 @@ and its definitions from that read as pass 2 would, so a file of another
 language walked after it takes the names it takes with Go on Python, and
 the fold at stage 6 takes the same read. That one read is where Go's rows,
 index, link and calls all come from, so they are written whatever the bytes
-the run's own read hashed; a file read apart from those, edited in between,
-is read again by the next run with every file the run re-parsed. A changed
-file that read cannot read at all is left alone before anything is deleted,
-as the hash pass leaves a file it cannot read: it keeps its subtree, the
-edges into it and the runtime observations on it, and the next run reads it
-again with every file the run re-parsed.
+the run's own read hashed, on a full build, where nothing of the files is
+held yet: a file read apart from those, edited in between, is read again by
+the next run with every file the run re-parsed. Into a graph that holds them,
+a re-parsed file that read cannot read, or reads other bytes of than the
+run's change scan hashed, has its whole package (the re-parsed Go files of
+its folder, whose methods and fold span its files) left alone before
+anything is captured or deleted, as the hash pass leaves a file it cannot
+read: each keeps its subtree, the edges into it and the runtime observations
+on it, through the run's orphan prune too, none is folded, and the next run
+reads them again with every file the run re-parsed. The route scan, which
+reads Go's files from disk after stage 7, takes only the bytes the index
+was read from, and leaves a file read apart from them as it was for the next
+run.
 The last write of a repeated
 row still wins in the same order, and tests that read ingestor calls see
 them where they saw them. The stream need not repeat Python's repeated or

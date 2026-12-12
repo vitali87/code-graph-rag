@@ -473,6 +473,10 @@ class GoReadHandle(Protocol):
         self, paths: Sequence[str]
     ) -> list[list[RawGoSlotDefinition] | None]: ...
 
+    # The md5 of the bytes the read read of each file, None for one it could
+    # not read or does not hold.
+    def go_digests(self, paths: Sequence[str]) -> list[str | None]: ...
+
 
 class Engine(Protocol):
     @property

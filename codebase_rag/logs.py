@@ -1687,9 +1687,10 @@ GO_ENGINE_DEFINITIONS_WRITTEN = (
     "{nodes} definitions, {relationships} relationships"
 )
 GO_ENGINE_LEFT_UNREAD = (
-    "The Rust engine could not read {count} changed Go file(s) ahead of the "
-    "definition pass: they keep what the graph held, and the next update "
-    "reads them again"
+    "The Rust engine could not read {count} Go file(s) of the packages this "
+    "update re-parses as the update read them (changed or unreadable in "
+    "between): they keep what the graph held, and the next update reads them "
+    "again"
 )
 GO_ENGINE_READ_APART = (
     "The Rust engine read {count} Go file(s) other than this update read them "

@@ -709,14 +709,17 @@ class TestAReingestIsPythons:
 
 
 def _out_of_reach_at_stage_6(
-    monkeypatch: pytest.MonkeyPatch, path: Path, back: bool = True
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    back: bool = True,
+    instead: str | None = None,
 ) -> None:
-    """The next run finds `path` gone while the engine reads the files of
-    the index it folds at stage 6, ahead of pass 2 (`_read_go_ahead`), after
-    the run's own read hashed it, and it is back with its bytes once they
-    are read, unless not `back`: then it stays gone. Only that run's:
-    `--engine-mode both` applies the run again to its scratch graphs, which
-    read what is there."""
+    """The next run finds `path` gone, or holding `instead`, while the engine
+    reads the files of the index it folds at stage 6, ahead of pass 2
+    (`_read_go_ahead`), after the run's own read hashed it, and it is back
+    with its bytes once they are read, unless not `back`: then it stays gone.
+    Only that run's: `--engine-mode both` applies the run again to its
+    scratch graphs, which read what is there."""
     text = path.read_bytes()
     real = GraphUpdater._read_go_ahead
     taken: list[Path] = []
@@ -731,7 +734,10 @@ def _out_of_reach_at_stage_6(
             real(updater, walked, reparsed, committed)
             return
         taken.append(path)
-        path.unlink()
+        if instead is None:
+            path.unlink()
+        else:
+            path.write_text(instead, encoding=cs.ENCODING_UTF8)
         try:
             real(updater, walked, reparsed, committed)
         finally:
@@ -741,7 +747,13 @@ def _out_of_reach_at_stage_6(
     monkeypatch.setattr(GraphUpdater, "_read_go_ahead", out_of_reach)
 
 
-def _observe(ingestor: IngestorProtocol, repo: Path, caller: str, callee: str) -> None:
+def _observe(
+    ingestor: IngestorProtocol,
+    repo: Path,
+    caller: str,
+    callee: str,
+    callee_label: cs.NodeLabel = cs.NodeLabel.FUNCTION,
+) -> None:
     """A trace's observation that the function `caller` calls `callee` (each
     under the project), which no static pass sees, written as `cgr trace`
     ingests one."""
@@ -749,7 +761,7 @@ def _observe(ingestor: IngestorProtocol, repo: Path, caller: str, callee: str) -
     write_trace_edge(
         ingestor,
         ResolvedFrame(cs.NodeLabel.FUNCTION, f"{_PROJECT}.{caller}"),
-        ResolvedFrame(cs.NodeLabel.FUNCTION, f"{_PROJECT}.{callee}"),
+        ResolvedFrame(callee_label, f"{_PROJECT}.{callee}"),
         {
             cs.TRACE_PROP_DYNAMIC: True,
             cs.TRACE_PROP_CALL_COUNT: 2,
@@ -988,6 +1000,137 @@ class TestAFileOutOfReachAfterItsParse:
         _assert_same(
             fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
+
+    @pytest.mark.parametrize("case", ["read_without_it", "method_beside_its_type"])
+    def test_a_package_read_apart_keeps_what_the_graph_held(
+        self, case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A trace saw `q.R` call `M`, which no static pass sees, and the sync
+        # re-parses `M`'s package. Either the engine reads `p/m.go` ahead as
+        # a version without `M`, put back after (`read_without_it`), or it
+        # cannot read it, which declares `M` on the type `T` of `p/t.go`,
+        # changed too (`method_beside_its_type`): replacing `p/t.go` alone
+        # would delete `M` with `T`'s DEFINES_METHOD. Either way the sync
+        # leaves the package alone, with `M` and the observation on it, and
+        # the next sync re-parses it and carries the observation over.
+        if case == "read_without_it":
+            files = {"p/m.go": "package p\n\nfunc M() int { return 1 }\n"}
+            edits = {"p/m.go": "package p\n\n// edited\nfunc M() int { return 1 }\n"}
+            instead: str | None = "package p\n\nfunc Other() int { return 1 }\n"
+            label, callee = cs.NodeLabel.FUNCTION, "p.m.M"
+        else:
+            files = {
+                "p/t.go": "package p\n\ntype T struct{}\n",
+                "p/m.go": "package p\n\nfunc (T) M() int { return 1 }\n",
+            }
+            edits = {
+                "p/t.go": "package p\n\n// edited\ntype T struct{}\n",
+                "p/m.go": "package p\n\n// edited\nfunc (T) M() int { return 1 }\n",
+            }
+            instead = None
+            label, callee = cs.NodeLabel.METHOD, "p.t.T.M"
+        repo = _repo(
+            tmp_path / "repo",
+            {**files, "q/q.go": "package q\n\nfunc R() {}\n"},
+        )
+        observed = (f'"{_PROJECT}.q.q.R"', f'"{_PROJECT}.{callee}"')
+
+        def observations(graph: list[str]) -> list[str]:
+            return [
+                line
+                for line in graph
+                if line.startswith("E\tCALLS\t")
+                and (line.split("\t")[3], line.split("\t")[5]) == observed
+                and '"dynamic":true' in line
+            ]
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            assert any(f'"{_PROJECT}.{callee}"' in line for line in rust.graph)
+            _observe(rust.held.ingestor, repo, "q.q.R", callee, label)
+            _write(repo, edits)
+            _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go", instead=instead)
+
+            rust.run()
+
+            assert any(f'"{_PROJECT}.{callee}"' in line for line in rust.graph)
+            assert len(observations(rust.graph)) == 1
+            hashes = json.loads(
+                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert {key: hashes[key] for key in files} == dict.fromkeys(
+                files, cs.HASH_CACHE_UNREADABLE
+            )
+
+            rust.run()
+
+        carried = observations(rust.graph)
+        assert len(carried) == 1
+        fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
+        _assert_same(
+            fresh.graph, [line for line in rust.graph if line not in carried], "graph"
+        )
+
+    def test_a_route_file_read_apart_at_the_route_scan_keeps_its_endpoints(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The route scan reads app/app.go from disk after the engine read it:
+        # edited in between to serve `/other`, put back after, its bytes are
+        # not those the index was read from, so the scan writes no endpoint
+        # of them and marks the file, and the next sync writes what a fresh
+        # index does.
+        server = (
+            'package app\n\nimport "net/http"\n\n'
+            "func handle(w http.ResponseWriter, r *http.Request) {}\n\n"
+            'func Serve() {\n\thttp.HandleFunc("/inventory", handle)\n}\n'
+        )
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
+        repo = _repo(tmp_path / "repo", {"app/app.go": server})
+        path = repo / "app" / "app.go"
+        own_state = tmp_path / "rust" / "state"
+        real = GraphUpdater._emit_route_call_endpoints
+
+        def edited_meanwhile(
+            updater: GraphUpdater, only: set[str] | None = None
+        ) -> None:
+            if updater._state_dir != own_state:
+                real(updater, only)
+                return
+            text = path.read_text(encoding=cs.ENCODING_UTF8)
+            path.write_text(
+                text.replace("/inventory", "/other"), encoding=cs.ENCODING_UTF8
+            )
+            try:
+                real(updater, only)
+            finally:
+                path.write_text(text, encoding=cs.ENCODING_UTF8)
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert any("/inventory" in line for line in rust.graph)
+            _write(
+                repo, {"app/app.go": server.replace("func Serve", "// s\nfunc Serve")}
+            )
+            with monkeypatch.context() as racing:
+                racing.setattr(
+                    GraphUpdater, "_emit_route_call_endpoints", edited_meanwhile
+                )
+                rust.run()
+
+            assert not any("/other" in line for line in rust.graph)
+            hashes = json.loads(
+                (own_state / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["app/app.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
 
 
 @pytest.mark.usefixtures("go_previewed")

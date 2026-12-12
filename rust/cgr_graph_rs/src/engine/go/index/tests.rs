@@ -781,6 +781,25 @@ fn a_file_the_read_ahead_could_not_read_hands_over_nothing_and_claims_nothing() 
     assert!(!index.modules.contains_key("proj.p.gone"));
 }
 
+#[test]
+fn a_read_ahead_hands_over_the_md5_of_each_file_it_read() {
+    // The run holds it against the md5 of the bytes its change scan read,
+    // and leaves a file it read other bytes of alone.
+    let scratch = written("go-read-ahead-digests", &READ_AHEAD[..1]);
+    let read = Engine::new(1).unwrap().go_read(
+        &scratch.0,
+        &["p/t.go".to_owned(), "p/gone.go".to_owned()],
+        None,
+        None,
+        Groups::default(),
+    );
+
+    let expected = crate::engine::md5_bytes(READ_AHEAD[0].1.as_bytes());
+    assert_eq!(read.digest("p/t.go"), Some(expected.as_str()));
+    assert_eq!(read.digest("p/gone.go"), None);
+    assert_eq!(read.digest("p/never_read.go"), None);
+}
+
 /// `folded_after_reading`, but the Go files of `ahead` read under
 /// `read_root` with `read_rules`, and folded under `root` with `rules`.
 fn folded_after_reading_elsewhere(
