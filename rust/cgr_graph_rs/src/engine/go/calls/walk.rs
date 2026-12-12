@@ -2314,8 +2314,23 @@ type DeclarationSpans = Vec<(usize, Option<ScopeSpan>)>;
 /// A call site's properties, in the order Python sets them.
 pub type SiteProperties = Vec<(&'static str, Property)>;
 
+/// Each source `type_declarations_by_name` walked, by its hash: the test
+/// holding a file to one walk counts its own among the other tests'.
+#[cfg(test)]
+pub(super) static WALKED_SOURCES: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(super) fn source_key(source: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// `_go_type_declarations_by_name`.
 fn type_declarations_by_name(root: Node<'_>, source: &[u8]) -> HashMap<String, DeclarationSpans> {
+    #[cfg(test)]
+    WALKED_SOURCES.lock().unwrap().push(source_key(source));
     let mut found: HashMap<String, DeclarationSpans> = HashMap::new();
     let mut stack: Vec<(Node<'_>, Option<(usize, usize)>)> = vec![(root, None)];
     while let Some((node, block_end)) = stack.pop() {
