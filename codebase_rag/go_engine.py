@@ -56,9 +56,13 @@ compiles, as the engine does (crate_grammars.py).
 
 Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
 the engine's index, and the shared type-edge pass and the I/O group's walks
-still read Go's trees in Python. Only with a `[[string_calls]]` dispatcher
-declared does Python's call pass walk Go too, and read Go's tables back on a
-sync. With no preview nothing here runs.
+still read Go's trees in Python. The engine can already read those rows'
+properties: asked with `definition_props`, `go_index` reads each Go file for
+what pass 2 writes on its Module node and on each definition's, keyed by the
+names the fold gave them (`go_definition_props`), which nothing writes yet.
+Only with a `[[string_calls]]` dispatcher declared does Python's call pass
+walk Go too, and read Go's tables back on a sync. With no preview nothing
+here runs.
 """
 
 from __future__ import annotations
@@ -93,6 +97,7 @@ from .parsers.frontends.protocol import ImplementsPair, ResolvedCallSite
 from .parsers.go.builds import Expr, GoBuilds
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.import_processor import ImportProcessor
+from .parsers.native_trees import rules as tree_rules
 from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
@@ -100,6 +105,8 @@ from .types_defs import (
     GoCaller,
     GoCallParts,
     GoCallRow,
+    GoDefinitionFile,
+    GoDefinitionRow,
     GoFileCalls,
     GoIndexParts,
     GoLinkParts,
@@ -194,12 +201,15 @@ def go_index(
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
     held: Sequence[HeldName] = (),
+    definition_props: bool = False,
 ) -> GoEngineIndex:
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
     its path from the root; `held` the names other languages' definitions
     hold, which Go's are named around (`held_names`). The Go files it could
-    not read are named in `GoIndexParts.unreadable`. Raises `RuntimeError`
+    not read are named in `GoIndexParts.unreadable`. With
+    `definition_props`, each Go file is also read for its node rows, which
+    `go_definition_props` hands back from the index. Raises `RuntimeError`
     when the extension holds no Go engine, and `ValueError` where Python
     raises on a pattern."""
     made = engine_frame.engine()
@@ -236,6 +246,7 @@ def go_index(
             (name.qualified_name, name.natural, name.line, name.column, name.origin)
             for name in held
         ],
+        rules=tree_rules() if definition_props else None,
     )
     taken = [
         EngineDefinition(
@@ -272,6 +283,29 @@ def go_index(
         unreadable=tuple(unreadable),
     )
     return GoEngineIndex(parts, handle)
+
+
+def go_definition_props(
+    held: GoIndexHandle, paths: Sequence[str]
+) -> list[GoDefinitionFile]:
+    """Each Go file of `paths` (from the root) with the node rows the engine
+    read for it (`go_index` with `definition_props`): its Module's, its
+    definitions' in registration order and its receiver methods', each with
+    the properties pass 2 writes on that node but the file's path; none for
+    a file the index did not read. Raises `RuntimeError` when the extension
+    reads no such rows, or the index was read without asking for them."""
+    if not hasattr(held, cs.EG_RUST_GO_DEFINITION_PROPS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    return [
+        GoDefinitionFile(
+            path,
+            [
+                GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
+                for label, qualified_name, properties in rows
+            ],
+        )
+        for path, rows in held.go_definition_props(list(paths))
+    ]
 
 
 def go_package_siblings(

@@ -500,4 +500,4 @@ fn fold(closed: Closed, stack: &mut [Frame], branches: &mut HashSet<NodeDigest>,
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

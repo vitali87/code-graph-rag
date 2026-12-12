@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::builds::{decide, Expr};
 use super::extract::{GoFile, Receiver, Signature};
+use super::props::{module_row, NodeRow};
 use crate::engine::merge::registry::container_of;
 use crate::engine::merge::{Label, ProjectIndex};
 
@@ -107,6 +108,13 @@ pub struct GoIndex {
     /// They claim nothing, so their rows are missing, and the run marks
     /// them to be read again, or an unchanged hash would keep them missing.
     pub unreadable: Vec<String>,
+    /// Whether the files were read for their node properties
+    /// (`Engine::go_index_with`).
+    pub props_read: bool,
+    /// Each Go file's node rows, by its path from the root: its Module's,
+    /// its definitions' in registration order, then its receiver methods'
+    /// as stage 6 placed them.
+    pub definition_rows: BTreeMap<String, Vec<NodeRow>>,
     deferred: Vec<Deferred>,
 }
 
@@ -122,6 +130,24 @@ impl GoIndex {
     ) {
         if let Some(clause) = &go.package {
             self.packages.insert(module_qn.to_owned(), clause.clone());
+        }
+        if let Some(read) = go.props {
+            let rows = self.definition_rows.entry(path.to_owned()).or_default();
+            rows.push(module_row(
+                module_qn,
+                path,
+                read.docstring,
+                go.package.as_deref(),
+            ));
+            for (at, definition) in read.definitions {
+                if let Some(qn) = names.get(at) {
+                    rows.push(NodeRow::new(
+                        definition.label.name(),
+                        qn,
+                        definition.properties,
+                    ));
+                }
+            }
         }
         let package = package_key(path, go.package.as_deref());
         for (at, signature) in go.signatures {
@@ -305,6 +331,14 @@ pub fn place_receivers(index: &mut ProjectIndex) {
             (entry.receiver.line, entry.receiver.column),
             Some(&entry.path),
         );
+        if let Some(properties) = entry.receiver.props {
+            index
+                .go
+                .definition_rows
+                .entry(entry.path.clone())
+                .or_default()
+                .push(NodeRow::new(Label::Method.name(), &method_qn, properties));
+        }
         if !entry.receiver.callable_params.is_empty() {
             index
                 .go
