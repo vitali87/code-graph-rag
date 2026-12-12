@@ -582,6 +582,8 @@ class TestTheRunTakesTheEnginesCalls:
         assert any("\tCALLS\t" in line and "New" in line for line in rust.graph)
         assert not any("\tCALLS\t" in line and "Helper" in line for line in rust.graph)
 
+    # On a build that lists no language: Go's own lists it since step 10.
+    @pytest.mark.usefixtures("engine_lists_nothing")
     def test_without_a_preview_no_run_asks_the_engine(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, called: Calls
     ) -> None:

@@ -754,14 +754,15 @@ class TestStalenessWarning:
     def test_selections_that_resolve_alike_reparse_nothing(
         self, py_project: Path, mock_ingestor: MagicMock, warnings_sink: list[str]
     ) -> None:
-        # The control: in this build every selection resolves to Python
-        # everywhere, so switching between them is no change and must not
+        # The control: each of these resolves to Python everywhere in this
+        # build (Go is the only language the engine lists, and the project
+        # is Python), so switching between them is no change and must not
         # cost a re-parse.
         _make_updater(
             py_project, mock_ingestor, engine=parse_index_engine("auto")
         ).run()
 
-        for spec in ("python", "rust", "go=rust"):
+        for spec in ("python", "java=rust", "python,go=python"):
             updater = _make_updater(
                 py_project, mock_ingestor, engine=parse_index_engine(spec)
             )
@@ -971,15 +972,17 @@ class TestIndexEngineIsParserIdentity:
     def test_selections_that_resolve_alike_share_a_fingerprint(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The RESOLVED engines are hashed, not the setting: this build runs
-        # every language on Python whatever is asked, so no selection may
-        # force a re-parse.
-        fingerprints = set()
-        for spec in ("auto", "python", "rust", "go=rust"):
-            monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
-            fingerprints.add(compute_parser_fingerprint())
-            fingerprints.add(compute_parser_fingerprint(engines=_engines(spec)))
-        assert len(fingerprints) == 1, fingerprints
+        # The RESOLVED engines are hashed, not the setting: two settings that
+        # resolve alike force no re-parse. This build lists Go alone, so
+        # asking for Java on Rust is asking for nothing, and `rust` is
+        # `go=rust`.
+        for alike in (("auto", "python", "java=rust"), ("rust", "go=rust")):
+            fingerprints = set()
+            for spec in alike:
+                monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
+                fingerprints.add(compute_parser_fingerprint())
+                fingerprints.add(compute_parser_fingerprint(engines=_engines(spec)))
+            assert len(fingerprints) == 1, (alike, fingerprints)
 
     def test_changes_when_a_language_resolves_to_another_engine(
         self, go_on_rust: None

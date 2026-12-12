@@ -446,6 +446,8 @@ class TestTheRunTakesTheEnginesAnswers:
         assert not [line for line in lines if "store.item.New" in line]
         assert any("store.item.Item" in line for line in lines)
 
+    # On a build that lists no language: Go's own lists it since step 10.
+    @pytest.mark.usefixtures("engine_lists_nothing")
     def test_without_a_preview_no_run_asks_the_engine(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handed_back: HandBacks
     ) -> None:
