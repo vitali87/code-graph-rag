@@ -2241,10 +2241,11 @@ class GraphUpdater:
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
         self._go_index_unreadable: frozenset[str] = frozenset()
-        # The Go files pass 2 re-parsed while their rows are the engine's, in
-        # the order it did, each with the md5 of the bytes it parsed: the
-        # engine writes their rows at stage 6, in place of those `_go_rows`
-        # held back (go_engine.py). Set per run.
+        # The Go files pass 2 re-parsed, or registered from the engine's read
+        # (`_register_go_slot`), while their rows are the engine's, in the
+        # order it did, each with the md5 of the bytes the run read of it:
+        # the engine writes their rows at stage 6, in place of those
+        # `_go_rows` held back (go_engine.py). Set per run.
         self._go_rows_files: list[tuple[Path, str | None]] = []
         # The definitions whose rows the engine wrote, `(label, qn)`, whose
         # deferred containment Python resolves at the end of stage 6 and the
