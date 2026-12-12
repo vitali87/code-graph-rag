@@ -683,6 +683,33 @@ class GoFactsGate:
         self._held = []
 
 
+def _written_nodes(
+    found: Sequence[GoDefinitionRows], labels: Collection[str]
+) -> frozenset[tuple[str, str]]:
+    return frozenset(
+        (row.label, row.qualified_name)
+        for rows in found
+        for row in rows.nodes
+        if row.label in labels
+    )
+
+
+def engine_definitions(
+    found: Sequence[GoDefinitionRows],
+) -> frozenset[tuple[str, str]]:
+    """Each Module and definition the engine's rows of `found` write,
+    `(label, qualified name)`."""
+    return _written_nodes(found, cs.GO_ENGINE_DEFINITION_LABELS)
+
+
+def engine_members(
+    found: Sequence[GoDefinitionRows],
+) -> frozenset[tuple[str, str]]:
+    """Each parameter and field the engine's rows of `found` write, when the
+    capture groups asked for them, `(label, qualified name)`."""
+    return _written_nodes(found, cs.GO_ENGINE_MEMBER_LABELS)
+
+
 def write_definition_rows(
     found: Sequence[GoDefinitionRows],
     file_props: Mapping[str, GoFileProps],
@@ -848,18 +875,49 @@ class GoRowsGate(FilteringIngestor):
         their path from the root, and of the definitions of `written`,
         `(label, qualified name)`, their parameters' and fields' among them
         when it wrote those (`members`, `HeldGoRows.replaces`). With neither
-        files nor definitions, all of it."""
+        files nor definitions, all of it. A write that raises stops none of
+        the rest, as pass 2 went on to its next file when one of its writes
+        raised: the first error is raised once every row was tried."""
         batches, self._batches = self._batches, []
+        first: Exception | None = None
         for batch in batches:
             for row in batch.rows:
                 if batch.replaces(row, files, written, members):
                     continue
-                if isinstance(row, _HeldNode):
-                    super().ensure_node_batch(row.label, row.properties)
-                else:
-                    super().ensure_relationship_batch(
-                        row.start, row.rel_type, row.end, *row.args, **row.kwargs
+                try:
+                    if isinstance(row, _HeldNode):
+                        super().ensure_node_batch(row.label, row.properties)
+                    else:
+                        super().ensure_relationship_batch(
+                            row.start, row.rel_type, row.end, *row.args, **row.kwargs
+                        )
+                except Exception as exc:  # noqa: BLE001 - raised below, once all rows were tried
+                    first = first or exc
+        if first is not None:
+            raise first
+
+    def held_definitions(
+        self,
+        files: Collection[str],
+        labels: Collection[str] = cs.GO_ENGINE_DEFINITION_LABELS,
+    ) -> frozenset[tuple[str, str]]:
+        """Each definition and Module what is held writes for the Go files of
+        `files` (by their path from the root), and each node of the other
+        `labels` (its parameters and fields), `(label, qualified name)`: in
+        their own pass 2's rows, and the receiver methods' rows of theirs."""
+        found: set[tuple[str, str]] = set()
+        for batch in self._batches:
+            for row in batch.rows:
+                if not (isinstance(row, _HeldNode) and row.label in labels):
+                    continue
+                path = batch.path
+                if path is None:
+                    path = row.properties.get(cs.KEY_PATH)
+                if path in files:
+                    found.add(
+                        (row.label, str(row.properties.get(cs.KEY_QUALIFIED_NAME)))
                     )
+        return frozenset(found)
 
     def discard(self) -> None:
         """Forget what an earlier run or re-ingest held and never released."""

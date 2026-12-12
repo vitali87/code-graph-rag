@@ -56,6 +56,7 @@ from codebase_rag.tests.test_go_engine_incremental import (
 from codebase_rag.tests.test_go_engine_index import CORNERS, _write
 from codebase_rag.types_defs import (
     DeferredImportEdge,
+    GoDefinitionRows,
     PendingTypeFact,
     PropertyDict,
     PropertyValue,
@@ -762,6 +763,40 @@ class TestTheRunTakesTheEnginesFacts:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             _assert_same(python.graph, rust.graph, "graph")
             assert any(f'"{_PROJECT}.p.a.G.0"' in line for line in rust.graph)
+
+    def test_where_the_engines_members_are_not_pass_2s_the_run_keeps_pythons_own(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
+    ) -> None:
+        # The run falls back to pass 2's rows for every Go file when the
+        # engine's parameters or fields are not those pass 2 wrote, as when
+        # its definitions are not: and then to pass 2's facts with them.
+        real = go_engine.engine_members
+
+        def one_more(found: Sequence[GoDefinitionRows]) -> frozenset[tuple[str, str]]:
+            return real(found) | {(cs.NodeLabel.PARAMETER, f"{_PROJECT}.p.a.F.9")}
+
+        def refused(
+            held: engine_frame.GoIndexHandle, paths: Sequence[str]
+        ) -> list[go_engine.GoDefinitionFacts]:
+            raise AssertionError("asked the engine for Go's facts")
+
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: _MEMBERS)
+        monkeypatch.setattr(go_engine, "engine_members", one_more)
+        monkeypatch.setattr(go_engine, "go_definition_facts", refused)
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/a.go": "package p\n\nfunc F(a T) T { return a }\n",
+                "p/b.go": "package p\n\ntype T struct{ X int }\n",
+            },
+        )
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+
+            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
+            _assert_same(python.graph, rust.graph, "graph")
+        assert any(f'"{_PROJECT}.p.a.F.0"' in line for line in rust.graph)
 
     def test_a_run_stopped_before_the_engines_keeps_pythons_own(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
