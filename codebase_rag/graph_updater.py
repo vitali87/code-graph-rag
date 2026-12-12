@@ -12,7 +12,15 @@ import stat
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -146,7 +154,12 @@ from .parsers.java_lombok import (
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
 from .parsers.lean import utils as lean_utils
-from .parsers.notebook import NotebookSkipped, is_notebook_path, read_notebook
+from .parsers.notebook import (
+    NotebookSkipped,
+    NotebookSource,
+    is_notebook_path,
+    read_notebook,
+)
 from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
@@ -2145,6 +2158,12 @@ class GraphUpdater:
         # and evicts on large repos, so Pass 3 must iterate this full list (not
         # the cache) and re-parse evicted files, or their calls are dropped.
         self._parsed_files: list[tuple[Path, cs.SupportedLanguage]] = []
+        # What the notebook reader made of each notebook a run's module-name
+        # plan read before pass 2, with the bytes it read, for
+        # `_process_notebook` to take instead of reading them again.
+        self._notebooks_read: dict[
+            Path, tuple[bytes, NotebookSource | NotebookSkipped]
+        ] = {}
         # Per run: files of a supported language whose grammar is not
         # installed, reported once the run has seen every file (#2905).
         self._missing_grammar_files: Counter[cs.SupportedLanguage] = Counter()
@@ -9962,9 +9981,10 @@ class GraphUpdater:
             (*reindexed_keys, *deleted_before_parse, *added_keys),
         )
 
-        # The frame's module-name plan is compared on a run whose map starts
-        # empty: one that reloaded Module rows from the graph, or kept an
-        # earlier run's, also holds names no file of this run claimed
+        # Whether the module map starts empty: one that reloaded Module rows
+        # from the graph, or kept an earlier run's, also holds names no file
+        # of this run claimed, so it is compared with the frame's module-name
+        # plan only through the plan pass 2 names by, if the run has one
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
         # What the files the run leaves alone keep: a fresh index registers
@@ -9973,16 +9993,22 @@ class GraphUpdater:
         # moves with the run re-parses with it (name_partners.py), and then
         # holds nothing here.
         self.function_registry.hold_unparsed(partners.held(self._reparsed_file_keys))
+        plan = self._plan_module_names(
+            eligible_files, scan.changed_entries, modules_fresh=modules_fresh
+        )
         # Before the first file: a run stopped inside the loop writes the rows
         # of the Go files it registered on its way out, from this plan.
         self._go_engine_files = eligible_files if self._go_on_the_engine() else None
-        with Progress(
-            SpinnerColumn(),
-            TextColumn(ls.PROGRESS_INDEXING_LABEL),
-            TextColumn("[progress.description]{task.description}"),
-            transient=True,
-            disable=not sys.stderr.isatty(),
-        ) as progress:
+        with (
+            self._modules_named_by(plan),
+            Progress(
+                SpinnerColumn(),
+                TextColumn(ls.PROGRESS_INDEXING_LABEL),
+                TextColumn("[progress.description]{task.description}"),
+                transient=True,
+                disable=not sys.stderr.isatty(),
+            ) as progress,
+        ):
             task = progress.add_task("", total=len(eligible_files))
             _advance_past_settled(progress, task, scan)
 
@@ -10024,6 +10050,7 @@ class GraphUpdater:
         self._compare_module_plan(
             eligible_files,
             scan.changed_entries,
+            plan,
             modules_fresh=modules_fresh,
             completed=first_failure is None,
         )
@@ -10281,56 +10308,181 @@ class GraphUpdater:
         self._pending_cache_observed_at = chosen.stamp
         return reconciled_eligible
 
-    def _compare_module_plan(
+    def _plan_module_names(
         self,
         eligible_files: list[tuple[Path, str]],
         parsed: Sequence[tuple[Path, str, bool, bytes]],
         *,
         modules_fresh: bool,
-        completed: bool,
-    ) -> None:
-        """Compare the frame's module-name plan with the module map pass 2
-        just filled from `parsed` (engine_frame.py), when it is compared.
+    ) -> engine_frame.ModulePlan | None:
+        """The frame's module-name plan pass 2 names this run's modules by,
+        or None for Python's naming alone (docs/reports/PHASE3_GO.md,
+        section 4).
 
-        The frame's summaries are the files the map's names are claimed by:
-        each one `_route` sends to a tree-sitter grammar, and each notebook
-        the notebook reader took as Python, which only reading it tells,
-        each at its place in the order the run parses them: the plan's,
-        after any file outside it, as a single-file run parses the files it
-        queued beside its target first. The map is Python's either way.
-        Only a run whose map started empty (`modules_fresh`) and in which no
-        file failed (`completed`) is compared.
+        A run whose selection puts a language on Rust names every module,
+        of every language, by the plan: Go's are named by Rust's merge then,
+        and a claim crosses languages (a same-stem file of another family
+        makes both keep their extensions, #2586), so one plan for every
+        file leaves no two answers to agree. A run with every language on
+        Python keeps Python's naming throughout, so `go=python` is the whole
+        way back.
+
+        A run whose map starts empty plans the files it parses, as a fresh
+        index does. One whose map holds names already, a sync that seeded
+        it from the graph or a reused updater's run, plans every walked file
+        that claims a module, one it cannot read included, as that file
+        keeps its subtree and its name (#2232), so each file it parses gets
+        a fresh index's name; Python's naming beside it names that file
+        against the names the files it leaves alone hold, and a difference
+        between the two is an incremental run naming a file otherwise than a
+        fresh index would, which `_compare_module_plan` reports. A
+        single-file run walks its target alone, so the Go engine reads no
+        index for it either (`_go_on_the_engine`), and keeps Python's
+        naming, as `reingest` does.
+
+        The plan is made before any file is parsed, so each notebook the
+        run parses is read here to tell whether it claims a module
+        (`_notebook_claims_module`); one it leaves alone claims one when the
+        map holds one for it, which the graph does only for a notebook its
+        last parse read as Python.
         """
-        if not (modules_fresh and completed) or not engine_frame.modules_compared():
-            return
+        if not (self.rust_languages and parsed) or self._single_file is not None:
+            return None
+        read = {key: data for _path, key, _new, data in parsed}
+        files = [(path, key) for path, key, _new, _data in parsed]
+        kept: set[str] = set()
+        if not modules_fresh:
+            walked = {key for _path, key in eligible_files}
+            files = [
+                *((path, key) for path, key in files if key not in walked),
+                *eligible_files,
+            ]
+            kept = {
+                cached_relative_path(path, self.repo_path).as_posix()
+                for path in self.factory.definition_processor.module_qn_to_file_path.values()
+                if is_notebook_path(path)
+            }
+
+        def claims_notebook(path: Path, key: str) -> bool:
+            if key in read:
+                return self._notebook_claims_module(path, read[key])
+            return key in kept
+
+        return engine_frame.module_plan_for_run(
+            self.repo_path,
+            self.project_name,
+            self._module_claims(eligible_files, files, claims_notebook),
+            self.exclude_paths,
+            self.unignore_paths,
+            None if modules_fresh else read.keys(),
+        )
+
+    def _notebook_claims_module(self, filepath: Path, data: bytes) -> bool:
+        """Whether pass 2 will parse the notebook at `filepath`, read as
+        `data`, as Python, and so name a module for it: what the notebook
+        reader makes of it, which `_process_notebook` takes from here rather
+        than reading the notebook again."""
+        if cs.SupportedLanguage.PYTHON not in self.parsers:
+            return False
+        notebook = read_notebook(data)
+        self._notebooks_read[filepath] = (data, notebook)
+        return not isinstance(notebook, NotebookSkipped)
+
+    @contextmanager
+    def _modules_named_by(
+        self, plan: engine_frame.ModulePlan | None
+    ) -> Generator[None]:
+        """Pass 2 inside the block names its modules by `plan`, or by
+        Python's naming alone when it is None, and every later parse by
+        Python's naming again, however the block ends."""
+        definitions = self.factory.definition_processor
+        definitions.module_plan = plan
+        try:
+            yield
+        finally:
+            definitions.module_plan = None
+            self._notebooks_read.clear()
+
+    def _module_claims(
+        self,
+        eligible_files: list[tuple[Path, str]],
+        files: Sequence[tuple[Path, str]],
+        claims_notebook: Callable[[Path, str], bool],
+    ) -> list[engine_frame.ModuleClaim]:
+        """The files of `files` that claim a module name, as the frame's
+        summaries carry them: each one `_route` sends to a tree-sitter
+        grammar, and each notebook the notebook reader takes as Python
+        (`claims_notebook`, given its path and its path from the root),
+        which only reading it tells, each at its place in the order the run
+        parses them: the walk's, after any file outside it, as a single-file
+        run parses the files it queued beside its target first."""
         planned = {key: index for index, (_path, key) in enumerate(eligible_files)}
-        outside = [key for _fp, key, _new, _b in parsed if key not in planned]
+        outside = [key for _path, key in files if key not in planned]
         order = {key: index for index, key in enumerate(outside)}
         order.update((key, len(outside) + index) for key, index in planned.items())
-        notebooks = {
-            path for path, _language in self._parsed_files if is_notebook_path(path)
-        }
         claims: list[engine_frame.ModuleClaim] = []
-        for filepath, key, _new, _bytes in parsed:
+        for filepath, key in files:
             index = order[key]
             match self._route(filepath):
                 case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                     language is not None
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
-                case FileRoute(tier=cs.FileTier.NOTEBOOK) if filepath in notebooks:
+                case FileRoute(tier=cs.FileTier.NOTEBOOK) if claims_notebook(
+                    filepath, key
+                ):
                     claims.append(
                         engine_frame.ModuleClaim(
                             index, key, cs.SupportedLanguage.PYTHON
                         )
                     )
+        return claims
+
+    def _compare_module_plan(
+        self,
+        eligible_files: list[tuple[Path, str]],
+        parsed: Sequence[tuple[Path, str, bool, bytes]],
+        plan: engine_frame.ModulePlan | None,
+        *,
+        modules_fresh: bool,
+        completed: bool,
+    ) -> None:
+        """Compare the frame's module-name plan with the names pass 2 just
+        gave `parsed` (engine_frame.py), when they are compared.
+
+        A run that named its modules by the plan (`plan`) compares the
+        plan's names for the files it parsed with the names Python's naming
+        gave them beside it, a sync's too. A run with no plan compares only
+        when its map started empty (`modules_fresh`): the plan for the files
+        whose names fill the map (`_module_claims`, with the notebooks pass
+        2 took as Python) with the map, which is Python's; a map that held
+        names already holds some no file of the run claimed. A run in which
+        a file failed (`completed`) is not compared.
+        """
+        if not completed:
+            return
+        if plan is not None:
+            claims, python = plan.claims, plan.python
+        elif modules_fresh and engine_frame.modules_compared():
+            notebooks = {
+                path for path, _language in self._parsed_files if is_notebook_path(path)
+            }
+            claims = self._module_claims(
+                eligible_files,
+                [(path, key) for path, key, _new, _data in parsed],
+                lambda path, _key: path in notebooks,
+            )
+            python = self.factory.definition_processor.module_qn_to_file_path
+        else:
+            return
         engine_frame.modules_for_run(
             self.repo_path,
             self.project_name,
             claims,
             self.exclude_paths,
             self.unignore_paths,
-            self.factory.definition_processor.module_qn_to_file_path,
+            python,
+            plan,
         )
 
     def _flux_siblings(
@@ -11558,8 +11710,12 @@ class GraphUpdater:
         """
         if cs.SupportedLanguage.PYTHON not in self.parsers:
             return
-        notebook = read_notebook(
-            _read_bytes(filepath) if file_bytes is None else file_bytes
+        data = _read_bytes(filepath) if file_bytes is None else file_bytes
+        # Read already, on a run whose module-name plan had to know whether
+        # it claims a module (`_notebook_claims_module`).
+        read = self._notebooks_read.pop(filepath, None)
+        notebook = (
+            read[1] if read is not None and read[0] == data else read_notebook(data)
         )
         rel = cached_relative_path(filepath, self.repo_path).as_posix()
         if isinstance(notebook, NotebookSkipped):
