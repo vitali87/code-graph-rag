@@ -720,6 +720,56 @@ class TestNamingByThePlan:
         assert "this run uses Python's" in differs[0]
         assert _module_qns(updater) == ["proj.a", "proj.b.skewed", "proj.c"]
 
+    def test_a_frame_that_raises_planning_leaves_python_s_names_and_one_warning(
+        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+
+        def raising(*_args: object) -> None:
+            asked.append("plan")
+            raise ValueError("refused")
+
+        monkeypatch.setattr(engine_frame, "frame_module_plan", raising)
+        _skew(monkeypatch, "b.py")
+        updater = _updater(
+            _tree(tmp_path / "repo", ["a.py", "b.py"]), index_engine=GO_ON_RUST
+        )
+
+        warned = _warnings(updater.run)
+
+        # Asked once, before pass 2; the comparison reports what it raised.
+        assert asked == ["plan"]
+        assert sum("raised\trefused" in line for line in warned) == 1
+        assert _module_qns(updater) == ["proj.a", "proj.b.skewed"]
+
+    def test_an_interrupt_while_planning_stops_the_run(
+        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def interrupted(*_args: object) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(engine_frame, "frame_module_plan", interrupted)
+        updater = _updater(_tree(tmp_path / "repo", ["a.py"]), index_engine=GO_ON_RUST)
+
+        with pytest.raises(KeyboardInterrupt):
+            updater.run()
+
+        assert updater.factory.definition_processor.module_plan is None
+
+    def test_an_extension_from_before_the_merge_keeps_python_s_naming(
+        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(engine_frame, "frame_module_plan", lambda *_args: None)
+        _skew(monkeypatch, "b.py")
+        updater = _updater(
+            _tree(tmp_path / "repo", ["a.py", "b.py"]), index_engine=GO_ON_RUST
+        )
+
+        warned = _warnings(updater.run)
+
+        assert not [line for line in warned if "module names" in line]
+        assert _module_qns(updater) == ["proj.a", "proj.b.skewed"]
+
     def test_a_run_with_every_language_on_python_makes_no_plan(
         self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
