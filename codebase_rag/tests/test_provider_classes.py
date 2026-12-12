@@ -435,6 +435,7 @@ class TestMiniMaxProvider:
     @pytest.mark.parametrize(
         ("model_id", "context_window"),
         [
+            ("MiniMax-M4", 1_000_000),
             ("MiniMax-M3.1-Flash", 1_000_000),
             ("MiniMax-M3", 1_000_000),
             ("MiniMax-M2.7", 204_800),
