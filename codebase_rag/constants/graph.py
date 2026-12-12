@@ -2,6 +2,8 @@
 
 from enum import StrEnum
 
+from .languages import SupportedLanguage
+
 KEY_NODES = "nodes"
 KEY_RELATIONSHIPS = "relationships"
 KEY_NODE_ID = "node_id"
@@ -552,6 +554,18 @@ class RelationshipType(StrEnum):
     # DEFINES / DEFINES_METHOD, because a module DEFINES its constants;
     # HAS_FIELD reads from the owner's side because a field is part of it.
     DEFINES_CONSTANT = "DEFINES_CONSTANT"
+
+
+# The relationships out of a language's files that its link writes again on
+# every run, from every file's declarations, unchanged ones included, so an
+# incremental run restores none it captured: restored, one an edit took away
+# stayed beside the link's (docs/reports/PHASE3_GO.md, section 4). Go's
+# implicit interfaces and the overrides they join (issue #2483).
+RELINKED_EVERY_RUN: dict[SupportedLanguage, frozenset[RelationshipType]] = {
+    SupportedLanguage.GO: frozenset(
+        {RelationshipType.IMPLEMENTS, RelationshipType.OVERRIDES}
+    ),
+}
 
 
 class CaptureGroup(StrEnum):
@@ -1513,13 +1527,15 @@ CYPHER_FOREIGN_MEMBER_PATHS = (
 # $paths, such as the type a Go method in methods.go hangs off in types.go.
 # The re-parse delete of methods.go cannot reach those nodes, so its stale
 # methods and their edges go only with their owner's re-parse (issue #3781).
+# Each row names the file at $paths too, as the Go engine's rule takes a pair
+# per member file (go_engine.py).
 CYPHER_MEMBER_OWNER_PATHS = (
     "MATCH (c) WHERE c.path IN $paths "
     f"MATCH (m:Module)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
     "WHERE m.path IS NOT NULL AND NOT m.path IN $paths "
     "AND (m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
-    "RETURN DISTINCT m.path AS path"
+    "RETURN DISTINCT c.path AS member_path, m.path AS path"
 )
 # Every definition's qualified name and file: the names a sync's re-parsed
 # files must meet as a fresh index meets them, and the files whose names
@@ -1942,6 +1958,7 @@ CYPHER_PARAM_PATHS = "paths"
 CYPHER_PARAM_MODULE_NAMES = "module_names"
 CYPHER_PARAM_TARGET_PREFIXES = "target_prefixes"
 KEY_CALLER_PATH = "caller_path"
+KEY_MEMBER_PATH = "member_path"
 KEY_CALLER_LABEL = "caller_label"
 KEY_CALLER_QN = "caller_qn"
 KEY_REL = "rel"

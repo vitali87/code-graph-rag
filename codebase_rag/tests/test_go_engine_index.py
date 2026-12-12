@@ -446,6 +446,8 @@ class TestTheRunTakesTheEnginesAnswers:
         assert not [line for line in lines if "store.item.New" in line]
         assert any("store.item.Item" in line for line in lines)
 
+    # On a build that lists no language: Go's own lists it since step 10.
+    @pytest.mark.usefixtures("engine_lists_nothing")
     def test_without_a_preview_no_run_asks_the_engine(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handed_back: HandBacks
     ) -> None:
@@ -456,11 +458,12 @@ class TestTheRunTakesTheEnginesAnswers:
 
         assert handed_back.made == []
 
-    def test_an_incremental_run_keeps_pythons_answers(
+    def test_an_incremental_run_takes_the_engines_answers_too(
         self, tmp_path: Path, handed_back: HandBacks
     ) -> None:
-        # Its registries hold what Python read back from the graph, which
-        # the engine's own change detection replaces (step 8).
+        # The engine reads every walked Go file on a sync as on a full build,
+        # and its index replaces what Python registered and would have read
+        # back (step 8; test_go_engine_incremental.py).
         repo = _write(tmp_path / "repo", CORNERS["receivers"])
         parsers, queries = load_parsers()
         if L.GO not in parsers:
@@ -482,7 +485,7 @@ class TestTheRunTakesTheEnginesAnswers:
             )
             updater.run()
 
-        assert len(handed_back.of(updater)) == 1
+        assert len(handed_back.of(updater)) == 2
 
 
 def _engine_index(repo: Path, threads: int) -> go_engine.GoIndexParts:

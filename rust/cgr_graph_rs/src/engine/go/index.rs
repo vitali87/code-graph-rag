@@ -102,6 +102,11 @@ pub struct GoIndex {
     pub interfaces: Vec<(String, InterfaceDecl)>,
     /// Each Go file's build constraint, by its path from the root.
     pub builds: BTreeMap<String, Expr>,
+    /// The run's Go files that could not be read when the index was read
+    /// (`Engine::go_index`), by their path from the root, in walk order.
+    /// They claim nothing, so their rows are missing, and the run marks
+    /// them to be read again, or an unchanged hash would keep them missing.
+    pub unreadable: Vec<String>,
     deferred: Vec<Deferred>,
 }
 

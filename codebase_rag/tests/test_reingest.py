@@ -921,7 +921,9 @@ def test_reingest_keeps_the_hash_cache_current(fixture_root: Path) -> None:
 @pytest.mark.parametrize(
     ("filename", "expected", "not_expected"),
     [
-        (
+        # Python's path for Go: on the Rust engine a re-ingest reads none of
+        # Go's tables back (test_go_engine_incremental.py).
+        pytest.param(
             "svc.go",
             [
                 "_run_go_frontend",
@@ -930,6 +932,7 @@ def test_reingest_keeps_the_hash_cache_current(fixture_root: Path) -> None:
                 "_join_go_implements",
             ],
             ["_run_csharp_frontend", "_run_java_frontend"],
+            marks=pytest.mark.index_engine("go=python"),
         ),
         (
             "Svc.cs",

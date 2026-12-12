@@ -1,0 +1,1170 @@
+"""Go's incremental runs and the watcher on the Rust engine against Python's.
+
+docs/reports/PHASE3_GO.md, section 10 (step 8). Under a preview that puts Go
+on Rust, a sync and a re-ingest take Go's index, link and calls from the
+engine as a full build does. The engine reads every walked Go file on every
+run, so nothing of Go is read back from the graph, and it writes rows for
+the re-parsed files alone; the files a sync re-parses beside the Go files it
+re-parses or deletes come from the engine's same-folder rule, which the file
+plan names as dependents: a changed file's whole folder, and the method
+owners the graph pairs with an unchanged one (issue #3781). These tests
+index a repository on each engine, edit it and sync (or re-ingest) both,
+and compare the file plans, the project indexes and the stored graphs line
+for line, and the engine's sync with a fresh index of the edited repository:
+an edited method beside its receiver's type, an edited type, a deleted, a
+new and a moved file, build variants, `_test` packages, an interface that
+gains a method, an edit in another language, callers across packages, an
+unchanged methods file and an unchanged types file, #3812's two Go sync
+fixes, a Go file named after an unchanged notebook, the type checker on, a
+re-ingest on a fresh updater and on the watcher's, and every thread count.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import shutil
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag import engine_frame, go_engine, graph_updater, index_engine
+from codebase_rag.canonical_graph import canonical, difference
+from codebase_rag.capture import ALL_ENABLED, CaptureSelection
+from codebase_rag.config import settings
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.index_engine import parse_index_engine
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.go_frontend import go_frontend_available
+from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
+from codebase_rag.services import IngestorProtocol
+from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
+from codebase_rag.tests.test_go_engine_index import _embedded_graph
+from codebase_rag.types_defs import GoCallParts, ResultRow
+
+L = cs.SupportedLanguage
+_PROJECT = "demo"
+_FILES = "files.txt"
+_INDEX = "index.txt"
+_SHOWN = 20
+_MODULE = "module example.com/m\n\ngo 1.22\n"
+
+# Each corner: the repository's files, then the edit (None deletes a file).
+type Corner = tuple[dict[str, str], dict[str, str | None]]
+
+_TYPE = "package p\n\ntype T struct{ n int }\n\nfunc New() *T { return &T{} }\n"
+_METHODS = (
+    "package p\n\nfunc (t *T) M() int { return t.n }\n\n"
+    "func (t *T) N() int { return t.M() }\n"
+)
+_IFACE = (
+    "package p\n\ntype I interface {\n\tM() int\n}\n\n"
+    "func Use(i I) int { return i.M() }\n"
+)
+_CALLER = (
+    'package q\n\nimport "example.com/m/p"\n\n'
+    "func Q() int {\n\tt := p.New()\n\treturn t.N() + p.Use(t)\n}\n"
+)
+_PACKAGE = {"p/t.go": _TYPE, "p/m.go": _METHODS, "p/i.go": _IFACE, "q/q.go": _CALLER}
+# A package no edit reaches, whose files a sync does not re-parse; its type
+# implements `p.I` until an edit gives `I` a method it lacks.
+_UNTOUCHED = {
+    "z/z.go": "package z\n\ntype Z struct{}\n\nfunc (Z) M() int { return 3 }\n\n"
+    "func NewZ() Z { return Z{} }\n"
+}
+
+# A package whose files pair only through their types and methods: Box is
+# in box.go and its Grow in box_extra.go, Tag and Label are both in tag.go,
+# and other.go stands alone. util/util.go, which each such corner edits,
+# re-parses one of the pair as its caller (issue #3781).
+_UTIL = "package util\n\nfunc Double(n int) int { return n * 2 }\n"
+_UTIL_EDITED = {"util/util.go": _UTIL.replace("n * 2", "n + n")}
+_BOX = {
+    "util/util.go": _UTIL,
+    "box/box.go": "package box\n\ntype Box struct{ n int }\n",
+    "box/box_extra.go": (
+        'package box\n\nimport "example.com/m/util"\n\n'
+        "func (b *Box) Grow() int { return util.Double(b.n) }\n"
+    ),
+    "box/tag.go": (
+        'package box\n\ntype Tag struct{}\n\nfunc (t Tag) Label() string { return "t" }\n'
+    ),
+    "box/other.go": "package box\n\nfunc Other() int { return 1 }\n",
+}
+# The same package with the caller of util on the type's side.
+_BOX_TYPE_CALLS = {
+    **_BOX,
+    "box/box.go": (
+        'package box\n\nimport "example.com/m/util"\n\n'
+        "type Box struct{ n int }\n\n"
+        "func (b *Box) Size() int { return util.Double(b.n) }\n"
+    ),
+    "box/box_extra.go": "package box\n\nfunc (b *Box) Grow() int { return b.n }\n",
+}
+# Two corners of #3812's Go sync fixes. A chain through an interface
+# method's result: parsing records none for `CallInstruction.Common`, so a
+# fresh index leaves `i.Common().StaticCallee()` unresolved, and Python's
+# sync read one back for the unchanged ssa.go. And a chain through a result
+# whose type an unchanged file's import names: `pgf.Cursor()` returns
+# `inspector.Cursor`, read in parsego/file.go's import map, which Python's
+# sync did not restore. Each edit re-parses only the caller, beside util.
+_LOG = {"util/util.go": "package util\n\nfunc Log() {}\n"}
+_LOG_EDITED = {"util/util.go": _LOG["util/util.go"] + "// edited\n"}
+_INTERFACE_CHAIN = {
+    **_LOG,
+    "ssa/ssa.go": (
+        "package ssa\n\ntype CallCommon struct{}\n\n"
+        "func (c *CallCommon) StaticCallee() int { return 1 }\n\n"
+        "type CallInstruction interface {\n\tCommon() *CallCommon\n}\n"
+    ),
+    "app/app.go": (
+        'package app\n\nimport (\n\t"example.com/m/ssa"\n\t"example.com/m/util"\n)\n\n'
+        "func run(i ssa.CallInstruction) int {\n\tutil.Log()\n"
+        "\treturn i.Common().StaticCallee()\n}\n"
+    ),
+}
+_IMPORTED_RESULT = {
+    **_LOG,
+    "inspector/cursor.go": (
+        "package inspector\n\ntype Cursor struct{ n int }\n\n"
+        "func (c Cursor) Preorder(types ...int) int { return c.n }\n"
+    ),
+    "parsego/file.go": (
+        'package parsego\n\nimport "example.com/m/inspector"\n\n'
+        "type File struct{ cursor inspector.Cursor }\n\n"
+        "func (pgf *File) Cursor() inspector.Cursor { return pgf.cursor }\n"
+    ),
+    "server/helper.go": (
+        'package server\n\nimport "example.com/m/inspector"\n\n'
+        "func first() inspector.Cursor { return inspector.Cursor{} }\n"
+    ),
+    "server/link.go": (
+        "package server\n\nimport (\n"
+        '\t"example.com/m/parsego"\n\t"example.com/m/util"\n)\n\n'
+        "func links(pgf *parsego.File) int {\n\tutil.Log()\n"
+        "\treturn pgf.Cursor().Preorder(1) + first().Preorder(2)\n}\n"
+    ),
+}
+
+# A call chain across three packages, `q.Q -> box.F -> util.Log`.
+_CALLER_CHAIN = {
+    **_LOG,
+    "box/box.go": (
+        'package box\n\nimport "example.com/m/util"\n\nfunc F() {\n\tutil.Log()\n}\n'
+    ),
+    "q/q.go": 'package q\n\nimport "example.com/m/box"\n\nfunc Q() {\n\tbox.F()\n}\n',
+}
+
+
+def _notebook(language: str, source: str) -> str:
+    return json.dumps(
+        {
+            "cells": [
+                {
+                    "cell_type": "code",
+                    "metadata": {},
+                    "source": [source],
+                    "outputs": [],
+                    "execution_count": None,
+                }
+            ],
+            "metadata": {
+                "kernelspec": {"language": language, "name": language.lower()},
+                "language_info": {"name": language},
+            },
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+    )
+
+
+# A Go file named after a notebook beside it: a Python notebook claims its
+# module before the Go file, one of another language claims none (#3944
+# review). Each edit re-parses only the Go file.
+_NOTEBOOK_GO = "package m\n\nfunc Plot() int { return 1 }\n"
+_NOTEBOOK_GO_EDITED = {"analysis.ipynb.go": _NOTEBOOK_GO + "\n// edited\n"}
+
+# A dispatcher `.cgr.toml` declares; no corner calls it, so it changes no
+# edge, only which pass walks Go's calls.
+_STRING_CALLS = '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
+
+SYNC_CORNERS: dict[str, Corner] = {
+    "method_beside_its_type": (
+        _PACKAGE,
+        {
+            "p/m.go": (
+                "package p\n\nfunc (t *T) M() int { return t.n + 1 }\n\n"
+                "func (t *T) N() int { return t.M() * 2 }\n\n"
+                "func (t T) V() {}\n"
+            )
+        },
+    ),
+    "type_edited": (
+        _PACKAGE,
+        {"p/t.go": _TYPE + "\ntype U struct{ T }\n\nfunc (u U) M() int { return 0 }\n"},
+    ),
+    "deleted_file": (_PACKAGE, {"p/m.go": None}),
+    "new_file": (
+        _PACKAGE,
+        {
+            "p/x.go": (
+                "package p\n\ntype W struct{}\n\nfunc (W) M() int { return 2 }\n\n"
+                "func (t *T) X() *W { return &W{} }\n"
+            ),
+            "q/r.go": (
+                'package q\n\nimport "example.com/m/p"\n\n'
+                "func R() int { return p.New().X().M() }\n"
+            ),
+        },
+    ),
+    "moved_file": (
+        {**_PACKAGE, "p/x.go": "package p\n\nfunc Helper() int { return 1 }\n"},
+        {
+            "p/x.go": None,
+            "q/x.go": "package q\n\nfunc Helper() int { return 1 }\n",
+            "q/q.go": _CALLER.replace("p.Use(t)", "Helper()"),
+        },
+    ),
+    "build_variants": (
+        {
+            "p/a_linux.go": "package p\n\nfunc impl() int { return 1 }\n\ntype T struct{}\n",
+            "p/a_windows.go": "package p\n\nfunc impl() int { return 2 }\n\ntype T struct{}\n",
+            "p/b.go": "package p\n\nfunc (T) M() int { return impl() }\n",
+            "p/c.go": "//go:build darwin\n\npackage p\n\nfunc (T) D() {}\n",
+            "p/run.go": "package p\n\nfunc Run(t T) int { return t.M() + impl() }\n",
+        },
+        {
+            "p/a_linux.go": (
+                "package p\n\nfunc impl() int { return 3 }\n\ntype T struct{ x int }\n\n"
+                "func (T) L() {}\n"
+            )
+        },
+    ),
+    "test_packages": (
+        {
+            "p/x.go": "package p\n\ntype S struct{}\n\nfunc (S) Do() int { return 1 }\n",
+            "p/x_test.go": (
+                'package p\n\nimport "testing"\n\nfunc helper() S { return S{} }\n\n'
+                "func TestDo(t *testing.T) { helper().Do() }\n"
+            ),
+            "p/ext_test.go": (
+                'package p_test\n\nimport (\n\t"testing"\n\n\t"example.com/m/p"\n)\n\n'
+                "func TestExt(t *testing.T) { p.S{}.Do() }\n"
+            ),
+        },
+        {
+            "p/x.go": (
+                "package p\n\ntype S struct{}\n\nfunc (S) Do() int { return 1 }\n\n"
+                "func (S) Undo() {}\n"
+            )
+        },
+    ),
+    "interface_gains_a_method": (
+        _PACKAGE,
+        {"p/i.go": _IFACE.replace("\tM() int\n", "\tM() int\n\tGone()\n")},
+    ),
+    "another_language_only": (
+        {**_PACKAGE, "tools/gen.py": "def gen():\n    return 1\n"},
+        {
+            "tools/gen.py": "def gen():\n    return 2\n\n\ndef more():\n    return gen()\n"
+        },
+    ),
+    "callers_across_packages": (
+        _PACKAGE,
+        {
+            "p/t.go": (
+                "package p\n\ntype T struct{ n int }\n\n"
+                "func Make() *T { return &T{} }\n"
+            ),
+            "q/q.go": _CALLER.replace("p.New()", "p.Make()"),
+        },
+    ),
+    "unchanged_methods_file": (_BOX, _UTIL_EDITED),
+    "unchanged_types_file": (_BOX_TYPE_CALLS, _UTIL_EDITED),
+    "interface_method_chain": (_INTERFACE_CHAIN, _LOG_EDITED),
+    "imported_result": (_IMPORTED_RESULT, _LOG_EDITED),
+    # `Core.cs`'s `namespace Util` holds `demo.Core.Util.<name>` under Go's
+    # module of `Core/Util.go` (#3944 review): Go's `Helper` is its `@line`
+    # variant in a fresh index, and a sync moves that line. The unchanged
+    # class holds its name through the sync's definition pass (#3948), so
+    # Python's sync names `Helper` as a fresh index does, as the engine's.
+    "unchanged_python_notebook": (
+        {
+            "analysis.ipynb": _notebook("python", "def summarize():\n    return 1\n"),
+            "analysis.ipynb.go": _NOTEBOOK_GO,
+        },
+        _NOTEBOOK_GO_EDITED,
+    ),
+    "unchanged_r_notebook": (
+        {
+            "analysis.ipynb": _notebook("R", "x <- 1\n"),
+            "analysis.ipynb.go": _NOTEBOOK_GO,
+        },
+        _NOTEBOOK_GO_EDITED,
+    ),
+    "held_name": (
+        {
+            "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
+            "Core/Util.go": (
+                "package util\n\nfunc Helper() {}\n\nfunc Use() {\n\tHelper()\n}\n"
+            ),
+            "Core/x.go": "package util\n\nfunc Other() {\n\tHelper()\n}\n",
+        },
+        {
+            "Core/Util.go": (
+                "package util\n\n// moved\nfunc Helper() {}\n\n"
+                "func Use() {\n\tHelper()\n}\n"
+            ),
+        },
+    ),
+}
+
+
+@pytest.fixture(autouse=True)
+def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The names decide on these; the type checker's own case follows.
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+
+@pytest.fixture
+def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
+
+
+def _write(repo: Path, files: Mapping[str, str | None]) -> None:
+    for rel, text in files.items():
+        path = repo / rel
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding=cs.ENCODING_UTF8)
+
+
+def _repo(root: Path, files: Mapping[str, str]) -> Path:
+    _write(root, {"go.mod": _MODULE, **_UNTOUCHED, **files})
+    return root
+
+
+def _lines(path: Path) -> list[str]:
+    return (
+        path.read_text(encoding=cs.ENCODING_UTF8).splitlines() if path.is_file() else []
+    )
+
+
+class Synced:
+    """A repository indexed afresh into a scratch graph on one selection,
+    then synced or re-ingested as the test edits it: the updater of its last
+    run, and the file plan, project index and stored graph that run left,
+    each as lines (no hand-off file after a re-ingest, which writes none).
+
+    Each run opens the graph and makes an updater afresh, as `cgr` does;
+    given `held_open`, the graph stays open on it and one updater makes every
+    run, as the watcher and the MCP server hold theirs."""
+
+    def __init__(
+        self, repo: Path, scratch: Path, spec: str, held_open: ExitStack | None = None
+    ) -> None:
+        self.parsers, self.queries = load_parsers()
+        if L.GO not in self.parsers:
+            pytest.skip("go parser not available")
+        self.repo = repo
+        self.scratch = scratch
+        self.spec = spec
+        self.held: GraphUpdater | None = None
+        self._held_open = held_open
+        self.run(force=True)
+
+    def _new(self, ingestor: MemgraphIngestor) -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=ingestor,
+            repo_path=self.repo,
+            parsers=self.parsers,
+            queries=self.queries,
+            project_name=_PROJECT,
+            skip_embeddings=True,
+            state_dir=self.scratch / "state",
+            handoff_dir=self.scratch / "handoffs",
+            index_engine=parse_index_engine(self.spec),
+        )
+
+    @contextmanager
+    def _updater(self) -> Generator[GraphUpdater]:
+        if self._held_open is None:
+            with _embedded_graph(self.scratch / "graph.sqlite") as ingestor:
+                self.held = self._new(ingestor)
+                yield self.held
+                self._read(ingestor)
+            return
+        if self.held is None:
+            ingestor = self._held_open.enter_context(
+                _embedded_graph(self.scratch / "graph.sqlite")
+            )
+            self.held = self._new(ingestor)
+        yield self.held
+        self._read(self.held.ingestor)
+
+    def _read(self, ingestor: IngestorProtocol) -> None:
+        assert isinstance(ingestor, MemgraphIngestor)
+        export = json.loads(
+            json.dumps(ingestor.export_graph_to_dict(), ensure_ascii=False)
+        )
+        self.graph = canonical(export, self.repo)
+        self.files = _lines(self.scratch / "handoffs" / _FILES)
+        self.index = _lines(self.scratch / "handoffs" / _INDEX)
+
+    def run(self, force: bool = False) -> None:
+        with self._updater() as updater:
+            updater.run(force=force)
+
+    def reingest(self, paths: list[str], deleted: list[str]) -> None:
+        shutil.rmtree(self.scratch / "handoffs", ignore_errors=True)
+        with self._updater() as updater:
+            updater.reingest(paths, deleted)
+
+
+def _assert_same(expected: list[str], found: list[str], name: str) -> None:
+    differs = difference(expected, found)
+    assert not differs, (
+        f"{name}: {len(differs)} lines differ, - first, + second:\n"
+        + "\n".join(differs[:_SHOWN])
+    )
+
+
+def _synced(repo: Path, scratch: Path) -> tuple[Synced, Synced]:
+    return (
+        Synced(repo, scratch / "python", L.PYTHON),
+        Synced(repo, scratch / "rust", f"{L.GO}=rust"),
+    )
+
+
+def _assert_engines_agree(python: Synced, rust: Synced, fresh: bool = False) -> None:
+    """The two engines' plans and graphs agree, and their project indexes
+    after a fresh index: after a sync Python's registries hold what it read
+    back from the graph and what the re-parsed files reach, the engine's a
+    fresh index's, which `_assert_fresh` holds it to."""
+    _assert_same(python.files, rust.files, _FILES)
+    if fresh:
+        _assert_same(python.index, rust.index, _INDEX)
+    _assert_same(python.graph, rust.graph, "graph")
+
+
+def _assert_fresh(synced: Synced, scratch: Path) -> None:
+    """The engine's sync left what a fresh index of the edited repository
+    writes (the plan apart, which says what the sync re-parsed)."""
+    fresh = Synced(synced.repo, scratch, synced.spec)
+    _assert_same(fresh.graph, synced.graph, "graph against a fresh index")
+    if synced.index:
+        _assert_same(fresh.index, synced.index, "index.txt against a fresh index")
+
+
+class Calls:
+    """The call passes the engine's runs handed back, by the run's
+    unresolved-references map: a run that never asked would compare Python
+    with itself."""
+
+    def __init__(self) -> None:
+        self.made: list[tuple[dict[str, set[str]], GoCallParts]] = []
+
+    def of(self, updater: GraphUpdater) -> list[GoCallParts]:
+        held = updater.factory.import_processor.unresolved_references
+        return [found for into, found in self.made if into is held]
+
+
+@pytest.fixture
+def called(monkeypatch: pytest.MonkeyPatch) -> Calls:
+    made = Calls()
+    real = go_engine.hand_back_calls
+
+    def counted(
+        found: GoCallParts,
+        unresolved: dict[str, set[str]],
+        sink: go_engine.IngestorProtocol,
+    ) -> None:
+        made.made.append((unresolved, found))
+        real(found, unresolved, sink)
+
+    monkeypatch.setattr(go_engine, "hand_back_calls", counted)
+    return made
+
+
+def _walked_go(parts: list[GoCallParts]) -> list[str]:
+    return sorted(file.path for found in parts for file in found.files)
+
+
+def _reasons(synced: Synced) -> dict[str, str]:
+    """Each file the sync re-parsed, with the reason its plan gives."""
+    return {
+        line.split("\t")[1]: json.loads(line.split("\t")[2])["reason"]
+        for line in synced.files
+        if line.startswith("reparse\t")
+    }
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestASyncIsPythons:
+    @pytest.mark.parametrize("corner", sorted(SYNC_CORNERS))
+    def test_on_each_corner_of_change_detection(
+        self, corner: str, tmp_path: Path, called: Calls
+    ) -> None:
+        files, edit = SYNC_CORNERS[corner]
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        assert rust.held is not None
+        # The engine walked the calls of the files the sync re-parsed alone.
+        reparsed = sorted(
+            line.split("\t")[1]
+            for line in rust.files
+            if line.startswith("reparse\t") and line.split("\t")[1].endswith(".go")
+        )
+        assert _walked_go(called.of(rust.held)) == reparsed
+        _assert_engines_agree(python, rust)
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_the_plan_names_the_engines_siblings_as_dependents(
+        self, tmp_path: Path
+    ) -> None:
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        _write(repo, edit)
+        rust.run()
+
+        # The edited file, its package's other files, and the caller the
+        # graph's edges name.
+        assert _reasons(rust) == {
+            "p/m.go": "changed",
+            "p/i.go": "dependent",
+            "p/t.go": "dependent",
+            "q/q.go": "dependent",
+        }
+
+    @pytest.mark.parametrize(
+        ("corner", "pair"),
+        [
+            # box_extra.go calls util; box.go declares the Box it hangs off.
+            ("unchanged_methods_file", ("box/box_extra.go", "box/box.go")),
+            # box.go calls util; box_extra.go hangs Grow on its Box.
+            ("unchanged_types_file", ("box/box.go", "box/box_extra.go")),
+        ],
+    )
+    def test_an_unchanged_go_file_brings_only_the_file_it_pairs_with(
+        self, corner: str, pair: tuple[str, str], tmp_path: Path
+    ) -> None:
+        # The narrowed rule of issue #3781: re-parsed as util's caller, the
+        # file brings the one its methods or type pair it with, not tag.go
+        # or other.go, the rest of its folder.
+        files, edit = SYNC_CORNERS[corner]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        _write(repo, edit)
+        rust.run()
+
+        caller, paired = pair
+        assert _reasons(rust) == {
+            "util/util.go": "changed",
+            caller: "dependent",
+            paired: "dependent",
+        }
+
+    def test_a_sync_with_nothing_of_go_changed_writes_no_go_call(
+        self, tmp_path: Path, called: Calls
+    ) -> None:
+        files, edit = SYNC_CORNERS["another_language_only"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        _write(repo, edit)
+        rust.run()
+
+        assert rust.held is not None
+        (found,) = called.of(rust.held)
+        assert found.files == []
+
+    def test_with_the_type_checker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if shutil.which("go") is None or not go_frontend_available():
+            pytest.skip("go toolchain not available")
+        monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+        files, edit = SYNC_CORNERS["new_file"]
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        assert rust.held is not None
+        if not rust.held.factory.definition_processor.go_call_sites:
+            pytest.skip("the go/types helper could not build here")
+        _assert_engines_agree(python, rust)
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_a_forced_run_after_a_sync(self, tmp_path: Path) -> None:
+        files, edit = SYNC_CORNERS["deleted_file"]
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        _write(repo, {"p/m.go": _METHODS})
+        python.run(force=True)
+        rust.run(force=True)
+
+        _assert_engines_agree(python, rust, fresh=True)
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestAReingestIsPythons:
+    @pytest.mark.parametrize("held", [False, True], ids=["fresh_updater", "watcher"])
+    @pytest.mark.parametrize("corner", sorted(SYNC_CORNERS))
+    def test_on_each_corner(
+        self, corner: str, held: bool, tmp_path: Path, called: Calls
+    ) -> None:
+        files, edit = SYNC_CORNERS[corner]
+        repo = _repo(tmp_path / "repo", files)
+        with ExitStack() as held_open:
+            python, rust = (
+                Synced(repo, tmp_path / name, spec, held_open if held else None)
+                for name, spec in (("python", L.PYTHON), ("rust", f"{L.GO}=rust"))
+            )
+            indexed_by = rust.held
+            assert indexed_by is not None
+            before = len(called.of(indexed_by))
+
+            _write(repo, edit)
+            paths = sorted(rel for rel, text in edit.items() if text is not None)
+            deleted = sorted(rel for rel, text in edit.items() if text is None)
+            python.reingest(paths, deleted)
+            rust.reingest(paths, deleted)
+
+        # The engine's entry walked the calls of the Go files re-ingested,
+        # and of none when no Go file changed.
+        assert rust.held is not None
+        # The watcher's updater made the fresh index's call pass too.
+        since = before if rust.held is indexed_by else 0
+        walked = _walked_go(called.of(rust.held)[since:])
+        named = {rel for rel in paths if rel.endswith(cs.EXT_GO)}
+        assert named <= set(walked)
+        if not named and not deleted:
+            assert walked == []
+        _assert_same(python.graph, rust.graph, "graph")
+
+    def test_a_go_file_reruns_the_type_checker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # As Python's path does (test_reingest.py): the engine's driver runs
+        # it, and the engine joins its facts at stages 6 and 7.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        ran: list[GraphUpdater] = []
+        real = GraphUpdater._run_go_frontend
+
+        def counted(self: GraphUpdater) -> None:
+            ran.append(self)
+            real(self)
+
+        monkeypatch.setattr(GraphUpdater, "_run_go_frontend", counted)
+
+        _write(repo, edit)
+        rust.reingest(["p/m.go"], [])
+
+        assert rust.held in ran
+
+
+def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """The next run's stage 6 finds `path` gone while the engine reads the
+    index, and it is back with its bytes once the index is read. Only that
+    run's: `--engine-mode both` applies the run again to its scratch graphs,
+    which read what is there."""
+    text = path.read_bytes()
+    real = GraphUpdater._hand_back_go_index
+    taken: list[Path] = []
+
+    def out_of_reach(updater: GraphUpdater) -> None:
+        if taken or updater._go_engine_files is None:
+            real(updater)
+            return
+        taken.append(path)
+        path.unlink()
+        try:
+            real(updater)
+        finally:
+            path.write_bytes(text)
+
+    monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", out_of_reach)
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestAFileOutOfReachAfterItsParse:
+    """A Go file a sync or a re-ingest parsed, out of reach when the engine
+    reads it again, for the index at stage 6 or for its calls at stage 7:
+    its calls are missing, and at stage 6 so are the calls into it from the
+    files the run re-parsed beside it (`q/q.go` calls its `N`). The hash
+    cache the run publishes marks them, and the next sync reads them again
+    and leaves what a fresh index does (PR #3959 review). A re-ingest
+    publishes its cache apart from a run's."""
+
+    @pytest.mark.parametrize("stage", [6, 7])
+    @pytest.mark.parametrize("how", ["sync", "reingest", "watcher"])
+    def test_is_marked_for_the_next_sync(
+        self, how: str, stage: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        with ExitStack() as held_open:
+            rust = Synced(
+                repo,
+                tmp_path / "rust",
+                f"{L.GO}=rust",
+                held_open if how == "watcher" else None,
+            )
+            _write(repo, edit)
+            if stage == 6:
+                _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
+            else:
+                _out_of_reach_at_stage_7(
+                    monkeypatch, repo / "p" / "m.go", as_folder=False, back=True
+                )
+            if how == "sync":
+                rust.run()
+            else:
+                rust.reingest(["p/m.go"], [])
+            hashes = json.loads(
+                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+            if stage == 6:
+                assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_an_unchanged_caller_of_a_file_it_drops_is_marked_too(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `q.Q` calls `box.F`, which calls `util.Log`. Without IMPORTS and
+        # REFERENCES, editing util re-parses box beside it but not q, whose
+        # edge into `F` is captured and restored. Dropped at stage 6, `F` is
+        # not back to restore it into, and no later sync finds q as its
+        # caller once the edge is gone, so q is marked with box (PR #3959
+        # review).
+        default = graph_updater.default_capture()
+        without = default.enabled_rels - {
+            cs.RelationshipType.IMPORTS,
+            cs.RelationshipType.REFERENCES,
+        }
+        monkeypatch.setattr(
+            graph_updater,
+            "default_capture",
+            lambda: CaptureSelection(
+                enabled_rels=without,
+                enabled_node_labels=default.enabled_node_labels,
+            ),
+        )
+        repo = _repo(tmp_path / "repo", _CALLER_CHAIN)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        _write(repo, _LOG_EDITED)
+        _out_of_reach_at_stage_6(monkeypatch, repo / "box" / "box.go")
+
+        rust.run()
+
+        assert set(_reasons(rust)) == {"util/util.go", "box/box.go"}
+        hashes = json.loads(
+            (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert hashes["box/box.go"] == cs.HASH_CACHE_UNREADABLE
+        assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestNothingOfGoIsReadBack:
+    READ_BACK = (
+        "_rehydrate_go_return_types",
+        "_rehydrate_go_method_sets",
+        "_rehydrate_go_package_clause",
+        "_rehydrate_go_type_locations",
+        "_prune_go_return_types",
+    )
+
+    def _watched(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> list[tuple[GraphUpdater, str]]:
+        # By updater: `--engine-mode both` syncs scratch graphs beside the
+        # test's own, once all on Python.
+        made: list[tuple[GraphUpdater, str]] = []
+        for name in self.READ_BACK:
+            real = getattr(GraphUpdater, name)
+
+            def watched(
+                self: GraphUpdater,
+                *args: list[ResultRow] | set[str] | str,
+                _name: str = name,
+                _real: Callable[..., None] = real,
+            ) -> None:
+                made.append((self, _name))
+                _real(self, *args)
+
+            monkeypatch.setattr(GraphUpdater, name, watched)
+        return made
+
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_on_the_engine(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files, edit = SYNC_CORNERS["deleted_file"]
+        edit = {**edit, "p/t.go": _TYPE + "\nfunc Other() {}\n"}
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        made = self._watched(monkeypatch)
+
+        _write(repo, edit)
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest(["p/t.go"], ["p/m.go"])
+
+        assert [name for updater, name in made if updater is rust.held] == []
+
+    def test_on_python(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The same sync on Python reads each back: the test above would
+        # pass on a sync that read nothing at all.
+        files, edit = SYNC_CORNERS["deleted_file"]
+        edit = {**edit, "p/t.go": _TYPE + "\nfunc Other() {}\n"}
+        repo = _repo(tmp_path / "repo", files)
+        python = Synced(repo, tmp_path / "python", L.PYTHON)
+        made = self._watched(monkeypatch)
+
+        _write(repo, edit)
+        python.run()
+
+        assert {name for updater, name in made if updater is python.held} == set(
+            self.READ_BACK
+        )
+
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_with_the_io_group_on_neither(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Since step 9 the I/O group's walks read Go's callers from the
+        # engine, so Python's call pass, which read these, walks no Go file.
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
+        files, edit = SYNC_CORNERS["deleted_file"]
+        edit = {**edit, "p/t.go": _TYPE + "\nfunc Other() {}\n"}
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        made = self._watched(monkeypatch)
+
+        _write(repo, edit)
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest(["p/t.go"], ["p/m.go"])
+
+        assert [name for updater, name in made if updater is rust.held] == []
+
+    @pytest.mark.parametrize("declared", [False, True], ids=["none", "string_calls"])
+    def test_whether_to_read_back_builds_no_call_processor(
+        self, declared: bool, tmp_path: Path
+    ) -> None:
+        # The answer turns on a declared string dispatcher, which the call
+        # processor reads, but a sync clears a changed file's state before
+        # the definition pass, and a processor built there snapshots
+        # half-built state (test_callable_flow_reingest.py).
+        files, _edit = SYNC_CORNERS["deleted_file"]
+        extra = {STRING_CALL_CONFIG: _STRING_CALLS} if declared else {}
+        repo = _repo(tmp_path / "repo", {**files, **extra})
+        parsers, queries = load_parsers()
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            )
+
+            updater.remove_file_from_state(repo / "p" / "m.go")
+
+            assert updater.factory._call_processor is None
+            assert updater._go_read_back() is declared
+            assert updater.factory._call_processor is None
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestGosSyncFixesOnTheEngine:
+    """#3812's two Go sync fixes against the engine's path. Each corner is
+    compared, as every corner is, in `TestASyncIsPythons` and
+    `TestAReingestIsPythons`; these say why the engine's sync is right
+    without the fixes, or with which of them, holding it to a fresh index
+    before Python's sync, which has the fixes."""
+
+    @staticmethod
+    def _watched(
+        monkeypatch: pytest.MonkeyPatch, name: str, go_only: bool = False
+    ) -> list[GraphUpdater]:
+        # By updater, as `TestNothingOfGoIsReadBack` watches.
+        made: list[GraphUpdater] = []
+        real = getattr(GraphUpdater, name)
+
+        def watched(
+            self: GraphUpdater, *args: list[ResultRow] | str | Path
+        ) -> bool | None:
+            if not go_only or any(
+                isinstance(arg, Path) and arg.suffix == cs.EXT_GO for arg in args
+            ):
+                made.append(self)
+            return real(self, *args)
+
+        monkeypatch.setattr(GraphUpdater, name, watched)
+        return made
+
+    def _sync(
+        self, corner: str, tmp_path: Path
+    ) -> tuple[Synced, Synced, dict[str, str | None]]:
+        files, edit = SYNC_CORNERS[corner]
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+        return python, rust, edit
+
+    def test_an_interface_methods_chain_is_not_read_back(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The engine reads ssa.go afresh, and parsing records no result for
+        # an interface's method, so the fixed read-back cannot arise on its
+        # path: it does not run there.
+        python, rust, edit = self._sync("interface_method_chain", tmp_path)
+        read_back = self._watched(monkeypatch, "_rehydrate_go_return_types")
+
+        _write(rust.repo, edit)
+        python.run()
+        rust.run()
+
+        assert python.held in read_back
+        assert rust.held not in read_back
+        _assert_fresh(rust, tmp_path / "fresh")
+        _assert_engines_agree(python, rust)
+
+    def test_an_unchanged_files_import_map_is_the_engines(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The engine reads every walked Go file's imports on every run and
+        # its hand-back replaces each Go map, so an unrestored map cannot
+        # arise on its path, and the restore #3812 added is skipped there.
+        python, rust, edit = self._sync("imported_result", tmp_path)
+        restored = self._watched(monkeypatch, "_restore_module_imports", go_only=True)
+
+        _write(rust.repo, edit)
+        python.run()
+        rust.run()
+
+        assert python.held in restored
+        assert rust.held not in restored
+        _assert_fresh(rust, tmp_path / "fresh")
+        _assert_engines_agree(python, rust)
+
+    # `imported_result` holds a same-package call, which a call processor made
+    # before pass 2 records Go's package clauses bound by name until #3818.
+    @pytest.mark.parametrize("corner", ["interface_method_chain", "imported_result"])
+    def test_with_the_io_group_on(
+        self, corner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Since step 9 the I/O group's walks read Go's callers from the
+        # engine, so Python's call pass, which read Go's return types back,
+        # walks no Go file: neither fix's read runs on this path either.
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
+        python, rust, edit = self._sync(corner, tmp_path)
+        read_back = self._watched(monkeypatch, "_rehydrate_go_return_types")
+        restored = self._watched(monkeypatch, "_restore_module_imports", go_only=True)
+
+        _write(rust.repo, edit)
+        python.run()
+        rust.run()
+
+        assert rust.held not in read_back
+        assert rust.held not in restored
+        _assert_engines_agree(python, rust)
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    @pytest.mark.parametrize("corner", sorted(SYNC_CORNERS))
+    def test_with_a_string_dispatcher_declared(
+        self, corner: str, tmp_path: Path, called: Calls
+    ) -> None:
+        # Python's call pass walks Go then, for the edges to what a string
+        # names (PR #3950 review), so it reads Go's tables back as it does
+        # on Python.
+        files, edit = SYNC_CORNERS[corner]
+        repo = _repo(tmp_path / "repo", {**files, STRING_CALL_CONFIG: _STRING_CALLS})
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        assert rust.held is not None
+        assert called.of(rust.held) == []
+        _assert_engines_agree(python, rust)
+        _assert_fresh(rust, tmp_path / "fresh")
+
+
+def _keys(rng: random.Random) -> list[str]:
+    folders = ["", "p", "p/sub", "q", "./r", "p//s"]
+    names = ["a.go", "b_test.go", "c_linux.go", "d.py", "e.GO", "f.go.txt", "g"]
+    return [
+        f"{folder}/{name}" if folder else name
+        for folder in folders
+        for name in names
+        if rng.random() < 0.7
+    ]
+
+
+class TestTheSameFolderRule:
+    def test_is_pythons_on_a_generated_corpus(self) -> None:
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, cs.EG_RUST_GO_SIBLINGS):
+            pytest.skip("the extension lacks the Go engine's same-folder rule")
+        rng = random.Random(8)
+        for _ in range(300):
+            walked = _keys(rng)
+            changed = rng.sample(walked, min(len(walked), rng.randint(0, 4)))
+            changed += [key for key in _keys(rng) if rng.random() < 0.1]
+            eligible = {key: Path(key) for key in walked}
+            assert go_engine.go_package_siblings(changed, walked) == (
+                graph_updater._go_package_siblings(changed, eligible)
+            ), (changed, walked)
+
+    def test_a_run_takes_the_engines(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, go_previewed: None
+    ) -> None:
+        folders: list[tuple[list[str], list[str], list[str]]] = []
+        real = go_engine.go_package_siblings
+
+        def counted(
+            changed: Iterable[str],
+            walked: Iterable[str],
+            reparsed: Collection[str] = (),
+            owners: Iterable[tuple[str, str]] = (),
+        ) -> list[str]:
+            changed, walked = list(changed), list(walked)
+            found = real(changed, walked, reparsed, owners)
+            if not reparsed:
+                folders.append((changed, walked, found))
+            return found
+
+        monkeypatch.setattr(go_engine, "go_package_siblings", counted)
+        owned = self._owners_asked(monkeypatch)
+        files, edit = SYNC_CORNERS["unchanged_methods_file"]
+        repo = _repo(tmp_path / "repo", {**files, **SYNC_CORNERS["type_edited"][0]})
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        _write(
+            repo,
+            {**edit, "p/m.go": SYNC_CORNERS["method_beside_its_type"][1]["p/m.go"]},
+        )
+        rust.run()
+
+        # p/m.go changed, so its folder came from the engine; box_extra.go
+        # re-parsed unchanged, so box.go came from its pairs in the graph.
+        assert "p/t.go" in {
+            key for _changed, _walked, found in folders for key in found
+        }
+        for changed, walked, found in folders:
+            eligible = {key: Path(key) for key in walked}
+            assert found == graph_updater._go_package_siblings(changed, eligible)
+        assert "box/box.go" in {key for _python, found in owned for key in found}
+        for python, found in owned:
+            assert found == python
+
+    @staticmethod
+    def _owners_asked(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> list[tuple[list[str], list[str]]]:
+        """Each answer a run took for the method owners of its re-parsed Go
+        files, beside what Python's rule names, as the queue keeps it: in
+        the walk and not re-parsed yet."""
+        asked: list[tuple[list[str], list[str]]] = []
+        real = GraphUpdater._go_member_owners
+
+        def counted(
+            self: GraphUpdater, keys: set[str], eligible_by_key: Mapping[str, Path]
+        ) -> list[str]:
+            found = real(self, keys, eligible_by_key)
+            if self._go_on_the_engine():
+                python = [
+                    key
+                    for key in self._go_member_owner_keys(keys)
+                    if key in eligible_by_key and key not in keys
+                ]
+                asked.append((python, found))
+            return found
+
+        monkeypatch.setattr(GraphUpdater, "_go_member_owners", counted)
+        return asked
+
+
+class TestTheRelinkTable:
+    @pytest.mark.parametrize(
+        ("rel", "path", "relinked"),
+        [
+            (cs.RelationshipType.IMPLEMENTS, "p/t.go", True),
+            (cs.RelationshipType.OVERRIDES, "p/t.go", True),
+            (cs.RelationshipType.CALLS, "p/t.go", False),
+            (cs.RelationshipType.IMPLEMENTS, "p/t.py", False),
+            (cs.RelationshipType.IMPLEMENTS, None, False),
+        ],
+    )
+    def test_names_gos_link(
+        self, rel: cs.RelationshipType, path: str | None, relinked: bool
+    ) -> None:
+        row: ResultRow = {cs.KEY_REL: rel.value, cs.KEY_CALLER_PATH: path}
+        assert graph_updater._relinked_edge(row) is relinked
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestASyncIsTheSameEverywhere:
+    def test_on_one_thread_two_and_every_core(self, tmp_path: Path) -> None:
+        synced: list[Synced] = []
+        for threads in (1, 2, 0):
+            files, edit = SYNC_CORNERS["new_file"]
+            repo = _repo(tmp_path / f"t{threads}" / "repo", files)
+            made = engine_frame.new_engine(threads)
+            assert made is not None
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(engine_frame, "engine", lambda made=made: made)
+                rust = Synced(repo, tmp_path / f"t{threads}" / "rust", f"{L.GO}=rust")
+                _write(repo, {**edit, "p/m.go": None})
+                rust.run()
+            synced.append(rust)
+
+        one = synced[0]
+        assert any("\tCALLS\t" in line for line in one.graph)
+        for other in synced[1:]:
+            _assert_same(one.files, other.files, _FILES)
+            _assert_same(one.index, other.index, _INDEX)
+            _assert_same(one.graph, other.graph, "graph")

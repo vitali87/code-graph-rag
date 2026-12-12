@@ -38,7 +38,7 @@ use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules}
 use super::go::gotypes::{self, Limits, Request};
 use super::go::imports::ModulePath;
 use super::go::link::{self, Property};
-use super::go::{calls, interfaces, syntax, GO_LANGUAGE};
+use super::go::{calls, changes, interfaces, syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -67,6 +67,14 @@ impl PyEngine {
     #[getter]
     fn threads(&self) -> usize {
         self.engine.threads()
+    }
+
+    /// The languages this build indexes, whole families only
+    /// (`index_engine.rust_engine_languages()`, docs/reports/PHASE3_GO.md,
+    /// section 6): Go.
+    #[staticmethod]
+    fn languages() -> Vec<&'static str> {
+        vec![GO_LANGUAGE]
     }
 
     /// Each file's md5 as lowercase hex, in the order given, or `None` for a
@@ -729,8 +737,8 @@ impl PyEngine {
     /// order, each class's parents, each Go module's imports, the package
     /// clauses, the method signatures, the first results, each Go file's
     /// build constraint and each interface's declaration `(qn, embeds,
-    /// package, file)`; then the `GoIndex` that holds the index for
-    /// `go_link`. `held` are the names other languages' definitions hold,
+    /// package, file)`, and the Go files it could not read; then the
+    /// `GoIndex` that holds the index for `go_link`. `held` are the names other languages' definitions hold,
     /// each `(qualified name, natural name, line, column, file)` as
     /// `merge::Held` reads them. Raises `ValueError` where Python raises on
     /// a pattern pathspec refuses. The interpreter lock is released
@@ -862,14 +870,19 @@ impl PyEngine {
     /// `calls` are the type checker's exact sites as `(file, line, col,
     /// name, target_file, target_line, target_col)`, `externals` its
     /// external sites as `(file, line, col, name)`, `checked` the files it
-    /// type-checked. Crosses as one `(path, module_qn, rows, unresolved)`
-    /// per file read, then the rows the callable flow's finalize writes,
-    /// each row `(start label, start qn, rel_type, end label, end qn,
-    /// [(key, value), ...])` in the order Python emits them, then the paths
-    /// that could not be read again.
+    /// type-checked. Crosses as one `(path, module_qn, rows, unresolved,
+    /// callers)` per file read, then the rows the callable flow's finalize
+    /// writes, each row `(start label, start qn, rel_type, end label, end
+    /// qn, [(key, value), ...])` in the order Python emits them, then the
+    /// paths that could not be read again. With `io`, `callers` lists each
+    /// caller as the I/O group's walks read it (`engine::go::calls::io`), as
+    /// `(kind, start byte, end byte, qn, label, class context, [(name,
+    /// type), ...], ([slot, ...], variadic), [((line, col, name), (label,
+    /// qn) or None, verdict), ...])`; without it, nothing.
     /// The interpreter lock is released meanwhile. Raises `RuntimeError`
     /// before `go_link` has run on the index.
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    #[pyo3(signature = (index, paths, calls, externals, checked, io = false))]
     fn go_calls<'py>(
         &self,
         py: Python<'py>,
@@ -878,6 +891,7 @@ impl PyEngine {
         calls: Vec<(String, usize, usize, String, String, usize, usize)>,
         externals: Vec<(String, usize, usize, String)>,
         checked: Vec<String>,
+        io: bool,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let linked = index
             .linked
@@ -910,6 +924,7 @@ impl PyEngine {
                 others: &linked.others,
                 facts: &facts,
                 checked_files: &checked,
+                io,
             };
             self.engine.go_calls(&inputs, &paths)
         });
@@ -935,14 +950,38 @@ impl PyEngine {
         let files = PyList::empty(py);
         for file in &found.files {
             let unresolved: Vec<&String> = file.unresolved.iter().collect();
+            let callers = file
+                .callers
+                .iter()
+                .map(|caller| io_caller_tuple(py, caller))
+                .collect::<PyResult<Vec<_>>>()?;
             files.append((
                 file.path.as_str(),
                 file.module_qn.as_str(),
                 rows_tuple(&file.rows)?,
                 unresolved,
+                callers,
             ))?;
         }
         (files, rows_tuple(&found.flow_rows)?, found.unreadable).into_pyobject(py)
+    }
+
+    /// Go's same-folder rule (`engine::go::changes`): the walked files a
+    /// sync re-parses as dependents beside its Go files, sorted. A Go file
+    /// of `changed`, the keys whose source changed, the new ones and the
+    /// deleted ones, brings every walked Go file of its folder; a Go file of
+    /// `reparsed`, the keys the sync re-parses, brings the owner of each of
+    /// its `(member, owner)` pairs in `owners`, the files declaring the types
+    /// its methods hang off, which Python reads from the graph. `walked` are
+    /// the run's files, each by its path from the root.
+    #[staticmethod]
+    fn go_package_siblings(
+        changed: Vec<String>,
+        reparsed: Vec<String>,
+        owners: Vec<(String, String)>,
+        walked: Vec<String>,
+    ) -> Vec<String> {
+        changes::package_siblings(&changed, &reparsed, &owners, &walked)
     }
 
     /// `read_package_clause(path)` for each Go file of `paths`, in order.
@@ -1229,6 +1268,38 @@ fn call_property<'py>(py: Python<'py>, value: &calls::Property) -> PyResult<Boun
     })
 }
 
+/// A Go caller as the I/O group's walks read it (`go_calls`).
+fn io_caller_tuple<'py>(
+    py: Python<'py>,
+    caller: &calls::io::IoCaller,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let callees: Vec<_> = caller
+        .callees
+        .iter()
+        .map(|(key, callee, verdict)| {
+            (
+                key.clone(),
+                callee
+                    .as_ref()
+                    .map(|(label, qn)| (label.name(), qn.as_str())),
+                verdict.name(),
+            )
+        })
+        .collect();
+    (
+        caller.kind.as_str(),
+        caller.start_byte,
+        caller.end_byte,
+        caller.qualified_name.as_str(),
+        caller.label,
+        caller.class_context.as_deref(),
+        caller.locals.clone(),
+        caller.slots.clone(),
+        callees,
+    )
+        .into_pyobject(py)
+}
+
 /// A row's property value as Python's dict holds it.
 fn property<'py>(py: Python<'py>, value: &Property) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
@@ -1370,6 +1441,7 @@ fn go_index_tuple<'py>(
         index.go.return_types.iter().collect::<Vec<_>>(),
         builds,
         interfaces,
+        index.go.unreadable.clone(),
     )
         .into_pyobject(py)
 }

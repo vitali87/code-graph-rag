@@ -261,12 +261,17 @@ class TestTheFamilyRule:
             assert unit <= available or not unit & available
 
 
-# What this build resolves without a preview, whatever the session previews.
 @pytest.mark.usefixtures("no_engine_preview")
-class TestTheResolution:
-    def test_no_language_runs_on_rust_in_this_build(self) -> None:
-        assert rust_engine_languages() == frozenset()
+def test_go_alone_runs_on_rust_in_this_build() -> None:
+    # Phase 3's step 10: the engine lists Go (docs/reports/PHASE3_GO.md).
+    assert rust_engine_languages() == frozenset({L.GO})
 
+
+# How a selection resolves on a build that lists no language and previews
+# none: every language but Go is one Rust cannot index, and `go_on_rust`
+# lists Go back.
+@pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")
+class TestTheResolution:
     def test_every_default_is_a_concrete_engine(self) -> None:
         assert set(cs.INDEX_ENGINE_DEFAULTS.values()) <= {E.PYTHON, E.RUST}
 

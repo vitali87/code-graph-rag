@@ -270,6 +270,9 @@ def test_another_copys_method_counts_only_where_the_callers_build_reaches_it(
     assert callees == {f"{_PROJECT}.sys.ztypes_linux.Iovec.SetLen"}, callees
 
 
+# Spies on Python's resolver, which the engine stands in for once Go is on
+# Rust: an internals test, rewritten in step 11.
+@pytest.mark.index_engine("go=python")
 def test_a_copy_counts_only_where_a_build_certainly_reaches_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

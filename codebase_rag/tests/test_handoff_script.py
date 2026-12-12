@@ -294,13 +294,13 @@ def test_the_selection_reaches_the_index_environment_and_no_other(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setitem(reference_graphs._CALLER_ENV, ENGINE, "python")
-    warned = ls.INDEX_ENGINE_NOT_ON_RUST.format(language="go")
+    warned = ls.INDEX_ENGINE_NOT_ON_RUST.format(language="java")
 
-    status = handoff.run([REPO], tmp_path / "cache", 2, index_engine="go=rust")
+    status = handoff.run([REPO], tmp_path / "cache", 2, index_engine="java=rust")
 
     assert status == 0
-    assert [child.env[ENGINE] for child in children] == ["go=rust", "go=rust"]
-    # Each index read it: this build cannot index Go on Rust, and says so.
+    assert [child.env[ENGINE] for child in children] == ["java=rust", "java=rust"]
+    # Each index read it: this build cannot index Java on Rust, and says so.
     assert all(warned in child.result.stderr for child in children)
 
     children.clear()

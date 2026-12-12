@@ -35,13 +35,30 @@ callable flow's finalize after every file. The run writes those rows, and
 records the names they left unresolved, in place of Python's call pass,
 which walks no Go file then (`hand_back_calls`).
 
+Step 8 moves Go's incremental runs and the watcher: an incremental run and
+a re-ingest take the engine's index, link and calls as a full build does.
+The engine reads every walked Go file on every run, so nothing of Go is
+read back from the graph (`GraphUpdater._go_read_back`): its index on a
+sync is a fresh index's, and its rows are written for the re-parsed files
+alone. The files a sync re-parses beside each Go file it re-parses or
+deletes are the engine's (`go_package_siblings`), and the run's file plan
+names them as dependents: a changed file's whole folder, and an unchanged
+one's method owners, from the pairs Python reads in the graph (#3781).
+
+Step 9 gives the I/O group its view of Go: with the `io` capture group on,
+the engine's call pass also lists each Go caller where Python's call pass
+would reach it, with its local types, its parameter slots and the callee of
+each call under it (`GoCaller`), and Python's I/O access, RPC exposure and
+flow walks run on those callers (parsers/engine_io_view.py). Python's call
+pass then walks no Go file and reads nothing of Go back, whatever the
+groups; under the preview, Python parses Go with the grammar the extension
+compiles, as the engine does (crate_grammars.py).
+
 Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
 the engine's index, and the shared type-edge pass and the I/O group's walks
-still read Go's trees in Python; with the I/O group on, Python's call pass
-walks Go too, until step 9. Only a full build hands back: an incremental
-run's registries hold what Python read back from the graph, which the
-engine's re-read replaces with its own change detection (step 8). With no
-preview nothing here runs.
+still read Go's trees in Python. Only with a `[[string_calls]]` dispatcher
+declared does Python's call pass walk Go too, and read Go's tables back on a
+sync. With no preview nothing here runs.
 """
 
 from __future__ import annotations
@@ -63,7 +80,13 @@ from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
-from .engine_frame import GoIndexHandle, GoModulePath, ModuleClaim, RawGoConstraint
+from .engine_frame import (
+    GoIndexHandle,
+    GoModulePath,
+    ModuleClaim,
+    RawGoCaller,
+    RawGoConstraint,
+)
 from .function_registry import FunctionRegistryTrie
 from .language_spec import get_language_for_extension
 from .parsers.frontends.protocol import ImplementsPair, ResolvedCallSite
@@ -74,6 +97,7 @@ from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
     FunctionLocations,
+    GoCaller,
     GoCallParts,
     GoCallRow,
     GoFileCalls,
@@ -89,9 +113,10 @@ class GoRegistries(NamedTuple):
     """The registries a run fills for Go, which the hand-back writes into:
     the module map, the definition registry (with its simple names), the
     import processor's maps, each class's parents, and Go's own tables; and
-    the records of which module declared each type (`class_owners`) and
-    where each function and method registered (`locations`), which say what
-    Go's files registered."""
+    the records of which module declared each type (`class_owners`), where
+    each function and method registered (`locations`) and which file each
+    definition an incremental run read back from the graph was declared in
+    (`read_back`), which say what Go's files registered."""
 
     modules: MutableMapping[str, Path]
     registry: FunctionRegistryTrie
@@ -104,6 +129,7 @@ class GoRegistries(NamedTuple):
     interfaces: MutableMapping[str, GoInterfaceDecl]
     class_owners: Mapping[str, str]
     locations: FunctionLocations
+    read_back: Mapping[str, str]
 
 
 class GoEngineIndex(NamedTuple):
@@ -172,7 +198,8 @@ def go_index(
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
     its path from the root; `held` the names other languages' definitions
-    hold, which Go's are named around (`held_names`). Raises `RuntimeError`
+    hold, which Go's are named around (`held_names`). The Go files it could
+    not read are named in `GoIndexParts.unreadable`. Raises `RuntimeError`
     when the extension holds no Go engine, and `ValueError` where Python
     raises on a pattern."""
     made = engine_frame.engine()
@@ -194,6 +221,7 @@ def go_index(
         results,
         builds,
         interfaces,
+        unreadable,
         handle,
     ) = made.go_index(
         repo_path,
@@ -241,8 +269,32 @@ def go_index(
             for qn, embeds, package, file in interfaces
         },
         held=tuple(held),
+        unreadable=tuple(unreadable),
     )
     return GoEngineIndex(parts, handle)
+
+
+def go_package_siblings(
+    changed: Iterable[str],
+    walked: Iterable[str],
+    reparsed: Iterable[str] = (),
+    owners: Iterable[tuple[str, str]] = (),
+) -> list[str]:
+    """Go's same-folder rule on the engine: the walked files a sync re-parses
+    as dependents beside its Go files, sorted, each by its path from the
+    root, as `walked`, the run's files, are. A Go file of `changed`, whose
+    source changed, which is new or which is gone, brings every Go file of
+    its folder. A Go file of `reparsed`, the files the sync re-parses, brings
+    the owner of each of its `(member, owner)` pairs in `owners`: the files
+    declaring the types its methods hang off, as the graph holds them
+    (issue #3781). Raises `RuntimeError` when the extension holds no Go
+    engine."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_GO_SIBLINGS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    return made.go_package_siblings(
+        sorted(set(changed)), sorted(set(reparsed)), sorted(set(owners)), list(walked)
+    )
 
 
 def go_link(
@@ -311,14 +363,38 @@ class GoCallFacts(NamedTuple):
     checked_files: Collection[str]
 
 
+def _caller(path: str, raw: RawGoCaller) -> GoCaller:
+    kind, start, end, qn, label, class_context, local_types, slots, callees = raw
+    names, variadic = slots
+    return GoCaller(
+        kind=kind,
+        start_byte=start,
+        end_byte=end,
+        qualified_name=qn,
+        label=label,
+        class_context=class_context,
+        local_types=dict(local_types),
+        parameter_slots=(list(names), variadic),
+        callees={
+            (path, line, col, name): (
+                None if callee is None else (NodeType(callee[0]), callee[1]),
+                cs.EdgeResolution(verdict),
+            )
+            for (line, col, name), callee, verdict in callees
+        },
+    )
+
+
 def go_calls(
-    held: GoIndexHandle, paths: Sequence[str], facts: GoCallFacts
+    held: GoIndexHandle, paths: Sequence[str], facts: GoCallFacts, io: bool = False
 ) -> GoCallParts:
     """The engine's call pass over the index it read and linked for a run
     (`held`), at stage 7: `paths` are the run's Go files from the root, in
     walk order, and `facts` the type checker's. The engine reads each file
-    again; those it no longer can come back in `unreadable`. Raises
-    `RuntimeError` when the extension holds no Go call pass."""
+    again; those it no longer can come back in `unreadable`. With `io`, each
+    file's callers as the I/O group's walks read them
+    (docs/reports/PHASE3_GO.md, section 5). Raises `RuntimeError` when the
+    extension holds no Go call pass."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
@@ -331,11 +407,18 @@ def go_calls(
         ],
         sorted(facts.external_sites),
         sorted(facts.checked_files),
+        io,
     )
     return GoCallParts(
         files=[
-            GoFileCalls(path, module_qn, rows, unresolved)
-            for path, module_qn, rows, unresolved in files
+            GoFileCalls(
+                path,
+                module_qn,
+                rows,
+                unresolved,
+                [_caller(path, raw) for raw in callers],
+            )
+            for path, module_qn, rows, unresolved, callers in files
         ],
         flow_rows=flow_rows,
         unreadable=unreadable,
@@ -429,14 +512,20 @@ def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
     """What Go's files registered, by the module each definition was declared
     in as the passes record it: a type's owner, and the module each function
     and method registered its location under (a receiver or interface method
-    its name's). Not by the qualified name: a C# class `proj.Core.Util.Helper`
-    of `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
+    its name's), and on an incremental run every definition read back for a
+    Go file: a sync re-parses some of Go's files, and the rest of Go's
+    definitions are in the registry as the graph held them, Go's all the
+    same. Not by the qualified name: a C# class `proj.Core.Util.Helper` of
+    `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
     (`Core/Util.go`), and is C#'s all the same."""
     declared = {qn for qn, module in into.class_owners.items() if module in go_modules}
     declared.update(
         location.qualified_name
         for (module, _line, _column), location in into.locations.items()
         if module in go_modules
+    )
+    declared.update(
+        qn for qn, path in into.read_back.items() if path.endswith(cs.EXT_GO)
     )
     return declared
 
@@ -504,7 +593,9 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     owned = {qn for qn, _label in into.registry.items() if qn in declared}
     owned_parents = [qn for qn in into.parents if qn in declared]
     _replace_in_place(into.modules, go_modules, parts.modules)
-    into.registry.replace_definitions(owned, parts.definitions, parts.held)
+    # Go's own, as Python's pass would have recorded them (issue #3954).
+    with into.registry.in_language(cs.SupportedLanguage.GO):
+        into.registry.replace_definitions(owned, parts.definitions, parts.held)
     imports = into.import_processor
     for module_qn in go_modules - parts.modules.keys():
         imports.import_mapping.pop(module_qn, None)

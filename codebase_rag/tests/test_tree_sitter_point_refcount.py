@@ -212,6 +212,9 @@ def test_a_large_go_file_indexes_without_crashing(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr[-2000:]
 
 
+# Counts Python's walk of Go's type declarations, which the engine does
+# instead once Go is on Rust: an internals test, rewritten in step 11.
+@pytest.mark.index_engine("go=python")
 def test_a_files_type_declarations_are_walked_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

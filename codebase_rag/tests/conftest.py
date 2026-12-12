@@ -572,6 +572,17 @@ def no_engine_preview(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def engine_lists_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build whose engine indexes no language (`Engine.languages()` empty),
+    as every build was before phase 3's step 10 listed Go: for a test of
+    what cgr does with a language the Rust engine cannot index, which every
+    language but Go still is."""
+    from codebase_rag import engine_frame
+
+    monkeypatch.setattr(engine_frame, "engine_languages", frozenset)
+
+
+@pytest.fixture
 def fingerprint_inputs_once_per_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """What the parser fingerprint reads from the environment, read once per
     test session (per xdist worker) for the tests that use this, which index
