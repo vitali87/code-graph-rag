@@ -1074,6 +1074,66 @@ class TestAFileOutOfReachAfterItsParse:
             fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
 
+    def test_a_caller_whose_edge_meets_a_target_of_another_kind_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # q/q.go's `Use` takes a `p.Helper`, an ACCEPTS edge that makes it no
+        # dependent of p/p.go with IMPORTS off, so the sync leaves it unparsed
+        # and captures the edge. The sync turns `Helper` into an interface,
+        # under the same name, on a run whose index lacks z/z.go, out of
+        # reach ahead of pass 2: the restore rejects the edge, its target
+        # back as another kind, so the run marks the caller as it marks the
+        # caller of an edge whose target is gone, and the next sync leaves
+        # what a fresh index does.
+        without = graph_updater.default_capture().enabled_rels - {
+            cs.RelationshipType.IMPORTS
+        }
+        default = graph_updater.default_capture()
+        monkeypatch.setattr(
+            graph_updater,
+            "default_capture",
+            lambda: CaptureSelection(
+                enabled_rels=without,
+                enabled_node_labels=default.enabled_node_labels,
+            ),
+        )
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/p.go": "package p\n\ntype Helper struct{}\n",
+                "q/q.go": (
+                    'package q\n\nimport "example.com/m/p"\n\nfunc Use(h p.Helper) {}\n'
+                ),
+                "z/z.go": "package z\n\nfunc Z() {}\n",
+            },
+        )
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        assert any(
+            "ACCEPTS" in line and f'"{_PROJECT}.p.p.Helper"' in line
+            for line in rust.graph
+        )
+        _write(
+            repo,
+            {
+                "p/p.go": "package p\n\ntype Helper interface{}\n",
+                "z/z.go": "package z\n\n// edited\nfunc Z() {}\n",
+            },
+        )
+        _out_of_reach_at_stage_6(monkeypatch, repo / "z" / "z.go")
+
+        rust.run()
+
+        hashes = json.loads(
+            (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
     def test_a_route_file_read_apart_at_the_route_scan_keeps_its_endpoints(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

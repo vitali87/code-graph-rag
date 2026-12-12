@@ -57,6 +57,7 @@ from codebase_rag.tests.test_go_engine_interfaces import (
     _both,
 )
 from codebase_rag.types_defs import GoCaller, GoCallParts
+from evals.cgr_graph import _StatefulIngestor
 
 L = cs.SupportedLanguage
 _RPC_EXPOSURE = Path(__file__).resolve().parents[1] / "parsers" / "rpc_exposure.py"
@@ -635,6 +636,39 @@ class TestTheRunReadsGoFromTheEngine:
         reader.join(timeout=10)
 
         assert read == [None]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX named pipes")
+    def test_a_named_pipe_in_a_files_place_is_no_tree_to_reload(
+        self, tmp_path: Path
+    ) -> None:
+        # The AST cache reloads a tree it holds none of from disk, as the
+        # route scan has it do for a file pass 2 parsed none of: a named pipe
+        # in the file's place gives no tree at once, where its open would
+        # wait for a writer.
+        parsers, queries = parser_loader.load_parsers()
+        if L.GO not in parsers:
+            pytest.skip("go parser not available")
+        repo = _write(tmp_path / "repo", {"app/app.go": self._SAVE})
+        updater = GraphUpdater(
+            ingestor=_StatefulIngestor(),
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=incremental._PROJECT,
+            skip_embeddings=True,
+        )
+        pipe = repo / "app" / "app.go"
+        pipe.unlink()
+        os.mkfifo(pipe)
+        reloaded: list[object] = []
+        reader = threading.Thread(
+            target=lambda: reloaded.append(updater._load_ast_from_disk(pipe)),
+            daemon=True,
+        )
+        reader.start()
+        reader.join(timeout=10)
+
+        assert reloaded == [None]
 
     def test_a_go_file_edited_before_the_io_walk_reads_it_is_read_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -1570,17 +1570,24 @@ def _read_bytes(path: Path) -> bytes:
         return b""
 
 
+def _read_regular_bytes(path: Path) -> bytes:
+    """`path`'s bytes, opened without blocking and read only once it proves
+    a regular file, as the engine reads one: a named pipe put in a source's
+    place after the walk would otherwise stall the run until something wrote
+    to it (issue #3721). Raises OSError when it cannot be read or is no
+    regular file."""
+    with open(path, "rb", opener=_open_without_blocking) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(errno.EINVAL, ex.SOURCE_NOT_REGULAR, str(path))
+        return handle.read()
+
+
 def _read_bytes_or_none(path: Path) -> bytes | None:
-    """`path`'s bytes, or None when it cannot be read or is no regular file:
-    a caller's own read of it then reports that as it does. Opened without
-    blocking and read only once it proves a regular file, as the engine
-    reads one: a named pipe put in a source's place after the walk would
-    otherwise stall the run until something wrote to it (issue #3721)."""
+    """`path`'s bytes (`_read_regular_bytes`), or None when it cannot be read
+    or is no regular file: a caller's own read of it then reports that as it
+    does."""
     try:
-        with open(path, "rb", opener=_open_without_blocking) as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return None
-            return handle.read()
+        return _read_regular_bytes(path)
     except OSError:
         return None
 
@@ -8534,29 +8541,31 @@ class GraphUpdater:
         self._restored_type_targets = {}
         if not captured:
             return
-        restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
+        rejected = [
+            row for row in captured if not self._restore_single_inbound_edge(row)
+        ]
+        restored = len(captured) - len(rejected)
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
         if self._go_index_unreadable or self._go_read_apart:
-            self._mark_unreadable_for_retry(sorted(self._callers_left_out(captured)))
+            self._mark_unreadable_for_retry(sorted(self._callers_left_out(rejected)))
 
-    def _callers_left_out(self, captured: Sequence[ResultRow]) -> set[str]:
-        """The files of the captured edges whose target the run did not
-        bring back, on a run whose Go index lacks a file it parsed, or read
-        one apart from the run's own read: the target may be one of that
-        file's, back once it is read again, and an edge dropped now is gone
-        for the next run's caller query, so only re-parsing the caller brings
-        it back, as a fresh index would make it (PR #3959 review). An edge
-        its link writes again is not one."""
+    @staticmethod
+    def _callers_left_out(rejected: Sequence[ResultRow]) -> set[str]:
+        """The files of the captured edges the restore did not bring back,
+        whatever kept each out (its target gone, or back as another kind at
+        the same name), on a run whose Go index lacks a file it parsed, or
+        read one apart from the run's own read: the target may be one of that
+        file's, back as it was once it is read again, and an edge dropped now
+        is gone for the next run's caller query, so only re-parsing the
+        caller brings it back, as a fresh index would make it (PR #3959
+        review). An edge its link writes again on every run is not one."""
         return {
             path
-            for row in captured
+            for row in rejected
             if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
             and path
             and not _relinked_edge(row)
-            and isinstance(label := row.get(cs.KEY_TARGET_LABEL), str)
-            and isinstance(qn := row.get(cs.KEY_TARGET_QN), str)
-            and not self._restore_target_exists(label, qn)
         }
 
     def known_module_paths(self) -> dict[str, str]:
@@ -11959,7 +11968,7 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            file_bytes = file_path.read_bytes()
+            file_bytes = _read_regular_bytes(file_path)
             overlay_key = cached_relative_path(file_path, self.repo_path).as_posix()
             file_bytes = self._delombok_overlay.get(overlay_key, file_bytes)
         except OSError as e:
