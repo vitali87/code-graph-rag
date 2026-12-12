@@ -41,8 +41,8 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_engine_go import _go_snippets
 from codebase_rag.tests.test_go_engine_index import _embedded_graph, _write
 from codebase_rag.tests.test_go_engine_interfaces import (
@@ -484,11 +484,6 @@ class TestTheEnginesCallsArePythons:
         _assert_same(python, rust)
 
 
-def _go_types_or_skip() -> None:
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
-
-
 @pytest.mark.usefixtures("go_previewed")
 class TestWithTheTypeChecker:
     @pytest.mark.parametrize(
@@ -501,7 +496,7 @@ class TestWithTheTypeChecker:
         called: Calls,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _go_types_or_skip()
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
         # Without the module the type checker would have to fetch.
         files = {
