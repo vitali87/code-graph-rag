@@ -29,10 +29,14 @@ The engine's frame (docs/reports/PHASE2_FRAME.md, section 4) runs directly in
 Rust for discovery, file hashes, change detection's file half, the structure
 pass and File rows (#3766). In `both` and `rust` modes, every run whose module
 map starts empty still compares the frame's module-name plan with Python's
-module map, at no second index, and a difference fails the test as above. A
-test that patches the built-in names or endings the frame holds copies of, what
-Python's walk or module naming decides with, or how a file is parsed into the
-map is not compared.
+naming, at no second index, and a difference fails the test as above. Such a
+run names its modules by the plan when its selection puts a language on Rust
+(phase 3's step 12, `engine_frame.ModulePlan`): `rust`, with the frame on,
+keeps the plan's names where the two differ, and `both` goes on with
+Python's, as a user's run does. A test that patches the built-in names or
+endings the frame holds copies of, what Python's walk or module naming decides
+with, or how a file is parsed into the map is not compared, and keeps Python's
+naming.
 
 The build lists Go among the languages it indexes on Rust since phase 3's
 step 10 (`rust_engine_languages()`), so `rust` indexes Go there and `both`

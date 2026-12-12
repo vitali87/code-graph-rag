@@ -9602,9 +9602,10 @@ class GraphUpdater:
             (*reindexed_keys, *deleted_before_parse, *added_keys),
         )
 
-        # The frame's module-name plan is compared on a run whose map starts
-        # empty: one that reloaded Module rows from the graph, or kept an
-        # earlier run's, also holds names no file of this run claimed
+        # Whether the module map starts empty: one that reloaded Module rows
+        # from the graph, or kept an earlier run's, also holds names no file
+        # of this run claimed, so it is compared with the frame's module-name
+        # plan only through the plan pass 2 names by, if the run has one
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
         # What the files the run leaves alone keep: a fresh index registers
@@ -9945,26 +9946,53 @@ class GraphUpdater:
         Python keeps Python's naming throughout, so `go=python` is the whole
         way back.
 
-        Made on the runs whose names are compared (`_compare_module_plan`):
-        those whose map starts empty, so that this run's files alone decide
-        every name. A sync on a graph seeds the map with the names the files
-        it leaves alone hold there, which only Python's map knows, and a
-        single-file run walks its target alone, so the Go engine reads no
-        index for it either (`_go_on_the_engine`); both keep Python's
-        naming, as `reingest` does. The plan is made before any file is
-        parsed, so each notebook is read here to tell whether it claims a
-        module (`_notebook_claims_module`).
+        A run whose map starts empty plans the files it parses, as a fresh
+        index does. One whose map holds names already, a sync that seeded
+        it from the graph or a reused updater's run, plans every walked file
+        that claims a module, so each file it parses gets a fresh index's
+        name; Python's naming beside it still names that file against the
+        names the files it leaves alone hold, and a difference between the
+        two is an incremental run naming a file otherwise than a fresh index
+        would, which `_compare_module_plan` reports. A single-file run walks
+        its target alone, so the Go engine reads no index for it either
+        (`_go_on_the_engine`), and keeps Python's naming, as `reingest`
+        does.
+
+        The plan is made before any file is parsed, so each notebook the
+        run parses is read here to tell whether it claims a module
+        (`_notebook_claims_module`); one it leaves alone claims one when the
+        map holds one for it, which the graph does only for a notebook its
+        last parse read as Python.
         """
-        if not (modules_fresh and self.rust_languages) or (
-            self._single_file is not None
-        ):
+        if not (self.rust_languages and parsed) or self._single_file is not None:
             return None
+        read = {key: data for _path, key, _new, data in parsed}
+        files = [(path, key) for path, key, _new, _data in parsed]
+        kept: set[str] = set()
+        if not modules_fresh:
+            walked = {key for _path, key in eligible_files}
+            files = [
+                *((path, key) for path, key in files if key not in walked),
+                *eligible_files,
+            ]
+            kept = {
+                cached_relative_path(path, self.repo_path).as_posix()
+                for path in self.factory.definition_processor.module_qn_to_file_path.values()
+                if is_notebook_path(path)
+            }
+
+        def claims_notebook(path: Path, key: str) -> bool:
+            if key in read:
+                return self._notebook_claims_module(path, read[key])
+            return key in kept
+
         return engine_frame.module_plan_for_run(
             self.repo_path,
             self.project_name,
-            self._module_claims(eligible_files, parsed, self._notebook_claims_module),
+            self._module_claims(eligible_files, files, claims_notebook),
             self.exclude_paths,
             self.unignore_paths,
+            None if modules_fresh else read.keys(),
         )
 
     def _notebook_claims_module(self, filepath: Path, data: bytes) -> bool:
@@ -9996,22 +10024,22 @@ class GraphUpdater:
     def _module_claims(
         self,
         eligible_files: list[tuple[Path, str]],
-        parsed: Sequence[tuple[Path, str, bool, bytes]],
-        claims_notebook: Callable[[Path, bytes], bool],
+        files: Sequence[tuple[Path, str]],
+        claims_notebook: Callable[[Path, str], bool],
     ) -> list[engine_frame.ModuleClaim]:
-        """The files of `parsed` that claim a module name, as the frame's
+        """The files of `files` that claim a module name, as the frame's
         summaries carry them: each one `_route` sends to a tree-sitter
         grammar, and each notebook the notebook reader takes as Python
-        (`claims_notebook`, given its path and bytes), which only reading it
-        tells, each at its place in the order the run parses them: the
-        plan's, after any file outside it, as a single-file run parses the
-        files it queued beside its target first."""
+        (`claims_notebook`, given its path and its path from the root),
+        which only reading it tells, each at its place in the order the run
+        parses them: the walk's, after any file outside it, as a single-file
+        run parses the files it queued beside its target first."""
         planned = {key: index for index, (_path, key) in enumerate(eligible_files)}
-        outside = [key for _fp, key, _new, _b in parsed if key not in planned]
+        outside = [key for _path, key in files if key not in planned]
         order = {key: index for index, key in enumerate(outside)}
         order.update((key, len(outside) + index) for key, index in planned.items())
         claims: list[engine_frame.ModuleClaim] = []
-        for filepath, key, _new, data in parsed:
+        for filepath, key in files:
             index = order[key]
             match self._route(filepath):
                 case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
@@ -10019,7 +10047,7 @@ class GraphUpdater:
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
                 case FileRoute(tier=cs.FileTier.NOTEBOOK) if claims_notebook(
-                    filepath, data
+                    filepath, key
                 ):
                     claims.append(
                         engine_frame.ModuleClaim(
@@ -10040,24 +10068,27 @@ class GraphUpdater:
         """Compare the frame's module-name plan with the names pass 2 just
         gave `parsed` (engine_frame.py), when they are compared.
 
-        A run that named its modules by the plan (`plan`) compares that plan
-        with the names Python's naming gave the same files beside it. Any
-        other compares the plan for the files whose names fill the map
-        (`_module_claims`, with the notebooks pass 2 took as Python) with
-        the map, which is Python's. Only a run whose map started empty
-        (`modules_fresh`) and in which no file failed (`completed`) is
-        compared.
+        A run that named its modules by the plan (`plan`) compares the
+        plan's names for the files it parsed with the names Python's naming
+        gave them beside it, a sync's too. A run with no plan compares only
+        when its map started empty (`modules_fresh`): the plan for the files
+        whose names fill the map (`_module_claims`, with the notebooks pass
+        2 took as Python) with the map, which is Python's; a map that held
+        names already holds some no file of the run claimed. A run in which
+        a file failed (`completed`) is not compared.
         """
-        if not (modules_fresh and completed):
+        if not completed:
             return
         if plan is not None:
             claims, python = plan.claims, plan.python
-        elif engine_frame.modules_compared():
+        elif modules_fresh and engine_frame.modules_compared():
             notebooks = {
                 path for path, _language in self._parsed_files if is_notebook_path(path)
             }
             claims = self._module_claims(
-                eligible_files, parsed, lambda path, _data: path in notebooks
+                eligible_files,
+                [(path, key) for path, key, _new, _data in parsed],
+                lambda path, _key: path in notebooks,
             )
             python = self.factory.definition_processor.module_qn_to_file_path
         else:

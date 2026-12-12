@@ -7,8 +7,10 @@ parsed with the map Python's definition processor filled, as the `module`
 lines of `index.txt`, through the check the `both` cells use
 (`engine_frame.CHECK`), with its file plan, change detection and structure.
 
-Python's map is the one used, so the tests run as they always do; a
-difference fails the test that made the run. `test_engine_merge.py` runs
+A run names its modules as it would without the plugin, by the frame's
+plan when its selection puts a language on Rust and by Python's naming
+otherwise, so the tests run as they always do; a difference between the
+two fails the test that made the run. `test_engine_merge.py` runs
 the existing hand-off and module-naming tests under it
 (docs/reports/PHASE2_FRAME.md, section 13, step 8). Under xdist each worker
 counts its own share, so with `CGR_MODULE_SHADOW_DIR` set each process also

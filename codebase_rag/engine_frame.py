@@ -40,7 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from functools import cache, wraps
 from pathlib import Path, PurePath, PurePosixPath
@@ -1546,22 +1546,26 @@ class ModulePlan:
     run's modules by from phase 3's step 12 (docs/reports/PHASE3_GO.md,
     section 4), with Python's naming beside it.
 
-    `answer` is the frame's plan for `claims`, the files the run is about to
-    parse into the module map, or what the frame raised making it. Pass 2
-    asks `name` for each module it parses, given the name Python's
-    naming gives it, and uses the plan's wherever the two agree. Where they
-    part, the run goes on with Python's names from that module on, as runs
-    went on with Python's answers beside the frame's other parts
-    (docs/reports/PHASE2_FRAME.md, section 4), and `modules_for_run` names
-    the difference once pass 2 is done; a run a check compares keeps the
-    plan's names while the frame is on, as `CHECK` says. Python's own names
-    are kept in `python` for that comparison.
+    `answer` is the frame's plan for `claims`, or what the frame raised
+    making it. The claims are the files the run is about to parse into the
+    module map, and on a run that leaves files alone (a sync) every other
+    file the walk holds that claims a module too, so the plan is a fresh
+    index's; `parsed` then names the files the run parses, the ones whose
+    names it compares. Pass 2 asks `name` for each module it parses, given
+    the name Python's naming gives it, and uses the plan's wherever the two
+    agree. Where they part, the run goes on with Python's names from that
+    module on, as runs went on with Python's answers beside the frame's
+    other parts (docs/reports/PHASE2_FRAME.md, section 4), and
+    `modules_for_run` names the difference once pass 2 is done; a run a
+    check compares keeps the plan's names while the frame is on, as `CHECK`
+    says. Python's own names are kept in `python` for that comparison.
     """
 
     __slots__ = (
         "_keeps_planned",
         "_names",
         "_on_python",
+        "_parsed",
         "answer",
         "claims",
         "python",
@@ -1572,6 +1576,7 @@ class ModulePlan:
         claims: Sequence[ModuleClaim],
         answer: tuple[PlannedModule, ...] | BaseException,
         keeps_planned: bool,
+        parsed: Collection[str] | None = None,
     ) -> None:
         self.claims = tuple(claims)
         self.answer = answer
@@ -1581,6 +1586,7 @@ class ModulePlan:
             else {path: qn for qn, path, _language in answer}
         )
         self._keeps_planned = keeps_planned
+        self._parsed = None if parsed is None else frozenset(parsed)
         self._on_python = False
         self.python: dict[str, Path] = {}
 
@@ -1598,10 +1604,13 @@ class ModulePlan:
         return planned
 
     def answered(self) -> tuple[PlannedModule, ...]:
-        """The frame's plan, raising what the frame raised making it."""
+        """The frame's plan for the files the run parses, raising what the
+        frame raised making it."""
         if isinstance(self.answer, BaseException):
             raise self.answer
-        return self.answer
+        if self._parsed is None:
+            return self.answer
+        return tuple(module for module in self.answer if module[1] in self._parsed)
 
 
 def module_plan_for_run(
@@ -1610,11 +1619,13 @@ def module_plan_for_run(
     claims: Sequence[ModuleClaim],
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
+    parsed: Collection[str] | None = None,
 ) -> ModulePlan | None:
-    """The frame's module-name plan for the files a run is about to parse
-    into the module map, for pass 2 to name their modules by; None on a run
-    `modules_compared` says is not compared, which keeps Python's naming, or
-    when the extension is from before the merge.
+    """The frame's module-name plan for a run's claims, for pass 2 to name
+    the modules of the files it parses by (`parsed`, by their paths from the
+    root, when the claims hold more); None on a run `modules_compared` says
+    is not compared, which keeps Python's naming, or when the extension is
+    from before the merge.
 
     Whatever the frame raises on the way (`_frame_failed`) leaves a plan
     with no names, so the run keeps Python's, and `modules_for_run` reports
@@ -1628,8 +1639,10 @@ def module_plan_for_run(
     except BaseException as error:
         if not _frame_failed(error):
             raise
-        return ModulePlan(claims, error, keeps_planned)
-    return None if answer is None else ModulePlan(claims, answer, keeps_planned)
+        return ModulePlan(claims, error, keeps_planned, parsed)
+    if answer is None:
+        return None
+    return ModulePlan(claims, answer, keeps_planned, parsed)
 
 
 def modules_for_run(
@@ -1648,9 +1661,9 @@ def modules_for_run(
     (`planned`) goes on with Python's map whatever the comparison finds
     (docs/reports/PHASE2_FRAME.md, section 3); one with a plan compares the
     plan pass 2 named its modules by, made for `claims`, with `python`, the
-    names Python's naming gave the same files, and goes on with the names
-    `ModulePlan.name` chose. A difference is told to the check, or, with no
-    check, named in one warning.
+    names Python's naming gave the files the run parsed, and goes on with
+    the names `ModulePlan.name` chose. A difference is told to the check,
+    or, with no check, named in one warning.
     """
     check = CHECK
     compared = _compared(
