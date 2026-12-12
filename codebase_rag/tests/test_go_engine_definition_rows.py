@@ -484,6 +484,36 @@ class TestTheRunWritesTheEnginesRows:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             _assert_same(python.graph, rust.graph, "graph")
 
+    def test_the_engines_definitions_must_be_those_pass_2_wrote(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # A file the run did not re-parse, edited in between, can move a
+        # re-parsed file's method under another type: where the engine's
+        # definitions are not pass 2's, every Go file keeps pass 2's rows.
+        repo = _repo(tmp_path / "repo", _EDITED)
+        real = go_engine.engine_definitions
+
+        def one_more(
+            found: Sequence[GoDefinitionRows],
+        ) -> frozenset[tuple[str, str]]:
+            return real(found) | {(cs.NodeLabel.METHOD, "demo.p.t.T.Moved")}
+
+        with ExitStack() as held_open:
+            with monkeypatch.context() as moved:
+                moved.setattr(go_engine, "engine_definitions", one_more)
+                rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert written.of(rust.held) == []
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+
+            rust.run()
+
+            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
+            _assert_same(python.graph, rust.graph, "graph")
+
     def test_a_run_stopped_before_the_engines_rows_keeps_pythons_own(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -741,6 +771,62 @@ class TestTheGate:
             "unparsed.go",
             "neither.go",
         ]
+
+    def test_a_write_that_raises_stops_none_of_the_rest(self) -> None:
+        # As pass 2 went on to its next file: every other row is still
+        # handed on, and the first error is raised after.
+        class Failing(_Calls):
+            def ensure_relationship_batch(
+                self,
+                from_spec: tuple[str, str, PropertyValue],
+                rel_type: str,
+                to_spec: tuple[str, str, PropertyValue],
+                properties: PropertyDict | None = None,
+            ) -> None:
+                if to_spec[2] == "m.F.0":
+                    raise RuntimeError("flush failed")
+                super().ensure_relationship_batch(
+                    from_spec, rel_type, to_spec, properties
+                )
+
+        inner = Failing()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        with gate.holding(path="f.go"):
+            _go_file_rows(gate, "F")
+        with gate.holding(path="g.go"):
+            _go_file_rows(gate, "G")
+
+        with pytest.raises(RuntimeError, match="flush failed"):
+            gate.release(files={"f.go"})
+
+        assert inner.rows == [
+            ("Parameter", "m.F.0"),
+            ("Module", "m"),
+            ("Function", "m.G"),
+            ("DEFINES", "m.G"),
+            ("Parameter", "m.G.0"),
+            ("HAS_PARAMETER", "m.G.0"),
+        ]
+
+    def test_what_is_held_names_the_definitions_of_the_files_asked_for(
+        self,
+    ) -> None:
+        gate = go_engine.GoRowsGate(_Calls(), ALL_ENABLED)
+        with gate.holding(path="f.go"):
+            _go_file_rows(gate, "F")
+        with gate.holding(path="g.go"):
+            _go_file_rows(gate, "G")
+        with gate.holding():
+            for qn, path in (("m.T.M", "f.go"), ("m.T.N", "g.go")):
+                gate.ensure_node_batch(
+                    "Method", {cs.KEY_QUALIFIED_NAME: qn, cs.KEY_PATH: path}
+                )
+
+        assert gate.held_definitions({"f.go"}) == {
+            ("Module", "m"),
+            ("Function", "m.F"),
+            ("Method", "m.T.M"),
+        }
 
     def test_a_new_run_forgets_what_an_earlier_one_held(self) -> None:
         inner = _Calls()

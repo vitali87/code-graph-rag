@@ -3315,11 +3315,19 @@ class GraphUpdater:
             go_engine.other_definitions(self._go_registries()),
         )
         unmatched = go_engine.unmatched_reads(found, parsed)
-        if unmatched:
-            # What a file declares places what other files hang off it (a
-            # receiver's type its methods), so one file read apart leaves no
-            # file's rows the engine's to trust.
-            logger.warning(ls.GO_ENGINE_ROWS_SOURCE_CHANGED, count=len(unmatched))
+        # What a file declares places what other files hang off it (a
+        # receiver's type its methods), so one file read apart, or one the run
+        # did not re-parse edited in between, leaves no file's rows the
+        # engine's to trust: the engine's definitions must be those pass 2
+        # wrote.
+        differ = not unmatched and go_engine.engine_definitions(
+            found
+        ) != self._go_rows.held_definitions(frozenset(props))
+        if unmatched or differ:
+            logger.warning(
+                ls.GO_ENGINE_ROWS_SOURCE_CHANGED,
+                count=len(unmatched) if unmatched else len(found),
+            )
             self._mark_unreadable_for_retry(
                 sorted({*unmatched, *self._reparsed_file_keys})
             )
