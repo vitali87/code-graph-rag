@@ -648,6 +648,63 @@ class TestTheRunWritesTheEnginesRows:
             "CALLS" in line and f"{_PROJECT}.p.p.Helper" in line for line in rust.graph
         )
 
+    def test_an_unchanged_caller_whose_edge_the_engines_read_drops_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # q/q.go's `Use` takes a `p.Helper`, an ACCEPTS edge that makes it no
+        # dependent of p/p.go, nor does an import with IMPORTS off, so the
+        # sync leaves it unparsed and captures the edge. `Helper` is gone when
+        # the engine reads p/p.go and back after: the engine's rows lack it,
+        # and the captured edge has no target. As for a file the engine could
+        # not read, the run marks the caller of an edge it could not restore,
+        # and the next sync leaves what a fresh index does.
+        without_imports = resolve_capture(["-imports"])
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: without_imports)
+        touched = "package p\n\n// touched\ntype Helper struct{}\n\nfunc Old() {}\n"
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/p.go": "package p\n\ntype Helper struct{}\n\nfunc Old() {}\n",
+                "q/q.go": (
+                    'package q\n\nimport "example.com/m/p"\n\nfunc Use(h p.Helper) {}\n'
+                ),
+            },
+        )
+        real = GraphUpdater._read_go_ahead
+
+        def gone_meanwhile(
+            updater: GraphUpdater,
+            walked: Sequence[tuple[Path, str]],
+            reparsed: Iterable[str],
+        ) -> None:
+            _edited(repo, {"p/p.go": "package p\n\n// touched\nfunc Old() {}\n"})
+            try:
+                real(updater, walked, set(reparsed))
+            finally:
+                _edited(repo, {"p/p.go": touched})
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            _edited(repo, {"p/p.go": touched})
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_read_go_ahead", gone_meanwhile)
+                rust.run()
+            hashes = json.loads(
+                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+        assert any(
+            "ACCEPTS" in line and f"{_PROJECT}.p.p.Helper" in line
+            for line in rust.graph
+        )
+
     def test_the_engines_definitions_must_be_those_pass_2_wrote(
         self,
         tmp_path: Path,

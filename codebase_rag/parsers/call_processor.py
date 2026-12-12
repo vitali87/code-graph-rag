@@ -4016,7 +4016,7 @@ class CallProcessor:
         root_node: Node,
         module_qn: str,
         callers: Sequence[GoCaller],
-    ) -> None:
+    ) -> int:
         """The I/O group's walks over a Go file whose calls the Rust engine
         walked (engine_io_view.py): each caller it listed, found in this
         tree by its span, walked as `_ingest_function_calls` walks one, with
@@ -4024,13 +4024,16 @@ class CallProcessor:
         call answered from the engine's table for it. A caller whose walk
         fails costs its own edges, as in the call pass (#3173). Its calls
         resolve among Go's own definitions, as Go's call pass resolves them
-        (issue #3954)."""
+        (issue #3954). Returns how many callers the tree holds no node for:
+        a tree of other bytes than the engine read, whose edges are missing."""
         self._call_file = file_path
+        missed = 0
         try:
             with self._resolver.function_registry.in_language(cs.SupportedLanguage.GO):
                 for caller in callers:
                     node = find_caller(root_node, caller)
                     if node is None:
+                        missed += 1
                         continue
                     try:
                         self._walk_engine_caller(node, caller, module_qn)
@@ -4040,6 +4043,7 @@ class CallProcessor:
                         )
         finally:
             self._call_file = None
+        return missed
 
     def _walk_engine_caller(
         self, caller_node: Node, caller: GoCaller, module_qn: str
