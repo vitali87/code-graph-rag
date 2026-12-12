@@ -1,0 +1,45 @@
+$ cgr -q stats --project zustand
+status: 0
+--- stdout
+Scoped to: zustand
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ Function    │ 1,574 │
+│ Section     │   400 │
+│ File        │   144 │
+│ Type        │   119 │
+│ Module      │    99 │
+│ Folder      │    32 │
+│ Interface   │    20 │
+│ Method      │     6 │
+│ Class       │     2 │
+│ Project     │     1 │
+├─────────────┼───────┤
+│ Total Nodes │ 2,397 │
+└─────────────┴───────┘
+
+    Relationship Statistics     
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┓
+┃ Relationship Type   ┃  Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━┩
+│ REFERENCES          │  5,564 │
+│ CALLS               │  2,662 │
+│ DEFINES             │  1,715 │
+│ CONTAINS_SECTION    │    400 │
+│ IMPORTS             │    273 │
+│ LINKS_TO            │    208 │
+│ CONTAINS_FILE       │    144 │
+│ CONTAINS_MODULE     │     99 │
+│ ACCEPTS             │     58 │
+│ DEPENDS_ON_EXTERNAL │     53 │
+│ CONTAINS_FOLDER     │     32 │
+│ RETURNS             │     12 │
+│ DEFINES_METHOD      │      6 │
+│ INHERITS            │      3 │
+├─────────────────────┼────────┤
+│ Total Relationships │ 11,229 │
+└─────────────────────┴────────┘
+--- stderr
+Fetching graph statistics...

@@ -1,0 +1,17 @@
+> tools/call structural_search {"language": "typescript", "pattern": "createStore($$$ARGS)"}
+isError: false
+--- text
+src/react.ts:54:14  createStore(createState)
+src/traditional.ts:70:14  createStore(createState)
+tests/persistPromiseLike.test.ts:38:9  createStore(
+    persist((): State => ({ count: 0 }), {
+      name: 'test-storage',
+      skipHydration: true,
+      ...options,
+    }),
+  )
+tests/vanilla/basic.test.ts:15:17  createStore((...args) => {
+    params = args
+    return { value: null }
+  })
+tests/vanilla/basic.test.ts:75:16  createStore(() => initial)
