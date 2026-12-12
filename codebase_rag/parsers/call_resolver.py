@@ -61,7 +61,7 @@ from .py.receiver_rebinding import instance_attribute_names
 from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
-from .utils import module_qn_for_entity, safe_decode_text
+from .utils import follow_reexports, module_qn_for_entity, safe_decode_text
 
 if TYPE_CHECKING:
     from .csharp.type_inference import CSharpTypeInferenceEngine
@@ -7057,6 +7057,25 @@ class CallResolver:
             target, method_name, language
         ):
             return result
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and (
+                followed := follow_reexports(
+                    method_qn,
+                    self.import_processor.import_mapping,
+                    self.function_registry,
+                    python_stars=self.import_processor.python_star_rules,
+                )
+            )
+            != method_qn
+            and followed in self.function_registry
+        ):
+            # Python package `__init__.py` re-exports can target definitions two
+            # or more modules down or chain through subpackages; `_try_resolve_package_member`
+            # only scans one module deep (written for Go), so unfollowed calls
+            # fell through to the heuristic trie (issue #3930).
+            logger.debug(ls.CALL_IMPORT_STATIC, call_name=call_name, method_qn=followed)
+            return self.function_registry[followed], followed
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(
