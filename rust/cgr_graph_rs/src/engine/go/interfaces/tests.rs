@@ -1,6 +1,7 @@
 //! The method sets and the links between interface methods, case for case
-//! from the pure tests of `codebase_rag/tests/test_go_build_constraints.py`
-//! and `test_go_implicit_interfaces.py`, the long chains and cascades timed.
+//! from the pure tests `test_go_build_constraints.py` held until phase 3's
+//! step 11 moved them here, and from `test_go_implicit_interfaces.py`, the
+//! long chains and cascades timed.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -523,8 +524,8 @@ enum Found {
     Varying,
 }
 
-/// The walk as it was before its memo (`_walk_without_memo` in
-/// test_go_build_constraints.py): each embed walked again on every path.
+/// The walk as it was before its memo (`_walk_without_memo` in the Python
+/// test it replaces): each embed walked again on every path.
 fn walk_without_memo(
     interface: &str,
     hierarchy: &Hierarchy,

@@ -70,7 +70,15 @@ fn a_payload_reads_into_every_section() {
     let (facts, events) = read(&format!("progress\n\n{FULL}\n\n"));
     let facts = facts.unwrap();
     assert!(events.0.is_empty());
-    assert_eq!(facts.call_sites[&site("a.go", 3, 2, "F")].file, "b.go");
+    assert_eq!(
+        facts.call_sites[&site("a.go", 3, 2, "F")],
+        payload::Callee {
+            name: "F".into(),
+            file: "b.go".into(),
+            line: 1,
+            col: 5
+        }
+    );
     assert!(facts
         .external_sites
         .contains(&site("a.go", 4, 1, "Println")));
@@ -89,8 +97,18 @@ fn a_payload_reads_into_every_section() {
             },
         }]
     );
-    assert_eq!(facts.checked_files.len(), 2);
-    assert_eq!(facts.compared_types.len(), 1);
+    assert_eq!(
+        facts.checked_files.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["a.go", "b.go"]
+    );
+    assert_eq!(
+        facts.compared_types.iter().collect::<Vec<_>>(),
+        [&Position {
+            file: "a.go".into(),
+            line: 7,
+            col: 5
+        }]
+    );
 }
 
 #[test]
@@ -111,12 +129,30 @@ fn every_failure_refuses_the_whole_answer_with_pythons_error() {
         r#"{"implements": [{"file": "a", "line": 1, "col": 1, "ifile": "b", "iline": 1, "icol": NaN}]}"#,
         r#"{"implements": [{"file": "a", "line": 1, "col": 1, "ifile": "b", "iline": 1, "icol": Infinity}]}"#,
         r#"{"calls": []} trailing"#,
+        "panic: boom\n",
+        r#"{"checked": ["a.go", 7]}"#,
+        r#"{"compared": [{"file": "a.go"}]}"#,
     ] {
         let (facts, events) = read(stdout);
         assert!(facts.is_none(), "{stdout:?} was read");
         assert_eq!(events.keys(), vec![events::PARSE_FAILED], "{stdout:?}");
         assert_eq!(events.0[0].level, events::Level::Error);
     }
+}
+
+#[test]
+fn a_payload_without_sections_is_empty_facts() {
+    // An older helper build (a stale cached binary) may write no section:
+    // each defaults to empty rather than failing, and no file listed is no
+    // file type-checked, so every pair keeps the name match.
+    let (facts, events) = read("{}");
+    let facts = facts.unwrap();
+    assert!(events.0.is_empty());
+    assert!(facts.call_sites.is_empty());
+    assert!(facts.external_sites.is_empty());
+    assert!(facts.implements.is_empty());
+    assert!(facts.checked_files.is_empty());
+    assert!(facts.compared_types.is_empty());
 }
 
 #[test]

@@ -95,8 +95,9 @@ def generated_names(rng: random.Random, count: int) -> list[str]:
     return names
 
 
-# Heads `test_go_build_constraints.py` and the canonical text's tests read,
-# and the corners of the reader they leave out.
+# Heads the build constraint tests (now Rust's, in `go/builds/tests.rs`) and
+# the canonical text's tests read, and the corners of the reader they leave
+# out.
 HAND_HEADS: tuple[str | bytes, ...] = (
     "//go:build linux\n",
     "//go:build !linux\n",

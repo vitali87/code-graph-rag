@@ -1,5 +1,5 @@
-//! The build constraints, case for case with
-//! `codebase_rag/tests/test_go_build_constraints.py` and the canonical text's
+//! The build constraints: the cases `test_go_build_constraints.py` held,
+//! moved here case for case (phase 3, step 11), and the canonical text's
 //! cases in `test_handoff_go_sections.py`; `test_engine_go.py` holds the
 //! port to `builds.py` itself over a generated corpus.
 
