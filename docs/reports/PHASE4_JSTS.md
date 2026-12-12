@@ -858,7 +858,14 @@ it is next to merge, in a commit of its own on top.
      `test_go_engine_definition_props.py`, every value held to Python's, key
      for key, over every JS/TS snippet the tests write and a generated
      corpus, on 1, 2 and every thread; the preview count for `definition`,
-     `simple_name`, `module`, `imports` and `inherits` at zero.
+     `simple_name`, `module`, `imports` and `inherits` at zero. Until step
+     5 ports section 4, an import's target comes from a bridge: the engine
+     extracts each import's specifier, kind and names, and Python's
+     resolver (`ImportProcessor`, with the tsconfig and workspace rules it
+     already read) resolves them, so a tsconfig alias such as `@/util`
+     reaches the same target as in pass 2. The comparison holds both the
+     specifiers and the bridged targets to Python's; step 5 replaces the
+     bridge and keeps the comparison.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped, as #3972 does for Go. *Tests:*
      the stored graph unchanged on every JS/TS test under the preview;
@@ -868,12 +875,16 @@ it is next to merge, in a commit of its own on top.
      same, with `CGR_CAPTURE=+parameters,+fields` too.
    - 4d, pass 2 reads no JS/TS file: the read before pass 2, the slot
      registration, the digest check, as #3975 does. *Tests:* no JS/TS file
-     parsed by Python under the preview with the `io` group off; a file
+     parsed by pass 2 under the preview with the `io` group off; a file
      edited before the engine's read is read again; zod's and nest's fresh
-     index timed against Python's.
+     index timed against Python's. The call pass still parses each
+     re-parsed JS/TS file with py-tree-sitter until step 7 moves it, as it
+     did for Go before stage 7 moved (section 3, stage 7); the test that no
+     JS/TS file is parsed by Python at all belongs to step 7.
 5. **Module resolution.**
    - Adds: section 4, the digest of every manifest and tsconfig read, the
-     `js_module_resolution` and `jsonc` fuzz targets.
+     `js_module_resolution` and `jsonc` fuzz targets; step 4a's bridge to
+     Python's resolver goes.
    - Tests: the differential corpus against Python's resolver; Python's
      resolution tests run against the engine's through the preview; zod's
      and nest's resolutions equal, by hand, with the times in the pull
