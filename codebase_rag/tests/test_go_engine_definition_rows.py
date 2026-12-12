@@ -1,0 +1,616 @@
+"""Go's definition rows written from the Rust engine in place of Python's.
+
+docs/reports/PHASE3_GO.md, section 3, "The rows": with Go on the engine, a
+run writes each Go file it re-parses as the engine reads it: its Module, its
+definitions and what contains each of them, CONTAINS_MODULE, DEFINES and
+DEFINES_METHOD (`go_engine.go_definition_rows`), the receiver methods' and
+those of what a function declares inside it included. Python's pass 2 still
+runs for Go, for what else it records, and the run's sink holds back what it
+writes for a Go file until the engine's rows are written, then lets through
+all but what those replace (`go_engine.GoRowsGate`). These tests hold the
+engine's containment rows to the edges Python writes into Go's nodes, on
+corners of what contains what, every Go corner and snippet the tests write
+and generated declarations; check that Python's pass 2, its receiver methods
+and its deferred links reach the store with none of Go's definition rows,
+fresh, on a sync and on a re-ingest, which ask the engine only for the files
+they re-parse, while the graph is the all-Python one, with the parameter,
+field and constant groups on too; that a run stopped before the engine's
+rows keeps Python's own; and that the rows carry the graph's names.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag import engine_frame, go_engine, graph_updater
+from codebase_rag.canonical_graph import canonical
+from codebase_rag.capture import ALL_ENABLED, CaptureSelection, resolve_capture
+from codebase_rag.config import settings
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.index_engine import parse_index_engine
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.services import IngestorProtocol
+from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.go_engine_corpus import generated_definition_sources
+from codebase_rag.tests.test_engine_go import _go_snippets
+from codebase_rag.tests.test_go_engine_definition_props import PROPS_CORNERS
+from codebase_rag.tests.test_go_engine_incremental import (
+    Synced,
+    _assert_engines_agree,
+    _assert_same,
+)
+from codebase_rag.tests.test_go_engine_index import CORNERS, _embedded_graph, _write
+from codebase_rag.types_defs import (
+    GoDefinitionRows,
+    GoFileProps,
+    PropertyDict,
+    PropertyValue,
+)
+from evals.cgr_graph import _StatefulIngestor
+
+L = cs.SupportedLanguage
+_PROJECT = "demo"
+_SHOWN = 20
+_SEED = 4073
+_GENERATED = 400
+_LABELS = cs.GO_ENGINE_DEFINITION_LABELS
+_RELATIONSHIPS = cs.GO_ENGINE_DEFINITION_RELATIONSHIPS
+# An edge as `(start label, start key's value, rel_type, end label, end
+# key's value)`.
+type Edge = tuple[str, PropertyValue, str, str, PropertyValue]
+
+# The corners of what contains what, each a repository of its own.
+ROWS_CORNERS: dict[str, dict[str, str]] = {
+    # A module under the Project, a Folder, a deeper Folder and a Package
+    # another language's marker makes.
+    "containers": {
+        "root.go": "package m\n\nfunc Root() {}\n",
+        "dir/plain.go": "package dir\n\nfunc InFolder() {}\n",
+        "dir/deeper/deep.go": "package deeper\n",
+        "pkg/__init__.py": "",
+        "pkg/inpkg.go": "package pkg\n\nfunc InPackage() {}\n",
+    },
+    # A root that is a package holds the modules at its top.
+    "root_package": {
+        "__init__.py": "",
+        "root.go": "package m\n\nfunc Root() {}\n",
+        "sub/__init__.py": "",
+        "sub/s.go": "package sub\n",
+    },
+    # Types declared in functions, closures and methods: in the second of
+    # two functions `F`, which Python finds by the first's name; in a method
+    # of a type a sibling file declares, of none, and of a type two builds
+    # declare.
+    "declared_inside": {
+        "d/d.go": (
+            "package d\n\ntype T struct{}\n\n"
+            "func F() {\n\ttype L struct{}\n"
+            "\tfunc() {\n\t\ttype InClosure int\n\t}()\n}\n\n"
+            "func F() {\n\ttype Second struct{}\n}\n\n"
+            "func (t *T) M() {\n\ttype InMethod interface{ N() }\n}\n\n"
+            "func (Missing) Orphan() {\n\ttype InOrphan int\n}\n\n"
+            "func (s Sib) Uses() {\n\ttype InSibling int\n}\n"
+        ),
+        "d/sib.go": "package d\n\ntype Sib struct{}\n",
+        "d/m_linux.go": "package d\n\nfunc (T) P() {\n\ttype X int\n}\n",
+        "d/m_windows.go": "package d\n\nfunc (T) P() {\n\ttype Y int\n}\n",
+    },
+    # A receiver whose type no Go file declares, named like a C# class of
+    # `namespace Util` in `Core.cs`: Python's one registry hangs the method
+    # off that class.
+    "receiver_under_a_csharp_class": {
+        "Core.cs": "namespace Util {\n    public class T {}\n}\n",
+        "Core/Util.go": "package util\n\nfunc (T) M() {}\n",
+    },
+    # An interface declared in a function, with its method specs.
+    "interface_inside": {
+        "i/i.go": (
+            "package i\n\nfunc F() {\n\ttype Local interface {\n\t\tA()\n"
+            "\t\tB(int) error\n\t}\n}\n"
+        ),
+    },
+}
+
+# A package a sync edits, beside one it leaves alone.
+_EDITED = {
+    "p/t.go": "package p\n\ntype T struct{ n int }\n\nfunc New() *T { return &T{} }\n",
+    "p/m.go": (
+        "package p\n\nfunc (t *T) M(k int) int {\n\ttype Local struct{ k int }\n"
+        "\treturn Local{k}.k + t.n\n}\n"
+    ),
+    "p/i.go": "package p\n\ntype I interface {\n\tM(int) int\n}\n",
+    "q/q.go": "package q\n\ntype Q struct{ v string }\n\nfunc (Q) Run(a, b int) {}\n",
+}
+_EDIT = {
+    "p/m.go": (
+        "package p\n\nfunc (t *T) M(k int) int {\n\ttype Other struct{ k int }\n"
+        "\treturn Other{k}.k + t.n\n}\n\nfunc (t T) Added() {}\n"
+    ),
+}
+_REINGESTED = {
+    "p/t.go": (
+        "package p\n\ntype T struct{ n int }\n\n// New makes one.\n"
+        "func New() *T { return &T{} }\n"
+    ),
+}
+
+
+@pytest.fixture(autouse=True)
+def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The rows come from pass 2 and stage 6; the helper changes none.
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+
+
+class Written:
+    """The rows each run wrote from the engine, by the sink it wrote them
+    through: `--engine-mode both` indexes a repository twice more, with
+    runs of its own."""
+
+    def __init__(self) -> None:
+        self.made: list[tuple[IngestorProtocol, Sequence[GoDefinitionRows]]] = []
+
+    def of(self, updater: GraphUpdater) -> list[GoDefinitionRows]:
+        return [
+            file for sink, found in self.made if sink is updater._sink for file in found
+        ]
+
+    def last(self, updater: GraphUpdater | None) -> list[str]:
+        """The files the last of `updater`'s runs wrote rows for."""
+        assert updater is not None
+        found = [found for sink, found in self.made if sink is updater._sink]
+        return sorted(file.path for file in found[-1])
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Written:
+    made = Written()
+    real = go_engine.write_definition_rows
+
+    def recorded(
+        found: Sequence[GoDefinitionRows],
+        file_props: Mapping[str, GoFileProps],
+        sink: IngestorProtocol,
+    ) -> frozenset[tuple[str, str]]:
+        made.made.append((sink, found))
+        return real(found, file_props, sink)
+
+    monkeypatch.setattr(go_engine, "write_definition_rows", recorded)
+    return made
+
+
+def _indexed(repo: Path, scratch: Path, spec: str) -> GraphUpdater:
+    parsers, queries = load_parsers()
+    if L.GO not in parsers:
+        pytest.skip("go parser not available")
+    updater = GraphUpdater(
+        ingestor=_StatefulIngestor(),
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=_PROJECT,
+        skip_embeddings=True,
+        state_dir=scratch / "state",
+        index_engine=parse_index_engine(spec),
+    )
+    updater.run(force=True)
+    return updater
+
+
+def _containment(store: IngestorProtocol) -> set[Edge]:
+    """The CONTAINS_MODULE, DEFINES and DEFINES_METHOD edges into a Go
+    file's Module or definitions that `store` holds."""
+    assert isinstance(store, _StatefulIngestor)
+    go_nodes = {
+        node
+        for node, props in store.nodes.items()
+        if node[0] in _LABELS and str(props.get(cs.KEY_PATH, "")).endswith(cs.EXT_GO)
+    }
+    return {
+        edge
+        for edge in store.edges
+        if edge[2] in _RELATIONSHIPS and (edge[3], edge[4]) in go_nodes
+    }
+
+
+def _engine_edges(found: Iterable[GoDefinitionRows]) -> list[Edge]:
+    return [
+        (link.start[0], link.start[2], link.rel_type, link.end[0], link.end[2])
+        for file in found
+        for link in file.relationships
+    ]
+
+
+def _assert_rows_are_pythons(repo: Path, scratch: Path, written: Written) -> int:
+    python = _containment(_indexed(repo, scratch / "python", L.PYTHON).ingestor)
+    rust = _engine_edges(written.of(_indexed(repo, scratch / "rust", f"{L.GO}=rust")))
+    differences = [f"-{edge}" for edge in sorted(python - set(rust), key=repr)]
+    differences += [f"+{edge}" for edge in sorted(set(rust) - python, key=repr)]
+    assert not differences, (
+        f"{len(differences)} differences, - Python's, + the engine's:\n"
+        + "\n".join(differences[:_SHOWN])
+    )
+    # Each edge once: the store keeps one of each, and a second is a row
+    # Python never wrote.
+    assert len(rust) == len(set(rust))
+    return len(rust)
+
+
+def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
+    repo = _write(
+        root, {rel: text for rel, text in files.items() if isinstance(text, str)}
+    )
+    for rel, data in files.items():
+        if isinstance(data, bytes):
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    return repo
+
+
+class TestTheEnginesRowsArePythons:
+    @pytest.mark.parametrize("corner", sorted(ROWS_CORNERS))
+    def test_on_each_corner_of_what_contains_what(
+        self, corner: str, tmp_path: Path, written: Written
+    ) -> None:
+        repo = _repo(tmp_path / "repo", ROWS_CORNERS[corner])
+
+        assert _assert_rows_are_pythons(repo, tmp_path, written) >= 2
+
+    @pytest.mark.parametrize("corner", sorted(CORNERS))
+    def test_on_each_corner_of_pass_2(
+        self, corner: str, tmp_path: Path, written: Written
+    ) -> None:
+        repo = _repo(tmp_path / "repo", CORNERS[corner])
+
+        assert _assert_rows_are_pythons(repo, tmp_path, written) >= 1
+
+    def test_on_every_go_snippet_and_generated_declarations(
+        self, tmp_path: Path, written: Written
+    ) -> None:
+        files: dict[str, str | bytes] = {
+            f"s{index:04d}/s.go": source for index, source in enumerate(_go_snippets())
+        }
+        rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret
+        files.update(
+            (f"g{index:04d}/g.go", source)
+            for index, source in enumerate(
+                generated_definition_sources(rng, _GENERATED)
+            )
+        )
+        files.update(
+            (f"p_{corner}/{rel}", text)
+            for corner, corner_files in PROPS_CORNERS.items()
+            for rel, text in corner_files.items()
+        )
+        repo = _repo(tmp_path / "repo", files)
+
+        # The corpus must not shrink unnoticed.
+        assert _assert_rows_are_pythons(repo, tmp_path, written) > 4000
+
+
+class Recorded:
+    """The Go definition rows each store received while Python's pass 2, a
+    re-ingest's re-parse, the receiver methods or the deferred links ran, by
+    the store."""
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.rows: list[tuple[MemgraphIngestor, str]] = []
+
+    def of(self, updater: GraphUpdater | None) -> list[str]:
+        assert updater is not None
+        return [row for store, row in self.rows if store is updater.ingestor]
+
+
+def _in_python_passes[**P, R](made: Recorded, real: Callable[P, R]) -> Callable[P, R]:
+    def counted(*args: P.args, **kwargs: P.kwargs) -> R:
+        made.depth += 1
+        try:
+            return real(*args, **kwargs)
+        finally:
+            made.depth -= 1
+
+    return counted
+
+
+@pytest.fixture
+def recorded(monkeypatch: pytest.MonkeyPatch) -> Recorded:
+    made = Recorded()
+    for owner, name in (
+        (GraphUpdater, "_process_files"),
+        (GraphUpdater, "_reingest_reparse"),
+        (DefinitionProcessor, "resolve_deferred_go_methods"),
+        (DefinitionProcessor, "resolve_deferred_parent_links"),
+    ):
+        monkeypatch.setattr(owner, name, _in_python_passes(made, getattr(owner, name)))
+    real_node = MemgraphIngestor.ensure_node_batch
+    real_relationship = MemgraphIngestor.ensure_relationship_batch
+
+    def node(
+        self: MemgraphIngestor, label: str, properties: dict[str, PropertyValue]
+    ) -> None:
+        if made.depth and label in _LABELS:
+            made.rows.append((self, label))
+        real_node(self, label, properties)
+
+    def relationship(
+        self: MemgraphIngestor,
+        from_spec: tuple[str, str, PropertyValue],
+        rel_type: str,
+        to_spec: tuple[str, str, PropertyValue],
+        properties: PropertyDict | None = None,
+    ) -> None:
+        if made.depth and rel_type in _RELATIONSHIPS:
+            made.rows.append((self, rel_type))
+        real_relationship(self, from_spec, rel_type, to_spec, properties)
+
+    monkeypatch.setattr(MemgraphIngestor, "ensure_node_batch", node)
+    monkeypatch.setattr(MemgraphIngestor, "ensure_relationship_batch", relationship)
+    return made
+
+
+def _edited(repo: Path, files: Mapping[str, str]) -> None:
+    for rel, text in files.items():
+        (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
+
+
+class TestTheRunWritesTheEnginesRows:
+    def test_pythons_passes_reach_the_store_with_none_of_gos_rows(
+        self, tmp_path: Path, recorded: Recorded
+    ) -> None:
+        repo = _repo(tmp_path / "repo", {**_EDITED, **ROWS_CORNERS["declared_inside"]})
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+
+            # The probe sees them where Python writes them.
+            assert set(recorded.of(python.held)) == {*_LABELS, *_RELATIONSHIPS}
+            assert recorded.of(rust.held) == []
+            _assert_engines_agree(python, rust, fresh=True)
+
+    def test_a_sync_and_a_re_ingest_write_the_rows_of_what_they_re_parse(
+        self, tmp_path: Path, recorded: Recorded, written: Written
+    ) -> None:
+        repo = _repo(tmp_path / "repo", _EDITED)
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
+
+            _edited(repo, _EDIT)
+            for synced in (python, rust):
+                synced.run()
+            # The edited file's package, by the same-folder rule; not q/q.go.
+            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go"]
+            _assert_engines_agree(python, rust)
+
+            _edited(repo, _REINGESTED)
+            for synced in (python, rust):
+                synced.reingest(["p/t.go"], [])
+            assert "p/t.go" in written.last(rust.held)
+            assert "q/q.go" not in written.last(rust.held)
+            _assert_same(python.graph, rust.graph, "graph")
+
+            assert recorded.of(rust.held) == []
+
+    def test_with_parameters_fields_and_constants_on_their_rows_follow(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+    ) -> None:
+        # Python's pass 2 writes them, held until the engine's nodes they
+        # hang off are written.
+        captured = resolve_capture(["+parameters", "+fields", "+constants"])
+
+        def with_groups() -> CaptureSelection:
+            return captured
+
+        repo = _repo(
+            tmp_path / "repo",
+            {**_EDITED, "c/c.go": "package c\n\nconst Limit = 3\n\nvar Count int\n"},
+        )
+        monkeypatch.setattr(graph_updater, "default_capture", with_groups)
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+
+            assert recorded.of(rust.held) == []
+            _assert_engines_agree(python, rust, fresh=True)
+        assert any("HAS_PARAMETER" in line and "p.t.T.M" in line for line in rust.graph)
+        assert any("HAS_FIELD" in line and "p.t.T" in line for line in rust.graph)
+
+    def test_a_run_stopped_before_the_engines_rows_keeps_pythons_own(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Stopped between pass 2 and stage 6, the run writes what its pass 2
+        # held back, as with Go on Python, so the edges it restores on its
+        # way out find their targets.
+        def fail(_self: GraphUpdater) -> None:
+            raise RuntimeError("stage failed")
+
+        repo = _repo(tmp_path / "repo", _EDITED)
+        parsers, queries = load_parsers()
+        monkeypatch.setattr(GraphUpdater, "_run_java_frontend", fail)
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            )
+            with pytest.raises(RuntimeError, match="stage failed"):
+                updater.run(force=True)
+            ingestor.flush_all()
+            graph = canonical(
+                json.loads(json.dumps(ingestor.export_graph_to_dict())), repo
+            )
+
+        for name in ("p.t.New", "p.t.T", "p.i.I"):
+            assert any(f"{_PROJECT}.{name}" in line for line in graph), name
+        assert any("DEFINES" in line and "p.t.New" in line for line in graph)
+
+
+class _Calls:
+    """An ingestor that records each row it is handed, in order."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, str]] = []
+
+    def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+        self.rows.append((label, str(properties[cs.KEY_QUALIFIED_NAME])))
+
+    def ensure_relationship_batch(
+        self,
+        from_spec: tuple[str, str, PropertyValue],
+        rel_type: str,
+        to_spec: tuple[str, str, PropertyValue],
+        properties: PropertyDict | None = None,
+    ) -> None:
+        self.rows.append((rel_type, str(to_spec[2])))
+
+    def flush_all(self) -> None:
+        pass
+
+
+def _go_file_rows(sink: IngestorProtocol, name: str) -> None:
+    """What pass 2 writes for a Go file declaring a function `name` with one
+    parameter."""
+    module = ("Module", cs.KEY_QUALIFIED_NAME, "m")
+    function = ("Function", cs.KEY_QUALIFIED_NAME, f"m.{name}")
+    parameter = ("Parameter", cs.KEY_QUALIFIED_NAME, f"m.{name}.0")
+    sink.ensure_node_batch(module[0], {cs.KEY_QUALIFIED_NAME: "m"})
+    sink.ensure_node_batch(function[0], {cs.KEY_QUALIFIED_NAME: function[2]})
+    sink.ensure_relationship_batch(module, cs.RelationshipType.DEFINES, function)
+    sink.ensure_node_batch(parameter[0], {cs.KEY_QUALIFIED_NAME: parameter[2]})
+    sink.ensure_relationship_batch(
+        function, cs.RelationshipType.HAS_PARAMETER, parameter
+    )
+
+
+class TestTheGate:
+    def test_it_holds_what_is_written_inside_and_lets_the_rest_through(self) -> None:
+        inner = _Calls()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+
+        with gate.holding():
+            _go_file_rows(gate, "F")
+        gate.ensure_node_batch("File", {cs.KEY_QUALIFIED_NAME: "m.go"})
+
+        assert inner.rows == [("File", "m.go")]
+
+    def test_once_the_engines_rows_are_written_the_rest_follows(self) -> None:
+        inner = _Calls()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        with gate.holding():
+            _go_file_rows(gate, "F")
+
+        gate.release(replaced=True)
+
+        assert inner.rows == [("Parameter", "m.F.0"), ("HAS_PARAMETER", "m.F.0")]
+        gate.release(replaced=True)
+        assert len(inner.rows) == 2
+
+    def test_a_file_pass_2_failed_on_and_a_stopped_run_keep_pythons_own(
+        self,
+    ) -> None:
+        inner = _Calls()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        with gate.holding():
+            _go_file_rows(gate, "F")
+        with gate.holding() as failed:
+            _go_file_rows(gate, "G")
+        failed.replaced = False
+
+        gate.release(replaced=True)
+
+        assert [row for row in inner.rows if row[1].startswith("m.G")] == [
+            ("Function", "m.G"),
+            ("DEFINES", "m.G"),
+            ("Parameter", "m.G.0"),
+            ("HAS_PARAMETER", "m.G.0"),
+        ]
+        stopped = _Calls()
+        gate = go_engine.GoRowsGate(stopped, ALL_ENABLED)
+        with gate.holding():
+            _go_file_rows(gate, "F")
+        gate.release(replaced=False)
+        assert [kind for kind, _ in stopped.rows] == [
+            "Module",
+            "Function",
+            "DEFINES",
+            "Parameter",
+            "HAS_PARAMETER",
+        ]
+
+    def test_the_deferred_links_into_the_engines_definitions_are_dropped(
+        self,
+    ) -> None:
+        inner = _Calls()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        method = ("Method", cs.KEY_QUALIFIED_NAME, "m.T.M")
+        other = ("Method", cs.KEY_QUALIFIED_NAME, "m.U.M")
+        owner = ("Class", cs.KEY_QUALIFIED_NAME, "m.T")
+
+        with gate.replacing(frozenset({(cs.NodeLabel.METHOD, "m.T.M")})):
+            gate.ensure_relationship_batch(
+                owner, cs.RelationshipType.DEFINES_METHOD, method
+            )
+            gate.ensure_relationship_batch(
+                owner, cs.RelationshipType.DEFINES_METHOD, other
+            )
+            gate.ensure_relationship_batch(owner, cs.RelationshipType.CALLS, method)
+        gate.ensure_relationship_batch(
+            owner, cs.RelationshipType.DEFINES_METHOD, method
+        )
+
+        assert inner.rows == [
+            ("DEFINES_METHOD", "m.U.M"),
+            ("CALLS", "m.T.M"),
+            ("DEFINES_METHOD", "m.T.M"),
+        ]
+
+    def test_a_new_run_forgets_what_an_earlier_one_held(self) -> None:
+        inner = _Calls()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        with gate.holding():
+            _go_file_rows(gate, "F")
+
+        gate.discard()
+        gate.release(replaced=False)
+
+        assert inner.rows == []
+
+
+class TestTheNames:
+    def test_the_rows_carry_the_graphs_names(self) -> None:
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, "GO_DEFINITION_ROW_NAMES"):
+            pytest.skip("the extension lacks the Go engine's definition rows")
+        names = {
+            "MODULE": cs.NodeLabel.MODULE,
+            "PACKAGE": cs.NodeLabel.PACKAGE,
+            "FOLDER": cs.NodeLabel.FOLDER,
+            "PROJECT": cs.NodeLabel.PROJECT,
+            "METHOD": cs.NodeLabel.METHOD,
+            "INTERFACE": cs.NodeLabel.INTERFACE,
+            "CONTAINS_MODULE": cs.RelationshipType.CONTAINS_MODULE,
+            "DEFINES": cs.RelationshipType.DEFINES,
+            "DEFINES_METHOD": cs.RelationshipType.DEFINES_METHOD,
+            "KEY_QUALIFIED_NAME": cs.KEY_QUALIFIED_NAME,
+            "KEY_NAME": cs.KEY_NAME,
+            "KEY_ABSOLUTE_PATH": cs.KEY_ABSOLUTE_PATH,
+            "ROOT_DIR_KEY": cs.ROOT_DIR_KEY,
+            "PREFIX_ANONYMOUS": cs.PREFIX_ANONYMOUS,
+        }
+
+        assert dict(type(made).GO_DEFINITION_ROW_NAMES) == names

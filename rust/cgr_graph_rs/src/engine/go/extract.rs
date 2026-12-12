@@ -30,7 +30,7 @@
 use tree_sitter::Node;
 
 use super::builds::Expr;
-use super::props::{self, DefinitionProps, FileProps, Properties};
+use super::props::{self, DefinitionProps, Enclosing, FileProps, Properties};
 use super::syntax::{
     ARRAY_TYPE, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY, FIELD_DECLARATION,
     FIELD_DECLARATION_LIST, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_NAME, FIELD_PACKAGE,
@@ -64,7 +64,7 @@ const CONTAINER_TYPES: [&str; 5] = [
 /// The name Python gives a declaration with none (`cs.PREFIX_ANONYMOUS`,
 /// `cs.PREFIX_IIFE`, `cs.PREFIX_FUNC`, `cs.PREFIX_IIFE_DIRECT`): a parse
 /// recovered from an error can leave a `func` its name.
-const ANONYMOUS: &str = "anonymous_";
+pub(crate) const ANONYMOUS: &str = "anonymous_";
 const IIFE_FUNC: &str = "iife_func_";
 const IIFE_DIRECT: &str = "iife_direct_";
 /// The fields a nameless declaration's name is looked for in besides
@@ -195,6 +195,7 @@ pub fn extract_with(
             props: rules.map(|_| FileProps {
                 docstring: super::docs::module_docstring(root, source),
                 definitions: Vec::new(),
+                enclosed: Vec::new(),
             }),
         },
     };
@@ -276,6 +277,8 @@ impl Extracted {
         if let (Some(rules), Some(read)) = (rules, self.go.props.as_mut()) {
             read.definitions
                 .push((index, props::function(node, &name, source, rules)));
+            read.enclosed
+                .extend(enclosing(node, source).map(|found| (index, found)));
         }
         self.definitions.push(Definition {
             name,
@@ -325,6 +328,8 @@ impl Extracted {
             let read_props =
                 props::type_declaration(node, &name, label, embeds.as_deref(), source, rules);
             read.definitions.push((index, read_props));
+            read.enclosed
+                .extend(enclosing(node, source).map(|found| (index, found)));
         }
         self.definitions.push(Definition {
             name,
@@ -507,7 +512,7 @@ fn written_import(spec: Node<'_>, source: &[u8]) -> Option<WrittenImport> {
 /// import binds its package under, a name no identifier can be.
 const DOT_KEY: char = '.';
 /// Between the line and column an anonymous function's name spells.
-const POSITION_SEPARATOR: char = '_';
+pub(crate) const POSITION_SEPARATOR: char = '_';
 
 /// A function declaration's name and the scope parts between its module
 /// and it: its `name` field's text and none, or, where a recovered parse
@@ -546,6 +551,41 @@ fn inside_a_type(node: Node<'_>) -> bool {
         current = ancestor.parent();
     }
     false
+}
+
+/// The declaration `node` is declared in, as `_determine_function_parent`
+/// climbs from it: the first function or method above it short of the
+/// file, named as `_enclosing_function_parent` names it. None for one at
+/// the file's level, which its module contains.
+fn enclosing(node: Node<'_>, source: &[u8]) -> Option<Enclosing> {
+    let mut current = node.parent();
+    while let Some(ancestor) = current.filter(|ancestor| ancestor.kind() != SOURCE_FILE) {
+        if matches!(ancestor.kind(), FUNCTION_DECLARATION | METHOD_DECLARATION) {
+            return Some(declared_in(ancestor, source));
+        }
+        current = ancestor.parent();
+    }
+    None
+}
+
+/// A function or method declaration as the definitions inside it name it:
+/// a method with a name and a receiver type by its start, since it is
+/// named under its type only at stage 6; any other by the name it asks
+/// for.
+fn declared_in(declaration: Node<'_>, source: &[u8]) -> Enclosing {
+    let named = declaration
+        .child_by_field_name(FIELD_NAME)
+        .is_some_and(|name| !name.byte_range().is_empty());
+    if declaration.kind() == METHOD_DECLARATION
+        && declaration.child_by_field_name(FIELD_RECEIVER).is_some()
+        && named
+        && receiver_type_name(declaration, source).is_some()
+    {
+        let (line, column) = start(declaration);
+        return Enclosing::Receiver(line, column);
+    }
+    let (scope, name) = function_name(declaration, source);
+    Enclosing::Declaration { scope, name }
 }
 
 /// `_generate_anonymous_function_name`.

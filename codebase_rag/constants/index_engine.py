@@ -4,6 +4,7 @@
 from enum import StrEnum
 
 from .ast_nodes import JS_TS_LANGUAGES
+from .graph import NodeLabel, RelationshipType
 from .languages import C_FAMILY_LANGUAGES, SupportedLanguage
 
 
@@ -62,3 +63,25 @@ class FileTier(StrEnum):
     AST_GREP = "ast_grep"
     DOCUMENT = "document"
     NONE = "none"
+
+
+# What Python's pass 2 and stage 6 write for a Go file that the Rust engine's
+# rows replace while Go is on the engine (go_engine.py): the file's Module,
+# each definition's node, and what contains each of them.
+GO_ENGINE_DEFINITION_LABELS = frozenset(
+    {
+        NodeLabel.MODULE,
+        NodeLabel.FUNCTION,
+        NodeLabel.METHOD,
+        NodeLabel.CLASS,
+        NodeLabel.INTERFACE,
+        NodeLabel.TYPE,
+    }
+)
+GO_ENGINE_DEFINITION_RELATIONSHIPS = frozenset(
+    {
+        RelationshipType.CONTAINS_MODULE,
+        RelationshipType.DEFINES,
+        RelationshipType.DEFINES_METHOD,
+    }
+)

@@ -179,11 +179,29 @@ pub struct DefinitionProps {
 
 /// What reading a file's properties adds to its summary: its module's
 /// documentation and each definition's properties, by the definition's
-/// place in the file's list.
+/// place in the file's list; and each definition declared inside a
+/// function or a method, by its place, with that declaration, for the edge
+/// that contains it (`rows`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileProps {
     pub docstring: Option<String>,
     pub definitions: Vec<(usize, DefinitionProps)>,
+    pub enclosed: Vec<(usize, Enclosing)>,
+}
+
+/// The function or method a definition is declared in, as
+/// `_determine_function_parent` climbs to it: the first declaration with a
+/// body or without one above the definition, short of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Enclosing {
+    /// A method with a name and a receiver type, by where it starts: the
+    /// method stage 6 places there, which the deferred link reads back by
+    /// that position (`_enclosing_function_parent`'s Go branch).
+    Receiver(usize, usize),
+    /// Any other declaration, by the name Python rebuilds for it
+    /// (`_resolve_function_identity`): the scope parts between its module
+    /// and it, and its own name.
+    Declaration { scope: Vec<String>, name: String },
 }
 
 /// One node's row: its label, its qualified name and its properties, the

@@ -37,8 +37,11 @@
 //! (`Engine::go_index_with`), the index also holds, for each Go file, the
 //! properties pass 2 writes on its Module node and on each definition's
 //! (`props`, with the documentation `docs` reads), keyed by the qualified
-//! names the fold gave them. Nothing writes them yet; Python's pass 2
-//! still writes Go's definition rows.
+//! names the fold gave them, and what contains each of them, from which
+//! the relationship rows are built once the run hands in its structure map
+//! and the other languages' names (`rows`). The run writes those rows in
+//! place of the ones Python's pass 2 and stage 6 write for Go's files;
+//! pass 2 still runs for Go, for the rest of what it records.
 
 pub mod builds;
 pub mod calls;
@@ -52,6 +55,7 @@ pub mod interfaces;
 pub mod link;
 pub mod package;
 pub mod props;
+pub mod rows;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
@@ -295,6 +299,21 @@ impl Engine {
         held: Vec<Held>,
         rules: Option<&Rules>,
     ) -> Result<ProjectIndex, PatternError> {
+        self.go_index_rows(claims, inputs, module_paths, held, rules, None)
+    }
+
+    /// `go_index_with`, the rows read for the Go files of `only` alone when
+    /// it is given, each by its path from the root: a sync writes the rows
+    /// of the files it re-parses, and reads the rest for the index alone.
+    pub fn go_index_rows(
+        &self,
+        claims: Vec<Claim>,
+        inputs: &NamingInputs<'_>,
+        module_paths: &[ModulePath],
+        held: Vec<Held>,
+        rules: Option<&Rules>,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<ProjectIndex, PatternError> {
         let root = inputs.root;
         let go: Vec<&Claim> = claims
             .iter()
@@ -307,6 +326,7 @@ impl Engine {
                 let rel_path = &claim.1;
                 let read = read_whole(&joined(root, rel_path))?;
                 let source = wide_source(&read).unwrap_or(read);
+                let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
                 Some(parser.as_mut().and_then(|parser| {
                     let tree = parser.parse(&source, None)?;
                     let constraint = builds::file_constraint(root, rel_path);
@@ -314,7 +334,7 @@ impl Engine {
                         tree.root_node(),
                         &source,
                         constraint,
-                        rules,
+                        rows_rules,
                     ))
                 }))
             });
