@@ -199,11 +199,12 @@ pub fn extract_with(
         },
     };
     let has_types = !found.types.is_empty();
+    let reader = rules.map(props::Reader::new);
     for function in &found.functions {
-        extracted.function(*function, source, has_types, rules);
+        extracted.function(*function, source, has_types, reader.as_ref());
     }
     for type_node in &found.types {
-        extracted.type_declaration(*type_node, source, rules);
+        extracted.type_declaration(*type_node, source, reader.as_ref());
     }
     extracted
 }
@@ -244,7 +245,13 @@ impl Extracted {
     /// A function or method declaration, as `_ingest_all_functions` takes
     /// it: a method with a receiver type waits; the rest register as
     /// functions, with their first result.
-    fn function(&mut self, node: Node<'_>, source: &[u8], has_types: bool, rules: Option<&Rules>) {
+    fn function<'t>(
+        &mut self,
+        node: Node<'t>,
+        source: &[u8],
+        has_types: bool,
+        rules: Option<&props::Reader<'_, 't>>,
+    ) {
         if has_types && inside_a_type(node) {
             return;
         }
@@ -303,7 +310,12 @@ impl Extracted {
 
     /// A `type_spec` or `type_alias`, as `_process_class_node` takes it,
     /// with its interface's method specs after it.
-    fn type_declaration(&mut self, node: Node<'_>, source: &[u8], rules: Option<&Rules>) {
+    fn type_declaration<'t>(
+        &mut self,
+        node: Node<'t>,
+        source: &[u8],
+        rules: Option<&props::Reader<'_, 't>>,
+    ) {
         let Some(name) = node
             .child_by_field_name(FIELD_NAME)
             .filter(|name| !name.byte_range().is_empty())

@@ -11,6 +11,10 @@
 //! before, with no blank line before the definition; a file's is the run
 //! of `//` comments that opens the file and touches `package`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use tree_sitter::Node;
 
 use super::extract::{children, text};
@@ -109,8 +113,12 @@ fn joined(mut lines: Vec<String>) -> Option<String> {
 /// `extract_definition_docstring(node, GO)`: the doc comment above the
 /// definition, or None. A `type_spec` alone in its `type_declaration` is
 /// documented above the declaration (`_climb_wrappers`).
-pub fn definition_docstring(node: Node<'_>, source: &[u8]) -> Option<String> {
-    documented_at(climb_wrappers(node), source)
+pub fn definition_docstring<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    index: &SiblingIndex<'t>,
+) -> Option<String> {
+    documented_at(climb_wrappers(node), source, index)
 }
 
 /// `_climb_wrappers`: up through each `type_declaration` holding exactly one
@@ -136,33 +144,59 @@ fn climb_wrappers(node: Node<'_>) -> Node<'_> {
 
 /// Where a node sits among its siblings is found by its extent and kind
 /// (`_position_key`); a key two siblings share names no place.
-type PositionKey<'a> = ((usize, usize), (usize, usize), &'a str);
+type PositionKey = ((usize, usize), (usize, usize), String);
 
-fn position_key<'a>(node: Node<'a>) -> PositionKey<'a> {
+fn position_key(node: Node<'_>) -> PositionKey {
     let (start, end) = (node.start_position(), node.end_position());
     (
         (start.row, start.column),
         (end.row, end.column),
-        node.kind(),
+        node.kind().to_owned(),
     )
 }
 
-/// `_documented_at`: the doc block among `node`'s siblings above it.
-fn documented_at(node: Node<'_>, source: &[u8]) -> Option<String> {
-    let parent = node.parent()?;
-    let siblings = children(parent);
-    let key = position_key(node);
-    let mut places = siblings
-        .iter()
-        .enumerate()
-        .filter(|(_, sibling)| position_key(**sibling) == key)
-        .map(|(at, _)| at);
-    let target = places.next()?;
-    if places.next().is_some() {
-        return None;
+/// A parent's children, and the place of each position key among them: none
+/// for a key two siblings share.
+struct Siblings<'t> {
+    nodes: Vec<Node<'t>>,
+    places: HashMap<PositionKey, Option<usize>>,
+}
+
+/// Each parent's siblings, gathered once per file (`_sibling_index`): a file
+/// of N declarations asks for N docs among the same siblings, and gathering
+/// them per ask made that N squared.
+#[derive(Default)]
+pub struct SiblingIndex<'t> {
+    parents: RefCell<HashMap<usize, Rc<Siblings<'t>>>>,
+}
+
+impl<'t> SiblingIndex<'t> {
+    fn of(&self, parent: Node<'t>) -> Rc<Siblings<'t>> {
+        if let Some(known) = self.parents.borrow().get(&parent.id()) {
+            return Rc::clone(known);
+        }
+        let nodes = children(parent);
+        let mut places: HashMap<PositionKey, Option<usize>> = HashMap::new();
+        for (at, node) in nodes.iter().enumerate() {
+            places
+                .entry(position_key(*node))
+                .and_modify(|place| *place = None)
+                .or_insert(Some(at));
+        }
+        let siblings = Rc::new(Siblings { nodes, places });
+        self.parents
+            .borrow_mut()
+            .insert(parent.id(), Rc::clone(&siblings));
+        siblings
     }
-    let start = doc_block_start(&siblings, target, source)?;
-    line_doc_for(&siblings, start, target, source)
+}
+
+/// `_documented_at`: the doc block among `node`'s siblings above it.
+fn documented_at<'t>(node: Node<'t>, source: &[u8], index: &SiblingIndex<'t>) -> Option<String> {
+    let siblings = index.of(node.parent()?);
+    let target = (*siblings.places.get(&position_key(node))?)?;
+    let start = doc_block_start(&siblings.nodes, target, source)?;
+    line_doc_for(&siblings.nodes, start, target, source)
 }
 
 /// `_last_row`: a node's last row, a trailing newline in its extent left
