@@ -824,7 +824,11 @@ impl PyEngine {
     /// (`go_definition_facts`), and with `parameters` and `fields`, the
     /// capture groups on, for the rows of each callable's parameters and
     /// each struct's fields. Raises `ValueError` where Python raises on a
-    /// pattern pathspec refuses. The interpreter lock is released meanwhile.
+    /// pattern pathspec refuses. With `read`, a `GoRead` `go_read` made, its
+    /// files are folded, read once: it must be of `root`, read with rules
+    /// where they are given, for the same `rows_paths`, `parameters` and
+    /// `fields`, or `ValueError` is raised and the read kept. The interpreter
+    /// lock is released meanwhile.
     #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None, rules = None, rows_paths = None, parameters = false, fields = false, read = None))]
     #[allow(clippy::too_many_arguments)]
     fn go_index<'py>(
@@ -875,10 +879,24 @@ impl PyEngine {
                 origin,
             })
             .collect();
-        // Taken: a read is folded once. One already taken reads afresh.
-        let read = read
-            .and_then(|read| read.read.lock().ok()?.take())
-            .unwrap_or_default();
+        // Taken: a read is folded once. One already taken reads afresh. One
+        // that does not cover this fold is refused, and kept.
+        let read = match read {
+            Some(read) => {
+                let mut held = read
+                    .read
+                    .lock()
+                    .map_err(|_| PyRuntimeError::new_err(GO_READ_POISONED))?;
+                if held.as_ref().is_some_and(|found| {
+                    !found.covers(&root, tree_rules.is_some(), only.as_ref(), groups)
+                }) {
+                    return Err(PyValueError::new_err(GO_READ_NOT_COVERED));
+                }
+                held.take()
+            }
+            None => None,
+        }
+        .unwrap_or_default();
         let index = py
             .detach(|| {
                 self.engine.go_index_read(
@@ -1410,6 +1428,13 @@ struct Linked {
     imports: HashMap<String, HashMap<String, String>>,
     others: link::Others,
 }
+
+/// What `go_index` says of a read of another root, or one read for other
+/// rows or members than the fold asks for.
+const GO_READ_NOT_COVERED: &str =
+    "go_index was handed a read of another root, or one read for other rows or members";
+/// What `go_index` says of a read a panicking thread left locked.
+const GO_READ_POISONED: &str = "the Go read handed to go_index is unusable";
 
 /// What `go_calls` says when stage 6 has not run on the index.
 const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";

@@ -15,6 +15,8 @@ use crate::engine::ignore::IgnoreRules;
 use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
+use crate::trees::tests::rules;
+use crate::trees::Rules;
 
 const PROJECT: &str = "proj";
 const MODULE_PATH: &str = "example.com/m";
@@ -774,4 +776,103 @@ fn a_file_the_read_ahead_could_not_read_hands_over_nothing_and_claims_nothing() 
 
     assert_eq!(index.go.unreadable, ["p/gone.go"]);
     assert!(!index.modules.contains_key("proj.p.gone"));
+}
+
+/// `folded_after_reading`, but the Go files of `ahead` read under
+/// `read_root` with `read_rules`, and folded under `root` with `rules`.
+fn folded_after_reading_elsewhere(
+    root: &Path,
+    files: &[(&str, &str)],
+    (read_root, ahead): (&Path, &[&str]),
+    read_rules: Option<&Rules>,
+    rules: Option<&Rules>,
+) -> ProjectIndex {
+    let engine = Engine::new(1).unwrap();
+    let ahead: Vec<String> = ahead.iter().map(|rel| (*rel).to_owned()).collect();
+    let read = engine.go_read(read_root, &ahead, read_rules, None, Groups::default());
+    let claims = files
+        .iter()
+        .enumerate()
+        .map(|(at, (rel, _))| (at, (*rel).to_owned(), GO_LANGUAGE.to_owned()))
+        .collect();
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let naming = naming();
+    let inputs = NamingInputs {
+        root,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let module_paths = [ModulePath {
+        module_path: MODULE_PATH.to_owned(),
+        dotted: String::new(),
+        anchor: root.to_owned(),
+    }];
+    engine
+        .go_index_read(
+            read,
+            claims,
+            &inputs,
+            &module_paths,
+            Vec::new(),
+            (rules, None, Groups::default()),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_read_of_another_root_is_read_again_at_the_fold() {
+    // The same path under another root is another file: folded as read
+    // there, its definitions would stand under this root's names.
+    let here = [("p/a.go", "package p\n\nfunc Here() {}\n")];
+    let there = [("p/a.go", "package p\n\nfunc There() {}\n")];
+    let scratch_here = written("go-read-root-here", &here);
+    let scratch_there = written("go-read-root-there", &there);
+
+    let index = folded_after_reading_elsewhere(
+        &scratch_here.0,
+        &here,
+        (&scratch_there.0, &["p/a.go"]),
+        None,
+        None,
+    );
+
+    assert_eq!(index, indexed(1, &scratch_here.0, &here));
+    assert_eq!(
+        definitions(&index),
+        [("proj.p.a.Here".to_owned(), Label::Function)]
+    );
+}
+
+#[test]
+fn a_read_for_other_rows_is_read_again_at_the_fold() {
+    // Read for the index alone, the files hold no rows and no digests: a
+    // fold that asks for rows reads them again, so the rows it says it read
+    // are there.
+    let scratch = written("go-read-rules", &READ_AHEAD);
+    let all: Vec<&str> = READ_AHEAD.iter().map(|(rel, _)| *rel).collect();
+    let rules = rules();
+
+    let index = folded_after_reading_elsewhere(
+        &scratch.0,
+        &READ_AHEAD,
+        (&scratch.0, &all),
+        None,
+        Some(&rules),
+    );
+
+    assert!(index.go.props_read);
+    assert_eq!(
+        index
+            .go
+            .read_digests
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["p/i.go", "p/m.go", "p/t.go"]
+    );
+    assert!(all
+        .iter()
+        .all(|path| index.go.definition_rows.contains_key(*path)));
 }

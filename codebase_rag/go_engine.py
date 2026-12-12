@@ -173,6 +173,7 @@ from .types_defs import (
     PropertyValue,
     SimpleNameLookup,
 )
+from .utils import qn_markers
 
 
 class GoRegistries(NamedTuple):
@@ -637,13 +638,16 @@ class GoPendingFacts(NamedTuple):
             _cut(self.imports, imports),
         )
 
-    def put(self, marks: tuple[int, int, int, int], entries: GoPendingFacts) -> None:
-        """Put `entries` into each list at its mark."""
-        facts, parameters, fields, imports = marks
-        _put(self.type_facts, facts, entries.type_facts)
-        _put(self.parameter_types, parameters, entries.parameter_types)
-        _put(self.field_types, fields, entries.field_types)
-        _put(self.imports, imports, entries.imports)
+    def put_all(
+        self, placed: Sequence[tuple[tuple[int, int, int, int], GoPendingFacts]]
+    ) -> None:
+        """Put each of `placed`'s entries into each list at its mark, each
+        list rebuilt in one pass: entries placed at one mark follow each other
+        in `placed`'s order, before what stood there."""
+        _merge(self.type_facts, [(m[0], e.type_facts) for m, e in placed])
+        _merge(self.parameter_types, [(m[1], e.parameter_types) for m, e in placed])
+        _merge(self.field_types, [(m[2], e.field_types) for m, e in placed])
+        _merge(self.imports, [(m[3], e.imports) for m, e in placed])
 
 
 def _cut[T](queued: list[T], mark: int) -> list[T]:
@@ -652,10 +656,24 @@ def _cut[T](queued: list[T], mark: int) -> list[T]:
     return taken
 
 
-def _put[T](queued: list[T], mark: int, entries: Sequence[T]) -> None:
-    # Clamped: a list a stopped run emptied takes them at its end.
-    at = min(mark, len(queued))
-    queued[at:at] = entries
+def _merge[T](queued: list[T], placed: Sequence[tuple[int, Sequence[T]]]) -> None:
+    # One pass, in place: the import processor holds its list. Inserting each
+    # file's entries at its mark moved every entry after it, once per file,
+    # and on a fresh index of Go alone every mark is the same. Clamped: a
+    # list a stopped run emptied takes them at its end, in order.
+    merged: list[T] = []
+    taken = 0
+    for mark, entries in sorted(placed, key=_mark_of):
+        at = min(mark, len(queued))
+        merged.extend(queued[taken:at])
+        taken = at
+        merged.extend(entries)
+    merged.extend(queued[taken:])
+    queued[:] = merged
+
+
+def _mark_of[T](placed: tuple[int, Sequence[T]]) -> int:
+    return placed[0]
 
 
 def _empty_facts() -> GoPendingFacts:
@@ -831,9 +849,8 @@ class GoFactsGate:
         own."""
         engine = engine or {}
         batches, self._held = self._held, []
-        # From the last: each later batch stands at or past every earlier
-        # one's places, which its entries leave where they are.
-        for batch in reversed(batches):
+        placed: list[tuple[tuple[int, int, int, int], GoPendingFacts]] = []
+        for batch in batches:
             if batch.path is None:
                 queued = batch.queued
                 entries = GoPendingFacts(
@@ -858,7 +875,8 @@ class GoFactsGate:
                 entries = engine[batch.path].pending
             else:
                 entries = batch.queued
-            lists.put(batch.marks, entries)
+            placed.append((batch.marks, entries))
+        lists.put_all(placed)
 
     def discard(self) -> None:
         """Forget what an earlier run or re-ingest held and never released."""
@@ -882,6 +900,19 @@ def engine_definitions(
     """Each Module and definition the engine's rows of `found` write,
     `(label, qualified name)`."""
     return _written_nodes(found, cs.GO_ENGINE_DEFINITION_LABELS)
+
+
+def defined_simple_names(found: Iterable[GoDefinitionRows]) -> set[str]:
+    """The name each definition the engine's rows of `found` write is found
+    by, as a caller records one it could not resolve: its qualified name's
+    last part, without a duplicate's marker."""
+    return {
+        qn_markers.strip_dup_marker(row.qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+        for rows in found
+        for row in rows.nodes
+        if row.label in cs.GO_ENGINE_DEFINITION_LABELS
+        and row.label != cs.NodeLabel.MODULE
+    }
 
 
 def write_definition_rows(

@@ -518,3 +518,31 @@ fn a_path_is_joined_as_pathlib_joins_it() {
         assert_eq!(file_constraint(&scratch.0, rel_path), read, "{rel_path}");
     }
 }
+
+#[test]
+fn a_files_bytes_give_the_constraint_a_read_from_disk_gives() {
+    // A reader that holds a file's bytes judges the build those bytes
+    // declare, as one that reads its head from disk does: its name's
+    // constraint and the first `HEADER_SCAN_BYTES` of it.
+    let scratch = Scratch::new("go-constraint-of-bytes");
+    let past_the_head = format!(
+        "package p\n\n// {}\n//go:build windows\n",
+        "x".repeat(HEADER_SCAN_BYTES)
+    );
+    let files: [(&str, &str); 5] = [
+        ("a_linux.go", "//go:build cgo\n\npackage p\n"),
+        ("b.go", "// +build linux,386 darwin\n\npackage p\n"),
+        ("c_windows_amd64.go", "package p\n"),
+        ("d.go", "/* //go:build ignore */\npackage p\n"),
+        ("e.go", &past_the_head),
+    ];
+    for (rel_path, text) in files {
+        fs::write(scratch.0.join(rel_path), text).unwrap();
+        assert_eq!(
+            constraint_of(rel_path, text.as_bytes()),
+            file_constraint(&scratch.0, rel_path),
+            "{rel_path}"
+        );
+    }
+    assert_eq!(constraint_of("", b"//go:build linux\n"), Expr::always());
+}

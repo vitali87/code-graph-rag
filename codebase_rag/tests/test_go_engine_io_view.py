@@ -23,11 +23,12 @@ reads Go's trees without Go's analysis.
 from __future__ import annotations
 
 import ast
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from tree_sitter import Language
+from tree_sitter import Language, Node
 
 from codebase_rag import constants as cs
 from codebase_rag import (
@@ -571,6 +572,44 @@ class TestTheRunReadsGoFromTheEngine:
 
         assert not any("demo.p.p.Run" in line for line in _io_lines(rust.graph))
         assert any("demo.q.q.Write" in line for line in _io_lines(rust.graph))
+
+    def test_a_go_file_whose_tree_python_cannot_load_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The engine walked app/app.go's calls, and the I/O walk reads its
+        # tree from disk, as pass 2 parses no Go file: one Python cannot load
+        # leaves the file without its I/O edges, so the hash cache marks it
+        # and the next sync writes them. Only this test's own run: `--engine-
+        # mode both` indexes the repository again.
+        source = (
+            'package app\n\nimport "os"\n\nfunc Save(s string) {\n'
+            '\tos.WriteFile("out.txt", []byte(s), 0o600)\n}\n'
+        )
+        repo = _write(tmp_path / "repo", {"app/app.go": source})
+        own_state = tmp_path / "rust" / "state"
+        real = GraphUpdater._load_ast_from_disk
+
+        def unloadable(
+            self: GraphUpdater, file_path: Path
+        ) -> tuple[Node, cs.SupportedLanguage] | None:
+            if self._state_dir == own_state and file_path.name == "app.go":
+                return None
+            return real(self, file_path)
+
+        with monkeypatch.context() as failing:
+            failing.setattr(GraphUpdater, "_load_ast_from_disk", unloadable)
+            rust = incremental.Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        hashes = json.loads(
+            (own_state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
+        )
+        assert hashes["app/app.go"] == cs.HASH_CACHE_UNREADABLE
+        assert not _io_lines(rust.graph)
+
+        rust.run()
+
+        python = incremental.Synced(repo, tmp_path / "python", L.PYTHON)
+        incremental._assert_same(python.graph, rust.graph, "graph")
+        assert _io_lines(rust.graph)
 
 
 class TestTheTrees:

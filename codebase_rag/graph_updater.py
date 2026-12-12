@@ -2257,6 +2257,9 @@ class GraphUpdater:
         # from the root, which its place in the walk registers instead. None
         # on a run whose pass 2 reads Go. Set per run.
         self._go_read: engine_frame.GoReadHandle | None = None
+        # The files that read was read for the rows of, which the fold asks
+        # for with it.
+        self._go_read_rows: list[str] = []
         self._go_slots: dict[str, list[go_engine.GoSlotDefinition] | None] | None = None
         # Whether the repository declares string dispatchers, read before the
         # call processor exists (`_declares_string_calls`).
@@ -3288,6 +3291,10 @@ class GraphUpdater:
             for path, _digest in self._go_rows_files
         ]
         read, self._go_read = self._go_read, None
+        if read is not None:
+            # As the read was read: a file it could not read registered
+            # nothing, and has no rows to write.
+            rows_paths = self._go_read_rows
         parts, self._go_engine_index = go_engine.go_index(
             self.repo_path,
             self.project_name,
@@ -3382,10 +3389,7 @@ class GraphUpdater:
             # again by the next run, with every file this one re-parsed: what
             # a file declares places what other files hang off it.
             if unmatched:
-                logger.warning(ls.GO_ENGINE_READ_APART, count=len(unmatched))
-                self._mark_unreadable_for_retry(
-                    sorted({*unmatched, *self._reparsed_file_keys})
-                )
+                self._retry_go_read_apart(found, unmatched)
             self._write_engine_go_rows(found, props, held, facts)
             return
         # Pass 2 read Go too, as it does where Python's call pass walks Go
@@ -3411,6 +3415,29 @@ class GraphUpdater:
             self._go_facts.release(self._go_pending())
             return
         self._write_engine_go_rows(found, props, held, facts)
+
+    def _retry_go_read_apart(
+        self, found: Sequence[GoDefinitionRows], unmatched: Collection[str]
+    ) -> None:
+        """Have the next run read again what a Go file the engine read apart
+        from the run's own read touches: the file, every file the run
+        re-parsed, and the unchanged files waiting on a name it defines. The
+        plan was made from the run's read, so a name the edit gave the file
+        was never offered to the callers waiting on it, and once the engine's
+        rows write it, the next run's plan finds it already in the graph:
+        those callers are marked now. (A caller of a name the edit took away
+        holds an edge into the file, and re-parses with it.)"""
+        logger.warning(ls.GO_ENGINE_READ_APART, count=len(unmatched))
+        apart = [rows for rows in found if rows.path in unmatched]
+        self._mark_unreadable_for_retry(
+            sorted(
+                {
+                    *unmatched,
+                    *self._reparsed_file_keys,
+                    *self._waiters_of(go_engine.defined_simple_names(apart)),
+                }
+            )
+        )
 
     def _write_engine_go_rows(
         self,
@@ -3446,15 +3473,19 @@ class GraphUpdater:
         )
 
     def _write_go_rows_on_the_way_out(self) -> None:
-        """Write Go's rows for a run or re-ingest stopped before stage 6 got
-        to them, where pass 2 read no Go file: the engine's index and its
-        rows, so the edges restored on the way out find their targets as with
-        Go on Python, whose pass 2 rows the gate writes then. A no-op once
-        stage 6 has handed the index back, and on any other run."""
-        if self._go_slots is None or self._go_engine_files is None:
+        """Write Go's rows for a run or re-ingest stopped before stage 6 wrote
+        them, where pass 2 read no Go file: the rows of each Go file whose
+        place in pass 2 it reached, from the engine's index, folded here
+        unless stage 6 had folded it already, so the edges restored on the
+        way out find their targets as with Go on Python, whose pass 2 rows
+        the gate writes then. A no-op once stage 6 has written them, and on
+        any other run."""
+        if self._go_slots is None:
             return
-        self._hand_back_go_index()
-        self._write_go_definition_rows()
+        if self._go_engine_files is not None:
+            self._hand_back_go_index()
+        if self._go_rows_files:
+            self._write_go_definition_rows()
 
     def _forget_go_rows(self) -> None:
         """Start a run or a re-ingest with nothing of Go's rows or facts
@@ -3464,6 +3495,7 @@ class GraphUpdater:
         self._go_rows_files = []
         self._go_rows_written = frozenset()
         self._go_read = None
+        self._go_read_rows = []
         self._go_slots = None
 
     def _go_facts_on_the_engine(self) -> bool:
@@ -7290,7 +7322,14 @@ class GraphUpdater:
             names.update(self._defined_simple_names(key, file_bytes))
         if modified:
             self._add_gained_simple_names(names, modified)
-        if not names:
+        return self._waiters_of(names, prefixes)
+
+    def _waiters_of(
+        self, names: Collection[str], prefixes: Collection[str] = ()
+    ) -> list[str]:
+        """The files whose recorded unresolved references are one of `names`,
+        or a name under one of `prefixes`. A failed read finds none."""
+        if not names or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
             rows = self.ingestor.fetch_all(
@@ -9867,6 +9906,9 @@ class GraphUpdater:
         # moves with the run re-parses with it (name_partners.py), and then
         # holds nothing here.
         self.function_registry.hold_unparsed(partners.held(self._reparsed_file_keys))
+        # Before the first file: a run stopped inside the loop writes the rows
+        # of the Go files it registered on its way out, from this plan.
+        self._go_engine_files = eligible_files if self._go_on_the_engine() else None
         with Progress(
             SpinnerColumn(),
             TextColumn(ls.PROGRESS_INDEXING_LABEL),
@@ -9911,7 +9953,6 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
-        self._go_engine_files = eligible_files if self._go_on_the_engine() else None
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -11262,6 +11303,14 @@ class GraphUpdater:
         self.ast_cache[filepath] = result
         return True
 
+    def _go_unread_ahead(self) -> set[str]:
+        """The Go files the run re-parses that the engine could not read
+        ahead of pass 2, by their path from the root: their places in pass 2
+        registered nothing and the engine wrote no rows for them."""
+        if self._go_slots is None:
+            return set()
+        return {key for key, found in self._go_slots.items() if found is None}
+
     def _register_go_slot(self, filepath: Path, key: str | None) -> bool:
         """Register a Go file at its place in pass 2 from what the engine read
         of it ahead (`_read_go_ahead`): its module under the name pass 2 gives
@@ -11300,6 +11349,7 @@ class GraphUpdater:
         stage 6 takes the same read, so the run reads each Go file once. On
         any other run, nothing: pass 2 reads Go."""
         self._go_read = None
+        self._go_read_rows = []
         self._go_slots = None
         if not self._go_facts_on_the_engine():
             return
@@ -11310,6 +11360,7 @@ class GraphUpdater:
             and self._route(path).tier == cs.FileTier.TREE_SITTER
         ]
         rows = [key for key in go_files if key in reparsed]
+        self._go_read_rows = rows
         self._go_read = go_engine.go_read(
             self.repo_path,
             go_files,
@@ -11716,14 +11767,21 @@ class GraphUpdater:
         each caller it listed, in the file's tree as the AST cache holds it,
         with Go's facts of it read from the engine (engine_io_view.py)."""
         call_processor = self.factory.call_processor
+        unloaded: list[str] = []
         for file in found.files:
             path = by_key.get(file.path)
             root_node = None if path is None else self._ast_for(path)
             if path is None or root_node is None:
+                # Python reads the tree from disk, the engine having walked
+                # the file's calls: one it cannot load leaves the file without
+                # its I/O edges, so the next run reads it again.
+                if file.callers:
+                    unloaded.append(file.path)
                 continue
             call_processor.walk_engine_callers(
                 path, root_node, file.module_qn, file.callers
             )
+        self._mark_unreadable_for_retry(unloaded)
 
     def _mark_unreadable_for_retry(self, keys: Sequence[str]) -> None:
         """Mark files a stage after the hash pass could not read in the hash
@@ -13185,8 +13243,12 @@ class GraphUpdater:
             # `parsed`, not `present`: a file that became unreadable between
             # the split and the read never re-entered the graph, and its old
             # entities were already deleted. Reporting it as re-parsed would
-            # tell the caller the graph holds something it does not.
-            reparsed=tuple(sorted(present.keys() & parsed.keys())),
+            # tell the caller the graph holds something it does not. Nor is a
+            # Go file the engine could not read ahead, which no rows wrote
+            # back; the hand-back marked it for the next run.
+            reparsed=tuple(
+                sorted(present.keys() & parsed.keys() - self._go_unread_ahead())
+            ),
             # Survivors of a stem in flux re-parsed with the dependents and
             # are reported with them: the caller sees every file this call
             # touched.

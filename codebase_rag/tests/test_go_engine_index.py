@@ -630,3 +630,60 @@ class TestTheHandBack:
         assert builds.constraint("a_linux.go") == ALWAYS
         os.utime(tmp_path / "a_linux.go", ns=(0, 0))
         assert builds.constraint("a_linux.go") == name_constraint("a_linux.go")
+
+
+class TestTheReadAhead:
+    """The read `go_engine.go_read` makes before pass 2 is of one repository,
+    for the rows and members it was asked for: `go_index` folds it only
+    where the call asks for the same, and refuses it otherwise, keeping it."""
+
+    @staticmethod
+    def _claims() -> list[engine_frame.ModuleClaim]:
+        return [engine_frame.ModuleClaim(0, "p/a.go", L.GO)]
+
+    def test_a_read_of_another_root_is_refused_and_kept(self, tmp_path: Path) -> None:
+        here = _write(tmp_path / "here", {"p/a.go": "package p\n\nfunc Here() {}\n"})
+        there = _write(tmp_path / "there", {"p/a.go": "package p\n\nfunc There() {}\n"})
+        read = go_engine.go_read(there, ["p/a.go"])
+        files = {"p/a.go": here / "p" / "a.go"}
+        claims = self._claims()
+
+        with pytest.raises(ValueError, match="another root"):
+            go_engine.go_index(here, _PROJECT, files, claims, [], None, None, read=read)
+
+        slots = go_engine.go_slot_definitions(read, ["p/a.go"])["p/a.go"]
+        assert slots is not None
+        assert [definition.name for definition in slots] == ["There"]
+        found = go_engine.go_index(
+            there,
+            _PROJECT,
+            {"p/a.go": there / "p" / "a.go"},
+            claims,
+            [],
+            None,
+            None,
+            read=read,
+        )
+        assert [d.qualified_name for d in found.parts.definitions] == [
+            f"{_PROJECT}.p.a.There"
+        ]
+
+    def test_a_read_for_other_rows_is_refused(self, tmp_path: Path) -> None:
+        repo = _write(tmp_path / "repo", {"p/a.go": "package p\n\nfunc F() {}\n"})
+        read = go_engine.go_read(repo, ["p/a.go"])
+        files = {"p/a.go": repo / "p" / "a.go"}
+        claims = self._claims()
+
+        with pytest.raises(ValueError, match="other rows or members"):
+            go_engine.go_index(
+                repo,
+                _PROJECT,
+                files,
+                claims,
+                [],
+                None,
+                None,
+                definition_props=True,
+                rows_paths=["p/a.go"],
+                read=read,
+            )
