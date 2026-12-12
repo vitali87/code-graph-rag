@@ -10,10 +10,15 @@ a dunder part (`__init__`) included.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from codebase_rag.function_registry import FunctionRegistryTrie
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.types_defs import NodeType
+from evals.cgr_graph import _StatefulIngestor
 
 _QNS = (
     "proj.pkg",
@@ -63,3 +68,49 @@ def test_a_deregistered_qn_leaves_the_walk() -> None:
     assert "proj.pkg.Widget.__init__" not in trie.names_under("proj.pkg")
     assert "proj.pkg.helper" not in trie.names_under("proj.pkg")
     assert "proj.pkg.Widget" in trie.names_under("proj.pkg")
+
+
+def test_a_branch_under_a_dunder_part_survives_its_sibling_leaving() -> None:
+    # `a.py` declares A and `a/__hidden__.py` declares B: removing A left the
+    # `p.a` branch holding only a dunder-named part, which the trie counted
+    # as no child and pruned, so B stayed registered but no walk found it.
+    trie = FunctionRegistryTrie()
+    trie["p.a.A"] = NodeType.CLASS
+    trie["p.a.__hidden__.B"] = NodeType.CLASS
+
+    del trie["p.a.A"]
+
+    assert "p.a.__hidden__.B" in trie
+    assert trie.names_under("p.a") == ["p.a.__hidden__.B"]
+    assert trie.names_under("p.a.__hidden__") == ["p.a.__hidden__.B"]
+
+
+def test_a_sync_deleting_both_files_deregisters_the_dunder_module_too(
+    temp_repo: Path,
+) -> None:
+    # The sweep reads a cleared file's qns off the trie: deleting `a.py`
+    # before `a/__hidden__.py` in one sync must still deregister B, which no
+    # span record names (a class), as reading every qn did.
+    root = temp_repo / "proj"
+    (root / "a").mkdir(parents=True)
+    (root / "a.py").write_text("class A:\n    pass\n", encoding="utf-8")
+    (root / "a" / "__hidden__.py").write_text("class B:\n    pass\n", encoding="utf-8")
+    (root / "use.py").write_text("def use():\n    return 1\n", encoding="utf-8")
+    parsers, queries = load_parsers()
+    updater = GraphUpdater(
+        ingestor=_StatefulIngestor(),
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name="proj",
+        skip_embeddings=True,
+    )
+    updater.run(force=True)
+    assert "proj.a.__hidden__.B" in updater.function_registry
+
+    (root / "a.py").unlink()
+    (root / "a" / "__hidden__.py").unlink()
+    updater.run()
+
+    assert "proj.a.A" not in updater.function_registry
+    assert "proj.a.__hidden__.B" not in updater.function_registry

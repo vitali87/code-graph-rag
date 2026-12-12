@@ -890,7 +890,11 @@ class FunctionRegistryTrie:
             del node[part]
 
         is_endpoint = cs.TRIE_QN_KEY in node
-        has_children = any(not key.startswith(cs.TRIE_INTERNAL_PREFIX) for key in node)
+        # A child is any node below, named like a dunder (`__hidden__`) or
+        # not: only the endpoint's own keys hold anything else. Counting
+        # dunder-named parts out pruned a branch whose only definitions sat
+        # under one, which left them registered but out of the trie.
+        has_children = any(isinstance(below, dict) for below in node.values())
         return not has_children and not is_endpoint
 
     def _navigate_to_prefix(self, prefix: str) -> TrieNode | None:
