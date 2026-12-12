@@ -387,7 +387,7 @@ class TestTheSelection:
         assert updater.rust_languages == frozenset({L.GO})
 
     @pytest.mark.usefixtures("no_engine_preview")
-    @pytest.mark.parametrize("spec", ["auto", "python"])
+    @pytest.mark.parametrize("spec", ["python", "auto,go=python"])
     def test_every_language_runs_on_python_in_this_build(
         self, tmp_path: Path, make_updater: Callable[..., GraphUpdater], spec: str
     ) -> None:
@@ -397,11 +397,14 @@ class TestTheSelection:
         assert updater.rust_languages == frozenset()
 
     @pytest.mark.usefixtures("no_engine_preview")
-    @pytest.mark.parametrize("spec", ["rust", "go=rust", "rust,c=python,cpp=python"])
+    @pytest.mark.parametrize(
+        "spec", ["auto", "rust", "go=rust", "rust,c=python,cpp=python"]
+    )
     def test_go_alone_runs_on_rust_where_asked_in_this_build(
         self, tmp_path: Path, make_updater: Callable[..., GraphUpdater], spec: str
     ) -> None:
-        # The engine lists Go since phase 3's step 10, and nothing else yet.
+        # The engine lists Go since phase 3's step 10, and nothing else yet;
+        # `auto` puts Go there since step 12.
         updater = make_updater(tmp_path, index_engine=parse_index_engine(spec))
 
         assert dict(updater.engines) == {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}

@@ -275,8 +275,15 @@ class TestTheResolution:
     def test_every_default_is_a_concrete_engine(self) -> None:
         assert set(cs.INDEX_ENGINE_DEFAULTS.values()) <= {E.PYTHON, E.RUST}
 
-    def test_every_language_defaults_to_python_in_phase_one(self) -> None:
-        assert set(cs.INDEX_ENGINE_DEFAULTS.values()) == {E.PYTHON}
+    def test_go_alone_defaults_to_rust(self) -> None:
+        # Phase 3's step 12 moved Go's default; every other language's is
+        # still Python's.
+        assert {
+            language
+            for unit, engine in cs.INDEX_ENGINE_DEFAULTS.items()
+            for language in unit
+            if engine == E.RUST
+        } == {L.GO}
 
     @pytest.mark.parametrize("spec", ["auto", "python", "rust"])
     def test_every_engine_on_its_own_gives_python_everywhere(

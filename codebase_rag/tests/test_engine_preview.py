@@ -113,7 +113,7 @@ def test_both_compares_a_previewed_language_and_finds_python_equal_to_itself(
 
 @pytest.mark.parametrize(
     ("mode", "rust", "replicas"),
-    [("python", "[]", "[]"), ("rust", "['go']", "[]")],
+    [("python", "['go']", "[]"), ("rust", "['go']", "[]")],
 )
 def test_only_both_compares_and_only_a_selection_asking_for_rust_moves(
     pytester: pytest.Pytester,
@@ -123,7 +123,8 @@ def test_only_both_compares_and_only_a_selection_asking_for_rust_moves(
     rust: str,
     replicas: str,
 ) -> None:
-    # `python` leaves Go on its default, Python, preview or not.
+    # `python` leaves Go on its default, Rust since phase 3's step 12,
+    # preview or not; neither mode compares.
     pytester.makepyfile(PREVIEWED)
 
     result = _run(pytester, "-s", "--engine-mode", mode, "--engine-preview", "go")

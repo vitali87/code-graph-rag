@@ -384,7 +384,8 @@ class TestWhatIsCompared:
             ("python", "go=rust", {L.GO}),
             ("go=python", "go=rust", {L.GO}),
             ("python", "rust", set(L)),
-            ("auto", "python", set()),
+            ("auto", "python", {L.GO}),
+            ("auto", "go=rust", set()),
             ("python", "python;go=python", set()),
         ],
     )
@@ -452,8 +453,8 @@ class TestTheCommandLine:
                 "'fortran' is not a language",
             ),
             (
-                ["compare", "--engines", "auto,python"],
-                "no repository chosen holds a language that auto and python put "
+                ["compare", "--engines", "auto,go=rust"],
+                "no repository chosen holds a language that auto and go=rust put "
                 "on different engines",
             ),
             (

@@ -851,6 +851,9 @@ one patch release each, from 0.1.18.
       records the engine).
     - Worked when: the gates of section 6 hold, each with its numbers in
       the pull request.
+    - Done in two pull requests: the first turns Go's default, whose
+      modules Rust's merge has named since step 10; the second puts Rust's
+      module-name plan in production for every other language.
 13. **The deletion.**
     - Adds: section 1's deletions; `editing/rename.py` reads build
       constraints and package clauses from the extension; `go=python` warns

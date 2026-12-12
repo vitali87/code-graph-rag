@@ -369,3 +369,9 @@ replaced_by = [
 ]
 reason = "Checked that a Go file whose composite literals of a shadowed type each ask for the declaration scopes walks the file's type declarations once, by counting Python's walk with Go pinned to Python. The Rust test indexes the same file on the engine and counts the engine's walk of that file's declarations: one, where an ask per literal would make it 51."
 pull_request = 3968
+
+[[removed]]
+test = "codebase_rag/tests/test_index_engine.py::TestTheResolution::test_every_language_defaults_to_python_in_phase_one"
+replaced_by = ["codebase_rag/tests/test_index_engine.py::TestTheResolution::test_go_alone_defaults_to_rust"]
+reason = "It held that every entry of INDEX_ENGINE_DEFAULTS is Python, which phase 3's step 12 ends by moving Go's default to Rust. The replacement asserts the defaults as they are now: Go alone on Rust."
+pull_request = 3970
