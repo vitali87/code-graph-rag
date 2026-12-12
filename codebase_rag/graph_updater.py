@@ -1906,6 +1906,13 @@ def _prefix_test(module_qn_prefixes: Collection[str]) -> Callable[[str], bool]:
     return lambda qn: qn in exact or qn.startswith(dotted)
 
 
+def _md5_hex(data: bytes | None) -> str | None:
+    """The md5 of `data` as lowercase hex; None for no data."""
+    if data is None:
+        return None
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
 def _go_package_dirs(keys: Iterable[str]) -> set[str]:
     return {
         PurePosixPath(key).parent.as_posix() for key in keys if key.endswith(cs.EXT_GO)
@@ -11177,55 +11184,9 @@ class GraphUpdater:
             case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                 language is not None
             ):
-                # A Go file's rows are the engine's (go_engine.py): what pass 2
-                # writes for it waits until the engine's are written, and what
-                # it queues for after stage 6 gives way to the engine's.
-                engine_rows = (
-                    language == cs.SupportedLanguage.GO and self._go_on_the_engine()
+                self._process_tree_sitter_file(
+                    filepath, language, file_bytes, pre_parsed
                 )
-                engine_facts = engine_rows and self._go_facts_on_the_engine()
-                # Where the engine read the Go files ahead, pass 2 reads none:
-                # the file's place in the walk registers what pass 2 would.
-                ahead = engine_facts and self._go_slots is not None
-                key: str | None = None
-                digest: str | None = None
-                if engine_rows:
-                    key = cached_relative_path(filepath, self.repo_path).as_posix()
-                    # The bytes the run read, whose md5 tells whether the
-                    # engine read the same (`_write_go_definition_rows`).
-                    if file_bytes is None:
-                        file_bytes = _read_bytes_or_none(filepath)
-                    if file_bytes is not None:
-                        digest = hashlib.md5(
-                            file_bytes, usedforsecurity=False
-                        ).hexdigest()
-                # The facts gate keeps the file's place in each list even where
-                # pass 2 queues nothing: the engine's go there.
-                with (
-                    self._go_rows.holding(engine_rows, key),
-                    self._go_facts.holding(self._go_pending, key, engine_facts),
-                ):
-                    if ahead:
-                        parsed = self._register_go_slot(filepath, key)
-                    else:
-                        result = self.factory.definition_processor.process_file(
-                            filepath,
-                            language,
-                            self.queries,
-                            self.factory.structure_processor.structural_elements,
-                            source_bytes=file_bytes,
-                            pre_parsed=pre_parsed,
-                        )
-                        parsed = result is not None
-                        if result is not None:
-                            root_node, language = result
-                            self.ast_cache[filepath] = (root_node, language)
-                if parsed:
-                    self._parsed_files.append((filepath, language))
-                    if engine_rows:
-                        self._go_rows_files.append((filepath, digest))
-                # A file pass 2 failed on keeps what it wrote and queued, as on
-                # Python: the engine writes no rows for it.
             case FileRoute(tier=cs.FileTier.MANIFEST):
                 self.factory.definition_processor.process_dependencies(filepath)
             case FileRoute(tier=cs.FileTier.NOTEBOOK):
@@ -11234,6 +11195,71 @@ class GraphUpdater:
                 self.process_with_secondary_tier(filepath)
 
         self.factory.structure_processor.process_generic_file(filepath)
+
+    def _process_tree_sitter_file(
+        self,
+        filepath: Path,
+        language: cs.SupportedLanguage,
+        file_bytes: bytes | None,
+        pre_parsed: tuple[Node, dict[str, list] | None] | None,
+    ) -> None:
+        """Pass 2 of a file a loaded grammar reads, or, for a Go file the
+        engine read ahead, its registration at its place in the walk."""
+        # A Go file's rows are the engine's (go_engine.py): what pass 2
+        # writes for it waits until the engine's are written, and what it
+        # queues for after stage 6 gives way to the engine's.
+        engine_rows = language == cs.SupportedLanguage.GO and self._go_on_the_engine()
+        engine_facts = engine_rows and self._go_facts_on_the_engine()
+        key: str | None = None
+        digest: str | None = None
+        if engine_rows:
+            key = cached_relative_path(filepath, self.repo_path).as_posix()
+            # The bytes the run read, whose md5 tells whether the engine read
+            # the same (`_write_go_definition_rows`).
+            if file_bytes is None:
+                file_bytes = _read_bytes_or_none(filepath)
+            digest = _md5_hex(file_bytes)
+        # The facts gate keeps the file's place in each list even where pass
+        # 2 queues nothing: the engine's go there.
+        with (
+            self._go_rows.holding(engine_rows, key),
+            self._go_facts.holding(self._go_pending, key, engine_facts),
+        ):
+            # Where the engine read the Go files ahead, pass 2 reads none: the
+            # file's place in the walk registers what pass 2 would.
+            parsed = (
+                self._register_go_slot(filepath, key)
+                if engine_facts and self._go_slots is not None
+                else self._parse_definitions(filepath, language, file_bytes, pre_parsed)
+            )
+        if parsed:
+            self._parsed_files.append((filepath, language))
+            if engine_rows:
+                self._go_rows_files.append((filepath, digest))
+        # A file pass 2 failed on keeps what it wrote and queued, as on
+        # Python: the engine writes no rows for it.
+
+    def _parse_definitions(
+        self,
+        filepath: Path,
+        language: cs.SupportedLanguage,
+        file_bytes: bytes | None,
+        pre_parsed: tuple[Node, dict[str, list] | None] | None,
+    ) -> bool:
+        """Pass 2's definitions of a file, its tree kept in the AST cache;
+        False where the parse failed."""
+        result = self.factory.definition_processor.process_file(
+            filepath,
+            language,
+            self.queries,
+            self.factory.structure_processor.structural_elements,
+            source_bytes=file_bytes,
+            pre_parsed=pre_parsed,
+        )
+        if result is None:
+            return False
+        self.ast_cache[filepath] = result
+        return True
 
     def _register_go_slot(self, filepath: Path, key: str | None) -> bool:
         """Register a Go file at its place in pass 2 from what the engine read
