@@ -891,7 +891,8 @@ class GoRowsGate(FilteringIngestor):
                         super().ensure_relationship_batch(
                             row.start, row.rel_type, row.end, *row.args, **row.kwargs
                         )
-                except Exception as exc:  # noqa: BLE001 - raised below, once all rows were tried
+                except Exception as exc:
+                    # Raised below, once every row was tried.
                     first = first or exc
         if first is not None:
             raise first
