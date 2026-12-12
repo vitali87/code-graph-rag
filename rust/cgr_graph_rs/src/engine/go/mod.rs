@@ -48,6 +48,12 @@
 //! capture groups ask for them (`Engine::go_index_members`), each callable's
 //! parameters and each struct's fields, as rows and as the types the shared
 //! pass after stage 6 resolves.
+//!
+//! Then pass 2 stops reading Go: the run's Go files are read and extracted
+//! before it (`Engine::go_read`), each file's place in pass 2 registers its
+//! definitions from that read (`GoRead::definitions`), and the fold at stage
+//! 6 takes the same read (`Engine::go_index_read`), so a run reads each Go
+//! file once.
 
 pub mod builds;
 pub mod calls;
@@ -75,7 +81,7 @@ use std::path::{Path, PathBuf};
 use tree_sitter::{Language, Parser, Tree};
 
 use super::ignore::PatternError;
-use super::merge::{FileSummary, Held, Import, NamingInputs, ProjectIndex};
+use super::merge::{Definition, FileSummary, Held, Import, NamingInputs, ProjectIndex};
 use super::{md5_bytes, Engine};
 use crate::trees::Rules;
 use builds::Expr;
@@ -199,6 +205,31 @@ pub(crate) fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
 /// The whole regular file at `path`, as `read_head` reads a head.
 fn read_whole(path: &Path) -> Option<Vec<u8>> {
     read_head(path, usize::MAX)
+}
+
+/// A Go file as `Engine::go_read` read it: None when it could not be read,
+/// else its extraction (None for a parse that did not finish) and, read
+/// for its rows, the md5 of the bytes read.
+type ReadFile = Option<(Option<Extracted>, Option<String>)>;
+
+/// A run's Go files read and extracted before the fold (`Engine::go_read`),
+/// each by its path from the root. Python's pass 2 does not read Go's files
+/// while the engine's index is the run's: what each registers is known from
+/// here at its place in the walk, and the fold at stage 6 takes the same
+/// reads, so the run reads each file once.
+#[derive(Debug, Clone, Default)]
+pub struct GoRead {
+    files: HashMap<String, ReadFile>,
+}
+
+impl GoRead {
+    /// The definitions of the Go file at `path` (from the root), in the
+    /// order pass 2 registers them; None for a file this read does not
+    /// hold, could not read, or did not finish parsing.
+    pub fn definitions(&self, path: &str) -> Option<&[Definition]> {
+        let (extracted, _digest) = self.files.get(path)?.as_ref()?;
+        extracted.as_ref().map(|file| file.definitions.as_slice())
+    }
 }
 
 impl Engine {
@@ -346,34 +377,84 @@ impl Engine {
         only: Option<&BTreeSet<String>>,
         groups: Groups,
     ) -> Result<ProjectIndex, PatternError> {
-        let root = inputs.root;
+        let read = GoRead::default();
+        self.go_index_read(
+            read,
+            claims,
+            inputs,
+            module_paths,
+            held,
+            (rules, only, groups),
+        )
+    }
+
+    /// Each Go file of `rel_paths` (from `root`) read and extracted on the
+    /// pool, ahead of the fold (`go_index_read`): with `rules`, the files of
+    /// `only` (every one when it is None) read for their rows too, and for
+    /// the parameters and fields `groups` asks for.
+    pub fn go_read(
+        &self,
+        root: &Path,
+        rel_paths: &[String],
+        rules: Option<&Rules>,
+        only: Option<&BTreeSet<String>>,
+        groups: Groups,
+    ) -> GoRead {
+        let read = self.map_init_ordered(rel_paths, go_parser, |parser, rel_path| {
+            let read = read_whole(&joined(root, rel_path))?;
+            let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
+            let digest = rows_rules.map(|_| md5_bytes(&read));
+            let source = wide_source(&read).unwrap_or(read);
+            let extracted = parser.as_mut().and_then(|parser| {
+                let tree = parser.parse(&source, None)?;
+                let constraint = builds::file_constraint(root, rel_path);
+                Some(extract::extract_members(
+                    tree.root_node(),
+                    &source,
+                    constraint,
+                    rows_rules,
+                    groups,
+                ))
+            });
+            Some((extracted, digest))
+        });
+        GoRead {
+            files: rel_paths.iter().cloned().zip(read).collect(),
+        }
+    }
+
+    /// `go_index_members` over the Go files `read` holds, each read once:
+    /// a Go claim it does not hold is read now, with `rules`, `only` and
+    /// `groups` as `go_read` takes them.
+    pub fn go_index_read(
+        &self,
+        mut read: GoRead,
+        claims: Vec<Claim>,
+        inputs: &NamingInputs<'_>,
+        module_paths: &[ModulePath],
+        held: Vec<Held>,
+        (rules, only, groups): (Option<&Rules>, Option<&BTreeSet<String>>, Groups),
+    ) -> Result<ProjectIndex, PatternError> {
         let go: Vec<&Claim> = claims
             .iter()
             .filter(|(_, _, language)| language == GO_LANGUAGE)
             .collect();
+        let missing: Vec<String> = go
+            .iter()
+            .filter(|claim| !read.files.contains_key(&claim.1))
+            .map(|claim| claim.1.clone())
+            .collect();
+        if !missing.is_empty() {
+            let more = self.go_read(inputs.root, &missing, rules, only, groups);
+            read.files.extend(more.files);
+        }
         // The outer `None` is a file that cannot be read, the inner one a
         // parse that did not finish. A file read for its rows comes with the
         // md5 of the bytes read (`GoIndex::read_digests`).
-        let read: Vec<Option<(Option<Extracted>, Option<String>)>> =
-            self.map_init_ordered(&go, go_parser, |parser, claim| {
-                let rel_path = &claim.1;
-                let read = read_whole(&joined(root, rel_path))?;
-                let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
-                let digest = rows_rules.map(|_| md5_bytes(&read));
-                let source = wide_source(&read).unwrap_or(read);
-                let extracted = parser.as_mut().and_then(|parser| {
-                    let tree = parser.parse(&source, None)?;
-                    let constraint = builds::file_constraint(root, rel_path);
-                    Some(extract::extract_members(
-                        tree.root_node(),
-                        &source,
-                        constraint,
-                        rows_rules,
-                        groups,
-                    ))
-                });
-                Some((extracted, digest))
-            });
+        let read: Vec<ReadFile> = go
+            .iter()
+            .map(|claim| read.files.remove(&claim.1).flatten())
+            .collect();
         let unreadable: Vec<String> = go
             .iter()
             .zip(&read)
