@@ -1009,23 +1009,30 @@ class _HandedRun(NamedTuple):
     # The arguments of each `go` command the run started, apart from asking
     # Go's version and building the helper.
     commands: list[list[str]]
+    # The warnings the run gives.
+    warnings: list[str]
 
 
-def _overlays_handed(repo: Path, fake_go: FakeGo) -> _HandedRun:
+def _overlays_handed(
+    repo: Path, fake_go: FakeGo, limits: dict[str, float | int] | None = None
+) -> _HandedRun:
     """A run over `repo` through the fake `go`, whose helper records the
     overlay each run is handed: every other `go` command runs the real
     one."""
     record = fake_go.folder / "overlays"
     fake_go.set(helper=_OVERLAY_RECORDER.format(record=record))
     fake_go.commands()
-    facts, _events = engine_go_run(repo, cgr_home=fake_go.folder / "home")
+    facts, events = engine_go_run(repo, cgr_home=fake_go.folder / "home", limits=limits)
     overlays = (
         [json.loads(line).get("Replace", {}) for line in read_records(record)]
         if record.exists()
         else []
     )
     return _HandedRun(
-        facts, overlays, [command.split(" ") for command in fake_go.commands()]
+        facts,
+        overlays,
+        [command.split(" ") for command in fake_go.commands()],
+        [text for level, text in map(go_type_event_text, events) if level == "WARNING"],
     )
 
 
@@ -1409,24 +1416,18 @@ class TestSpecialFiles:
         assert run.commands == []
 
     def test_the_listing_of_a_replace_target_is_bounded(
-        self,
-        tmp_path: Path,
-        fake_go: FakeGo,
-        monkeypatch: pytest.MonkeyPatch,
-        records: list[tuple[str, str]],
+        self, tmp_path: Path, fake_go: FakeGo
     ) -> None:
         # A `replace` can name any folder, `/` included.
         _needs_go()
         repo, _pipe, _opened, _module = _replace_layout(tmp_path, "outside")
-        monkeypatch.setattr(cs, "GO_REPLACE_TARGET_MAX_ENTRIES", 1)
 
-        run = _overlays_handed(repo, fake_go)
+        run = _overlays_handed(repo, fake_go, limits={"listing_limit": 1})
 
         assert run.facts.analysed_modules == (".",)
         assert len(run.overlays) == 1
         assert len(run.overlays[0]) <= 1
-        warnings = [text for level, text in records if level == "WARNING"]
-        assert any(str(tmp_path / "lib") in text for text in warnings)
+        assert any(str(tmp_path / "lib") in text for text in run.warnings)
 
     def test_a_go_load_never_opens_a_pipe_the_modfile_reaches(
         self,
