@@ -196,6 +196,7 @@ from .types_defs import (
     GoProjectIndex,
     IndexEngineSelection,
     JsonValue,
+    JsProjectIndex,
     LanguageQueries,
     NodeType,
     PendingExpansionCall,
@@ -10801,6 +10802,7 @@ class GraphUpdater:
         if self.handoff_dir is None:
             return
         dp = self.factory.definition_processor
+        imports = self._project_index_import_state(known_module_paths)
         write_project_index(
             self.handoff_dir,
             self.repo_path,
@@ -10808,7 +10810,7 @@ class GraphUpdater:
                 modules=dp.module_qn_to_file_path,
                 definitions=self.function_registry.items(),
                 simple_names=self.simple_name_lookup,
-                imports=self._project_index_imports(known_module_paths),
+                imports=imports.import_mapping,
                 parents=dp.class_inheritance,
                 go=GoProjectIndex(
                     packages=dp.go_package_names,
@@ -10820,18 +10822,28 @@ class GraphUpdater:
                     return_types=dp.go_function_return_types,
                     builds=dp.go_builds,
                 ),
+                js=JsProjectIndex(
+                    exports=imports.js_export_bindings,
+                    default_exports=imports.esm_default_exports,
+                    commonjs_exports=imports.commonjs_direct_exports,
+                    packages=imports.js_workspace_packages,
+                    tsconfigs=imports.js_tsconfigs,
+                    overloads=dp.folded_overloads,
+                ),
             ),
         )
 
-    def _project_index_imports(
+    def _project_index_import_state(
         self, known_module_paths: dict[str, str]
-    ) -> Mapping[str, Mapping[str, str]]:
-        """Every module's import map, as a fresh index of the tree holds it.
+    ) -> ImportProcessor:
+        """The import state holding every module's import map and JS/TS
+        export table, as a fresh index of the tree holds them.
 
         A fresh index parses every file's imports. An incremental run parses
         those of the files it re-parses and of the unchanged modules they
         reach, and opens no other file, so a new updater holds no map for the
-        rest (issue #3796). The hand-off parses those the way the run parses a
+        rest (issue #3796), nor what a JS/TS one exports, which the same
+        parse records. The hand-off parses those the way the run parses a
         reached one, into a copy of the import state: the run's own, which
         every later pass resolves through, stays as it is without a hand-off,
         and so does the graph. `known_module_paths` is what the run finished
@@ -10842,7 +10854,7 @@ class GraphUpdater:
         module_paths = self.factory.definition_processor.module_qn_to_file_path
         unheld = [qn for qn in module_paths if qn not in mapping]
         if self._is_full_build or not unheld:
-            return mapping
+            return import_processor
         detached = import_processor.detached_copy()
         siblings = detached.stem_sibling_modules(module_paths)
         for module_qn in unheld:
@@ -10867,7 +10879,7 @@ class GraphUpdater:
         # declaring one is known (#2450).
         detached.finalise_rust_mod_scope_uses(known_module_paths)
         detached.resolve_scala_project_imports(known_module_paths)
-        return detached.import_mapping
+        return detached
 
     def _log_process_counts(self, scan: _FileScan, changed_count: int) -> None:
         """Log how many files were skipped, changed and unreadable."""

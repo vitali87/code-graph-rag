@@ -70,8 +70,9 @@ calls stale.
 
 ## Bumping a compiled grammar
 
-`rust/cgr_graph_rs/src/grammars` compiles Go's grammar and the patched C and
-C++ forks (#555, #2424) into the crate, each at exactly the release or commit
+`rust/cgr_graph_rs/src/grammars` compiles Go's, JavaScript's and
+TypeScript's grammars and the patched C and C++ forks (#555, #2424) into the
+crate, each at exactly the release or commit
 `uv.lock` holds for its Python package, and the parser loader hands
 py-tree-sitter the C and C++ ones on every install
 (`codebase_rag/crate_grammars.py`). So each grammar's two sides move together,
@@ -85,8 +86,8 @@ in one pull request:
 
 To move one:
 
-1. For Go, take the crates.io release with the PyPI release's version. For C
-   or C++, rebase the fork, give the new commit a tag of its own so no push
+1. For Go, JavaScript or TypeScript, take the crates.io release with the
+   PyPI release's version. For C or C++, rebase the fork, give the new commit a tag of its own so no push
    can take it away (the tag `code-graph-rag-pin` holds the current one,
    #2424), and use that commit on both sides. A fork's `treesitter-full` pin
    is the version its `pyproject.toml` declares.
@@ -94,7 +95,10 @@ To move one:
    <crate>` in both `rust/cgr_graph_rs` and `rust/cgr_graph_rs/fuzz`.
 3. Bump the crate's own version as for any change to the library (see
    "Bumping tree-sitter", step 4) and regenerate its licences with
-   `python scripts/generate_rust_licenses.py`.
+   `python scripts/generate_rust_licenses.py`. TypeScript's crate ships no
+   licence file, so its text is a copy of its repository's at the release's
+   tag, listed by release in `REPOSITORY_TEXTS` there: a new release needs
+   a new copy, and the script stops until it has one.
 4. Run `codebase_rag/tests/test_grammar_pins.py`, `cargo test --manifest-path
    rust/cgr_graph_rs/Cargo.toml` and `scripts/reference_graphs.py check`. A
    new grammar can change a graph: the pull request then records the graphs
@@ -104,8 +108,11 @@ To move one:
 version's Python package and crate hold different grammars: it compares their
 fingerprints (ABI, node-kind, field and parse-state counts, and a hash of the
 kind and field names) and parses its samples with both. Dependabot leaves the
-crates and the forks alone. It still bumps `tree-sitter-go` in `pyproject.toml`,
-and that pull request fails the test until steps 1 to 4 are done. A grammar
+crates and the forks alone. It still bumps `tree-sitter-go`,
+`tree-sitter-javascript` and `tree-sitter-typescript` in `pyproject.toml`,
+and that pull request fails the test until steps 1 to 4 are done. TypeScript's
+package and crate each hold two grammars, TypeScript's and TSX's, so the two
+move as one, and `COMPILED` names the package's function for each. A grammar
 whose crate is named differently from its Python package (SQL's is
 `tree-sitter-sequel`, Markdown's `tree-sitter-md`) gets both names in that
 test's `COMPILED`.

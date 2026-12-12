@@ -151,6 +151,22 @@ def test_two_format_versions_are_compared_by_their_headers_alone() -> None:
         ]
 
 
+def test_an_index_of_the_version_before_is_compared_by_its_header_alone() -> None:
+    # Version 3 adds JS/TS's sections (docs/reports/PHASE4_JSTS.md, section
+    # 7). An index written at 2 holds none, and is read as another version,
+    # not as one missing every JS/TS line.
+    version = cs.HANDOFF_FORMAT_VERSIONS[cs.HandoffFile.INDEX]
+    current, before = (
+        cs.HANDOFF_HEADER.format(file=cs.HandoffFile.INDEX, version=v)
+        for v in (version, version - 1)
+    )
+    export = 'js_export\tdemo.a\t{"binding":"demo.a.f","kind":"local","name":"f"}'
+
+    assert handoff_difference(
+        cs.HandoffFile.INDEX, [before, MODULE, ""], [current, MODULE, export, ""]
+    ) == [f"- {before}", f"+ {current}"]
+
+
 def test_a_missing_file_differs_from_any_written_one() -> None:
     assert handoff_difference(cs.HandoffFile.INDEX, [INDEX_HEADER, MODULE, ""], []) == [
         f"- {INDEX_HEADER}"
