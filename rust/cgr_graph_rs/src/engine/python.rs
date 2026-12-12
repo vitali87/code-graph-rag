@@ -776,11 +776,11 @@ impl PyEngine {
     /// extracted on the pool, for `go_index` to fold at stage 6 (`read`):
     /// with `rules`, as `go_index` takes them, each file of `rows_paths`
     /// (every one when it is None) read for its rows too, and with
-    /// `parameters` and `fields` for its members'. What each file registers
+    /// `members`, `(parameters, fields)`, for its callables' parameters and
+    /// its structs' fields. What each file registers
     /// is known from the read meanwhile (`GoRead.go_definitions`). The
     /// interpreter lock is released meanwhile.
-    #[pyo3(signature = (root, paths, rules = None, rows_paths = None, parameters = false, fields = false))]
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (root, paths, rules = None, rows_paths = None, members = (false, false)))]
     fn go_read(
         &self,
         py: Python<'_>,
@@ -788,19 +788,17 @@ impl PyEngine {
         paths: Vec<String>,
         rules: Option<&Bound<'_, PyDict>>,
         rows_paths: Option<Vec<String>>,
-        parameters: bool,
-        fields: bool,
+        members: (bool, bool),
     ) -> PyResult<PyGoRead> {
         let tree_rules = rules.map(rules_from).transpose()?;
+        let (parameters, fields) = members;
         let groups = Groups { parameters, fields };
         let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());
         let read = py.detach(|| {
             self.engine
                 .go_read(&root, &paths, tree_rules.as_ref(), only.as_ref(), groups)
         });
-        Ok(PyGoRead {
-            read: std::sync::Mutex::new(Some(read)),
-        })
+        Ok(PyGoRead { read })
     }
 
     /// The project's index with Go's part filled, for the files a run
@@ -821,15 +819,16 @@ impl PyEngine {
     /// (`go_definition_props`, `go_definition_rows`); with `rows_paths` too,
     /// only the Go files of those paths from the root are. Those files are
     /// read for what pass 2 queues for after stage 6 as well
-    /// (`go_definition_facts`), and with `parameters` and `fields`, the
-    /// capture groups on, for the rows of each callable's parameters and
-    /// each struct's fields. Raises `ValueError` where Python raises on a
-    /// pattern pathspec refuses. With `read`, a `GoRead` `go_read` made, its
-    /// files are folded, read once: it must be of `root`, read with rules
-    /// where they are given, for the same `rows_paths`, `parameters` and
-    /// `fields`, or `ValueError` is raised and the read kept. The interpreter
-    /// lock is released meanwhile.
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None, rules = None, rows_paths = None, parameters = false, fields = false, read = None))]
+    /// (`go_definition_facts`), and with `members`, `(parameters, fields)`
+    /// as the capture groups are on, for the rows of each callable's
+    /// parameters and each struct's fields. Raises `ValueError` where Python
+    /// raises on a pattern pathspec refuses. With `read`, a `GoRead`
+    /// `go_read` made, its files are folded, read once, and the read is left
+    /// as it was: it must be of `root`, read with rules where they are
+    /// given, for the same `rows_paths` and `members`, or `ValueError` is
+    /// raised.
+    /// The interpreter lock is released meanwhile.
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None, rules = None, rows_paths = None, members = (false, false), read = None))]
     #[allow(clippy::too_many_arguments)]
     fn go_index<'py>(
         &self,
@@ -845,11 +844,11 @@ impl PyEngine {
         held: Option<HeldNames>,
         rules: Option<&Bound<'py, PyDict>>,
         rows_paths: Option<Vec<String>>,
-        parameters: bool,
-        fields: bool,
+        members: (bool, bool),
         read: Option<&PyGoRead>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let tree_rules = rules.map(rules_from).transpose()?;
+        let (parameters, fields) = members;
         let groups = Groups { parameters, fields };
         let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
@@ -879,24 +878,21 @@ impl PyEngine {
                 origin,
             })
             .collect();
-        // Taken: a read is folded once. One already taken reads afresh. One
-        // that does not cover this fold is refused, and kept.
+        // Borrowed, not taken: a fold that stops before the run holds its
+        // index folds the same read again. One that does not cover this fold
+        // is refused.
+        let unread = GoRead::default();
         let read = match read {
-            Some(read) => {
-                let mut held = read
+            Some(held)
+                if !held
                     .read
-                    .lock()
-                    .map_err(|_| PyRuntimeError::new_err(GO_READ_POISONED))?;
-                if held.as_ref().is_some_and(|found| {
-                    !found.covers(&root, tree_rules.is_some(), only.as_ref(), groups)
-                }) {
-                    return Err(PyValueError::new_err(GO_READ_NOT_COVERED));
-                }
-                held.take()
+                    .covers(&root, tree_rules.is_some(), only.as_ref(), groups) =>
+            {
+                return Err(PyValueError::new_err(GO_READ_NOT_COVERED));
             }
-            None => None,
-        }
-        .unwrap_or_default();
+            Some(held) => &held.read,
+            None => &unread,
+        };
         let index = py
             .detach(|| {
                 self.engine.go_index_read(
@@ -996,7 +992,9 @@ impl PyEngine {
     /// walk read, then the rows the callable flow's finalize
     /// writes, each row `(start label, start qn, rel_type, end label, end
     /// qn, [(key, value), ...])` in the order Python emits them, then the
-    /// paths that could not be read again. With `io`, `callers` lists each
+    /// paths that could not be read again, then those read again as other
+    /// bytes than the index was read from, whose calls and callable flow
+    /// are left out (`calls::Calls::apart`). With `io`, `callers` lists each
     /// caller as the I/O group's walks read it (`engine::go::calls::io`), as
     /// `(kind, start byte, end byte, qn, label, class context, [(name,
     /// type), ...], ([slot, ...], variadic), [((line, col, name), (label,
@@ -1086,7 +1084,13 @@ impl PyEngine {
                 file.digest.as_deref(),
             ))?;
         }
-        (files, rows_tuple(&found.flow_rows)?, found.unreadable).into_pyobject(py)
+        (
+            files,
+            rows_tuple(&found.flow_rows)?,
+            found.unreadable,
+            found.apart,
+        )
+            .into_pyobject(py)
     }
 
     /// Go's same-folder rule (`engine::go::changes`): the walked files a
@@ -1361,7 +1365,7 @@ fn constraint_tuple<'py>(py: Python<'py>, constraint: &Expr) -> PyResult<Bound<'
 /// A run's Go files `go_read` read, held for `go_index` to fold at stage 6.
 #[pyclass(frozen, name = "GoRead", module = "cgr_graph_rs")]
 pub struct PyGoRead {
-    read: std::sync::Mutex<Option<GoRead>>,
+    read: GoRead,
 }
 
 /// A definition as `GoRead.go_definitions` hands it over.
@@ -1382,14 +1386,12 @@ impl PyGoRead {
     /// column, container, per file)` as `merge::Definition` holds it (its
     /// container the place of an earlier definition of the file, or None
     /// for the module); None for a file the read could not read or parse,
-    /// or does not hold, and for all once `go_index` has taken the read.
+    /// or does not hold.
     fn go_definitions(&self, paths: Vec<String>) -> Vec<Option<Vec<DefinitionTuple>>> {
-        let held = self.read.lock().ok();
-        let read = held.as_ref().and_then(|held| held.as_ref());
         paths
             .iter()
             .map(|path| {
-                let found = read?.definitions(path)?;
+                let found = self.read.definitions(path)?;
                 Some(
                     found
                         .iter()
@@ -1435,8 +1437,6 @@ struct Linked {
 /// rows or members than the fold asks for.
 const GO_READ_NOT_COVERED: &str =
     "go_index was handed a read of another root, or one read for other rows or members";
-/// What `go_index` says of a read a panicking thread left locked.
-const GO_READ_POISONED: &str = "the Go read handed to go_index is unusable";
 
 /// What `go_calls` says when stage 6 has not run on the index.
 const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";

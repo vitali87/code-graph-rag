@@ -77,6 +77,9 @@ _CALLER = (
     "func Q() int {\n\tt := p.New()\n\treturn t.N() + p.Use(t)\n}\n"
 )
 _PACKAGE = {"p/t.go": _TYPE, "p/m.go": _METHODS, "p/i.go": _IFACE, "q/q.go": _CALLER}
+_CALLBACK_CALLER = (
+    'package q\n\nimport "example.com/m/p"\n\nfunc Use() { p.Apply(p.A) }\n'
+)
 # A package no edit reaches, whose files a sync does not re-parse; its type
 # implements `p.I` until an edit gives `I` a method it lacks.
 _UNTOUCHED = {
@@ -312,6 +315,17 @@ SYNC_CORNERS: dict[str, Corner] = {
             "analysis.ipynb.go": _NOTEBOOK_GO,
         },
         _NOTEBOOK_GO_EDITED,
+    ),
+    # `q.Use` passes `p.A` to `p.Apply`, which invokes it: the callback edge
+    # from Apply to A is p's, at Apply's call of `f`. A sync re-parses q
+    # alone, so p keeps that edge as its last walk wrote it, and the engine
+    # writes no second one without a site beside it (#3975).
+    "callback_into_another_package": (
+        {
+            "p/p.go": "package p\n\nfunc Apply(f func()) { f() }\n\nfunc A() {}\n",
+            "q/q.go": _CALLBACK_CALLER,
+        },
+        {"q/q.go": _CALLBACK_CALLER.replace("func Use", "// edited\nfunc Use")},
     ),
     "held_name": (
         {

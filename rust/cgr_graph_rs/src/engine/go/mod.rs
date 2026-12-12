@@ -405,7 +405,7 @@ impl Engine {
             files: HashMap::new(),
         };
         self.go_index_read(
-            read,
+            &read,
             claims,
             inputs,
             module_paths,
@@ -460,38 +460,42 @@ impl Engine {
     /// a Go claim it does not hold is read now, with `rules`, `only` and
     /// `groups` as `go_read` takes them. A read that does not cover this
     /// fold (`GoRead::covers`), of another root or for other rows or
-    /// members, is set aside, and every file is read now.
+    /// members, is set aside, and every file is read now. The read is left
+    /// as it was, so a fold that did not finish can be made again from it.
     pub fn go_index_read(
         &self,
-        mut read: GoRead,
+        read: &GoRead,
         claims: Vec<Claim>,
         inputs: &NamingInputs<'_>,
         module_paths: &[ModulePath],
         held: Vec<Held>,
         (rules, only, groups): (Option<&Rules>, Option<&BTreeSet<String>>, Groups),
     ) -> Result<ProjectIndex, PatternError> {
-        if !read.covers(inputs.root, rules.is_some(), only, groups) {
-            read.files.clear();
-        }
+        let reused = read
+            .covers(inputs.root, rules.is_some(), only, groups)
+            .then_some(&read.files);
         let go: Vec<&Claim> = claims
             .iter()
             .filter(|(_, _, language)| language == GO_LANGUAGE)
             .collect();
         let missing: Vec<String> = go
             .iter()
-            .filter(|claim| !read.files.contains_key(&claim.1))
+            .filter(|claim| reused.is_none_or(|files| !files.contains_key(&claim.1)))
             .map(|claim| claim.1.clone())
             .collect();
-        if !missing.is_empty() {
-            let more = self.go_read(inputs.root, &missing, rules, only, groups);
-            read.files.extend(more.files);
-        }
+        let more = self.go_read(inputs.root, &missing, rules, only, groups);
         // The outer `None` is a file that cannot be read, the inner one a
-        // parse that did not finish. A file read for its rows comes with the
-        // md5 of the bytes read (`GoIndex::read_digests`).
+        // parse that did not finish. Each comes with the md5 of the bytes
+        // read (`GoIndex::read_digests`).
         let read: Vec<ReadFile> = go
             .iter()
-            .map(|claim| read.files.remove(&claim.1).flatten())
+            .map(|claim| {
+                reused
+                    .and_then(|files| files.get(&claim.1))
+                    .or_else(|| more.files.get(&claim.1))
+                    .cloned()
+                    .flatten()
+            })
             .collect();
         let unreadable: Vec<String> = go
             .iter()

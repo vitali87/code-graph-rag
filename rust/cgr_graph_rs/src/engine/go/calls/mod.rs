@@ -106,6 +106,11 @@ pub struct Calls {
     /// calls are missing, so the run marks them to be read again, or an
     /// unchanged hash would keep them missing.
     pub unreadable: Vec<String>,
+    /// Read again here as other bytes than the index read them from, edited
+    /// in between: their calls are no edges of the graph's, so neither
+    /// their rows nor what they pass the callable flow is kept, and the run
+    /// marks them to be read again.
+    pub apart: Vec<String>,
 }
 
 /// What the call pass reads beside the index.
@@ -130,7 +135,9 @@ impl Engine {
     /// order: each read and parsed on the pool and its calls walked; the
     /// results keep the order of `paths`. A file that cannot be parsed, or
     /// that names no module of the index, yields nothing; one that cannot be
-    /// read is named in `unreadable`.
+    /// read is named in `unreadable`, and one read as other bytes than the
+    /// index was read from is named in `apart` and yields nothing either,
+    /// to the callable flow's finalize included.
     pub fn go_calls(&self, inputs: &CallInputs<'_>, paths: &[String]) -> Calls {
         let view = View::new(inputs);
         let found: Vec<Walked> = self.map_init_ordered(paths, super::go_parser, |parser, path| {
@@ -141,6 +148,9 @@ impl Engine {
                 return Walked::Unreadable;
             };
             let digest = md5_bytes(&read);
+            if inputs.index.go.read_digests.get(path) != Some(&digest) {
+                return Walked::Apart;
+            }
             let source = wide_source(&read).unwrap_or(read);
             let Some(tree) = parser
                 .as_mut()
@@ -154,10 +164,12 @@ impl Engine {
         });
         let mut files: Vec<FileRows> = Vec::new();
         let mut unreadable: Vec<String> = Vec::new();
+        let mut apart: Vec<String> = Vec::new();
         for (path, walked) in paths.iter().zip(found) {
             match walked {
                 Walked::Rows(rows) => files.push(*rows),
                 Walked::Unreadable => unreadable.push(path.clone()),
+                Walked::Apart => apart.push(path.clone()),
                 Walked::Skipped => {}
             }
         }
@@ -167,6 +179,7 @@ impl Engine {
             files,
             flow_rows,
             unreadable,
+            apart,
         }
     }
 }
@@ -175,6 +188,7 @@ impl Engine {
 enum Walked {
     Rows(Box<FileRows>),
     Unreadable,
+    Apart,
     Skipped,
 }
 

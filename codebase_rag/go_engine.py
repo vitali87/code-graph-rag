@@ -319,8 +319,7 @@ def go_index(
         ],
         rules=tree_rules() if definition_props else None,
         rows_paths=None if rows_paths is None else sorted(rows_paths),
-        parameters=parameters,
-        fields=fields,
+        members=(parameters, fields),
         read=read,
     )
     taken = [
@@ -383,8 +382,7 @@ def go_read(
         list(paths),
         rules=tree_rules() if definition_props else None,
         rows_paths=None if rows_paths is None else sorted(rows_paths),
-        parameters=parameters,
-        fields=fields,
+        members=(parameters, fields),
     )
 
 
@@ -1293,7 +1291,7 @@ def go_calls(
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    files, flow_rows, unreadable = made.go_calls(
+    files, flow_rows, unreadable, apart = made.go_calls(
         held,
         list(paths),
         [
@@ -1318,6 +1316,7 @@ def go_calls(
         ],
         flow_rows=flow_rows,
         unreadable=unreadable,
+        apart=apart,
     )
 
 

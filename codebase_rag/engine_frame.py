@@ -614,8 +614,8 @@ class Engine(Protocol):
     # are never a modifier are `GO_DEFINITION_NAMES`, and those the
     # relationship rows carry `GO_DEFINITION_ROW_NAMES`. With `rows_paths`,
     # only the Go files of those paths are read for their rows, which with
-    # `parameters` and `fields` hold each callable's parameters and each
-    # struct's fields too; the names those and the pending facts carry, and
+    # `members`, `(parameters, fields)`, hold each callable's parameters and
+    # each struct's fields too; the names those and the pending facts carry, and
     # the node kinds of other languages' annotations no Go tree holds, are
     # `GO_DEFINITION_FACT_NAMES`.
     GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
@@ -635,14 +635,13 @@ class Engine(Protocol):
         held: Sequence[RawHeldName] | None = None,
         rules: TreeRules | None = None,
         rows_paths: Sequence[str] | None = None,
-        parameters: bool = False,
-        fields: bool = False,
+        members: tuple[bool, bool] = (False, False),
         read: GoReadHandle | None = None,
     ) -> RawGoIndex: ...
 
     # The run's Go files read and extracted on the pool before pass 2, for
     # `go_index` to fold at stage 6 (`read`), with the rows `rules` and the
-    # members `parameters` and `fields` ask for, for the files of
+    # members `(parameters, fields)` ask for, for the files of
     # `rows_paths`.
     def go_read(
         self,
@@ -650,8 +649,7 @@ class Engine(Protocol):
         paths: Sequence[str],
         rules: TreeRules | None = None,
         rows_paths: Sequence[str] | None = None,
-        parameters: bool = False,
-        fields: bool = False,
+        members: tuple[bool, bool] = (False, False),
     ) -> GoReadHandle: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
@@ -673,8 +671,9 @@ class Engine(Protocol):
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
     # checker's exact and external call sites and the files it checked;
-    # last, the paths it could not read again. With `io` (step 9), each
-    # file's callers as the I/O group's walks read them.
+    # then the paths it could not read again, and last those it read again
+    # as other bytes than the index was read from, left out. With `io` (step
+    # 9), each file's callers as the I/O group's walks read them.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -683,7 +682,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method

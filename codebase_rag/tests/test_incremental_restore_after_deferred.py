@@ -20,6 +20,7 @@ import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
+from codebase_rag import go_engine
 from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -298,11 +299,14 @@ def test_a_run_stopped_before_the_go_methods_register_keeps_the_edges_into_them(
 def test_a_failing_go_method_registration_still_restores_the_other_edges(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Negative: the restore registers the pending Go receiver methods first.
-    # When that raises (it fails in the deferred stage, and again on the way
-    # out), the held edges into everything else must still come back, as
-    # they did when the restore ran at the end of Pass 2: the next run
-    # cannot capture them again, and cmd/app/main.go is not re-parsed.
+    # Negative: Go's receiver methods join the registry at stage 6, from
+    # Python's deferred stage with Go on Python and from the engine's index
+    # with Go on Rust (`go_engine.hand_back`), and the restore registers any
+    # still pending first. When that raises (in the stage, and with Go on
+    # Python again on the way out), the held edges into everything else must
+    # still come back, as they did when the restore ran at the end of Pass 2:
+    # the next run cannot capture them again, and cmd/app/main.go is not
+    # re-parsed.
     if cs.SupportedLanguage.GO not in load_parsers()[0]:
         pytest.skip("go parser not available")
     root = temp_repo / "proj"
@@ -314,17 +318,25 @@ def test_a_failing_go_method_registration_still_restores_the_other_edges(
     assert _MAIN_TO_NEW_BOX in _calls(_snapshot(store)), "fixture must produce it"
     _edit_after_cache(root / "util.go", root, "//")
     original = function_ingest.ingest_method
+    reached: list[str] = []
 
     def fail_go(*args: object, **kwargs: object) -> str | None:
         if kwargs.get("language") == cs.SupportedLanguage.GO:
+            reached.append("python")
             raise RuntimeError("go method ingestion failed")
         return original(*args, **kwargs)
 
+    def fail_hand_back(*_args: object, **_kwargs: object) -> None:
+        reached.append("engine")
+        raise RuntimeError("go method ingestion failed")
+
     with monkeypatch.context() as patch:
         patch.setattr(function_ingest, "ingest_method", fail_go)
+        patch.setattr(go_engine, "hand_back", fail_hand_back)
         with pytest.raises(RuntimeError, match="go method ingestion failed"):
             _index(store, root, force=False)
 
+    assert reached
     assert _MAIN_TO_NEW_BOX in _calls(_snapshot(store))
     _index(store, root, force=False)
     assert _MAIN_TO_NEW_BOX in _calls(_snapshot(store))

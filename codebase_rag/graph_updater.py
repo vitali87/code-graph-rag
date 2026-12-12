@@ -3338,7 +3338,9 @@ class GraphUpdater:
             cached_relative_path(path, self.repo_path).as_posix()
             for path, _digest in self._go_rows_files
         ]
-        read, self._go_read = self._go_read, None
+        # Held until the fold returns: a fold that stops before then is made
+        # again from the same read on the way out.
+        read = self._go_read
         if read is not None:
             # As the read was read: a file it could not read registered
             # nothing, and has no rows to write.
@@ -3360,6 +3362,7 @@ class GraphUpdater:
         )
         # Folded: a run stopped from here writes the rows from this index.
         self._go_engine_files = None
+        self._go_read = None
         go_modules = go_engine.go_modules(into)
         go_engine.hand_back(parts, into)
         if self._go_slots is not None:
@@ -10046,13 +10049,16 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
-        # A run a file failed in is re-raised below, its map never used.
+        # A run a file failed in is re-raised below, its map never used. One
+        # with a Go file the engine could not read ahead named no module for
+        # it and marks it for the next sync, as a failed file is retried, so
+        # neither is compared.
         self._compare_module_plan(
             eligible_files,
             scan.changed_entries,
             plan,
             modules_fresh=modules_fresh,
-            completed=first_failure is None,
+            completed=first_failure is None and not self._go_unregistered,
         )
 
         self._delete_reconciled_files(deleted_keys, deleted_set)
@@ -10457,7 +10463,8 @@ class GraphUpdater:
         whose names fill the map (`_module_claims`, with the notebooks pass
         2 took as Python) with the map, which is Python's; a map that held
         names already holds some no file of the run claimed. A run in which
-        a file failed (`completed`) is not compared.
+        a file failed, or one pass 2 named nothing for because the Go engine
+        could not read it (`completed`), is not compared.
         """
         if not completed:
             return
@@ -11982,26 +11989,15 @@ class GraphUpdater:
             ),
             io=io,
         )
-        # Stage 7 reads each file again: calls walked in other bytes than its
-        # index was read from are not the graph's, so a file read apart writes
-        # none, and the next run reads it again.
-        index_read = go_engine.go_read_digests(
-            held, [file.path for file in found.files]
-        )
-        apart = sorted(
-            file.path
-            for file in found.files
-            if file.digest is None or file.digest != index_read.get(file.path)
-        )
-        if apart:
-            found = found._replace(
-                files=[file for file in found.files if file.path not in apart]
-            )
         go_engine.hand_back_calls(
             found, self.factory.import_processor.unresolved_references, self._sink
         )
         self._mark_unreadable_for_retry(found.unreadable)
-        self._note_go_reads_apart(apart)
+        # Read again as other bytes than its index was read from, a file's
+        # calls are no edges of the graph's: the engine kept neither its rows
+        # nor what it passes the callable flow, and the next run reads it
+        # again.
+        self._note_go_reads_apart(found.apart)
         if io:
             self._walk_go_io_on_the_engine(found, by_key)
 

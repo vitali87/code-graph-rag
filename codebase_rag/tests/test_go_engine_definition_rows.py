@@ -838,6 +838,80 @@ class TestTheRunWritesTheEnginesRows:
             "CALLS" in line and f"{_PROJECT}.p.p.Helper" in line for line in rust.graph
         )
 
+    def test_a_callback_passed_in_bytes_the_index_was_not_read_from_is_not_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # q.Use passes `p.A` to `p.Apply`, which calls it: a callback edge
+        # from Apply to A. Stage 7 reads q/q.go while an edit passes `p.B`
+        # instead, put back before the next sync. The engine leaves that read
+        # out of its rows and of the callable flow's finalize alike, so no
+        # edge from Apply to B is written, which re-parsing q would not take
+        # away, both its ends being p's, and the edge to A stays. The next
+        # sync reads q again and leaves what a fresh index does.
+        caller = (
+            'package q\n\nimport "example.com/m/p"\n\nfunc Use() { p.Apply(p.A) }\n'
+        )
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/p.go": (
+                    "package p\n\nfunc Apply(f func()) { f() }\n\n"
+                    "func A() {}\n\nfunc B() {}\n"
+                ),
+                "q/q.go": caller,
+            },
+        )
+        own_state = tmp_path / "rust" / "state"
+        real_stage = GraphUpdater._run_go_calls_on_the_engine
+        real_calls = go_engine.go_calls
+        racing_now: list[bool] = []
+
+        def own_stage(updater: GraphUpdater, paths: list[Path]) -> None:
+            racing_now[:] = [updater._state_dir == own_state]
+            try:
+                real_stage(updater, paths)
+            finally:
+                racing_now[:] = []
+
+        def edited_meanwhile(
+            held: engine_frame.GoIndexHandle,
+            paths: Sequence[str],
+            facts: go_engine.GoCallFacts,
+            io: bool = False,
+        ) -> GoCallParts:
+            if not any(racing_now):
+                return real_calls(held, paths, facts, io=io)
+            _edited(repo, {"q/q.go": caller.replace("p.A)", "p.B)")})
+            try:
+                return real_calls(held, paths, facts, io=io)
+            finally:
+                _edited(repo, {"q/q.go": caller})
+
+        def edge(graph: list[str], start: str, end: str) -> bool:
+            return any(
+                f'"{_PROJECT}.p.p.{start}"' in line
+                and f'"{_PROJECT}.p.p.{end}"' in line
+                for line in graph
+                if line.startswith("E\t")
+            )
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert edge(rust.graph, "Apply", "A")
+            caller = caller.replace("func Use", "// q\nfunc Use")
+            _edited(repo, {"q/q.go": caller})
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_run_go_calls_on_the_engine", own_stage)
+                racing.setattr(go_engine, "go_calls", edited_meanwhile)
+                rust.run()
+            assert edge(rust.graph, "Apply", "A")
+            assert not edge(rust.graph, "Apply", "B")
+
+            rust.run()
+
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+
     def test_the_engines_definitions_must_be_those_pass_2_wrote(
         self,
         tmp_path: Path,
@@ -995,6 +1069,61 @@ class TestTheRunWritesTheEnginesRows:
         assert stopped
         for name in ("p.t.New", "p.t.T", "p.i.I", "q.q.Q"):
             assert any(f'"{_PROJECT}.{name}"' in line for line in graph), name
+
+    def test_a_fold_stopped_before_its_index_is_held_is_made_again_from_the_same_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Stopped as the fold hands its index back, as by Ctrl+C, the run
+        # folds again on its way out from the read pass 2 registered the Go
+        # files from, not from what is on disk by then: p/i.go, gone since,
+        # keeps its rows.
+        repo = _repo(tmp_path / "repo", _EDITED)
+        parsers, queries = load_parsers()
+        real_hand_back = GraphUpdater._hand_back_go_index
+        real_fold = go_engine.go_index
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            )
+            ours: list[bool] = []
+            stopped: list[bool] = []
+
+            def own_hand_back(self: GraphUpdater) -> None:
+                ours[:] = [self is updater]
+                try:
+                    real_hand_back(self)
+                finally:
+                    ours[:] = []
+
+            def stopped_once(
+                *args: object, **kwargs: object
+            ) -> go_engine.GoEngineIndex:
+                found = real_fold(*args, **kwargs)
+                if any(ours) and not stopped:
+                    stopped.append(True)
+                    (repo / "p" / "i.go").unlink()
+                    raise _Stopped
+                return found
+
+            monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", own_hand_back)
+            monkeypatch.setattr(go_engine, "go_index", stopped_once)
+            with pytest.raises(_Stopped):
+                updater.run(force=True)
+            ingestor.flush_all()
+            graph = canonical(
+                json.loads(json.dumps(ingestor.export_graph_to_dict())), repo
+            )
+
+        assert stopped
+        assert any(f'"{_PROJECT}.p.i.I"' in line for line in graph)
+        assert any("DEFINES" in line and f"{_PROJECT}.p.i.I" in line for line in graph)
 
     def test_a_failing_release_on_the_way_out_skips_no_later_step(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
