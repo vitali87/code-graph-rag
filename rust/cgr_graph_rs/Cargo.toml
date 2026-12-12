@@ -37,15 +37,22 @@ sha2 = "0.11"
 # py-tree-sitter version, and test_native_trees.py any other pair of pins.
 tree-sitter = "=0.27.2"
 # The grammars compiled in (src/grammars, PHASE2_FRAME.md section 11), each
-# exactly as uv.lock holds its Python package: Go's release, and the patched
-# C and C++ forks (issues #555 and #2424) at their commits, from git because
-# crates.io has only the unpatched ones. The parser loader hands py-tree-sitter
-# the C and C++ grammars compiled here, so both engines parse them alike on
-# every install. Each moves with its Python pin, by hand (AGENTS.md);
-# test_grammar_pins.py fails while the two disagree.
+# exactly as uv.lock holds its Python package: Go's, JavaScript's and
+# TypeScript's releases (TypeScript's crate holds TSX's grammar too, as its
+# Python package does), and the patched C and C++ forks (issues #555 and
+# #2424) at their commits, from git because crates.io has only the unpatched
+# ones. The parser loader hands py-tree-sitter the C and C++ grammars
+# compiled here, so both engines parse them alike on every install. Each
+# moves with its Python pin, by hand (AGENTS.md); test_grammar_pins.py fails
+# while the two disagree.
 tree-sitter-c = { git = "https://github.com/vitali87/tree-sitter-c", rev = "fa327ad98f847f8173fc46926be4165c7971f960" }
 tree-sitter-cpp = { git = "https://github.com/vitali87/tree-sitter-cpp", rev = "b4a7be2f62f36dd460a14b2d1728d42d81d2c486" }
 tree-sitter-go = "=0.25.0"
+# JavaScript, TypeScript and TSX for phase 4 (docs/reports/PHASE4_JSTS.md,
+# section 3). Both depend on tree-sitter-language alone, so neither needs a
+# stand-in runtime as Lean's does.
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-typescript = "=0.23.2"
 # Lean 4 (issue #3838) has no Python package, so the crate is its only
 # grammar: py-tree-sitter parses Lean with the copy compiled here, as it
 # does C and C++. The exact crates.io release, which carries its generated
