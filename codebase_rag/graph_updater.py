@@ -6939,6 +6939,47 @@ class GraphUpdater:
         # the lookup itself fails.
         return set() if self._registry_unread else waiters
 
+    def _js_resolution_config_waiters(self, keys: Iterable[str]) -> set[str]:
+        """Every JS/TS file, when a file the JS/TS resolution rules are read
+        from is added, deleted or edited.
+
+        A tsconfig's `paths` and `baseUrl` (its own or one an `extends`
+        chain inherits) and a package.json's `name` and `exports` decide
+        which module a bare specifier names, so changing one moves an import
+        while the importer is unchanged on disk and no edge leads from it to
+        the config. The rules are read again first, as a fresh index reads
+        them. A `paths` alias reaches every importer whatever config defines
+        it, and a package name every importer in the repository, so every
+        JS/TS file re-parses; a sync that changes none of these files reads
+        and re-parses nothing more. A failed read degrades to the previous
+        behaviour, never worse.
+        """
+        # A full build reads the rules again in `_process_files` and
+        # re-parses every file anyway.
+        if self._is_full_build:
+            return set()
+        import_processor = self.factory.import_processor
+        if not any(import_processor.reads_js_resolution_config(key) for key in keys):
+            return set()
+        import_processor.reset_js_resolution_rules()
+        if not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        try:
+            rows = self._project_module_rows()
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="JS/TS modules")
+            return set()
+        # With the registry unread, ownership falls back to the prefix rule,
+        # as for the Lean modules above: wait on none.
+        if self._registry_unread:
+            return set()
+        return {
+            path
+            for row in rows
+            if isinstance(path := row.get(cs.KEY_PATH), str)
+            and PurePosixPath(path).suffix in cs.JS_TS_ALL_EXTENSIONS
+        }
+
     def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
         """Julia files holding a nested `module` whose scope key a deleted file
         owned (issue #3837).
@@ -9378,6 +9419,10 @@ class GraphUpdater:
         # Before the parse, which re-records every pair a full build holds.
         if is_full_build:
             self.factory.definition_processor.reset_interface_implementers()
+            # A rebuild reads the JS/TS resolution rules as a fresh index
+            # does: a held updater's were read on an earlier run, and a
+            # tsconfig or package.json may have changed since.
+            self.factory.import_processor.reset_js_resolution_rules()
 
         eligible_files = self._filter_eligible_to_known_dirs(
             self._collect_eligible_files()
@@ -9455,6 +9500,9 @@ class GraphUpdater:
         )
         stable = self._without_flow_sources(held)
         waiters = {
+            # First: it reads the JS/TS resolution rules again when a config
+            # changed, before any lookup below resolves a specifier by them.
+            *self._js_resolution_config_waiters({*present, *deleted_before_parse}),
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
@@ -12287,6 +12335,8 @@ class GraphUpdater:
             if created is None or key not in created
         ]
         waiters = {
+            # First, as on the batch path: it reads the rules again.
+            *self._js_resolution_config_waiters(keys),
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
@@ -12305,11 +12355,15 @@ class GraphUpdater:
             *self._dependent_keys(keys, stable or {}, waiters),
             *waiters,
         ):
-            caller_path = self.repo_path / caller_key
+            # The membership check, not a bare `is_file()`: a waiter is a
+            # path the graph names, and one that is now a link (to a file
+            # outside the repository, say) or ignored must not be read
+            # here, as an explicit re-ingest of it is refused (#3983 review).
+            caller_path = self._member_file_on_disk(caller_key)
             if (
                 caller_key not in present
                 and caller_key not in gone
-                and caller_path.is_file()
+                and caller_path is not None
             ):
                 affected[caller_key] = caller_path
         for key in self._delombok_stale_keys:
