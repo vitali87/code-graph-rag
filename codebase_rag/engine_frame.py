@@ -59,6 +59,8 @@ from .types_defs import (
     GoLinkNode,
     GoLinkRelationship,
     NodeIdentifier,
+    PropertyValue,
+    TreeRules,
 )
 from .utils.path_utils import (
     cached_relative_path,
@@ -344,6 +346,10 @@ type RawGoInterface = tuple[str, list[str], str, str]
 # A position the type checker names a declaration by: its file from the root,
 # its line and column.
 type GoPosition = tuple[str, int, int]
+# A Go file's node rows as its `GoIndexHandle` hands them back: its path from
+# the root, then each row `(label, qualified name, [(key, value), ...])`.
+type RawGoDefinitionRow = tuple[str, str, list[tuple[str, PropertyValue]]]
+type RawGoDefinitionFile = tuple[str, list[RawGoDefinitionRow]]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
     list[GoLinkRelationship],
@@ -360,7 +366,13 @@ type RawGoLink = tuple[
 
 class GoIndexHandle(Protocol):
     """The Go project index `Engine.go_index` read, held for
-    `Engine.go_link` at stage 6."""
+    `Engine.go_link` at stage 6. Read with the tree walks' rules, it hands
+    back each Go file's node rows: what pass 2 writes on the file's Module
+    and on each of its definitions."""
+
+    def go_definition_props(
+        self, paths: Sequence[str]
+    ) -> list[RawGoDefinitionFile]: ...
 
 
 class Engine(Protocol):
@@ -497,7 +509,12 @@ class Engine(Protocol):
     # under the preview asks for: the project index of a run's files with
     # Go's part filled, read on the pool and folded in walk order, the Go
     # files it could not read, and the handle that holds it for the
-    # interface link.
+    # interface link. With the tree walks' `rules`, each Go file is also
+    # read for its node rows, which the handle hands back; the graph's names
+    # those rows carry, by their names in `constants`, and the keywords that
+    # are never a modifier are `GO_DEFINITION_NAMES`.
+    GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
+
     def go_index(
         self,
         root: Path,
@@ -509,6 +526,7 @@ class Engine(Protocol):
         exclude: Iterable[str] | None = None,
         unignore: Iterable[str] | None = None,
         held: Sequence[RawHeldName] | None = None,
+        rules: TreeRules | None = None,
     ) -> RawGoIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's

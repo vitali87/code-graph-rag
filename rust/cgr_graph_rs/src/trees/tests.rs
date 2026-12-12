@@ -15,7 +15,7 @@ fn list(items: &[&str]) -> Vec<Vec<u8>> {
 }
 
 /// The constants `native_trees.rules()` hands over, as they stand.
-fn rules() -> Rules {
+pub(crate) fn rules() -> Rules {
     Rules {
         anchor_version: "ah1:".into(),
         comment: b"comment".to_vec(),

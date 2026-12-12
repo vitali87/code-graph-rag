@@ -22,10 +22,15 @@
 //!
 //! A Go qualified name has no scope parts: a type declared in a function
 //! body is the module's too, as Python names it.
+//!
+//! Read with the tree walks' rules (`extract_with`), the summary also holds
+//! the properties pass 2 writes on each definition's node and the file's
+//! documentation (`props`), while the tree is still at hand.
 
 use tree_sitter::Node;
 
 use super::builds::Expr;
+use super::props::{self, DefinitionProps, FileProps, Properties};
 use super::syntax::{
     ARRAY_TYPE, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY, FIELD_DECLARATION,
     FIELD_DECLARATION_LIST, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_NAME, FIELD_PACKAGE,
@@ -39,6 +44,7 @@ use super::syntax::{
 };
 use crate::engine::ignore::python_str::strip;
 use crate::engine::merge::{Definition, Label, Parents, TypeLocation};
+use crate::trees::Rules;
 
 /// What `str.strip('"')` takes off an import path's literal.
 const QUOTE: char = '"';
@@ -94,6 +100,9 @@ pub struct Receiver {
     /// The parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(String, usize)>,
+    /// Its node's properties (`ingest_method`), when the file was read for
+    /// them and it has a name.
+    pub props: Option<Properties>,
 }
 
 /// An import as written: its local name and its path.
@@ -130,6 +139,9 @@ pub struct GoFile {
     /// Each free function's parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(usize, Vec<(String, usize)>)>,
+    /// The file's documentation and each definition's node properties,
+    /// when the file was read for them (`extract_with`).
+    pub props: Option<FileProps>,
 }
 
 /// What one Go file declares, before its module is named: with its types'
@@ -146,6 +158,17 @@ pub struct Extracted {
 /// The file's definitions, imports and Go facts, read from its tree as
 /// pass 2 reads them; `constraint` is its build constraint, read apart.
 pub fn extract(root: Node<'_>, source: &[u8], constraint: Expr) -> Extracted {
+    extract_with(root, source, constraint, None)
+}
+
+/// `extract`, and with the tree walks' `rules` the properties pass 2 writes
+/// on each definition's node and the module's documentation too.
+pub fn extract_with(
+    root: Node<'_>,
+    source: &[u8],
+    constraint: Expr,
+    rules: Option<&Rules>,
+) -> Extracted {
     let found = Found::walk(root);
     let mut extracted = Extracted {
         definitions: Vec::new(),
@@ -169,14 +192,19 @@ pub fn extract(root: Node<'_>, source: &[u8], constraint: Expr) -> Extracted {
             chain_returns: Vec::new(),
             fields: Vec::new(),
             callable_params: Vec::new(),
+            props: rules.map(|_| FileProps {
+                docstring: super::docs::module_docstring(root, source),
+                definitions: Vec::new(),
+            }),
         },
     };
     let has_types = !found.types.is_empty();
+    let reader = rules.map(props::Reader::new);
     for function in &found.functions {
-        extracted.function(*function, source, has_types);
+        extracted.function(*function, source, has_types, reader.as_ref());
     }
     for type_node in &found.types {
-        extracted.type_declaration(*type_node, source);
+        extracted.type_declaration(*type_node, source, reader.as_ref());
     }
     extracted
 }
@@ -217,17 +245,27 @@ impl Extracted {
     /// A function or method declaration, as `_ingest_all_functions` takes
     /// it: a method with a receiver type waits; the rest register as
     /// functions, with their first result.
-    fn function(&mut self, node: Node<'_>, source: &[u8], has_types: bool) {
+    fn function<'t>(
+        &mut self,
+        node: Node<'t>,
+        source: &[u8],
+        has_types: bool,
+        rules: Option<&props::Reader<'_, 't>>,
+    ) {
         if has_types && inside_a_type(node) {
             return;
         }
         let (line, column) = start(node);
         if node.kind() == METHOD_DECLARATION && node.child_by_field_name(FIELD_RECEIVER).is_some() {
             if let Some(receiver_type) = receiver_type_name(node, source) {
+                let name = node
+                    .child_by_field_name(FIELD_NAME)
+                    .map(|name| text(name, source));
+                let props = rules
+                    .zip(name.as_deref())
+                    .map(|(rules, name)| props::method(node, name, source, rules));
                 self.go.receivers.push(Receiver {
-                    name: node
-                        .child_by_field_name(FIELD_NAME)
-                        .map(|name| text(name, source)),
+                    name,
                     receiver_type,
                     line,
                     column,
@@ -235,12 +273,17 @@ impl Extracted {
                     name_position: node.child_by_field_name(FIELD_NAME).map(start),
                     chain_return: chain_return(node, source),
                     callable_params: callable_params(node, source),
+                    props,
                 });
                 return;
             }
         }
         let (scope, name) = function_name(node, source);
         let index = self.definitions.len();
+        if let (Some(rules), Some(read)) = (rules, self.go.props.as_mut()) {
+            read.definitions
+                .push((index, props::function(node, &name, source, rules)));
+        }
         self.definitions.push(Definition {
             name,
             scope,
@@ -267,7 +310,12 @@ impl Extracted {
 
     /// A `type_spec` or `type_alias`, as `_process_class_node` takes it,
     /// with its interface's method specs after it.
-    fn type_declaration(&mut self, node: Node<'_>, source: &[u8]) {
+    fn type_declaration<'t>(
+        &mut self,
+        node: Node<'t>,
+        source: &[u8],
+        rules: Option<&props::Reader<'_, 't>>,
+    ) {
         let Some(name) = node
             .child_by_field_name(FIELD_NAME)
             .filter(|name| !name.byte_range().is_empty())
@@ -282,8 +330,16 @@ impl Extracted {
         };
         let index = self.definitions.len();
         let (line, column) = start(node);
+        let name = text(name, source);
+        let interface = underlying.filter(|node| node.kind() == INTERFACE_TYPE);
+        let embeds = interface.map(|interface| embedded_types(interface, source));
+        if let (Some(rules), Some(read)) = (rules, self.go.props.as_mut()) {
+            let read_props =
+                props::type_declaration(node, &name, label, embeds.as_deref(), source, rules);
+            read.definitions.push((index, read_props));
+        }
         self.definitions.push(Definition {
-            name: text(name, source),
+            name,
             scope: Vec::new(),
             label,
             line,
@@ -310,12 +366,10 @@ impl Extracted {
             line,
             column,
         });
-        let Some(interface) = underlying.filter(|node| node.kind() == INTERFACE_TYPE) else {
+        let (Some(interface), Some(embeds)) = (interface, embeds) else {
             return;
         };
-        self.go
-            .interfaces
-            .push((index, embedded_types(interface, source)));
+        self.go.interfaces.push((index, embeds));
         for method in named_children(interface) {
             if method.kind() != METHOD_ELEM {
                 continue;
@@ -332,8 +386,19 @@ impl Extracted {
                 index,
                 start(method_name),
             ));
+            let method_name = text(method_name, source);
+            if let (Some(rules), Some(read)) = (rules, self.go.props.as_mut()) {
+                let properties = props::method(method, &method_name, source, rules);
+                read.definitions.push((
+                    self.definitions.len(),
+                    DefinitionProps {
+                        label: Label::Method,
+                        properties,
+                    },
+                ));
+            }
             self.definitions.push(Definition {
-                name: text(method_name, source),
+                name: method_name,
                 scope: Vec::new(),
                 label: Label::Method,
                 line,
@@ -358,7 +423,7 @@ fn embedded_types(interface: Node<'_>, source: &[u8]) -> Vec<String> {
 }
 
 /// A node's start: its line from 1 and its byte column from 0.
-fn start(node: Node<'_>) -> (usize, usize) {
+pub(crate) fn start(node: Node<'_>) -> (usize, usize) {
     let point = node.start_position();
     (point.row + 1, point.column)
 }
@@ -375,12 +440,12 @@ fn stripped(node: Option<Node<'_>>, source: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-fn children(node: Node<'_>) -> Vec<Node<'_>> {
+pub(crate) fn children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
     node.children(&mut cursor).collect()
 }
 
-fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
+pub(crate) fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).collect()
 }
@@ -585,7 +650,7 @@ fn type_identifier_text(type_node: Node<'_>, source: &[u8]) -> Option<String> {
 /// A declaration's first result type's name, for typing `v, err := f()`
 /// (`extract_first_return_type_name`): a qualified `pkg.T` keeps its
 /// qualifier, and a container type names nothing.
-fn first_result(node: Node<'_>, source: &[u8]) -> Option<String> {
+pub(crate) fn first_result(node: Node<'_>, source: &[u8]) -> Option<String> {
     let result = node.child_by_field_name(FIELD_RESULT)?;
     if result.kind() != PARAMETER_LIST {
         return first_return_identifier(result, source);
@@ -650,7 +715,7 @@ fn qualified_type_text(node: Node<'_>, source: &[u8]) -> Option<String> {
 /// A struct's named fields and their types (`build_field_type_map`): the
 /// type spec's struct child's field list, each named field typed by the
 /// first type identifier in its type; a later field of the same name wins.
-fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
+pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)> {
     let mut fields: Vec<(String, String)> = Vec::new();
     let Some(structure) = children(node)
         .into_iter()
