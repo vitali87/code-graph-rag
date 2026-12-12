@@ -504,10 +504,10 @@ class TestTheRowsAreTheSameEverywhere:
     def test_an_index_read_without_them_refuses(
         self, corpus_repo: Path, tmp_path: Path
     ) -> None:
-        read = Read(corpus_repo, tmp_path)
+        held = Read(corpus_repo, tmp_path).index(definition_props=False).held
 
         with pytest.raises(RuntimeError):
-            go_engine.go_definition_props(read.index(definition_props=False).held, [])
+            go_engine.go_definition_props(held, [])
 
 
 class TestTheRulesAreTheSameText:
