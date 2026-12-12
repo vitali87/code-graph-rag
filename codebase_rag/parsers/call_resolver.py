@@ -12,7 +12,12 @@ from tree_sitter import Node
 from .. import constants as cs
 from .. import logs as ls
 from ..language_spec import get_indexed_language, get_language_for_extension
-from ..types_defs import CppOperatorSignature, FunctionRegistryTrieProtocol, NodeType
+from ..types_defs import (
+    CppOperatorSignature,
+    FunctionRegistryTrieProtocol,
+    GoCallee,
+    NodeType,
+)
 from ..utils import qn_markers
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
@@ -25,6 +30,8 @@ from .csharp.overloads import (
     unshadowed,
     written_bindings,
 )
+from .engine_io_view import site_key as engine_site_key
+from .frontends.protocol import CallSiteKey
 from .go import interfaces as go_ifaces
 from .go import utils as go_utils
 from .go.builds import ALWAYS, Expr, all_of, holds_wherever, possible
@@ -393,6 +400,7 @@ class CallResolver:
         "_simple_resolution_cache",
         "last_resolution",
         "last_bound_member",
+        "go_engine_callees",
         "_resolution_labels",
         "_wildcard_cache",
         "_protocol_impl_cache",
@@ -543,6 +551,10 @@ class CallResolver:
         # (`a.go()` -> a's `go`, issue #2763): that one member, not the
         # same-key members of other objects that share its `@line` group.
         self.last_bound_member: str | None = None
+        # The callees of the Go caller the I/O group's walks are on, while
+        # the Rust engine walks Go's calls (engine_io_view.py): a Go call is
+        # answered from them, not from Go's analysis here.
+        self.go_engine_callees: Mapping[CallSiteKey, GoCallee] | None = None
         self._resolution_labels: dict[_ResolutionKey, str] = {}
         self._wildcard_cache: dict[int, list[tuple[str, str]]] = {}
         self._protocol_impl_cache: dict[str, str] | None = None
@@ -867,6 +879,7 @@ class CallResolver:
         call_point: int | None = None,
         constructing: bool = False,
         receiver: cs.CallReceiver = cs.CallReceiver.OTHER,
+        call_node: Node | None = None,
     ) -> tuple[str, str] | None:
         """`constructing`: the call is a Java/C# `new X(...)`, so `call_name`
         names a TYPE and the simple-name fallback must not offer a method or
@@ -876,9 +889,16 @@ class CallResolver:
         another class; one on the caller's own object (`this->label()`,
         `$this->label()`) may reach a method its class inherits, as a C++
         call with none may. For a chain (`make()->label()`) it says the same
-        of the chain's first call."""
+        of the chain's first call. `call_node`: the call itself, by which a
+        Go call is answered from the Rust engine's callees while they are
+        held (`go_engine_callees`)."""
         self.last_resolution = cs.EdgeResolution.EXACT
         self.last_bound_member = None
+        if (
+            language == cs.SupportedLanguage.GO
+            and (held := self.go_engine_callees) is not None
+        ):
+            return self._go_engine_callee(held, call_node, module_qn)
         result = self._reject_class_via_value_receiver(
             self._redirect_protocol_method(
                 self._resolve_function_call(
@@ -916,6 +936,28 @@ class CallResolver:
             # (`payload` -> `Payload`): a guess, never an exact binding (#2608).
             self.last_resolution = cs.EdgeResolution.HEURISTIC
         return result
+
+    def _go_engine_callee(
+        self,
+        held: Mapping[CallSiteKey, GoCallee],
+        call_node: Node | None,
+        module_qn: str,
+    ) -> tuple[str, str] | None:
+        # The engine lists a callee for every call the flow walk can reach;
+        # one it does not list binds nothing.
+        ti = self.type_inference
+        key = (
+            None
+            if call_node is None
+            else engine_site_key(
+                call_node, module_qn, ti.module_qn_to_file_path, ti.repo_path
+            )
+        )
+        found = None if key is None else held.get(key)
+        if found is None:
+            return None
+        callee, self.last_resolution = found
+        return callee
 
     def _receiver_typed_by_name(self, call_name: str, caller_qn: str | None) -> bool:
         if not caller_qn or cs.SEPARATOR_DOT not in call_name:

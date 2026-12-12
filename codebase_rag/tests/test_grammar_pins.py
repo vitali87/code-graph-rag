@@ -677,7 +677,10 @@ class TestLoader:
             assert parser_loader._get_language_library(cs.SupportedLanguage.C) is None
             assert not parser_loader.grammar_installed(cs.SupportedLanguage.C)
 
+    @pytest.mark.usefixtures("no_engine_preview")
     def test_go_stays_on_its_python_package(self) -> None:
+        # Unless a preview indexes Go on the Rust engine, which then takes the
+        # compiled grammar (test_go_engine_io_view.py).
         package = Language(_package_module(cs.SupportedLanguage.GO).language())
         _, queries = parser_loader.load_parsers()
         language = queries[cs.SupportedLanguage.GO][cs.QUERY_LANGUAGE]

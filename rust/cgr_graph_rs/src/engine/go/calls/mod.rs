@@ -5,10 +5,14 @@
 //! (`infer`), each call's name resolved as `CallResolver` resolves it
 //! (`resolve`), and the CALLS, INSTANTIATES and REFERENCES rows in the order
 //! Python emits them (`walk`), with the names each module's calls left
-//! unresolved.
+//! unresolved. With the I/O group on, each file's callers too, as the I/O
+//! group's walks read them in Python (`io`).
 
 pub mod flow;
 pub mod infer;
+pub mod io;
+#[cfg(test)]
+mod io_tests;
 pub mod resolve;
 #[cfg(test)]
 mod tests;
@@ -84,6 +88,8 @@ pub struct FileRows {
     pub rows: Vec<Row>,
     pub unresolved: BTreeSet<String>,
     pub flow: walk::FileFlow,
+    /// Its callers, as the I/O group's walks read them, when they run.
+    pub callers: Vec<io::IoCaller>,
 }
 
 /// Stage 7's answer: each file's walk, the rows the callable flow's
@@ -111,6 +117,9 @@ pub struct CallInputs<'a> {
     pub others: &'a Others,
     pub facts: &'a SiteFacts,
     pub checked_files: &'a BTreeSet<String>,
+    /// Whether the I/O group's walks run on the files, so each file's
+    /// callers are listed for them.
+    pub io: bool,
 }
 
 impl Engine {
@@ -141,6 +150,7 @@ impl Engine {
                 module_qn,
                 &source,
                 tree.root_node(),
+                inputs.io,
             )))
         });
         let mut files: Vec<FileRows> = Vec::new();
@@ -169,21 +179,26 @@ enum Walked {
     Skipped,
 }
 
-/// One file's calls walked (`process_calls_in_file`).
+/// One file's calls walked (`process_calls_in_file`), listing its callers
+/// for the I/O group's walks when `io`.
 pub fn file_rows(
     view: &View<'_>,
     path: &str,
     module_qn: &str,
     source: &[u8],
     root: tree_sitter::Node<'_>,
+    io: bool,
 ) -> FileRows {
     let mut resolver = resolve::Resolver::new(view);
-    let walked = walk::Walk::new(&mut resolver, source, module_qn).file(root);
+    let walked = walk::Walk::new(&mut resolver, source, module_qn)
+        .with_io(io)
+        .file(root);
     FileRows {
         path: path.to_owned(),
         module_qn: module_qn.to_owned(),
         rows: walked.rows,
         unresolved: walked.unresolved,
         flow: walked.flow,
+        callers: walked.callers,
     }
 }

@@ -311,9 +311,25 @@ type RawGoTypeFacts = tuple[
     list[str],
     list[RawGoPosition],
 ]
+# One Go caller as the I/O group's walks read it, as `Engine.go_calls` hands
+# it back: its node's kind and byte span, its qualified name, label and
+# class context, its local types `(name, type)`, its parameter slots and
+# variadic slot, and each call's callee `((line, col, name), (label, qn) or
+# None, verdict)`.
+type RawGoCaller = tuple[
+    str,
+    int,
+    int,
+    str,
+    str,
+    str | None,
+    list[tuple[str, str]],
+    tuple[list[str | None], int | None],
+    list[tuple[tuple[int, int, str], tuple[str, str] | None, str]],
+]
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
-# fields in order.
-type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str]]
+# fields in order, its callers raw.
+type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str], list[RawGoCaller]]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -509,7 +525,8 @@ class Engine(Protocol):
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
     # checker's exact and external call sites and the files it checked;
-    # last, the paths it could not read again.
+    # last, the paths it could not read again. With `io` (step 9), each
+    # file's callers as the I/O group's walks read them.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -517,6 +534,7 @@ class Engine(Protocol):
         calls: Sequence[tuple[str, int, int, str, str, int, int]],
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
+        io: bool = False,
     ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked

@@ -865,20 +865,26 @@ class TestNothingOfGoIsReadBack:
             self.READ_BACK
         )
 
-    def test_with_the_io_group_on_python_reads_them_back(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_with_the_io_group_on_neither(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Python's call pass walks Go with the I/O group on until step 9.
+        # Since step 9 the I/O group's walks read Go's callers from the
+        # engine, so Python's call pass, which read these, walks no Go file.
         monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
         files, edit = SYNC_CORNERS["deleted_file"]
+        edit = {**edit, "p/t.go": _TYPE + "\nfunc Other() {}\n"}
         repo = _repo(tmp_path / "repo", files)
         rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
         made = self._watched(monkeypatch)
 
         _write(repo, edit)
-        rust.run()
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest(["p/t.go"], ["p/m.go"])
 
-        assert (rust.held, "_rehydrate_go_method_sets") in made
+        assert [name for updater, name in made if updater is rust.held] == []
 
     @pytest.mark.parametrize("declared", [False, True], ids=["none", "string_calls"])
     def test_whether_to_read_back_builds_no_call_processor(
@@ -989,11 +995,9 @@ class TestGosSyncFixesOnTheEngine:
     def test_with_the_io_group_on(
         self, corner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Python's call pass then walks Go and reads its return types back
-        # until step 9, so an interface method's chain is read back on this
-        # path too, and #3812's fix to that read is what keeps it out. Its
-        # import maps are still the engine's. Python's sync is the engine's
-        # here, so it is compared first.
+        # Since step 9 the I/O group's walks read Go's callers from the
+        # engine, so Python's call pass, which read Go's return types back,
+        # walks no Go file: neither fix's read runs on this path either.
         monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
         python, rust, edit = self._sync(corner, tmp_path)
         read_back = self._watched(monkeypatch, "_rehydrate_go_return_types")
@@ -1003,7 +1007,7 @@ class TestGosSyncFixesOnTheEngine:
         python.run()
         rust.run()
 
-        assert rust.held in read_back
+        assert rust.held not in read_back
         assert rust.held not in restored
         _assert_engines_agree(python, rust)
         _assert_fresh(rust, tmp_path / "fresh")
@@ -1013,8 +1017,8 @@ class TestGosSyncFixesOnTheEngine:
         self, corner: str, tmp_path: Path, called: Calls
     ) -> None:
         # Python's call pass walks Go then, for the edges to what a string
-        # names (PR #3950 review), as it does with the I/O group on, so it
-        # reads Go's tables back as it does there.
+        # names (PR #3950 review), so it reads Go's tables back as it does
+        # on Python.
         files, edit = SYNC_CORNERS[corner]
         repo = _repo(tmp_path / "repo", {**files, STRING_CALL_CONFIG: _STRING_CALLS})
         python, rust = _synced(repo, tmp_path)
