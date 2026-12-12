@@ -918,12 +918,19 @@ def test_reingest_keeps_the_hash_cache_current(fixture_root: Path) -> None:
     assert "pkg/unrelated.py" not in hashes
 
 
+# A language the Rust engine may index, by suffix, and what a re-ingest of
+# one of its files then runs and never runs of Python's path.
+_ON_THE_ENGINE = {".go": cs.SupportedLanguage.GO}
+_ON_THE_ENGINE_STEPS = {
+    cs.SupportedLanguage.GO: (["_run_go_frontend"], ["_rehydrate_go_type_locations"])
+}
+
+
 @pytest.mark.parametrize(
     ("filename", "expected", "not_expected"),
     [
-        # Python's path for Go: on the Rust engine a re-ingest reads none of
-        # Go's tables back (test_go_engine_incremental.py).
-        pytest.param(
+        # Python's path for Go; on the engine, see `_ON_THE_ENGINE`.
+        (
             "svc.go",
             [
                 "_run_go_frontend",
@@ -932,7 +939,6 @@ def test_reingest_keeps_the_hash_cache_current(fixture_root: Path) -> None:
                 "_join_go_implements",
             ],
             ["_run_csharp_frontend", "_run_java_frontend"],
-            marks=pytest.mark.index_engine("go=python"),
         ),
         (
             "Svc.cs",
@@ -969,6 +975,12 @@ def test_reingest_reruns_the_language_frontend(
     as it did on the watcher's own path before the two were unified.
     """
     updater = create_and_run_updater(temp_repo, mock_ingestor)
+    language = _ON_THE_ENGINE.get(Path(filename).suffix)
+    if language in updater.rust_languages:
+        # The engine's driver runs the type checker again, and nothing of the
+        # language's tables is read back (test_go_engine_incremental.py).
+        expected, read_back = _ON_THE_ENGINE_STEPS[language]
+        not_expected = [*not_expected, *read_back]
     names = [
         "_run_go_frontend",
         "_rehydrate_go_type_locations",

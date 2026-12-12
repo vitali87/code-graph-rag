@@ -23,7 +23,6 @@ from tree_sitter import Node, Point
 import codebase_rag
 from codebase_rag import constants as cs
 from codebase_rag import tree_sitter_point
-from codebase_rag.config import settings
 from codebase_rag.parser_loader import load_parsers
 
 FAR = 300
@@ -210,47 +209,3 @@ def test_a_large_go_file_indexes_without_crashing(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr[-2000:]
-
-
-# Counts Python's walk of Go's type declarations, which the engine does
-# instead once Go is on Rust: an internals test, rewritten in step 11.
-@pytest.mark.index_engine("go=python")
-def test_a_files_type_declarations_are_walked_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Every composite literal of a shadowed type asked for the declaration
-    # scopes, and each ask walked the whole file: O(literals x file size),
-    # which is also what made the call pass allocate enough to expose the
-    # binding bug. Rows stay below 257 here so the old code cannot crash.
-    from codebase_rag.graph_updater import GraphUpdater
-    from codebase_rag.parsers import call_processor as cp
-    from evals.cgr_graph import _CapturingIngestor
-
-    parsers, queries = load_parsers()
-    if cs.SupportedLanguage.GO not in parsers:
-        pytest.skip("go parser not available")
-    lines = ["package demo", "", "type Local struct{ n int }", ""]
-    lines += ["func shadow() {", "\ttype Local struct{ m int }", "\t_ = Local{}", "}"]
-    lines += [f"func use{i}() Local {{ return Local{{n: {i}}} }}" for i in range(50)]
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "demo.go").write_text("\n".join(lines) + "\n")
-    walks: list[object] = []
-    walk = cp._go_type_declarations_by_name
-
-    def _counting(root: Node) -> dict[str, list[tuple[int, cp._Span | None]]]:
-        walks.append(root)
-        return walk(root)
-
-    monkeypatch.setattr(cp, "_go_type_declarations_by_name", _counting)
-    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-
-    GraphUpdater(
-        ingestor=_CapturingIngestor(),
-        repo_path=repo,
-        parsers=parsers,
-        queries=queries,
-        project_name="demo",
-    ).run(force=True)
-
-    assert len(walks) == 1
