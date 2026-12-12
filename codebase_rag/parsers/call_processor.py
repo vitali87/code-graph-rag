@@ -2659,6 +2659,26 @@ class _JsTsDeclCtx(NamedTuple):
     is_program: bool
 
 
+@dataclass(slots=True)
+class _JsTsProgramScan:
+    # What the call pass reads off one module's top level, each part worked
+    # out on first use and kept for every later caller in the module.
+    module_qn: str
+    program: Node
+    env: dict[str, str] | None = None
+    reassigned: frozenset[str] | None = None
+
+    def holds(self, program: Node, module_qn: str) -> bool:
+        # `==`, not `is`: py-tree-sitter builds a new Node for every
+        # `.parent`, so the program each caller climbs to is a new object; an
+        # identity test never matched, and every caller replayed the module's
+        # top level again. Node equality compares the tree and the node
+        # within it, and this entry keeps the program, and so its tree,
+        # alive: a re-parse of the same module is another tree and never
+        # matches.
+        return self.module_qn == module_qn and self.program == program
+
+
 class _JsWalkNode(NamedTuple):
     node: Node
     scope: _JsTsAccessorScope
@@ -3100,9 +3120,7 @@ class CallProcessor:
         # Single-file cache for module-level JS/TS accessor scope summaries
         # (declarations + reassignments), avoiding O(N^2) program scans across
         # top-level functions in the same file.
-        self._js_ts_program_env_cache: (
-            tuple[str, Node, dict[str, str], frozenset[str]] | None
-        ) = None
+        self._js_ts_program_env_cache: _JsTsProgramScan | None = None
         self.repo_path = repo_path
         self.project_name = project_name
         # Dispatchers that name their callee in a string argument, declared in
@@ -16375,6 +16393,12 @@ class CallProcessor:
                 stack.append((child, shadowed))
         return reassigned
 
+    def _js_ts_program_scan(self, program: Node, module_qn: str) -> _JsTsProgramScan:
+        scan = self._js_ts_program_env_cache
+        if scan is None or not scan.holds(program, module_qn):
+            scan = self._js_ts_program_env_cache = _JsTsProgramScan(module_qn, program)
+        return scan
+
     def _js_ts_program_env(
         self,
         program: Node,
@@ -16382,34 +16406,32 @@ class CallProcessor:
         function_types: tuple[str, ...],
         class_types: tuple[str, ...],
     ) -> dict[str, str]:
-        cached = self._js_ts_program_env_cache
-        if cached is not None and cached[0] == module_qn and cached[1] is program:
-            return dict(cached[2])
-        summary = self._js_ts_replay_enclosing_block(
-            program, module_qn, set(), {}, function_types, class_types
-        )
-        reassigned = frozenset(
-            self._js_ts_reassigned_names(
-                program, function_types, class_types, include_invoked=True
+        scan = self._js_ts_program_scan(program, module_qn)
+        # The node types are the file's language's, and a scan holds one
+        # file's tree, so every caller it serves passes the same ones.
+        if scan.env is None:
+            scan.env = self._js_ts_replay_enclosing_block(
+                program, module_qn, set(), {}, function_types, class_types
             )
-        )
-        self._js_ts_program_env_cache = (module_qn, program, summary, reassigned)
-        return dict(summary)
+        return dict(scan.env)
 
     def _js_ts_program_reassigned(
         self, program: Node, module_qn: str
     ) -> frozenset[str]:
-        cached = self._js_ts_program_env_cache
-        if cached is not None and cached[0] == module_qn and cached[1] is program:
-            return cached[3]
-        return frozenset(
-            self._js_ts_reassigned_names(
-                program,
-                cs.JS_TS_FUNCTION_NODES,
-                cs.JS_TS_CLASS_NODES,
-                include_invoked=True,
+        scan = self._js_ts_program_scan(program, module_qn)
+        # The JS node types, as `_js_ts_scope_reassigned` walks a nested
+        # block: a TS file's wider ones stop at a namespace and would miss a
+        # write to a module binding inside one.
+        if scan.reassigned is None:
+            scan.reassigned = frozenset(
+                self._js_ts_reassigned_names(
+                    program,
+                    cs.JS_TS_FUNCTION_NODES,
+                    cs.JS_TS_CLASS_NODES,
+                    include_invoked=True,
+                )
             )
-        )
+        return scan.reassigned
 
     def _js_ts_enclosing_class_params(
         self,
