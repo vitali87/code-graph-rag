@@ -70,8 +70,15 @@ def _callee_segments(call: Node) -> list[str] | None:
         return [safe_decode_text(func) or ""] if func.text else None
     if func.type != cs.TS_GO_SELECTOR_EXPRESSION:
         return None
+    segments = _selector_segments(func)
+    return segments if segments and all(segments) else None
+
+
+def _selector_segments(selector: Node) -> list[str] | None:
+    # `e.trees.get` -> `["e", "trees", "get"]`: the field identifiers of a
+    # selector chain, root first, or None when a link is not a plain identifier.
     segments: list[str] = []
-    current: Node | None = func
+    current: Node | None = selector
     while current is not None and current.type == cs.TS_GO_SELECTOR_EXPRESSION:
         field = current.child_by_field_name(cs.FIELD_FIELD)
         if field is None or field.type != cs.TS_GO_FIELD_IDENTIFIER:
@@ -82,7 +89,7 @@ def _callee_segments(call: Node) -> list[str] | None:
         return None
     segments.append(safe_decode_text(current) or "")
     segments.reverse()
-    return segments if all(segments) else None
+    return segments
 
 
 def _value_type(value: Node) -> str | None:
