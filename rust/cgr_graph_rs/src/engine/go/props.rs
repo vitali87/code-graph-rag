@@ -35,7 +35,10 @@ use std::sync::OnceLock;
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
 use super::docs;
-use super::extract::{chain_return, field_types, first_result, named_children, signature, text};
+use super::extract::{
+    chain_return, field_types, first_result, named_children, signature, text, Site,
+};
+use super::facts::{Groups, Lists, Members};
 use super::syntax::{
     FIELD_BODY, FIELD_NAME, FIELD_PARAMETERS, FIELD_RESULT, PARAMETER_DECLARATION, PARAMETER_LIST,
     VARIADIC_PARAMETER_DECLARATION,
@@ -179,11 +182,45 @@ pub struct DefinitionProps {
 
 /// What reading a file's properties adds to its summary: its module's
 /// documentation and each definition's properties, by the definition's
-/// place in the file's list.
+/// place in the file's list; each definition declared inside a function or
+/// a method, by its place, with that declaration, for the edge that
+/// contains it (`rows`); each definition's members, by its place, and each
+/// receiver method's, by its place among the receivers (`facts`); and each
+/// import as `(local name, the module it maps to, its spec's site)`, in the
+/// order written, the targets filled once the engine has mapped the paths
+/// (`Engine::go_index_members`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileProps {
     pub docstring: Option<String>,
     pub definitions: Vec<(usize, DefinitionProps)>,
+    pub enclosed: Vec<(usize, Enclosing)>,
+    pub members: Vec<(usize, Members)>,
+    pub receivers: Vec<(usize, Members)>,
+    pub imports: Vec<(String, String, Site)>,
+}
+
+impl FileProps {
+    /// Keep a definition's members, when it has any.
+    pub fn add_members(&mut self, at: usize, members: Members) {
+        if !members.is_empty() {
+            self.members.push((at, members));
+        }
+    }
+}
+
+/// The function or method a definition is declared in, as
+/// `_determine_function_parent` climbs to it: the first declaration with a
+/// body or without one above the definition, short of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Enclosing {
+    /// A method with a name and a receiver type, by where it starts: the
+    /// method stage 6 places there, which the deferred link reads back by
+    /// that position (`_enclosing_function_parent`'s Go branch).
+    Receiver(usize, usize),
+    /// Any other declaration, by the name Python rebuilds for it
+    /// (`_resolve_function_identity`): the scope parts between its module
+    /// and it, and its own name.
+    Declaration { scope: Vec<String>, name: String },
 }
 
 /// One node's row: its label, its qualified name and its properties, the
@@ -413,17 +450,27 @@ fn anchor(
 }
 
 /// What reading one file's properties keeps across its definitions: the tree
-/// walks' rules, and the siblings each doc comment is looked for among.
+/// walks' rules, the siblings each doc comment is looked for among, the
+/// type parameter lists each annotation's ancestors hold, and the capture
+/// groups that ask for parameters and fields.
 pub struct Reader<'r, 't> {
     pub rules: &'r Rules,
     pub siblings: docs::SiblingIndex<'t>,
+    pub lists: Lists<'t>,
+    pub groups: Groups,
 }
 
 impl<'r> Reader<'r, '_> {
     pub fn new(rules: &'r Rules) -> Self {
+        Self::with_groups(rules, Groups::default())
+    }
+
+    pub fn with_groups(rules: &'r Rules, groups: Groups) -> Self {
         Reader {
             rules,
             siblings: docs::SiblingIndex::default(),
+            lists: Lists::default(),
+            groups,
         }
     }
 }
