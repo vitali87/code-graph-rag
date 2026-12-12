@@ -51,7 +51,7 @@ from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
-from codebase_rag.types_defs import GoCallParts, ResultRow
+from codebase_rag.types_defs import GoCallParts, ReingestReport, ResultRow
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -447,10 +447,10 @@ class Synced:
         with self._updater() as updater:
             updater.run(force=force)
 
-    def reingest(self, paths: list[str], deleted: list[str]) -> None:
+    def reingest(self, paths: list[str], deleted: list[str]) -> ReingestReport:
         shutil.rmtree(self.scratch / "handoffs", ignore_errors=True)
         with self._updater() as updater:
-            updater.reingest(paths, deleted)
+            return updater.reingest(paths, deleted)
 
 
 def _assert_same(expected: list[str], found: list[str], name: str) -> None:
@@ -787,6 +787,31 @@ class TestAFileOutOfReachAfterItsParse:
             rust.run()
 
         _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_a_reingest_does_not_report_it_re_parsed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Out of reach when the engine read it ahead, `p/m.go` is back when
+        # the re-ingest reads it, but no rows wrote its definitions back: the
+        # report leaves it out, as it does a file it could not read, and the
+        # hash cache marks it for the next sync. `q/q.go`, whose rows the
+        # engine wrote, is reported re-parsed though it is marked too.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        _write(repo, edit)
+        _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
+
+        report = rust.reingest(["p/m.go", "q/q.go"], [])
+
+        assert "p/m.go" not in report.reparsed
+        assert "q/q.go" in report.reparsed
+        hashes = json.loads(
+            (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
 
     def test_an_unchanged_caller_of_a_file_it_drops_is_marked_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

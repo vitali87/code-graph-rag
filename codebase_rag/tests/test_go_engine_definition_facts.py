@@ -830,6 +830,53 @@ class TestTheGate:
         assert [fact.qualified_name for fact in lists.type_facts] == ["py.f", "py.g"]
         assert lists.imports == []
 
+    def test_a_list_a_stopped_run_emptied_takes_each_file_at_its_end_in_order(
+        self,
+    ) -> None:
+        # Each list is rebuilt in one pass, each file's entries where they
+        # stood and in the order the files were held: past the end of a list
+        # emptied since, `b.go`'s still come before `d.go`'s.
+        lists = self._lists()
+        gate = go_engine.GoFactsGate()
+        with gate.holding(lambda: lists, "b.go"):
+            lists.type_facts.append(self._fact("b.F", "b.go"))
+        lists.type_facts.append(self._fact("py.g", "c.py"))
+        lists.type_facts.append(self._fact("py.h", "c.py"))
+        with gate.holding(lambda: lists, "d.go"):
+            lists.type_facts.extend(
+                [self._fact(name, "d.go") for name in ("d.G", "d.H", "d.I")]
+            )
+        lists.type_facts.clear()
+
+        gate.release(lists)
+
+        assert [fact.qualified_name for fact in lists.type_facts] == [
+            "b.F",
+            "d.G",
+            "d.H",
+            "d.I",
+        ]
+
+    def test_files_held_at_one_place_keep_their_order(self) -> None:
+        # On a fresh index of Go alone, pass 2 queues nothing, so every
+        # file's place is the same: the engine's entries follow each other
+        # in walk order.
+        lists = go_engine.GoPendingFacts([], [], [], [])
+        gate = go_engine.GoFactsGate()
+        paths = [f"p{index}.go" for index in range(50)]
+        for path in paths:
+            with gate.holding(lambda: lists, path):
+                pass
+
+        gate.release(
+            lists,
+            {path: self._read(path, [self._fact(f"{path}.F", path)]) for path in paths},
+        )
+
+        assert [fact.qualified_name for fact in lists.type_facts] == [
+            f"{path}.F" for path in paths
+        ]
+
     @staticmethod
     def _read(
         path: str,

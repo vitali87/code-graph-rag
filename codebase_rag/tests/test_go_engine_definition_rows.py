@@ -390,6 +390,10 @@ def _edited(repo: Path, files: Mapping[str, str]) -> None:
         (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
 
 
+class _Stopped(BaseException):
+    """A stop no per-file handler takes, as Ctrl+C's KeyboardInterrupt."""
+
+
 class TestTheRunWritesTheEnginesRows:
     def test_pythons_passes_reach_the_store_with_none_of_gos_rows(
         self, tmp_path: Path, recorded: Recorded
@@ -590,6 +594,60 @@ class TestTheRunWritesTheEnginesRows:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             _assert_same(python.graph, rust.graph, "graph")
 
+    def test_a_name_an_edit_before_the_engines_read_gives_reaches_its_waiting_caller(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The run plans from its own read of p/p.go, which defines no
+        # `Helper`, so the caller waiting on that name in q/q.go, which holds
+        # no edge into p with IMPORTS off, is not planned. The engine reads
+        # the file after an edit gives it `Helper`, and its rows write it:
+        # the next sync's plan finds the name in the graph already, so the
+        # run marks the waiting caller for it, and the next sync binds the
+        # call as a fresh index does.
+        without_imports = resolve_capture(["-imports"])
+        monkeypatch.setattr(graph_updater, "default_capture", lambda: without_imports)
+        gained = "package p\n\n// touched\nfunc Old() {}\n\nfunc Helper() {}\n"
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/p.go": "package p\n\nfunc Old() {}\n",
+                "q/q.go": (
+                    'package q\n\nimport "example.com/m/p"\n\n'
+                    "func Use() { p.Helper() }\n"
+                ),
+            },
+        )
+        real = GraphUpdater._read_go_ahead
+
+        def gained_first(
+            updater: GraphUpdater,
+            walked: Sequence[tuple[Path, str]],
+            reparsed: Iterable[str],
+        ) -> None:
+            _edited(repo, {"p/p.go": gained})
+            real(updater, walked, set(reparsed))
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            _edited(repo, {"p/p.go": "package p\n\n// touched\nfunc Old() {}\n"})
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_read_go_ahead", gained_first)
+                rust.run()
+            hashes = json.loads(
+                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+        assert any(
+            "CALLS" in line and f"{_PROJECT}.p.p.Helper" in line for line in rust.graph
+        )
+
     def test_the_engines_definitions_must_be_those_pass_2_wrote(
         self,
         tmp_path: Path,
@@ -655,6 +713,52 @@ class TestTheRunWritesTheEnginesRows:
         for name in ("p.t.New", "p.t.T", "p.i.I"):
             assert any(f"{_PROJECT}.{name}" in line for line in graph), name
         assert any("DEFINES" in line and "p.t.New" in line for line in graph)
+
+    def test_a_run_stopped_inside_pass_2_writes_the_go_files_it_registered(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Stopped between two Go files, as by Ctrl+C, which no per-file
+        # handler takes, the run writes on its way out the rows of the Go
+        # file whose place in pass 2 it reached, from the engine's index, as
+        # with Go on Python its pass 2 rows are written then.
+        repo = _repo(tmp_path / "repo", _EDITED)
+        parsers, queries = load_parsers()
+        real = GraphUpdater._register_go_slot
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            )
+            registered: list[str | None] = []
+
+            def stopped_at_the_second(
+                self: GraphUpdater, filepath: Path, key: str | None
+            ) -> bool:
+                if self is updater and registered:
+                    raise _Stopped
+                registered.append(key)
+                return real(self, filepath, key)
+
+            monkeypatch.setattr(
+                GraphUpdater, "_register_go_slot", stopped_at_the_second
+            )
+            with pytest.raises(_Stopped):
+                updater.run(force=True)
+            ingestor.flush_all()
+            graph = canonical(
+                json.loads(json.dumps(ingestor.export_graph_to_dict())), repo
+            )
+
+        assert registered == ["p/i.go"]
+        assert any(f'"{_PROJECT}.p.i.I"' in line for line in graph)
+        assert any("DEFINES" in line and f"{_PROJECT}.p.i.I" in line for line in graph)
+        assert not any(f'"{_PROJECT}.p.t.T"' in line for line in graph)
 
     def test_a_failing_release_on_the_way_out_skips_no_later_step(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

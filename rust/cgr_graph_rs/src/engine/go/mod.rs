@@ -217,13 +217,34 @@ type ReadFile = Option<(Option<Extracted>, Option<String>)>;
 /// each by its path from the root. Python's pass 2 does not read Go's files
 /// while the engine's index is the run's: what each registers is known from
 /// here at its place in the walk, and the fold at stage 6 takes the same
-/// reads, so the run reads each file once.
+/// reads, so the run reads each file once. A read is of one root, with the
+/// rows and members it was asked for (`covers`).
 #[derive(Debug, Clone, Default)]
 pub struct GoRead {
+    root: PathBuf,
+    /// None read for no rows; else the files read for them, None for every
+    /// one.
+    rows: Option<Option<BTreeSet<String>>>,
+    groups: Groups,
     files: HashMap<String, ReadFile>,
 }
 
 impl GoRead {
+    /// Whether this read is the one a fold of the files under `root` asks
+    /// for: read there, for the rows of `only` (every file when None) when
+    /// `rules` is set and for none when not, with the members of `groups`.
+    /// A file it holds is then taken as it is; another read's would name
+    /// another repository's definitions, or lack the rows asked for.
+    pub fn covers(
+        &self,
+        root: &Path,
+        rules: bool,
+        only: Option<&BTreeSet<String>>,
+        groups: Groups,
+    ) -> bool {
+        self.root == root && self.rows == rules.then(|| only.cloned()) && self.groups == groups
+    }
+
     /// The definitions of the Go file at `path` (from the root), in the
     /// order pass 2 registers them; None for a file this read does not
     /// hold, could not read, or did not finish parsing.
@@ -378,7 +399,12 @@ impl Engine {
         only: Option<&BTreeSet<String>>,
         groups: Groups,
     ) -> Result<ProjectIndex, PatternError> {
-        let read = GoRead::default();
+        let read = GoRead {
+            root: inputs.root.to_owned(),
+            rows: rules.map(|_| only.cloned()),
+            groups,
+            files: HashMap::new(),
+        };
         self.go_index_read(
             read,
             claims,
@@ -405,10 +431,12 @@ impl Engine {
             let read = read_whole(&joined(root, rel_path))?;
             let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
             let digest = rows_rules.map(|_| md5_bytes(&read));
+            // From the bytes read, as the rows and the digest are: a second
+            // read could see another build's head.
+            let constraint = builds::constraint_of(rel_path, &read);
             let source = wide_source(&read).unwrap_or(read);
             let extracted = parser.as_mut().and_then(|parser| {
                 let tree = parser.parse(&source, None)?;
-                let constraint = builds::file_constraint(root, rel_path);
                 Some(extract::extract_members(
                     tree.root_node(),
                     &source,
@@ -420,13 +448,18 @@ impl Engine {
             Some((extracted, digest))
         });
         GoRead {
+            root: root.to_owned(),
+            rows: rules.map(|_| only.cloned()),
+            groups,
             files: rel_paths.iter().cloned().zip(read).collect(),
         }
     }
 
     /// `go_index_members` over the Go files `read` holds, each read once:
     /// a Go claim it does not hold is read now, with `rules`, `only` and
-    /// `groups` as `go_read` takes them.
+    /// `groups` as `go_read` takes them. A read that does not cover this
+    /// fold (`GoRead::covers`), of another root or for other rows or
+    /// members, is set aside, and every file is read now.
     pub fn go_index_read(
         &self,
         mut read: GoRead,
@@ -436,6 +469,9 @@ impl Engine {
         held: Vec<Held>,
         (rules, only, groups): (Option<&Rules>, Option<&BTreeSet<String>>, Groups),
     ) -> Result<ProjectIndex, PatternError> {
+        if !read.covers(inputs.root, rules.is_some(), only, groups) {
+            read.files.clear();
+        }
         let go: Vec<&Claim> = claims
             .iter()
             .filter(|(_, _, language)| language == GO_LANGUAGE)
