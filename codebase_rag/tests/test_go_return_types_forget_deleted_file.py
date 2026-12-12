@@ -1,130 +1,185 @@
-"""A deleted Go file's return-type entries must leave with its registry rows.
+"""A deleted Go file's return types must leave with it.
 
-`TypeInferenceEngine.go_function_return_types` records the first return type
-of every Go free function, and `_go_free_fn_return_type` answers a sibling
-file's call through a lazily rebuilt `(package, name)` index over it.
-`GraphUpdater.remove_file_from_state` pruned every other registry for a deleted
-file but never this map, so on a reused updater a deleted file's entries
-persisted; the index is filled with `setdefault`, so a surviving or new
-sibling defining a free function of the same name lost to the stale entry and
-its return type was never recorded (issue #1668).
+A call's receiver is typed by the first return type of the Go free function
+that assigned it, looked up by package and name. On a reused updater a
+deleted file's return types once persisted (issue #1668): a surviving or new
+sibling defining a free function of the same name lost to the stale entry, so
+a call through its result bound the deleted function's type.
 
-The sweep is Python's: with Go on the Rust engine (a preview, until Go's
-default moves), a sync reads none of Go's tables back and the engine's
-hand-back replaces the whole map on every run (docs/reports/PHASE3_GO.md,
-section 4), so these tests pin Go to Python until they are rewritten.
+Each test deletes a file on an updater that indexed it, syncs, and holds the
+graph to what a clean index of the files left gives, by an incremental run
+and by a re-ingest, on whichever engine indexes Go.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
+from codebase_rag import constants as cs
+from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.tests.conftest import _MockIngestor
+from evals.cgr_graph import _StatefulIngestor
 
-pytestmark = pytest.mark.index_engine("go=python")
+TYPES_GO = (
+    "package pkg\n\n"
+    "type A struct{}\n\nfunc (A) M() {}\n\n"
+    "type B struct{}\n\nfunc (B) N() {}\n\n"
+    "type C struct{}\n\nfunc (C) M() {}\n"
+)
+A_GO = "package pkg\n\nfunc New() *A { return &A{} }\n"
+B_GO = "package pkg\n\nfunc Make() *B { return &B{} }\n"
+C_GO = "package pkg\n\nfunc New() *C { return &C{} }\n"
+USER_GO = "package pkg\n\nfunc Use() {\n\tx := New()\n\tx.M()\n}\n"
+MAKER_GO = "package pkg\n\nfunc UseB() {\n\ty := Make()\n\ty.N()\n}\n"
 
-A_GO = "package pkg\n\ntype A struct{}\n\nfunc New() *A { return &A{} }\n"
-USER_GO = "package pkg\n\nfunc Use() {\n\tx := New()\n\t_ = x\n}\n"
+HOWS = ["incremental", "reingest"]
 
 
-def _updater(root: Path) -> GraphUpdater:
+def _updater(store: _StatefulIngestor, root: Path) -> GraphUpdater:
     parsers, queries = load_parsers()
-    if "go" not in {str(k) for k in parsers}:
+    if cs.SupportedLanguage.GO not in parsers:
         pytest.skip("go parser not available")
     return GraphUpdater(
-        ingestor=_MockIngestor(),
+        ingestor=store,
         repo_path=root,
         parsers=parsers,
         queries=queries,
         project_name="proj",
+        skip_embeddings=True,
     )
 
 
-def test_a_deleted_go_files_return_types_are_forgotten(temp_repo: Path) -> None:
-    """Delete `a.go` on a reused updater: its `New` entry must go.
+def _write(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
 
-    The second half is the sibling case the issue names, staged so that the
-    size check alone cannot rescue it: one entry removed and one added leaves
-    the map the same size, so an index that is only rebuilt on a size change
-    would keep serving the deleted file's type. The drop has to invalidate the
-    index itself.
+
+def _calls(store: _StatefulIngestor) -> set[tuple[str, str]]:
+    return {
+        (str(key[1]), str(key[4]))
+        for key in store.keyed_edges
+        if key[2] == cs.RelationshipType.CALLS.value
+    }
+
+
+def _callees(store: _StatefulIngestor, caller: str) -> set[str]:
+    return {callee for source, callee in _calls(store) if source == caller}
+
+
+def _sync(
+    store: _StatefulIngestor,
+    root: Path,
+    how: str,
+    deleted: str,
+    added: dict[str, str],
+) -> GraphUpdater:
+    # Index, then delete `deleted` and write `added` on the same updater, as
+    # the watcher does, and sync by the way `how` names.
+    updater = _updater(store, root)
+    updater.run(force=True)
+    cache_mtime = state_file(root, cs.HASH_CACHE_FILENAME).stat().st_mtime
+    (root / deleted).unlink()
+    for rel, text in added.items():
+        path = root / rel
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (cache_mtime + 1, cache_mtime + 1))
+    if how == "incremental":
+        updater.run(force=False)
+    else:
+        updater.reingest(list(added), deleted=[deleted])
+    store.flush_all()
+    return updater
+
+
+def _clean(root: Path) -> _StatefulIngestor:
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    store.flush_all()
+    return store
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_a_deleted_go_files_return_types_are_forgotten(
+    temp_repo: Path, how: str
+) -> None:
+    """Delete `a.go` and give its `New` to a new sibling: `Use` follows it.
+
+    `x := New()` typed `x` by the deleted file's `New` while its entry
+    lingered, so `x.M()` bound A's method rather than C's.
     """
-    root = temp_repo / "proj"
-    (root / "pkg").mkdir(parents=True)
-    (root / "pkg" / "a.go").write_text(A_GO, encoding="utf-8")
-    (root / "pkg" / "user.go").write_text(USER_GO, encoding="utf-8")
-    updater = _updater(root)
-    updater.run()
-
-    engine = updater.factory.type_inference
-    assert engine.go_function_return_types.get("proj.pkg.a.New") == "A", (
-        "fixture guard: the first run did not record New's return type: "
-        f"{engine.go_function_return_types}"
+    root = _write(
+        temp_repo / "proj",
+        {
+            "pkg/types.go": TYPES_GO,
+            "pkg/a.go": A_GO,
+            "pkg/user.go": USER_GO,
+        },
     )
-    # Prime the package index the way a call from user.go does.
-    assert engine._go_free_fn_return_type("New", "proj.pkg.user") == "A"
+    store = _StatefulIngestor()
+    probe = _clean(root)
+    assert _callees(probe, "proj.pkg.user.Use") == {
+        "proj.pkg.a.New",
+        "proj.pkg.types.A.M",
+    }, "fixture guard: the first index did not type x by New's result"
 
-    (root / "pkg" / "a.go").unlink()
-    updater.remove_file_from_state(root / "pkg" / "a.go")
+    _sync(store, root, how, "pkg/a.go", {"pkg/c.go": C_GO})
 
-    assert "proj.pkg.a.New" not in engine.go_function_return_types, (
-        "the deleted file's return-type entry survived remove_file_from_state"
+    assert _callees(store, "proj.pkg.user.Use") == {
+        "proj.pkg.c.New",
+        "proj.pkg.types.C.M",
+    }, _calls(store)
+    assert _calls(store) == _calls(_clean(root))
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_a_lookup_after_the_delete_no_longer_answers(temp_repo: Path, how: str) -> None:
+    """With no sibling, `x` is typed by nothing the deleted file declared.
+
+    Here the deleted `New` returns C. Untyped, `x.M()` is left to the
+    name-only lookup, which takes A's `M`, the first by name; the deleted
+    file's lingering entry typed `x` as C and bound C's.
+    """
+    root = _write(
+        temp_repo / "proj",
+        {
+            "pkg/types.go": TYPES_GO,
+            "pkg/a.go": C_GO,
+            "pkg/user.go": USER_GO,
+        },
     )
+    store = _StatefulIngestor()
 
-    # A new sibling takes the name BEFORE any lookup: the map is back to the
-    # size the index was built at, so a drop that only popped the entry and
-    # left the size sentinel alone would serve the stale index here. No
-    # intermediate lookup, deliberately -- one would rebuild the index on the
-    # size change and hide exactly that (#1668 local review).
-    engine.go_function_return_types["proj.pkg.c.New"] = "C"
-    assert len(engine.go_function_return_types) == engine._go_free_fn_index_size or (
-        engine._go_free_fn_index_size == -1
-    ), "fixture guard: the delete-then-add must land on the indexed size"
-    assert engine._go_free_fn_return_type("New", "proj.pkg.user") == "C", (
-        "the sibling's return type lost to the deleted file's stale entry"
+    _sync(store, root, how, "pkg/a.go", {})
+
+    assert _callees(store, "proj.pkg.user.Use") == {"proj.pkg.types.A.M"}, _calls(store)
+    assert _calls(store) == _calls(_clean(root))
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_another_files_entries_survive_the_delete(temp_repo: Path, how: str) -> None:
+    """The control: only the deleted file's return types go, not the package's."""
+    root = _write(
+        temp_repo / "proj",
+        {
+            "pkg/types.go": TYPES_GO,
+            "pkg/a.go": A_GO,
+            "pkg/b.go": B_GO,
+            "pkg/maker.go": MAKER_GO,
+        },
     )
+    store = _StatefulIngestor()
 
+    _sync(store, root, how, "pkg/a.go", {})
 
-def test_a_lookup_after_the_delete_no_longer_answers(temp_repo: Path) -> None:
-    """With no sibling, the package index must answer None, not the stale type."""
-    root = temp_repo / "proj"
-    (root / "pkg").mkdir(parents=True)
-    (root / "pkg" / "a.go").write_text(A_GO, encoding="utf-8")
-    (root / "pkg" / "user.go").write_text(USER_GO, encoding="utf-8")
-    updater = _updater(root)
-    updater.run()
-    engine = updater.factory.type_inference
-    assert engine._go_free_fn_return_type("New", "proj.pkg.user") == "A"
-
-    updater.remove_file_from_state(root / "pkg" / "a.go")
-
-    assert engine._go_free_fn_return_type("New", "proj.pkg.user") is None, (
-        "the package index still answers from the deleted file's entry"
-    )
-
-
-def test_another_files_entries_survive_the_delete(temp_repo: Path) -> None:
-    """The control: only the deleted file's entries go, not the package's."""
-    root = temp_repo / "proj"
-    (root / "pkg").mkdir(parents=True)
-    (root / "pkg" / "a.go").write_text(A_GO, encoding="utf-8")
-    (root / "pkg" / "b.go").write_text(
-        "package pkg\n\ntype B struct{}\n\nfunc Make() *B { return &B{} }\n",
-        encoding="utf-8",
-    )
-    updater = _updater(root)
-    updater.run()
-    engine = updater.factory.type_inference
-    assert engine.go_function_return_types.get("proj.pkg.b.Make") == "B"
-
-    updater.remove_file_from_state(root / "pkg" / "a.go")
-
-    assert "proj.pkg.a.New" not in engine.go_function_return_types
-    assert engine.go_function_return_types.get("proj.pkg.b.Make") == "B", (
-        "a sibling's entry was swept along with the deleted file's"
-    )
-    assert engine._go_free_fn_return_type("Make", "proj.pkg.a") == "B"
+    assert _callees(store, "proj.pkg.maker.UseB") == {
+        "proj.pkg.b.Make",
+        "proj.pkg.types.B.N",
+    }, _calls(store)
+    assert _calls(store) == _calls(_clean(root))
