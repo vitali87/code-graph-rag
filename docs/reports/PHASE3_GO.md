@@ -515,7 +515,10 @@ and phase 5 removes it. Each language that moves in phase 4 reuses it.
   files that hold Go, with Go forced on Rust, from the first step that
   emits a Go graph (step 7), and posts the number of differing tests and
   lines; it may only fall. Gating CI holds no list of accepted
-  differences (PHASE1_SEAMS.md, section 6).
+  differences (PHASE1_SEAMS.md, section 6). Step 10 removed it: its
+  schedule never ran on the repository, so step 10's pull request ran
+  the same selection itself and reports the result, and from then the
+  `both` cells compare Go on every pull request.
 
 ### Joining `rust_engine_languages()`
 

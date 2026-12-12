@@ -365,6 +365,9 @@ class Engine(Protocol):
     @property
     def threads(self) -> int: ...
 
+    @staticmethod
+    def languages() -> list[str]: ...
+
     def md5_files(self, paths: Sequence[Path]) -> list[str | None]: ...
 
     def file_plan(
@@ -676,6 +679,16 @@ def new_engine(threads: int = 0) -> Engine | None:
 def engine() -> Engine | None:
     """The process's engine, one thread per core, made on first use."""
     return new_engine()
+
+
+@cache
+def engine_languages() -> frozenset[str]:
+    """The languages the extension's engine indexes (`Engine.languages()`),
+    asked of the class so no engine is started; none for an extension from
+    before the list."""
+    engine_type = getattr(rust_extension(), cs.EG_RUST_ENGINE, None)
+    languages = getattr(engine_type, cs.EG_RUST_ENGINE_LANGUAGES, None)
+    return frozenset() if languages is None else frozenset(languages())
 
 
 def require_engine() -> Engine:

@@ -599,6 +599,22 @@ class TestTheTrees:
         assert compiled is not None
         assert queries[L.GO][cs.QUERY_LANGUAGE] == compiled
 
+    def test_on_this_build_python_reads_go_with_the_crates_grammar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # No preview: the engine lists Go since phase 3's step 10.
+        pytest.importorskip("tree_sitter_go")
+        self._fresh_grammars(monkeypatch)
+        monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
+        _, queries = parser_loader.load_parsers()
+
+        compiled = crate_language(L.GO)
+
+        assert compiled is not None
+        assert queries[L.GO][cs.QUERY_LANGUAGE] == compiled
+
+    # On a build that lists no language, as every build before step 10.
+    @pytest.mark.usefixtures("engine_lists_nothing")
     def test_without_it_python_reads_go_with_its_package(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
