@@ -179,6 +179,7 @@ from .types_defs import (
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
+    GoCallParts,
     GoProjectIndex,
     IndexEngineSelection,
     JsonValue,
@@ -11236,11 +11237,11 @@ class GraphUpdater:
 
     def _python_walks_go_calls(self) -> bool:
         """Whether Python's call pass walks Go's calls even where the engine
-        holds Go's index: with the I/O group on, whose walks read Go's trees
-        in Python until step 9 of phase 3, or with a `[[string_calls]]`
-        dispatcher declared, whose edges to the routine a string names only
-        Python's pass emits (CodeRabbit, PR #3950)."""
-        return self._io_group_on() or self._declares_string_calls()
+        holds Go's index: with a `[[string_calls]]` dispatcher declared,
+        whose edges to the routine a string names only Python's pass emits
+        (CodeRabbit, PR #3950). The I/O group's walks run on the engine's
+        callers instead (step 9 of phase 3, `_walk_go_io_on_the_engine`)."""
+        return self._declares_string_calls()
 
     def _declares_string_calls(self) -> bool:
         """Whether the repository declares `[[string_calls]]` dispatchers, as
@@ -11292,19 +11293,43 @@ class GraphUpdater:
         if held is None:
             return
         dp = self.factory.definition_processor
+        by_key = {
+            cached_relative_path(path, self.repo_path).as_posix(): path
+            for path in paths
+        }
+        io = self._io_group_on()
         found = go_engine.go_calls(
             held,
-            [cached_relative_path(path, self.repo_path).as_posix() for path in paths],
+            list(by_key),
             go_engine.GoCallFacts(
                 call_sites=dp.go_call_sites,
                 external_sites=dp.go_external_sites,
                 checked_files=dp.go_checked_files,
             ),
+            io=io,
         )
         go_engine.hand_back_calls(
             found, self.factory.import_processor.unresolved_references, self._sink
         )
         self._mark_unreadable_for_retry(found.unreadable)
+        if io:
+            self._walk_go_io_on_the_engine(found, by_key)
+
+    def _walk_go_io_on_the_engine(
+        self, found: GoCallParts, by_key: Mapping[str, Path]
+    ) -> None:
+        """The I/O group's walks over the Go files the Rust engine walked:
+        each caller it listed, in the file's tree as the AST cache holds it,
+        with Go's facts of it read from the engine (engine_io_view.py)."""
+        call_processor = self.factory.call_processor
+        for file in found.files:
+            path = by_key.get(file.path)
+            root_node = None if path is None else self._ast_for(path)
+            if path is None or root_node is None:
+                continue
+            call_processor.walk_engine_callers(
+                path, root_node, file.module_qn, file.callers
+            )
 
     def _mark_unreadable_for_retry(self, keys: Sequence[str]) -> None:
         """Mark files a stage after the hash pass could not read in the hash

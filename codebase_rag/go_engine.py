@@ -45,11 +45,20 @@ deletes are the engine's (`go_package_siblings`), and the run's file plan
 names them as dependents: a changed file's whole folder, and an unchanged
 one's method owners, from the pairs Python reads in the graph (#3781).
 
+Step 9 gives the I/O group its view of Go: with the `io` capture group on,
+the engine's call pass also lists each Go caller where Python's call pass
+would reach it, with its local types, its parameter slots and the callee of
+each call under it (`GoCaller`), and Python's I/O access, RPC exposure and
+flow walks run on those callers (parsers/engine_io_view.py). Python's call
+pass then walks no Go file and reads nothing of Go back, whatever the
+groups; under the preview, Python parses Go with the grammar the extension
+compiles, as the engine does (crate_grammars.py).
+
 Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
 the engine's index, and the shared type-edge pass and the I/O group's walks
-still read Go's trees in Python. With the I/O group on, until step 9, or a
-`[[string_calls]]` dispatcher declared, Python's call pass walks Go too, and
-reads Go's tables back on a sync. With no preview nothing here runs.
+still read Go's trees in Python. Only with a `[[string_calls]]` dispatcher
+declared does Python's call pass walk Go too, and read Go's tables back on a
+sync. With no preview nothing here runs.
 """
 
 from __future__ import annotations
@@ -71,7 +80,13 @@ from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
-from .engine_frame import GoIndexHandle, GoModulePath, ModuleClaim, RawGoConstraint
+from .engine_frame import (
+    GoIndexHandle,
+    GoModulePath,
+    ModuleClaim,
+    RawGoCaller,
+    RawGoConstraint,
+)
 from .function_registry import FunctionRegistryTrie
 from .language_spec import get_language_for_extension
 from .parsers.frontends.protocol import ImplementsPair, ResolvedCallSite
@@ -82,6 +97,7 @@ from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
     FunctionLocations,
+    GoCaller,
     GoCallParts,
     GoCallRow,
     GoFileCalls,
@@ -347,14 +363,38 @@ class GoCallFacts(NamedTuple):
     checked_files: Collection[str]
 
 
+def _caller(path: str, raw: RawGoCaller) -> GoCaller:
+    kind, start, end, qn, label, class_context, local_types, slots, callees = raw
+    names, variadic = slots
+    return GoCaller(
+        kind=kind,
+        start_byte=start,
+        end_byte=end,
+        qualified_name=qn,
+        label=label,
+        class_context=class_context,
+        local_types=dict(local_types),
+        parameter_slots=(list(names), variadic),
+        callees={
+            (path, line, col, name): (
+                None if callee is None else (NodeType(callee[0]), callee[1]),
+                cs.EdgeResolution(verdict),
+            )
+            for (line, col, name), callee, verdict in callees
+        },
+    )
+
+
 def go_calls(
-    held: GoIndexHandle, paths: Sequence[str], facts: GoCallFacts
+    held: GoIndexHandle, paths: Sequence[str], facts: GoCallFacts, io: bool = False
 ) -> GoCallParts:
     """The engine's call pass over the index it read and linked for a run
     (`held`), at stage 7: `paths` are the run's Go files from the root, in
     walk order, and `facts` the type checker's. The engine reads each file
-    again; those it no longer can come back in `unreadable`. Raises
-    `RuntimeError` when the extension holds no Go call pass."""
+    again; those it no longer can come back in `unreadable`. With `io`, each
+    file's callers as the I/O group's walks read them
+    (docs/reports/PHASE3_GO.md, section 5). Raises `RuntimeError` when the
+    extension holds no Go call pass."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
@@ -367,11 +407,18 @@ def go_calls(
         ],
         sorted(facts.external_sites),
         sorted(facts.checked_files),
+        io,
     )
     return GoCallParts(
         files=[
-            GoFileCalls(path, module_qn, rows, unresolved)
-            for path, module_qn, rows, unresolved in files
+            GoFileCalls(
+                path,
+                module_qn,
+                rows,
+                unresolved,
+                [_caller(path, raw) for raw in callers],
+            )
+            for path, module_qn, rows, unresolved, callers in files
         ],
         flow_rows=flow_rows,
         unreadable=unreadable,

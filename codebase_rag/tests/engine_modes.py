@@ -44,8 +44,9 @@ languages whose port is under way, such as `go`: for the session it sets
 `index_engine.PREVIEW`, so `rust` and `both` put them on Rust too, and `both`
 compares every repository holding one. A module flag of this process: a
 `cgr` a test starts runs without it. The Rust side holds what the port has
-moved so far, for Go its definitions, its interfaces and its calls
-(go_engine.py), and Python's passes for the rest.
+moved so far, for Go its definitions, its interfaces, its calls and what
+the I/O group's walks read of its callers (go_engine.py), and Python's
+passes for the rest.
 
 What the comparison's runs do stays out of what a test measures where it
 can: they write and clear their hand-off files with the writers it reads,

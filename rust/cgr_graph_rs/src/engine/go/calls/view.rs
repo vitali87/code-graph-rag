@@ -101,6 +101,7 @@ impl<'a> View<'a> {
             others,
             facts,
             checked_files,
+            io: _,
         } = *inputs;
         let mut path_to_module = HashMap::new();
         let mut folder_modules: HashMap<String, Vec<String>> = HashMap::new();

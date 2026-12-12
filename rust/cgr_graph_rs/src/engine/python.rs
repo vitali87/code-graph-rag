@@ -870,14 +870,19 @@ impl PyEngine {
     /// `calls` are the type checker's exact sites as `(file, line, col,
     /// name, target_file, target_line, target_col)`, `externals` its
     /// external sites as `(file, line, col, name)`, `checked` the files it
-    /// type-checked. Crosses as one `(path, module_qn, rows, unresolved)`
-    /// per file read, then the rows the callable flow's finalize writes,
-    /// each row `(start label, start qn, rel_type, end label, end qn,
-    /// [(key, value), ...])` in the order Python emits them, then the paths
-    /// that could not be read again.
+    /// type-checked. Crosses as one `(path, module_qn, rows, unresolved,
+    /// callers)` per file read, then the rows the callable flow's finalize
+    /// writes, each row `(start label, start qn, rel_type, end label, end
+    /// qn, [(key, value), ...])` in the order Python emits them, then the
+    /// paths that could not be read again. With `io`, `callers` lists each
+    /// caller as the I/O group's walks read it (`engine::go::calls::io`), as
+    /// `(kind, start byte, end byte, qn, label, class context, [(name,
+    /// type), ...], ([slot, ...], variadic), [((line, col, name), (label,
+    /// qn) or None, verdict), ...])`; without it, nothing.
     /// The interpreter lock is released meanwhile. Raises `RuntimeError`
     /// before `go_link` has run on the index.
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    #[pyo3(signature = (index, paths, calls, externals, checked, io = false))]
     fn go_calls<'py>(
         &self,
         py: Python<'py>,
@@ -886,6 +891,7 @@ impl PyEngine {
         calls: Vec<(String, usize, usize, String, String, usize, usize)>,
         externals: Vec<(String, usize, usize, String)>,
         checked: Vec<String>,
+        io: bool,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let linked = index
             .linked
@@ -918,6 +924,7 @@ impl PyEngine {
                 others: &linked.others,
                 facts: &facts,
                 checked_files: &checked,
+                io,
             };
             self.engine.go_calls(&inputs, &paths)
         });
@@ -943,11 +950,17 @@ impl PyEngine {
         let files = PyList::empty(py);
         for file in &found.files {
             let unresolved: Vec<&String> = file.unresolved.iter().collect();
+            let callers = file
+                .callers
+                .iter()
+                .map(|caller| io_caller_tuple(py, caller))
+                .collect::<PyResult<Vec<_>>>()?;
             files.append((
                 file.path.as_str(),
                 file.module_qn.as_str(),
                 rows_tuple(&file.rows)?,
                 unresolved,
+                callers,
             ))?;
         }
         (files, rows_tuple(&found.flow_rows)?, found.unreadable).into_pyobject(py)
@@ -1253,6 +1266,38 @@ fn call_property<'py>(py: Python<'py>, value: &calls::Property) -> PyResult<Boun
         calls::Property::Bool(flag) => flag.into_pyobject(py)?.to_owned().into_any(),
         calls::Property::List(items) => PyList::new(py, items)?.into_any(),
     })
+}
+
+/// A Go caller as the I/O group's walks read it (`go_calls`).
+fn io_caller_tuple<'py>(
+    py: Python<'py>,
+    caller: &calls::io::IoCaller,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let callees: Vec<_> = caller
+        .callees
+        .iter()
+        .map(|(key, callee, verdict)| {
+            (
+                key.clone(),
+                callee
+                    .as_ref()
+                    .map(|(label, qn)| (label.name(), qn.as_str())),
+                verdict.name(),
+            )
+        })
+        .collect();
+    (
+        caller.kind.as_str(),
+        caller.start_byte,
+        caller.end_byte,
+        caller.qualified_name.as_str(),
+        caller.label,
+        caller.class_context.as_deref(),
+        caller.locals.clone(),
+        caller.slots.clone(),
+        callees,
+    )
+        .into_pyobject(py)
 }
 
 /// A row's property value as Python's dict holds it.

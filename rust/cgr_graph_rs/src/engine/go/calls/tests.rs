@@ -38,7 +38,19 @@ fn naming() -> NamingRules {
 /// and their calls walked on `threads` threads, with the type checker's
 /// `facts`.
 fn calls_on(threads: usize, name: &str, files: &[(&str, &str)], facts: &SiteFacts) -> Calls {
-    calls_holding(threads, name, files, facts, &[])
+    calls_with(threads, name, files, facts, &[], false, |_| {})
+}
+
+/// `calls_on`, listing each file's callers for the I/O group's walks when
+/// `io`.
+pub(super) fn calls_listing(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    io: bool,
+) -> Calls {
+    calls_with(threads, name, files, facts, &[], io, |_| {})
 }
 
 /// `calls_on`, with what other languages hold under the Go modules' names,
@@ -50,7 +62,7 @@ fn calls_holding(
     facts: &SiteFacts,
     held: &[(&str, &str)],
 ) -> Calls {
-    calls_after(threads, name, files, facts, held, |_| {})
+    calls_with(threads, name, files, facts, held, false, |_| {})
 }
 
 /// `calls_holding`, with `between` run on the root once the files are
@@ -61,6 +73,19 @@ fn calls_after(
     files: &[(&str, &str)],
     facts: &SiteFacts,
     held: &[(&str, &str)],
+    between: impl FnOnce(&Path),
+) -> Calls {
+    calls_with(threads, name, files, facts, held, false, between)
+}
+
+/// `calls_after`, listing each file's callers when `io`.
+fn calls_with(
+    threads: usize,
+    name: &str,
+    files: &[(&str, &str)],
+    facts: &SiteFacts,
+    held: &[(&str, &str)],
+    io: bool,
     between: impl FnOnce(&Path),
 ) -> Calls {
     let scratch = Scratch::new(name);
@@ -126,6 +151,7 @@ fn calls_after(
         others: &others,
         facts,
         checked_files: &checked,
+        io,
     };
     let paths: Vec<String> = files.iter().map(|(rel, _)| (*rel).to_owned()).collect();
     between(&root);
