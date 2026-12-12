@@ -992,7 +992,8 @@ impl PyEngine {
     /// name, target_file, target_line, target_col)`, `externals` its
     /// external sites as `(file, line, col, name)`, `checked` the files it
     /// type-checked. Crosses as one `(path, module_qn, rows, unresolved,
-    /// callers)` per file read, then the rows the callable flow's finalize
+    /// callers, digest)` per file read, `digest` the md5 of the bytes the
+    /// walk read, then the rows the callable flow's finalize
     /// writes, each row `(start label, start qn, rel_type, end label, end
     /// qn, [(key, value), ...])` in the order Python emits them, then the
     /// paths that could not be read again. With `io`, `callers` lists each
@@ -1082,6 +1083,7 @@ impl PyEngine {
                 rows_tuple(&file.rows)?,
                 unresolved,
                 callers,
+                file.digest.as_deref(),
             ))?;
         }
         (files, rows_tuple(&found.flow_rows)?, found.unreadable).into_pyobject(py)
@@ -1438,10 +1440,10 @@ const GO_READ_POISONED: &str = "the Go read handed to go_index is unusable";
 
 /// What `go_calls` says when stage 6 has not run on the index.
 const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";
-/// What `go_definition_props`, `go_definition_rows`, `go_read_digests` and
+/// What `go_definition_props`, `go_definition_rows` and
 /// `go_definition_facts` say of an index read without the rules.
 const GO_PROPS_NOT_READ: &str =
-    "go_definition_props, go_definition_rows, go_read_digests and go_definition_facts need an index go_index read with the rules";
+    "go_definition_props, go_definition_rows and go_definition_facts need an index go_index read with the rules";
 
 #[pymethods]
 impl PyGoIndex {
@@ -1484,17 +1486,13 @@ impl PyGoIndex {
     }
 
     /// The md5 of the bytes each Go file of `paths` (from the root) held
-    /// when the index read it for its rows, as lowercase hex, in order; None
-    /// for a file it did not read them for. Raises `RuntimeError` on an
-    /// index `go_index` read without the rules.
-    fn go_read_digests(&self, paths: Vec<String>) -> PyResult<Vec<Option<String>>> {
-        if !self.index.go.props_read {
-            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
-        }
-        Ok(paths
+    /// when the index read it, as lowercase hex, in order; None for a file
+    /// it did not read.
+    fn go_read_digests(&self, paths: Vec<String>) -> Vec<Option<String>> {
+        paths
             .iter()
             .map(|path| self.index.go.read_digests.get(path).cloned())
-            .collect())
+            .collect()
     }
 
     /// Each Go file of `paths` (from the root) with its rows, as `(path,

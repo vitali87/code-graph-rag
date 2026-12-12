@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::link::{Link, Others};
-use super::{joined, read_head, wide_source, Engine};
+use super::{joined, md5_bytes, read_head, wide_source, Engine};
 use crate::engine::merge::ProjectIndex;
 use view::{SiteFacts, View};
 
@@ -90,6 +90,9 @@ pub struct FileRows {
     pub flow: walk::FileFlow,
     /// Its callers, as the I/O group's walks read them, when they run.
     pub callers: Vec<io::IoCaller>,
+    /// The md5 of the bytes this walk read, as lowercase hex: what the run
+    /// holds against the bytes its index and its rows were read from.
+    pub digest: Option<String>,
 }
 
 /// Stage 7's answer: each file's walk, the rows the callable flow's
@@ -137,6 +140,7 @@ impl Engine {
             let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
                 return Walked::Unreadable;
             };
+            let digest = md5_bytes(&read);
             let source = wide_source(&read).unwrap_or(read);
             let Some(tree) = parser
                 .as_mut()
@@ -144,14 +148,9 @@ impl Engine {
             else {
                 return Walked::Skipped;
             };
-            Walked::Rows(Box::new(file_rows(
-                &view,
-                path,
-                module_qn,
-                &source,
-                tree.root_node(),
-                inputs.io,
-            )))
+            let mut rows = file_rows(&view, path, module_qn, &source, tree.root_node(), inputs.io);
+            rows.digest = Some(digest);
+            Walked::Rows(Box::new(rows))
         });
         let mut files: Vec<FileRows> = Vec::new();
         let mut unreadable: Vec<String> = Vec::new();
@@ -200,5 +199,6 @@ pub fn file_rows(
         unresolved: walked.unresolved,
         flow: walked.flow,
         callers: walked.callers,
+        digest: None,
     }
 }

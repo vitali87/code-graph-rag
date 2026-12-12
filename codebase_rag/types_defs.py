@@ -1059,14 +1059,16 @@ class GoFileCalls(NamedTuple):
     """What the Rust engine's call pass answers for one Go file (docs/
     reports/PHASE3_GO.md, section 3, stage 7): its path from the root, its
     module, its CALLS, INSTANTIATES and REFERENCES rows in the order Python
-    writes them, the names its calls left unresolved, and, with the I/O
-    group on, its callers as that group's walks read them."""
+    writes them, the names its calls left unresolved, with the I/O group on
+    its callers as that group's walks read them, and the md5 of the bytes
+    the pass read."""
 
     path: str
     module_qn: str
     rows: Sequence[GoCallRow]
     unresolved: Sequence[str]
     callers: Sequence[GoCaller] = ()
+    digest: str | None = None
 
 
 class GoCallParts(NamedTuple):

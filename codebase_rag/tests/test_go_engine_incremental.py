@@ -707,14 +707,15 @@ def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> Non
         updater: GraphUpdater,
         walked: Sequence[tuple[Path, str]],
         reparsed: Collection[str],
+        committed: Mapping[str, str],
     ) -> None:
         if taken or not updater._go_facts_on_the_engine():
-            real(updater, walked, reparsed)
+            real(updater, walked, reparsed, committed)
             return
         taken.append(path)
         path.unlink()
         try:
-            real(updater, walked, reparsed)
+            real(updater, walked, reparsed, committed)
         finally:
             path.write_bytes(text)
 
@@ -793,6 +794,33 @@ class TestAFileOutOfReachAfterItsParse:
             )
         )
         assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+
+    def test_a_reingest_of_a_go_file_the_walk_cannot_list_writes_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A re-ingest takes a file by the path it is named by, which a folder
+        # the walk cannot list hides from the walk. The engine reads and
+        # claims it all the same, at its place in the walk's order, so its
+        # rows are written, and the graph is a fresh index's.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        _write(repo, edit)
+        own_state = tmp_path / "rust" / "state"
+        real = GraphUpdater._walked_files
+
+        def unlisted(updater: GraphUpdater) -> list[tuple[Path, str]]:
+            walked = real(updater)
+            if updater._state_dir != own_state:
+                return walked
+            return [(path, key) for path, key in walked if key != "p/m.go"]
+
+        with monkeypatch.context() as hidden:
+            hidden.setattr(GraphUpdater, "_walked_files", unlisted)
+            report = rust.reingest(["p/m.go"], [])
+
+        assert "p/m.go" in report.reparsed
+        _assert_fresh(rust, tmp_path / "fresh")
 
     def test_an_unchanged_caller_of_a_file_it_drops_is_marked_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

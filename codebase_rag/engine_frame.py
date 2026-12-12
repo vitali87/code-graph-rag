@@ -330,8 +330,10 @@ type RawGoCaller = tuple[
     list[tuple[tuple[int, int, str], tuple[str, str] | None, str]],
 ]
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
-# fields in order, its callers raw.
-type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str], list[RawGoCaller]]
+# fields in order, its callers raw, then the md5 of the bytes it read.
+type RawGoFileCalls = tuple[
+    str, str, list[GoCallRow], list[str], list[RawGoCaller], str | None
+]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -443,8 +445,8 @@ class GoIndexHandle(Protocol):
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> list[RawGoDefinitionRows]: ...
 
-    # The md5 of the bytes each of the same files' rows were read from, as
-    # lowercase hex; None for one read for no rows.
+    # The md5 of the bytes the index read each Go file of `paths` from, as
+    # lowercase hex; None for one it did not read.
     def go_read_digests(self, paths: Sequence[str]) -> list[str | None]: ...
 
     # The same files' type facts, import sites and members' types, as pass 2

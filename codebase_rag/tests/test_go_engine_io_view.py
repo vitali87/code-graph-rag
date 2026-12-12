@@ -631,11 +631,10 @@ class TestTheRunReadsGoFromTheEngine:
             self: GraphUpdater,
             found: GoCallParts,
             by_key: Mapping[str, Path],
-            held: GoIndexHandle,
         ) -> None:
             if self._state_dir == own_state:
                 path.write_text("// moved\n" + save, encoding=cs.ENCODING_UTF8)
-            real(self, found, by_key, held)
+            real(self, found, by_key)
 
         with monkeypatch.context() as racing:
             racing.setattr(GraphUpdater, "_walk_go_io_on_the_engine", edited_first)

@@ -208,8 +208,8 @@ fn read_whole(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// A Go file as `Engine::go_read` read it: None when it could not be read,
-/// else its extraction (None for a parse that did not finish) and, read
-/// for its rows, the md5 of the bytes read.
+/// else its extraction (None for a parse that did not finish) and the md5
+/// of the bytes read.
 type ReadFile = Option<(Option<Extracted>, Option<String>)>;
 
 /// A run's Go files read and extracted before the fold (`Engine::go_read`),
@@ -429,7 +429,9 @@ impl Engine {
         let read = self.map_init_ordered(rel_paths, go_parser, |parser, rel_path| {
             let read = read_whole(&joined(root, rel_path))?;
             let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
-            let digest = rows_rules.map(|_| md5_bytes(&read));
+            // Every file's, not only those read for rows: the run holds each
+            // read against the bytes it commits to its hash cache.
+            let digest = Some(md5_bytes(&read));
             // From the bytes read, as the rows and the digest are: a second
             // read could see another build's head.
             let constraint = builds::constraint_of(rel_path, &read);
