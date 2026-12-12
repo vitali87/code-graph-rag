@@ -12355,11 +12355,15 @@ class GraphUpdater:
             *self._dependent_keys(keys, stable or {}, waiters),
             *waiters,
         ):
-            caller_path = self.repo_path / caller_key
+            # The membership check, not a bare `is_file()`: a waiter is a
+            # path the graph names, and one that is now a link (to a file
+            # outside the repository, say) or ignored must not be read
+            # here, as an explicit re-ingest of it is refused (#3983 review).
+            caller_path = self._member_file_on_disk(caller_key)
             if (
                 caller_key not in present
                 and caller_key not in gone
-                and caller_path.is_file()
+                and caller_path is not None
             ):
                 affected[caller_key] = caller_path
         for key in self._delombok_stale_keys:

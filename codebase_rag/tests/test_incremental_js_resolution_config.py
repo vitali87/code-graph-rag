@@ -304,3 +304,28 @@ def test_a_sync_with_no_config_change_reads_no_config_and_reparses_no_extra_file
 
     assert counted_reads == _Reads([], [])
     assert reparsed == {rel}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_reingest_reads_no_importer_that_is_now_a_link_out_of_the_repo(
+    temp_repo: Path,
+) -> None:
+    # A config edit makes every JS/TS module the graph holds a waiter. One
+    # that is now a link must not be read through it: an explicit re-ingest
+    # of that path is refused, and a waiter is no back door (#3983 review).
+    root = temp_repo / "proj"
+    _materialise(root, {**_ALIASED, "tsconfig.json": _alias_to("one")})
+    updater = _updater(_StatefulIngestor(), root)
+    updater.run(force=True)
+
+    outside = temp_repo / "outside.ts"
+    outside.write_text("export function leaked(): number {\n  return 9\n}\n")
+    app = root / "src" / "app.ts"
+    app.unlink()
+    app.symlink_to(outside)
+    _write_after_cache(root, "tsconfig.json", _alias_to("two"))
+
+    report = updater.reingest(["tsconfig.json"])
+
+    assert "src/app.ts" not in {*report.reparsed, *report.affected}
+    assert "src/one/shared.ts" in report.affected
