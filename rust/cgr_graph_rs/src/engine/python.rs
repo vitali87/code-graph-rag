@@ -21,7 +21,9 @@
 //! `go_index` hands the index back with a `GoIndex`, which holds it until
 //! stage 6 hands it to `go_link`, the type checker's join and the interface
 //! link. Read with the tree walks' rules, the `GoIndex` also hands each Go
-//! file's node properties back (`go_definition_props`).
+//! file's node properties back (`go_definition_props`), its node and
+//! relationship rows (`go_definition_rows`), and what its pass 2 and its
+//! receiver methods queue for after stage 6 (`go_definition_facts`).
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -34,12 +36,14 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 
 use super::discover;
 use super::go::builds::Expr;
+use super::go::facts::{self as go_facts, Groups, Pending, PendingFacts, PendingType, Span};
 use super::go::gotypes::events::{Event, Field};
 use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules};
 use super::go::gotypes::{self, Limits, Request};
 use super::go::imports::ModulePath;
 use super::go::link::{self, Property};
 use super::go::props::{self as go_props, NodeRow, Value};
+use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, Held, NamingInputs};
@@ -671,6 +675,27 @@ impl PyEngine {
         )
     }
 
+    /// The graph's names the definitions' relationship rows carry, each as
+    /// `(name in codebase_rag/constants, value)` (`engine::go::rows::NAMES`).
+    #[classattr]
+    #[pyo3(name = "GO_DEFINITION_ROW_NAMES")]
+    fn go_definition_row_names() -> Vec<(&'static str, &'static str)> {
+        go_rows::NAMES.to_vec()
+    }
+
+    /// The graph's names the parameters' and fields' rows and the pending
+    /// facts carry, each as `(name in codebase_rag/constants, value)`
+    /// (`engine::go::facts::NAMES`), and the node kinds of other languages'
+    /// annotations that no Go tree holds (`OTHER_LANGUAGES_KINDS`).
+    #[classattr]
+    #[pyo3(name = "GO_DEFINITION_FACT_NAMES")]
+    fn go_definition_fact_names() -> (Vec<(&'static str, &'static str)>, Vec<&'static str>) {
+        (
+            go_facts::NAMES.to_vec(),
+            go_facts::OTHER_LANGUAGES_KINDS.to_vec(),
+        )
+    }
+
     /// The limits the call pass shares with Python's, each as `(name in
     /// codebase_rag/constants, value)` (`engine::go::calls::LIMITS`).
     #[classattr]
@@ -758,10 +783,14 @@ impl PyEngine {
     /// `merge::Held` reads them. With `rules`, the tree walks' rules as
     /// `native_trees.rules()` gives them, each Go file is also read for the
     /// properties pass 2 writes on its nodes, which the `GoIndex` hands back
-    /// (`go_definition_props`). Raises `ValueError` where Python raises on
-    /// a pattern pathspec refuses. The interpreter lock is released
-    /// meanwhile.
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None, rules = None))]
+    /// (`go_definition_props`, `go_definition_rows`); with `rows_paths` too,
+    /// only the Go files of those paths from the root are. Those files are
+    /// read for what pass 2 queues for after stage 6 as well
+    /// (`go_definition_facts`), and with `parameters` and `fields`, the
+    /// capture groups on, for the rows of each callable's parameters and
+    /// each struct's fields. Raises `ValueError` where Python raises on a
+    /// pattern pathspec refuses. The interpreter lock is released meanwhile.
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None, rules = None, rows_paths = None, parameters = false, fields = false))]
     #[allow(clippy::too_many_arguments)]
     fn go_index<'py>(
         &self,
@@ -776,8 +805,13 @@ impl PyEngine {
         unignore: Option<&Bound<'py, PyAny>>,
         held: Option<HeldNames>,
         rules: Option<&Bound<'py, PyDict>>,
+        rows_paths: Option<Vec<String>>,
+        parameters: bool,
+        fields: bool,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let tree_rules = rules.map(rules_from).transpose()?;
+        let groups = Groups { parameters, fields };
+        let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
         let inputs = NamingInputs {
             root: &root,
@@ -807,8 +841,15 @@ impl PyEngine {
             .collect();
         let index = py
             .detach(|| {
-                self.engine
-                    .go_index_with(claims, &inputs, &module_paths, held, tree_rules.as_ref())
+                self.engine.go_index_members(
+                    claims,
+                    &inputs,
+                    &module_paths,
+                    held,
+                    tree_rules.as_ref(),
+                    only.as_ref(),
+                    groups,
+                )
             })
             .map_err(value_error)?;
         let parts = go_index_tuple(py, &index)?;
@@ -1280,8 +1321,10 @@ struct Linked {
 
 /// What `go_calls` says when stage 6 has not run on the index.
 const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";
-/// What `go_definition_props` says of an index read without the rules.
-const GO_PROPS_NOT_READ: &str = "go_definition_props needs an index go_index read with the rules";
+/// What `go_definition_props`, `go_definition_rows`, `go_read_digests` and
+/// `go_definition_facts` say of an index read without the rules.
+const GO_PROPS_NOT_READ: &str =
+    "go_definition_props, go_definition_rows, go_read_digests and go_definition_facts need an index go_index read with the rules";
 
 #[pymethods]
 impl PyGoIndex {
@@ -1322,6 +1365,226 @@ impl PyGoIndex {
             })
             .collect()
     }
+
+    /// The md5 of the bytes each Go file of `paths` (from the root) held
+    /// when the index read it for its rows, as lowercase hex, in order; None
+    /// for a file it did not read them for. Raises `RuntimeError` on an
+    /// index `go_index` read without the rules.
+    fn go_read_digests(&self, paths: Vec<String>) -> PyResult<Vec<Option<String>>> {
+        if !self.index.go.props_read {
+            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
+        }
+        Ok(paths
+            .iter()
+            .map(|path| self.index.go.read_digests.get(path).cloned())
+            .collect())
+    }
+
+    /// Each Go file of `paths` (from the root) with its rows, as `(path,
+    /// nodes, relationships)`: its node rows as `go_definition_props` hands
+    /// them, then its parameters' and fields' (`engine::go::facts`); then
+    /// what contains its Module and each of its definitions, in that order,
+    /// and what declares each member, as `(start, rel_type, end,
+    /// properties)` with each end a `(label, key, value)` node identifier
+    /// and `properties` None or `[(key, value), ...]`, as Python passes
+    /// them (`engine::go::rows`). `elements` is the
+    /// run's structure map, `(folder from the root, package qn or None)`,
+    /// `.` for the root; `others` what other languages hold in the run's
+    /// registry under a Go module's name, `(qualified name, label)`;
+    /// `case_table` as `Engine.structure` takes it. None for a file the
+    /// index did not read. Raises `RuntimeError` on an index `go_index`
+    /// read without the rules.
+    #[pyo3(signature = (paths, elements, others, case_table = None))]
+    fn go_definition_rows<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<String>,
+        elements: Vec<(String, Option<String>)>,
+        others: Vec<(String, String)>,
+        case_table: Option<Vec<(char, String)>>,
+    ) -> PyResult<Vec<DefinitionRows<'py>>> {
+        if !self.index.go.props_read {
+            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
+        }
+        let case = case_table.map(structure::CaseTable::new);
+        let relationships = py.detach(|| {
+            let inputs = RowInputs {
+                root: &self.root,
+                project_name: &self.project_name,
+                elements: &elements,
+                others: &others,
+                case: case.as_ref(),
+            };
+            go_rows::relationships(&self.index, &inputs, &paths)
+        });
+        paths
+            .into_iter()
+            .zip(relationships)
+            .map(|(path, found)| {
+                let members = self
+                    .index
+                    .go
+                    .containment
+                    .get(&path)
+                    .map_or(&[][..], |contained| contained.members.as_slice());
+                let nodes = self
+                    .index
+                    .go
+                    .definition_rows
+                    .get(&path)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .chain(members.iter().map(|member| &member.row))
+                    .map(|row| node_row(py, row))
+                    .collect::<PyResult<Vec<_>>>()?;
+                let links = found
+                    .into_iter()
+                    .map(|row| relationship_tuple(py, row))
+                    .collect::<PyResult<Vec<_>>>()?;
+                Ok((path, nodes, links))
+            })
+            .collect()
+    }
+
+    /// Each Go file of `paths` (from the root) with what its pass 2 queues
+    /// for after stage 6, and what its receiver methods queue at stage 6, as
+    /// `(path, (type_facts, parameter_types, field_types, imports),
+    /// (type_facts, parameter_types))`, each list in the order Python queues
+    /// it (`engine::go::facts`): a type fact as `(label, qualified name,
+    /// module qn, path, return type or None, parameter types or None, the
+    /// return's span or None, each parameter's span or None)`, a span as
+    /// `(text, row, column)`; a parameter's or field's type as `(qualified
+    /// name, module qn, type, path)`; an import as `(module qn, target,
+    /// (line, col, end_line, end_col), alias or None)`. Empty for a file the
+    /// index did not read. Raises `RuntimeError` on an index `go_index`
+    /// read without the rules.
+    fn go_definition_facts<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<String>,
+    ) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+        if !self.index.go.props_read {
+            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
+        }
+        let none = Pending::default();
+        paths
+            .into_iter()
+            .map(|path| {
+                let contained = self.index.go.containment.get(&path);
+                let pending = contained.map_or(&none, |contained| &contained.pending);
+                let receivers = contained.map_or(&none, |contained| &contained.receivers);
+                let imports = pending
+                    .imports
+                    .iter()
+                    .map(|import| {
+                        (
+                            import.module_qn.as_str(),
+                            import.full_name.as_str(),
+                            import.site,
+                            import.alias.as_deref(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let file = (
+                    pending_facts(py, &pending.type_facts)?,
+                    pending_types(&pending.parameter_types),
+                    pending_types(&pending.field_types),
+                    imports,
+                )
+                    .into_pyobject(py)?;
+                let placed = (
+                    pending_facts(py, &receivers.type_facts)?,
+                    pending_types(&receivers.parameter_types),
+                )
+                    .into_pyobject(py)?;
+                (path, file, placed).into_pyobject(py)
+            })
+            .collect()
+    }
+}
+
+/// Each type fact as `go_definition_facts` hands it over.
+fn pending_facts<'py>(
+    py: Python<'py>,
+    found: &[PendingFacts],
+) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+    fn span(span: &Span) -> (&str, usize, usize) {
+        (span.text.as_str(), span.row, span.column)
+    }
+    found
+        .iter()
+        .map(|pending| {
+            let facts = &pending.facts;
+            (
+                pending.label.name(),
+                pending.qualified_name.as_str(),
+                pending.module_qn.as_str(),
+                pending.path.as_str(),
+                facts.return_type.as_deref(),
+                facts.param_types.as_deref(),
+                facts.return_span.as_ref().map(span),
+                facts.param_spans.as_ref().map(|spans| {
+                    spans
+                        .iter()
+                        .map(|found| found.as_ref().map(span))
+                        .collect::<Vec<_>>()
+                }),
+            )
+                .into_pyobject(py)
+        })
+        .collect()
+}
+
+/// Each parameter's or field's type as `go_definition_facts` hands it over.
+fn pending_types(found: &[PendingType]) -> Vec<(&str, &str, &str, &str)> {
+    found
+        .iter()
+        .map(|pending| {
+            (
+                pending.qualified_name.as_str(),
+                pending.module_qn.as_str(),
+                pending.type_name.as_str(),
+                pending.path.as_str(),
+            )
+        })
+        .collect()
+}
+
+/// A Go file's rows as `go_definition_rows` hands them over: its path, its
+/// node rows and its relationship rows.
+type DefinitionRows<'py> = (
+    String,
+    Vec<(&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>)>,
+    Vec<RelationshipTuple<'py>>,
+);
+
+/// A relationship row as it crosses to Python: `(start, rel_type, end,
+/// properties)`, each end a `(label, key, value)` node identifier and the
+/// properties None or `[(key, value), ...]`.
+type RelationshipTuple<'py> = (
+    (String, &'static str, OsString),
+    &'static str,
+    (String, &'static str, OsString),
+    Option<Vec<(&'static str, Bound<'py, PyAny>)>>,
+);
+
+fn relationship_tuple<'py>(py: Python<'py>, row: Relationship) -> PyResult<RelationshipTuple<'py>> {
+    let identifier = |end: Endpoint| (end.label, end.key, end.value);
+    let properties = row
+        .properties
+        .map(|properties| {
+            properties
+                .iter()
+                .map(|(key, value)| Ok((*key, definition_value(py, value)?)))
+                .collect::<PyResult<Vec<_>>>()
+        })
+        .transpose()?;
+    Ok((
+        identifier(row.start),
+        row.rel_type,
+        identifier(row.end),
+        properties,
+    ))
 }
 
 /// A node row as `go_definition_props` hands it over.

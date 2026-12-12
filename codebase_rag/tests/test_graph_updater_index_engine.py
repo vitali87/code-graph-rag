@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import inspect
 import json
+from collections import Counter
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from unittest.mock import call
@@ -245,6 +247,27 @@ def _calls(ingestor: _MockIngestor) -> list:
         )
         for call_ in ingestor.method_calls
     ]
+
+
+def _normalized(value: object) -> object:
+    # A call's arguments as a comparable value: a label enum as its text, a
+    # property dict whatever its key order.
+    if isinstance(value, StrEnum):
+        return str(value)
+    if isinstance(value, dict):
+        return tuple(sorted((key, _normalized(item)) for key, item in value.items()))
+    if isinstance(value, list | tuple):
+        return tuple(_normalized(item) for item in value)
+    return value
+
+
+def _call_counts(calls: list) -> Counter:
+    """Each call by its method and arguments, with how often it was made:
+    the store keeps what was written, not the order it arrived in."""
+    return Counter(
+        (call_[0], _normalized(call_.args), _normalized(call_.kwargs))
+        for call_ in calls
+    )
 
 
 @pytest.fixture
@@ -577,7 +600,15 @@ def test_every_selection_gives_the_same_ingestor_calls(
     assert parsed, f"the {language} fixture was not parsed"
 
     for setting_value, spec in _selections(language):
-        assert index(setting_value, spec) == today, (setting_value, spec)
+        calls = index(setting_value, spec)
+        if language == L.GO:
+            # Go's definition rows come from the engine at stage 6 when Go is
+            # on Rust, where pass 2 wrote them file by file; the same calls,
+            # in another order (docs/reports/PHASE3_GO.md, section 3, "The
+            # rows": the store is what is compared).
+            assert _call_counts(calls) == _call_counts(today), (setting_value, spec)
+        else:
+            assert calls == today, (setting_value, spec)
 
 
 def test_route_names_the_tier_that_indexes_each_file(

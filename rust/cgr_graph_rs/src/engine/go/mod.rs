@@ -37,14 +37,24 @@
 //! (`Engine::go_index_with`), the index also holds, for each Go file, the
 //! properties pass 2 writes on its Module node and on each definition's
 //! (`props`, with the documentation `docs` reads), keyed by the qualified
-//! names the fold gave them. Nothing writes them yet; Python's pass 2
-//! still writes Go's definition rows.
+//! names the fold gave them, and what contains each of them, from which
+//! the relationship rows are built once the run hands in its structure map
+//! and the other languages' names (`rows`). The run writes those rows in
+//! place of the ones Python's pass 2 and stage 6 write for Go's files;
+//! pass 2 still runs for Go, for the rest of what it records.
+//!
+//! Then the rest of what pass 2 hands on for Go's files (`facts`): each
+//! function's and method's type facts, each import's site, and, where the
+//! capture groups ask for them (`Engine::go_index_members`), each callable's
+//! parameters and each struct's fields, as rows and as the types the shared
+//! pass after stage 6 resolves.
 
 pub mod builds;
 pub mod calls;
 pub mod changes;
 pub mod docs;
 pub mod extract;
+pub mod facts;
 pub mod gotypes;
 pub mod imports;
 pub mod index;
@@ -52,11 +62,12 @@ pub mod interfaces;
 pub mod link;
 pub mod package;
 pub mod props;
+pub mod rows;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -65,10 +76,11 @@ use tree_sitter::{Language, Parser, Tree};
 
 use super::ignore::PatternError;
 use super::merge::{FileSummary, Held, Import, NamingInputs, ProjectIndex};
-use super::Engine;
+use super::{md5_bytes, Engine};
 use crate::trees::Rules;
 use builds::Expr;
 use extract::Extracted;
+use facts::Groups;
 use imports::ModulePath;
 
 /// The language a claim names Go by (`cs.SupportedLanguage.GO`).
@@ -295,28 +307,72 @@ impl Engine {
         held: Vec<Held>,
         rules: Option<&Rules>,
     ) -> Result<ProjectIndex, PatternError> {
+        self.go_index_rows(claims, inputs, module_paths, held, rules, None)
+    }
+
+    /// `go_index_with`, the rows read for the Go files of `only` alone when
+    /// it is given, each by its path from the root: a sync writes the rows
+    /// of the files it re-parses, and reads the rest for the index alone.
+    pub fn go_index_rows(
+        &self,
+        claims: Vec<Claim>,
+        inputs: &NamingInputs<'_>,
+        module_paths: &[ModulePath],
+        held: Vec<Held>,
+        rules: Option<&Rules>,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<ProjectIndex, PatternError> {
+        self.go_index_members(
+            claims,
+            inputs,
+            module_paths,
+            held,
+            rules,
+            only,
+            Groups::default(),
+        )
+    }
+
+    /// `go_index_rows`, each file read for its rows also read for the
+    /// parameters and fields `groups` asks for (`facts`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn go_index_members(
+        &self,
+        claims: Vec<Claim>,
+        inputs: &NamingInputs<'_>,
+        module_paths: &[ModulePath],
+        held: Vec<Held>,
+        rules: Option<&Rules>,
+        only: Option<&BTreeSet<String>>,
+        groups: Groups,
+    ) -> Result<ProjectIndex, PatternError> {
         let root = inputs.root;
         let go: Vec<&Claim> = claims
             .iter()
             .filter(|(_, _, language)| language == GO_LANGUAGE)
             .collect();
         // The outer `None` is a file that cannot be read, the inner one a
-        // parse that did not finish.
-        let read: Vec<Option<Option<Extracted>>> =
+        // parse that did not finish. A file read for its rows comes with the
+        // md5 of the bytes read (`GoIndex::read_digests`).
+        let read: Vec<Option<(Option<Extracted>, Option<String>)>> =
             self.map_init_ordered(&go, go_parser, |parser, claim| {
                 let rel_path = &claim.1;
                 let read = read_whole(&joined(root, rel_path))?;
+                let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
+                let digest = rows_rules.map(|_| md5_bytes(&read));
                 let source = wide_source(&read).unwrap_or(read);
-                Some(parser.as_mut().and_then(|parser| {
+                let extracted = parser.as_mut().and_then(|parser| {
                     let tree = parser.parse(&source, None)?;
                     let constraint = builds::file_constraint(root, rel_path);
-                    Some(extract::extract_with(
+                    Some(extract::extract_members(
                         tree.root_node(),
                         &source,
                         constraint,
-                        rules,
+                        rows_rules,
+                        groups,
                     ))
-                }))
+                });
+                Some((extracted, digest))
             });
         let unreadable: Vec<String> = go
             .iter()
@@ -324,7 +380,18 @@ impl Engine {
             .filter(|(_, file)| file.is_none())
             .map(|(claim, _)| claim.1.clone())
             .collect();
-        let read: Vec<Option<Extracted>> = read.into_iter().map(Option::flatten).collect();
+        let mut read_digests = BTreeMap::new();
+        let read: Vec<Option<Extracted>> = go
+            .iter()
+            .zip(read)
+            .map(|(claim, file)| {
+                let (extracted, digest) = file?;
+                if let (Some(_), Some(digest)) = (&extracted, digest) {
+                    read_digests.insert(claim.1.clone(), digest);
+                }
+                extracted
+            })
+            .collect();
         let written: BTreeSet<String> = read
             .iter()
             .flatten()
@@ -346,7 +413,20 @@ impl Engine {
                 if summary.language != GO_LANGUAGE {
                     return Some(summary);
                 }
-                let file = extracted.remove(&walk_index)?;
+                let mut file = extracted.remove(&walk_index)?;
+                if let Some(read) = file.go.props.as_mut() {
+                    read.imports = file
+                        .imports
+                        .iter()
+                        .map(|import| {
+                            (
+                                import.local.clone(),
+                                targets[&import.path].clone(),
+                                import.site,
+                            )
+                        })
+                        .collect();
+                }
                 summary.definitions = file.definitions;
                 summary.parents = file.parents;
                 summary.type_locations = file.type_locations;
@@ -370,6 +450,7 @@ impl Engine {
         let mut index = self.merge_into(holding, summaries, inputs)?;
         index::place_receivers(&mut index);
         index.go.unreadable = unreadable;
+        index.go.read_digests = read_digests;
         Ok(index)
     }
 
