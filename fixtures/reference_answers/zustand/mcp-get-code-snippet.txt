@@ -1,0 +1,13 @@
+> tools/call get_code_snippet {"qualified_name": "zustand.src.middleware.persist.createJSONStorage"}
+isError: false
+--- text
+{
+  "qualified_name": "zustand.src.middleware.persist.createJSONStorage",
+  "source_code": "export function createJSONStorage<S, R = unknown>(\n  getStorage: () => StateStorage<R>,\n  options?: JsonStorageOptions,\n): PersistStorage<S, unknown> | undefined {\n  let storage: StateStorage<R> | undefined\n  try {\n    storage = getStorage()\n  } catch {\n    // prevent error if the storage is not defined (e.g. when server side rendering a page)\n    return\n  }\n  const persistStorage: PersistStorage<S, R> = {\n    getItem: (name) => {\n      const parse = (str: string | null) => {\n        if (str === null) {\n          return null\n        }\n        return JSON.parse(str, options?.reviver) as StorageValue<S>\n      }\n      const str = storage.getItem(name) ?? null\n      if (isPromiseLike(str)) {\n        return str.then(parse)\n      }\n      return parse(str)\n    },\n    setItem: (name, newValue) =>\n      storage.setItem(name, JSON.stringify(newValue, options?.replacer)),\n    removeItem: (name) => storage.removeItem(name),\n  }\n  return persistStorage\n}\n",
+  "file_path": "src/middleware/persist.ts",
+  "line_start": 31,
+  "line_end": 61,
+  "docstring": null,
+  "found": true,
+  "error_message": null
+}

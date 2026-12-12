@@ -1,0 +1,5 @@
+$ cgr -q graph callers zustand.src.vanilla.no_such_function --project zustand
+status: 4
+--- stdout
+--- stderr
+'zustand.src.vanilla.no_such_function' is not in the graph. 'cgr graph resolve NAME' lists the qualified names a name matches.

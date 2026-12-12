@@ -1,0 +1,41 @@
+$ cgr -q graph resolve createStore --project zustand
+status: 0
+--- stdout
+[
+  {
+    "end_line": 100,
+    "label": "Function",
+    "path": "src/vanilla.ts",
+    "qualified_name": "zustand.src.vanilla.createStore",
+    "start_line": 99
+  },
+  {
+    "end_line": 161,
+    "label": "Function",
+    "path": "tests/persistAsync.test.tsx",
+    "qualified_name": "zustand.tests.persistAsync.test.createStore",
+    "start_line": 151
+  },
+  {
+    "end_line": 111,
+    "label": "Function",
+    "path": "tests/persistSync.test.tsx",
+    "qualified_name": "zustand.tests.persistSync.test.createStore",
+    "start_line": 101
+  },
+  {
+    "end_line": 875,
+    "label": "Function",
+    "path": "tests/persistAsync.test.tsx",
+    "qualified_name": "zustand.tests.persistAsync.test.createStore@865",
+    "start_line": 865
+  },
+  {
+    "end_line": 705,
+    "label": "Function",
+    "path": "tests/persistSync.test.tsx",
+    "qualified_name": "zustand.tests.persistSync.test.createStore@695",
+    "start_line": 695
+  }
+]
+--- stderr

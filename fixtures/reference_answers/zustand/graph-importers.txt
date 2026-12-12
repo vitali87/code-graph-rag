@@ -1,0 +1,386 @@
+$ cgr -q graph importers zustand.src.vanilla --project zustand
+status: 0
+--- stdout
+[
+  {
+    "alias": null,
+    "col": 0,
+    "end_col": 28,
+    "end_line": 1,
+    "imported_name": "*",
+    "line": 1,
+    "module": "zustand.src.index",
+    "path": "src/index.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StateCreator",
+    "line": 1,
+    "module": "zustand.src.middleware.combine",
+    "path": "src/middleware/combine.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 1,
+    "module": "zustand.src.middleware.combine",
+    "path": "src/middleware/combine.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 22,
+    "end_line": 6,
+    "imported_name": "StateCreator",
+    "line": 2,
+    "module": "zustand.src.middleware.devtools",
+    "path": "src/middleware/devtools.ts"
+  },
+  {
+    "alias": "StoreApi",
+    "col": 0,
+    "end_col": 22,
+    "end_line": 6,
+    "imported_name": "StoreApi",
+    "line": 2,
+    "module": "zustand.src.middleware.devtools",
+    "path": "src/middleware/devtools.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 22,
+    "end_line": 6,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 2,
+    "module": "zustand.src.middleware.devtools",
+    "path": "src/middleware/devtools.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 3,
+    "imported_name": "StateCreator",
+    "line": 3,
+    "module": "zustand.src.middleware.immer",
+    "path": "src/middleware/immer.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 3,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 3,
+    "module": "zustand.src.middleware.immer",
+    "path": "src/middleware/immer.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 22,
+    "end_line": 5,
+    "imported_name": "StateCreator",
+    "line": 1,
+    "module": "zustand.src.middleware.persist",
+    "path": "src/middleware/persist.ts"
+  },
+  {
+    "alias": "StoreApi",
+    "col": 0,
+    "end_col": 22,
+    "end_line": 5,
+    "imported_name": "StoreApi",
+    "line": 1,
+    "module": "zustand.src.middleware.persist",
+    "path": "src/middleware/persist.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 22,
+    "end_line": 5,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 1,
+    "module": "zustand.src.middleware.persist",
+    "path": "src/middleware/persist.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StateCreator",
+    "line": 1,
+    "module": "zustand.src.middleware.redux",
+    "path": "src/middleware/redux.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 1,
+    "module": "zustand.src.middleware.redux",
+    "path": "src/middleware/redux.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StateCreator",
+    "line": 1,
+    "module": "zustand.src.middleware.ssrSafe",
+    "path": "src/middleware/ssrSafe.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 1,
+    "module": "zustand.src.middleware.ssrSafe",
+    "path": "src/middleware/ssrSafe.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StateCreator",
+    "line": 1,
+    "module": "zustand.src.middleware.subscribeWithSelector",
+    "path": "src/middleware/subscribeWithSelector.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 73,
+    "end_line": 1,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 1,
+    "module": "zustand.src.middleware.subscribeWithSelector",
+    "path": "src/middleware/subscribeWithSelector.ts"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 42,
+    "end_line": 2,
+    "imported_name": "createStore",
+    "line": 2,
+    "module": "zustand.src.react",
+    "path": "src/react.ts"
+  },
+  {
+    "alias": "ExtractState",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 9,
+    "imported_name": "ExtractState",
+    "line": 3,
+    "module": "zustand.src.react",
+    "path": "src/react.ts"
+  },
+  {
+    "alias": "Mutate",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 9,
+    "imported_name": "Mutate",
+    "line": 3,
+    "module": "zustand.src.react",
+    "path": "src/react.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 9,
+    "imported_name": "StateCreator",
+    "line": 3,
+    "module": "zustand.src.react",
+    "path": "src/react.ts"
+  },
+  {
+    "alias": "StoreApi",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 9,
+    "imported_name": "StoreApi",
+    "line": 3,
+    "module": "zustand.src.react",
+    "path": "src/react.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 9,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 3,
+    "module": "zustand.src.react",
+    "path": "src/react.ts"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 42,
+    "end_line": 3,
+    "imported_name": "createStore",
+    "line": 3,
+    "module": "zustand.src.traditional",
+    "path": "src/traditional.ts"
+  },
+  {
+    "alias": "ExtractState",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 10,
+    "imported_name": "ExtractState",
+    "line": 4,
+    "module": "zustand.src.traditional",
+    "path": "src/traditional.ts"
+  },
+  {
+    "alias": "Mutate",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 10,
+    "imported_name": "Mutate",
+    "line": 4,
+    "module": "zustand.src.traditional",
+    "path": "src/traditional.ts"
+  },
+  {
+    "alias": "StateCreator",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 10,
+    "imported_name": "StateCreator",
+    "line": 4,
+    "module": "zustand.src.traditional",
+    "path": "src/traditional.ts"
+  },
+  {
+    "alias": "StoreApi",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 10,
+    "imported_name": "StoreApi",
+    "line": 4,
+    "module": "zustand.src.traditional",
+    "path": "src/traditional.ts"
+  },
+  {
+    "alias": "StoreMutatorIdentifier",
+    "col": 0,
+    "end_col": 21,
+    "end_line": 10,
+    "imported_name": "StoreMutatorIdentifier",
+    "line": 4,
+    "module": "zustand.src.traditional",
+    "path": "src/traditional.ts"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 45,
+    "end_line": 4,
+    "imported_name": "createStore",
+    "line": 4,
+    "module": "zustand.tests.devtools.test",
+    "path": "tests/devtools.test.tsx"
+  },
+  {
+    "alias": "StoreApi",
+    "col": 0,
+    "end_col": 47,
+    "end_line": 5,
+    "imported_name": "StoreApi",
+    "line": 5,
+    "module": "zustand.tests.devtools.test",
+    "path": "tests/devtools.test.tsx"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 45,
+    "end_line": 4,
+    "imported_name": "createStore",
+    "line": 4,
+    "module": "zustand.tests.immer.test",
+    "path": "tests/immer.test.tsx"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 45,
+    "end_line": 12,
+    "imported_name": "createStore",
+    "line": 12,
+    "module": "zustand.tests.middlewareTypes.test",
+    "path": "tests/middlewareTypes.test.tsx"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 45,
+    "end_line": 8,
+    "imported_name": "createStore",
+    "line": 8,
+    "module": "zustand.tests.persistAsync.test",
+    "path": "tests/persistAsync.test.tsx"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 45,
+    "end_line": 5,
+    "imported_name": "createStore",
+    "line": 5,
+    "module": "zustand.tests.persistPromiseLike.test",
+    "path": "tests/persistPromiseLike.test.ts"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 45,
+    "end_line": 2,
+    "imported_name": "createStore",
+    "line": 2,
+    "module": "zustand.tests.vanilla.basic.test",
+    "path": "tests/vanilla/basic.test.ts"
+  },
+  {
+    "alias": "StoreApi",
+    "col": 0,
+    "end_col": 47,
+    "end_line": 3,
+    "imported_name": "StoreApi",
+    "line": 3,
+    "module": "zustand.tests.vanilla.basic.test",
+    "path": "tests/vanilla/basic.test.ts"
+  },
+  {
+    "alias": "createStore",
+    "col": 0,
+    "end_col": 45,
+    "end_line": 3,
+    "imported_name": "createStore",
+    "line": 3,
+    "module": "zustand.tests.vanilla.subscribe.test",
+    "path": "tests/vanilla/subscribe.test.tsx"
+  }
+]
+--- stderr
