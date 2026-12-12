@@ -104,8 +104,9 @@ pub fn scan(root: Node<'_>, source: &[u8]) -> FlowScan {
     let mut bound: Vec<(String, String)> = Vec::new();
     let mut called: HashSet<String> = HashSet::new();
     let mut stack = vec![root];
+    let mut cursor = root.walk();
     while let Some(node) = stack.pop() {
-        stack.extend(children(node));
+        stack.extend(node.children(&mut cursor));
         match node.kind() {
             FUNCTION_DECLARATION | METHOD_DECLARATION => functions.push(node),
             TYPE_SPEC | TYPE_ALIAS => types.push(node),
@@ -199,8 +200,9 @@ fn forwards(node: Node<'_>, parameters: &[String], source: &[u8]) -> Vec<Forward
     // A name given twice is the later parameter, as a dict keeps it.
     let index = |name: &str| parameters.iter().rposition(|held| held == name);
     let mut stack = vec![body];
+    let mut cursor = body.walk();
     while let Some(current) = stack.pop() {
-        stack.extend(children(current));
+        stack.extend(current.children(&mut cursor));
         if current.kind() != CALL_EXPRESSION {
             continue;
         }
@@ -230,7 +232,8 @@ fn forwards(node: Node<'_>, parameters: &[String], source: &[u8]) -> Vec<Forward
 /// declaration nested in it skipped, a closure's returns counted.
 fn returned_names(node: Node<'_>, source: &[u8]) -> Vec<String> {
     let mut returned: Vec<String> = Vec::new();
-    let mut stack = children(node);
+    let mut cursor = node.walk();
+    let mut stack: Vec<Node<'_>> = node.children(&mut cursor).collect();
     while let Some(current) = stack.pop() {
         if matches!(
             current.kind(),
@@ -238,7 +241,7 @@ fn returned_names(node: Node<'_>, source: &[u8]) -> Vec<String> {
         ) {
             continue;
         }
-        stack.extend(children(current));
+        stack.extend(current.children(&mut cursor));
         if current.kind() != RETURN_STATEMENT {
             continue;
         }
