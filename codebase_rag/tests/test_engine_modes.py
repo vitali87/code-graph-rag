@@ -1091,8 +1091,10 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
 
     result = _run(pytester, "-s", "--engine-mode", mode)
 
-    # The planted run's own test passed, and fails at teardown; the run kept
-    # Python's module names in either mode.
+    # The planted run's own test passed, and fails at teardown. Its run puts
+    # Go on Rust, so pass 2 names its modules by the frame's plan: `rust`,
+    # with the frame on, keeps the plan's names where the two differ, and
+    # `both` goes on with Python's (engine_frame.CHECK).
     result.assert_outcomes(passed=3, errors=1)
     assert _printed(result, "test_probe") == [
         f"ENABLED={mode == 'rust'} CHECK=FramePlanCheck"
@@ -1100,7 +1102,9 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
     assert any(
         "ERROR at teardown of test_modules_planted" in line for line in result.outlines
     )
-    assert _printed(result, "test_modules_planted") == ["['repo.a']"]
+    assert _printed(result, "test_modules_planted") == [
+        "['repo.a.renamed']" if mode == "rust" else "['repo.a']"
+    ]
     start = next(
         i
         for i, line in enumerate(result.outlines)

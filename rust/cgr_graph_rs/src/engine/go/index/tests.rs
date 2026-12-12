@@ -643,7 +643,7 @@ fn folded_after_reading(
     }];
     engine
         .go_index_read(
-            read,
+            &read,
             claims,
             &inputs,
             &module_paths,
@@ -721,7 +721,10 @@ fn a_read_ahead_hands_over_each_files_definitions_as_pass_2_registers_them() {
     let read = Engine::new(1)
         .unwrap()
         .go_read(&scratch.0, &paths, None, None, Groups::default());
-    let summary = |path: &str| -> Vec<(String, Label, (usize, usize), Option<usize>, bool)> {
+    // Each definition's name, label, start, container, and whether another
+    // file may declare its natural name again (`per_file`).
+    type Summary = (String, Label, (usize, usize), Option<usize>, bool);
+    let summary = |path: &str| -> Vec<Summary> {
         read.definitions(path)
             .unwrap()
             .iter()
@@ -811,7 +814,7 @@ fn folded_after_reading_elsewhere(
     }];
     engine
         .go_index_read(
-            read,
+            &read,
             claims,
             &inputs,
             &module_paths,

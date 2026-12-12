@@ -6,13 +6,12 @@
 # bundled tool and skips when `go` is absent. The payload reader's tests are
 # Rust's (`engine/go/gotypes/tests.rs`).
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.parsers.frontends import FRONTENDS, SemanticFacts
 from codebase_rag.parsers.frontends.go import GoFrontend, _adapt_go_semantic_facts
 from codebase_rag.parsers.frontends.protocol import (
@@ -25,9 +24,14 @@ from codebase_rag.parsers.go_frontend import (
     GoImplements,
     GoSemanticFacts,
     find_go_module,
-    run_go_frontend,
 )
-from codebase_rag.parsers.go_frontend.frontend import _build_tool
+from codebase_rag.tests.fake_go_toolchain import (
+    NOT_SET,
+    FakeGo,
+    needs_go_type_checker,
+    needs_posix,
+    records,
+)
 
 _FIXTURE = """package main
 
@@ -124,18 +128,14 @@ def test_gotypes_tool_emits_call_and_external_facts(tmp_path: Path) -> None:
     # declaration (a bind the name trie cannot make), report a stdlib call as
     # an external site (never a first-party fact), and emit 0-based BYTE
     # columns even past a multibyte prefix on the call line.
-    go = shutil.which("go")
-    if go is None:
-        pytest.skip("go toolchain not available")
     # Probe the build explicitly: an offline/deps-missing failure is a legitimate
     # environment skip, but once the tool builds the fixture ALWAYS contains
     # Hello and Println, so empty facts below are a real regression, not a skip.
-    if _build_tool(go) is None:
-        pytest.skip("gotypes tool could not build in this environment")
+    needs_go_type_checker()
     (tmp_path / "go.mod").write_text("module example.com/fix\n\ngo 1.23\n")
     (tmp_path / "main.go").write_text(_FIXTURE, encoding="utf-8")
 
-    facts = run_go_frontend(tmp_path)
+    facts, _events = engine_go_run(tmp_path)
 
     # The call site is on the unique multibyte ("café") line; the target is the
     # method declaration ("Hello() string" appears only there).
@@ -183,15 +183,11 @@ def test_gotypes_tool_emits_implements_and_skips_generics(tmp_path: Path) -> Non
     # types.Implements is not contractually specified for uninstantiated
     # generics, so the frontend degrades to tree-sitter there rather than emit a
     # version-dependent edge (must not crash on the generic, either).
-    go = shutil.which("go")
-    if go is None:
-        pytest.skip("go toolchain not available")
-    if _build_tool(go) is None:
-        pytest.skip("gotypes tool could not build in this environment")
+    needs_go_type_checker()
     (tmp_path / "go.mod").write_text("module example.com/impl\n\ngo 1.23\n")
     (tmp_path / "main.go").write_text(_IMPLEMENTS_FIXTURE, encoding="utf-8")
 
-    facts = run_go_frontend(tmp_path)
+    facts, _events = engine_go_run(tmp_path)
 
     dog_line, dog_col = _byte_loc(_IMPLEMENTS_FIXTURE, "Dog struct")
     iface_line, iface_col = _byte_loc(_IMPLEMENTS_FIXTURE, "Speaker interface")
@@ -202,27 +198,37 @@ def test_gotypes_tool_emits_implements_and_skips_generics(tmp_path: Path) -> Non
     ]
 
 
-class _FakeToolRun:
-    """Captures per-module-root tool invocations and returns canned payloads
-    keyed by the invoked directory's repo-relative posix path."""
-
-    def __init__(self, repo: Path, payloads: dict[str, dict]) -> None:
-        self.repo = repo
-        self.payloads = payloads
-        self.invoked: list[str] = []
-
-    def __call__(self, cmd, **kwargs):
-        root = Path(cmd[1])
-        rel = "" if root == self.repo else root.relative_to(self.repo).as_posix()
-        self.invoked.append(rel)
-        payload = self.payloads.get(rel, {"calls": [], "externals": []})
-        return subprocess.CompletedProcess(
-            cmd, 0, stdout=json.dumps(payload), stderr=""
+def _answer_each_anchor(
+    fake_go: FakeGo, repo: Path, payloads: dict[str, dict], root_runs: str = ""
+) -> Path:
+    """The fake's helper records each anchor it is run on, by its path from
+    `repo` (`.` for the root), and prints the payload `payloads` holds for
+    it, or an empty one; `root_runs`, when given, runs in place of the
+    root's answer. Returns the record."""
+    record = fake_go.folder / "invoked"
+    answers = []
+    for index, (rel, payload) in enumerate(sorted(payloads.items())):
+        answer = fake_go.folder / f"answer-{index}.json"
+        answer.write_text(json.dumps(payload), encoding="utf-8")
+        answers.append(f'"{repo / rel}") cat "{answer}" ;;')
+    if root_runs:
+        answers.insert(0, f'"{repo}") {root_runs} ;;')
+    fake_go.set(
+        helper=(
+            f'printf "%s\\n" "${{1#{repo}}}" >> "{record}"\n'
+            'case "$1" in\n' + "\n".join(answers) + "\n*) echo '{}' ;;\nesac\n"
         )
+    )
+    return record
 
 
+def _invoked(record: Path) -> list[str]:
+    return [line.lstrip("/") or "." for line in records(record)]
+
+
+@needs_posix
 def test_nested_modules_each_get_a_tool_run_with_reanchored_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_go: FakeGo
 ) -> None:
     # Issue #1227: `./...` never descends into a nested go.mod, so the tool
     # must run once per module root; each run emits module-relative paths
@@ -233,14 +239,11 @@ def test_nested_modules_each_get_a_tool_run_with_reanchored_paths(
     (repo / "sub" / "tool" / "go.mod").write_text(
         "module example.com/tool\n\ngo 1.22\n"
     )
-    import codebase_rag.parsers.go_frontend.frontend as fe
-
-    monkeypatch.setattr(fe.shutil, "which", lambda _name: "/usr/bin/go")
-    monkeypatch.setattr(fe, "_build_tool", lambda _go: Path("/fake/gotypes"))
-    fake = _FakeToolRun(
+    record = _answer_each_anchor(
+        fake_go,
         repo,
         {
-            "": {
+            ".": {
                 "calls": [
                     {
                         "file": "main.go",
@@ -285,11 +288,10 @@ def test_nested_modules_each_get_a_tool_run_with_reanchored_paths(
             },
         },
     )
-    monkeypatch.setattr(fe.subprocess, "run", fake)
 
-    facts = run_go_frontend(repo)
+    facts, _events = engine_go_run(repo, cgr_home=tmp_path / "home")
 
-    assert sorted(fake.invoked) == ["", "sub/tool"]
+    assert sorted(_invoked(record)) == [".", "sub/tool"]
     assert facts.call_sites[("main.go", 5, 2, "Run")] == GoCallSite(
         "Run", "lib.go", 3, 5
     )
@@ -309,8 +311,9 @@ def test_nested_modules_each_get_a_tool_run_with_reanchored_paths(
     assert facts.compared_types == {("sub/tool/cmd.go", 12, 5)}
 
 
+@needs_posix
 def test_ignored_directories_never_get_a_tool_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_go: FakeGo
 ) -> None:
     repo = tmp_path / "repo"
     (repo / "vendor" / "dep").mkdir(parents=True)
@@ -318,20 +321,16 @@ def test_ignored_directories_never_get_a_tool_run(
     (repo / "vendor" / "dep" / "go.mod").write_text(
         "module example.com/dep\n\ngo 1.22\n"
     )
-    import codebase_rag.parsers.go_frontend.frontend as fe
+    record = _answer_each_anchor(fake_go, repo, {})
 
-    monkeypatch.setattr(fe.shutil, "which", lambda _name: "/usr/bin/go")
-    monkeypatch.setattr(fe, "_build_tool", lambda _go: Path("/fake/gotypes"))
-    fake = _FakeToolRun(repo, {})
-    monkeypatch.setattr(fe.subprocess, "run", fake)
+    engine_go_run(repo, cgr_home=tmp_path / "home")
 
-    run_go_frontend(repo)
-
-    assert fake.invoked == [""]
+    assert _invoked(record) == ["."]
 
 
+@needs_posix
 def test_one_failing_module_degrades_only_itself(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_go: FakeGo
 ) -> None:
     # A per-module tool failure (timeout, crash) must drop only that
     # module's facts to tree-sitter; the sibling module's facts survive.
@@ -339,62 +338,60 @@ def test_one_failing_module_degrades_only_itself(
     (repo / "sub").mkdir(parents=True)
     (repo / "go.mod").write_text("module example.com/root\n\ngo 1.22\n")
     (repo / "sub" / "go.mod").write_text("module example.com/sub\n\ngo 1.22\n")
-    import codebase_rag.parsers.go_frontend.frontend as fe
+    record = _answer_each_anchor(
+        fake_go,
+        repo,
+        {
+            "sub": {
+                "calls": [
+                    {
+                        "file": "s.go",
+                        "line": 3,
+                        "col": 1,
+                        "name": "Do",
+                        "tfile": "s.go",
+                        "tline": 1,
+                        "tcol": 5,
+                    }
+                ],
+                "externals": [],
+            }
+        },
+        root_runs="exec sleep 60",
+    )
 
-    monkeypatch.setattr(fe.shutil, "which", lambda _name: "/usr/bin/go")
-    monkeypatch.setattr(fe, "_build_tool", lambda _go: Path("/fake/gotypes"))
-
-    invoked: list[Path] = []
-
-    def _run(cmd, **kwargs):
-        root = Path(cmd[1])
-        invoked.append(root)
-        if root == repo:
-            raise subprocess.TimeoutExpired(cmd, 1)
-        return subprocess.CompletedProcess(
-            cmd,
-            0,
-            stdout=json.dumps(
-                {
-                    "calls": [
-                        {
-                            "file": "s.go",
-                            "line": 3,
-                            "col": 1,
-                            "name": "Do",
-                            "tfile": "s.go",
-                            "tline": 1,
-                            "tcol": 5,
-                        }
-                    ],
-                    "externals": [],
-                }
-            ),
-            stderr="",
-        )
-
-    monkeypatch.setattr(fe.subprocess, "run", _run)
-
-    facts = run_go_frontend(repo)
+    facts, _events = engine_go_run(
+        repo, cgr_home=tmp_path / "home", limits={"run_timeout": 1}
+    )
 
     assert facts.call_sites == {
         ("sub/s.go", 3, 1, "Do"): GoCallSite("Do", "sub/s.go", 1, 5)
     }
     assert facts.external_sites == set()
     assert facts.implements == []
-    assert invoked == [repo, repo / "sub"]
+    assert _invoked(record) == [".", "sub"]
 
 
+# A build that records the GOOS, GOARCH and CGO_ENABLED it is handed.
+_BUILD_TARGET_RECORDER = (
+    f'printf "%s|%s|%s\\n" "${{GOOS-{NOT_SET}}}" "${{GOARCH-{NOT_SET}}}" '
+    f'"${{CGO_ENABLED-{NOT_SET}}}" >> "$fake/build-target"\n'
+    'cp "$fake/helper" "$3"; chmod +x "$3"; exit 0\n'
+)
+
+
+@needs_posix
 def test_the_helper_is_built_for_the_host_whatever_goos_the_analysis_reads(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, fake_go: FakeGo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # GOOS=windows on Linux picks the build go/types reads; built under it,
     # the helper was a Windows binary this host cannot run (#3360 review).
-    from codebase_rag.parsers.go_frontend import frontend
-
     monkeypatch.setenv("GOOS", "windows")
     monkeypatch.setenv("GOARCH", "arm64")
-    env = frontend._host_build_env()
-    assert "GOOS" not in env
-    assert "GOARCH" not in env
-    assert env["CGO_ENABLED"] == "0"
+    fake_go.set(build=_BUILD_TARGET_RECORDER, helper="echo '{}'")
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "go.mod").write_text("module example.com/x\n\ngo 1.22\n")
+
+    engine_go_run(tmp_path / "repo", cgr_home=tmp_path / "home")
+
+    assert records(fake_go.folder / "build-target") == [f"{NOT_SET}|{NOT_SET}|0"]

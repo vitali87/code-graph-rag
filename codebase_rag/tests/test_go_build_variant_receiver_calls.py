@@ -14,7 +14,6 @@ receiver type sat in a file parsed later.
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -24,8 +23,10 @@ from codebase_rag import constants as cs
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.checkout_state import state_file
 from codebase_rag.config import settings
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_incremental_interface_skip import _diff, _snapshot
 from evals.cgr_graph import _StatefulIngestor
 
@@ -74,14 +75,9 @@ def _set_frontend(
     monkeypatch.setattr(settings, "GO_FRONTEND", frontend)
     if frontend != cs.GoFrontend.GOTYPES:
         return
-    from codebase_rag.parsers.go_frontend import (
-        go_frontend_available,
-        run_go_frontend,
-    )
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
-    if not run_go_frontend(root).call_sites:
+    needs_go_type_checker()
+    facts, _events = engine_go_run(root)
+    if not facts.call_sites:
         pytest.skip("gotypes frontend could not build in this environment")
 
 

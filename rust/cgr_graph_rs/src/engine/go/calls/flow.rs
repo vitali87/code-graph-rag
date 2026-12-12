@@ -178,13 +178,12 @@ pub fn finalize(view: &View<'_>, flows: &[&FileFlow]) -> Vec<Row> {
             }
         }
     }
-    // `_emit_passed_callbacks`. Python's registry holds a function's invoked
-    // parameters only once the run has registered its file, so a sync knows
-    // those of the files it re-parses alone, which this pass walks: a
-    // callback handed to a function in a file the sync leaves alone keeps
-    // the edge the function's walk wrote, which the sync restores, where
-    // the engine's index, read from every file, would write a second one
-    // with no site to stand at.
+    // `_emit_passed_callbacks`. Only into a receiver this pass walked: the
+    // index knows every Go function's callable parameters, but where one
+    // invokes them only its file's walk tells. A receiver whose file the run
+    // left alone keeps the edges its own last walk wrote, at their sites, as
+    // with Go on Python, whose registry holds the callable parameters of the
+    // files it parsed alone; a siteless edge would stand beside them.
     for passed in flows.iter().flat_map(|flow| &flow.passed) {
         if !param_at.contains_key(passed.source.1.as_str()) {
             continue;

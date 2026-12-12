@@ -740,9 +740,10 @@ class TestTheRunTakesTheEnginesFacts:
             updater: GraphUpdater,
             walked: Sequence[tuple[Path, str]],
             reparsed: Iterable[str],
+            committed: Mapping[str, str],
         ) -> None:
             _edited(repo, {"p/a.go": "package p\n\nfunc G(b T) *T { return &b }\n"})
-            real(updater, walked, set(reparsed))
+            real(updater, walked, set(reparsed), committed)
 
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:

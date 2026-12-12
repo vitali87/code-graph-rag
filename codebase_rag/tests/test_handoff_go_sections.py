@@ -13,7 +13,6 @@ to the `//go:build` grammar it reads back through.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,8 +32,8 @@ from codebase_rag.parsers.go.builds import (
     header_constraint,
     name_constraint,
 )
-from codebase_rag.parsers.go_frontend.frontend import _build_tool
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_graph_updater_index_engine import LANGUAGE_FIXTURES, _write
 
 _PROJECT = "demo"
@@ -235,11 +234,7 @@ class TestTheGoSections:
     def test_a_pair_the_type_checker_proved_says_so(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        go = shutil.which("go")
-        if go is None:
-            pytest.skip("go toolchain not available")
-        if _build_tool(go) is None:
-            pytest.skip("gotypes tool could not build in this environment")
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
 
         lines = _index(INTERFACE_WITH_EMBEDS, tmp_path)

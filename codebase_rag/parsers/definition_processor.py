@@ -69,6 +69,7 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from ..engine_frame import ModulePlan
     from ..services import IngestorProtocol
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
@@ -126,6 +127,10 @@ class DefinitionProcessor(
         self.simple_name_lookup = simple_name_lookup
         self.import_processor = import_processor
         self.module_qn_to_file_path = module_qn_to_file_path
+        # The frame's module-name plan pass 2 names each module by on a run
+        # that has one (`GraphUpdater._plan_module_names`), set for that
+        # pass alone; None, Python's naming alone.
+        self.module_plan: ModulePlan | None = None
         self.flow_capture_enabled = flow_capture_enabled
         # The indexer's eligibility policy, needed by the declaration
         # tie-break: a declaration must yield only to an implementation that
@@ -536,13 +541,25 @@ class DefinitionProcessor(
         self.go_proven_pairs.clear()
         self.go_guessed_pairs.clear()
 
+    def _module_qn(self, relative_path: Path, file_path: Path) -> str:
+        # Python's naming always runs: on a run with the frame's plan it is
+        # what the plan's name is checked against, module by module, and
+        # what the run falls back to (engine_frame.ModulePlan).
+        python = self._disambiguate_module_qn(
+            base_module_qn(relative_path, self.project_name), file_path
+        )
+        if self.module_plan is None:
+            return python
+        return self.module_plan.name(relative_path.as_posix(), file_path, python)
+
     def file_module_qn(self, file_path: Path) -> str:
-        """The module name a file's parse takes now, as the modules registered
-        before it leave it: a Go file read by the Rust engine takes it at its
-        place in pass 2 without being parsed (go_engine.py)."""
-        relative_path = cached_relative_path(file_path, self.repo_path)
-        module_qn = base_module_qn(relative_path, self.project_name)
-        return self._disambiguate_module_qn(module_qn, file_path)
+        """The module name a file's parse takes now, by the run's plan where
+        it has one (`_module_qn`): a Go file read by the Rust engine takes it
+        at its place in pass 2 without being parsed (go_engine.py), so the
+        plan compares and falls back on its name as on every other."""
+        return self._module_qn(
+            cached_relative_path(file_path, self.repo_path), file_path
+        )
 
     def _disambiguate_module_qn(self, module_qn: str, file_path: Path) -> str:
         # A notebook always carries its extension (`proj.analysis.ipynb`). No
@@ -750,7 +767,7 @@ class DefinitionProcessor(
                     file_path, relative_path_str, root_node, source_bytes
                 )
 
-            module_qn = self.file_module_qn(file_path)
+            module_qn = self._module_qn(relative_path, file_path)
             self.module_qn_to_file_path[module_qn] = file_path
             if language == cs.SupportedLanguage.GO and (
                 package_name := go_utils.extract_package_name(root_node)

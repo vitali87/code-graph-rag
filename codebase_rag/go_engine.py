@@ -320,8 +320,7 @@ def go_index(
         ],
         rules=tree_rules() if definition_props else None,
         rows_paths=None if rows_paths is None else sorted(rows_paths),
-        parameters=parameters,
-        fields=fields,
+        members=(parameters, fields),
         read=read,
     )
     taken = [
@@ -384,8 +383,7 @@ def go_read(
         list(paths),
         rules=tree_rules() if definition_props else None,
         rows_paths=None if rows_paths is None else sorted(rows_paths),
-        parameters=parameters,
-        fields=fields,
+        members=(parameters, fields),
     )
 
 
@@ -593,10 +591,9 @@ def go_definition_rows(
 
 
 def go_read_digests(held: GoIndexHandle, paths: Sequence[str]) -> dict[str, str | None]:
-    """The md5 of the bytes the engine read each Go file of `paths` (from
-    the root) from for its rows, as lowercase hex; None for one it read for
-    no rows. Raises `RuntimeError` when the handle reads no digests, or was
-    read without asking for rows."""
+    """The md5 of the bytes the engine's index read each Go file of `paths`
+    (from the root) from, as lowercase hex; None for one it did not read.
+    Raises `RuntimeError` when the handle reads no digests."""
     if not paths:
         return {}
     if not hasattr(held, cs.EG_RUST_GO_READ_DIGESTS):
@@ -941,37 +938,73 @@ def write_definition_rows(
     so that no batch flush writes an edge before a node it joins. Returns
     each definition written, `(label, qualified name)`: the deferred links
     Python resolves into them are the engine's too
-    (`GoRowsGate.replacing`)."""
+    (`GoRowsGate.replacing`).
+
+    A write that raises stops none of the rest, as pass 2 went on to its
+    next file when one of its writes raised, and the old subtrees of the
+    files after it are gone already: the first error is raised once every
+    row was tried, and the run that raises it commits no hash, so the next
+    one writes them all again."""
+    attempts = _Attempts()
     written: set[tuple[str, str]] = set()
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
         for row in file.nodes:
             properties: PropertyDict = dict(row.properties)
-            if row.label == cs.NodeLabel.MODULE:
-                properties.update(props.module)
-            else:
-                properties.update(props.definition)
+            module = row.label == cs.NodeLabel.MODULE
+            properties.update(props.module if module else props.definition)
+            if (
+                attempts.run(sink.ensure_node_batch, row.label, properties)
+                and not module
+            ):
                 written.add((row.label, row.qualified_name))
-            sink.ensure_node_batch(row.label, properties)
     if then is not None:
-        then(frozenset(written))
-    relationships = 0
-    for file in found:
-        for link in file.relationships:
-            if link.properties is None:
-                sink.ensure_relationship_batch(link.start, link.rel_type, link.end)
-            else:
-                # By keyword, as `emit_declared_parameters` passes them.
-                sink.ensure_relationship_batch(
-                    link.start, link.rel_type, link.end, properties=link.properties
-                )
-            relationships += 1
+        attempts.run(then, frozenset(written))
+    relationships = sum(
+        attempts.run(_write_link, sink, link)
+        for file in found
+        for link in file.relationships
+    )
     logger.debug(
         ls.GO_ENGINE_DEFINITIONS_WRITTEN.format(
             files=len(found), nodes=len(written), relationships=relationships
         )
     )
+    attempts.raise_first()
     return frozenset(written)
+
+
+def _write_link(sink: IngestorProtocol, link: GoDefinitionLink) -> None:
+    if link.properties is None:
+        sink.ensure_relationship_batch(link.start, link.rel_type, link.end)
+    else:
+        # By keyword, as `emit_declared_parameters` passes them.
+        sink.ensure_relationship_batch(
+            link.start, link.rel_type, link.end, properties=link.properties
+        )
+
+
+class _Attempts:
+    """Writes that each run whatever the ones before them raised, keeping
+    the first error to raise once all were tried."""
+
+    def __init__(self) -> None:
+        self._first: Exception | None = None
+
+    def run[**P](
+        self, write: Callable[P, object], *args: P.args, **kwargs: P.kwargs
+    ) -> bool:
+        """Whether `write` returned."""
+        try:
+            write(*args, **kwargs)
+        except Exception as exc:
+            self._first = self._first or exc
+            return False
+        return True
+
+    def raise_first(self) -> None:
+        if self._first is not None:
+            raise self._first
 
 
 class _HeldNode(NamedTuple):
@@ -1307,7 +1340,7 @@ def go_calls(
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    files, flow_rows, unreadable = made.go_calls(
+    files, flow_rows, unreadable, apart = made.go_calls(
         held,
         list(paths),
         [
@@ -1326,11 +1359,13 @@ def go_calls(
                 rows,
                 unresolved,
                 [_caller(path, raw) for raw in callers],
+                digest,
             )
-            for path, module_qn, rows, unresolved, callers in files
+            for path, module_qn, rows, unresolved, callers, digest in files
         ],
         flow_rows=flow_rows,
         unreadable=unreadable,
+        apart=apart,
     )
 
 

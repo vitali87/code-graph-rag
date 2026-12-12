@@ -158,7 +158,12 @@ from .parsers.java_lombok import (
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
 from .parsers.lean import utils as lean_utils
-from .parsers.notebook import NotebookSkipped, is_notebook_path, read_notebook
+from .parsers.notebook import (
+    NotebookSkipped,
+    NotebookSource,
+    is_notebook_path,
+    read_notebook,
+)
 from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
@@ -1974,6 +1979,25 @@ def _module_qns_at(module_map: Mapping[str, Path], path: Path) -> set[str]:
     return {qn for qn, held in module_map.items() if held == path}
 
 
+def _with_unwalked_go_files(
+    walked: list[tuple[Path, str]], reparse: Mapping[str, Path]
+) -> list[tuple[Path, str]]:
+    """`walked` with each Go file of `reparse` it does not list, as a
+    re-ingest admits a file by its path, which a folder the walk cannot list
+    hides from the walk: at its place in the walk's order, so the engine
+    reads and claims it as pass 2 parsed it, and writes its rows."""
+    listed = {key for _path, key in walked}
+    unwalked = [
+        (path, key)
+        for key, path in reparse.items()
+        if key not in listed
+        and get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
+    ]
+    if not unwalked:
+        return walked
+    return sorted([*walked, *unwalked], key=lambda item: walk_position(item[1]))
+
+
 def _md5_hex(data: bytes | None) -> str | None:
     """The md5 of `data` as lowercase hex; None for no data."""
     if data is None:
@@ -2209,6 +2233,12 @@ class GraphUpdater:
         # and evicts on large repos, so Pass 3 must iterate this full list (not
         # the cache) and re-parse evicted files, or their calls are dropped.
         self._parsed_files: list[tuple[Path, cs.SupportedLanguage]] = []
+        # What the notebook reader made of each notebook a run's module-name
+        # plan read before pass 2, with the bytes it read, for
+        # `_process_notebook` to take instead of reading them again.
+        self._notebooks_read: dict[
+            Path, tuple[bytes, NotebookSource | NotebookSkipped]
+        ] = {}
         # Per run: files of a supported language whose grammar is not
         # installed, reported once the run has seen every file (#2905).
         self._missing_grammar_files: Counter[cs.SupportedLanguage] = Counter()
@@ -2327,8 +2357,8 @@ class GraphUpdater:
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
         self._go_index_unreadable: frozenset[str] = frozenset()
-        # Whether the engine read a Go file of the run's rows other than the
-        # run's own read hashed it (`_retry_go_read_apart`).
+        # Whether an engine read of a Go file saw other bytes than the run
+        # commits to its hash cache (`_note_go_reads_apart`).
         self._go_read_apart = False
         # The Go files pass 2 re-parsed, or registered from the engine's read
         # (`_register_go_slot`), while their rows are the engine's, in the
@@ -2349,6 +2379,13 @@ class GraphUpdater:
         # The files that read was read for the rows of, which the fold asks
         # for with it.
         self._go_read_rows: list[str] = []
+        # The digest the run commits to its hash cache for each file it does
+        # not re-parse, which the engine's read of each such Go file is held
+        # against (`_note_go_reads_apart`).
+        self._go_committed: Mapping[str, str] = {}
+        # The Go files whose place in pass 2 registered nothing, the engine
+        # holding no read of them: they are not back until a run reads them.
+        self._go_unregistered: set[str] = set()
         self._go_slots: dict[str, list[go_engine.GoSlotDefinition] | None] | None = None
         # Whether the repository declares string dispatchers, read before the
         # call processor exists (`_declares_string_calls`).
@@ -3340,7 +3377,7 @@ class GraphUpdater:
         """Take the Rust engine's Go index in place of what pass 2 and the
         receiver methods registered for Go, on a run that read its files for
         it (go_engine.py); on any other, nothing."""
-        files, self._go_engine_files = self._go_engine_files, None
+        files = self._go_engine_files
         if files is None:
             return
         # A notebook claims a module only when pass 2 parsed it as Python, as
@@ -3379,7 +3416,9 @@ class GraphUpdater:
             cached_relative_path(path, self.repo_path).as_posix()
             for path, _digest in self._go_rows_files
         ]
-        read, self._go_read = self._go_read, None
+        # Held until the fold returns: a fold that stops before then is made
+        # again from the same read on the way out.
+        read = self._go_read
         if read is not None:
             # As the read was read: a file it could not read registered
             # nothing, and has no rows to write.
@@ -3399,6 +3438,9 @@ class GraphUpdater:
             fields=self._go_members(cs.RelationshipType.HAS_FIELD),
             read=read,
         )
+        # Folded: a run stopped from here writes the rows from this index.
+        self._go_engine_files = None
+        self._go_read = None
         go_modules = go_engine.go_modules(into)
         go_engine.hand_back(parts, into)
         if self._go_slots is not None:
@@ -3426,6 +3468,33 @@ class GraphUpdater:
             self._mark_unreadable_for_retry(
                 sorted({*parts.unreadable, *self._reparsed_file_keys})
             )
+        self._note_go_reads_apart(self._go_unchanged_read_apart(claims))
+
+    def _go_unchanged_read_apart(
+        self, claims: Sequence[engine_frame.ModuleClaim]
+    ) -> list[str]:
+        """The Go files of `claims` the run leaves alone whose bytes the
+        engine's index was read from are not those the run commits to its
+        hash cache for them, edited in between: the files the run re-parses
+        resolved against the edit, which the graph does not hold. Where pass
+        2 reads Go, none: its own read of them is the run's."""
+        held = self._go_engine_index
+        if held is None or self._go_slots is None:
+            return []
+        rows = set(self._go_read_rows)
+        keys = [
+            claim.rel_path
+            for claim in claims
+            if claim.language == cs.SupportedLanguage.GO and claim.rel_path not in rows
+        ]
+        read = go_engine.go_read_digests(held, keys)
+        return [
+            key
+            for key in keys
+            if (committed := self._go_committed.get(key)) is not None
+            and committed != cs.HASH_CACHE_UNREADABLE
+            and read.get(key) != committed
+        ]
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:
@@ -3439,8 +3508,15 @@ class GraphUpdater:
         When the engine read any of them other than pass 2 parsed it, as it
         could not read it or it was edited in between, every one keeps pass
         2's rows and facts, which agree with the rest pass 2 wrote, and the
-        next run reads them again (`_hand_back_go_index`)."""
-        files, self._go_rows_files = self._go_rows_files, []
+        next run reads them again (`_hand_back_go_index`).
+
+        The files stay pending until their rows are written: a run stopped
+        in between writes them on its way out (`_write_go_rows_on_the_way_out`),
+        and writing them again changes nothing the first write wrote."""
+        self._write_go_rows_of(self._go_rows_files)
+        self._go_rows_files = []
+
+    def _write_go_rows_of(self, files: Sequence[tuple[Path, str | None]]) -> None:
         held = self._go_engine_index
         facts = self._go_facts_on_the_engine()
         if held is None or not files:
@@ -3473,12 +3549,10 @@ class GraphUpdater:
         if self._go_slots is not None:
             # Pass 2 read no Go file: the engine's read is the run's only one,
             # so its rows agree with its index, its link and its calls, and
-            # are written whatever the digests say. A file it read other bytes
-            # of than the run's own read hashed, edited in between, is read
-            # again by the next run, with every file this one re-parsed: what
-            # a file declares places what other files hang off it.
-            if unmatched:
-                self._retry_go_read_apart(found, unmatched)
+            # are written whatever the digests say; a file it read other bytes
+            # of than the run's own read hashed is read again by the next run.
+            apart = [rows for rows in found if rows.path in unmatched]
+            self._note_go_reads_apart(unmatched, go_engine.defined_simple_names(apart))
             self._write_engine_go_rows(found, props, held, facts)
             return
         # Pass 2 read Go too, as it does where Python's call pass walks Go
@@ -3505,31 +3579,27 @@ class GraphUpdater:
             return
         self._write_engine_go_rows(found, props, held, facts)
 
-    def _retry_go_read_apart(
-        self, found: Sequence[GoDefinitionRows], unmatched: Collection[str]
+    def _note_go_reads_apart(
+        self, keys: Collection[str], names: Collection[str] = ()
     ) -> None:
-        """Have the next run read again what a Go file the engine read apart
-        from the run's own read touches: the file, every file the run
-        re-parsed, the unchanged files waiting on a name it defines, and
-        those whose edges into it the run cannot restore. The plan was made
-        from the run's read, so a name the engine's read gave the file was
-        never offered to the callers waiting on it, and once the engine's
-        rows write it, the next run's plan finds it already in the graph:
-        those callers are marked now. A name the engine's read lacks drops
-        the edges captured into it, which nothing finds again once the file
-        has it back, as it may by the next run: their callers are marked
-        with the edges (`_restore_inbound_edges`)."""
-        logger.warning(ls.GO_ENGINE_READ_APART, count=len(unmatched))
+        """The one rule for a Go file an engine read (ahead of pass 2, or at
+        stage 7) saw other bytes of than the run commits to its hash cache,
+        or that Python's own read of it disagrees with: the next run reads
+        again the file, every file the run re-parsed, and the unchanged files
+        waiting on one of `names`, those the engine's read of the file
+        defines; and the callers of the edges the run cannot restore into it
+        (`_restore_inbound_edges`). What a file declares places what other
+        files hang off it, and the plan was made from the run's read: a name
+        the engine's read gave the file was never offered to the callers
+        waiting on it, and once written the next run's plan finds it in the
+        graph already; a name it lacks drops the edges captured into it,
+        which nothing finds again once the file has it back."""
+        if not keys:
+            return
+        logger.warning(ls.GO_ENGINE_READ_APART, count=len(keys))
         self._go_read_apart = True
-        apart = [rows for rows in found if rows.path in unmatched]
         self._mark_unreadable_for_retry(
-            sorted(
-                {
-                    *unmatched,
-                    *self._reparsed_file_keys,
-                    *self._waiters_of(go_engine.defined_simple_names(apart)),
-                }
-            )
+            sorted({*keys, *self._reparsed_file_keys, *self._waiters_of(names)})
         )
 
     def _write_engine_go_rows(
@@ -3590,6 +3660,8 @@ class GraphUpdater:
         self._go_read = None
         self._go_read_rows = []
         self._go_slots = None
+        self._go_committed = {}
+        self._go_unregistered = set()
 
     def _go_facts_on_the_engine(self) -> bool:
         """Whether a run takes from the Rust engine what pass 2 hands on of
@@ -9979,7 +10051,7 @@ class GraphUpdater:
 
         # Before anything is deleted, as the pre-parse is: a read that fails
         # leaves the graph as it was.
-        self._read_go_ahead(eligible_files, self._reparsed_file_keys)
+        self._read_go_ahead(eligible_files, self._reparsed_file_keys, scan.new_hashes)
         pre_parsed = self._pre_parse_changed_files(scan.changed_entries)
         # Build the File rows for every changed file in the Rust frame
         # (engine_frame.py) BEFORE deleting stale subtrees, so a failure here
@@ -10028,9 +10100,10 @@ class GraphUpdater:
             (*reindexed_keys, *deleted_before_parse, *added_keys),
         )
 
-        # The frame's module-name plan is compared on a run whose map starts
-        # empty: one that reloaded Module rows from the graph, or kept an
-        # earlier run's, also holds names no file of this run claimed
+        # Whether the module map starts empty: one that reloaded Module rows
+        # from the graph, or kept an earlier run's, also holds names no file
+        # of this run claimed, so it is compared with the frame's module-name
+        # plan only through the plan pass 2 names by, if the run has one
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
         # What the files the run leaves alone keep: a fresh index registers
@@ -10039,16 +10112,22 @@ class GraphUpdater:
         # moves with the run re-parses with it (name_partners.py), and then
         # holds nothing here.
         self.function_registry.hold_unparsed(partners.held(self._reparsed_file_keys))
+        plan = self._plan_module_names(
+            eligible_files, scan.changed_entries, modules_fresh=modules_fresh
+        )
         # Before the first file: a run stopped inside the loop writes the rows
         # of the Go files it registered on its way out, from this plan.
         self._go_engine_files = eligible_files if self._go_on_the_engine() else None
-        with Progress(
-            SpinnerColumn(),
-            TextColumn(ls.PROGRESS_INDEXING_LABEL),
-            TextColumn("[progress.description]{task.description}"),
-            transient=True,
-            disable=not sys.stderr.isatty(),
-        ) as progress:
+        with (
+            self._modules_named_by(plan),
+            Progress(
+                SpinnerColumn(),
+                TextColumn(ls.PROGRESS_INDEXING_LABEL),
+                TextColumn("[progress.description]{task.description}"),
+                transient=True,
+                disable=not sys.stderr.isatty(),
+            ) as progress,
+        ):
             task = progress.add_task("", total=len(eligible_files))
             _advance_past_settled(progress, task, scan)
 
@@ -10086,12 +10165,16 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
-        # A run a file failed in is re-raised below, its map never used.
+        # A run a file failed in is re-raised below, its map never used. One
+        # with a Go file the engine could not read ahead named no module for
+        # it and marks it for the next sync, as a failed file is retried, so
+        # neither is compared.
         self._compare_module_plan(
             eligible_files,
             scan.changed_entries,
+            plan,
             modules_fresh=modules_fresh,
-            completed=first_failure is None,
+            completed=first_failure is None and not self._go_unregistered,
         )
 
         self._delete_reconciled_files(deleted_keys, deleted_set)
@@ -10347,56 +10430,182 @@ class GraphUpdater:
         self._pending_cache_observed_at = chosen.stamp
         return reconciled_eligible
 
-    def _compare_module_plan(
+    def _plan_module_names(
         self,
         eligible_files: list[tuple[Path, str]],
         parsed: Sequence[tuple[Path, str, bool, bytes]],
         *,
         modules_fresh: bool,
-        completed: bool,
-    ) -> None:
-        """Compare the frame's module-name plan with the module map pass 2
-        just filled from `parsed` (engine_frame.py), when it is compared.
+    ) -> engine_frame.ModulePlan | None:
+        """The frame's module-name plan pass 2 names this run's modules by,
+        or None for Python's naming alone (docs/reports/PHASE3_GO.md,
+        section 4).
 
-        The frame's summaries are the files the map's names are claimed by:
-        each one `_route` sends to a tree-sitter grammar, and each notebook
-        the notebook reader took as Python, which only reading it tells,
-        each at its place in the order the run parses them: the plan's,
-        after any file outside it, as a single-file run parses the files it
-        queued beside its target first. The map is Python's either way.
-        Only a run whose map started empty (`modules_fresh`) and in which no
-        file failed (`completed`) is compared.
+        A run whose selection puts a language on Rust names every module,
+        of every language, by the plan: Go's are named by Rust's merge then,
+        and a claim crosses languages (a same-stem file of another family
+        makes both keep their extensions, #2586), so one plan for every
+        file leaves no two answers to agree. A run with every language on
+        Python keeps Python's naming throughout, so `go=python` is the whole
+        way back.
+
+        A run whose map starts empty plans the files it parses, as a fresh
+        index does. One whose map holds names already, a sync that seeded
+        it from the graph or a reused updater's run, plans every walked file
+        that claims a module, one it cannot read included, as that file
+        keeps its subtree and its name (#2232), so each file it parses gets
+        a fresh index's name; Python's naming beside it names that file
+        against the names the files it leaves alone hold, and a difference
+        between the two is an incremental run naming a file otherwise than a
+        fresh index would, which `_compare_module_plan` reports. A
+        single-file run walks its target alone, so the Go engine reads no
+        index for it either (`_go_on_the_engine`), and keeps Python's
+        naming, as `reingest` does.
+
+        The plan is made before any file is parsed, so each notebook the
+        run parses is read here to tell whether it claims a module
+        (`_notebook_claims_module`); one it leaves alone claims one when the
+        map holds one for it, which the graph does only for a notebook its
+        last parse read as Python.
         """
-        if not (modules_fresh and completed) or not engine_frame.modules_compared():
-            return
+        if not (self.rust_languages and parsed) or self._single_file is not None:
+            return None
+        read = {key: data for _path, key, _new, data in parsed}
+        files = [(path, key) for path, key, _new, _data in parsed]
+        kept: set[str] = set()
+        if not modules_fresh:
+            walked = {key for _path, key in eligible_files}
+            files = [
+                *((path, key) for path, key in files if key not in walked),
+                *eligible_files,
+            ]
+            kept = {
+                cached_relative_path(path, self.repo_path).as_posix()
+                for path in self.factory.definition_processor.module_qn_to_file_path.values()
+                if is_notebook_path(path)
+            }
+
+        def claims_notebook(path: Path, key: str) -> bool:
+            if key in read:
+                return self._notebook_claims_module(path, read[key])
+            return key in kept
+
+        return engine_frame.module_plan_for_run(
+            self.repo_path,
+            self.project_name,
+            self._module_claims(eligible_files, files, claims_notebook),
+            self.exclude_paths,
+            self.unignore_paths,
+            None if modules_fresh else read.keys(),
+        )
+
+    def _notebook_claims_module(self, filepath: Path, data: bytes) -> bool:
+        """Whether pass 2 will parse the notebook at `filepath`, read as
+        `data`, as Python, and so name a module for it: what the notebook
+        reader makes of it, which `_process_notebook` takes from here rather
+        than reading the notebook again."""
+        if cs.SupportedLanguage.PYTHON not in self.parsers:
+            return False
+        notebook = read_notebook(data)
+        self._notebooks_read[filepath] = (data, notebook)
+        return not isinstance(notebook, NotebookSkipped)
+
+    @contextmanager
+    def _modules_named_by(
+        self, plan: engine_frame.ModulePlan | None
+    ) -> Generator[None]:
+        """Pass 2 inside the block names its modules by `plan`, or by
+        Python's naming alone when it is None, and every later parse by
+        Python's naming again, however the block ends."""
+        definitions = self.factory.definition_processor
+        definitions.module_plan = plan
+        try:
+            yield
+        finally:
+            definitions.module_plan = None
+            self._notebooks_read.clear()
+
+    def _module_claims(
+        self,
+        eligible_files: list[tuple[Path, str]],
+        files: Sequence[tuple[Path, str]],
+        claims_notebook: Callable[[Path, str], bool],
+    ) -> list[engine_frame.ModuleClaim]:
+        """The files of `files` that claim a module name, as the frame's
+        summaries carry them: each one `_route` sends to a tree-sitter
+        grammar, and each notebook the notebook reader takes as Python
+        (`claims_notebook`, given its path and its path from the root),
+        which only reading it tells, each at its place in the order the run
+        parses them: the walk's, after any file outside it, as a single-file
+        run parses the files it queued beside its target first."""
         planned = {key: index for index, (_path, key) in enumerate(eligible_files)}
-        outside = [key for _fp, key, _new, _b in parsed if key not in planned]
+        outside = [key for _path, key in files if key not in planned]
         order = {key: index for index, key in enumerate(outside)}
         order.update((key, len(outside) + index) for key, index in planned.items())
-        notebooks = {
-            path for path, _language in self._parsed_files if is_notebook_path(path)
-        }
         claims: list[engine_frame.ModuleClaim] = []
-        for filepath, key, _new, _bytes in parsed:
+        for filepath, key in files:
             index = order[key]
             match self._route(filepath):
                 case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                     language is not None
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
-                case FileRoute(tier=cs.FileTier.NOTEBOOK) if filepath in notebooks:
+                case FileRoute(tier=cs.FileTier.NOTEBOOK) if claims_notebook(
+                    filepath, key
+                ):
                     claims.append(
                         engine_frame.ModuleClaim(
                             index, key, cs.SupportedLanguage.PYTHON
                         )
                     )
+        return claims
+
+    def _compare_module_plan(
+        self,
+        eligible_files: list[tuple[Path, str]],
+        parsed: Sequence[tuple[Path, str, bool, bytes]],
+        plan: engine_frame.ModulePlan | None,
+        *,
+        modules_fresh: bool,
+        completed: bool,
+    ) -> None:
+        """Compare the frame's module-name plan with the names pass 2 just
+        gave `parsed` (engine_frame.py), when they are compared.
+
+        A run that named its modules by the plan (`plan`) compares the
+        plan's names for the files it parsed with the names Python's naming
+        gave them beside it, a sync's too. A run with no plan compares only
+        when its map started empty (`modules_fresh`): the plan for the files
+        whose names fill the map (`_module_claims`, with the notebooks pass
+        2 took as Python) with the map, which is Python's; a map that held
+        names already holds some no file of the run claimed. A run in which
+        a file failed, or one pass 2 named nothing for because the Go engine
+        could not read it (`completed`), is not compared.
+        """
+        if not completed:
+            return
+        if plan is not None:
+            claims, python = plan.claims, plan.python
+        elif modules_fresh and engine_frame.modules_compared():
+            notebooks = {
+                path for path, _language in self._parsed_files if is_notebook_path(path)
+            }
+            claims = self._module_claims(
+                eligible_files,
+                [(path, key) for path, key, _new, _data in parsed],
+                lambda path, _key: path in notebooks,
+            )
+            python = self.factory.definition_processor.module_qn_to_file_path
+        else:
+            return
         engine_frame.modules_for_run(
             self.repo_path,
             self.project_name,
             claims,
             self.exclude_paths,
             self.unignore_paths,
-            self.factory.definition_processor.module_qn_to_file_path,
+            python,
+            plan,
         )
 
     def _flux_siblings(
@@ -11469,12 +11678,10 @@ class GraphUpdater:
         return True
 
     def _go_unread_ahead(self) -> set[str]:
-        """The Go files the run re-parses that the engine could not read
-        ahead of pass 2, by their path from the root: their places in pass 2
-        registered nothing and the engine wrote no rows for them."""
-        if self._go_slots is None:
-            return set()
-        return {key for key, found in self._go_slots.items() if found is None}
+        """The Go files the run re-parses that the engine holds no read of
+        from ahead of pass 2, by their path from the root: their places in
+        pass 2 registered nothing and the engine wrote no rows for them."""
+        return set(self._go_unregistered)
 
     def _register_go_slot(self, filepath: Path, key: str | None) -> bool:
         """Register a Go file at its place in pass 2 from what the engine read
@@ -11486,6 +11693,7 @@ class GraphUpdater:
         read."""
         definitions = None if self._go_slots is None else self._go_slots.get(key or "")
         if definitions is None:
+            self._go_unregistered.add(key or "")
             return False
         dp = self.factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
@@ -11505,17 +11713,24 @@ class GraphUpdater:
         return True
 
     def _read_go_ahead(
-        self, walked: Sequence[tuple[Path, str]], reparsed: Collection[str]
+        self,
+        walked: Sequence[tuple[Path, str]],
+        reparsed: Collection[str],
+        committed: Mapping[str, str],
     ) -> None:
         """Read the run's Go files on the engine before pass 2, where Go's
         index, rows and facts are all the engine's (`_go_facts_on_the_engine`):
         pass 2 then reads no Go file, and registers each one it re-parses from
         this read at its place in the walk (`_register_go_slot`). The fold at
         stage 6 takes the same read, so the run reads each Go file once. On
-        any other run, nothing: pass 2 reads Go."""
+        any other run, nothing: pass 2 reads Go. `committed` is the hash
+        cache the run commits, by path from the root, which the engine's read
+        of each file the run leaves alone is held against."""
         self._go_read = None
         self._go_read_rows = []
         self._go_slots = None
+        self._go_committed = committed
+        self._go_unregistered = set()
         if not self._go_facts_on_the_engine():
             return
         go_files = [
@@ -11650,8 +11865,12 @@ class GraphUpdater:
         """
         if cs.SupportedLanguage.PYTHON not in self.parsers:
             return
-        notebook = read_notebook(
-            _read_bytes(filepath) if file_bytes is None else file_bytes
+        data = _read_bytes(filepath) if file_bytes is None else file_bytes
+        # Read already, on a run whose module-name plan had to know whether
+        # it claims a module (`_notebook_claims_module`).
+        read = self._notebooks_read.pop(filepath, None)
+        notebook = (
+            read[1] if read is not None and read[0] == data else read_notebook(data)
         )
         rel = cached_relative_path(filepath, self.repo_path).as_posix()
         if isinstance(notebook, NotebookSkipped):
@@ -11922,31 +12141,32 @@ class GraphUpdater:
             found, self.factory.import_processor.unresolved_references, self._sink
         )
         self._mark_unreadable_for_retry(found.unreadable)
+        # Read again as other bytes than its index was read from, a file's
+        # calls are no edges of the graph's: the engine kept neither its rows
+        # nor what it passes the callable flow, and the next run reads it
+        # again.
+        self._note_go_reads_apart(found.apart)
         if io:
-            self._walk_go_io_on_the_engine(found, by_key, held)
+            self._walk_go_io_on_the_engine(found, by_key)
 
     def _walk_go_io_on_the_engine(
-        self,
-        found: GoCallParts,
-        by_key: Mapping[str, Path],
-        held: engine_frame.GoIndexHandle,
+        self, found: GoCallParts, by_key: Mapping[str, Path]
     ) -> None:
         """The I/O group's walks over the Go files the Rust engine walked:
         each caller it listed, in the file's tree, with Go's facts of it read
         from the engine (engine_io_view.py). Pass 2 parsed no Go file, so the
         tree is read from disk here, and taken only from the bytes the
-        engine read: a file read apart from those, one that cannot be read,
-        and one whose tree holds no node for a caller the engine listed are
-        left without their I/O edges, and the next run reads them again."""
+        engine's call pass read: a file read apart from those, one that
+        cannot be read, and one whose tree holds no node for a caller the
+        engine listed are left without their I/O edges, and the next run
+        reads them again."""
         call_processor = self.factory.call_processor
-        walked = [file for file in found.files if file.callers]
-        digests = go_engine.go_read_digests(held, [file.path for file in walked])
         retry: list[str] = []
-        for file in walked:
+        for file in found.files:
+            if not file.callers:
+                continue
             path = by_key.get(file.path)
-            root_node = (
-                None if path is None else self._go_tree(path, digests.get(file.path))
-            )
+            root_node = None if path is None else self._go_tree(path, file.digest)
             if path is None or root_node is None:
                 retry.append(file.path)
                 continue
@@ -13374,8 +13594,11 @@ class GraphUpdater:
                 key=lambda item: walk_position(item[0]),
             )
         )
+        if walked is not None:
+            walked = _with_unwalked_go_files(walked, reparse)
+            self._go_engine_files = walked
         # Before anything is deleted, as a run reads them.
-        self._read_go_ahead(walked or (), reparse.keys())
+        self._read_go_ahead(walked or (), reparse.keys(), hashes)
         # Build the File rows for every file about to re-parse BEFORE deleting
         # stale subtrees, matching the batch path so a failure here leaves the
         # existing subtrees and inbound edges intact (#3766).
@@ -13432,6 +13655,8 @@ class GraphUpdater:
         # skip the post-passes entirely -- so an unflushed queue here is lost
         # for good rather than retried (raised by CodeRabbit on #1852).
         self.ingestor.flush_all()
+        # A Go file the engine holds no read of wrote no rows: not current.
+        self._mark_unreadable_for_retry(sorted(self._go_unread_ahead()))
         self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)
 
         report = ReingestReport(

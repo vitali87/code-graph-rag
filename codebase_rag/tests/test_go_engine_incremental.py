@@ -45,10 +45,10 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.go_frontend import go_frontend_available
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
 from codebase_rag.types_defs import GoCallParts, ReingestReport, ResultRow
@@ -77,6 +77,9 @@ _CALLER = (
     "func Q() int {\n\tt := p.New()\n\treturn t.N() + p.Use(t)\n}\n"
 )
 _PACKAGE = {"p/t.go": _TYPE, "p/m.go": _METHODS, "p/i.go": _IFACE, "q/q.go": _CALLER}
+_CALLBACK_CALLER = (
+    'package q\n\nimport "example.com/m/p"\n\nfunc Use() { p.Apply(p.A) }\n'
+)
 # A package no edit reaches, whose files a sync does not re-parse; its type
 # implements `p.I` until an edit gives `I` a method it lacks.
 _UNTOUCHED = {
@@ -348,6 +351,17 @@ SYNC_CORNERS: dict[str, Corner] = {
             "d/d.go": "package d\n\nfunc Base() int { return 0 }\n",
         },
         {"d/d.go": "package d\n\n// edited\nfunc Base() int { return 0 }\n"},
+    ),
+    # `q.Use` passes `p.A` to `p.Apply`, which invokes it: the callback edge
+    # from Apply to A is p's, at Apply's call of `f`. A sync re-parses q
+    # alone, so p keeps that edge as its last walk wrote it, and the engine
+    # writes no second one without a site beside it (#3975).
+    "callback_into_another_package": (
+        {
+            "p/p.go": "package p\n\nfunc Apply(f func()) { f() }\n\nfunc A() {}\n",
+            "q/q.go": _CALLBACK_CALLER,
+        },
+        {"q/q.go": _CALLBACK_CALLER.replace("func Use", "// edited\nfunc Use")},
     ),
     "held_name": (
         {
@@ -638,8 +652,7 @@ class TestASyncIsPythons:
     def test_with_the_type_checker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        if shutil.which("go") is None or not go_frontend_available():
-            pytest.skip("go toolchain not available")
+        needs_go_type_checker()
         monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
         files, edit = SYNC_CORNERS["new_file"]
         repo = _repo(tmp_path / "repo", files)
@@ -778,14 +791,15 @@ def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> Non
         updater: GraphUpdater,
         walked: Sequence[tuple[Path, str]],
         reparsed: Collection[str],
+        committed: Mapping[str, str],
     ) -> None:
         if taken or not updater._go_facts_on_the_engine():
-            real(updater, walked, reparsed)
+            real(updater, walked, reparsed, committed)
             return
         taken.append(path)
         path.unlink()
         try:
-            real(updater, walked, reparsed)
+            real(updater, walked, reparsed, committed)
         finally:
             path.write_bytes(text)
 
@@ -864,6 +878,33 @@ class TestAFileOutOfReachAfterItsParse:
             )
         )
         assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+
+    def test_a_reingest_of_a_go_file_the_walk_cannot_list_writes_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A re-ingest takes a file by the path it is named by, which a folder
+        # the walk cannot list hides from the walk. The engine reads and
+        # claims it all the same, at its place in the walk's order, so its
+        # rows are written, and the graph is a fresh index's.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        _write(repo, edit)
+        own_state = tmp_path / "rust" / "state"
+        real = GraphUpdater._walked_files
+
+        def unlisted(updater: GraphUpdater) -> list[tuple[Path, str]]:
+            walked = real(updater)
+            if updater._state_dir != own_state:
+                return walked
+            return [(path, key) for path, key in walked if key != "p/m.go"]
+
+        with monkeypatch.context() as hidden:
+            hidden.setattr(GraphUpdater, "_walked_files", unlisted)
+            report = rust.reingest(["p/m.go"], [])
+
+        assert "p/m.go" in report.reparsed
+        _assert_fresh(rust, tmp_path / "fresh")
 
     def test_an_unchanged_caller_of_a_file_it_drops_is_marked_too(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

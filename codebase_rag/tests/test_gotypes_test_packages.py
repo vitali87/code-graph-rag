@@ -26,9 +26,11 @@ from loguru import logger
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
 from codebase_rag import logs as ls
-from codebase_rag.parsers.go_frontend import GoCallSite, run_go_frontend
+from codebase_rag.go_type_checker import engine_go_run
+from codebase_rag.parsers.go_frontend import GoCallSite
 from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.tests.conftest import get_relationships, run_updater
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
 # The tests that run the real go/types helper share its build, and the
 # fingerprint's tool and grammar versions are read once (conftest).
@@ -192,10 +194,10 @@ def _target(file: str, source: str, needle: str, name: str) -> GoCallSite:
 
 
 def test_test_files_get_compiler_facts(tmp_path: Path) -> None:
-    _helper()
+    needs_go_type_checker()
     root = _issue_repo(tmp_path)
 
-    facts = run_go_frontend(root)
+    facts, _events = engine_go_run(root)
 
     new_router = _target("gotest/router.go", ROUTER, "NewRouter()", "NewRouter")
     get = _target("gotest/router.go", ROUTER, "Get(p string)", "Get")
@@ -228,7 +230,7 @@ def test_test_files_get_compiler_facts(tmp_path: Path) -> None:
 def test_the_facts_log_counts_the_test_files(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _helper()
+    needs_go_type_checker()
     root = _issue_repo(temp_repo)
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     messages: list[str] = []
@@ -245,7 +247,7 @@ def test_the_facts_log_counts_the_test_files(
 def test_test_file_calls_bind_through_the_facts(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _helper()
+    needs_go_type_checker()
     root = _issue_repo(temp_repo)
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     ingestor = MagicMock()
@@ -526,7 +528,7 @@ def test_a_test_type_implements_edge_reaches_the_graph(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The package sits below the module root, as in `_issue_repo`.
-    _helper()
+    needs_go_type_checker()
     root = _write(
         temp_repo / "proj",
         {
@@ -579,7 +581,7 @@ DOTTED_FILES = {
 def test_calls_into_files_with_dotted_stems_are_exact_with_go_types(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _helper()
+    needs_go_type_checker()
     root = _write(temp_repo / "proj", DOTTED_FILES)
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     ingestor = MagicMock()

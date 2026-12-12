@@ -51,6 +51,7 @@ from codebase_rag.tests.test_go_engine_incremental import (
 )
 from codebase_rag.tests.test_go_engine_index import CORNERS, _embedded_graph, _write
 from codebase_rag.types_defs import (
+    GoCallParts,
     GoDefinitionLink,
     GoDefinitionRow,
     GoDefinitionRows,
@@ -574,9 +575,10 @@ class TestTheRunWritesTheEnginesRows:
             updater: GraphUpdater,
             walked: Sequence[tuple[Path, str]],
             reparsed: Iterable[str],
+            committed: Mapping[str, str],
         ) -> None:
             _edited(repo, edit)
-            real(updater, walked, set(reparsed))
+            real(updater, walked, set(reparsed), committed)
 
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
@@ -623,9 +625,10 @@ class TestTheRunWritesTheEnginesRows:
             updater: GraphUpdater,
             walked: Sequence[tuple[Path, str]],
             reparsed: Iterable[str],
+            committed: Mapping[str, str],
         ) -> None:
             _edited(repo, {"p/p.go": gained})
-            real(updater, walked, set(reparsed))
+            real(updater, walked, set(reparsed), committed)
 
         with ExitStack() as held_open:
             rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
@@ -677,15 +680,16 @@ class TestTheRunWritesTheEnginesRows:
             updater: GraphUpdater,
             walked: Sequence[tuple[Path, str]],
             reparsed: Iterable[str],
+            committed: Mapping[str, str],
         ) -> None:
             # Only this test's own run: `--engine-mode both` syncs its scratch
             # graphs too, which read what is there.
             if updater._state_dir != own_state:
-                real(updater, walked, set(reparsed))
+                real(updater, walked, set(reparsed), committed)
                 return
             _edited(repo, {"p/p.go": "package p\n\n// touched\nfunc Old() {}\n"})
             try:
-                real(updater, walked, set(reparsed))
+                real(updater, walked, set(reparsed), committed)
             finally:
                 _edited(repo, {"p/p.go": touched})
 
@@ -710,6 +714,203 @@ class TestTheRunWritesTheEnginesRows:
             "ACCEPTS" in line and f"{_PROJECT}.p.p.Helper" in line
             for line in rust.graph
         )
+
+    def test_a_file_the_run_leaves_alone_edited_before_the_engines_read_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The engine reads every Go file for its index, those the run leaves
+        # alone too. p/u.go loses `Helper` while the engine reads it and has
+        # it back after, so q/q.go, which the run re-parses, resolves its
+        # call against a file the graph does not hold: the run marks p/u.go
+        # and what it re-parsed, and the next sync binds the call as a fresh
+        # index does.
+        helper = "package p\n\nfunc Helper() {}\n"
+        caller = 'package q\n\nimport "example.com/m/p"\n\nfunc Use() { p.Helper() }\n'
+        repo = _repo(tmp_path / "repo", {"p/u.go": helper, "q/q.go": caller})
+        real = GraphUpdater._read_go_ahead
+        own_state = tmp_path / "rust" / "state"
+
+        def gone_meanwhile(
+            updater: GraphUpdater,
+            walked: Sequence[tuple[Path, str]],
+            reparsed: Iterable[str],
+            committed: Mapping[str, str],
+        ) -> None:
+            # Only this test's own run: `--engine-mode both` syncs its
+            # scratch graphs too, which read what is there.
+            if updater._state_dir != own_state:
+                real(updater, walked, set(reparsed), committed)
+                return
+            _edited(repo, {"p/u.go": "package p\n\nfunc Other() {}\n"})
+            try:
+                real(updater, walked, set(reparsed), committed)
+            finally:
+                _edited(repo, {"p/u.go": helper})
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            _edited(repo, {"q/q.go": caller.replace("func Use", "// q\nfunc Use")})
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_read_go_ahead", gone_meanwhile)
+                rust.run()
+            hashes = json.loads(
+                (own_state / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["p/u.go"] == cs.HASH_CACHE_UNREADABLE
+            assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+        assert any(
+            "CALLS" in line and f"{_PROJECT}.p.u.Helper" in line for line in rust.graph
+        )
+
+    def test_calls_walked_in_bytes_the_index_was_not_read_from_are_not_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Stage 7 reads q/q.go again, while an edit makes `Use` call `Other`
+        # instead of `Helper`, put back before the next sync. The calls of
+        # bytes other than the index's are not the graph's: the run writes
+        # none of the file's, marks it, and the next sync writes the calls a
+        # fresh index does.
+        caller = 'package q\n\nimport "example.com/m/p"\n\nfunc Use() { p.Helper() }\n'
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/p.go": "package p\n\nfunc Helper() {}\n\nfunc Other() {}\n",
+                "q/q.go": caller,
+            },
+        )
+        own_state = tmp_path / "rust" / "state"
+        real_stage = GraphUpdater._run_go_calls_on_the_engine
+        real_calls = go_engine.go_calls
+        racing_now: list[bool] = []
+
+        def own_stage(updater: GraphUpdater, paths: list[Path]) -> None:
+            racing_now[:] = [updater._state_dir == own_state]
+            try:
+                real_stage(updater, paths)
+            finally:
+                racing_now[:] = []
+
+        def edited_meanwhile(
+            held: engine_frame.GoIndexHandle,
+            paths: Sequence[str],
+            facts: go_engine.GoCallFacts,
+            io: bool = False,
+        ) -> GoCallParts:
+            if not any(racing_now):
+                return real_calls(held, paths, facts, io=io)
+            _edited(repo, {"q/q.go": caller.replace("p.Helper()", "p.Other()")})
+            try:
+                return real_calls(held, paths, facts, io=io)
+            finally:
+                _edited(repo, {"q/q.go": caller})
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            caller = caller.replace("func Use", "// q\nfunc Use")
+            _edited(repo, {"q/q.go": caller})
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_run_go_calls_on_the_engine", own_stage)
+                racing.setattr(go_engine, "go_calls", edited_meanwhile)
+                rust.run()
+            assert not any(
+                f"{_PROJECT}.p.p.Other" in line and "CALLS" in line
+                for line in rust.graph
+            )
+            hashes = json.loads(
+                (own_state / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+            rust.run()
+
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
+        assert any(
+            "CALLS" in line and f"{_PROJECT}.p.p.Helper" in line for line in rust.graph
+        )
+
+    def test_a_callback_passed_in_bytes_the_index_was_not_read_from_is_not_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # q.Use passes `p.A` to `p.Apply`, which calls it: a callback edge
+        # from Apply to A. Stage 7 reads q/q.go while an edit passes `p.B`
+        # instead, put back before the next sync. The engine leaves that read
+        # out of its rows and of the callable flow's finalize alike, so no
+        # edge from Apply to B is written, which re-parsing q would not take
+        # away, both its ends being p's, and the edge to A stays. The next
+        # sync reads q again and leaves what a fresh index does.
+        caller = (
+            'package q\n\nimport "example.com/m/p"\n\nfunc Use() { p.Apply(p.A) }\n'
+        )
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "p/p.go": (
+                    "package p\n\nfunc Apply(f func()) { f() }\n\n"
+                    "func A() {}\n\nfunc B() {}\n"
+                ),
+                "q/q.go": caller,
+            },
+        )
+        own_state = tmp_path / "rust" / "state"
+        real_stage = GraphUpdater._run_go_calls_on_the_engine
+        real_calls = go_engine.go_calls
+        racing_now: list[bool] = []
+
+        def own_stage(updater: GraphUpdater, paths: list[Path]) -> None:
+            racing_now[:] = [updater._state_dir == own_state]
+            try:
+                real_stage(updater, paths)
+            finally:
+                racing_now[:] = []
+
+        def edited_meanwhile(
+            held: engine_frame.GoIndexHandle,
+            paths: Sequence[str],
+            facts: go_engine.GoCallFacts,
+            io: bool = False,
+        ) -> GoCallParts:
+            if not any(racing_now):
+                return real_calls(held, paths, facts, io=io)
+            _edited(repo, {"q/q.go": caller.replace("p.A)", "p.B)")})
+            try:
+                return real_calls(held, paths, facts, io=io)
+            finally:
+                _edited(repo, {"q/q.go": caller})
+
+        def edge(graph: list[str], start: str, end: str) -> bool:
+            return any(
+                f'"{_PROJECT}.p.p.{start}"' in line
+                and f'"{_PROJECT}.p.p.{end}"' in line
+                for line in graph
+                if line.startswith("E\t")
+            )
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert edge(rust.graph, "Apply", "A")
+            caller = caller.replace("func Use", "// q\nfunc Use")
+            _edited(repo, {"q/q.go": caller})
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_run_go_calls_on_the_engine", own_stage)
+                racing.setattr(go_engine, "go_calls", edited_meanwhile)
+                rust.run()
+            assert edge(rust.graph, "Apply", "A")
+            assert not edge(rust.graph, "Apply", "B")
+
+            rust.run()
+
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            _assert_same(python.graph, rust.graph, "graph")
 
     def test_the_engines_definitions_must_be_those_pass_2_wrote(
         self,
@@ -822,6 +1023,107 @@ class TestTheRunWritesTheEnginesRows:
         assert any(f'"{_PROJECT}.p.i.I"' in line for line in graph)
         assert any("DEFINES" in line and f"{_PROJECT}.p.i.I" in line for line in graph)
         assert not any(f'"{_PROJECT}.p.t.T"' in line for line in graph)
+
+    def test_a_run_stopped_before_its_go_rows_are_written_writes_them_on_its_way_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Stopped at stage 6 between taking the Go files whose rows are due
+        # and writing them, as by Ctrl+C, the run still holds them, and writes
+        # them on its way out.
+        repo = _repo(tmp_path / "repo", _EDITED)
+        parsers, queries = load_parsers()
+        real = GraphUpdater._write_engine_go_rows
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            )
+            stopped: list[bool] = []
+
+            def stopped_once(
+                self: GraphUpdater,
+                found: Sequence[GoDefinitionRows],
+                props: Mapping[str, GoFileProps],
+                held: engine_frame.GoIndexHandle,
+                facts: bool,
+            ) -> None:
+                if self is updater and not stopped:
+                    stopped.append(True)
+                    raise _Stopped
+                real(self, found, props, held, facts)
+
+            monkeypatch.setattr(GraphUpdater, "_write_engine_go_rows", stopped_once)
+            with pytest.raises(_Stopped):
+                updater.run(force=True)
+            ingestor.flush_all()
+            graph = canonical(
+                json.loads(json.dumps(ingestor.export_graph_to_dict())), repo
+            )
+
+        assert stopped
+        for name in ("p.t.New", "p.t.T", "p.i.I", "q.q.Q"):
+            assert any(f'"{_PROJECT}.{name}"' in line for line in graph), name
+
+    def test_a_fold_stopped_before_its_index_is_held_is_made_again_from_the_same_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Stopped as the fold hands its index back, as by Ctrl+C, the run
+        # folds again on its way out from the read pass 2 registered the Go
+        # files from, not from what is on disk by then: p/i.go, gone since,
+        # keeps its rows.
+        repo = _repo(tmp_path / "repo", _EDITED)
+        parsers, queries = load_parsers()
+        real_hand_back = GraphUpdater._hand_back_go_index
+        real_fold = go_engine.go_index
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+                index_engine=parse_index_engine(f"{L.GO}=rust"),
+            )
+            ours: list[bool] = []
+            stopped: list[bool] = []
+
+            def own_hand_back(self: GraphUpdater) -> None:
+                ours[:] = [self is updater]
+                try:
+                    real_hand_back(self)
+                finally:
+                    ours[:] = []
+
+            def stopped_once(
+                *args: object, **kwargs: object
+            ) -> go_engine.GoEngineIndex:
+                found = real_fold(*args, **kwargs)
+                if any(ours) and not stopped:
+                    stopped.append(True)
+                    (repo / "p" / "i.go").unlink()
+                    raise _Stopped
+                return found
+
+            monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", own_hand_back)
+            monkeypatch.setattr(go_engine, "go_index", stopped_once)
+            with pytest.raises(_Stopped):
+                updater.run(force=True)
+            ingestor.flush_all()
+            graph = canonical(
+                json.loads(json.dumps(ingestor.export_graph_to_dict())), repo
+            )
+
+        assert stopped
+        assert any(f'"{_PROJECT}.p.i.I"' in line for line in graph)
+        assert any("DEFINES" in line and f"{_PROJECT}.p.i.I" in line for line in graph)
 
     def test_a_failing_release_on_the_way_out_skips_no_later_step(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1008,6 +1310,55 @@ class TestTheGate:
             ("CALLS", "m.T.M"),
             ("DEFINES_METHOD", "m.T.M"),
         ]
+
+    def test_a_write_that_raises_stops_none_of_the_other_files(self) -> None:
+        # The store refuses a.go's function: b.go's rows, whose old subtree
+        # is gone already, are written all the same, and so are a.go's
+        # module and edges, as pass 2 went on to its next file. The first
+        # error is raised once every row was tried.
+        class Refusing(_Calls):
+            def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+                if properties[cs.KEY_QUALIFIED_NAME] == "m.a.F":
+                    raise RuntimeError("store refused")
+                super().ensure_node_batch(label, properties)
+
+        def rows(name: str) -> GoDefinitionRows:
+            module = ("Module", cs.KEY_QUALIFIED_NAME, f"m.{name}")
+            function = ("Function", cs.KEY_QUALIFIED_NAME, f"m.{name}.F")
+            return GoDefinitionRows(
+                f"{name}.go",
+                [
+                    GoDefinitionRow(
+                        cs.NodeLabel.MODULE,
+                        f"m.{name}",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}"},
+                    ),
+                    GoDefinitionRow(
+                        cs.NodeLabel.FUNCTION,
+                        f"m.{name}.F",
+                        {cs.KEY_QUALIFIED_NAME: f"m.{name}.F"},
+                    ),
+                ],
+                [GoDefinitionLink(module, cs.RelationshipType.DEFINES, function)],
+                "digest",
+            )
+
+        sink = Refusing()
+        released: list[frozenset[tuple[str, str]]] = []
+
+        with pytest.raises(RuntimeError, match="store refused"):
+            go_engine.write_definition_rows(
+                [rows("a"), rows("b")], {}, sink, then=released.append
+            )
+
+        assert sink.rows == [
+            ("Module", "m.a"),
+            ("Module", "m.b"),
+            ("Function", "m.b.F"),
+            ("DEFINES", "m.a.F"),
+            ("DEFINES", "m.b.F"),
+        ]
+        assert released == [frozenset({(cs.NodeLabel.FUNCTION, "m.b.F")})]
 
     def test_what_python_still_writes_is_written_before_the_engines_edges(
         self,
