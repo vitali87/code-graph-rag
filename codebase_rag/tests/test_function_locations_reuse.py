@@ -204,3 +204,37 @@ def test_update_rejects_a_malformed_pair_without_writing() -> None:
     with pytest.raises(ValueError):
         locations.update([(("m", 2, 0), location), (("m", 3, 0),)])
     assert len(locations) == 0
+
+
+def _scanned_ownership(locations: dict, touched: set[str]) -> tuple[set[str], set[str]]:
+    owned = {loc.qualified_name for key, loc in locations.items() if key[0] in touched}
+    foreign = {
+        loc.qualified_name for key, loc in locations.items() if key[0] not in touched
+    }
+    return owned, foreign
+
+
+def test_the_ownership_indexes_answer_as_reading_every_span() -> None:
+    # A re-parsed file's sweep asks which qns its modules' spans record, and
+    # whether another module records a qn, off the map's indexes rather than
+    # reading every span for each file (issue #3781); a record replaced in
+    # place or dropped with its module leaves both.
+    from codebase_rag.types_defs import FunctionLocation, FunctionLocations
+
+    def method(qn: str) -> FunctionLocation:
+        return FunctionLocation(label="Method", qualified_name=qn, container_qn=None)
+
+    locations = FunctionLocations()
+    locations[("m", 1, 0)] = method("p.T.a")
+    locations[("m", 2, 0)] = method("p.T.b")
+    locations[("n", 1, 0)] = method("p.T.b")
+    locations[("n", 2, 0)] = method("p.U.c")
+    locations.setdefault(("o", 1, 0), method("p.T.a"))
+    locations[("m", 2, 0)] = method("p.T.renamed")
+    locations.drop_module("o")
+    qns = {"p.T.a", "p.T.b", "p.T.renamed", "p.U.c", "p.none"}
+
+    for touched in ({"m"}, {"n"}, {"m", "n"}, {"o"}, set()):
+        owned, foreign = _scanned_ownership(locations, touched)
+        assert locations.recorded_by(touched) == owned
+        assert {qn for qn in qns if locations.recorded_outside(qn, touched)} == foreign

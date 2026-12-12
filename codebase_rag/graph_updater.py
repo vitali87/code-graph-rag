@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import (
     Callable,
     Collection,
+    Container,
     Generator,
     Iterable,
     Mapping,
@@ -1916,6 +1917,42 @@ def _prefix_test(module_qn_prefixes: Collection[str]) -> Callable[[str], bool]:
     exact = frozenset(module_qn_prefixes)
     dotted = tuple(f"{prefix}{cs.SEPARATOR_DOT}" for prefix in exact)
     return lambda qn: qn in exact or qn.startswith(dotted)
+
+
+class _ForeignQns:
+    """The qns a re-parsed file's sweep leaves to others: each a span of a
+    module it does not touch records, read off the span map's index when
+    asked, and those a frontend registered for another file."""
+
+    __slots__ = ("_locations", "_touched", "_frontend")
+
+    def __init__(
+        self,
+        locations: FunctionLocations,
+        touched: Collection[str],
+        frontend: Collection[str],
+    ) -> None:
+        self._locations = locations
+        self._touched = touched
+        self._frontend = frontend
+
+    def __contains__(self, qualified_name: object) -> bool:
+        return qualified_name in self._frontend or (
+            isinstance(qualified_name, str)
+            and self._locations.recorded_outside(qualified_name, self._touched)
+        )
+
+
+def _scanned_span_ownership(
+    locations: Mapping[FunctionSpanKey, FunctionLocation], touched: Collection[str]
+) -> tuple[set[str], set[str]]:
+    """The qns the spans of `touched` modules record, and those the others'
+    do, read from every span: a map with no index of its own."""
+    owned: set[str] = set()
+    foreign: set[str] = set()
+    for (module, _line, _col), location in locations.items():
+        (owned if module in touched else foreign).add(location.qualified_name)
+    return owned, foreign
 
 
 def _module_qns_at(module_map: Mapping[str, Path], path: Path) -> set[str]:
@@ -8675,7 +8712,7 @@ class GraphUpdater:
         module_qn_prefixes: set[str],
         relative_path: Path,
         frontend_current: bool,
-    ) -> tuple[set[str], set[str]]:
+    ) -> tuple[set[str], Container[str]]:
         """The qns this file's span records own, and those another file owns."""
         # Ownership guard for the prefix sweep: another file's inline-mod
         # chain can share this file's qn prefix (the #1017 shape), and a
@@ -8695,7 +8732,6 @@ class GraphUpdater:
         # has to fall back with it, or the two disagree about which modules
         # this event touches.
         touched_modules = module_qn_prefixes
-        foreign_qns = set()
         # The mirror of foreign_qns, and the reason the prefix sweep is not
         # sufficient on its own: a definition's qn does not have to sit under
         # the qn of the file that registered it. A Go method is keyed by its
@@ -8705,22 +8741,14 @@ class GraphUpdater:
         # cleanup and the re-parse registered a second Method beside it as
         # `...T.M@3` (issue #1659). The span records already name the
         # registering module, which is exactly the ownership this needs.
-        owned_qns = set()
-        for (
-            span_module,
-            _line,
-            _col,
-        ), location in self.factory.definition_processor.function_locations.items():
-            if span_module in touched_modules:
-                owned_qns.add(location.qualified_name)
-            else:
-                foreign_qns.add(location.qualified_name)
+        locations = self.factory.definition_processor.function_locations
+        touched_rel = relative_path.as_posix()
         # Frontend registrations (libclang C/C++) have no span records; their
         # ownership is tracked per rel path at registration time.
-        touched_rel = relative_path.as_posix()
+        frontend: set[str] = set()
         for owner_rel, owner_qns in self._frontend_owned_qns.items():
             if owner_rel != touched_rel:
-                foreign_qns |= owner_qns
+                frontend |= owner_qns
         if frontend_current:
             # Incremental full run in LIBCLANG mode: the frontend ALREADY
             # re-registered this file's current state before this cleanup,
@@ -8728,15 +8756,22 @@ class GraphUpdater:
             # here would wipe registrations nothing restores (issue #1025
             # review). Watch events keep the default: the frontend does not
             # rerun there, so its stale entries must go.
-            foreign_qns |= self._frontend_owned_qns.get(touched_rel, set())
-        return owned_qns, foreign_qns
+            frontend |= self._frontend_owned_qns.get(touched_rel, set())
+        if isinstance(locations, FunctionLocations):
+            # Read off the map's indexes: the sweep asks of a few qns, where
+            # each file read every span the project recorded (issue #3781).
+            return locations.recorded_by(touched_modules), _ForeignQns(
+                locations, touched_modules, frontend
+            )
+        owned_qns, foreign_qns = _scanned_span_ownership(locations, touched_modules)
+        return owned_qns, foreign_qns | frontend
 
     def _sweep_function_registry(
         self,
         file_path: Path,
         module_qn_prefixes: set[str],
         owned_qns: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
     ) -> set[str]:
         """Deregister the removed file's definitions; the qns removed."""
         qns_to_remove = set()
@@ -8830,7 +8865,7 @@ class GraphUpdater:
         self,
         module_qn_prefixes: set[str],
         owned_qns: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
         qns_to_remove: set[str],
         owned_by_a_surviving_file: Callable[[str], bool],
     ) -> None:
@@ -8864,7 +8899,7 @@ class GraphUpdater:
         self,
         module_qn_prefixes: set[str],
         qns_to_remove: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
     ) -> None:
         """Drop the removed file's Go function return types."""
         # The Go return-type map is keyed by the same function qns and was the
@@ -8889,7 +8924,7 @@ class GraphUpdater:
         module_qn_prefixes: set[str],
         qns_to_remove: set[str],
         owned_qns: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
     ) -> set[str]:
         """Drop the removed file's method return types; its owned natural qns."""
         # `method_return_types` is the same defect for a different map (issue
@@ -8993,7 +9028,7 @@ class GraphUpdater:
         self,
         qns_to_remove: set[str],
         owned_natural: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
         module_qn_prefixes: set[str],
     ) -> None:
         """Drop a removed file's entries from the four remaining C# maps.

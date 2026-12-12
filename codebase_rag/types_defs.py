@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import (
     Awaitable,
     Callable,
+    Collection,
     ItemsView,
     Iterable,
     KeysView,
@@ -1721,10 +1722,43 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     def __init__(self) -> None:
         super().__init__()
         self._by_module: dict[str, set[FunctionSpanKey]] = {}
+        # The keys each qualified name was recorded under: a re-parsed
+        # file's sweep asks of a few qns whether another module records
+        # them, where it read every span the project recorded for each file
+        # (issue #3781).
+        self._by_qn: dict[str, set[FunctionSpanKey]] = {}
 
     def __setitem__(self, key: FunctionSpanKey, value: FunctionLocation) -> None:
+        if (held := self.get(key)) is not None:
+            self._forget_qn(held.qualified_name, key)
         super().__setitem__(key, value)
         self._by_module.setdefault(key[0], set()).add(key)
+        self._by_qn.setdefault(value.qualified_name, set()).add(key)
+
+    def _forget_qn(self, qualified_name: str, key: FunctionSpanKey) -> None:
+        if (keys := self._by_qn.get(qualified_name)) is not None:
+            keys.discard(key)
+            if not keys:
+                del self._by_qn[qualified_name]
+
+    def recorded_by(self, modules: Collection[str]) -> set[str]:
+        """The qns the spans of `modules` record."""
+        return {
+            location.qualified_name
+            for module in modules
+            for key in self._by_module.get(module, ())
+            if (location := self.get(key)) is not None
+        }
+
+    def recorded_outside(self, qualified_name: str, modules: Collection[str]) -> bool:
+        """Whether a span of a module not among `modules` records
+        `qualified_name`."""
+        return any(
+            key[0] not in modules
+            and (location := self.get(key)) is not None
+            and location.qualified_name == qualified_name
+            for key in self._by_qn.get(qualified_name, ())
+        )
 
     def update(
         self,
@@ -1752,7 +1786,8 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
     def drop_module(self, module_qn: str) -> None:
         """Forget every span record a module contributed, before it re-parses."""
         for key in self._by_module.pop(module_qn, ()):
-            super().pop(key, None)
+            if (held := super().pop(key, None)) is not None:
+                self._forget_qn(held.qualified_name, key)
 
 
 class CppClassLookup(NamedTuple):
