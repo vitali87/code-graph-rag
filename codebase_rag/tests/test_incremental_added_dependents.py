@@ -546,33 +546,51 @@ def _embedded_unresolved(path: Path) -> dict[str, list[str]]:
         connection.close()
 
 
+def _reference_unresolved(root: Path, state: Path) -> dict[str, list[str]]:
+    """Each module's list as a fresh index on the eval store writes it, its
+    hashes kept in `state`, apart from the checkout's own."""
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name="proj",
+        skip_embeddings=True,
+        state_dir=state,
+    ).run(force=True)
+    return {
+        str(uid): props[cs.KEY_UNRESOLVED_REFERENCES]
+        for (label, uid), props in store.nodes.items()
+        if label == cs.NodeLabel.MODULE.value
+    }
+
+
 def test_the_embedded_store_holds_each_modules_list_and_clears_it(
     temp_repo: Path,
 ) -> None:
     # Every module's list goes in one statement, its names joined by a
     # character none of them holds and split again, on the store a user's
-    # sync writes.
+    # sync writes: a fresh index, then a sync that empties one module's list
+    # and changes another's. The reference index keeps its hashes apart, so
+    # the sync still finds both files changed.
     root = temp_repo / "proj"
     _materialise(
         root,
         {
-            "a.py": "import gone\n\n\ndef f():\n    return missing() + also()\n",
-            "b.py": "from nowhere import x\n\n\nclass B(Unknown):\n    pass\n",
+            "a.py": "class A(Missing):\n    pass\n",
+            "b.py": "class B(Unknown, Other):\n    pass\n",
             "c.py": "def ok():\n    return 1\n",
         },
     )
     graph = temp_repo / "graph.sqlite"
-    expected: dict[str, list[str]] = {}
-    for force, edit in ((True, None), (False, "def f():\n    return 1\n")):
-        if edit is not None:
-            _add_after_cache(root, "a.py", edit)
-        store = _StatefulIngestor()
-        _index(store, root, cs.SupportedLanguage.PYTHON, force=True)
-        expected = {
-            str(uid): props[cs.KEY_UNRESOLVED_REFERENCES]
-            for (label, uid), props in store.nodes.items()
-            if label == cs.NodeLabel.MODULE.value
-        }
+    parsers, queries = load_parsers()
+    edits = {"a.py": "class A:\n    pass\n", "b.py": "class B(Gone):\n    pass\n"}
+    for force in (True, False):
+        if not force:
+            for rel, text in edits.items():
+                _add_after_cache(root, rel, text)
         with MemgraphIngestor(
             host="unused",
             port=0,
@@ -580,19 +598,21 @@ def test_the_embedded_store_holds_each_modules_list_and_clears_it(
             sqlite_path=str(graph),
         ) as embedded:
             embedded.ensure_constraints()
-            parsers, queries = load_parsers()
-            GraphUpdater(
+            updater = GraphUpdater(
                 embedded,
                 root,
                 parsers,
                 queries,
                 project_name="proj",
                 skip_embeddings=True,
-            ).run(force=force)
+            )
+            updater.run(force=force)
 
+        assert set(edits) <= updater._reparsed_file_keys
+        expected = _reference_unresolved(root, temp_repo / f"reference-{force}")
         assert _embedded_unresolved(graph) == expected
     assert expected["proj.a"] == []
-    assert expected["proj.b"]
+    assert expected["proj.b"] == ["Gone"]
 
 
 @pytest.mark.parametrize(
