@@ -313,6 +313,25 @@ SYNC_CORNERS: dict[str, Corner] = {
         },
         _NOTEBOOK_GO_EDITED,
     ),
+    # c.go re-parses as a caller of the edited d.go and hands positive to
+    # Every, whose file the sync leaves alone: the edge Every holds into
+    # positive comes back as it was, from where Every calls pred.
+    "callback_to_an_unchanged_holder": (
+        {
+            "it/it.go": (
+                "package it\n\nfunc Every(xs []int, pred func(int) bool) bool {\n"
+                "\tfor _, x := range xs {\n\t\tif !pred(x) {\n\t\t\treturn false\n"
+                "\t\t}\n\t}\n\treturn true\n}\n"
+            ),
+            "c/c.go": (
+                'package c\n\nimport (\n\t"example.com/m/d"\n\t"example.com/m/it"\n)\n\n'
+                "func positive(x int) bool { return x > d.Base() }\n\n"
+                "func All(xs []int) bool { return it.Every(xs, positive) }\n"
+            ),
+            "d/d.go": "package d\n\nfunc Base() int { return 0 }\n",
+        },
+        {"d/d.go": "package d\n\n// edited\nfunc Base() int { return 0 }\n"},
+    ),
     "held_name": (
         {
             "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
