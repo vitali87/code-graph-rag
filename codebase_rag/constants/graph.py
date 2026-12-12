@@ -1571,45 +1571,36 @@ CYPHER_AFFECTED_CALLER_PATHS = (
     "AND target.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT caller.path AS caller_path"
 )
-# The same edges with what each one ends at, for the callable-flow closure
-# (issue #3781): a holder's flow edges are written from the bindings of the
-# calls INTO its flow functions, so only the callers holding an edge into one
-# of those need re-walking, not every caller of anything in the file.
-CYPHER_FLOW_CALLER_TARGETS = (
+# The same edges between two of the project's nodes with a path, each with
+# the path and name of what it ends at, for the callable-flow closure (issue
+# #3781), which reads them whole once a plan (flow_reads.py). A holder's
+# flow edges are written from the bindings of the calls INTO its flow
+# functions, so only the callers holding an edge into one of those need
+# re-walking, not every caller of anything in the file. The other way
+# round, what an edited or deleted file reaches: it may have handed one of
+# those a callback whose flow edge starts there.
+CYPHER_FLOW_REFERENCE_EDGES = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
-    "WHERE target.path IN $paths AND caller.path IS NOT NULL "
-    "AND NOT caller.path IN $paths "
+    "WHERE caller.path IS NOT NULL AND target.path IS NOT NULL "
     "AND caller.qualified_name STARTS WITH $project_prefix "
     "AND target.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT caller.path AS caller_path, target.path AS target_path, "
     "target.name AS target_name"
 )
-# The closure's other direction (issue #3781): what the files at $paths
-# reach, by the name and path of each node their edges end at. A file whose
-# calls changed, or that is deleted, may have handed one of those a callback
-# whose flow edge starts there.
-CYPHER_FLOW_CALLEE_TARGETS = (
-    "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
-    "WHERE caller.path IN $paths AND target.path IS NOT NULL "
-    "AND NOT target.path IN $paths "
-    "AND caller.qualified_name STARTS WITH $project_prefix "
-    "AND target.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT target.path AS target_path, target.name AS target_name"
-)
-# The files defining a function or method by one of $names: a call names its
-# receiver or factory by text, which the closure reads before any file is
-# parsed, so the file is found by the name (issue #3781).
-CYPHER_FLOW_DEFINITION_PATHS = (
-    "MATCH (d) WHERE (d:Function OR d:Method) AND d.name IN $names "
+# The file and name of every function or method: a call names its receiver
+# or factory by text, which the closure reads before any file is parsed, so
+# the file is found by the name (issue #3781).
+CYPHER_FLOW_DEFINITIONS = (
+    "MATCH (d) WHERE (d:Function OR d:Method) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.path AS path, d.name AS name"
 )
-# Functions, methods or classes named one of $names: used when deciding whether
-# an edited call site hands a callable (including a class whose invocation
-# emits INSTANTIATES) to a receiver (PR #3812 review).
-CYPHER_FLOW_CALLABLE_NAMES = (
-    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) AND d.name IN $names "
+# The name of every function, method or class: whether an edited call site
+# hands a callable (including a class whose invocation emits INSTANTIATES)
+# to a receiver (PR #3812 review).
+CYPHER_FLOW_CALLABLES = (
+    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.name AS name"

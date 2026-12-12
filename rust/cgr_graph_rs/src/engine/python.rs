@@ -41,6 +41,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use super::discover;
 use super::go::builds::Expr;
 use super::go::facts::{self as go_facts, Groups, Pending, PendingFacts, PendingType, Span};
+use super::go::flow_scan::FlowScan;
 use super::go::gotypes::events::{Event, Field};
 use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules};
 use super::go::gotypes::{self, Limits, Request};
@@ -1093,6 +1094,16 @@ impl PyEngine {
         py.detach(|| self.engine.go_package_clauses(&paths))
     }
 
+    /// What the callable-flow closure reads of each Go file of `sources`
+    /// (`engine::go::flow_scan`), in order; None for a parse that did not
+    /// finish. The interpreter lock is released while the files are read.
+    fn go_flow_scans(&self, py: Python<'_>, sources: Vec<Vec<u8>>) -> Vec<Option<FlowScanTuple>> {
+        py.detach(|| self.engine.go_flow_scans(&sources))
+            .into_iter()
+            .map(|found| found.map(flow_scan_tuple))
+            .collect()
+    }
+
     /// The type checker driver's bounds (`engine::go::gotypes::Limits`), by
     /// the names `go_type_facts` takes them under: seconds, entries and
     /// tries.
@@ -1879,6 +1890,56 @@ fn go_link_tuple<'py>(py: Python<'py>, found: &link::Link) -> PyResult<Bound<'py
 /// The names other languages' definitions hold, as they cross from Python
 /// (see `go_index`).
 type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
+
+/// A Go file as the callable-flow closure reads it, `FlowScan`'s fields in
+/// order: each function as `(name, parameters, invoked, forwards,
+/// returned)`, each forward as `(callee, position, parameter)`; the type
+/// names; the factories; each handed argument as `(callee, position,
+/// name)`; and the assigned locals.
+type FlowScanTuple = (
+    Vec<FlowFunctionTuple>,
+    Vec<String>,
+    Vec<String>,
+    Vec<(String, usize, Option<String>)>,
+    Vec<String>,
+);
+type FlowFunctionTuple = (
+    String,
+    Vec<String>,
+    Vec<usize>,
+    Vec<(String, usize, usize)>,
+    Vec<String>,
+);
+
+fn flow_scan_tuple(found: FlowScan) -> FlowScanTuple {
+    (
+        found
+            .functions
+            .into_iter()
+            .map(|function| {
+                (
+                    function.name,
+                    function.parameters,
+                    function.invoked,
+                    function
+                        .forwards
+                        .into_iter()
+                        .map(|forward| (forward.callee, forward.position, forward.parameter))
+                        .collect(),
+                    function.returned,
+                )
+            })
+            .collect(),
+        found.classes,
+        found.factories,
+        found
+            .handed
+            .into_iter()
+            .map(|handed| (handed.callee, handed.position, handed.name))
+            .collect(),
+        found.assigned,
+    )
+}
 
 /// Go's part of a project index as it crosses to Python (see `go_index`).
 fn go_index_tuple<'py>(

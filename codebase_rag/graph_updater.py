@@ -1,6 +1,7 @@
 """Orchestrate parsing a repository into graph nodes and edges and ingest them."""
 
 import errno
+import functools
 import hashlib
 import itertools
 import json
@@ -12,12 +13,20 @@ import stat
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import NamedTuple, Self, cast
+from typing import Concatenate, NamedTuple, Self, cast
 
 from loguru import logger
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
@@ -40,6 +49,7 @@ from .dispatch_dependents import (
     dispatch_target_prefixes,
     scan_python_classes,
 )
+from .flow_reads import FlowReads
 from .function_registry import FunctionRegistryTrie
 from .gloss_anchor import ParsedSource, parse_source
 from .gloss_repair import repair_mentions, repair_unanchored
@@ -71,10 +81,11 @@ from .parsers.callable_flow_scope import (
     FileFlowFunctions,
     FlowCallees,
     FlowNames,
+    FlowSettler,
     defined_names,
     flow_caller_paths,
+    go_file_flow,
     handed_names,
-    settled_flow_names,
 )
 from .parsers.constant_nodes import PendingConstantType
 from .parsers.contract_linking import link_contracts
@@ -2013,6 +2024,21 @@ def _package_modules(module_files: Mapping[str, Path]) -> frozenset[str]:
     )
 
 
+def _holds_flow_reads[**P, R](
+    method: Callable[Concatenate["GraphUpdater", P], R],
+) -> Callable[Concatenate["GraphUpdater", P], R]:
+    """Plan the decorated closure with one `FlowReads` held: the graph is
+    not written while the closure plans, so its tables are read once, not
+    once a round. A plan inside another keeps the outer one's reads."""
+
+    @functools.wraps(method)
+    def held(self: "GraphUpdater", /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._flow_reads_held():
+            return method(self, *args, **kwargs)
+
+    return held
+
+
 class GraphUpdater:
     """Drive a full or incremental ingest of a repository into the graph.
 
@@ -2183,6 +2209,9 @@ class GraphUpdater:
         # The bytes a scoped re-ingest judged a file's interface on, which its
         # re-parse then reads instead of the disk (issue #2531).
         self._reingest_pinned_sources: dict[str, bytes] = {}
+        # The callable-flow closure's graph reads while it plans
+        # (`_holds_flow_reads`).
+        self._flow_reads: FlowReads | None = None
         # The trace-derived CALLS edges `run()` read before deleting the
         # re-parsed subtrees, re-applied once Pass 3 has rebuilt the static
         # edges (issue #2429), and the files the run deleted, whose edges must
@@ -10326,6 +10355,7 @@ class GraphUpdater:
             reindexed_keys = _reindexed_keys(scan.changed_entries)
         return reindexed_keys
 
+    @_holds_flow_reads
     def _queue_callable_flow_closure(
         self,
         edited_count: int,
@@ -10458,6 +10488,7 @@ class GraphUpdater:
             return reindexed_keys
         return _reindexed_keys(scan.changed_entries)
 
+    @_holds_flow_reads
     def _expand_callable_flow(
         self,
         reparsed: list[tuple[Path, str, bytes]],
@@ -10494,6 +10525,7 @@ class GraphUpdater:
         name to, now or before, join too (`FlowCallees`).
         """
         known = {} if flow_functions is None else flow_functions
+        self._scan_flow_files(reparsed, known)
         files = {
             key: flow
             for path, key, data in reparsed
@@ -10510,10 +10542,15 @@ class GraphUpdater:
         candidates: dict[str, FileFlowFunctions | None] = {}
         if moves is not None:
             callees.lost(self._flow_callee_names([*moves.changed, *moves.gone]))
+        # The re-parsed files' flow names, and those of every file read,
+        # each settled on from the round before.
+        settled, read = FlowSettler(), FlowSettler()
         while True:
-            flow_names = settled_flow_names(files.values())
+            flow_names = settled.settle(files.values())
             joined = _gained_flow_holders(files, edited, flow_names, queried)
-            reached = self._flow_callee_keys(callees, files, candidates, known, moves)
+            reached = self._flow_callee_keys(
+                callees, files, candidates, known, moves, read
+            )
             if not joined and not reached:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
@@ -10535,6 +10572,32 @@ class GraphUpdater:
         known[key] = (data, flow)
         return flow
 
+    def _scan_flow_files(
+        self,
+        entries: Iterable[tuple[Path, str, bytes]],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
+    ) -> None:
+        """Scan the Go files of `entries` that `known` does not hold for
+        their bytes together on the engine's pool, while Go is on the
+        engine; `_scan_flow_file` then finds them there. Every other file
+        is scanned through py-tree-sitter as it is reached."""
+        if not self._go_on_the_engine() or not self._scans_flow(
+            cs.SupportedLanguage.GO
+        ):
+            return
+        wanted = {
+            key: data
+            for path, key, data in entries
+            if self._tree_sitter_language(path) == cs.SupportedLanguage.GO
+            and ((cached := known.get(key)) is None or cached[0] != data)
+        }
+        if not wanted:
+            return
+        scans = go_engine.go_flow_scans(list(wanted.values()))
+        for (key, data), scan in zip(wanted.items(), scans, strict=True):
+            if scan is not None:
+                known[key] = (data, go_file_flow(scan))
+
     def _queue_and_scan_flow(
         self,
         keys: list[str],
@@ -10542,7 +10605,9 @@ class GraphUpdater:
         files: dict[str, FileFlowFunctions],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> None:
-        for path, key, data in queue_callers(keys):
+        queued = queue_callers(keys)
+        self._scan_flow_files(queued, known)
+        for path, key, data in queued:
             if (flow := self._scan_flow_file(path, key, data, known)) is not None:
                 files[key] = flow
 
@@ -10575,6 +10640,7 @@ class GraphUpdater:
         candidates: dict[str, FileFlowFunctions | None],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
         moves: _FlowMoves | None,
+        settler: FlowSettler,
     ) -> list[str]:
         """The files not yet re-parsed that the re-parsed call sites need
         walked: the factories their closure calls go through, and for the
@@ -10605,7 +10671,7 @@ class GraphUpdater:
             )
             callees.answer(definitions, {**candidates, **files})
         everything = [*files.values(), *(flow for flow in candidates.values() if flow)]
-        flow_names = settled_flow_names(everything)
+        flow_names = settler.settle(everything)
         return sorted(
             key
             for key in callees.joined({**candidates, **files}, flow_names)
@@ -10621,50 +10687,65 @@ class GraphUpdater:
         moves: _FlowMoves | None,
     ) -> list[tuple[str, str]]:
         definitions = _scanned_flow_definitions(files, names)
-        for path, name in self._flow_definition_rows(names):
-            if path in files:
-                continue
-            if path not in candidates:
-                candidates[path] = self._flow_candidate(path, known, moves)
-            definitions.append((path, name))
+        rows = [
+            (path, name)
+            for path, name in self._flow_definition_rows(names)
+            if path not in files
+        ]
+        sources = {
+            path: self._flow_candidate_source(path, moves)
+            for path, _name in rows
+            if path not in candidates
+        }
+        self._scan_flow_files(
+            ((source[0], key, source[1]) for key, source in sources.items() if source),
+            known,
+        )
+        for path, source in sources.items():
+            candidates[path] = (
+                None
+                if source is None
+                else self._scan_flow_file(source[0], path, source[1], known)
+            )
+        definitions.extend(rows)
         return definitions
 
-    def _flow_candidate(
-        self,
-        key: str,
-        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
-        moves: _FlowMoves | None,
-    ) -> FileFlowFunctions | None:
-        source = moves.read(key) if moves is not None and moves.read else None
-        if source is None:
-            return None
-        path, data = source
-        return self._scan_flow_file(path, key, data, known)
+    @staticmethod
+    def _flow_candidate_source(
+        key: str, moves: _FlowMoves | None
+    ) -> tuple[Path, bytes] | None:
+        return moves.read(key) if moves is not None and moves.read else None
+
+    @contextmanager
+    def _flow_reads_held(self) -> Generator[None]:
+        """Hold one `FlowReads` until the block ends (`_holds_flow_reads`)."""
+        if self._flow_reads is not None or not isinstance(self.ingestor, QueryProtocol):
+            yield
+            return
+        self._flow_reads = FlowReads(
+            self.ingestor.fetch_all, self.project_name + cs.SEPARATOR_DOT
+        )
+        try:
+            yield
+        finally:
+            self._flow_reads = None
+
+    def _held_flow_reads(self, ingestor: QueryProtocol) -> FlowReads:
+        if self._flow_reads is not None:
+            return self._flow_reads
+        return FlowReads(ingestor.fetch_all, self.project_name + cs.SEPARATOR_DOT)
 
     def _flow_callee_names(self, keys: list[str]) -> list[str]:
         """The names of what the files at `keys` reach, from their edges."""
         if not keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_CALLEE_TARGETS,
-                {
-                    cs.CYPHER_PARAM_PATHS: sorted(set(keys)),
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            return self._held_flow_reads(self.ingestor).callee_names(keys)
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callees")
             return []
-        return sorted(
-            {
-                name
-                for row in rows
-                if isinstance(name := row.get(cs.KEY_TARGET_NAME), str) and name
-            }
-        )
 
     def _flow_callable_names(self, names: list[str]) -> set[str]:
         """Each name in `names` defined as a function, method or class in the
@@ -10672,50 +10753,24 @@ class GraphUpdater:
         if not names or not isinstance(self.ingestor, QueryProtocol):
             return set()
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_CALLABLE_NAMES,
-                {
-                    cs.CYPHER_PARAM_NAMES: names,
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            return self._held_flow_reads(self.ingestor).callable_names(names)
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callables")
             return set()
-        return {
-            name
-            for row in rows
-            if isinstance(name := row.get(cs.KEY_NAME), str) and name
-        }
 
     def _flow_definition_rows(self, names: list[str]) -> list[tuple[str, str]]:
         """(path, name) of each function or method named one of `names`."""
         if not names or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_DEFINITION_PATHS,
-                {
-                    cs.CYPHER_PARAM_NAMES: names,
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            return self._held_flow_reads(self.ingestor).definitions(names)
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow definitions")
             return []
-        return sorted(
-            {
-                (path, name)
-                for row in rows
-                if isinstance(path := row.get(cs.KEY_PATH), str)
-                and path
-                and isinstance(name := row.get(cs.KEY_NAME), str)
-            }
-        )
 
     def _flow_caller_keys(self, holders: Mapping[str, Collection[str]]) -> list[str]:
         """The files calling into the flow functions `holders` names for
@@ -10723,19 +10778,25 @@ class GraphUpdater:
         if not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_CALLER_TARGETS,
-                {
-                    cs.CYPHER_PARAM_PATHS: sorted(holders),
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            rows = self._held_flow_reads(self.ingestor).caller_rows(holders.keys())
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callers")
             return []
         return flow_caller_paths(rows, holders)
+
+    def _scans_flow(self, language: cs.SupportedLanguage) -> bool:
+        """Whether the closure reads a file of `language`: one whose
+        functions can invoke a parameter, with its grammar and functions
+        query loaded."""
+        language_queries = self.queries.get(language)
+        return (
+            language in cs.CALLABLE_FLOW_LANGUAGES
+            and language_queries is not None
+            and language_queries.get(cs.KEY_PARSER) is not None
+            and language_queries.get(cs.QUERY_FUNCTIONS) is not None
+        )
 
     def _file_flow_functions(
         self, filepath: Path, file_bytes: bytes

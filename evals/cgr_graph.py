@@ -239,11 +239,11 @@ _AFFECTED_CALLER_RELS = frozenset(
         cs.RelationshipType.IMPLEMENTS.value,
     }
 )
-# Labels CYPHER_FLOW_DEFINITION_PATHS selects on.
+# Labels CYPHER_FLOW_DEFINITIONS selects on.
 _FLOW_DEFINITION_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
 )
-# Labels CYPHER_FLOW_CALLABLE_NAMES selects on (functions, methods, classes).
+# Labels CYPHER_FLOW_CALLABLES selects on (functions, methods, classes).
 _FLOW_CALLABLE_LABELS = _FLOW_DEFINITION_LABELS | frozenset({cs.NodeLabel.CLASS.value})
 # Labels CYPHER_PROJECT_ROUTE_HANDLERS selects on.
 _ROUTE_HANDLER_LABELS = frozenset(
@@ -1780,29 +1780,17 @@ class _StatefulIngestor:
                         continue
                     callers.add(caller_path)
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
-            case cs.CYPHER_FLOW_CALLER_TARGETS:
-                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
-                return self._flow_caller_target_rows(
-                    set(raw_paths) if isinstance(raw_paths, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+            case cs.CYPHER_FLOW_REFERENCE_EDGES:
+                return self._flow_reference_edge_rows(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
-            case cs.CYPHER_FLOW_CALLEE_TARGETS:
-                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
-                return self._flow_callee_target_rows(
-                    set(raw_paths) if isinstance(raw_paths, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
-                )
-            case cs.CYPHER_FLOW_DEFINITION_PATHS:
-                raw_names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
+            case cs.CYPHER_FLOW_DEFINITIONS:
                 return self._flow_definition_rows(
-                    set(raw_names) if isinstance(raw_names, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
-            case cs.CYPHER_FLOW_CALLABLE_NAMES:
-                raw_names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
+            case cs.CYPHER_FLOW_CALLABLES:
                 return self._flow_callable_name_rows(
-                    set(raw_names) if isinstance(raw_names, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
             case cs.CYPHER_MEMBER_OWNER_PATHS:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
@@ -3130,36 +3118,36 @@ class _StatefulIngestor:
                 )
         return rows
 
-    def _flow_caller_target_rows(
-        self, holders: set[str], prefix: str
-    ) -> list[ResultRow]:
-        """CYPHER_FLOW_CALLER_TARGETS: CYPHER_AFFECTED_CALLER_PATHS's edges,
-        each with the path and name of the node it ends at."""
+    def _flow_reference_edge_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_REFERENCE_EDGES: CYPHER_AFFECTED_CALLER_PATHS's edges
+        between two of the project's nodes with a path, each with the path
+        and name of the node it ends at."""
         rows: set[tuple[str, str, str | None]] = set()
-        for from_label, from_val, rel_type, to_label, to_val, _site in self._edges_into(
-            holders
-        ):
+        for (from_label, from_val), edges in self._out.items():
             caller = self.nodes.get((from_label, from_val))
-            target = self.nodes.get((to_label, to_val))
-            if (
-                rel_type not in _AFFECTED_CALLER_RELS
-                or caller is None
-                or target is None
+            caller_path = caller.get(cs.KEY_PATH) if caller is not None else None
+            if not isinstance(caller_path, str) or not str(_text(from_val)).startswith(
+                prefix
             ):
                 continue
-            caller_path = caller.get(cs.KEY_PATH)
-            target_path = target.get(cs.KEY_PATH)
-            name = target.get(cs.KEY_NAME)
-            if (
-                isinstance(caller_path, str)
-                and caller_path not in holders
-                and isinstance(target_path, str)
-                and str(_text(from_val)).startswith(prefix)
-                and str(_text(to_val)).startswith(prefix)
-            ):
-                rows.add(
-                    (caller_path, target_path, name if isinstance(name, str) else None)
-                )
+            for _fl, _fv, rel_type, to_label, to_val, _site in edges:
+                target = self.nodes.get((to_label, to_val))
+                if (
+                    rel_type not in _AFFECTED_CALLER_RELS
+                    or target is None
+                    or not str(_text(to_val)).startswith(prefix)
+                ):
+                    continue
+                target_path = target.get(cs.KEY_PATH)
+                name = target.get(cs.KEY_NAME)
+                if isinstance(target_path, str):
+                    rows.add(
+                        (
+                            caller_path,
+                            target_path,
+                            name if isinstance(name, str) else None,
+                        )
+                    )
         return [
             {
                 cs.KEY_CALLER_PATH: caller_path,
@@ -3171,39 +3159,9 @@ class _StatefulIngestor:
             )
         ]
 
-    def _flow_callee_target_rows(self, paths: set[str], prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_CALLEE_TARGETS: the path and name of each node the
-        nodes at `paths` hold an edge into, elsewhere."""
-        rows: set[tuple[str, str | None]] = set()
-        for node_id, props in self.nodes.items():
-            if props.get(cs.KEY_PATH) not in paths or not str(
-                _text(node_id[1])
-            ).startswith(prefix):
-                continue
-            for _fl, _fv, rel_type, to_label, to_val, _site in self._out.get(
-                node_id, ()
-            ):
-                target = self.nodes.get((to_label, to_val))
-                if (
-                    rel_type not in _AFFECTED_CALLER_RELS
-                    or target is None
-                    or not str(_text(to_val)).startswith(prefix)
-                ):
-                    continue
-                target_path = target.get(cs.KEY_PATH)
-                name = target.get(cs.KEY_NAME)
-                if isinstance(target_path, str) and target_path not in paths:
-                    rows.add((target_path, name if isinstance(name, str) else None))
-        return [
-            {cs.KEY_TARGET_PATH: target_path, cs.KEY_TARGET_NAME: name}
-            for target_path, name in sorted(
-                rows, key=lambda row: (row[0], row[1] or "")
-            )
-        ]
-
-    def _flow_definition_rows(self, names: set[str], prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_DEFINITION_PATHS: the path of each function or method
-        named one of `names`, with the name."""
+    def _flow_definition_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_DEFINITIONS: the path and name of each function or
+        method."""
         rows: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             path = props.get(cs.KEY_PATH)
@@ -3212,15 +3170,14 @@ class _StatefulIngestor:
                 label in _FLOW_DEFINITION_LABELS
                 and isinstance(path, str)
                 and isinstance(name, str)
-                and name in names
                 and str(_text(uid)).startswith(prefix)
             ):
                 rows.add((path, name))
         return [{cs.KEY_PATH: path, cs.KEY_NAME: name} for path, name in sorted(rows)]
 
-    def _flow_callable_name_rows(self, names: set[str], prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_CALLABLE_NAMES: each function, method or class name in
-        `names` defined in the project."""
+    def _flow_callable_name_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_CALLABLES: the name of each function, method or
+        class."""
         found: set[str] = set()
         for (label, uid), props in self.nodes.items():
             path = props.get(cs.KEY_PATH)
@@ -3229,7 +3186,6 @@ class _StatefulIngestor:
                 label in _FLOW_CALLABLE_LABELS
                 and isinstance(path, str)
                 and isinstance(name, str)
-                and name in names
                 and str(_text(uid)).startswith(prefix)
             ):
                 found.add(name)
@@ -3552,7 +3508,7 @@ class _StatefulIngestor:
             nested_names += [
                 name
                 for label, name in self.nodes
-                if label == cs.NodeLabel.PROJECT.value
+                if label == _PROJECT_LABEL
                 and isinstance(name, str)
                 and name.startswith(project_prefix)
             ]

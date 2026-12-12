@@ -61,6 +61,7 @@ pub mod changes;
 pub mod docs;
 pub mod extract;
 pub mod facts;
+pub mod flow_scan;
 pub mod gotypes;
 pub mod imports;
 pub mod index;

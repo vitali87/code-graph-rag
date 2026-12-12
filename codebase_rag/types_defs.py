@@ -1029,6 +1029,21 @@ class GoLinkParts(NamedTuple):
 # label, start qn, rel_type, end label, end qn, properties)`, each end found
 # by its qualified name.
 type GoCallRow = tuple[str, str, str, str, str, list[tuple[str, PropertyValue]]]
+# A Go file as the callable-flow closure reads it on the engine
+# (`go_engine.go_flow_scans`): each function as (name, parameters, invoked
+# positions, forwards as (callee, position, parameter), returned names); the
+# type names; the factories whose result its calls call; each argument a call
+# hands on as (callee, position, name or None); and the locals it assigns.
+type GoFlowFunction = tuple[
+    str, list[str], list[int], list[tuple[str, int, int]], list[str]
+]
+type GoFlowScan = tuple[
+    list[GoFlowFunction],
+    list[str],
+    list[str],
+    list[tuple[str, int, str | None]],
+    list[str],
+]
 # What `resolve_function_call` answers for a Go call, with its verdict.
 type GoCallee = tuple[tuple[NodeType, str] | None, EdgeResolution]
 

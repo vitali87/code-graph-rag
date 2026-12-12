@@ -617,6 +617,10 @@ EG_RUST_GO_DEFINITION_FACTS = "go_definition_facts"
 # stopped reading Go lacks (go_engine.py).
 EG_RUST_GO_READ = "go_read"
 EG_RUST_GO_RECORDS = "go_records"
+# What the callable-flow closure of a sync reads of each Go file, which an
+# extension from before the closure read Go on the engine lacks
+# (go_engine.py).
+EG_RUST_GO_FLOW_SCANS = "go_flow_scans"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

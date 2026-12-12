@@ -54,6 +54,7 @@ from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .types_defs import (
     DescribedNode,
     GoCallRow,
+    GoFlowScan,
     GoLinkNode,
     GoLinkRelationship,
     NodeIdentifier,
@@ -599,6 +600,10 @@ class Engine(Protocol):
     ) -> list[bool | None]: ...
 
     def go_package_clauses(self, paths: Sequence[Path]) -> list[str | None]: ...
+
+    # What the callable-flow closure of a sync reads of each Go file's bytes
+    # (go_engine.py), which only a run with Go on the engine asks for.
+    def go_flow_scans(self, sources: Sequence[bytes]) -> list[GoFlowScan | None]: ...
 
     # Go's definitions (phase 3, step 4; go_engine.py), which only a run
     # under the preview asks for: the project index of a run's files with
