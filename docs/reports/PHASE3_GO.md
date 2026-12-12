@@ -388,9 +388,10 @@ Module, Function, Method and type nodes and their CONTAINS_MODULE, DEFINES
 and DEFINES_METHOD edges) are written at stage 6, as soon as the engine's
 index exists, for the files the run re-parsed; while pass 2 still reads Go
 for Python's own tables, what it writes of those rows is held and dropped
-(`go_engine.GoRowsGate`). A file the engine read other bytes of than pass 2
-parsed, edited in between, keeps pass 2's rows instead, and the next run
-reads it again, as it does a file the engine could not read. The last write
+(`go_engine.GoRowsGate`). When the engine could not read one of those
+files, or read other bytes than pass 2 parsed, edited in between, every Go
+file keeps pass 2's rows instead, since a file's declarations place what
+other files hang off them, and the next run reads them again. The last write
 of a repeated
 row still wins in the same order, and tests that read ingestor calls see
 them where they saw them. The stream need not repeat Python's repeated or

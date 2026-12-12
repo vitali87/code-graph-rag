@@ -3283,10 +3283,10 @@ class GraphUpdater:
         their files' (go_engine.py); then what Python held back for them but
         those. On a run whose Go index is not the engine's, Python's own.
 
-        A file the engine read other bytes of than pass 2 parsed, edited in
-        between, keeps pass 2's rows, which agree with the rest it wrote of
-        the file, and is read again by the next run, as is one the engine
-        could not read (`_hand_back_go_index`)."""
+        When the engine read any of them other than pass 2 parsed it, as it
+        could not read it or it was edited in between, every one keeps pass
+        2's rows, which agree with the rest pass 2 wrote, and the next run
+        reads them again (`_hand_back_go_index`)."""
         files, self._go_rows_files = self._go_rows_files, []
         held = self._go_engine_index
         if held is None or not files:
@@ -3314,20 +3314,26 @@ class GraphUpdater:
             ),
             go_engine.other_definitions(self._go_registries()),
         )
-        same = [rows for rows in found if rows.digest == parsed[rows.path]]
-        changed = [
-            rows.path
-            for rows in found
-            if rows.digest is not None and rows.digest != parsed[rows.path]
-        ]
-        if changed:
-            logger.warning(ls.GO_ENGINE_ROWS_SOURCE_CHANGED, count=len(changed))
+        unmatched = go_engine.unmatched_reads(found, parsed)
+        if unmatched:
+            # What a file declares places what other files hang off it (a
+            # receiver's type its methods), so one file read apart leaves no
+            # file's rows the engine's to trust.
+            logger.warning(ls.GO_ENGINE_ROWS_SOURCE_CHANGED, count=len(unmatched))
             self._mark_unreadable_for_retry(
-                sorted({*changed, *self._reparsed_file_keys})
+                sorted({*unmatched, *self._reparsed_file_keys})
             )
-        self._go_rows_written = go_engine.write_definition_rows(same, props, self._sink)
-        self._go_rows.release(
-            files={rows.path for rows in same}, written=self._go_rows_written
+            self._go_rows.release()
+            return
+        files_written = frozenset(props)
+
+        def release_the_rest(written: frozenset[tuple[str, str]]) -> None:
+            # Before the engine's relationship rows: a node Python's rows
+            # still write (a type of a file pass 2 failed on) may start one.
+            self._go_rows.release(files=files_written, written=written)
+
+        self._go_rows_written = go_engine.write_definition_rows(
+            found, props, self._sink, then=release_the_rest
         )
 
     def _forget_go_rows(self) -> None:

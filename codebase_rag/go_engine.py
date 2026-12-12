@@ -379,17 +379,35 @@ def go_definition_rows(
     ]
 
 
+def unmatched_reads(
+    found: Sequence[GoDefinitionRows], parsed: Mapping[str, str | None]
+) -> list[str]:
+    """The files of `found` whose rows the engine did not read from the bytes
+    pass 2 parsed, by their path from the root: one it could not read, or
+    read other bytes of, edited in between, as `parsed`, the md5 of the
+    bytes pass 2 parsed of each, tells. A digest missing on either side
+    matches nothing."""
+    return [
+        rows.path
+        for rows in found
+        if rows.digest is None or rows.digest != parsed.get(rows.path)
+    ]
+
+
 def write_definition_rows(
     found: Sequence[GoDefinitionRows],
     file_props: Mapping[str, GoFileProps],
     sink: IngestorProtocol,
+    then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
 ) -> frozenset[tuple[str, str]]:
     """Write the engine's rows for Go's files through `sink`: every file's
     node rows first, each with what `file_props` holds for its file (by its
-    path from the root), then every relationship row, so that no batch
-    flush writes an edge before a node it joins. Returns each definition
-    written, `(label, qualified name)`: the deferred links Python resolves
-    into them are the engine's too (`GoRowsGate.replacing`)."""
+    path from the root), then `then`, with each definition written, for
+    what else must reach `sink` before them, then every relationship row,
+    so that no batch flush writes an edge before a node it joins. Returns
+    each definition written, `(label, qualified name)`: the deferred links
+    Python resolves into them are the engine's too
+    (`GoRowsGate.replacing`)."""
     written: set[tuple[str, str]] = set()
     for file in found:
         props = file_props.get(file.path, GoFileProps({}, {}))
@@ -401,6 +419,8 @@ def write_definition_rows(
                 properties.update(props.definition)
                 written.add((row.label, row.qualified_name))
             sink.ensure_node_batch(row.label, properties)
+    if then is not None:
+        then(frozenset(written))
     relationships = 0
     for file in found:
         for link in file.relationships:

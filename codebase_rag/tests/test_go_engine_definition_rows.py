@@ -49,6 +49,8 @@ from codebase_rag.tests.test_go_engine_incremental import (
 )
 from codebase_rag.tests.test_go_engine_index import CORNERS, _embedded_graph, _write
 from codebase_rag.types_defs import (
+    GoDefinitionLink,
+    GoDefinitionRow,
     GoDefinitionRows,
     GoFileProps,
     PropertyDict,
@@ -135,6 +137,18 @@ _EDIT = {
         "\treturn Other{k}.k + t.n\n}\n\nfunc (t T) Added() {}\n"
     ),
 }
+# An edit between pass 2's read and the engine's, and what of pass 2's
+# source the graph keeps until the next sync: a file's own definitions, and
+# the type a sibling's methods hang off.
+_RACES: dict[str, tuple[dict[str, str], str]] = {
+    "own_definitions": (_EDIT, "demo.p.m.Local"),
+    "a_receivers_type": (
+        {
+            "p/t.go": "package p\n\ntype U struct{ n int }\n\nfunc New() *U { return &U{} }\n"
+        },
+        "demo.p.t.T",
+    ),
+}
 _REINGESTED = {
     "p/t.go": (
         "package p\n\ntype T struct{ n int }\n\n// New makes one.\n"
@@ -178,9 +192,10 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
         found: Sequence[GoDefinitionRows],
         file_props: Mapping[str, GoFileProps],
         sink: IngestorProtocol,
+        then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
     ) -> frozenset[tuple[str, str]]:
         made.made.append((sink, found))
-        return real(found, file_props, sink)
+        return real(found, file_props, sink, then)
 
     monkeypatch.setattr(go_engine, "write_definition_rows", recorded)
     return made
@@ -425,30 +440,47 @@ class TestTheRunWritesTheEnginesRows:
         assert any("HAS_PARAMETER" in line and "p.t.T.M" in line for line in rust.graph)
         assert any("HAS_FIELD" in line and "p.t.T" in line for line in rust.graph)
 
+    @pytest.mark.parametrize("race", sorted(_RACES))
     def test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows_until_read_again(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: Written
+        self,
+        race: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
     ) -> None:
-        # Pass 2 parsed p/m.go before the edit, the engine read it after: its
-        # rows would describe another source than what else pass 2 wrote of
-        # it, so it keeps pass 2's, and the next sync reads it again.
+        # Pass 2 parsed the file before the edit, the engine read it after:
+        # its rows would describe another source than what else pass 2 wrote
+        # of it, and, a receiver's type renamed, other files' methods would
+        # hang off another name. Every Go file keeps pass 2's rows, and the
+        # next sync reads them again.
+        edit, kept = _RACES[race]
         repo = _repo(tmp_path / "repo", _EDITED)
         real = GraphUpdater._hand_back_go_index
 
         def edited_first(updater: GraphUpdater) -> None:
-            _edited(repo, _EDIT)
+            _edited(repo, edit)
             real(updater)
 
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_hand_back_go_index", edited_first)
                 rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
-            assert written.last(rust.held) == ["p/i.go", "p/t.go", "q/q.go"]
-            assert any('"demo.p.m.Local"' in line for line in rust.graph)
-            assert not any("demo.p.m.Other" in line for line in rust.graph)
+            assert written.of(rust.held) == []
+            assert any(f'"{kept}"' in line for line in rust.graph), kept
+            # The one method p/m.go declares, under pass 2's name alone.
+            methods = [
+                line
+                for line in rust.graph
+                if line.startswith(f"N\t{cs.NodeLabel.METHOD}\t")
+                and '"path":"p/m.go"' in line
+            ]
+            assert len(methods) == 1, methods
 
             rust.run()
 
-            assert "p/m.go" in written.last(rust.held)
+            # Every file the run re-parsed, as it marked each to be read
+            # again.
+            assert written.last(rust.held) == ["p/i.go", "p/m.go", "p/t.go", "q/q.go"]
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             _assert_same(python.graph, rust.graph, "graph")
 
@@ -635,6 +667,79 @@ class TestTheGate:
             ("DEFINES_METHOD", "m.U.M"),
             ("CALLS", "m.T.M"),
             ("DEFINES_METHOD", "m.T.M"),
+        ]
+
+    def test_what_python_still_writes_is_written_before_the_engines_edges(
+        self,
+    ) -> None:
+        # A type of a file pass 2 failed on, held, starts a DEFINES_METHOD
+        # the engine writes for a sibling: a batch flush between the two
+        # would write the edge with no node to start it.
+        inner = _Calls()
+        gate = go_engine.GoRowsGate(inner, ALL_ENABLED)
+        with gate.holding(path="t.go"):
+            gate.ensure_node_batch("Class", {cs.KEY_QUALIFIED_NAME: "m.T"})
+        class_id = ("Class", cs.KEY_QUALIFIED_NAME, "m.T")
+        method_id = ("Method", cs.KEY_QUALIFIED_NAME, "m.T.M")
+        found = [
+            GoDefinitionRows(
+                "m.go",
+                [
+                    GoDefinitionRow(
+                        cs.NodeLabel.METHOD,
+                        "m.T.M",
+                        {cs.KEY_QUALIFIED_NAME: "m.T.M"},
+                    )
+                ],
+                [
+                    GoDefinitionLink(
+                        class_id, cs.RelationshipType.DEFINES_METHOD, method_id
+                    )
+                ],
+                "digest",
+            )
+        ]
+
+        written = go_engine.write_definition_rows(
+            found,
+            {},
+            gate,
+            then=lambda written: gate.release(files={"m.go"}, written=written),
+        )
+
+        assert written == {(cs.NodeLabel.METHOD, "m.T.M")}
+        assert inner.rows == [
+            ("Method", "m.T.M"),
+            ("Class", "m.T"),
+            ("DEFINES_METHOD", "m.T.M"),
+        ]
+
+    def test_a_digest_missing_or_different_on_either_side_matches_nothing(
+        self,
+    ) -> None:
+        def rows(path: str, digest: str | None) -> GoDefinitionRows:
+            return GoDefinitionRows(path, [], [], digest)
+
+        found = [
+            rows("same.go", "a"),
+            rows("edited.go", "b"),
+            rows("unread.go", None),
+            rows("unparsed.go", "c"),
+            rows("neither.go", None),
+        ]
+        parsed = {
+            "same.go": "a",
+            "edited.go": "x",
+            "unread.go": "d",
+            "unparsed.go": None,
+            "neither.go": None,
+        }
+
+        assert go_engine.unmatched_reads(found, parsed) == [
+            "edited.go",
+            "unread.go",
+            "unparsed.go",
+            "neither.go",
         ]
 
     def test_a_new_run_forgets_what_an_earlier_one_held(self) -> None:
