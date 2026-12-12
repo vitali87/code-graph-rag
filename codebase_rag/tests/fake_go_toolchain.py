@@ -74,36 +74,66 @@ def share_go_helper_cache(shared: Path) -> None:
         return
 
 
+# Where the driver puts the helper it built under a cache folder, and the
+# names it may have there.
+_HELPER_OUT = "out"
+_HELPER_NAMES = ("gotypes", "gotypes.exe")
+
+
+class _Probe(NamedTuple):
+    """One run of the Rust driver over a one-file module: whether the
+    helper got built, whether its run analysed the module, and what the run
+    logged."""
+
+    built: bool
+    analysed: bool
+    messages: list[str]
+
+
 @cache
-def go_type_checker_builds() -> bool:
-    """Whether the Rust engine's driver builds the go/types helper with the
-    session's `go` and runs it: one run over a one-file module, with a
-    cache of this process's own."""
-    from codebase_rag.go_type_checker import engine_go_run
+def _probe() -> _Probe | None:
+    """The probe run, or None without the session's `go`. Its cache is of
+    this process's own, so a test's cache never answers for it."""
+    from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
 
     go = shutil.which(cs.GO_TOOLCHAIN_COMMAND, path=_SESSION_PATH)
     if go is None:
-        return False
+        return None
     root = Path(tempfile.mkdtemp(prefix="cgr-go-helper-probe-"))
     module = root / "probe"
     module.mkdir()
     for name, text in _PROBE_MODULE.items():
         (module / name).write_text(text, encoding=cs.ENCODING_UTF8)
+    home = root / "home"
     path = os.environ.get("PATH", "")
     os.environ["PATH"] = _SESSION_PATH
     try:
-        facts, _events = engine_go_run(module, cgr_home=root / "home")
+        facts, events = engine_go_run(module, cgr_home=home)
     finally:
         os.environ["PATH"] = path
-    return facts.analysed_modules == (".",) and not facts.degraded_modules
+    cache_dir = home / _CACHE_DIR_FMT.format(floor=_helper_floor())
+    return _Probe(
+        built=any((cache_dir / _HELPER_OUT / name).is_file() for name in _HELPER_NAMES),
+        analysed=facts.analysed_modules == (".",) and not facts.degraded_modules,
+        messages=[text for _level, text in map(go_type_event_text, events)],
+    )
 
 
 def needs_go_type_checker() -> None:
-    """Skip unless the Rust engine's driver builds and runs the helper here."""
-    if shutil.which(cs.GO_TOOLCHAIN_COMMAND, path=_SESSION_PATH) is None:
+    """Skip unless `go` is on the session's PATH and the Rust engine's
+    driver builds the helper with it; fail where the helper built but its
+    run over a one-file module did not analyse it, which is the driver's
+    fault, not the environment's."""
+    probe = _probe()
+    if probe is None:
         pytest.skip("go toolchain not available")
-    if not go_type_checker_builds():
+    if not probe.built:
         pytest.skip("gotypes tool could not build in this environment")
+    if not probe.analysed:
+        pytest.fail(
+            "the go/types helper built but its run over a one-file module "
+            f"failed: {probe.messages}"
+        )
 
 
 _FAKE_GO = """#!/bin/sh
