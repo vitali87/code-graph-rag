@@ -605,6 +605,9 @@ EG_RUST_GO_DEFINITION_PROPS = "go_definition_props"
 # The Go definitions' node and relationship rows, which a Go index handle
 # from before the engine wrote them lacks (go_engine.py).
 EG_RUST_GO_DEFINITION_ROWS = "go_definition_rows"
+# The md5 of the bytes each Go file's rows were read from, which a handle
+# from before a changed file kept pass 2's rows lacks (go_engine.py).
+EG_RUST_GO_READ_DIGESTS = "go_read_digests"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

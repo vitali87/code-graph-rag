@@ -392,6 +392,10 @@ class GoIndexHandle(Protocol):
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> list[RawGoDefinitionRows]: ...
 
+    # The md5 of the bytes each of the same files' rows were read from, as
+    # lowercase hex; None for one read for no rows.
+    def go_read_digests(self, paths: Sequence[str]) -> list[str | None]: ...
+
 
 class Engine(Protocol):
     @property

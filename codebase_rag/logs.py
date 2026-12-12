@@ -1686,6 +1686,10 @@ GO_ENGINE_DEFINITIONS_WRITTEN = (
     "The Rust engine's Go definition rows replaced Python's: {files} files, "
     "{nodes} definitions, {relationships} relationships"
 )
+GO_ENGINE_ROWS_SOURCE_CHANGED = (
+    "{count} Go file(s) changed between pass 2's read and the Rust engine's: "
+    "they keep pass 2's definition rows, and the next update reads them again"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

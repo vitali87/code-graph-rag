@@ -1302,7 +1302,7 @@ const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the 
 /// What `go_definition_props` and `go_definition_rows` say of an index read
 /// without the rules.
 const GO_PROPS_NOT_READ: &str =
-    "go_definition_props and go_definition_rows need an index go_index read with the rules";
+    "go_definition_props, go_definition_rows and go_read_digests need an index go_index read with the rules";
 
 #[pymethods]
 impl PyGoIndex {
@@ -1342,6 +1342,20 @@ impl PyGoIndex {
                 Ok((path, rows))
             })
             .collect()
+    }
+
+    /// The md5 of the bytes each Go file of `paths` (from the root) held
+    /// when the index read it for its rows, as lowercase hex, in order; None
+    /// for a file it did not read them for. Raises `RuntimeError` on an
+    /// index `go_index` read without the rules.
+    fn go_read_digests(&self, paths: Vec<String>) -> PyResult<Vec<Option<String>>> {
+        if !self.index.go.props_read {
+            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
+        }
+        Ok(paths
+            .iter()
+            .map(|path| self.index.go.read_digests.get(path).cloned())
+            .collect())
     }
 
     /// Each Go file of `paths` (from the root) with its rows, as `(path,
