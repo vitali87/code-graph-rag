@@ -671,12 +671,18 @@ class TestTheRunWritesTheEnginesRows:
             },
         )
         real = GraphUpdater._read_go_ahead
+        own_state = tmp_path / "rust" / "state"
 
         def gone_meanwhile(
             updater: GraphUpdater,
             walked: Sequence[tuple[Path, str]],
             reparsed: Iterable[str],
         ) -> None:
+            # Only this test's own run: `--engine-mode both` syncs its scratch
+            # graphs too, which read what is there.
+            if updater._state_dir != own_state:
+                real(updater, walked, set(reparsed))
+                return
             _edited(repo, {"p/p.go": "package p\n\n// touched\nfunc Old() {}\n"})
             try:
                 real(updater, walked, set(reparsed))
