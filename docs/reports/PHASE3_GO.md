@@ -972,7 +972,10 @@ moved earlier or alone.
   from the graph, Rust's is the fresh answer. *Recommendation:* turn it on
   with Go (step 10 in CI, step 12 for users); a difference the incremental
   comparison finds is an incremental-against-fresh bug, fixed in Python
-  first.
+  first. Step 12 compares every sync that names its modules by the plan:
+  on the `rust` mode's run of the 563 test files that index a repository
+  more than once, no re-parsed file was named otherwise than the plan
+  names it.
 - **Windows.** The helper's `.exe`, drive letters in the overlay, `\\?\`
   prefixes. *Recommendation:* the `rust` cells on Windows run the type
   checker on every Go test with a `go.mod`; nothing moves until they pass.
