@@ -11,7 +11,7 @@ use super::super::syntax::{
     FUNCTION_DECLARATION, METHOD_DECLARATION, METHOD_ELEM, TYPE_ALIAS, TYPE_SPEC,
 };
 use super::super::{go_parser, language};
-use super::{definition_docstring, is_directive, module_docstring};
+use super::{definition_docstring, is_directive, module_docstring, SiblingIndex};
 
 fn parse(source: &str) -> Tree {
     go_parser().unwrap().parse(source, None).unwrap()
@@ -20,6 +20,7 @@ fn parse(source: &str) -> Tree {
 /// Each definition's name and documentation, in source order.
 fn docs(source: &str) -> Vec<(String, Option<String>)> {
     let tree = parse(source);
+    let siblings = SiblingIndex::default();
     let mut found = Vec::new();
     let mut stack: Vec<Node<'_>> = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
@@ -34,7 +35,7 @@ fn docs(source: &str) -> Vec<(String, Option<String>)> {
             found.push((
                 node.start_byte(),
                 name,
-                definition_docstring(node, source.as_bytes()),
+                definition_docstring(node, source.as_bytes(), &siblings),
             ));
         }
         let mut cursor = node.walk();
@@ -159,7 +160,7 @@ fn carriage_returns_and_bytes_that_are_not_utf8_are_read_as_python_reads_them() 
         .find(|node| node.kind() == FUNCTION_DECLARATION)
         .unwrap();
     assert_eq!(
-        definition_docstring(function, bytes).as_deref(),
+        definition_docstring(function, bytes, &SiblingIndex::default()).as_deref(),
         Some("F \u{fffd} does.")
     );
 }
@@ -241,4 +242,27 @@ fn the_go_grammar_has_none_of_the_shebangs_a_package_comment_skips() {
         assert_eq!(language().id_for_node_kind(kind, true), 0, "{kind}");
         assert_eq!(language().id_for_node_kind(kind, false), 0, "{kind}");
     }
+}
+
+#[test]
+fn a_parents_siblings_are_gathered_once_for_all_its_declarations() {
+    // Each doc is looked for among the declaration's siblings; gathered per
+    // declaration, a file of N declarations cost N squared.
+    let source: String = (0..2000)
+        .map(|k| format!("// F{k} does.\nfunc F{k}() {{}}\n\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let text = format!("package p\n\n{source}");
+    let tree = parse(&text);
+    let root = tree.root_node();
+    let siblings = SiblingIndex::default();
+    let mut cursor = root.walk();
+    let documented = root
+        .children(&mut cursor)
+        .filter(|node| node.kind() == FUNCTION_DECLARATION)
+        .filter(|node| definition_docstring(*node, text.as_bytes(), &siblings).is_some())
+        .count();
+
+    assert_eq!(documented, 2000);
+    assert_eq!(siblings.parents.borrow().len(), 1);
 }

@@ -430,12 +430,29 @@ fn anchor(
     )
 }
 
+/// What reading one file's properties keeps across its definitions: the tree
+/// walks' rules, and the siblings each doc comment is looked for among.
+pub struct Reader<'r, 't> {
+    pub rules: &'r Rules,
+    pub siblings: docs::SiblingIndex<'t>,
+}
+
+impl<'r> Reader<'r, '_> {
+    pub fn new(rules: &'r Rules) -> Self {
+        Reader {
+            rules,
+            siblings: docs::SiblingIndex::default(),
+        }
+    }
+}
+
 /// The properties a function and a method share, up to `is_exported`.
-fn callable_head(
-    node: Node<'_>,
+fn callable_head<'t>(
+    node: Node<'t>,
     name: &str,
     (modifiers, decorators): (Vec<String>, Vec<String>),
     source: &[u8],
+    siblings: &docs::SiblingIndex<'t>,
 ) -> Properties {
     let start = node.start_position();
     let (name_line, name_column) = name_start(node);
@@ -450,7 +467,7 @@ fn callable_head(
         (END_LINE, line(node.end_position().row)),
         (
             DOCSTRING,
-            docs::definition_docstring(node, source).map_or(Value::Null, Value::Text),
+            docs::definition_docstring(node, source, siblings).map_or(Value::Null, Value::Text),
         ),
         (IS_EXPORTED, Value::Bool(is_exported(name))),
     ]
@@ -458,12 +475,24 @@ fn callable_head(
 
 /// A free function's properties (`_build_function_props`); `name` is the
 /// one it registers under.
-pub fn function(node: Node<'_>, name: &str, source: &[u8], rules: &Rules) -> DefinitionProps {
+pub fn function<'t>(
+    node: Node<'t>,
+    name: &str,
+    source: &[u8],
+    reader: &Reader<'_, 't>,
+) -> DefinitionProps {
+    let rules = reader.rules;
     let header_end = node
         .child_by_field_name(FIELD_BODY)
         .map_or(node.end_byte(), |body| body.start_byte());
     let (modifiers, decorators) = modifiers_and_decorators(node, header_end, source);
-    let mut properties = callable_head(node, name, (modifiers, decorators.clone()), source);
+    let mut properties = callable_head(
+        node,
+        name,
+        (modifiers, decorators.clone()),
+        source,
+        &reader.siblings,
+    );
     if let Some(params) = positional_params(node, source, rules) {
         properties.push((POSITIONAL_PARAMS, Value::List(params)));
     }
@@ -484,8 +513,20 @@ pub fn function(node: Node<'_>, name: &str, source: &[u8], rules: &Rules) -> Def
 
 /// A method's properties (`ingest_method` without the queries), for a
 /// receiver's `method_declaration` and an interface's `method_elem`.
-pub fn method(node: Node<'_>, name: &str, source: &[u8], rules: &Rules) -> Properties {
-    let mut properties = callable_head(node, name, (Vec::new(), Vec::new()), source);
+pub fn method<'t>(
+    node: Node<'t>,
+    name: &str,
+    source: &[u8],
+    reader: &Reader<'_, 't>,
+) -> Properties {
+    let rules = reader.rules;
+    let mut properties = callable_head(
+        node,
+        name,
+        (Vec::new(), Vec::new()),
+        source,
+        &reader.siblings,
+    );
     if let Some(params) = positional_params(node, source, rules) {
         properties.push((POSITIONAL_PARAMS, Value::List(params)));
     }
@@ -501,14 +542,15 @@ pub fn method(node: Node<'_>, name: &str, source: &[u8], rules: &Rules) -> Prope
 /// A type's properties (`_process_class_node`): `embeds` are an
 /// interface's, as written, and the struct's fields are read from the
 /// type's own struct child, whatever its label (`build_field_type_map`).
-pub fn type_declaration(
-    node: Node<'_>,
+pub fn type_declaration<'t>(
+    node: Node<'t>,
     name: &str,
     label: Label,
     embeds: Option<&[String]>,
     source: &[u8],
-    rules: &Rules,
+    reader: &Reader<'_, 't>,
 ) -> DefinitionProps {
+    let rules = reader.rules;
     let (modifiers, decorators) = modifiers_and_decorators(node, node.end_byte(), source);
     let start = node.start_position();
     let mut properties = vec![
@@ -520,7 +562,8 @@ pub fn type_declaration(
         (END_LINE, line(node.end_position().row)),
         (
             DOCSTRING,
-            docs::definition_docstring(node, source).map_or(Value::Null, Value::Text),
+            docs::definition_docstring(node, source, &reader.siblings)
+                .map_or(Value::Null, Value::Text),
         ),
         (IS_EXPORTED, Value::Bool(is_exported(name))),
     ];
