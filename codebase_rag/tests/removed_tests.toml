@@ -355,3 +355,9 @@ replaced_by = [
 ]
 reason = "Checked that with the I/O group on, a Go sync on the engine read Go's tables back from the graph, as Python's call pass walked Go then until phase 3 step 9. Step 9 runs the I/O walks on the engine's callers, so the replacement checks that a sync and a re-ingest with every group on read nothing of Go back."
 pull_request = 3965
+
+[[removed]]
+test = "codebase_rag/tests/test_index_engine.py::TestTheResolution::test_no_language_runs_on_rust_in_this_build"
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_go_alone_runs_on_rust_in_this_build"]
+reason = "It held that this build lists no language on Rust, which phase 3's step 10 ends: the crate lists Go. The replacement asserts what this build lists now, Go alone, without the class's fixture that gives its other tests a build listing nothing."
+pull_request = 3966
