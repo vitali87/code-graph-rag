@@ -382,9 +382,27 @@ with its own caches (the plan's target design, step 4):
 
 Rust builds node and relationship rows; the ingestor writes them through
 the `FilteringIngestor` and the capture selection, as in phase 2. Python
-replays Go's rows at the stage where it wrote them: a file's definition rows
-when stage 4's walk-order loop reaches that file, the join's after stage 4,
-the link's at stage 6, the calls' at stage 7. The last write of a repeated
+replays Go's rows at the stage where it wrote them: the join's after stage 4,
+the link's at stage 6, the calls' at stage 7. A file's definition rows (its
+Module, Function, Method and type nodes and their CONTAINS_MODULE, DEFINES
+and DEFINES_METHOD edges, and with the `parameters` and `fields` groups on
+its Parameter and Field nodes and their HAS_PARAMETER and HAS_FIELD edges)
+are written at stage 6, as soon as the engine's index exists, for the files
+the run re-parsed; while pass 2 still reads Go for Python's own tables, what
+it writes of those rows is held and dropped (`go_engine.GoRowsGate`). What
+pass 2 and stage 6 queue of the same files for the shared passes after
+stage 6 is the engine's too: each function's and method's type facts with
+its annotations' spans (RETURNS, ACCEPTS), each parameter's and field's type
+(OF_TYPE) and each import's IMPORTS entry with its site and alias. The
+engine reads them while it extracts the file, and the run puts them in its
+lists where Python queued its own (`go_engine.GoFactsGate`), so the shared
+resolution, which stays Python's, reads the same entries in the same order.
+Where Python's call pass walks Go (a `[[string_calls]]` dispatcher), the run
+keeps Python's own of these. When the engine could not read one of those
+files, or read other bytes than pass 2 parsed, edited in between, every Go
+file keeps pass 2's rows and facts instead, since a file's declarations
+place what other files hang off them, and the next run reads them again.
+The last write of a repeated
 row still wins in the same order, and tests that read ingestor calls see
 them where they saw them. The stream need not repeat Python's repeated or
 partial emissions (PHASE1_SEAMS.md, section 2): the store is what is
