@@ -398,10 +398,11 @@ engine reads them while it extracts the file, and the run puts them in its
 lists where Python queued its own (`go_engine.GoFactsGate`), so the shared
 resolution, which stays Python's, reads the same entries in the same order.
 Where Python's call pass walks Go (a `[[string_calls]]` dispatcher), the run
-keeps Python's own of these. A file the engine read other bytes of than pass
-2 parsed, edited in between, keeps pass 2's rows and facts instead, and the
-next run reads it again, as it does a file the engine could not read. The
-last write of a repeated
+keeps Python's own of these. When the engine could not read one of those
+files, or read other bytes than pass 2 parsed, edited in between, every Go
+file keeps pass 2's rows and facts instead, since a file's declarations
+place what other files hang off them, and the next run reads them again.
+The last write of a repeated
 row still wins in the same order, and tests that read ingestor calls see
 them where they saw them. The stream need not repeat Python's repeated or
 partial emissions (PHASE1_SEAMS.md, section 2): the store is what is
