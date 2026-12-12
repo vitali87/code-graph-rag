@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::builds::{decide, Expr};
 use super::extract::{GoFile, Receiver, Signature};
+use super::facts::{pending_imports, Members, Owner};
 use super::props::{module_row, Enclosing, NodeRow};
 use super::rows::{Child, Contained, Parent};
 use crate::engine::merge::registry::container_of;
@@ -78,6 +79,8 @@ struct Deferred {
     module_qn: String,
     path: String,
     receiver: Receiver,
+    /// Its type facts and parameters, when its file was read for its rows.
+    members: Option<Members>,
 }
 
 /// Go's own tables, and the receiver methods stage 6 places.
@@ -117,7 +120,8 @@ pub struct GoIndex {
     /// as stage 6 placed them.
     pub definition_rows: BTreeMap<String, Vec<NodeRow>>,
     /// Each such file's module, and what contains each of its definitions,
-    /// in the order of its node rows, for its relationship rows (`rows`).
+    /// in the order of its node rows, for its relationship rows (`rows`);
+    /// with its members and what it queues for after stage 6 (`facts`).
     pub containment: BTreeMap<String, Contained>,
     deferred: Vec<Deferred>,
 }
@@ -135,7 +139,9 @@ impl GoIndex {
         if let Some(clause) = &go.package {
             self.packages.insert(module_qn.to_owned(), clause.clone());
         }
+        let mut receiver_members: HashMap<usize, Members> = HashMap::new();
         if let Some(read) = go.props {
+            receiver_members.extend(read.receivers);
             let rows = self.definition_rows.entry(path.to_owned()).or_default();
             rows.push(module_row(
                 module_qn,
@@ -148,8 +154,13 @@ impl GoIndex {
                 .entry(path.to_owned())
                 .or_insert_with(|| Contained {
                     module_qn: module_qn.to_owned(),
-                    children: Vec::new(),
+                    ..Contained::default()
                 });
+            let labels: HashMap<usize, Label> = read
+                .definitions
+                .iter()
+                .map(|(at, definition)| (*at, definition.label))
+                .collect();
             let interface_of: HashMap<usize, usize> = go
                 .interface_method_names
                 .iter()
@@ -177,6 +188,21 @@ impl GoIndex {
                     definition.properties,
                 ));
             }
+            // In the order pass 2 queues them: each definition's, in
+            // registration order.
+            for (at, members) in read.members {
+                let (Some(qn), Some(label)) = (names.get(at), labels.get(&at)) else {
+                    continue;
+                };
+                let owner = Owner {
+                    label: *label,
+                    qualified_name: qn,
+                    module_qn,
+                    path,
+                };
+                owner.add(members, &mut contained.members, &mut contained.pending);
+            }
+            contained.pending.imports = pending_imports(module_qn, read.imports);
         }
         let package = package_key(path, go.package.as_deref());
         for (at, signature) in go.signatures {
@@ -264,12 +290,17 @@ impl GoIndex {
             );
         }
         self.builds.insert(path.to_owned(), go.constraint);
-        self.deferred
-            .extend(go.receivers.into_iter().map(|receiver| Deferred {
-                module_qn: module_qn.to_owned(),
-                path: path.to_owned(),
-                receiver,
-            }));
+        self.deferred.extend(
+            go.receivers
+                .into_iter()
+                .enumerate()
+                .map(|(at, receiver)| Deferred {
+                    module_qn: module_qn.to_owned(),
+                    path: path.to_owned(),
+                    receiver,
+                    members: receiver_members.remove(&at),
+                }),
+        );
     }
 }
 
@@ -373,6 +404,15 @@ pub fn place_receivers(index: &mut ProjectIndex) {
                     qualified_name: method_qn.clone(),
                     parent: Parent::Container(container.clone()),
                 });
+                if let Some(members) = entry.members {
+                    let owner = Owner {
+                        label: Label::Method,
+                        qualified_name: &method_qn,
+                        module_qn: &entry.module_qn,
+                        path: &entry.path,
+                    };
+                    owner.add(members, &mut contained.members, &mut contained.receivers);
+                }
             }
         }
         if !entry.receiver.callable_params.is_empty() {

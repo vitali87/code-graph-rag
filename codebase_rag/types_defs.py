@@ -1100,12 +1100,14 @@ class GoDefinitionFile(NamedTuple):
 
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
-    contains its Module or one of its definitions, `start -[rel_type]->
-    end`."""
+    contains its Module or one of its definitions, or declares one of its
+    parameters or fields, `start -[rel_type]-> end`, with the properties
+    Python passes it (a parameter's place), when it passes any."""
 
     start: NodeIdentifier
     rel_type: RelationshipType
     end: NodeIdentifier
+    properties: PropertyDict | None = None
 
 
 class GoDefinitionRows(NamedTuple):

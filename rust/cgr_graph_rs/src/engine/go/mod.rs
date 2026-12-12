@@ -42,12 +42,19 @@
 //! and the other languages' names (`rows`). The run writes those rows in
 //! place of the ones Python's pass 2 and stage 6 write for Go's files;
 //! pass 2 still runs for Go, for the rest of what it records.
+//!
+//! Then the rest of what pass 2 hands on for Go's files (`facts`): each
+//! function's and method's type facts, each import's site, and, where the
+//! capture groups ask for them (`Engine::go_index_members`), each callable's
+//! parameters and each struct's fields, as rows and as the types the shared
+//! pass after stage 6 resolves.
 
 pub mod builds;
 pub mod calls;
 pub mod changes;
 pub mod docs;
 pub mod extract;
+pub mod facts;
 pub mod gotypes;
 pub mod imports;
 pub mod index;
@@ -73,6 +80,7 @@ use super::Engine;
 use crate::trees::Rules;
 use builds::Expr;
 use extract::Extracted;
+use facts::Groups;
 use imports::ModulePath;
 
 /// The language a claim names Go by (`cs.SupportedLanguage.GO`).
@@ -314,6 +322,30 @@ impl Engine {
         rules: Option<&Rules>,
         only: Option<&BTreeSet<String>>,
     ) -> Result<ProjectIndex, PatternError> {
+        self.go_index_members(
+            claims,
+            inputs,
+            module_paths,
+            held,
+            rules,
+            only,
+            Groups::default(),
+        )
+    }
+
+    /// `go_index_rows`, each file read for its rows also read for the
+    /// parameters and fields `groups` asks for (`facts`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn go_index_members(
+        &self,
+        claims: Vec<Claim>,
+        inputs: &NamingInputs<'_>,
+        module_paths: &[ModulePath],
+        held: Vec<Held>,
+        rules: Option<&Rules>,
+        only: Option<&BTreeSet<String>>,
+        groups: Groups,
+    ) -> Result<ProjectIndex, PatternError> {
         let root = inputs.root;
         let go: Vec<&Claim> = claims
             .iter()
@@ -330,11 +362,12 @@ impl Engine {
                 Some(parser.as_mut().and_then(|parser| {
                     let tree = parser.parse(&source, None)?;
                     let constraint = builds::file_constraint(root, rel_path);
-                    Some(extract::extract_with(
+                    Some(extract::extract_members(
                         tree.root_node(),
                         &source,
                         constraint,
                         rows_rules,
+                        groups,
                     ))
                 }))
             });
@@ -366,7 +399,20 @@ impl Engine {
                 if summary.language != GO_LANGUAGE {
                     return Some(summary);
                 }
-                let file = extracted.remove(&walk_index)?;
+                let mut file = extracted.remove(&walk_index)?;
+                if let Some(read) = file.go.props.as_mut() {
+                    read.imports = file
+                        .imports
+                        .iter()
+                        .map(|import| {
+                            (
+                                import.local.clone(),
+                                targets[&import.path].clone(),
+                                import.site,
+                            )
+                        })
+                        .collect();
+                }
                 summary.definitions = file.definitions;
                 summary.parents = file.parents;
                 summary.type_locations = file.type_locations;

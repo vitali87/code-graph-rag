@@ -20,6 +20,10 @@
 //!   where the anonymous name it spells starts no definition either, leaves
 //!   the child to its module, by DEFINES.
 //!
+//! - **HAS_PARAMETER** from a function or method to each Parameter, with
+//!   its place, and **HAS_FIELD** from a type to each Field, where the
+//!   capture groups ask for them (`facts`), after the file's containment.
+//!
 //! The registry they read is the run's one registry: Go's names are the
 //! index's, and what other languages hold under a Go module's name comes
 //! from the run, as for the link (`go_engine.other_definitions`).
@@ -29,7 +33,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use super::extract::{ANONYMOUS, POSITION_SEPARATOR};
-use super::props::{Enclosing, MODULE};
+use super::facts::{Member, Pending, HAS_FIELD, HAS_PARAMETER, INDEX};
+use super::props::{Enclosing, Properties, Value, MODULE};
 use crate::engine::discover::ROOT_DIR_KEY;
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Label, ProjectIndex};
@@ -95,11 +100,17 @@ pub struct Child {
     pub parent: Parent,
 }
 
-/// A Go file's module and its definitions, in the order of its node rows.
+/// A Go file's module and its definitions, in the order of its node rows;
+/// its parameters and fields, with what declares each; what its pass 2
+/// queues for after stage 6; and what its receiver methods queue at stage
+/// 6, in the order they were placed (`facts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Contained {
     pub module_qn: String,
     pub children: Vec<Child>,
+    pub members: Vec<Member>,
+    pub pending: Pending,
+    pub receivers: Pending,
 }
 
 /// A node as an edge names it: its label, its key and the key's value
@@ -122,12 +133,14 @@ impl Endpoint {
     }
 }
 
-/// A relationship row: `start -[rel_type]-> end`.
+/// A relationship row: `start -[rel_type]-> end`, with the properties
+/// Python passes it, when it passes any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relationship {
     pub start: Endpoint,
     pub rel_type: &'static str,
     pub end: Endpoint,
+    pub properties: Option<Properties>,
 }
 
 /// What the rows read besides the index: the repository's root and
@@ -145,8 +158,9 @@ pub struct RowInputs<'a> {
 }
 
 /// Each of `paths`' relationship rows, in order: its Module's containment,
-/// then its definitions', in the order of its node rows; none for a file
-/// whose rows the index did not read.
+/// then its definitions', in the order of its node rows, then what
+/// declares each of its members; none for a file whose rows the index did
+/// not read.
 pub fn relationships(
     index: &ProjectIndex,
     inputs: &RowInputs<'_>,
@@ -160,11 +174,13 @@ pub fn relationships(
                 return Vec::new();
             };
             let module = Endpoint::named(MODULE, &contained.module_qn);
-            let mut rows = Vec::with_capacity(contained.children.len() + 1);
+            let mut rows =
+                Vec::with_capacity(contained.children.len() + contained.members.len() + 1);
             rows.push(Relationship {
                 start: parents.module_parent(path),
                 rel_type: CONTAINS_MODULE,
                 end: module,
+                properties: None,
             });
             for child in &contained.children {
                 let (start, rel_type) = parents.of(&contained.module_qn, child);
@@ -172,11 +188,28 @@ pub fn relationships(
                     start,
                     rel_type,
                     end: Endpoint::named(child.label.name(), &child.qualified_name),
+                    properties: None,
                 });
             }
+            rows.extend(contained.members.iter().map(member_relationship));
             rows
         })
         .collect()
+}
+
+/// What declares a member: `emit_declared_parameters` passes a parameter's
+/// place as the edge's properties, `emit_declared_fields` passes none.
+fn member_relationship(member: &Member) -> Relationship {
+    let (rel_type, properties) = match member.index {
+        Some(index) => (HAS_PARAMETER, Some(vec![(INDEX, Value::Number(index))])),
+        None => (HAS_FIELD, None),
+    };
+    Relationship {
+        start: Endpoint::named(member.owner_label.name(), &member.owner_qn),
+        rel_type,
+        end: Endpoint::named(member.row.label, &member.row.qualified_name),
+        properties,
+    }
 }
 
 /// The lookups a parent is resolved by: the run's registry, Go's from the

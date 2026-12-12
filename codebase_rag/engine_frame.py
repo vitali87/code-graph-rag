@@ -349,12 +349,48 @@ type GoPosition = tuple[str, int, int]
 type RawGoDefinitionRow = tuple[str, str, list[tuple[str, PropertyValue]]]
 type RawGoDefinitionFile = tuple[str, list[RawGoDefinitionRow]]
 # A relationship row as a `GoIndexHandle` hands it back: `(start, rel_type,
-# end)`, each end a `(label, key, value)` node identifier.
-type RawGoDefinitionLink = tuple[RawNodeId, str, RawNodeId]
+# end, properties)`, each end a `(label, key, value)` node identifier and the
+# properties None or `[(key, value), ...]`, as Python passes them.
+type RawGoDefinitionLink = tuple[
+    RawNodeId, str, RawNodeId, list[tuple[str, PropertyValue]] | None
+]
 # A Go file's rows: its path from the root, its node rows, then its
 # relationship rows.
 type RawGoDefinitionRows = tuple[
     str, list[RawGoDefinitionRow], list[RawGoDefinitionLink]
+]
+# An annotation's span as a `GoIndexHandle` hands it back: its masked text,
+# its row from 0 and its byte column (`AnnotationSpan`).
+type RawGoSpan = tuple[str, int, int]
+# A type fact: `(label, qn, module qn, path, return type, parameter types,
+# the return's span, each parameter's span)`, as `PendingTypeFact` holds it.
+type RawGoTypeFact = tuple[
+    str,
+    str,
+    str,
+    str,
+    str | None,
+    list[str] | None,
+    RawGoSpan | None,
+    list[RawGoSpan | None] | None,
+]
+# A parameter's or field's declared type: `(qn, module qn, type, path)`.
+type RawGoMemberType = tuple[str, str, str, str]
+# An import's IMPORTS entry: `(module qn, target, (line, col, end_line,
+# end_col), alias or None)`.
+type RawGoImport = tuple[str, str, tuple[int, int, int, int], str | None]
+# A Go file's pending facts: its path from the root, what its pass 2 queues
+# `(type facts, parameter types, field types, imports)`, and what its
+# receiver methods queue at stage 6 `(type facts, parameter types)`.
+type RawGoDefinitionFacts = tuple[
+    str,
+    tuple[
+        list[RawGoTypeFact],
+        list[RawGoMemberType],
+        list[RawGoMemberType],
+        list[RawGoImport],
+    ],
+    tuple[list[RawGoTypeFact], list[RawGoMemberType]],
 ]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
@@ -391,6 +427,13 @@ class GoIndexHandle(Protocol):
         others: Sequence[tuple[str, str]],
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> list[RawGoDefinitionRows]: ...
+
+    # The same files' type facts, import sites and members' types, as pass 2
+    # queues them for after stage 6, and their receiver methods' as stage 6
+    # does.
+    def go_definition_facts(
+        self, paths: Sequence[str]
+    ) -> list[RawGoDefinitionFacts]: ...
 
 
 class Engine(Protocol):
@@ -532,9 +575,14 @@ class Engine(Protocol):
     # those rows carry, by their names in `constants`, and the keywords that
     # are never a modifier are `GO_DEFINITION_NAMES`, and those the
     # relationship rows carry `GO_DEFINITION_ROW_NAMES`. With `rows_paths`,
-    # only the Go files of those paths are read for their rows.
+    # only the Go files of those paths are read for their rows, which with
+    # `parameters` and `fields` hold each callable's parameters and each
+    # struct's fields too; the names those and the pending facts carry, and
+    # the node kinds of other languages' annotations no Go tree holds, are
+    # `GO_DEFINITION_FACT_NAMES`.
     GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
     GO_DEFINITION_ROW_NAMES: list[tuple[str, str]]
+    GO_DEFINITION_FACT_NAMES: tuple[list[tuple[str, str]], list[str]]
 
     def go_index(
         self,
@@ -549,6 +597,8 @@ class Engine(Protocol):
         held: Sequence[RawHeldName] | None = None,
         rules: TreeRules | None = None,
         rows_paths: Sequence[str] | None = None,
+        parameters: bool = False,
+        fields: bool = False,
     ) -> RawGoIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's

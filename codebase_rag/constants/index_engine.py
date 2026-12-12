@@ -85,3 +85,11 @@ GO_ENGINE_DEFINITION_RELATIONSHIPS = frozenset(
         RelationshipType.DEFINES_METHOD,
     }
 )
+# And the members the `parameters` and `fields` capture groups ask pass 2
+# for, which the engine's rows replace too when it writes them: each
+# callable's Parameter nodes and each struct's Field nodes, and what declares
+# each.
+GO_ENGINE_MEMBER_LABELS = frozenset({NodeLabel.PARAMETER, NodeLabel.FIELD})
+GO_ENGINE_MEMBER_RELATIONSHIPS = frozenset(
+    {RelationshipType.HAS_PARAMETER, RelationshipType.HAS_FIELD}
+)

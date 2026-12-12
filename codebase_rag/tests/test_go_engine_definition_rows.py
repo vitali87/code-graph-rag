@@ -221,10 +221,14 @@ def _containment(store: IngestorProtocol) -> set[Edge]:
 
 
 def _engine_edges(found: Iterable[GoDefinitionRows]) -> list[Edge]:
+    # The containment rows alone: with the `parameters` and `fields` groups
+    # on, the engine's rows also declare each member (HAS_PARAMETER,
+    # HAS_FIELD), which `test_go_engine_definition_facts.py` compares.
     return [
         (link.start[0], link.start[2], link.rel_type, link.end[0], link.end[2])
         for file in found
         for link in file.relationships
+        if link.rel_type in _RELATIONSHIPS
     ]
 
 

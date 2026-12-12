@@ -25,11 +25,15 @@
 //!
 //! Read with the tree walks' rules (`extract_with`), the summary also holds
 //! the properties pass 2 writes on each definition's node and the file's
-//! documentation (`props`), while the tree is still at hand.
+//! documentation (`props`), while the tree is still at hand; and what pass 2
+//! holds of each for after stage 6, its type facts and each import's site,
+//! with the parameters and fields the capture groups ask for (`facts`,
+//! `extract_members`).
 
 use tree_sitter::Node;
 
 use super::builds::Expr;
+use super::facts::{self, Groups, Members};
 use super::props::{self, DefinitionProps, Enclosing, FileProps, Properties};
 use super::syntax::{
     ARRAY_TYPE, CALL_EXPRESSION, CHANNEL_TYPE, DOT, FIELD_BODY, FIELD_DECLARATION,
@@ -105,11 +109,17 @@ pub struct Receiver {
     pub props: Option<Properties>,
 }
 
-/// An import as written: its local name and its path.
+/// Where a node is, as an edge's site records it (`node_site_properties`):
+/// its start line from 1 and byte column from 0, then its end's.
+pub type Site = (usize, usize, usize, usize);
+
+/// An import as written: its local name, its path, and its spec's site,
+/// which its IMPORTS edge carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrittenImport {
     pub local: String,
     pub path: String,
+    pub site: Site,
 }
 
 /// Go's own facts of a file, which its summary carries beside the
@@ -169,6 +179,18 @@ pub fn extract_with(
     constraint: Expr,
     rules: Option<&Rules>,
 ) -> Extracted {
+    extract_members(root, source, constraint, rules, Groups::default())
+}
+
+/// `extract_with`, and with the rules each definition's parameters and
+/// fields too, where `groups` asks for them.
+pub fn extract_members(
+    root: Node<'_>,
+    source: &[u8],
+    constraint: Expr,
+    rules: Option<&Rules>,
+    groups: Groups,
+) -> Extracted {
     let found = Found::walk(root);
     let mut extracted = Extracted {
         definitions: Vec::new(),
@@ -194,13 +216,12 @@ pub fn extract_with(
             callable_params: Vec::new(),
             props: rules.map(|_| FileProps {
                 docstring: super::docs::module_docstring(root, source),
-                definitions: Vec::new(),
-                enclosed: Vec::new(),
+                ..FileProps::default()
             }),
         },
     };
     let has_types = !found.types.is_empty();
-    let reader = rules.map(props::Reader::new);
+    let reader = rules.map(|rules| props::Reader::with_groups(rules, groups));
     for function in &found.functions {
         extracted.function(*function, source, has_types, reader.as_ref());
     }
@@ -265,6 +286,14 @@ impl Extracted {
                 let props = rules
                     .zip(name.as_deref())
                     .map(|(rules, name)| props::method(node, name, source, rules));
+                if let (Some(rules), Some(read), true) =
+                    (rules, self.go.props.as_mut(), props.is_some())
+                {
+                    let members = callable_members(node, source, rules);
+                    if !members.is_empty() {
+                        read.receivers.push((self.go.receivers.len(), members));
+                    }
+                }
                 self.go.receivers.push(Receiver {
                     name,
                     receiver_type,
@@ -286,6 +315,7 @@ impl Extracted {
                 .push((index, props::function(node, &name, source, rules)));
             read.enclosed
                 .extend(enclosing(node, source).map(|found| (index, found)));
+            read.add_members(index, callable_members(node, source, rules));
         }
         self.definitions.push(Definition {
             name,
@@ -342,6 +372,16 @@ impl Extracted {
             read.definitions.push((index, read_props));
             read.enclosed
                 .extend(enclosing(node, source).map(|found| (index, found)));
+            if rules.groups.fields {
+                let fields = facts::declared_fields(node, source, &rules.siblings);
+                read.add_members(
+                    index,
+                    Members {
+                        fields,
+                        ..Members::default()
+                    },
+                );
+            }
         }
         self.definitions.push(Definition {
             name,
@@ -401,6 +441,10 @@ impl Extracted {
                         properties,
                     },
                 ));
+                read.add_members(
+                    self.definitions.len(),
+                    callable_members(method, source, rules),
+                );
             }
             self.definitions.push(Definition {
                 name: method_name,
@@ -412,6 +456,20 @@ impl Extracted {
                 per_file: true,
             });
         }
+    }
+}
+
+/// What a function or method holds beyond its node: its type facts, and
+/// its parameters when their group is on.
+fn callable_members<'t>(node: Node<'t>, source: &[u8], rules: &props::Reader<'_, 't>) -> Members {
+    Members {
+        facts: facts::type_facts(node, source, &rules.lists),
+        parameters: if rules.groups.parameters {
+            facts::declared_parameters(node, source)
+        } else {
+            Vec::new()
+        },
+        fields: Vec::new(),
     }
 }
 
@@ -517,7 +575,12 @@ fn written_import(spec: Node<'_>, source: &[u8]) -> Option<WrittenImport> {
     } else {
         package
     };
-    Some(WrittenImport { local, path })
+    let (begin, end) = (spec.start_position(), spec.end_position());
+    Some(WrittenImport {
+        local,
+        path,
+        site: (begin.row + 1, begin.column, end.row + 1, end.column),
+    })
 }
 
 /// Between a qualified type's package and name, and before the key a dot

@@ -361,6 +361,7 @@ fn an_anonymous_parent_is_the_definition_its_name_says_starts_there() {
                 child("C", "anonymous_3"),
                 child("D", "anonymous_x_0"),
             ],
+            ..Contained::default()
         },
     );
     let scratch = Scratch::new("go-rows-claimed");
