@@ -708,12 +708,15 @@ class TestAReingestIsPythons:
         assert rust.held in ran
 
 
-def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+def _out_of_reach_at_stage_6(
+    monkeypatch: pytest.MonkeyPatch, path: Path, back: bool = True
+) -> None:
     """The next run finds `path` gone while the engine reads the files of
     the index it folds at stage 6, ahead of pass 2 (`_read_go_ahead`), after
     the run's own read hashed it, and it is back with its bytes once they
-    are read. Only that run's: `--engine-mode both` applies the run again to
-    its scratch graphs, which read what is there."""
+    are read, unless not `back`: then it stays gone. Only that run's:
+    `--engine-mode both` applies the run again to its scratch graphs, which
+    read what is there."""
     text = path.read_bytes()
     real = GraphUpdater._read_go_ahead
     taken: list[Path] = []
@@ -732,7 +735,8 @@ def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> Non
         try:
             real(updater, walked, reparsed, committed)
         finally:
-            path.write_bytes(text)
+            if back:
+                path.write_bytes(text)
 
     monkeypatch.setattr(GraphUpdater, "_read_go_ahead", out_of_reach)
 
@@ -910,15 +914,19 @@ class TestAFileOutOfReachAfterItsParse:
 
         _assert_fresh(rust, tmp_path / "fresh")
 
+    @pytest.mark.parametrize("back", ["at_once", "after_the_run", "never"])
     @pytest.mark.parametrize("how", ["sync", "reingest"])
     def test_a_file_left_alone_keeps_the_runtime_observations_on_it(
-        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, how: str, back: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # A trace saw `q.R` call `p.M`, which no static pass sees. `p/m.go`
         # changes and is out of reach when the engine reads it ahead: left
         # alone, it keeps `M` and the observation on it, which only the
-        # graph holds and which a deleted `M` would have taken for good. The
-        # next sync re-parses it and carries the observation over.
+        # graph holds and which a deleted `M` would have taken for good,
+        # whether it is back at once or after the run, when the sync's prune
+        # would have read it as gone. The next sync re-parses it and carries
+        # the observation over, or, if it never comes back, deletes it.
+        edited = "package p\n\n// edited\nfunc M() int { return 1 }\n"
         repo = _repo(
             tmp_path / "repo",
             {
@@ -929,6 +937,7 @@ class TestAFileOutOfReachAfterItsParse:
                 ),
             },
         )
+        path = repo / "p" / "m.go"
         observed = (f'"{_PROJECT}.q.q.R"', f'"{_PROJECT}.p.m.M"')
 
         def observations(graph: list[str]) -> list[str]:
@@ -940,14 +949,19 @@ class TestAFileOutOfReachAfterItsParse:
                 and '"dynamic":true' in line
             ]
 
+        def hashes() -> dict[str, str]:
+            return json.loads(
+                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+
         with ExitStack() as held_open:
             rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
             assert rust.held is not None
             _observe(rust.held.ingestor, repo, "q.q.R", "p.m.M")
-            _write(
-                repo, {"p/m.go": "package p\n\n// edited\nfunc M() int { return 1 }\n"}
-            )
-            _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
+            _write(repo, {"p/m.go": edited})
+            _out_of_reach_at_stage_6(monkeypatch, path, back=back == "at_once")
 
             if how == "sync":
                 rust.run()
@@ -956,25 +970,23 @@ class TestAFileOutOfReachAfterItsParse:
 
             assert any(f'"{_PROJECT}.p.m.M"' in line for line in rust.graph)
             assert len(observations(rust.graph)) == 1
-            hashes = json.loads(
-                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
-                    encoding=cs.ENCODING_UTF8
-                )
-            )
-            assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+            assert hashes()["p/m.go"] == cs.HASH_CACHE_UNREADABLE
 
+            if back == "after_the_run":
+                path.write_text(edited, encoding=cs.ENCODING_UTF8)
             rust.run()
 
-            hashes = json.loads(
-                (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
-                    encoding=cs.ENCODING_UTF8
-                )
-            )
-        assert hashes["p/m.go"] != cs.HASH_CACHE_UNREADABLE
-        assert len(observations(rust.graph)) == 1
         fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
-        assert sorted(set(rust.graph) - set(observations(rust.graph))) == sorted(
-            fresh.graph
+        if back == "never":
+            assert "p/m.go" not in hashes()
+            assert not any(f'"{_PROJECT}.p.m.M"' in line for line in rust.graph)
+            _assert_same(fresh.graph, rust.graph, "graph")
+            return
+        assert hashes()["p/m.go"] != cs.HASH_CACHE_UNREADABLE
+        carried = observations(rust.graph)
+        assert len(carried) == 1
+        _assert_same(
+            fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
 
 

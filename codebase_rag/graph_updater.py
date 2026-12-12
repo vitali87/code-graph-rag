@@ -14009,6 +14009,18 @@ class GraphUpdater:
     def _repo_scope_params(repo_abs: str) -> PropertyParams:
         return {cs.KEY_REPO_ROOT: repo_abs, cs.KEY_REPO_PREFIX: repo_abs + "/"}
 
+    def _left_alone_at(self, path: str) -> bool:
+        """Whether `path`, from the root, is a changed Go file this run left
+        alone as the engine could not read it ahead, or a folder that holds
+        one (`_leave_go_files_unread_ahead_alone`). Its subtree and what hangs
+        on it stay through the run however long it is out of reach; its
+        unreadable mark has the next sync re-parse it, or delete it if it is
+        gone for good."""
+        prefix = path + cs.SEPARATOR_SLASH
+        return any(
+            key == path or key.startswith(prefix) for key in self._go_unregistered
+        )
+
     def _stale_orphan_key(
         self,
         path: str,
@@ -14049,7 +14061,9 @@ class GraphUpdater:
         # the unreadable branch had marked it for retry but before
         # that marker could commit, so the retry this PR adds never
         # landed (bot review on PR #1993).
-        if stale_kind or _vanished(self.repo_path / path):
+        if stale_kind or (
+            _vanished(self.repo_path / path) and not self._left_alone_at(path)
+        ):
             # File/Folder deletes key on the absolute path: a sibling
             # project's node can share the relative path (issue #897).
             return (
