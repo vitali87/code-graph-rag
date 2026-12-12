@@ -31,14 +31,17 @@ from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame
+from codebase_rag import graph_updater as graph_updater_module
 from codebase_rag.config import load_ignore_patterns
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.tests.conftest import _MockIngestor
 from codebase_rag.tests.engine_modes import MODULE_SHADOW_DIR_ENV
 from codebase_rag.tests.test_jupyter_notebooks import _cell, _notebook
 from codebase_rag.tests.test_symlink_policy import _link, _write
-from codebase_rag.types_defs import FileRoute
+from codebase_rag.types_defs import FileRoute, IndexEngineSelection
 from codebase_rag.utils.path_utils import base_module_qn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +56,10 @@ SHADOW_MARKERS = re.compile(
     r"|__init__\.pyi"
 )
 PROJECT = "proj"
+# A selection that puts a language on Rust, whose runs name their modules by
+# the frame's plan, and one that puts none there.
+GO_ON_RUST = parse_index_engine("go=rust")
+ON_PYTHON = parse_index_engine("python")
 needs_links = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
 
 # A source that parses, by suffix.
@@ -138,6 +145,7 @@ def compared(checked: _Recorded, monkeypatch: pytest.MonkeyPatch) -> Compared:
         exclude: frozenset[str] | None,
         unignore: frozenset[str] | None,
         python: Mapping[str, Path],
+        planned: engine_frame.ModulePlan | None = None,
     ) -> None:
         found.claims.append(list(claims))
         found.python.append(
@@ -149,13 +157,15 @@ def compared(checked: _Recorded, monkeypatch: pytest.MonkeyPatch) -> Compared:
         found.frame.append(
             None if frame is None else {path: qn for qn, path, _ in frame}
         )
-        original(repo_path, project_name, claims, exclude, unignore, python)
+        original(repo_path, project_name, claims, exclude, unignore, python, planned)
 
     monkeypatch.setattr(engine_frame, "modules_for_run", recording)
     return found
 
 
-def _updater(target: Path, **kwargs: frozenset[str] | None) -> GraphUpdater:
+def _updater(
+    target: Path, **kwargs: frozenset[str] | IndexEngineSelection | None
+) -> GraphUpdater:
     parsers, queries = load_parsers()
     return GraphUpdater(
         _MockIngestor(),
@@ -552,7 +562,9 @@ class TestChoosing:
     ) -> None:
         monkeypatch.setattr(engine_frame, "ENABLED", enabled)
         _plant(monkeypatch)
-        updater = _updater(_tree(tmp_path / "repo", ["a.py", "b.py"]))
+        updater = _updater(
+            _tree(tmp_path / "repo", ["a.py", "b.py"]), index_engine=ON_PYTHON
+        )
 
         updater.run()
 
@@ -561,7 +573,8 @@ class TestChoosing:
         assert difference[2] == (
             '+ module\tPROJ.A\t{"language":"python","path":"a.py"}'
         )
-        # Even with the frame on, the module names stay Python's in phase 2.
+        # With every language on Python the module names stay Python's, even
+        # with the frame on: no run of that selection names them by the plan.
         assert _module_qns(updater) == ["proj.a", "proj.b"]
 
     def test_a_check_that_cannot_compare_leaves_the_frame_out(
@@ -573,6 +586,187 @@ class TestChoosing:
         _updater(_tree(tmp_path / "repo", ["a.py"])).run()
 
         assert checked.modules == []
+
+
+def _skew(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Python's naming, skewed for the file called `name`: its module takes
+    `.skewed` after the name Python's rules give it."""
+    original = DefinitionProcessor._disambiguate_module_qn
+
+    def skewed(processor: DefinitionProcessor, module_qn: str, file_path: Path) -> str:
+        found = original(processor, module_qn, file_path)
+        return f"{found}.skewed" if file_path.name == name else found
+
+    monkeypatch.setattr(DefinitionProcessor, "_disambiguate_module_qn", skewed)
+
+
+def _plans_made(monkeypatch: pytest.MonkeyPatch) -> list[engine_frame.ModulePlan]:
+    """Each module-name plan a run makes for pass 2, as it makes it."""
+    made: list[engine_frame.ModulePlan] = []
+    original = engine_frame.module_plan_for_run
+
+    def making(
+        repo_path: Path,
+        project_name: str,
+        claims: Sequence[engine_frame.ModuleClaim],
+        exclude: frozenset[str] | None,
+        unignore: frozenset[str] | None,
+    ) -> engine_frame.ModulePlan | None:
+        plan = original(repo_path, project_name, claims, exclude, unignore)
+        assert plan is not None
+        made.append(plan)
+        return plan
+
+    monkeypatch.setattr(engine_frame, "module_plan_for_run", making)
+    return made
+
+
+def _skewed_line(qn: str, path: str) -> str:
+    return f'module\t{qn}\t{{"language":"python","path":"{path}"}}'
+
+
+class TestNamingByThePlan:
+    """Phase 3's step 12 (docs/reports/PHASE3_GO.md, section 4): a run whose
+    selection puts a language on Rust names every module by the frame's
+    plan, made before pass 2, with Python's naming beside it."""
+
+    def test_the_plan_is_made_before_pass_2_and_names_every_module(
+        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+        plans = _plans_made(monkeypatch)
+        parse = DefinitionProcessor.process_file
+
+        def parsing(
+            processor: DefinitionProcessor, file_path: Path, *args: object, **kw: object
+        ) -> object:
+            asked.append(file_path.name if plans else "parsed before the plan")
+            return parse(processor, file_path, *args, **kw)
+
+        monkeypatch.setattr(DefinitionProcessor, "process_file", parsing)
+        repo = _tree(tmp_path / "repo", ["util.py", "util.go", "pkg/__init__.py"])
+        updater = _updater(repo, index_engine=GO_ON_RUST)
+
+        warned = _warnings(updater.run)
+
+        (plan,) = plans
+        assert sorted(asked) == ["__init__.py", "util.go", "util.py"]
+        assert sorted(qn for qn, _path, _language in plan.answered()) == [
+            "proj.pkg",
+            "proj.util.go",
+            "proj.util.py",
+        ]
+        # Go's modules too, which the engine's index hands back after pass 2.
+        assert _module_qns(updater) == ["proj.pkg", "proj.util.go", "proj.util.py"]
+        assert sorted(plan.python) == _module_qns(updater)
+        assert not [line for line in warned if "module names" in line]
+
+    def test_under_a_check_with_the_frame_on_the_plan_s_name_beats_a_skewed_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checked: _Recorded
+    ) -> None:
+        # The `rust` cells' configuration: a check in place, the frame on.
+        monkeypatch.setattr(engine_frame, "ENABLED", True)
+        _skew(monkeypatch, "b.py")
+        repo = _tree(tmp_path / "repo", ["a.py", "b.py", "c.py"])
+        updater = _updater(repo, index_engine=GO_ON_RUST)
+
+        updater.run()
+
+        assert _module_qns(updater) == ["proj.a", "proj.b", "proj.c"]
+        assert checked.modules == [
+            [
+                f"- {_skewed_line('proj.b.skewed', 'b.py')}",
+                f"+ {_skewed_line('proj.b', 'b.py')}",
+            ]
+        ]
+
+    def test_with_no_check_python_s_names_are_used_from_where_the_two_part(
+        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _skew(monkeypatch, "b.py")
+        plans = _plans_made(monkeypatch)
+        repo = _tree(tmp_path / "repo", ["a.py", "b.py", "c.py"])
+        updater = _updater(repo, index_engine=GO_ON_RUST)
+
+        warned = _warnings(updater.run)
+
+        assert len(plans) == 1
+        differs = [line for line in warned if "module names" in line]
+        assert len(differs) == 1
+        assert f"- {_skewed_line('proj.b.skewed', 'b.py')}" in differs[0]
+        assert "this run uses Python's" in differs[0]
+        assert _module_qns(updater) == ["proj.a", "proj.b.skewed", "proj.c"]
+
+    def test_a_run_with_every_language_on_python_makes_no_plan(
+        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plans = _plans_made(monkeypatch)
+        _skew(monkeypatch, "b.py")
+        updater = _updater(
+            _tree(tmp_path / "repo", ["a.py", "b.py"]), index_engine=ON_PYTHON
+        )
+
+        warned = _warnings(updater.run)
+
+        assert plans == []
+        # Compared after pass 2 as before step 12, on Python's map.
+        assert sum("module names" in line for line in warned) == 1
+        assert _module_qns(updater) == ["proj.a", "proj.b.skewed"]
+
+    def test_a_single_file_run_and_a_map_another_run_filled_keep_python_s_naming(
+        self, tmp_path: Path, production: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plans = _plans_made(monkeypatch)
+        repo = _tree(tmp_path / "repo", ["util.py", "util.js", "other.py"])
+        updater = _updater(repo, index_engine=GO_ON_RUST)
+        updater.run()
+        updater.run(force=True)
+        _write(repo / "util.py", "def f():\n    return 2\n")
+        single = _updater(repo / "util.py", index_engine=GO_ON_RUST)
+
+        single.run()
+
+        # The first run's alone: the forced run's map holds the first run's
+        # names, and the single-file run walks its target alone.
+        assert len(plans) == 1
+        assert _module_qns(single) == ["proj.util.py"]
+        assert _module_qns(updater) == ["proj.other", "proj.util.js", "proj.util.py"]
+
+    def test_a_notebook_claims_a_module_as_its_reader_says_reading_it_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checked: _Recorded
+    ) -> None:
+        monkeypatch.setattr(engine_frame, "ENABLED", True)
+        read: list[bytes] = []
+        reader = graph_updater_module.read_notebook
+
+        def reading(data: bytes) -> object:
+            read.append(data)
+            return reader(data)
+
+        monkeypatch.setattr(graph_updater_module, "read_notebook", reading)
+        repo = _tree(
+            tmp_path / "repo",
+            {
+                "analysis.ipynb": PYTHON_NOTEBOOK,
+                "analysis.py": SOURCES[".py"],
+                "stats.ipynb": R_NOTEBOOK,
+                "stats/ipynb.py": SOURCES[".py"],
+            },
+        )
+        updater = _updater(repo, index_engine=GO_ON_RUST)
+
+        updater.run()
+
+        # The R notebook claims no module, so `stats/ipynb.py` keeps the name
+        # it would have lost to a Python one; a plan that guessed otherwise
+        # would have named it `proj.stats.ipynb.py`, which the check keeps.
+        assert _module_qns(updater) == [
+            "proj.analysis",
+            "proj.analysis.ipynb",
+            "proj.stats.ipynb",
+        ]
+        assert checked.modules == []
+        assert sorted(read) == sorted([PYTHON_NOTEBOOK.encode(), R_NOTEBOOK.encode()])
 
 
 def _shadowed_test_files() -> list[str]:

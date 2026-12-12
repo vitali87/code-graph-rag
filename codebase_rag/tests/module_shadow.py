@@ -69,9 +69,12 @@ def _counted(
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
     python: Mapping[str, Path],
+    planned: engine_frame.ModulePlan | None = None,
 ) -> None:
     _counts["modules"] += len(python)
-    _MODULES_FOR_RUN(repo_path, project_name, claims, exclude, unignore, python)
+    _MODULES_FOR_RUN(
+        repo_path, project_name, claims, exclude, unignore, python, planned
+    )
 
 
 engine_frame.modules_for_run = _counted
