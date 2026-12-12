@@ -167,6 +167,23 @@ _CALLER_CHAIN = {
 }
 
 
+# c.go hands Run, in a package of its own, first Old, then New.
+_CALLER_OF_RUN = (
+    'package c\n\nimport (\n\t"example.com/m/h"\n\t"example.com/m/it"\n)\n\n'
+    "func Main() int { return it.Run(h.Old) }\n"
+)
+_CALLBACK_CHANGED: Corner = (
+    {
+        "it/it.go": "package it\n\nfunc Run(fn func() int) int {\n\treturn fn()\n}\n",
+        "h/h.go": (
+            "package h\n\nfunc Old() int { return 1 }\n\nfunc New() int { return 2 }\n"
+        ),
+        "c/c.go": _CALLER_OF_RUN,
+    },
+    {"c/c.go": _CALLER_OF_RUN.replace("h.Old", "h.New")},
+)
+
+
 def _notebook(language: str, source: str) -> str:
     return json.dumps(
         {
@@ -651,6 +668,41 @@ class TestASyncIsPythons:
         rust.run(force=True)
 
         _assert_engines_agree(python, rust, fresh=True)
+
+    def test_a_callback_changed_for_an_unchanged_holder_is_pythons(
+        self, tmp_path: Path
+    ) -> None:
+        # c.go re-parses and hands Run another function; Run's file does not
+        # re-parse, as no Go edit says its calls changed. Python's registry
+        # then knows none of Run's invoked parameters and writes no edge from
+        # it. The engine's index reads every file, and without the guard in
+        # calls/flow.rs it wrote a second `Run -> New` with no site.
+        files, edit = _CALLBACK_CHANGED
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        _assert_engines_agree(python, rust)
+
+    @pytest.mark.xfail(strict=True, reason="no Go rule")
+    def test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index(
+        self, tmp_path: Path
+    ) -> None:
+        # Go has no interface fingerprint, so nothing tells this edit from a
+        # comment, and Run's file keeps its old edge to Old where a fresh
+        # index writes one to New (test_incremental_flow_derivations.py,
+        # `test_a_go_call_site_edit_keeps_its_receivers_edges`).
+        files, edit = _CALLBACK_CHANGED
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+
+        _write(repo, edit)
+        rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
 
 
 @pytest.mark.usefixtures("go_previewed")
