@@ -12,6 +12,7 @@ from codebase_rag.tests.conftest import (
     _MockIngestor,
     get_node_names,
     get_relationships,
+    module_delete_paths,
     run_updater,
 )
 
@@ -180,7 +181,7 @@ class TestSingleFileRunScope:
     def _swept_module_keys(ingestor: MagicMock) -> set[str]:
         """Modules deleted and NOT re-added -- i.e. genuinely swept.
 
-        `CYPHER_DELETE_MODULE` serves two different purposes, so counting the
+        A module delete serves two different purposes, so counting the
         query alone would flag correct behaviour. The reconciliation path
         issues it to sweep a file that is gone; the changed-file path issues
         it for a file that still exists, to clear the previous parse's
@@ -188,11 +189,7 @@ class TestSingleFileRunScope:
         (graph_updater.py:2731). Only the first is a deletion, and the
         difference is visible in whether a Module node is written afterwards.
         """
-        deleted = {
-            call.args[1][cs.KEY_PATH]
-            for call in ingestor.execute_write.call_args_list
-            if call.args and call.args[0] == cs.CYPHER_DELETE_MODULE
-        }
+        deleted = set(module_delete_paths(ingestor.execute_write.call_args_list))
         readded = {
             call[0][1][cs.KEY_PATH]
             for call in ingestor.ensure_node_batch.call_args_list
@@ -498,11 +495,7 @@ class TestSingleFileRunScope:
             queries=queries,
         ).run()
 
-        deleted = {
-            call.args[1][cs.KEY_PATH]
-            for call in project.execute_write.call_args_list
-            if call.args and call.args[0] == cs.CYPHER_DELETE_MODULE
-        }
+        deleted = set(module_delete_paths(project.execute_write.call_args_list))
         assert "module_b.py" in deleted, (
             "the single-file run published a cache naming only its own file, "
             "so this project run treated the edited sibling as new and "
@@ -579,11 +572,7 @@ class TestSingleFileRunScope:
             queries=queries,
         ).run(force=force)
 
-        deleted = {
-            call.args[1][cs.KEY_PATH]
-            for call in second.execute_write.call_args_list
-            if call.args and call.args[0] == cs.CYPHER_DELETE_MODULE
-        }
+        deleted = set(module_delete_paths(second.execute_write.call_args_list))
         assert "module_a.py" in deleted, (
             f"run(force={force}) with drop_cache={drop_cache} re-parsed an "
             "already-indexed file without deleting its previous entities "

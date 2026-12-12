@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from codebase_rag import constants as cs
@@ -95,6 +95,8 @@ _DEPENDS_ON_EXTERNAL = cs.RelationshipType.DEPENDS_ON_EXTERNAL.value
 _FILE_LABEL = cs.NodeLabel.FILE.value
 _FOLDER_LABEL = cs.NodeLabel.FOLDER.value
 _PACKAGE_LABEL = cs.NodeLabel.PACKAGE.value
+_RESOURCE_LABEL = cs.NodeLabel.RESOURCE.value
+_FLOWS_TO = cs.RelationshipType.FLOWS_TO.value
 _DEFINES_RELS = frozenset(
     {
         cs.RelationshipType.DEFINES.value,
@@ -2553,6 +2555,8 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                     params.get(cs.KEY_NESTED_PROJECTS) if params else None,
                 )
+            case cs.CYPHER_DELETE_MODULES:
+                self._delete_module_subtrees(params or {})
             case cs.CYPHER_DELETE_FILE:
                 # Mirrors the real query: File/Folder delete keys on the
                 # absolute path (issue #897).
@@ -3418,9 +3422,32 @@ class _StatefulIngestor:
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
     ) -> None:
-        doomed = self._module_subtree(
-            path, project_name, project_prefix, nested_projects
+        self._delete_owned(
+            self._module_subtree(path, project_name, project_prefix, nested_projects)
         )
+
+    def _delete_module_subtrees(self, params: PropertyDict) -> None:
+        # Mirrors CYPHER_DELETE_MODULES: CYPHER_DELETE_MODULE's subtree at
+        # each of the paths, taken together. The modules are found in one
+        # pass over the nodes, not one per path.
+        raw = params.get(cs.CYPHER_PARAM_PATHS)
+        paths = (
+            [path for path in raw if isinstance(path, str)]
+            if isinstance(raw, list)
+            else []
+        )
+        at_path = self._modules_at_paths(set(paths))
+        in_scope = self._module_scope(
+            _text(params.get(cs.KEY_PROJECT_NAME)),
+            _text(params.get(cs.KEY_PROJECT_PREFIX)),
+            params.get(cs.KEY_NESTED_PROJECTS),
+        )
+        doomed: set[_NodeId] = set()
+        for path in paths:
+            doomed |= self._scoped_subtree(at_path.get(path, set()), in_scope)
+        self._delete_owned(doomed)
+
+    def _delete_owned(self, doomed: set[_NodeId]) -> None:
         # Mirrors CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS: the flows between
         # two Resources whose `scope` names a doomed node go first.
         for edge in self._scoped_resource_flows(doomed):
@@ -3428,6 +3455,13 @@ class _StatefulIngestor:
             self._out.get((edge[0], edge[1]), set()).discard(edge)
             self._in.get((edge[3], edge[4]), set()).discard(edge)
         self._detach_delete(doomed)
+
+    def _modules_at_paths(self, paths: set[str]) -> dict[str, set[_NodeId]]:
+        found: dict[str, set[_NodeId]] = {}
+        for (label, uid), props in self.nodes.items():
+            if label == _MODULE_LABEL and (path := props.get(cs.KEY_PATH)) in paths:
+                found.setdefault(_str(path), set()).add((label, uid))
+        return found
 
     def _scoped_resource_flows(self, owners: set[_NodeId]) -> list[_EdgeKey]:
         scopes = {
@@ -3437,14 +3471,16 @@ class _StatefulIngestor:
                 qn := self.nodes.get(node, {}).get(cs.KEY_QUALIFIED_NAME), str
             )
         }
+        if not scopes:
+            return []
         return sorted(
             (
                 edge
                 for (label, _uid), edges in self._out.items()
-                if label == cs.NodeLabel.RESOURCE.value
+                if label == _RESOURCE_LABEL
                 for edge in edges
-                if edge[2] == cs.RelationshipType.FLOWS_TO.value
-                and edge[3] == cs.NodeLabel.RESOURCE.value
+                if edge[2] == _FLOWS_TO
+                and edge[3] == _RESOURCE_LABEL
                 and self.edge_props.get(edge, {}).get(KEY_SCOPE) in scopes
             ),
             key=repr,
@@ -3493,6 +3529,17 @@ class _StatefulIngestor:
         # project whose name extends this one (`svc.v2` under `svc`) matches
         # that prefix too, and its modules are excluded like the real query's
         # `$nested_projects` clause does (issue #1985).
+        return self._scoped_subtree(
+            self._nodes_at_path(_MODULE_LABEL, path),
+            self._module_scope(project_name, project_prefix, nested_projects),
+        )
+
+    def _module_scope(
+        self,
+        project_name: str | None,
+        project_prefix: str | None,
+        nested_projects: PropertyValue,
+    ) -> Callable[[str], bool]:
         nested_names = (
             [n for n in nested_projects if isinstance(n, str)]
             if isinstance(nested_projects, list)
@@ -3517,10 +3564,15 @@ class _StatefulIngestor:
                 return False
             return not any(qn == n or qn.startswith(f"{n}.") for n in nested_names)
 
+        return in_scope
+
+    def _scoped_subtree(
+        self, modules: Iterable[_NodeId], in_scope: Callable[[str], bool]
+    ) -> set[_NodeId]:
         doomed: set[_NodeId] = set()
         frontier = [
             node
-            for node in self._nodes_at_path(_MODULE_LABEL, path)
+            for node in modules
             if (qn := _text(self.nodes[node].get(cs.KEY_QUALIFIED_NAME)))
             and in_scope(qn)
         ]

@@ -1140,17 +1140,16 @@ _CYPHER_OWN_MODULE = (
     "OR m.qualified_name STARTS WITH (nested.name + '.')) "
     "WITH m, nested WHERE nested IS NULL "
 )
-# This project's Module at `$path` and the subtree its re-parse delete
-# removes, bound to `c`: shared by the delete and by the read of the resource
-# flows it takes, so the two cannot disagree on what goes.
-_CYPHER_MODULE_SUBTREE = (
+# Whether the matched Module `m` is this project's, and the subtree its
+# re-parse delete removes, bound to `c`: shared by the deletes and by the
+# read of the resource flows they take, so none can disagree on what goes.
+_CYPHER_MODULE_SUBTREE_WALK = (
     # Scoped to the project: two projects in the shared graph can hold the
     # same relative path, and a path-only match would take the sibling's
     # module subtree with it. A repository-root __init__.py's module qn IS
     # the bare project name (no trailing dot), so the prefix test alone
     # would miss it.
-    "MATCH (m:Module {path: $path}) "
-    + _CYPHER_OWN_MODULE
+    _CYPHER_OWN_MODULE
     # CONTAINS_SECTION is in the walk because document headings hang off the
     # Module through it, not DEFINES; without it a re-indexed document keeps
     # every Section from its previous parse (issue #1426).
@@ -1167,12 +1166,31 @@ _CYPHER_MODULE_SUBTREE = (
     # the edited source no longer matches (issue #2536).
     + f"OPTIONAL MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(c) "
 )
+# This project's Module at `$path` and its subtree.
+_CYPHER_MODULE_SUBTREE = "MATCH (m:Module {path: $path}) " + _CYPHER_MODULE_SUBTREE_WALK
 CYPHER_DELETE_MODULE = (
     _CYPHER_MODULE_SUBTREE
     # The walk starts at length 0, so `owned` includes the module itself.
     + "WITH m, collect(DISTINCT c) AS owned "
     + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
 )
+# CYPHER_DELETE_MODULE for every module at `$paths` in one statement. A sync
+# deletes each re-parsed file's subtree before it parses any, and one
+# statement each cost a transaction, and on the embedded store a compile and
+# a commit, per file: 9 of the 47 s a sync of golang/tools took after one
+# edit, deleting 1,170 subtrees. Taking the subtrees together takes what the
+# deletes one after another take: a node one walk no longer reaches because
+# an earlier delete took the node it hung off was in that earlier subtree.
+CYPHER_DELETE_MODULES = (
+    "UNWIND $paths AS path "
+    "MATCH (m:Module {path: path}) "
+    + _CYPHER_MODULE_SUBTREE_WALK
+    + "WITH collect(DISTINCT c) AS owned "
+    + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
+)
+# How many modules one CYPHER_DELETE_MODULES statement takes at most, so a
+# server's transaction stays bounded on the largest re-parse.
+DELETE_MODULES_BATCH = 256
 # The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
 # flow composed through a callee in a file the run does not re-parse cannot
 # be rebuilt from the caller alone, so the flow walk puts it back while the

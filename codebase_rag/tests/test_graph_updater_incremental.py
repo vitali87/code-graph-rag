@@ -22,7 +22,7 @@ from codebase_rag.graph_updater import (
     _save_hash_cache,
 )
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.tests.conftest import force_mtime_after_cache
+from codebase_rag.tests.conftest import force_mtime_after_cache, module_delete_paths
 
 
 @pytest.fixture
@@ -63,11 +63,7 @@ def _module_path_queries(mock_ingestor: MagicMock) -> int:
 
 
 def _deleted_module_counts(mock_ingestor: MagicMock) -> Counter[str]:
-    return Counter(
-        call.args[1][cs.KEY_PATH]
-        for call in mock_ingestor.execute_write.call_args_list
-        if call.args and call.args[0] == cs.CYPHER_DELETE_MODULE
-    )
+    return Counter(module_delete_paths(mock_ingestor.execute_write.call_args_list))
 
 
 def _deleted_module_paths(mock_ingestor: MagicMock) -> set[str]:

@@ -6393,9 +6393,27 @@ class GraphUpdater:
         re-parse: `_delete_module_entities` also runs after the parse, for
         the late deletion pass, and a name-keyed guard cannot tell the two
         call sites apart (issue #1584).
+
+        The subtrees go a batch at a time (`CYPHER_DELETE_MODULES`), and the
+        resource flows they hold are all read first: a flow two subtrees
+        share is held once, as the reads between the deletes held it.
         """
-        for key in keys:
-            self._delete_module_entities(key)
+        if not isinstance(self.ingestor, QueryProtocol):
+            return
+        paths = list(dict.fromkeys(keys))
+        scope: PropertyDict = {
+            cs.KEY_PROJECT_NAME: self.project_name,
+            cs.KEY_PROJECT_PREFIX: self.project_name + ".",
+            cs.KEY_NESTED_PROJECTS: self._nested_project_names(),
+        }
+        if self.capture.rel_enabled(cs.RelationshipType.FLOWS_TO):
+            for path in paths:
+                self._remember_prior_flows(self.ingestor, {cs.KEY_PATH: path, **scope})
+        for batch in itertools.batched(paths, cs.DELETE_MODULES_BATCH):
+            self.ingestor.execute_write(
+                cs.CYPHER_DELETE_MODULES,
+                {cs.CYPHER_PARAM_PATHS: list(batch), **scope},
+            )
 
     def _forget_flux_stem_qns(self, flux_stems: set[str]) -> None:
         """Drop the module-qn claims of every file on a stem in flux.

@@ -8,6 +8,7 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.conftest import is_module_delete, module_delete_paths
 
 
 def _rows_by_query(rows: dict[str, list[dict[str, str]]]):  # noqa: ANN202
@@ -386,14 +387,22 @@ class TestPruneOrphanNodes:
         )
 
 
+# The batch the re-parse deletes with walks as the one-module delete does.
+_MODULE_DELETES = pytest.mark.parametrize(
+    "query",
+    [cs.CYPHER_DELETE_MODULE, cs.CYPHER_DELETE_MODULES],
+    ids=["one", "batch"],
+)
+
+
 class TestCypherDeleteModuleQuery:
-    def test_query_does_not_traverse_calls_edges(self) -> None:
-        query = cs.CYPHER_DELETE_MODULE
+    @_MODULE_DELETES
+    def test_query_does_not_traverse_calls_edges(self, query: str) -> None:
         assert "-[*0..]->" not in query
         assert "-[*]->" not in query
 
-    def test_query_constrains_traversal_to_containment_edges(self) -> None:
-        query = cs.CYPHER_DELETE_MODULE
+    @_MODULE_DELETES
+    def test_query_constrains_traversal_to_containment_edges(self, query: str) -> None:
         assert "DEFINES" in query
         assert "CALLS" not in query
         assert "IMPORTS" not in query
@@ -418,17 +427,15 @@ class TestDeletedFileInProcessFiles:
         (py_project / "module_b.py").unlink()
         updater.run(force=False)
 
-        delete_module_calls = [
-            c
-            for c in mock_ingestor.execute_write.call_args_list
-            if c.args[0] == cs.CYPHER_DELETE_MODULE
-        ]
+        deleted_modules = module_delete_paths(
+            mock_ingestor.execute_write.call_args_list
+        )
         delete_file_calls = [
             c
             for c in mock_ingestor.execute_write.call_args_list
             if c.args[0] == cs.CYPHER_DELETE_FILE
         ]
-        assert len(delete_module_calls) >= 1
+        assert "module_b.py" in deleted_modules
         assert len(delete_file_calls) >= 1
 
     def test_no_deletes_when_no_files_removed(
@@ -450,7 +457,7 @@ class TestDeletedFileInProcessFiles:
         delete_calls = [
             c
             for c in mock_ingestor.execute_write.call_args_list
-            if c.args[0] in (cs.CYPHER_DELETE_MODULE, cs.CYPHER_DELETE_FILE)
+            if is_module_delete(c.args[0]) or c.args[0] == cs.CYPHER_DELETE_FILE
         ]
         assert len(delete_calls) == 0
 
