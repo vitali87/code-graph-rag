@@ -7814,6 +7814,14 @@ class ImportProcessor:
         # so the memo is all that holds its old answer.
         self._tsconfig_rules = None
         self._js_workspace_packages = None
+        self.reset_js_path_caches()
+
+    def reset_js_path_caches(self) -> None:
+        # Same contract as reset_rust_path_caches: the workspace lookup
+        # answers by the package entries and `exports` targets on disk, so a
+        # held updater re-parsing an importer after one was deleted, added or
+        # moved read the layout of the run that asked first. Only that run's
+        # specifiers are lost: the next ones are read again once each.
         self._map_js_workspace_import.cache_clear()
 
     def reset_rust_path_caches(self) -> None:

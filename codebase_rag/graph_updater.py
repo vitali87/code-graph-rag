@@ -9409,6 +9409,7 @@ class GraphUpdater:
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
+        self.factory.import_processor.reset_js_path_caches()
         cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
         dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
         frame_baseline, old_hashes, reindex_all = self._read_frame_baseline(
@@ -12753,6 +12754,10 @@ class GraphUpdater:
         # edited function's old return type would re-resolve its dependents,
         # and the Node-keyed entries would pin every re-parsed tree (#2927).
         self._clear_python_inference_caches()
+        # As at the start of a run: the workspace lookup remembered what the
+        # files on disk were when an earlier call asked, and this call's
+        # files may have added, deleted or moved one.
+        self.factory.import_processor.reset_js_path_caches()
         # A scoped re-ingest is never a full build, whatever the previous
         # run() was: the flag decides whether a failed inbound-edge capture
         # aborts (it must, or the run drops cross-file edges under a
