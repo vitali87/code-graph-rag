@@ -20,7 +20,9 @@ holds no edge into the call site and so is no dependent of it; and a closure
 call (`make()(cb)`) starts in the caller's file but is followed through the
 factory's walk. So a re-parsed file also brings in the files its closure
 calls go through, and an edited file whose calls may have changed brings in
-the receivers it hands a function to (`FlowCallees`).
+the receivers it hands a function to (`FlowCallees`). Go has no interface
+fingerprint to say so, and an edited Go file is read against what the graph
+kept of it instead (`go_call_sites`).
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from tree_sitter import Node
 from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
 from ..types_defs import GoFlowScan, ResultRow
+from .go_call_sites import MovedArgument
 from .handlers import get_handler
 from .utils import (
     callable_parameter_indices,
@@ -69,6 +72,10 @@ _ALIAS_LANGUAGES = frozenset(
 # can alias a name.
 _RETURN_LANGUAGES = _ALIAS_LANGUAGES
 _ALIASING_LANGUAGES = frozenset({cs.SupportedLanguage.PYTHON, *cs.JS_TS_LANGUAGES})
+# The languages whose edited call sites are read against what the graph
+# kept of the file (`go_call_sites`): Go has no interface fingerprint to say
+# whether a call hands on another callback.
+_GRAPH_READ_LANGUAGES = frozenset({cs.SupportedLanguage.GO})
 _CALLS = frozenset({cs.TS_PY_CALL, cs.TS_CALL_EXPRESSION})
 # The field naming the member a callee reaches through its receiver:
 # `registry.run` (Python), `api.run` (JS/TS), `pkg.Run` (Go), `obj.run` and
@@ -291,6 +298,12 @@ class FileFlowFunctions:
     def has_closure_calls(self) -> bool:
         """Whether the call pass reads a closure call in this language."""
         return self._language in _ALIAS_LANGUAGES
+
+    @property
+    def reads_edits_from_graph(self) -> bool:
+        """Whether an edit of this file is told from a comment by what the
+        graph kept of it (`go_call_sites`), not by its fingerprint."""
+        return self._language in _GRAPH_READ_LANGUAGES
 
     @property
     def invokers(self) -> frozenset[str]:
@@ -631,14 +644,18 @@ class FlowCallees:
         edited: bool,
         changed: bool,
         functions: Collection[str],
+        moved: Iterable[MovedArgument] = (),
     ) -> None:
         """Note a file the re-parse walks. Its closure calls always need
         their factories. When it is `edited`, each callee it hands a local
         it assigns needs walking, as the fingerprint keeps only the local's
         name; when its calls may have `changed` (an edit the interface
-        fingerprint sees or has no rules for, a new file), each callee it
-        hands a function to does: one written in place, or a name among
-        `functions` (the names the project defines)."""
+        fingerprint sees, a new file), each callee it hands a function to
+        does: one written in place, or a name among `functions` (the names
+        the project defines). An edited file with no fingerprint gives the
+        arguments that may hand a function on anew instead (`moved`,
+        `go_call_sites`), and the callee of each naming one among
+        `functions` needs walking."""
         if key in self._seen:
             return
         self._seen.add(key)
@@ -658,6 +675,11 @@ class FlowCallees:
                     handed.position if handed.position is not None else handed.keyword
                 )
                 self._want([(handed.callee, _Need.RECEIVER, slot)])
+        self._want(
+            (argument.callee, _Need.RECEIVER, argument.position)
+            for argument in moved
+            if argument.name in functions
+        )
 
     def noted(self, key: str) -> bool:
         return key in self._seen

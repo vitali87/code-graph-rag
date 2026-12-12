@@ -143,6 +143,8 @@ from .parsers.go import interfaces as go_ifaces
 from .parsers.go import read_package_clause
 from .parsers.go import utils as go_utils
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
+from .parsers.go.module_paths import resolve_go_import_path
+from .parsers.go_call_sites import MovedArgument, dropped_values, moved_arguments
 from .parsers.go_frontend import find_go_module
 from .parsers.import_processor import ImportProcessor
 from .parsers.interface_fingerprint import INTERFACE_LANGUAGES, interface_fingerprint
@@ -1678,6 +1680,17 @@ def _log_skipped_entries(template: str, rel_paths: Sequence[str]) -> None:
         return
     names = sorted(readable_name(rel_path) for rel_path in rel_paths)
     logger.warning(template.format(count=len(names), paths=", ".join(names)))
+
+
+class _GoCallSiteEdits(NamedTuple):
+    # What the edits of Go files may have moved (`go_call_sites`): by file,
+    # the arguments that may hand a function on anew, and the receivers
+    # holding a flow edge into a function a file no longer names.
+    moved: Mapping[str, tuple[MovedArgument, ...]]
+    receivers: frozenset[str]
+
+    def arguments(self) -> list[MovedArgument]:
+        return [argument for found in self.moved.values() for argument in found]
 
 
 class _FlowMoves(NamedTuple):
@@ -10959,7 +10972,9 @@ class GraphUpdater:
 
         A file in a language the fingerprint has no rules for may have
         changed too, but nothing says so, and taking every edit of one as a
-        change re-parsed half of golang/tools for a comment: its call sites
+        change re-parsed half of golang/tools for a comment. An edited Go
+        file is told apart by what the graph kept of it
+        (`_go_call_site_edits`); in any other such language its call sites
         leave the receivers' edges as they were, as before."""
         fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages()
         return {
@@ -10985,9 +11000,18 @@ class GraphUpdater:
         A receiver is known by name only, and whether it takes part in
         callable flow can hang on a file further on (`wrap(cb)` forwards to
         `run_callback`, defined elsewhere), so every name a candidate hands
-        on is looked up before any candidate is judged."""
+        on is looked up before any candidate is judged.
+
+        An edited Go file has no interface fingerprint to say whether its
+        calls changed, and taking every edit as a change re-parsed half of
+        golang/tools for a comment. It is read against what the graph kept
+        of it instead (`_go_call_site_edits`): the receivers of the
+        functions its moved code hands on anew join by name as above, and
+        those holding a flow edge into a function it no longer names join
+        as they are."""
         changed = moves.changed if moves is not None else ()
         edited = moves.edited if moves is not None else ()
+        edits = self._go_call_site_edits(files, edited, changed, callees, known)
         # A name a changed file hands on is a callable when the project
         # defines a function, method or class by it, in the graph or in a file
         # this run reads.
@@ -10996,11 +11020,19 @@ class GraphUpdater:
             for key, flow in files.items()
             if key in changed and not callees.noted(key)
         ]
+        moved = {argument.name for argument in edits.arguments()}
         functions = self._flow_callable_names(
-            sorted(handed_names(handing))
+            sorted(handed_names(handing) | moved)
         ) | defined_names([*files.values(), *(c for c in candidates.values() if c)])
         for key, flow in files.items():
-            callees.reparsed(key, flow, key in edited, key in changed, functions)
+            callees.reparsed(
+                key,
+                flow,
+                key in edited,
+                key in changed,
+                functions,
+                edits.moved.get(key, ()),
+            )
         while names := callees.ask():
             definitions = self._resolve_flow_definitions(
                 names, files, candidates, known, moves
@@ -11008,10 +11040,145 @@ class GraphUpdater:
             callees.answer(definitions, {**candidates, **files})
         everything = [*files.values(), *(flow for flow in candidates.values() if flow)]
         flow_names = settler.settle(everything)
-        return sorted(
+        joined = callees.joined({**candidates, **files}, flow_names)
+        return sorted(key for key in joined | edits.receivers if key not in files)
+
+    def _go_call_site_edits(
+        self,
+        files: Mapping[str, FileFlowFunctions],
+        edited: Collection[str],
+        changed: Collection[str],
+        callees: FlowCallees,
+        known: Mapping[str, tuple[bytes, FileFlowFunctions | None]],
+    ) -> _GoCallSiteEdits:
+        """What the edits of the edited files `callees` has not noted, whose
+        language has no fingerprint, may have moved (`go_call_sites`): each
+        one's arguments that may hand a function on anew, and the receivers
+        holding a flow edge into a function it no longer names."""
+        keys = [
             key
-            for key in callees.joined({**candidates, **files}, flow_names)
-            if key not in files
+            for key, flow in files.items()
+            if flow.reads_edits_from_graph
+            and key in edited
+            and key not in changed
+            and key in known
+            and not callees.noted(key)
+        ]
+        if not keys or not isinstance(self.ingestor, QueryProtocol):
+            return _GoCallSiteEdits({}, frozenset())
+        try:
+            reads = self._held_flow_reads(self.ingestor)
+            hashes = self._flow_anchor_hashes(self.ingestor, keys)
+            moved: dict[str, tuple[MovedArgument, ...]] = {}
+            dropped: set[tuple[str, str]] = set()
+            for key in keys:
+                source = grammar_bytes(
+                    known[key][0], cs.SupportedLanguage.GO, self.repo_path / key
+                )
+                values = reads.function_values(key)
+                moved[key] = self._new_go_arguments(
+                    key, source, hashes.get(key, set()), values, reads, files
+                )
+                dropped |= dropped_values(key, source, values)
+            receivers = self._flow_callback_receivers(self.ingestor, dropped)
+        except Exception:
+            if not self._is_full_build:
+                raise
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow call sites")
+            return _GoCallSiteEdits({}, frozenset())
+        return _GoCallSiteEdits(moved, receivers)
+
+    def _new_go_arguments(
+        self,
+        key: str,
+        source: bytes,
+        old_hashes: Collection[str],
+        values: Collection[tuple[str, str]],
+        reads: FlowReads,
+        files: Mapping[str, FileFlowFunctions],
+    ) -> tuple[MovedArgument, ...]:
+        """The arguments of the calls in the file's moved functions that
+        name a function its old edges did not name as a value: a bare one
+        only when a file of its own package defines it, as the call pass
+        binds a bare name in the package alone."""
+        language_queries = self.queries.get(cs.SupportedLanguage.GO)
+        parser = language_queries.get(cs.KEY_PARSER) if language_queries else None
+        if parser is None:
+            return ()
+        root = parse_with_preproc_recovery(
+            parser, source, cs.SupportedLanguage.GO
+        ).root_node
+        named = {name for _path, name in values}
+        arguments = [
+            argument
+            for argument in moved_arguments(root, old_hashes, self._go_project_import)
+            if argument.name not in named
+        ]
+        package = PurePosixPath(key).parent
+        bare = sorted({argument.name for argument in arguments if argument.bare})
+        beside = {
+            name
+            for path, name in (reads.definitions(bare) if bare else ())
+            if PurePosixPath(path).parent == package
+        } | defined_names(
+            flow
+            for path, flow in files.items()
+            if PurePosixPath(path).parent == package
+        )
+        return tuple(
+            argument
+            for argument in arguments
+            if not argument.bare or argument.name in beside
+        )
+
+    def _go_project_import(self, import_path: str) -> bool:
+        """Whether a Go import path names a package of one of the
+        repository's own modules (its go.mod files)."""
+        return (
+            resolve_go_import_path(
+                self.factory.import_processor.go_module_paths, import_path
+            )
+            is not None
+        )
+
+    def _flow_anchor_hashes(
+        self, ingestor: QueryProtocol, keys: list[str]
+    ) -> dict[str, set[str]]:
+        """The anchor hash of each function and method the graph holds at
+        each of `keys`."""
+        hashes: dict[str, set[str]] = {}
+        for row in ingestor.fetch_all(
+            cs.CYPHER_FLOW_ANCHOR_HASHES,
+            {
+                cs.CYPHER_PARAM_PATHS: keys,
+                cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+            },
+        ):
+            if isinstance(path := row.get(cs.KEY_PATH), str) and isinstance(
+                anchor := row.get(cs.KEY_ANCHOR_HASH), str
+            ):
+                hashes.setdefault(path, set()).add(anchor)
+        return hashes
+
+    def _flow_callback_receivers(
+        self, ingestor: QueryProtocol, callbacks: Collection[tuple[str, str]]
+    ) -> frozenset[str]:
+        """The files holding a flow edge into one of `callbacks`, as (path,
+        name)."""
+        if not callbacks:
+            return frozenset()
+        rows = ingestor.fetch_all(
+            cs.CYPHER_FLOW_CALLBACK_RECEIVERS,
+            {
+                cs.CYPHER_PARAM_PATHS: sorted({path for path, _name in callbacks}),
+                cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
+            },
+        )
+        return frozenset(
+            caller
+            for row in rows
+            if isinstance(caller := row.get(cs.KEY_CALLER_PATH), str)
+            and (row.get(cs.KEY_TARGET_PATH), row.get(cs.KEY_TARGET_NAME)) in callbacks
         )
 
     def _resolve_flow_definitions(

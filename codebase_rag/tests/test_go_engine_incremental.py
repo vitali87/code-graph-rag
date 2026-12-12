@@ -185,6 +185,27 @@ _CALLBACK_CHANGED: Corner = (
     },
     {"c/c.go": _CALLER_OF_RUN.replace("h.Old", "h.New")},
 )
+# c.go swaps what its two calls hand on. Main's code moved, but it still
+# writes both functions and its old edges named both as values, so nothing
+# says a callback moved, and Run's file does not re-parse (`go_call_sites`).
+_CALLER_OF_BOTH = _CALLER_OF_RUN.replace(
+    "it.Run(h.Old)", "it.Run(h.Old) + it.Keep(h.New)"
+)
+_CALLBACKS_SWAPPED: Corner = (
+    {
+        **_CALLBACK_CHANGED[0],
+        "it/it.go": (
+            _CALLBACK_CHANGED[0]["it/it.go"]
+            + "\nfunc Keep(fn func() int) int { return 0 }\n"
+        ),
+        "c/c.go": _CALLER_OF_BOTH,
+    },
+    {
+        "c/c.go": _CALLER_OF_BOTH.replace(
+            "it.Run(h.Old) + it.Keep(h.New)", "it.Run(h.New) + it.Keep(h.Old)"
+        )
+    },
+)
 
 
 def _notebook(language: str, source: str) -> str:
@@ -685,11 +706,8 @@ class TestASyncIsPythons:
     def test_a_callback_changed_for_an_unchanged_holder_is_pythons(
         self, tmp_path: Path
     ) -> None:
-        # c.go re-parses and hands Run another function; Run's file does not
-        # re-parse, as no Go edit says its calls changed. Python's registry
-        # then knows none of Run's invoked parameters and writes no edge from
-        # it. The engine's index reads every file, and without the guard in
-        # calls/flow.rs it wrote a second `Run -> New` with no site.
+        # c.go re-parses and hands Run another function, so Run's file
+        # re-parses with it on both engines.
         files, edit = _CALLBACK_CHANGED
         repo = _repo(tmp_path / "repo", files)
         python, rust = _synced(repo, tmp_path)
@@ -700,14 +718,31 @@ class TestASyncIsPythons:
 
         _assert_engines_agree(python, rust)
 
-    @pytest.mark.xfail(strict=True, reason="no Go rule")
+    def test_a_callback_no_rule_sees_change_is_pythons(self, tmp_path: Path) -> None:
+        # Run's file does not re-parse (`_CALLBACKS_SWAPPED`). Python's
+        # registry then knows none of Run's invoked parameters and writes no
+        # edge from it. The engine's index reads every file, and without the
+        # guard in calls/flow.rs it wrote a second `Run -> New` with no site.
+        files, edit = _CALLBACKS_SWAPPED
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        _assert_engines_agree(python, rust)
+        assert sorted(_reasons(rust)) == ["c/c.go"]
+
     def test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index(
         self, tmp_path: Path
     ) -> None:
-        # Go has no interface fingerprint, so nothing tells this edit from a
-        # comment, and Run's file keeps its old edge to Old where a fresh
-        # index writes one to New (test_incremental_flow_derivations.py,
-        # `test_a_go_call_site_edit_keeps_its_receivers_edges`).
+        # Go has no interface fingerprint, so c.go's edit is read against
+        # what the graph kept of it (`go_call_sites`): it hands on h.New,
+        # which its old edges never named, and no longer writes h.Old, so
+        # Run's file re-parses and trades its edge to Old for the one to New
+        # a fresh index writes (test_incremental_flow_derivations.py,
+        # `test_a_go_call_site_handing_on_another_function_resyncs_its_receiver`).
         files, edit = _CALLBACK_CHANGED
         repo = _repo(tmp_path / "repo", files)
         rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
@@ -753,6 +788,22 @@ class TestAReingestIsPythons:
         if not named and not deleted:
             assert walked == []
         _assert_same(python.graph, rust.graph, "graph")
+
+    def test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index(
+        self, tmp_path: Path
+    ) -> None:
+        # As a sync does (`TestASyncIsPythons`): Run's file re-parses with
+        # c.go on both engines.
+        files, edit = _CALLBACK_CHANGED
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.reingest(sorted(edit), [])
+        rust.reingest(sorted(edit), [])
+
+        _assert_same(python.graph, rust.graph, "graph")
+        _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_go_file_reruns_the_type_checker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

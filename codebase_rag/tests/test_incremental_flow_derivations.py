@@ -20,7 +20,7 @@
 # | factory return, factory alias, factory chain | each factory's `return make()`, and the alias call | callers of a producer |
 # | returned invoker (`return run_callback`) | the getter's return | callers of an invoker: the getter holds a REFERENCES edge to it |
 # | closure call (`make()(cb)`, written in the caller's file) | the factories' returns | the factories a re-parsed file's closure calls name (`FlowCallees`) |
-# | a call site gaining, changing or losing a callback, directly, through a forwarder or a factory, or by its file's deletion | the edge starts at the receiver | the receivers a new or deleted file, or an edited one whose interface fingerprint moved, hands a function to now (found by name, by the slot it is handed at) or did (by its old edges); an edited file in a language with no fingerprint (Go, C++) has no rule, as nothing says its calls moved (`test_a_go_call_site_edit_keeps_its_receivers_edges`) |
+# | a call site gaining, changing or losing a callback, directly, through a forwarder or a factory, or by its file's deletion | the edge starts at the receiver | the receivers a new or deleted file, or an edited one whose interface fingerprint moved, hands a function to now (found by name, by the slot it is handed at) or did (by its old edges); an edited Go file, which has no fingerprint, is read against what the graph kept of it (`go_call_sites`): the receiver of a function a call in a function whose code moved hands on and its old edges did not name, and the receivers holding a flow edge into a function of another file it no longer writes (`test_a_go_call_site_handing_on_another_function_resyncs_its_receiver`); an edited C++ file has no rule, as nothing says its calls moved |
 # | a local handed on (`b = h; run(b)`) bound anew | the same | the receivers an edited file hands a local it assigns, even when its fingerprint held: the fingerprint keeps the argument's text only |
 # | decorator, `functools.partial`, higher-order builtin | none: the edge starts at the call site, from its own walk | dependents |
 # | attribute store (`Spec(handler=h)`, then `spec.handler()`) | the construction sites' bindings | the bindings are kept per site, so a re-walked or deleted site binds what it binds now; a field call re-parsed without its sites, and a site binding anew without the field call, have no rule (`test_a_field_call_and_its_sites_resync_apart`) |
@@ -701,11 +701,11 @@ def test_a_go_forwarder_brings_in_its_callers(temp_repo: Path, mode: str) -> Non
     assert {"wrap/wrap.go", "entry/entry.go"} <= got, sorted(got)
 
 
-# Go has no interface fingerprint, so nothing tells a comment from a call
-# that hands a callback anew, and taking every Go edit as the second
-# re-parsed half of golang/tools for one comment. An edited Go call site
-# leaves its receivers' edges as they were; a new or deleted Go file is
-# followed as any other.
+# Go has no interface fingerprint, and taking every Go edit as a change
+# re-parsed half of golang/tools for one comment. So an edited Go call site
+# is read against what the graph kept of its file: Main's code moved, and
+# `handler`, which its old edges never named, brings in the receiver it is
+# handed to. A new or deleted Go file is followed as any other.
 _GO_RUN = {
     "go.mod": _GO_WRAP["go.mod"],
     "registry/registry.go": (
@@ -720,13 +720,7 @@ _GO_RUN = {
 
 
 @pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize(
-    "mode",
-    [
-        pytest.param(mode, marks=pytest.mark.xfail(strict=True, reason="no Go rule"))
-        for mode in ("new", "reingest")
-    ],
-)
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
 def test_a_go_call_site_edit_keeps_its_receivers_edges(
     temp_repo: Path, mode: str
 ) -> None:
@@ -748,6 +742,75 @@ def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path, mode: str) -
         {"entry/entry.go": caller},
         mode,
     )
+
+
+# A Go call site handing its receiver a function of the receiver's own file:
+# p.go, which defines Apply, invoking its parameter, and both callbacks, is
+# not edited. Apply's edge to the callback starts in p.go and is written
+# from q.go's walk, so p.go walks again when q.go's edit moves the callback:
+# `p.B` handed on anew brings in the receiver it is handed to, and `p.A` no
+# longer written the receivers holding a flow edge into it. An edit that
+# hands on what it did re-parses q.go alone: a comment, or a statement that
+# moves Main's code but hands on `p.A`, which its old edges name.
+_GO_APPLY = {
+    "go.mod": _GO_WRAP["go.mod"],
+    "p/p.go": (
+        "package p\n\nfunc Apply(fn func() int) int {\n\treturn fn()\n}\n\n"
+        "func A() int { return 1 }\n\nfunc B() int { return 2 }\n"
+    ),
+    "q/q.go": (
+        'package q\n\nimport "example.com/m/p"\n\n'
+        "func Main() int {\n\treturn p.Apply(p.A)\n}\n"
+    ),
+}
+_GO_APPLY_SITE = _GO_APPLY["q/q.go"]
+GO_CALLBACK_EDITS = {
+    "another_function": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(p.B)"),
+    "no_function": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(nil)"),
+    "a_second_call": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(p.A) + p.Apply(p.B)"),
+}
+GO_SAME_CALLBACK_EDITS = {
+    "a_comment": _GO_APPLY_SITE + "\n// edited\n",
+    "a_comment_naming_another_function": _GO_APPLY_SITE.replace(
+        "func Main", "// Main could hand p.B on.\nfunc Main"
+    ),
+    "a_statement": _GO_APPLY_SITE.replace(
+        "return p.Apply(p.A)", "n := 1\n\treturn p.Apply(p.A) + n"
+    ),
+}
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+@pytest.mark.parametrize(
+    "site", GO_CALLBACK_EDITS.values(), ids=GO_CALLBACK_EDITS.keys()
+)
+def test_a_go_call_site_handing_on_another_function_resyncs_its_receiver(
+    temp_repo: Path, site: str, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    _materialise(root, _GO_APPLY)
+    assert ("proj.p.p.Apply", "proj.p.p.A") in _flow_edges(root)
+
+    got = _late_flow_sync(root, {"q/q.go": site}, mode)
+
+    assert got == {"p/p.go", "q/q.go"}, sorted(got)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+@pytest.mark.parametrize(
+    "site", GO_SAME_CALLBACK_EDITS.values(), ids=GO_SAME_CALLBACK_EDITS.keys()
+)
+def test_a_go_call_site_handing_on_the_same_function_reparses_alone(
+    temp_repo: Path, site: str, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    _materialise(root, _GO_APPLY)
+
+    got = _late_flow_sync(root, {"q/q.go": site}, mode)
+
+    assert got == {"q/q.go"}, sorted(got)
 
 
 # Two functions sharing the simple name `run` invoke position 0 under
