@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use super::super::facts::Groups;
 use super::super::imports::ModulePath;
 use super::super::GO_LANGUAGE;
 use super::MethodSpec;
@@ -14,6 +15,8 @@ use crate::engine::ignore::IgnoreRules;
 use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
+use crate::trees::tests::rules;
+use crate::trees::Rules;
 
 const PROJECT: &str = "proj";
 const MODULE_PATH: &str = "example.com/m";
@@ -605,4 +608,274 @@ fn a_name_another_language_holds_leaves_go_its_line() {
     // The holder is neither registered nor found by name here.
     assert_eq!(named(&index, "Helper"), [taken]);
     assert_eq!(index.registry.label(&helper), None);
+}
+
+/// The read and fold `Engine::go_index_read` takes, for `files` under
+/// `root`: the Go files of `ahead` read first (`Engine::go_read`), the rest
+/// at the fold.
+fn folded_after_reading(
+    threads: usize,
+    root: &Path,
+    files: &[(&str, &str)],
+    ahead: &[&str],
+) -> ProjectIndex {
+    let engine = Engine::new(threads).unwrap();
+    let ahead: Vec<String> = ahead.iter().map(|rel| (*rel).to_owned()).collect();
+    let read = engine.go_read(root, &ahead, None, None, Groups::default());
+    let claims = files
+        .iter()
+        .enumerate()
+        .map(|(at, (rel, _))| (at, (*rel).to_owned(), GO_LANGUAGE.to_owned()))
+        .collect();
+    let rules = IgnoreRules::new([""; 0], [""; 0]);
+    let naming = naming();
+    let inputs = NamingInputs {
+        root,
+        project_name: PROJECT,
+        rules: &rules,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let module_paths = [ModulePath {
+        module_path: MODULE_PATH.to_owned(),
+        dotted: String::new(),
+        anchor: root.to_owned(),
+    }];
+    engine
+        .go_index_read(
+            &read,
+            claims,
+            &inputs,
+            &module_paths,
+            Vec::new(),
+            (None, None, Groups::default()),
+        )
+        .unwrap()
+}
+
+/// A package across two files, a receiver method placed across them, and
+/// an interface with its method specs.
+const READ_AHEAD: [(&str, &str); 3] = [
+    (
+        "p/t.go",
+        "package p\n\ntype T struct{ n int }\n\nfunc New() *T { return &T{} }\n",
+    ),
+    (
+        "p/m.go",
+        "package p\n\nfunc (t *T) M(k int) int { return k }\n\nfunc New() {}\n",
+    ),
+    (
+        "p/i.go",
+        "package p\n\ntype I interface {\n\tM(int) int\n\tN()\n}\n",
+    ),
+];
+
+fn written(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let scratch = Scratch::new(name);
+    for (rel, text) in files {
+        let path = scratch.0.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+    }
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    scratch
+}
+
+#[test]
+fn files_read_ahead_fold_into_the_index_one_read_makes() {
+    // Python's pass 2 reads no Go file once the engine reads them ahead: the
+    // fold at stage 6 takes that read, and makes the index a read of its own
+    // makes, on one thread and on several.
+    let scratch = written("go-read-ahead", &READ_AHEAD);
+    let all: Vec<&str> = READ_AHEAD.iter().map(|(rel, _)| *rel).collect();
+    let fresh = indexed(1, &scratch.0, &READ_AHEAD);
+
+    for threads in [1, 2, 4] {
+        assert_eq!(
+            folded_after_reading(threads, &scratch.0, &READ_AHEAD, &all),
+            fresh
+        );
+    }
+}
+
+#[test]
+fn a_file_the_read_ahead_left_out_is_read_at_the_fold() {
+    let scratch = written("go-read-ahead-part", &READ_AHEAD);
+
+    let index = folded_after_reading(1, &scratch.0, &READ_AHEAD, &["p/m.go"]);
+
+    assert_eq!(index, indexed(1, &scratch.0, &READ_AHEAD));
+}
+
+#[test]
+fn a_read_ahead_hands_over_each_files_definitions_as_pass_2_registers_them() {
+    // What each file's place in pass 2 registers in Python's registry: its
+    // functions, then its types, each interface's method specs after it,
+    // contained by it and each carrying its file; no receiver method, which
+    // stage 6 places.
+    let scratch = written("go-read-ahead-definitions", &READ_AHEAD);
+    let paths: Vec<String> = READ_AHEAD
+        .iter()
+        .map(|(rel, _)| (*rel).to_owned())
+        .collect();
+    let read = Engine::new(1)
+        .unwrap()
+        .go_read(&scratch.0, &paths, None, None, Groups::default());
+    // Each definition's name, label, start, container, and whether another
+    // file may declare its natural name again (`per_file`).
+    type Summary = (String, Label, (usize, usize), Option<usize>, bool);
+    let summary = |path: &str| -> Vec<Summary> {
+        read.definitions(path)
+            .unwrap()
+            .iter()
+            .map(|found| {
+                (
+                    found.name.clone(),
+                    found.label,
+                    (found.line, found.column),
+                    found.container,
+                    found.per_file,
+                )
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        summary("p/t.go"),
+        [
+            ("New".to_owned(), Label::Function, (5, 0), None, false),
+            ("T".to_owned(), Label::Class, (3, 5), None, false),
+        ]
+    );
+    assert_eq!(
+        summary("p/m.go"),
+        [("New".to_owned(), Label::Function, (5, 0), None, false)]
+    );
+    assert_eq!(
+        summary("p/i.go"),
+        [
+            ("I".to_owned(), Label::Interface, (3, 5), None, false),
+            ("M".to_owned(), Label::Method, (4, 1), Some(0), true),
+            ("N".to_owned(), Label::Method, (5, 1), Some(0), true),
+        ]
+    );
+}
+
+#[test]
+fn a_file_the_read_ahead_could_not_read_hands_over_nothing_and_claims_nothing() {
+    let scratch = written("go-read-ahead-unreadable", &READ_AHEAD[..1]);
+    let files = [READ_AHEAD[0], ("p/gone.go", "")];
+    let read = Engine::new(1).unwrap().go_read(
+        &scratch.0,
+        &["p/gone.go".to_owned()],
+        None,
+        None,
+        Groups::default(),
+    );
+    assert!(read.definitions("p/gone.go").is_none());
+    assert!(read.definitions("p/never_read.go").is_none());
+
+    let index = folded_after_reading(1, &scratch.0, &files, &["p/t.go", "p/gone.go"]);
+
+    assert_eq!(index.go.unreadable, ["p/gone.go"]);
+    assert!(!index.modules.contains_key("proj.p.gone"));
+}
+
+/// `folded_after_reading`, but the Go files of `ahead` read under
+/// `read_root` with `read_rules`, and folded under `root` with `rules`.
+fn folded_after_reading_elsewhere(
+    root: &Path,
+    files: &[(&str, &str)],
+    (read_root, ahead): (&Path, &[&str]),
+    read_rules: Option<&Rules>,
+    rules: Option<&Rules>,
+) -> ProjectIndex {
+    let engine = Engine::new(1).unwrap();
+    let ahead: Vec<String> = ahead.iter().map(|rel| (*rel).to_owned()).collect();
+    let read = engine.go_read(read_root, &ahead, read_rules, None, Groups::default());
+    let claims = files
+        .iter()
+        .enumerate()
+        .map(|(at, (rel, _))| (at, (*rel).to_owned(), GO_LANGUAGE.to_owned()))
+        .collect();
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let naming = naming();
+    let inputs = NamingInputs {
+        root,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let module_paths = [ModulePath {
+        module_path: MODULE_PATH.to_owned(),
+        dotted: String::new(),
+        anchor: root.to_owned(),
+    }];
+    engine
+        .go_index_read(
+            &read,
+            claims,
+            &inputs,
+            &module_paths,
+            Vec::new(),
+            (rules, None, Groups::default()),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_read_of_another_root_is_read_again_at_the_fold() {
+    // The same path under another root is another file: folded as read
+    // there, its definitions would stand under this root's names.
+    let here = [("p/a.go", "package p\n\nfunc Here() {}\n")];
+    let there = [("p/a.go", "package p\n\nfunc There() {}\n")];
+    let scratch_here = written("go-read-root-here", &here);
+    let scratch_there = written("go-read-root-there", &there);
+
+    let index = folded_after_reading_elsewhere(
+        &scratch_here.0,
+        &here,
+        (&scratch_there.0, &["p/a.go"]),
+        None,
+        None,
+    );
+
+    assert_eq!(index, indexed(1, &scratch_here.0, &here));
+    assert_eq!(
+        definitions(&index),
+        [("proj.p.a.Here".to_owned(), Label::Function)]
+    );
+}
+
+#[test]
+fn a_read_for_other_rows_is_read_again_at_the_fold() {
+    // Read for the index alone, the files hold no rows and no digests: a
+    // fold that asks for rows reads them again, so the rows it says it read
+    // are there.
+    let scratch = written("go-read-rules", &READ_AHEAD);
+    let all: Vec<&str> = READ_AHEAD.iter().map(|(rel, _)| *rel).collect();
+    let rules = rules();
+
+    let index = folded_after_reading_elsewhere(
+        &scratch.0,
+        &READ_AHEAD,
+        (&scratch.0, &all),
+        None,
+        Some(&rules),
+    );
+
+    assert!(index.go.props_read);
+    assert_eq!(
+        index
+            .go
+            .read_digests
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["p/i.go", "p/m.go", "p/t.go"]
+    );
+    assert!(all
+        .iter()
+        .all(|path| index.go.definition_rows.contains_key(*path)));
 }

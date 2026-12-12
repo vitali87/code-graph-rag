@@ -24,7 +24,14 @@ from __future__ import annotations
 import json
 import random
 import shutil
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -44,7 +51,7 @@ from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
-from codebase_rag.types_defs import GoCallParts, ResultRow
+from codebase_rag.types_defs import GoCallParts, ReingestReport, ResultRow
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -70,6 +77,9 @@ _CALLER = (
     "func Q() int {\n\tt := p.New()\n\treturn t.N() + p.Use(t)\n}\n"
 )
 _PACKAGE = {"p/t.go": _TYPE, "p/m.go": _METHODS, "p/i.go": _IFACE, "q/q.go": _CALLER}
+_CALLBACK_CALLER = (
+    'package q\n\nimport "example.com/m/p"\n\nfunc Use() { p.Apply(p.A) }\n'
+)
 # A package no edit reaches, whose files a sync does not re-parse; its type
 # implements `p.I` until an edit gives `I` a method it lacks.
 _UNTOUCHED = {
@@ -306,6 +316,17 @@ SYNC_CORNERS: dict[str, Corner] = {
         },
         _NOTEBOOK_GO_EDITED,
     ),
+    # `q.Use` passes `p.A` to `p.Apply`, which invokes it: the callback edge
+    # from Apply to A is p's, at Apply's call of `f`. A sync re-parses q
+    # alone, so p keeps that edge as its last walk wrote it, and the engine
+    # writes no second one without a site beside it (#3975).
+    "callback_into_another_package": (
+        {
+            "p/p.go": "package p\n\nfunc Apply(f func()) { f() }\n\nfunc A() {}\n",
+            "q/q.go": _CALLBACK_CALLER,
+        },
+        {"q/q.go": _CALLBACK_CALLER.replace("func Use", "// edited\nfunc Use")},
+    ),
     "held_name": (
         {
             "Core.cs": "namespace Util {\n    public class Helper {}\n}\n",
@@ -421,10 +442,10 @@ class Synced:
         with self._updater() as updater:
             updater.run(force=force)
 
-    def reingest(self, paths: list[str], deleted: list[str]) -> None:
+    def reingest(self, paths: list[str], deleted: list[str]) -> ReingestReport:
         shutil.rmtree(self.scratch / "handoffs", ignore_errors=True)
         with self._updater() as updater:
-            updater.reingest(paths, deleted)
+            return updater.reingest(paths, deleted)
 
 
 def _assert_same(expected: list[str], found: list[str], name: str) -> None:
@@ -686,32 +707,38 @@ class TestAReingestIsPythons:
 
 
 def _out_of_reach_at_stage_6(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
-    """The next run's stage 6 finds `path` gone while the engine reads the
-    index, and it is back with its bytes once the index is read. Only that
-    run's: `--engine-mode both` applies the run again to its scratch graphs,
-    which read what is there."""
+    """The next run finds `path` gone while the engine reads the files of
+    the index it hands back at stage 6, ahead of pass 2 (`_read_go_ahead`),
+    after the run's own read hashed it, and it is back with its bytes once
+    they are read. Only that run's: `--engine-mode both` applies the run
+    again to its scratch graphs, which read what is there."""
     text = path.read_bytes()
-    real = GraphUpdater._hand_back_go_index
+    real = GraphUpdater._read_go_ahead
     taken: list[Path] = []
 
-    def out_of_reach(updater: GraphUpdater) -> None:
-        if taken or updater._go_engine_files is None:
-            real(updater)
+    def out_of_reach(
+        updater: GraphUpdater,
+        walked: Sequence[tuple[Path, str]],
+        reparsed: Collection[str],
+        committed: Mapping[str, str],
+    ) -> None:
+        if taken or not updater._go_facts_on_the_engine():
+            real(updater, walked, reparsed, committed)
             return
         taken.append(path)
         path.unlink()
         try:
-            real(updater)
+            real(updater, walked, reparsed, committed)
         finally:
             path.write_bytes(text)
 
-    monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", out_of_reach)
+    monkeypatch.setattr(GraphUpdater, "_read_go_ahead", out_of_reach)
 
 
 @pytest.mark.usefixtures("go_previewed")
 class TestAFileOutOfReachAfterItsParse:
-    """A Go file a sync or a re-ingest parsed, out of reach when the engine
-    reads it again, for the index at stage 6 or for its calls at stage 7:
+    """A Go file a sync or a re-ingest hashed, out of reach when the engine
+    reads it, for the index (ahead of pass 2) or for its calls at stage 7:
     its calls are missing, and at stage 6 so are the calls into it from the
     files the run re-parsed beside it (`q/q.go` calls its `N`). The hash
     cache the run publishes marks them, and the next sync reads them again
@@ -754,6 +781,58 @@ class TestAFileOutOfReachAfterItsParse:
 
             rust.run()
 
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_a_reingest_does_not_report_it_re_parsed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Out of reach when the engine read it ahead, `p/m.go` is back when
+        # the re-ingest reads it, but no rows wrote its definitions back: the
+        # report leaves it out, as it does a file it could not read, and the
+        # hash cache marks it for the next sync. `q/q.go`, whose rows the
+        # engine wrote, is reported re-parsed though it is marked too.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        _write(repo, edit)
+        _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
+
+        report = rust.reingest(["p/m.go", "q/q.go"], [])
+
+        assert "p/m.go" not in report.reparsed
+        assert "q/q.go" in report.reparsed
+        hashes = json.loads(
+            (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+
+    def test_a_reingest_of_a_go_file_the_walk_cannot_list_writes_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A re-ingest takes a file by the path it is named by, which a folder
+        # the walk cannot list hides from the walk. The engine reads and
+        # claims it all the same, at its place in the walk's order, so its
+        # rows are written, and the graph is a fresh index's.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        _write(repo, edit)
+        own_state = tmp_path / "rust" / "state"
+        real = GraphUpdater._walked_files
+
+        def unlisted(updater: GraphUpdater) -> list[tuple[Path, str]]:
+            walked = real(updater)
+            if updater._state_dir != own_state:
+                return walked
+            return [(path, key) for path, key in walked if key != "p/m.go"]
+
+        with monkeypatch.context() as hidden:
+            hidden.setattr(GraphUpdater, "_walked_files", unlisted)
+            report = rust.reingest(["p/m.go"], [])
+
+        assert "p/m.go" in report.reparsed
         _assert_fresh(rust, tmp_path / "fresh")
 
     def test_an_unchanged_caller_of_a_file_it_drops_is_marked_too(

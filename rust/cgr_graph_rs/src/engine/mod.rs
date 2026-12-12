@@ -153,6 +153,11 @@ impl Engine {
     }
 }
 
+/// `bytes`' md5 as lowercase hex, as `md5_file` gives a file's.
+pub(crate) fn md5_bytes(bytes: &[u8]) -> String {
+    hex(&Md5::digest(bytes))
+}
+
 /// `path`'s md5 as lowercase hex, or `None` when it cannot be read whole.
 pub fn md5_file(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;

@@ -23,11 +23,12 @@ reads Go's trees without Go's analysis.
 from __future__ import annotations
 
 import ast
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
-from tree_sitter import Language
+from tree_sitter import Language, Node
 
 from codebase_rag import constants as cs
 from codebase_rag import (
@@ -571,6 +572,104 @@ class TestTheRunReadsGoFromTheEngine:
 
         assert not any("demo.p.p.Run" in line for line in _io_lines(rust.graph))
         assert any("demo.q.q.Write" in line for line in _io_lines(rust.graph))
+
+    _SAVE = (
+        'package app\n\nimport "os"\n\nfunc Save(s string) {\n'
+        '\tos.WriteFile("out.txt", []byte(s), 0o600)\n}\n'
+    )
+
+    def test_a_go_file_whose_tree_python_cannot_load_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The engine walked app/app.go's calls, and the I/O walk reads its
+        # tree from disk, as pass 2 parses no Go file: one Python cannot load
+        # leaves the file without its I/O edges, so the hash cache marks it
+        # and the next sync writes them. Only this test's own run: `--engine-
+        # mode both` indexes the repository again.
+        repo = _write(tmp_path / "repo", {"app/app.go": self._SAVE})
+        own_state = tmp_path / "rust" / "state"
+        real = GraphUpdater._go_tree
+
+        def unloadable(
+            self: GraphUpdater, path: Path, digest: str | None
+        ) -> Node | None:
+            if self._state_dir == own_state and path.name == "app.go":
+                return None
+            return real(self, path, digest)
+
+        with monkeypatch.context() as failing:
+            failing.setattr(GraphUpdater, "_go_tree", unloadable)
+            rust = incremental.Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        hashes = json.loads(
+            (own_state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
+        )
+        assert hashes["app/app.go"] == cs.HASH_CACHE_UNREADABLE
+        assert not _io_lines(rust.graph)
+
+        rust.run()
+
+        python = incremental.Synced(repo, tmp_path / "python", L.PYTHON)
+        incremental._assert_same(python.graph, rust.graph, "graph")
+        assert _io_lines(rust.graph)
+
+    def test_a_go_file_edited_before_the_io_walk_reads_it_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The engine listed app/app.go's callers by their spans in the bytes
+        # it read; the file is edited before the I/O walk reads it, and put
+        # back before the next sync, whose hash then matches. The walk takes
+        # no tree of other bytes than the engine's, so it writes no I/O edge
+        # off a span that moved, and the file is marked for the next sync,
+        # which writes them. Only this test's own run.
+        save = self._SAVE
+        repo = _write(tmp_path / "repo", {"app/app.go": save})
+        path = repo / "app" / "app.go"
+        own_state = tmp_path / "rust" / "state"
+        real = GraphUpdater._walk_go_io_on_the_engine
+
+        def edited_first(
+            self: GraphUpdater,
+            found: GoCallParts,
+            by_key: Mapping[str, Path],
+        ) -> None:
+            if self._state_dir == own_state:
+                path.write_text("// moved\n" + save, encoding=cs.ENCODING_UTF8)
+            real(self, found, by_key)
+
+        with monkeypatch.context() as racing:
+            racing.setattr(GraphUpdater, "_walk_go_io_on_the_engine", edited_first)
+            rust = incremental.Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        path.write_text(save, encoding=cs.ENCODING_UTF8)
+        hashes = json.loads(
+            (own_state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
+        )
+        assert hashes["app/app.go"] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
+
+        python = incremental.Synced(repo, tmp_path / "python", L.PYTHON)
+        incremental._assert_same(python.graph, rust.graph, "graph")
+        assert _io_lines(rust.graph)
+
+    def test_a_caller_the_tree_holds_no_node_for_is_counted(
+        self, tmp_path: Path, called: Calls
+    ) -> None:
+        # A tree of other bytes than the engine read may hold no node at a
+        # caller's span: the walk says how many it missed, which marks the
+        # file for the next sync.
+        repo = _write(tmp_path / "repo", {"app/app.go": self._SAVE})
+        rust = Indexed(repo, tmp_path / "rust", f"{L.GO}=rust")
+        callers = called.callers(rust.updater)
+        assert callers
+        parser = rust.updater.queries[L.GO][cs.KEY_PARSER]
+        assert parser is not None
+        shifted = parser.parse(("// moved\n" + self._SAVE).encode()).root_node
+
+        missed = rust.updater.factory.call_processor.walk_engine_callers(
+            repo / "app" / "app.go", shifted, "demo.app.app", callers
+        )
+
+        assert missed == len(callers)
 
 
 class TestTheTrees:

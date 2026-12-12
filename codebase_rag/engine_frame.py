@@ -332,8 +332,10 @@ type RawGoCaller = tuple[
     list[tuple[tuple[int, int, str], tuple[str, str] | None, str]],
 ]
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
-# fields in order, its callers raw.
-type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str], list[RawGoCaller]]
+# fields in order, its callers raw, then the md5 of the bytes it read.
+type RawGoFileCalls = tuple[
+    str, str, list[GoCallRow], list[str], list[RawGoCaller], str | None
+]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -350,6 +352,65 @@ type GoPosition = tuple[str, int, int]
 # the root, then each row `(label, qualified name, [(key, value), ...])`.
 type RawGoDefinitionRow = tuple[str, str, list[tuple[str, PropertyValue]]]
 type RawGoDefinitionFile = tuple[str, list[RawGoDefinitionRow]]
+# A relationship row as a `GoIndexHandle` hands it back: `(start, rel_type,
+# end, properties)`, each end a `(label, key, value)` node identifier and the
+# properties None or `[(key, value), ...]`, as Python passes them.
+type RawGoDefinitionLink = tuple[
+    RawNodeId, str, RawNodeId, list[tuple[str, PropertyValue]] | None
+]
+# A Go file's rows: its path from the root, its node rows, then its
+# relationship rows.
+type RawGoDefinitionRows = tuple[
+    str, list[RawGoDefinitionRow], list[RawGoDefinitionLink]
+]
+# An annotation's span as a `GoIndexHandle` hands it back: its masked text,
+# its row from 0 and its byte column (`AnnotationSpan`).
+type RawGoSpan = tuple[str, int, int]
+# A type fact: `(label, qn, module qn, path, return type, parameter types,
+# the return's span, each parameter's span)`, as `PendingTypeFact` holds it.
+type RawGoTypeFact = tuple[
+    str,
+    str,
+    str,
+    str,
+    str | None,
+    list[str] | None,
+    RawGoSpan | None,
+    list[RawGoSpan | None] | None,
+]
+# A parameter's or field's declared type: `(qn, module qn, type, path)`.
+type RawGoMemberType = tuple[str, str, str, str]
+# An import's IMPORTS entry: `(module qn, target, (line, col, end_line,
+# end_col), alias or None)`.
+type RawGoImport = tuple[str, str, tuple[int, int, int, int], str | None]
+# A Go file's pending facts: its path from the root, what its pass 2 queues
+# `(type facts, parameter types, field types, imports)`, and what its
+# receiver methods queue at stage 6 `(type facts, parameter types)`.
+type RawGoDefinitionFacts = tuple[
+    str,
+    tuple[
+        list[RawGoTypeFact],
+        list[RawGoMemberType],
+        list[RawGoMemberType],
+        list[RawGoImport],
+    ],
+    tuple[list[RawGoTypeFact], list[RawGoMemberType]],
+]
+# A definition pass 2 registers of a Go file, in its order, as
+# `GoReadHandle.go_definitions` hands it back: `(name, scope parts, label,
+# line, column, container, per file)`, its container the place of an
+# earlier definition of the file, or None for the module.
+type RawGoSlotDefinition = tuple[str, list[str], str, int, int, int | None, bool]
+# What `GoIndexHandle.go_records` hands back: each location `((module, line,
+# column), (label, qn, container or None))`, each single result's type
+# `(natural name, type)`, each struct's fields `(qn, [(field, type), ...])`
+# and each callable's invoked parameters `(qn, [(parameter, place), ...])`.
+type RawGoRecords = tuple[
+    list[tuple[tuple[str, int, int], tuple[str, str, str | None]]],
+    list[tuple[str, str]],
+    list[tuple[str, list[tuple[str, str]]]],
+    list[tuple[str, list[tuple[str, int]]]],
+]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
     list[GoLinkRelationship],
@@ -373,6 +434,44 @@ class GoIndexHandle(Protocol):
     def go_definition_props(
         self, paths: Sequence[str]
     ) -> list[RawGoDefinitionFile]: ...
+
+    # The same files' node rows, and the relationship rows that contain
+    # their Modules and definitions, given the run's structure map
+    # `(folder, package qn or None)`, what other languages hold under a Go
+    # module's name `(qn, label)`, and the case table paths compare by.
+    def go_definition_rows(
+        self,
+        paths: Sequence[str],
+        elements: Sequence[tuple[str, str | None]],
+        others: Sequence[tuple[str, str]],
+        case_table: Sequence[tuple[str, str]] | None = None,
+    ) -> list[RawGoDefinitionRows]: ...
+
+    # The md5 of the bytes the index read each Go file of `paths` from, as
+    # lowercase hex; None for one it did not read.
+    def go_read_digests(self, paths: Sequence[str]) -> list[str | None]: ...
+
+    # The same files' type facts, import sites and members' types, as pass 2
+    # queues them for after stage 6, and their receiver methods' as stage 6
+    # does.
+    def go_definition_facts(
+        self, paths: Sequence[str]
+    ) -> list[RawGoDefinitionFacts]: ...
+
+    # What pass 2 and stage 6 record of Go's definitions besides the
+    # registry: their locations, single results' types, structs' fields and
+    # callables' invoked parameters (`RawGoRecords`).
+    def go_records(self) -> RawGoRecords: ...
+
+
+class GoReadHandle(Protocol):
+    """A run's Go files `Engine.go_read` read before pass 2, held for
+    `Engine.go_index` to fold at stage 6. Meanwhile it hands back what pass
+    2 registers of each file."""
+
+    def go_definitions(
+        self, paths: Sequence[str]
+    ) -> list[list[RawGoSlotDefinition] | None]: ...
 
 
 class Engine(Protocol):
@@ -512,8 +611,16 @@ class Engine(Protocol):
     # interface link. With the tree walks' `rules`, each Go file is also
     # read for its node rows, which the handle hands back; the graph's names
     # those rows carry, by their names in `constants`, and the keywords that
-    # are never a modifier are `GO_DEFINITION_NAMES`.
+    # are never a modifier are `GO_DEFINITION_NAMES`, and those the
+    # relationship rows carry `GO_DEFINITION_ROW_NAMES`. With `rows_paths`,
+    # only the Go files of those paths are read for their rows, which with
+    # `members`, `(parameters, fields)`, hold each callable's parameters and
+    # each struct's fields too; the names those and the pending facts carry, and
+    # the node kinds of other languages' annotations no Go tree holds, are
+    # `GO_DEFINITION_FACT_NAMES`.
     GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
+    GO_DEFINITION_ROW_NAMES: list[tuple[str, str]]
+    GO_DEFINITION_FACT_NAMES: tuple[list[tuple[str, str]], list[str]]
 
     def go_index(
         self,
@@ -527,7 +634,23 @@ class Engine(Protocol):
         unignore: Iterable[str] | None = None,
         held: Sequence[RawHeldName] | None = None,
         rules: TreeRules | None = None,
+        rows_paths: Sequence[str] | None = None,
+        members: tuple[bool, bool] = (False, False),
+        read: GoReadHandle | None = None,
     ) -> RawGoIndex: ...
+
+    # The run's Go files read and extracted on the pool before pass 2, for
+    # `go_index` to fold at stage 6 (`read`), with the rows `rules` and the
+    # members `(parameters, fields)` ask for, for the files of
+    # `rows_paths`.
+    def go_read(
+        self,
+        root: Path,
+        paths: Sequence[str],
+        rules: TreeRules | None = None,
+        rows_paths: Sequence[str] | None = None,
+        members: tuple[bool, bool] = (False, False),
+    ) -> GoReadHandle: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
@@ -548,8 +671,9 @@ class Engine(Protocol):
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
     # checker's exact and external call sites and the files it checked;
-    # last, the paths it could not read again. With `io` (step 9), each
-    # file's callers as the I/O group's walks read them.
+    # then the paths it could not read again, and last those it read again
+    # as other bytes than the index was read from, left out. With `io` (step
+    # 9), each file's callers as the I/O group's walks read them.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -558,7 +682,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method
@@ -1276,6 +1400,12 @@ def _case_table() -> list[tuple[str, str]] | None:
     if isinstance(PurePath(), PurePosixPath):
         return None
     return python_case_table()
+
+
+def path_case_table() -> list[tuple[str, str]] | None:
+    """The table the engine compares paths from the root by, as the frame
+    does (`_case_table`): None where this Python compares them exactly."""
+    return _case_table()
 
 
 def _identifier(raw: RawNodeId) -> NodeIdentifier:

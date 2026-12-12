@@ -1059,24 +1059,29 @@ class GoFileCalls(NamedTuple):
     """What the Rust engine's call pass answers for one Go file (docs/
     reports/PHASE3_GO.md, section 3, stage 7): its path from the root, its
     module, its CALLS, INSTANTIATES and REFERENCES rows in the order Python
-    writes them, the names its calls left unresolved, and, with the I/O
-    group on, its callers as that group's walks read them."""
+    writes them, the names its calls left unresolved, with the I/O group on
+    its callers as that group's walks read them, and the md5 of the bytes
+    the pass read."""
 
     path: str
     module_qn: str
     rows: Sequence[GoCallRow]
     unresolved: Sequence[str]
     callers: Sequence[GoCaller] = ()
+    digest: str | None = None
 
 
 class GoCallParts(NamedTuple):
     """The Rust engine's call pass for a run: each Go file's walk, in walk
-    order, the rows the callable flow's finalize writes after them, and the
-    files it could not read again, whose calls are missing."""
+    order, the rows the callable flow's finalize writes after them, the
+    files it could not read again, whose calls are missing, and those it
+    read again as other bytes than its index was read from, whose calls and
+    callable flow it left out."""
 
     files: Sequence[GoFileCalls]
     flow_rows: Sequence[GoCallRow]
     unreadable: Sequence[str]
+    apart: Sequence[str] = ()
 
 
 class GoDefinitionRow(NamedTuple):
@@ -1096,6 +1101,42 @@ class GoDefinitionFile(NamedTuple):
 
     path: str
     rows: Sequence[GoDefinitionRow]
+
+
+class GoDefinitionLink(NamedTuple):
+    """A relationship row the Rust engine builds for a Go file: what
+    contains its Module or one of its definitions, or declares one of its
+    parameters or fields, `start -[rel_type]-> end`, with the properties
+    Python passes it (a parameter's place), when it passes any."""
+
+    start: NodeIdentifier
+    rel_type: RelationshipType
+    end: NodeIdentifier
+    properties: PropertyDict | None = None
+
+
+class GoDefinitionRows(NamedTuple):
+    """A Go file's rows as the Rust engine builds them (docs/reports/
+    PHASE3_GO.md, section 3, "The rows"): its path from the root, its node
+    rows as `GoDefinitionFile` holds them, the relationship rows that
+    contain its Module and each of its definitions, and the md5 of the
+    bytes the engine read them from, as lowercase hex (None when it read
+    none)."""
+
+    path: str
+    nodes: Sequence[GoDefinitionRow]
+    relationships: Sequence[GoDefinitionLink]
+    digest: str | None = None
+
+
+class GoFileProps(NamedTuple):
+    """What the run adds to a Go file's rows from the engine, as they are
+    its file's rather than its source's: the properties every definition's
+    node holds (its paths), and those its Module's does (its paths, its
+    flow mark and its generator)."""
+
+    definition: PropertyDict
+    module: PropertyDict
 
 
 class GoProjectIndex(NamedTuple):

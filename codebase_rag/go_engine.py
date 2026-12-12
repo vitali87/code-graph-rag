@@ -54,15 +54,51 @@ pass then walks no Go file and reads nothing of Go back, whatever the
 groups; under the preview, Python parses Go with the grammar the extension
 compiles, as the engine does (crate_grammars.py).
 
-Python's pass 2 still writes Go's definition rows and its IMPORTS rows from
-the engine's index, and the shared type-edge pass and the I/O group's walks
-still read Go's trees in Python. The engine can already read those rows'
-properties: asked with `definition_props`, `go_index` reads each Go file for
-what pass 2 writes on its Module node and on each definition's, keyed by the
-names the fold gave them (`go_definition_props`), which nothing writes yet.
-Only with a `[[string_calls]]` dispatcher declared does Python's call pass
-walk Go too, and read Go's tables back on a sync. With no preview nothing
+Then the engine writes Go's definition rows: asked with `definition_props`,
+`go_index` reads each Go file the run re-parses for what pass 2 writes on its
+Module node and on each definition's, keyed by the names the fold gave them,
+and for what contains each of them (`go_definition_rows`): the Module's
+CONTAINS_MODULE, the DEFINES and DEFINES_METHOD pass 2 writes at once, and
+those stage 6 resolves for receiver methods and for what a function or method
+declares inside it. The run writes those rows at stage 6, once the index is
+handed back, with the properties that are the file's rather than its source's
+(`write_definition_rows`), in place of Python's. Python's pass 2 still runs
+for Go, for the registries and tables it records, so the run's sink holds back
+what it writes for a Go file and its receiver methods (`GoRowsGate`) and lets
+through, once the engine's rows are written, all but what those replace; a run
+that stops before then writes Python's own. The I/O group's walks still read
+Go's trees in Python. Only with a `[[string_calls]]` dispatcher declared does
+Python's call pass walk Go too, and read Go's tables back on a sync.
+
+Then the engine supplies the rest of what pass 2 and stage 6 hand on for a Go
+file (`go_definition_facts`): each function's and method's type facts with
+their annotations' spans, each import's IMPORTS entry with its site and alias,
+and, with the `parameters` and `fields` capture groups on, each callable's
+Parameter rows and each struct's Field rows with the types they declare. The
+rows go out with the definitions' (`write_definition_rows`), and the gate drops
+Python's (`GoRowsGate.release` with `members`). The rest are what the shared
+passes after stage 6 read (`emit_type_edges`, `emit_of_type_edges`,
+`flush_deferred_import_edges`), which stay Python's: while pass 2 still runs
+for Go, `GoFactsGate` takes out of the run's lists what it queues for a Go file
+and its receiver methods, and puts the engine's in its place, so each list
+holds the same entries in the same order as with Go on Python. Where Python's
+call pass walks Go, the run keeps Python's own of these. With no preview nothing
 here runs.
+
+Then pass 2 stops reading Go wherever the engine's facts are the run's: the
+engine reads the run's Go files on its pool before pass 2 (`go_read`), and
+each Go file's place in pass 2 registers its module and its definitions from
+that read as pass 2 would (`register_slot`), so a file of another language
+walked after it names its own as it does with Go on Python (#3944). Stage 6
+places no receiver method, and the engine's fold takes the same read with the
+names other languages hold (`go_index` with `read`), so the run reads each Go
+file once; the hand-back also writes what pass 2 and stage 6 recorded of Go's
+definitions besides the registry (`hand_back_records`). The gates keep each
+file's place in the run's lists and stream, which hold nothing of Python's
+for Go then. With one read, its rows agree with its index, link and calls,
+and are written whatever the bytes the run's own read hashed: a file read
+apart from those is read again by the next run. Pass 2 still reads Go where
+Python's call pass walks it, and on a single file's run.
 """
 
 from __future__ import annotations
@@ -70,11 +106,14 @@ from __future__ import annotations
 from collections.abc import (
     Callable,
     Collection,
+    Generator,
     Iterable,
     Mapping,
     MutableMapping,
     Sequence,
 )
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
@@ -84,36 +123,57 @@ from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
+from .capture import CaptureSelection
 from .engine_frame import (
     GoIndexHandle,
     GoModulePath,
+    GoReadHandle,
     ModuleClaim,
     RawGoCaller,
     RawGoConstraint,
+    RawGoImport,
+    RawGoMemberType,
+    RawGoSlotDefinition,
+    RawGoSpan,
+    RawGoTypeFact,
+    RawNodeId,
 )
 from .function_registry import FunctionRegistryTrie
 from .language_spec import get_language_for_extension
+from .parsers.field_nodes import PendingFieldType
 from .parsers.frontends.protocol import ImplementsPair, ResolvedCallSite
 from .parsers.go.builds import Expr, GoBuilds
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.import_processor import ImportProcessor
 from .parsers.native_trees import rules as tree_rules
-from .services import IngestorProtocol
+from .parsers.parameter_nodes import PendingParameterType
+from .services import FilteringIngestor, IngestorProtocol
 from .types_defs import (
+    AnnotationSpan,
+    DeferredImportEdge,
     EngineDefinition,
+    FunctionLocation,
     FunctionLocations,
     GoCaller,
     GoCallParts,
     GoCallRow,
     GoDefinitionFile,
+    GoDefinitionLink,
     GoDefinitionRow,
+    GoDefinitionRows,
     GoFileCalls,
+    GoFileProps,
     GoIndexParts,
     GoLinkParts,
     HeldName,
+    NodeIdentifier,
     NodeType,
+    PendingTypeFact,
     PropertyDict,
+    PropertyValue,
+    SimpleNameLookup,
 )
+from .utils import qn_markers
 
 
 class GoRegistries(NamedTuple):
@@ -202,6 +262,10 @@ def go_index(
     unignore: frozenset[str] | None,
     held: Sequence[HeldName] = (),
     definition_props: bool = False,
+    rows_paths: Collection[str] | None = None,
+    parameters: bool = False,
+    fields: bool = False,
+    read: GoReadHandle | None = None,
 ) -> GoEngineIndex:
     """The engine's index of a run's files for Go: `claims` are every file
     the run parses, in walk order, and `files` the walk's path of each, by
@@ -209,9 +273,16 @@ def go_index(
     hold, which Go's are named around (`held_names`). The Go files it could
     not read are named in `GoIndexParts.unreadable`. With
     `definition_props`, each Go file is also read for its node rows, which
-    `go_definition_props` hands back from the index. Raises `RuntimeError`
-    when the extension holds no Go engine, and `ValueError` where Python
-    raises on a pattern."""
+    `go_definition_props` and `go_definition_rows` hand back from the index:
+    only those of `rows_paths` (from the root), when given; and for what its
+    pass 2 queues for after stage 6, which `go_definition_facts` hands back.
+    `parameters` and `fields`, the capture groups on, add each callable's
+    parameters and each struct's fields to those rows and facts. With
+    `read`, the files `go_read` read before pass 2 are folded, read with the
+    same `definition_props`, `rows_paths`, `parameters` and `fields`, and
+    only a Go file it does not hold is read now. Raises `RuntimeError` when
+    the extension holds no Go engine, and `ValueError` where Python raises on
+    a pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
     if (
@@ -247,6 +318,9 @@ def go_index(
             for name in held
         ],
         rules=tree_rules() if definition_props else None,
+        rows_paths=None if rows_paths is None else sorted(rows_paths),
+        members=(parameters, fields),
+        read=read,
     )
     taken = [
         EngineDefinition(
@@ -285,6 +359,162 @@ def go_index(
     return GoEngineIndex(parts, handle)
 
 
+def go_read(
+    repo_path: Path,
+    paths: Sequence[str],
+    definition_props: bool = False,
+    rows_paths: Collection[str] | None = None,
+    parameters: bool = False,
+    fields: bool = False,
+) -> GoReadHandle:
+    """The run's Go files of `paths` (from the root, in walk order) read and
+    extracted on the engine's pool before pass 2, for `go_index` to fold at
+    stage 6 (`read`): with `definition_props`, those of `rows_paths` (every
+    one when it is None) read for their rows too, and with `parameters` and
+    `fields` for their members'. Meanwhile it says what pass 2 registers of
+    each (`go_slot_definitions`). Raises `RuntimeError` when the extension
+    reads no Go files ahead of its index."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_GO_READ):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    return made.go_read(
+        repo_path,
+        list(paths),
+        rules=tree_rules() if definition_props else None,
+        rows_paths=None if rows_paths is None else sorted(rows_paths),
+        members=(parameters, fields),
+    )
+
+
+class GoSlotDefinition(NamedTuple):
+    """A definition pass 2 registers of a Go file, as the engine read it:
+    its name, the scope parts between what contains it and it, its label,
+    where it starts (line from 1, byte column from 0), the place of the
+    earlier definition of the file that contains it (None for the module),
+    and whether another file may declare its natural name again
+    (`register_unique_qn`'s `origin`)."""
+
+    name: str
+    scope: tuple[str, ...]
+    label: NodeType
+    line: int
+    column: int
+    container: int | None
+    per_file: bool
+
+
+def _slot_definition(raw: RawGoSlotDefinition) -> GoSlotDefinition:
+    name, scope, label, line, column, container, per_file = raw
+    return GoSlotDefinition(
+        name, tuple(scope), NodeType(label), line, column, container, per_file
+    )
+
+
+def go_slot_definitions(
+    read: GoReadHandle, paths: Sequence[str]
+) -> dict[str, list[GoSlotDefinition] | None]:
+    """What pass 2 registers of each Go file of `paths` (from the root), in
+    its order, as `read` holds it; None for a file it could not read or
+    parse."""
+    return {
+        path: None if found is None else [_slot_definition(raw) for raw in found]
+        for path, found in zip(paths, read.go_definitions(list(paths)), strict=True)
+    }
+
+
+class GoSlotRegistries(NamedTuple):
+    """What a Go file's place in pass 2 registers into: the definition
+    registry and its simple names, each function's and method's location,
+    and the module each type was declared in."""
+
+    registry: FunctionRegistryTrie
+    simple_names: SimpleNameLookup
+    locations: FunctionLocations
+    class_owners: MutableMapping[str, str]
+
+
+_CALLABLE_LABELS = frozenset({NodeType.FUNCTION, NodeType.METHOD})
+
+
+def register_slot(
+    module_qn: str,
+    path: str,
+    definitions: Sequence[GoSlotDefinition],
+    into: GoSlotRegistries,
+) -> list[str]:
+    """Register a Go file's definitions as pass 2 does at its place in the
+    walk, without parsing it again: each under its container's name, by
+    `register_unique_qn`'s rules, in pass 2's order, found by its name, with
+    where each function and method starts and the module each type was
+    declared in. A file of another language walked after it meets these as
+    it meets pass 2's, so it takes the same names (#3944). The engine's index
+    takes their place at stage 6 (`hand_back`). Returns the names taken, in
+    order."""
+    registry = into.registry
+    into.locations.drop_module(module_qn)
+    names: list[str] = []
+    for definition in definitions:
+        container = (
+            module_qn if definition.container is None else names[definition.container]
+        )
+        natural = cs.SEPARATOR_DOT.join((container, *definition.scope, definition.name))
+        qn = registry.register_unique_qn(
+            natural,
+            definition.line,
+            definition.column,
+            origin=path if definition.per_file else None,
+        )
+        registry[qn] = definition.label
+        into.simple_names[definition.name].add(qn)
+        names.append(qn)
+        if definition.label in _CALLABLE_LABELS:
+            into.locations[(module_qn, definition.line, definition.column)] = (
+                FunctionLocation(
+                    label=definition.label.value,
+                    qualified_name=qn,
+                    container_qn=(None if definition.container is None else container),
+                )
+            )
+        else:
+            into.class_owners[qn] = module_qn
+    return names
+
+
+class GoRecords(NamedTuple):
+    """What pass 2 and stage 6 record of Go's definitions besides the
+    registry, which the hand-back writes into once pass 2 no longer reads
+    Go: each function's and method's location, each single result's type
+    name, each struct's fields and their types, and the registry, which
+    marks each callable's invoked parameters."""
+
+    locations: FunctionLocations
+    return_types: MutableMapping[str, str]
+    field_types: MutableMapping[str, dict[str, str]]
+    registry: FunctionRegistryTrie
+
+
+def hand_back_records(
+    held: GoIndexHandle, go_modules: Collection[str], into: GoRecords
+) -> None:
+    """Write what the engine's index records of Go's definitions into a
+    run's tables, in place of what pass 2 and stage 6 would have recorded:
+    every Go module's locations are the engine's, and its results, fields
+    and invoked parameters join the run's. Raises `RuntimeError` when the
+    handle records none of them."""
+    if not hasattr(held, cs.EG_RUST_GO_RECORDS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    locations, returns, fields, params = held.go_records()
+    for module_qn in go_modules:
+        into.locations.drop_module(module_qn)
+    for key, (label, qn, container) in locations:
+        into.locations[key] = FunctionLocation(label, qn, container)
+    into.return_types.update(returns)
+    for qn, found in fields:
+        into.field_types[qn] = dict(found)
+    for qn, found in params:
+        into.registry.mark_callable_params(qn, dict(found))
+
+
 def go_definition_props(
     held: GoIndexHandle, paths: Sequence[str]
 ) -> list[GoDefinitionFile]:
@@ -306,6 +536,671 @@ def go_definition_props(
         )
         for path, rows in held.go_definition_props(list(paths))
     ]
+
+
+def _identifier(raw: RawNodeId) -> NodeIdentifier:
+    label, key, value = raw
+    return (cs.NodeLabel(label), key, value)
+
+
+def go_definition_rows(
+    held: GoIndexHandle,
+    paths: Sequence[str],
+    elements: Iterable[tuple[str, str | None]],
+    others: Iterable[tuple[str, str]],
+) -> list[GoDefinitionRows]:
+    """Each Go file of `paths` (from the root) with the rows the engine built
+    for it (`go_index` with `definition_props`): its node rows as
+    `go_definition_props` hands them, and what contains its Module and each
+    of its definitions, as pass 2 and stage 6 write it. `elements` is the
+    run's structure map, `(folder from the root, package qn or None)`, and
+    `others` what other languages hold in the run's registry under a Go
+    module's name (`other_definitions`). Each comes with the md5 of the
+    bytes the engine read its rows from. Raises `RuntimeError` when the
+    extension builds no such rows, or the index was read without asking for
+    them."""
+    if not hasattr(held, cs.EG_RUST_GO_DEFINITION_ROWS) or not hasattr(
+        held, cs.EG_RUST_GO_READ_DIGESTS
+    ):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    found = held.go_definition_rows(
+        list(paths), list(elements), list(others), engine_frame.path_case_table()
+    )
+    digests = held.go_read_digests([path for path, _nodes, _links in found])
+    return [
+        GoDefinitionRows(
+            path,
+            [
+                GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
+                for label, qualified_name, properties in nodes
+            ],
+            [
+                GoDefinitionLink(
+                    _identifier(start),
+                    cs.RelationshipType(rel_type),
+                    _identifier(end),
+                    None if properties is None else dict(properties),
+                )
+                for start, rel_type, end, properties in links
+            ],
+            digest,
+        )
+        for (path, nodes, links), digest in zip(found, digests, strict=True)
+    ]
+
+
+def go_read_digests(held: GoIndexHandle, paths: Sequence[str]) -> dict[str, str | None]:
+    """The md5 of the bytes the engine's index read each Go file of `paths`
+    (from the root) from, as lowercase hex; None for one it did not read.
+    Raises `RuntimeError` when the handle reads no digests."""
+    if not paths:
+        return {}
+    if not hasattr(held, cs.EG_RUST_GO_READ_DIGESTS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    return dict(zip(paths, held.go_read_digests(list(paths)), strict=True))
+
+
+def unmatched_reads(
+    found: Sequence[GoDefinitionRows], parsed: Mapping[str, str | None]
+) -> list[str]:
+    """The files of `found` whose rows the engine did not read from the bytes
+    pass 2 parsed, by their path from the root: one it could not read, or
+    read other bytes of, edited in between, as `parsed`, the md5 of the
+    bytes pass 2 parsed of each, tells. A digest missing on either side
+    matches nothing."""
+    return [
+        rows.path
+        for rows in found
+        if rows.digest is None or rows.digest != parsed.get(rows.path)
+    ]
+
+
+class GoPendingFacts(NamedTuple):
+    """What pass 2 or stage 6 holds of Go files for the shared passes after
+    stage 6, each list in the order Python queues it: the type facts
+    `emit_type_edges` turns into RETURNS and ACCEPTS edges, the parameters'
+    and fields' types `emit_of_type_edges` turns into OF_TYPE edges, and the
+    IMPORTS entries `flush_deferred_import_edges` writes. The run's own lists
+    have this shape too (`GoFactsGate`)."""
+
+    type_facts: list[PendingTypeFact]
+    parameter_types: list[PendingParameterType]
+    field_types: list[PendingFieldType]
+    imports: list[DeferredImportEdge]
+
+    def marks(self) -> tuple[int, int, int, int]:
+        """Where each list ends now."""
+        return (
+            len(self.type_facts),
+            len(self.parameter_types),
+            len(self.field_types),
+            len(self.imports),
+        )
+
+    def cut(self, marks: tuple[int, int, int, int]) -> GoPendingFacts:
+        """Take out of each list what was queued past its mark."""
+        facts, parameters, fields, imports = marks
+        return GoPendingFacts(
+            _cut(self.type_facts, facts),
+            _cut(self.parameter_types, parameters),
+            _cut(self.field_types, fields),
+            _cut(self.imports, imports),
+        )
+
+    def put_all(
+        self, placed: Sequence[tuple[tuple[int, int, int, int], GoPendingFacts]]
+    ) -> None:
+        """Put each of `placed`'s entries into each list at its mark, each
+        list rebuilt in one pass: entries placed at one mark follow each other
+        in `placed`'s order, before what stood there."""
+        _merge(self.type_facts, [(m[0], e.type_facts) for m, e in placed])
+        _merge(self.parameter_types, [(m[1], e.parameter_types) for m, e in placed])
+        _merge(self.field_types, [(m[2], e.field_types) for m, e in placed])
+        _merge(self.imports, [(m[3], e.imports) for m, e in placed])
+
+
+def _cut[T](queued: list[T], mark: int) -> list[T]:
+    taken = queued[mark:]
+    del queued[mark:]
+    return taken
+
+
+def _merge[T](queued: list[T], placed: Sequence[tuple[int, Sequence[T]]]) -> None:
+    # One pass, in place: the import processor holds its list. Inserting each
+    # file's entries at its mark moved every entry after it, once per file,
+    # and on a fresh index of Go alone every mark is the same. Clamped: a
+    # list a stopped run emptied takes them at its end, in order.
+    merged: list[T] = []
+    taken = 0
+    for mark, entries in sorted(placed, key=_mark_of):
+        at = min(mark, len(queued))
+        merged.extend(queued[taken:at])
+        taken = at
+        merged.extend(entries)
+    merged.extend(queued[taken:])
+    queued[:] = merged
+
+
+def _mark_of[T](placed: tuple[int, Sequence[T]]) -> int:
+    return placed[0]
+
+
+def _empty_facts() -> GoPendingFacts:
+    return GoPendingFacts([], [], [], [])
+
+
+class GoDefinitionFacts(NamedTuple):
+    """A Go file's pending facts as the Rust engine reads them: its path
+    from the root, what its pass 2 queues, and what its receiver methods
+    queue at stage 6 (their imports empty)."""
+
+    path: str
+    pending: GoPendingFacts
+    receivers: GoPendingFacts
+
+
+def _span(raw: RawGoSpan | None) -> AnnotationSpan | None:
+    return None if raw is None else (raw[0], raw[1], raw[2])
+
+
+def _type_fact(raw: RawGoTypeFact) -> PendingTypeFact:
+    label, qn, module_qn, path, returns, params, return_span, param_spans = raw
+    return PendingTypeFact(
+        cs.NodeLabel(label),
+        qn,
+        module_qn,
+        returns,
+        None if params is None else list(params),
+        path,
+        return_span=_span(return_span),
+        param_spans=(
+            None if param_spans is None else tuple(_span(raw) for raw in param_spans)
+        ),
+    )
+
+
+def _parameter_type(raw: RawGoMemberType) -> PendingParameterType:
+    return PendingParameterType(*raw)
+
+
+def _field_type(raw: RawGoMemberType) -> PendingFieldType:
+    return PendingFieldType(*raw)
+
+
+def _import(raw: RawGoImport) -> DeferredImportEdge:
+    module_qn, full_name, (line, col, end_line, end_col), alias = raw
+    site: PropertyDict = {
+        cs.KEY_LINE: line,
+        cs.KEY_COL: col,
+        cs.KEY_END_LINE: end_line,
+        cs.KEY_END_COL: end_col,
+    }
+    if alias is not None:
+        site[cs.KEY_ALIAS] = alias
+    return DeferredImportEdge(module_qn, full_name, cs.SupportedLanguage.GO, site)
+
+
+def go_definition_facts(
+    held: GoIndexHandle, paths: Sequence[str]
+) -> list[GoDefinitionFacts]:
+    """Each Go file of `paths` (from the root) with what the engine read of
+    it for the shared passes after stage 6 (`go_index` with
+    `definition_props`), as pass 2 and stage 6 queue it: each function's and
+    method's type facts, each parameter's and field's type when their
+    groups were asked for, and each import's IMPORTS entry; empty for a file
+    the index did not read. Raises `RuntimeError` when the extension reads no
+    such facts, or the index was read without asking for its rows."""
+    if not hasattr(held, cs.EG_RUST_GO_DEFINITION_FACTS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    return [
+        GoDefinitionFacts(
+            path,
+            GoPendingFacts(
+                [_type_fact(raw) for raw in facts],
+                [_parameter_type(raw) for raw in parameters],
+                [_field_type(raw) for raw in fields],
+                [_import(raw) for raw in imports],
+            ),
+            GoPendingFacts(
+                [_type_fact(raw) for raw in placed_facts],
+                [_parameter_type(raw) for raw in placed_parameters],
+                [],
+                [],
+            ),
+        )
+        for path, (facts, parameters, fields, imports), (
+            placed_facts,
+            placed_parameters,
+        ) in held.go_definition_facts(list(paths))
+    ]
+
+
+@dataclass
+class HeldGoFacts:
+    """What one scope of `GoFactsGate.holding` took out of the run's lists:
+    the Go file it was queued for (by its path from the root), None for the
+    receiver methods stage 6 placed, which span files; where it stood in
+    each list; and what was queued."""
+
+    path: str | None
+    marks: tuple[int, int, int, int]
+    queued: GoPendingFacts = field(default_factory=_empty_facts)
+
+
+def _by_file[T: (PendingTypeFact, PendingParameterType)](
+    queued: list[T], engine: Mapping[str, list[T]]
+) -> list[T]:
+    """`queued`, each file's run of entries the engine read the file of
+    replaced by the engine's, where the run stood; the engine's of a file
+    Python queued none for after the rest."""
+    found: list[T] = []
+    placed: set[str] = set()
+    for entry in queued:
+        if entry.path is None or entry.path not in engine:
+            found.append(entry)
+        elif entry.path not in placed:
+            placed.add(entry.path)
+            found.extend(engine[entry.path])
+    for path, entries in engine.items():
+        if path not in placed:
+            found.extend(entries)
+    return found
+
+
+class GoFactsGate:
+    """The run's lists of what the shared passes after stage 6 read, while
+    Go's part of them is the Rust engine's (`GoPendingFacts`).
+
+    Pass 2 handles each Go file, and stage 6 the receiver methods, inside
+    `holding`: what they queue is taken out of the lists, and the place it
+    stood in each is kept. Where pass 2 reads no Go file, they queue nothing
+    there, and the place is what is kept. Once the engine's are read, `release` puts the
+    engine's for each file it wrote the rows of, and for those files'
+    receiver methods, in those places, in the order they were held, so every
+    list holds what it holds with Go on Python, other languages' and
+    read-back entries around them included. A file whose rows the engine did
+    not write (pass 2 failed on it, or it changed between the two reads)
+    keeps Python's own, as its rows do, and so does a run stopped before
+    then. The lists are asked for each time (`lists`): the import processor
+    replaces its own once it flushes."""
+
+    def __init__(self) -> None:
+        self._held: list[HeldGoFacts] = []
+
+    @contextmanager
+    def holding(
+        self,
+        lists: Callable[[], GoPendingFacts],
+        path: str | None,
+        active: bool = True,
+    ) -> Generator[HeldGoFacts]:
+        """Take out what is queued inside for the Go file at `path`, or with
+        no `path` for the receiver methods, when `active`."""
+        batch = HeldGoFacts(path, lists().marks())
+        if not active:
+            yield batch
+            return
+        try:
+            yield batch
+        finally:
+            batch.queued = lists().cut(batch.marks)
+            self._held.append(batch)
+
+    def release(
+        self,
+        lists: GoPendingFacts,
+        engine: Mapping[str, GoDefinitionFacts] | None = None,
+    ) -> None:
+        """Put back what was held, each where it stood: for each Go file of
+        `engine` (by its path from the root, the files whose rows the engine
+        wrote), the engine's in place of Python's, its receiver methods'
+        included; for any other, and for all with no `engine`, Python's
+        own."""
+        engine = engine or {}
+        batches, self._held = self._held, []
+        placed: list[tuple[tuple[int, int, int, int], GoPendingFacts]] = []
+        for batch in batches:
+            if batch.path is None:
+                queued = batch.queued
+                entries = GoPendingFacts(
+                    _by_file(
+                        queued.type_facts,
+                        {
+                            path: read.receivers.type_facts
+                            for path, read in engine.items()
+                        },
+                    ),
+                    _by_file(
+                        queued.parameter_types,
+                        {
+                            path: read.receivers.parameter_types
+                            for path, read in engine.items()
+                        },
+                    ),
+                    queued.field_types,
+                    queued.imports,
+                )
+            elif batch.path in engine:
+                entries = engine[batch.path].pending
+            else:
+                entries = batch.queued
+            placed.append((batch.marks, entries))
+        lists.put_all(placed)
+
+    def discard(self) -> None:
+        """Forget what an earlier run or re-ingest held and never released."""
+        self._held = []
+
+
+def _written_nodes(
+    found: Sequence[GoDefinitionRows], labels: Collection[str]
+) -> frozenset[tuple[str, str]]:
+    return frozenset(
+        (row.label, row.qualified_name)
+        for rows in found
+        for row in rows.nodes
+        if row.label in labels
+    )
+
+
+def engine_definitions(
+    found: Sequence[GoDefinitionRows],
+) -> frozenset[tuple[str, str]]:
+    """Each Module and definition the engine's rows of `found` write,
+    `(label, qualified name)`."""
+    return _written_nodes(found, cs.GO_ENGINE_DEFINITION_LABELS)
+
+
+def defined_simple_names(found: Iterable[GoDefinitionRows]) -> set[str]:
+    """The name each definition the engine's rows of `found` write is found
+    by, as a caller records one it could not resolve: its qualified name's
+    last part, without a duplicate's marker."""
+    return {
+        qn_markers.strip_dup_marker(row.qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+        for rows in found
+        for row in rows.nodes
+        if row.label in cs.GO_ENGINE_DEFINITION_LABELS
+        and row.label != cs.NodeLabel.MODULE
+    }
+
+
+def write_definition_rows(
+    found: Sequence[GoDefinitionRows],
+    file_props: Mapping[str, GoFileProps],
+    sink: IngestorProtocol,
+    then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+) -> frozenset[tuple[str, str]]:
+    """Write the engine's rows for Go's files through `sink`: every file's
+    node rows first, each with what `file_props` holds for its file (by its
+    path from the root), then `then`, with each definition written, for
+    what else must reach `sink` before them, then every relationship row,
+    so that no batch flush writes an edge before a node it joins. Returns
+    each definition written, `(label, qualified name)`: the deferred links
+    Python resolves into them are the engine's too
+    (`GoRowsGate.replacing`).
+
+    A write that raises stops none of the rest, as pass 2 went on to its
+    next file when one of its writes raised, and the old subtrees of the
+    files after it are gone already: the first error is raised once every
+    row was tried, and the run that raises it commits no hash, so the next
+    one writes them all again."""
+    attempts = _Attempts()
+    written: set[tuple[str, str]] = set()
+    for file in found:
+        props = file_props.get(file.path, GoFileProps({}, {}))
+        for row in file.nodes:
+            properties: PropertyDict = dict(row.properties)
+            module = row.label == cs.NodeLabel.MODULE
+            properties.update(props.module if module else props.definition)
+            if (
+                attempts.run(sink.ensure_node_batch, row.label, properties)
+                and not module
+            ):
+                written.add((row.label, row.qualified_name))
+    if then is not None:
+        attempts.run(then, frozenset(written))
+    relationships = sum(
+        attempts.run(_write_link, sink, link)
+        for file in found
+        for link in file.relationships
+    )
+    logger.debug(
+        ls.GO_ENGINE_DEFINITIONS_WRITTEN.format(
+            files=len(found), nodes=len(written), relationships=relationships
+        )
+    )
+    attempts.raise_first()
+    return frozenset(written)
+
+
+def _write_link(sink: IngestorProtocol, link: GoDefinitionLink) -> None:
+    if link.properties is None:
+        sink.ensure_relationship_batch(link.start, link.rel_type, link.end)
+    else:
+        # By keyword, as `emit_declared_parameters` passes them.
+        sink.ensure_relationship_batch(
+            link.start, link.rel_type, link.end, properties=link.properties
+        )
+
+
+class _Attempts:
+    """Writes that each run whatever the ones before them raised, keeping
+    the first error to raise once all were tried."""
+
+    def __init__(self) -> None:
+        self._first: Exception | None = None
+
+    def run[**P](
+        self, write: Callable[P, object], *args: P.args, **kwargs: P.kwargs
+    ) -> bool:
+        """Whether `write` returned."""
+        try:
+            write(*args, **kwargs)
+        except Exception as exc:
+            self._first = self._first or exc
+            return False
+        return True
+
+    def raise_first(self) -> None:
+        if self._first is not None:
+            raise self._first
+
+
+class _HeldNode(NamedTuple):
+    label: str
+    properties: PropertyDict
+
+
+class _HeldRelationship(NamedTuple):
+    start: tuple[str, str, PropertyValue]
+    rel_type: str
+    end: tuple[str, str, PropertyValue]
+    # As the writer passed them, which the call that writes them repeats.
+    args: tuple[PropertyDict | None, ...]
+    kwargs: dict[str, PropertyDict | None]
+
+
+@dataclass
+class HeldGoRows:
+    """What one scope of `GoRowsGate.holding` held back, in order, and the
+    Go file (by its path from the root) whose pass 2 wrote it; None for the
+    receiver methods stage 6 places, which span files."""
+
+    path: str | None
+    rows: list[_HeldNode | _HeldRelationship] = field(default_factory=list)
+
+    def replaces(
+        self,
+        row: _HeldNode | _HeldRelationship,
+        files: Collection[str],
+        written: Collection[tuple[str, str]],
+        members: bool = False,
+    ) -> bool:
+        """Whether the engine's rows stand in for `row`: a definition row of
+        a file the engine wrote the rows of (`files`), or, held for no file,
+        one of a definition the engine wrote, `(label, qualified name)` in
+        `written`, or what contains one; and the same of a parameter's or a
+        field's rows when the engine wrote those (`members`). A file whose
+        rows the engine did not write, as pass 2 failed on it or it changed
+        between the two reads, keeps Python's."""
+        labels = cs.GO_ENGINE_DEFINITION_LABELS
+        relationships = cs.GO_ENGINE_DEFINITION_RELATIONSHIPS
+        if members:
+            labels = labels | cs.GO_ENGINE_MEMBER_LABELS
+            relationships = relationships | cs.GO_ENGINE_MEMBER_RELATIONSHIPS
+        if isinstance(row, _HeldNode):
+            if row.label not in labels:
+                return False
+            if self.path is not None:
+                return self.path in files
+            return (row.label, row.properties.get(cs.KEY_QUALIFIED_NAME)) in written
+        if row.rel_type not in relationships:
+            return False
+        if self.path is not None:
+            return self.path in files
+        label, _key, child = row.end
+        return (label, child) in written
+
+
+class GoRowsGate(FilteringIngestor):
+    """The run's sink, which holds back what Python writes for Go's files
+    while Go's definition rows are the Rust engine's (docs/reports/
+    PHASE3_GO.md, section 3, "The rows").
+
+    Pass 2 handles each Go file, and stage 6 the receiver methods, inside
+    `holding`: every row they write waits, in order (none, where pass 2 reads
+    no Go file). The engine's rows are
+    known only at stage 6, and a batch flush in between would write an edge
+    Python hangs off one of its Go nodes (a parameter's, a field's) before
+    the engine writes that node, and drop it. Once the engine's rows are
+    written, `release` writes the rest, but not the Module, definition,
+    CONTAINS_MODULE, DEFINES and DEFINES_METHOD rows the engine's stand in
+    for, nor, with `members`, the Parameter, Field, HAS_PARAMETER and
+    HAS_FIELD rows (`HeldGoRows.replaces`). A run stopped before then calls
+    `release()`, which writes Python's own, so the edges it restores on its
+    way out find their targets as they do with Go on Python. Inside
+    `replacing`, the deferred containment edges into the engine's
+    definitions are dropped: the engine wrote them already. Every other row
+    passes straight through, under the capture selection."""
+
+    def __init__(self, inner: IngestorProtocol, selection: CaptureSelection) -> None:
+        super().__init__(inner, selection)
+        self._batches: list[HeldGoRows] = []
+        self._holding: HeldGoRows | None = None
+        self._replaced: frozenset[tuple[str, str]] = frozenset()
+
+    @contextmanager
+    def holding(self, active: bool = True, path: str | None = None) -> Generator[None]:
+        """Hold back every row written inside, when `active`: pass 2's of the
+        Go file at `path` (from the root), or with no `path` the receiver
+        methods'."""
+        if not active:
+            yield
+            return
+        batch = HeldGoRows(path)
+        self._batches.append(batch)
+        outer, self._holding = self._holding, batch
+        try:
+            yield
+        finally:
+            self._holding = outer
+
+    @contextmanager
+    def replacing(self, children: frozenset[tuple[str, str]]) -> Generator[None]:
+        """Drop each containment edge written inside into one of `children`,
+        `(label, qualified name)`, which the engine's rows contain."""
+        outer, self._replaced = self._replaced, children
+        try:
+            yield
+        finally:
+            self._replaced = outer
+
+    def release(
+        self,
+        files: Collection[str] = frozenset(),
+        written: Collection[tuple[str, str]] = frozenset(),
+        members: bool = False,
+    ) -> None:
+        """Write what was held back, in the order it was written, but what
+        the engine's rows stand in for: those of the Go files of `files`, by
+        their path from the root, and of the definitions of `written`,
+        `(label, qualified name)`, their parameters' and fields' among them
+        when it wrote those (`members`, `HeldGoRows.replaces`). With neither
+        files nor definitions, all of it. A write that raises stops none of
+        the rest, as pass 2 went on to its next file when one of its writes
+        raised: the first error is raised once every row was tried."""
+        batches, self._batches = self._batches, []
+        first: Exception | None = None
+        for batch in batches:
+            for row in batch.rows:
+                if batch.replaces(row, files, written, members):
+                    continue
+                try:
+                    if isinstance(row, _HeldNode):
+                        super().ensure_node_batch(row.label, row.properties)
+                    else:
+                        super().ensure_relationship_batch(
+                            row.start, row.rel_type, row.end, *row.args, **row.kwargs
+                        )
+                except Exception as exc:
+                    # Raised below, once every row was tried.
+                    first = first or exc
+        if first is not None:
+            raise first
+
+    def held_definitions(self, files: Collection[str]) -> frozenset[tuple[str, str]]:
+        """Each definition and Module what is held writes for the Go files of
+        `files` (by their path from the root), `(label, qualified name)`: in
+        their own pass 2's rows, and the receiver methods' rows of theirs."""
+        labels = cs.GO_ENGINE_DEFINITION_LABELS
+        found: set[tuple[str, str]] = set()
+        for batch in self._batches:
+            for row in batch.rows:
+                if not (isinstance(row, _HeldNode) and row.label in labels):
+                    continue
+                path = batch.path
+                if path is None:
+                    path = row.properties.get(cs.KEY_PATH)
+                if path in files:
+                    found.add(
+                        (row.label, str(row.properties.get(cs.KEY_QUALIFIED_NAME)))
+                    )
+        return frozenset(found)
+
+    def discard(self) -> None:
+        """Forget what an earlier run or re-ingest held and never released."""
+        self._batches = []
+        self._holding = None
+        self._replaced = frozenset()
+
+    def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+        if self._holding is not None:
+            self._holding.rows.append(_HeldNode(label, properties))
+            return
+        super().ensure_node_batch(label, properties)
+
+    def ensure_relationship_batch(
+        self,
+        from_spec: tuple[str, str, PropertyValue],
+        rel_type: str,
+        to_spec: tuple[str, str, PropertyValue],
+        *args: PropertyDict | None,
+        **kwargs: PropertyDict | None,
+    ) -> None:
+        if self._holding is not None:
+            self._holding.rows.append(
+                _HeldRelationship(from_spec, rel_type, to_spec, args, kwargs)
+            )
+            return
+        child_label, _key, child = to_spec
+        if (
+            self._replaced
+            and rel_type in cs.GO_ENGINE_DEFINITION_RELATIONSHIPS
+            and isinstance(child, str)
+            and (child_label, child) in self._replaced
+        ):
+            return
+        super().ensure_relationship_batch(from_spec, rel_type, to_spec, *args, **kwargs)
 
 
 def go_package_siblings(
@@ -432,7 +1327,7 @@ def go_calls(
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_GO_CALLS):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
-    files, flow_rows, unreadable = made.go_calls(
+    files, flow_rows, unreadable, apart = made.go_calls(
         held,
         list(paths),
         [
@@ -451,11 +1346,13 @@ def go_calls(
                 rows,
                 unresolved,
                 [_caller(path, raw) for raw in callers],
+                digest,
             )
-            for path, module_qn, rows, unresolved, callers in files
+            for path, module_qn, rows, unresolved, callers, digest in files
         ],
         flow_rows=flow_rows,
         unreadable=unreadable,
+        apart=apart,
     )
 
 
@@ -542,7 +1439,7 @@ def hand_back_link(
     )
 
 
-def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
+def _declared_in(into: GoRegistries, modules: Collection[str]) -> set[str]:
     """What Go's files registered, by the module each definition was declared
     in as the passes record it: a type's owner, and the module each function
     and method registered its location under (a receiver or interface method
@@ -552,11 +1449,11 @@ def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
     same. Not by the qualified name: a C# class `proj.Core.Util.Helper` of
     `namespace Util` in `Core.cs` extends Go's module `proj.Core.Util`
     (`Core/Util.go`), and is C#'s all the same."""
-    declared = {qn for qn, module in into.class_owners.items() if module in go_modules}
+    declared = {qn for qn, module in into.class_owners.items() if module in modules}
     declared.update(
         location.qualified_name
         for (module, _line, _column), location in into.locations.items()
-        if module in go_modules
+        if module in modules
     )
     declared.update(
         qn for qn, path in into.read_back.items() if path.endswith(cs.EXT_GO)
@@ -564,7 +1461,8 @@ def _declared_in(into: GoRegistries, go_modules: Collection[str]) -> set[str]:
     return declared
 
 
-def _go_modules(into: GoRegistries) -> set[str]:
+def go_modules(into: GoRegistries) -> set[str]:
+    """The run's Go modules, as its module map holds them."""
     return {
         qn
         for qn, path in into.modules.items()
@@ -579,11 +1477,11 @@ def held_names(into: GoRegistries) -> list[HeldName]:
     `proj.Core.Util.Helper` of `namespace Util` in `Core.cs` leaves Go's
     `func Helper` of `Core/Util.go` its `@line` (#3944 review). Only a name
     under a Go module's can be one a Go definition asks for."""
-    go_modules = _go_modules(into)
-    declared = _declared_in(into, go_modules)
+    own = go_modules(into)
+    declared = _declared_in(into, own)
     under = {
         qn
-        for module_qn in go_modules
+        for module_qn in own
         for qn, _label in into.registry.find_with_prefix(module_qn)
         if qn not in declared
     }
@@ -599,11 +1497,11 @@ def other_definitions(into: GoRegistries) -> list[tuple[str, str]]:
     embed `Reader` there means it as well as Go's own, and a call `Reader()`
     in `Core/Util.go` names it. The engine takes them in (`link::Others`)
     and drops any it registered itself."""
-    go_modules = _go_modules(into)
-    declared = _declared_in(into, go_modules)
+    own = go_modules(into)
+    declared = _declared_in(into, own)
     return [
         (qn, label)
-        for module_qn in sorted(go_modules)
+        for module_qn in sorted(own)
         for qn, label in into.registry.find_with_prefix(module_qn)
         if qn not in declared
     ]
@@ -622,16 +1520,16 @@ def _replace_in_place[V](
 def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     """Write the engine's index for Go into a run's registries, in place of
     what Python's passes registered for Go's files."""
-    go_modules = _go_modules(into)
-    declared = _declared_in(into, go_modules)
+    own = go_modules(into)
+    declared = _declared_in(into, own)
     owned = {qn for qn, _label in into.registry.items() if qn in declared}
     owned_parents = [qn for qn in into.parents if qn in declared]
-    _replace_in_place(into.modules, go_modules, parts.modules)
+    _replace_in_place(into.modules, own, parts.modules)
     # Go's own, as Python's pass would have recorded them (issue #3954).
     with into.registry.in_language(cs.SupportedLanguage.GO):
         into.registry.replace_definitions(owned, parts.definitions, parts.held)
     imports = into.import_processor
-    for module_qn in go_modules - parts.modules.keys():
+    for module_qn in own - parts.modules.keys():
         imports.import_mapping.pop(module_qn, None)
     for module_qn, mapping in parts.imports.items():
         held = imports.import_mapping.setdefault(module_qn, {})
