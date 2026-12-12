@@ -1578,12 +1578,22 @@ def _read_bytes(path: Path) -> bytes:
 
 
 def _read_bytes_or_none(path: Path) -> bytes | None:
-    """`path`'s bytes, or None when it cannot be read: a caller's own read of
-    it then reports that as it does."""
+    """`path`'s bytes, or None when it cannot be read or is no regular file:
+    a caller's own read of it then reports that as it does. Opened without
+    blocking and read only once it proves a regular file, as the engine
+    reads one: a named pipe put in a source's place after the walk would
+    otherwise stall the run until something wrote to it (issue #3721)."""
     try:
-        return path.read_bytes()
+        with open(path, "rb", opener=_open_without_blocking) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read()
     except OSError:
         return None
+
+
+def _open_without_blocking(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
 def _scanned_flow_definitions(
@@ -2396,8 +2406,9 @@ class GraphUpdater:
         # not re-parse, which the engine's read of each such Go file is held
         # against (`_note_go_reads_apart`).
         self._go_committed: Mapping[str, str] = {}
-        # The Go files whose place in pass 2 registered nothing, the engine
-        # holding no read of them: they are not back until a run reads them.
+        # The Go files the run was to re-parse that the engine holds no read
+        # of from ahead of pass 2: left alone, as the hash pass leaves a file
+        # it cannot read, they are not back until a run reads them.
         self._go_unregistered: set[str] = set()
         self._go_slots: dict[str, list[go_engine.GoSlotDefinition] | None] | None = None
         # Whether the repository declares string dispatchers, read before the
@@ -10045,6 +10056,16 @@ class GraphUpdater:
         # over its qn the restore would hang the dead file's edge on the
         # survivor (issue #1569).
         deleted_set = set(deleted_before_parse)
+        # Before anything is captured or deleted, as the pre-parse is: a read
+        # that fails leaves the graph as it was. A changed Go file it could
+        # not read is left alone, as the hash pass leaves a file it cannot
+        # read, so the inbound edges below are captured around it.
+        self._read_go_ahead(
+            eligible_files,
+            {file_key for _fp, file_key, _new, _b in scan.changed_entries},
+            scan.new_hashes,
+        )
+        reindexed_keys = self._leave_go_files_unread_ahead_alone(scan, reindexed_keys)
         # Discovery and change detection are done: nothing below changes what
         # `scan` holds. The plan is written here, before the inbound edges are
         # captured and any subtree deleted, so a write that fails leaves the
@@ -10062,9 +10083,6 @@ class GraphUpdater:
             file_key for _fp, file_key, _new, _b in scan.changed_entries
         }
 
-        # Before anything is deleted, as the pre-parse is: a read that fails
-        # leaves the graph as it was.
-        self._read_go_ahead(eligible_files, self._reparsed_file_keys, scan.new_hashes)
         pre_parsed = self._pre_parse_changed_files(scan.changed_entries)
         # Build the File rows for every changed file in the Rust frame
         # (engine_frame.py) BEFORE deleting stale subtrees, so a failure here
@@ -10178,16 +10196,13 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
-        # A run a file failed in is re-raised below, its map never used. One
-        # with a Go file the engine could not read ahead named no module for
-        # it and marks it for the next sync, as a failed file is retried, so
-        # neither is compared.
+        # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
             scan.changed_entries,
             plan,
             modules_fresh=modules_fresh,
-            completed=first_failure is None and not self._go_unregistered,
+            completed=first_failure is None,
         )
 
         self._delete_reconciled_files(deleted_keys, deleted_set)
@@ -10592,8 +10607,7 @@ class GraphUpdater:
         whose names fill the map (`_module_claims`, with the notebooks pass
         2 took as Python) with the map, which is Python's; a map that held
         names already holds some no file of the run claimed. A run in which
-        a file failed, or one pass 2 named nothing for because the Go engine
-        could not read it (`completed`), is not compared.
+        a file failed (`completed`) is not compared.
         """
         if not completed:
             return
@@ -11845,9 +11859,10 @@ class GraphUpdater:
         return True
 
     def _go_unread_ahead(self) -> set[str]:
-        """The Go files the run re-parses that the engine holds no read of
-        from ahead of pass 2, by their path from the root: their places in
-        pass 2 registered nothing and the engine wrote no rows for them."""
+        """The Go files the run was to re-parse that the engine holds no read
+        of from ahead of pass 2, by their path from the root: left alone, or
+        reached by pass 2 with nothing to register, the engine wrote no rows
+        for them."""
         return set(self._go_unregistered)
 
     def _register_go_slot(self, filepath: Path, key: str | None) -> bool:
@@ -11917,6 +11932,100 @@ class GraphUpdater:
             fields=self._go_members(cs.RelationshipType.HAS_FIELD),
         )
         self._go_slots = go_engine.go_slot_definitions(self._go_read, rows)
+        self._go_unregistered = {
+            key for key, definitions in self._go_slots.items() if definitions is None
+        }
+
+    def _leave_go_files_unread_ahead_alone(
+        self, scan: _FileScan, reindexed_keys: list[str]
+    ) -> list[str]:
+        """Take the changed Go files the engine could not read ahead of pass 2
+        out of the run's re-parse (`_read_go_ahead`), before anything is
+        captured or deleted, as the hash pass leaves a file it cannot read:
+        each keeps its subtree, the edges into it and the runtime
+        observations on it, and its hash cache entry is the unreadable mark,
+        so the next sync re-parses it as a known file. The run's stage 6
+        finds no read of it either, and marks what the run re-parsed beside
+        it (`_hand_back_go_index`). The re-indexed keys without them."""
+        left = self._go_unregistered
+        if not left:
+            return reindexed_keys
+        scan.changed_entries[:] = [
+            entry for entry in scan.changed_entries if entry[1] not in left
+        ]
+        scan.unreadable_keys |= left
+        scan.unreadable_count += len(left)
+        for key in left:
+            scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+        logger.warning(ls.GO_ENGINE_LEFT_UNREAD.format(count=len(left)))
+        return [key for key in reindexed_keys if key not in left]
+
+    def _reingest_rows_then_trace_edges(
+        self, captured_trace: list[CapturedTraceEdge], gone_paths: Collection[str]
+    ) -> None:
+        """End a re-ingest's re-parse, however it ended: Go's rows, then the
+        runtime observations it captured.
+
+        A call stopped before the engine wrote Go's rows keeps what its
+        re-parse wrote and queued, as on Python (go_engine.py), or writes the
+        engine's where its re-parse read no Go file; a no-op otherwise. The
+        observations are carried whatever that raised, once, after a flush,
+        so the static edges the carry may confirm are in the store (issue
+        #2429): they live only in the graph, and the subtrees they hung on
+        are gone already. What was raised is raised after them.
+        """
+        try:
+            try:
+                self._write_go_rows_on_the_way_out()
+            finally:
+                self._go_rows.release()
+                self._go_facts.release(self._go_pending())
+        finally:
+            self._carry_trace_edges_after_a_flush(captured_trace, gone_paths)
+
+    def _carry_trace_edges_after_a_flush(
+        self, captured: list[CapturedTraceEdge], gone_paths: Collection[str]
+    ) -> None:
+        """`_carry_trace_edges` once what is queued is in the store. Never
+        raises: a store that refuses the flush is named in the warning the
+        carry gives, and the observations come back by re-ingesting the
+        trace."""
+        if not captured:
+            return
+        try:
+            self.ingestor.flush_all()
+        except Exception as error:
+            logger.warning(
+                ls.TRACE_CARRY_FAILED.format(count=len(captured), error=error)
+            )
+            return
+        self._carry_trace_edges(captured, gone_paths)
+
+    def _reingest_without_unread_go_files(
+        self,
+        reparse: dict[str, Path],
+        all_keys: Sequence[str],
+        captured: list[ResultRow],
+        captured_trace: list[CapturedTraceEdge],
+    ) -> tuple[dict[str, Path], list[ResultRow], list[CapturedTraceEdge]]:
+        """A re-ingest's re-parse and what it captured, without the Go files
+        the engine could not read ahead of pass 2 (`_read_go_ahead`), as a
+        run leaves them alone (`_leave_go_files_unread_ahead_alone`): each
+        keeps its subtree, so the edges out of it into the files re-parsed
+        are captured again, now that it is a caller the re-ingest leaves
+        alone, and nothing on it is. The re-ingest marks them for the next
+        run (`_go_unread_ahead`)."""
+        left = self._go_unregistered
+        if not left:
+            return reparse, captured, captured_trace
+        logger.warning(ls.GO_ENGINE_LEFT_UNREAD.format(count=len(left)))
+        self._reparsed_file_keys -= left
+        kept = [key for key in all_keys if key not in left]
+        return (
+            {key: path for key, path in reparse.items() if key not in left},
+            self._capture_inbound_edges(kept),
+            self._capture_trace_edges(kept),
+        )
 
     def _route(self, filepath: Path) -> FileRoute:
         """The tier `filepath` is indexed by, and the grammar that reads it.
@@ -13764,8 +13873,12 @@ class GraphUpdater:
         if walked is not None:
             walked = _with_unwalked_go_files(walked, reparse)
             self._go_engine_files = walked
-        # Before anything is deleted, as a run reads them.
+        # Before anything is deleted, as a run reads them. A Go file it could
+        # not read is left alone, as a run leaves one.
         self._read_go_ahead(walked or (), reparse.keys(), hashes)
+        reparse, captured, captured_trace = self._reingest_without_unread_go_files(
+            reparse, all_keys, captured, captured_trace
+        )
         # Build the File rows for every file about to re-parse BEFORE deleting
         # stale subtrees, matching the batch path so a failure here leaves the
         # existing subtrees and inbound edges intact (#3766).
@@ -13787,18 +13900,7 @@ class GraphUpdater:
             self._prune_stale_seeded_module_qns(set(reparse.values()))
             self._reingest_resolve(reparse, captured)
         finally:
-            # A call stopped before the engine wrote Go's rows keeps what its
-            # re-parse wrote and queued, as on Python (go_engine.py), or writes
-            # the engine's where its re-parse read no Go file; a no-op
-            # otherwise.
-            try:
-                self._write_go_rows_on_the_way_out()
-            finally:
-                self._go_rows.release()
-                self._go_facts.release(self._go_pending())
-        # `_reingest_resolve` ends on a flush, so the static edges the carry
-        # may confirm are in the store (issue #2429).
-        self._carry_trace_edges(captured_trace, gone.keys())
+            self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
         # AFTER the re-parse, never before: the surviving node of the correct
         # kind and its re-pointed containment edges are written by the parse
         # above, so pruning first would delete the old node while every edge
