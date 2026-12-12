@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::builds::{decide, Expr};
 use super::extract::{GoFile, Receiver, Signature};
-use super::props::{module_row, NodeRow};
+use super::props::{module_row, Enclosing, NodeRow};
+use super::rows::{Child, Contained, Parent};
 use crate::engine::merge::registry::container_of;
 use crate::engine::merge::{Label, ProjectIndex};
 
@@ -111,10 +112,18 @@ pub struct GoIndex {
     /// Whether the files were read for their node properties
     /// (`Engine::go_index_with`).
     pub props_read: bool,
+    /// The md5 of the bytes each Go file read for its rows held when the
+    /// index read it, as lowercase hex, by its path from the root: what the
+    /// run compares with the bytes its pass 2 parsed, as a file edited in
+    /// between has rows that describe another source.
+    pub read_digests: BTreeMap<String, String>,
     /// Each Go file's node rows, by its path from the root: its Module's,
     /// its definitions' in registration order, then its receiver methods'
     /// as stage 6 placed them.
     pub definition_rows: BTreeMap<String, Vec<NodeRow>>,
+    /// Each such file's module, and what contains each of its definitions,
+    /// in the order of its node rows, for its relationship rows (`rows`).
+    pub containment: BTreeMap<String, Contained>,
     deferred: Vec<Deferred>,
 }
 
@@ -139,14 +148,39 @@ impl GoIndex {
                 read.docstring,
                 go.package.as_deref(),
             ));
+            let contained = self
+                .containment
+                .entry(path.to_owned())
+                .or_insert_with(|| Contained {
+                    module_qn: module_qn.to_owned(),
+                    children: Vec::new(),
+                });
+            let interface_of: HashMap<usize, usize> = go
+                .interface_method_names
+                .iter()
+                .map(|(at, interface_at, _)| (*at, *interface_at))
+                .collect();
+            let mut enclosed: HashMap<usize, Enclosing> = read.enclosed.into_iter().collect();
             for (at, definition) in read.definitions {
-                if let Some(qn) = names.get(at) {
-                    rows.push(NodeRow::new(
-                        definition.label.name(),
-                        qn,
-                        definition.properties,
-                    ));
-                }
+                let Some(qn) = names.get(at) else {
+                    continue;
+                };
+                let interface = interface_of.get(&at).and_then(|of| names.get(*of));
+                let parent = match (interface, enclosed.remove(&at)) {
+                    (Some(interface), _) => Parent::Interface(interface.clone()),
+                    (None, Some(enclosing)) => Parent::Enclosing(enclosing),
+                    (None, None) => Parent::Module,
+                };
+                contained.children.push(Child {
+                    label: definition.label,
+                    qualified_name: qn.clone(),
+                    parent,
+                });
+                rows.push(NodeRow::new(
+                    definition.label.name(),
+                    qn,
+                    definition.properties,
+                ));
             }
         }
         let package = package_key(path, go.package.as_deref());
@@ -338,6 +372,13 @@ pub fn place_receivers(index: &mut ProjectIndex) {
                 .entry(entry.path.clone())
                 .or_default()
                 .push(NodeRow::new(Label::Method.name(), &method_qn, properties));
+            if let Some(contained) = index.go.containment.get_mut(&entry.path) {
+                contained.children.push(Child {
+                    label: Label::Method,
+                    qualified_name: method_qn.clone(),
+                    parent: Parent::Container(container.clone()),
+                });
+            }
         }
         if !entry.receiver.callable_params.is_empty() {
             index

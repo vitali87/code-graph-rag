@@ -541,7 +541,7 @@ fn order_key(parts: &[String], dot_root: bool, case: Option<&CaseTable>) -> Vec<
 
 /// A path's spelling as Python's paths compare it: lower-cased where they
 /// compare without case.
-fn fold(text: &str, case: Option<&CaseTable>) -> String {
+pub(crate) fn fold(text: &str, case: Option<&CaseTable>) -> String {
     match case {
         Some(case) => case.lower(text),
         None => text.to_owned(),
@@ -601,7 +601,7 @@ fn python_name(path: &Path) -> OsString {
 
 /// `Path.as_posix()`: the path with Windows' separators made `/`.
 #[cfg(windows)]
-fn posix(path: &Path) -> OsString {
+pub(crate) fn posix(path: &Path) -> OsString {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
     const BACKSLASH: u16 = b'\\' as u16;
@@ -615,6 +615,6 @@ fn posix(path: &Path) -> OsString {
 }
 
 #[cfg(not(windows))]
-fn posix(path: &Path) -> OsString {
+pub(crate) fn posix(path: &Path) -> OsString {
     path.as_os_str().to_owned()
 }

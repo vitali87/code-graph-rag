@@ -1682,6 +1682,15 @@ GO_ENGINE_LINKED = (
     "The Rust engine's Go interface link replaced Python's: {relationships} "
     "relationships, {interfaces} interfaces"
 )
+GO_ENGINE_DEFINITIONS_WRITTEN = (
+    "The Rust engine's Go definition rows replaced Python's: {files} files, "
+    "{nodes} definitions, {relationships} relationships"
+)
+GO_ENGINE_ROWS_SOURCE_CHANGED = (
+    "The Rust engine could not read {count} Go file(s) as pass 2 parsed them "
+    "(changed or unreadable in between): every Go file keeps pass 2's "
+    "definition rows, and the next update reads them again"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

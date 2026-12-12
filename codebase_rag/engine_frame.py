@@ -350,6 +350,14 @@ type GoPosition = tuple[str, int, int]
 # the root, then each row `(label, qualified name, [(key, value), ...])`.
 type RawGoDefinitionRow = tuple[str, str, list[tuple[str, PropertyValue]]]
 type RawGoDefinitionFile = tuple[str, list[RawGoDefinitionRow]]
+# A relationship row as a `GoIndexHandle` hands it back: `(start, rel_type,
+# end)`, each end a `(label, key, value)` node identifier.
+type RawGoDefinitionLink = tuple[RawNodeId, str, RawNodeId]
+# A Go file's rows: its path from the root, its node rows, then its
+# relationship rows.
+type RawGoDefinitionRows = tuple[
+    str, list[RawGoDefinitionRow], list[RawGoDefinitionLink]
+]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
     list[GoLinkRelationship],
@@ -373,6 +381,22 @@ class GoIndexHandle(Protocol):
     def go_definition_props(
         self, paths: Sequence[str]
     ) -> list[RawGoDefinitionFile]: ...
+
+    # The same files' node rows, and the relationship rows that contain
+    # their Modules and definitions, given the run's structure map
+    # `(folder, package qn or None)`, what other languages hold under a Go
+    # module's name `(qn, label)`, and the case table paths compare by.
+    def go_definition_rows(
+        self,
+        paths: Sequence[str],
+        elements: Sequence[tuple[str, str | None]],
+        others: Sequence[tuple[str, str]],
+        case_table: Sequence[tuple[str, str]] | None = None,
+    ) -> list[RawGoDefinitionRows]: ...
+
+    # The md5 of the bytes each of the same files' rows were read from, as
+    # lowercase hex; None for one read for no rows.
+    def go_read_digests(self, paths: Sequence[str]) -> list[str | None]: ...
 
 
 class Engine(Protocol):
@@ -512,8 +536,11 @@ class Engine(Protocol):
     # interface link. With the tree walks' `rules`, each Go file is also
     # read for its node rows, which the handle hands back; the graph's names
     # those rows carry, by their names in `constants`, and the keywords that
-    # are never a modifier are `GO_DEFINITION_NAMES`.
+    # are never a modifier are `GO_DEFINITION_NAMES`, and those the
+    # relationship rows carry `GO_DEFINITION_ROW_NAMES`. With `rows_paths`,
+    # only the Go files of those paths are read for their rows.
     GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
+    GO_DEFINITION_ROW_NAMES: list[tuple[str, str]]
 
     def go_index(
         self,
@@ -527,6 +554,7 @@ class Engine(Protocol):
         unignore: Iterable[str] | None = None,
         held: Sequence[RawHeldName] | None = None,
         rules: TreeRules | None = None,
+        rows_paths: Sequence[str] | None = None,
     ) -> RawGoIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
@@ -1276,6 +1304,12 @@ def _case_table() -> list[tuple[str, str]] | None:
     if isinstance(PurePath(), PurePosixPath):
         return None
     return python_case_table()
+
+
+def path_case_table() -> list[tuple[str, str]] | None:
+    """The table the engine compares paths from the root by, as the frame
+    does (`_case_table`): None where this Python compares them exactly."""
+    return _case_table()
 
 
 def _identifier(raw: RawNodeId) -> NodeIdentifier:
