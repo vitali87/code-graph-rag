@@ -30,6 +30,7 @@ from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
 from codebase_rag.checkout_state import state_file
 from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.graph_query import QueryFn
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -41,6 +42,7 @@ from codebase_rag.tests.conftest import (
     get_relationships,
     shared_session_dir,
 )
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_rename_op import RecordedGraph, _write
 from codebase_rag.tests.test_rename_op import _index as _rename_index
 from codebase_rag.utils import qn_markers
@@ -867,10 +869,7 @@ def test_the_real_go_types_facts_reach_every_implementation(
     # End to end through the bundled tool: its interface-method target joins
     # the node at the name token, and its own IMPLEMENTS pairs drive the
     # fan-out. Skipped where the tool cannot build.
-    from codebase_rag.parsers.go_frontend import go_frontend_available
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     pkg = _index_with_gotypes(temp_repo / "gotypes", mock_ingestor, monkeypatch)
     implements = _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
     if not implements:
@@ -1208,15 +1207,13 @@ def test_the_real_go_types_run_proving_no_pair_adds_none(
 ) -> None:
     # The same through the bundled tool, which reports the module analysed
     # with no pair. Skipped where it cannot build.
-    from codebase_rag.parsers.go_frontend import go_frontend_available, run_go_frontend
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     root = temp_repo / "gosink"
     root.mkdir()
     (root / "go.mod").write_text("module gosink\n\ngo 1.22\n", encoding="utf-8")
     (root / "sink.go").write_text(SINK, encoding="utf-8")
-    if run_go_frontend(root).analysed_modules != (".",):
+    facts, _events = engine_go_run(root)
+    if facts.analysed_modules != (".",):
         pytest.skip("gotypes frontend could not build in this environment")
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     create_and_run_updater(root, mock_ingestor, skip_if_missing="go")
@@ -2126,26 +2123,24 @@ def _real_gotypes_or_skip(root: Path) -> None:
 # Where the real helper's output is kept, by the Go sources it read (paths
 # relative to the module), the GOOS it read them for and the directories it
 # left out, for every xdist worker of the session: one run per tree, where
-# a fixture shared across parametrizations, a precondition check and the
-# index after it, a sync and the clean index it is compared with, and the
-# host's build named twice (`real` and `real-linux` on Linux) each ran the
-# helper again. Its output holds module-relative paths only.
+# a fixture shared across parametrizations, a sync and the clean index it is
+# compared with, and the host's build named twice (`real` and `real-linux`
+# on Linux) each ran the helper again. Its output holds module-relative
+# paths only. It keeps Python's driver's runs: the Rust engine's driver,
+# which the precondition checks and an index with Go on Rust use, runs the
+# helper itself.
 _REAL_RUNS: list[Path] = []
 
 
 def _real_go_frontend(
     root: Path, ignored_dirs: frozenset[str] = cs.IGNORE_PATTERNS
 ) -> GoSemanticFacts:
-    from codebase_rag.parsers.go_frontend import frontend
-
-    return frontend.run_go_frontend(root, ignored_dirs=ignored_dirs)
+    facts, _events = engine_go_run(root, ignored_dirs)
+    return facts
 
 
 def _real_gotypes_files_or_skip(root: Path, checked: set[str]) -> None:
-    from codebase_rag.parsers.go_frontend import go_frontend_available
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     facts = _real_go_frontend(root)
     if facts.analysed_modules != (".",):
         pytest.skip("gotypes frontend could not build in this environment")
@@ -2939,14 +2934,9 @@ def _sig_repo(root: Path) -> None:
 
 def _sig_frontend(monkeypatch: pytest.MonkeyPatch, frontend: str, root: Path) -> None:
     if frontend == "gotypes":
-        from codebase_rag.parsers.go_frontend import (
-            go_frontend_available,
-            run_go_frontend,
-        )
-
-        if shutil.which("go") is None or not go_frontend_available():
-            pytest.skip("go toolchain not available")
-        if run_go_frontend(root).analysed_modules != (".",):
+        needs_go_type_checker()
+        facts, _events = engine_go_run(root)
+        if facts.analysed_modules != (".",):
             pytest.skip("gotypes frontend could not build in this environment")
         monkeypatch.setattr(gu.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     else:

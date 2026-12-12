@@ -8,12 +8,11 @@ module docstring lists the checks). The full run is the eval script:
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
 
-from codebase_rag.parsers.go_frontend import go_frontend_available
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from evals import go_build_variants as oracle
 
 pytestmark = pytest.mark.usefixtures(
@@ -25,8 +24,7 @@ pytestmark = pytest.mark.usefixtures(
 # and each run here costs a run of the real helper per build and per go/types
 # mode, and a `go vet` per build before and after each rename.
 def test_generated_build_variants_match_go_types(tmp_path: Path) -> None:
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
+    needs_go_type_checker()
     report = oracle.run(
         cases=12,
         seed=2,

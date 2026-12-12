@@ -45,7 +45,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 # pytester drives the cgr-trace pytest plugin end-to-end in its own sessions;
 # check_isolation_helpers holds the `indexed` fixture the `cgr check --isolated`
 # test modules share (a module's own `indexed` fixture still takes precedence).
-pytest_plugins = ["pytester", "check_isolation_helpers"]
+pytest_plugins = ["pytester", "check_isolation_helpers", "fake_go_toolchain"]
 
 # The milvus-lite tests start gRPC in the worker. Where a child is a real fork
 # (macOS), gRPC's fork handlers then log "FD from fork parent still in poll
@@ -550,8 +550,10 @@ def one_go_helper_per_session(
     and a link apiece, slowest on Windows. Tests of the helper's own build
     and cache keep their isolation by not using this."""
     from codebase_rag.parsers.go_frontend import frontend
+    from codebase_rag.tests.fake_go_toolchain import share_go_helper_cache
 
     monkeypatch.setattr(frontend, "_cache_dir", lambda: _shared_go_helper_cache)
+    share_go_helper_cache(_shared_go_helper_cache)
     return _shared_go_helper_cache
 
 
