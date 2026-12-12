@@ -363,6 +363,247 @@ reason = "It held that this build lists no language on Rust, which phase 3's ste
 pull_request = 3966
 
 [[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_file_name_constrains_its_build"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_file_name_constrains_its_build",
+]
+reason = "Which pairs of file names one build compiles together. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of builds.py."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_build_line_constrains_its_build"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_build_line_constrains_its_build",
+]
+reason = "Which pairs of //go:build and // +build lines one build compiles together. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of builds.py."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_what_is_no_constraint_holds_in_every_build"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::what_is_no_constraint_holds_in_every_build",
+]
+reason = "That a line which is no constraint (no blank line after the legacy block, after the package clause, or no directive) holds in every build. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of builds.py."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_variants_are_the_declarations_no_build_compiles_together"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::variants_are_the_files_no_build_compiles_together",
+]
+reason = "That of same-named declarations a build may hold the ones in files not apart from it, sorted, none where all are apart, None where two may build together, and that covered() holds for complementary files and not for one of them. The Rust test holds the same cases, input and expected answer copied from the Python test, against GoBuilds.variants and GoBuilds.covered; the interface link selects variants through the same build_variants."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_changed_file_is_read_again"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_changed_file_is_read_again",
+]
+reason = "That a file whose constraint changed on disk is read again. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of GoBuilds."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_constraint_this_cannot_read_is_unknown"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_constraint_this_cannot_read_is_unknown",
+]
+reason = "That a malformed or too deeply nested constraint is unknown, neither together with nor apart from any other file. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of builds.py."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_head_cut_off_before_its_package_clause_is_unknown"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_head_cut_off_before_its_package_clause_is_unknown",
+]
+reason = "That a constraint past the bytes read is unknown. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of GoBuilds."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_more_tags_than_this_enumerates_is_undecided"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::more_tags_than_this_enumerates_is_undecided",
+]
+reason = "That a constraint over more tags than the decision enumerates is undecided. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of decide."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_tag_only_asked_for_or_only_ruled_out_is_never_enumerated"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_tag_only_asked_for_or_only_ruled_out_is_never_enumerated",
+]
+reason = "That tags only asked for or only ruled out are set without enumerating them, so what rests on them is still decided. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of decide."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_constraint_nested_within_the_limit_is_read"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_constraint_nested_within_the_limit_is_read",
+]
+reason = "That a constraint nested within the limit is read and decided. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of builds.py."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_constraint_is_read_where_go_reads_it"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_constraint_is_read_where_go_reads_it",
+]
+reason = "Where go/build reads a constraint among comments and blank lines, each verdict go list gives under GOOS=windows. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of header_constraint."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_head_ending_inside_a_block_comment_is_unknown"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_head_ending_inside_a_block_comment_is_unknown",
+]
+reason = "That a head ending inside a block comment is unknown. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of header_constraint."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_nested_conjunctions_stay_as_large_as_their_distinct_parts"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::nested_conjunctions_stay_as_large_as_their_distinct_parts",
+]
+reason = "That nested conjunctions keep only their distinct parts. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of all_of."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_the_memo_gives_what_the_walk_without_it_gives"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::the_memo_gives_what_the_walk_without_it_gives",
+]
+reason = "That the memoised method-set walk gives what the walk without the memo gives, on random hierarchies of 40 seeds. The Rust test draws its hierarchies by the same rules from its own seeded generator, as Python's random draws differently. Input and expected answers copied from the Python test, against the port of full_method_sets."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_the_memo_gives_what_the_walk_without_it_gives_on_a_chain"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::the_memo_gives_what_the_walk_without_it_gives_on_a_chain",
+]
+reason = "The same on random chains of 150 links, 10 seeds, drawn by the same rules from the Rust test's own generator. Input and expected answers copied from the Python test, against the port of full_method_sets."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_chain_far_past_the_recursion_limit_is_walked"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::a_chain_far_past_any_stack_is_walked",
+]
+reason = "That a chain of 5000 embeds, with a known or an unresolved tail, is walked without overflowing and in linear work. The Rust test runs both tails and bounds the time where Python counted lines. Input and expected answers copied from the Python test, against the port of full_method_sets."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_merged_builds_along_a_chain_stay_small"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::merged_builds_along_a_chain_stay_small",
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::merged_builds_along_a_chain_stay_small",
+]
+reason = "That merging B && linux || B && !linux along 5000 links stays B, in linear work. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of any_of and all_of."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_constraint_past_the_size_or_depth_cap_is_unknown"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::a_constraint_past_the_size_or_depth_cap_is_unknown",
+]
+reason = "That an expression grown past the size or depth cap is unknown and decided as such, in linear work. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of builds.py."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_negations_cancel_and_complements_decide"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/builds/tests.rs::negations_cancel_and_complements_decide",
+]
+reason = "That 5001 negations cancel to one, and that a constraint or its complement is always and both is never. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of negate, any_of and all_of."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_chain_of_redeclarations_links_each_link_once"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::a_chain_of_redeclarations_links_each_link_once",
+]
+reason = "That a chain of 10,000 interfaces declaring M on every link or only at its ends links each pair once, in linear work. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of embedded_method_links."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_embeds_bringing_one_method_together_are_linked_once"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::embeds_bringing_one_method_together_are_linked_once",
+]
+reason = "That embeds bringing one method together link it once, in one direction. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of embedded_method_links."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_unexported_methods_of_two_packages_are_two_methods"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::unexported_methods_of_two_packages_are_two_methods",
+]
+reason = "That unexported methods of one name in two packages are not linked. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of embedded_method_links."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_an_embed_cycle_ends"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::an_embed_cycle_ends",
+]
+reason = "That an embed cycle ends, skipping the embed that closes it. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of embedded_method_links."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_two_builds_declarations_are_paired_only_where_one_build_holds_both"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::two_builds_declarations_are_paired_only_where_one_build_holds_both",
+]
+reason = "That two builds' declarations of an interface are linked only where one build holds both. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of embedded_method_links."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_build_constraints.py::test_a_cascade_of_gathered_declarations_is_joined_in_linear_work"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/interfaces/tests.rs::a_cascade_of_gathered_declarations_is_joined_in_linear_work",
+]
+reason = "That a cascade of gathered declarations, in one build or alternating Linux and Windows files, links one pair per declaration in linear work. The Rust test bounds the time where Python counted decisions and lines. Input and expected answers copied from the Python test, against the port of embedded_method_links."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_frontend.py::test_parse_payload_reads_call_and_external_sections"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/gotypes/tests.rs::a_payload_reads_into_every_section",
+]
+reason = "That the helper's payload is read into its call, external, implements, checked and compared sections, every field checked. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of the payload reader."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_frontend.py::test_parse_payload_without_sections_yields_empty_facts"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/gotypes/tests.rs::a_payload_without_sections_is_empty_facts",
+]
+reason = "That a payload with no section reads as empty facts, not a failure. The Rust test holds the same cases, input and expected answer copied from the Python test, against the port of the payload reader."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_frontend.py::test_parse_payload_with_a_malformed_checked_file_signals_failure"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/gotypes/tests.rs::every_failure_refuses_the_whole_answer_with_pythons_error",
+]
+reason = "That a checked list holding a non-string refuses the whole answer; the Rust test holds the same payload among its cases. Input and expected answers copied from the Python test, against the port of the payload reader."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_frontend.py::test_parse_payload_with_a_malformed_compared_type_signals_failure"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/gotypes/tests.rs::every_failure_refuses_the_whole_answer_with_pythons_error",
+]
+reason = "That a compared entry missing its line and column refuses the whole answer; the Rust test holds the same payload among its cases. Input and expected answers copied from the Python test, against the port of the payload reader."
+pull_request = 3967
+
+[[removed]]
+test = "codebase_rag/tests/test_go_frontend.py::test_parse_payload_non_json_signals_failure"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/go/gotypes/tests.rs::every_failure_refuses_the_whole_answer_with_pythons_error",
+]
+reason = "That output which is no JSON refuses the whole answer rather than reading as empty facts; the Rust test holds the same output among its cases. Input and expected answers copied from the Python test, against the port of the payload reader."
+pull_request = 3967
+
+[[removed]]
 test = "codebase_rag/tests/test_tree_sitter_point_refcount.py::test_a_files_type_declarations_are_walked_once"
 replaced_by = [
     "rust/cgr_graph_rs/src/engine/go/calls/tests.rs::a_files_type_declarations_are_walked_once",

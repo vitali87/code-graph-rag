@@ -592,6 +592,18 @@ def go_definition_rows(
     ]
 
 
+def go_read_digests(held: GoIndexHandle, paths: Sequence[str]) -> dict[str, str | None]:
+    """The md5 of the bytes the engine read each Go file of `paths` (from
+    the root) from for its rows, as lowercase hex; None for one it read for
+    no rows. Raises `RuntimeError` when the handle reads no digests, or was
+    read without asking for rows."""
+    if not paths:
+        return {}
+    if not hasattr(held, cs.EG_RUST_GO_READ_DIGESTS):
+        raise RuntimeError(ex.GO_ENGINE_MISSING)
+    return dict(zip(paths, held.go_read_digests(list(paths)), strict=True))
+
+
 def unmatched_reads(
     found: Sequence[GoDefinitionRows], parsed: Mapping[str, str | None]
 ) -> list[str]:

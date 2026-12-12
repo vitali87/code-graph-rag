@@ -2316,6 +2316,9 @@ class GraphUpdater:
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
         self._go_index_unreadable: frozenset[str] = frozenset()
+        # Whether the engine read a Go file of the run's rows other than the
+        # run's own read hashed it (`_retry_go_read_apart`).
+        self._go_read_apart = False
         # The Go files pass 2 re-parsed, or registered from the engine's read
         # (`_register_go_slot`), while their rows are the engine's, in the
         # order it did, each with the md5 of the bytes the run read of it:
@@ -3496,13 +3499,17 @@ class GraphUpdater:
     ) -> None:
         """Have the next run read again what a Go file the engine read apart
         from the run's own read touches: the file, every file the run
-        re-parsed, and the unchanged files waiting on a name it defines. The
-        plan was made from the run's read, so a name the edit gave the file
-        was never offered to the callers waiting on it, and once the engine's
+        re-parsed, the unchanged files waiting on a name it defines, and
+        those whose edges into it the run cannot restore. The plan was made
+        from the run's read, so a name the engine's read gave the file was
+        never offered to the callers waiting on it, and once the engine's
         rows write it, the next run's plan finds it already in the graph:
-        those callers are marked now. (A caller of a name the edit took away
-        holds an edge into the file, and re-parses with it.)"""
+        those callers are marked now. A name the engine's read lacks drops
+        the edges captured into it, which nothing finds again once the file
+        has it back, as it may by the next run: their callers are marked
+        with the edges (`_restore_inbound_edges`)."""
         logger.warning(ls.GO_ENGINE_READ_APART, count=len(unmatched))
+        self._go_read_apart = True
         apart = [rows for rows in found if rows.path in unmatched]
         self._mark_unreadable_for_retry(
             sorted(
@@ -4221,6 +4228,7 @@ class GraphUpdater:
         self._forget_go_rows()
         self._unreadable_for_retry.clear()
         self._go_index_unreadable = frozenset()
+        self._go_read_apart = False
         self._string_calls_declared = None
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
@@ -8486,16 +8494,17 @@ class GraphUpdater:
         restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
-        if self._go_index_unreadable:
+        if self._go_index_unreadable or self._go_read_apart:
             self._mark_unreadable_for_retry(sorted(self._callers_left_out(captured)))
 
     def _callers_left_out(self, captured: Sequence[ResultRow]) -> set[str]:
         """The files of the captured edges whose target the run did not
-        bring back, on a run whose Go index lacks a file it parsed: the
-        target may be one of that file's, back once it can be read, and an
-        edge dropped now is gone for the next run's caller query, so only
-        re-parsing the caller brings it back, as a fresh index would make
-        it (PR #3959 review). An edge its link writes again is not one."""
+        bring back, on a run whose Go index lacks a file it parsed, or read
+        one apart from the run's own read: the target may be one of that
+        file's, back once it is read again, and an edge dropped now is gone
+        for the next run's caller query, so only re-parsing the caller brings
+        it back, as a fresh index would make it (PR #3959 review). An edge
+        its link writes again is not one."""
         return {
             path
             for row in captured
@@ -11894,30 +11903,59 @@ class GraphUpdater:
         )
         self._mark_unreadable_for_retry(found.unreadable)
         if io:
-            self._walk_go_io_on_the_engine(found, by_key)
+            self._walk_go_io_on_the_engine(found, by_key, held)
 
     def _walk_go_io_on_the_engine(
-        self, found: GoCallParts, by_key: Mapping[str, Path]
+        self,
+        found: GoCallParts,
+        by_key: Mapping[str, Path],
+        held: engine_frame.GoIndexHandle,
     ) -> None:
         """The I/O group's walks over the Go files the Rust engine walked:
-        each caller it listed, in the file's tree as the AST cache holds it,
-        with Go's facts of it read from the engine (engine_io_view.py)."""
+        each caller it listed, in the file's tree, with Go's facts of it read
+        from the engine (engine_io_view.py). Pass 2 parsed no Go file, so the
+        tree is read from disk here, and taken only from the bytes the
+        engine read: a file read apart from those, one that cannot be read,
+        and one whose tree holds no node for a caller the engine listed are
+        left without their I/O edges, and the next run reads them again."""
         call_processor = self.factory.call_processor
-        unloaded: list[str] = []
-        for file in found.files:
+        walked = [file for file in found.files if file.callers]
+        digests = go_engine.go_read_digests(held, [file.path for file in walked])
+        retry: list[str] = []
+        for file in walked:
             path = by_key.get(file.path)
-            root_node = None if path is None else self._ast_for(path)
-            if path is None or root_node is None:
-                # Python reads the tree from disk, the engine having walked
-                # the file's calls: one it cannot load leaves the file without
-                # its I/O edges, so the next run reads it again.
-                if file.callers:
-                    unloaded.append(file.path)
-                continue
-            call_processor.walk_engine_callers(
-                path, root_node, file.module_qn, file.callers
+            root_node = (
+                None if path is None else self._go_tree(path, digests.get(file.path))
             )
-        self._mark_unreadable_for_retry(unloaded)
+            if path is None or root_node is None:
+                retry.append(file.path)
+                continue
+            if call_processor.walk_engine_callers(
+                path, root_node, file.module_qn, file.callers
+            ):
+                retry.append(file.path)
+        self._mark_unreadable_for_retry(retry)
+
+    def _go_tree(self, path: Path, digest: str | None) -> Node | None:
+        """The tree of the Go file at `path` from disk, when its bytes are
+        those whose md5 is `digest`; None when they are not, or cannot be
+        read or parsed."""
+        file_bytes = _read_bytes_or_none(path)
+        if file_bytes is None or digest is None or _md5_hex(file_bytes) != digest:
+            return None
+        return self._parse_tree(path, cs.SupportedLanguage.GO, file_bytes)
+
+    def _parse_tree(
+        self, path: Path, language: cs.SupportedLanguage, file_bytes: bytes
+    ) -> Node | None:
+        """`file_bytes` parsed as `language`, transcoded as a file's first
+        parse is; None without its grammar."""
+        language_queries = self.queries.get(language)
+        parser = language_queries.get(cs.KEY_PARSER) if language_queries else None
+        if parser is None:
+            return None
+        parsed = grammar_bytes(file_bytes, language, path)
+        return parse_with_preproc_recovery(parser, parsed, language).root_node
 
     def _mark_unreadable_for_retry(self, keys: Sequence[str]) -> None:
         """Mark files a stage after the hash pass could not read in the hash
@@ -13160,6 +13198,7 @@ class GraphUpdater:
         self._forget_go_rows()
         self._unreadable_for_retry.clear()
         self._go_index_unreadable = frozenset()
+        self._go_read_apart = False
         self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
