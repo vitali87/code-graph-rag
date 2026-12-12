@@ -659,8 +659,8 @@ class TestTheRunWritesTheEnginesRows:
         # sync leaves it unparsed and captures the edge. `Helper` is gone when
         # the engine reads p/p.go and back after: the engine's rows lack it,
         # and the captured edge has no target. As for a file the engine could
-        # not read, the run marks the caller of an edge it could not restore,
-        # and the next sync leaves what a fresh index does.
+        # not read at stage 6, the run marks the caller of an edge it could
+        # not restore, and the next sync leaves what a fresh index does.
         without_imports = resolve_capture(["-imports"])
         monkeypatch.setattr(graph_updater, "default_capture", lambda: without_imports)
         touched = "package p\n\n// touched\ntype Helper struct{}\n\nfunc Old() {}\n"

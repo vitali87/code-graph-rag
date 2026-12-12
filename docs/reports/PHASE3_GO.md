@@ -410,7 +410,11 @@ language walked after it takes the names it takes with Go on Python, and
 the fold at stage 6 takes the same read. That one read is where Go's rows,
 index, link and calls all come from, so they are written whatever the bytes
 the run's own read hashed; a file read apart from those, edited in between,
-is read again by the next run with every file the run re-parsed.
+is read again by the next run with every file the run re-parsed. A changed
+file that read cannot read at all is left alone before anything is deleted,
+as the hash pass leaves a file it cannot read: it keeps its subtree, the
+edges into it and the runtime observations on it, and the next run reads it
+again with every file the run re-parsed.
 The last write of a repeated
 row still wins in the same order, and tests that read ingestor calls see
 them where they saw them. The stream need not repeat Python's repeated or

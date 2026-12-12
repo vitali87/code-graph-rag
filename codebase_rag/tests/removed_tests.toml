@@ -629,3 +629,12 @@ replaced_by = [
 ]
 reason = "Checked that where the engine's parameters or fields were not those pass 2 wrote of the same files, the run fell back to pass 2's rows and facts. That comparison guarded two reads of one file against each other; pass 2 no longer reads Go wherever the engine's members are the run's, so the comparison is gone. The replacements check that pass 2 queues nothing of Go there and every Go entry is the engine's, that a file edited before the engine's read takes the engine's members and is read again, and, where pass 2 still reads Go beside the engine, that its definitions must be pass 2's or every Go file keeps pass 2's rows."
 pull_request = 3975
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_incremental.py::TestAFileOutOfReachAfterItsParse::test_an_unchanged_caller_of_a_file_it_drops_is_marked_too"
+replaced_by = [
+    "codebase_rag/tests/test_go_engine_incremental.py::TestAFileOutOfReachAfterItsParse::test_an_unchanged_caller_of_a_file_left_alone_keeps_its_edge",
+    "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_an_unchanged_caller_whose_edge_the_engines_read_drops_is_read_again",
+]
+reason = "Checked that a Go file the engine could not read for its index was dropped from the run, and that an unchanged caller whose edge into it could not be restored was marked for the next sync. The engine reads the files ahead of pass 2 now, before anything is deleted, and a changed file it cannot read is left alone with its subtree, as the hash pass leaves a file it cannot read, so the caller's edge is never lost. The first replacement checks that the caller keeps its edge, that the file's own edges are restored, and that the next sync leaves a fresh index's graph; the second still checks the marking of a caller whose edge cannot be restored, for a file the engine read as other bytes."
+pull_request = 3975
