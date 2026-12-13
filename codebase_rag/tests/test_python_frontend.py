@@ -18,14 +18,6 @@ from codebase_rag.parser_loader import load_parsers
 
 jedi = pytest.importorskip("jedi")
 
-
-@pytest.fixture(autouse=True)
-def _isolated_jedi_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # pytest-xdist workers otherwise share jedi's on-disk pickle cache and
-    # race it (EOFError: Ran out of input on CI); each test gets its own.
-    monkeypatch.setattr(jedi.settings, "cache_directory", str(tmp_path / "jedi-cache"))
-
-
 from codebase_rag.parsers.py_frontend import frontend as py_fe  # noqa: E402
 from codebase_rag.parsers.py_frontend.frontend import (  # noqa: E402
     _byte_to_char_col,
@@ -33,6 +25,17 @@ from codebase_rag.parsers.py_frontend.frontend import (  # noqa: E402
     _char_to_byte_col,
     run_python_frontend,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_jedi_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pytest-xdist workers otherwise share jedi's on-disk pickle cache and
+    # race it (EOFError: Ran out of input on CI); each test gets its own.
+    # A fresh cache makes cold typeshed inference slow on loaded CI workers;
+    # budget degradation has its own test that overrides this to -1.0.
+    monkeypatch.setattr(jedi.settings, "cache_directory", str(tmp_path / "jedi-cache"))
+    monkeypatch.setattr(py_fe, "_FILE_BUDGET_SECONDS", 60.0)
+
 
 CALLS = cs.RelationshipType.CALLS.value
 
@@ -76,12 +79,7 @@ def test_reexport_chain_resolves_to_the_definition(tmp_path: Path) -> None:
     assert ("proj.caller.use", "proj.pkg.impl.f") in calls
 
 
-def test_stdlib_call_is_proven_external(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A cold jedi cache makes the first stdlib inference slow; the budget is
-    # not what this test measures, so give it room (loaded CI workers).
-    monkeypatch.setattr(py_fe, "_FILE_BUDGET_SECONDS", 60.0)
+def test_stdlib_call_is_proven_external(tmp_path: Path) -> None:
     repo = tmp_path / "proj"
     repo.mkdir()
     (repo / "caller.py").write_text(
