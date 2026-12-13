@@ -1109,15 +1109,58 @@ class JsTsClaim(NamedTuple):
     module_qn: str
 
 
+class JsTsPrototypeLink(NamedTuple):
+    """A prototype link a JS/TS file writes (`Child.prototype =
+    Object.create(Parent.prototype)`): both constructors' qualified names and
+    where the parent is written."""
+
+    child: str
+    parent: str
+    site: tuple[int, int, int, int]
+
+
+class JsTsExtras(NamedTuple):
+    """The tables pass 2's module extras fill for one JS/TS file: the
+    definition a direct `module.exports = function ...` exports, the label
+    and name of each one an invoked direct export calls at load, the
+    definition the ESM default export names, and the prototype links."""
+
+    direct_export: str | None
+    load_calls: Sequence[tuple[str, str]]
+    default_export: str | None
+    prototype_links: Sequence[JsTsPrototypeLink]
+
+
+class JsTsParentRef(NamedTuple):
+    """A JS/TS class's parent as written, and where."""
+
+    written: str
+    site: tuple[int, int, int, int]
+
+
+class JsTsClassParents(NamedTuple):
+    """One JS/TS class's parents as the class pass reads them: its name and
+    label, whether its `extends` add to a same-named TypeScript twin's, and
+    its `extends` and `implements` as written."""
+
+    qualified_name: str
+    label: str
+    append: bool
+    extends: Sequence[JsTsParentRef]
+    implements: Sequence[JsTsParentRef]
+
+
 class JsTsDefinitionFile(NamedTuple):
     """What the Rust engine reads of a JS/TS file: its path from the root,
-    the md5 of the bytes it read, as lowercase hex, and its node rows in
-    pass 2's order, the Module's first, each as `GoDefinitionRow` holds a Go
-    node's."""
+    the md5 of the bytes it read, as lowercase hex, its node rows in pass
+    2's order, the Module's first, each as `GoDefinitionRow` holds a Go
+    node's, the module extras' tables and each class's parents."""
 
     path: str
     digest: str
     rows: Sequence[GoDefinitionRow]
+    extras: JsTsExtras
+    classes: Sequence[JsTsClassParents]
 
 
 class GoDefinitionLink(NamedTuple):

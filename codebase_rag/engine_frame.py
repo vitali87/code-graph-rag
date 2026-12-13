@@ -409,8 +409,23 @@ type RawGoLink = tuple[
 
 
 # `Engine.js_ts_read`: for each file it read, its path from the root, the md5
-# of the bytes read and its rows `(label, qualified name, properties)`.
-type RawJsTsFile = tuple[str, str, list[RawGoDefinitionRow]]
+# of the bytes read, its rows `(label, qualified name, properties)`, the
+# module extras' tables `(direct export, load calls, default export,
+# prototype links)` and each class's parents `(name, label, append, extends,
+# implements)`, each parent `(as written, site)`.
+type RawSite = tuple[int, int, int, int]
+type RawJsTsExtras = tuple[
+    str | None,
+    list[tuple[str, str]],
+    str | None,
+    list[tuple[str, str, RawSite]],
+]
+type RawJsTsClass = tuple[
+    str, str, bool, list[tuple[str, RawSite]], list[tuple[str, RawSite]]
+]
+type RawJsTsFile = tuple[
+    str, str, list[RawGoDefinitionRow], RawJsTsExtras, list[RawJsTsClass]
+]
 
 
 class GoIndexHandle(Protocol):
@@ -618,6 +633,7 @@ class Engine(Protocol):
     # not read or parse. `JS_TS_DEFINITION_NAMES` holds the graph's names
     # its rows carry beyond Go's and each language's highlights query.
     JS_TS_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[tuple[str, str]]]
+    JS_TS_QUERIES: list[tuple[str, str]]
     JS_TS_NODE_KINDS: list[str]
     JS_TS_TOKENS: list[str]
     JS_TS_FIELDS: list[str]

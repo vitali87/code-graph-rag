@@ -614,6 +614,36 @@ pub fn method<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> Proper
     properties
 }
 
+/// A function the module extras register (`module_function_props`): none
+/// of the highlights query's modifiers or decorators, nor the type facts or
+/// decorated start the function pass writes; `name` is the one it is
+/// registered by, which its export is judged by too.
+pub fn module_function<'t>(node: Node<'t>, name: &str, reader: &Reader<'_, 't>) -> Properties {
+    let start = node.start_position();
+    let (name_line, name_column) = name_start(node);
+    let mut properties = vec![
+        (NAME, Value::Text(name.to_owned())),
+        (MODIFIERS, Value::List(Vec::new())),
+        (DECORATORS, Value::List(Vec::new())),
+        (START_LINE, line(start.row)),
+        (START_COL, Value::Number(start.column)),
+        (NAME_START_LINE, Value::Number(name_line)),
+        (NAME_START_COL, Value::Number(name_column)),
+        (END_LINE, line(node.end_position().row)),
+        (DOCSTRING, docstring(node, reader)),
+        (
+            IS_EXPORTED,
+            Value::Bool(reader.exports.is_exported(node, name)),
+        ),
+    ];
+    if let Some(params) = positional_params(node, reader.source) {
+        properties.push((POSITIONAL_PARAMS, Value::List(params)));
+    }
+    fingerprint(node, reader.rules, &mut properties);
+    properties.push(anchor(node, &[], reader));
+    properties
+}
+
 /// `_method_is_property`'s JS/TS rule: a `method_definition` with the `get`
 /// keyword among its own children.
 fn is_getter(node: Node<'_>) -> bool {

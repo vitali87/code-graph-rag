@@ -283,6 +283,62 @@ def _declaration(rng: random.Random, typescript: bool) -> str:
             return doc + _typescript_only(rng)
 
 
+# What pass 2's module extras register, and what they record beside it.
+MODULE_EXTRAS = (
+    "function Base() {}\nfunction Child() {}\n"
+    "Child.prototype = Object.create(Base.prototype);\n"
+    "Child.prototype.run = function () {};",
+    "Foo.prototype.go = function* go() {};\nFoo.prototype.arrow = () => 1;",
+    "module.exports = (function () { return 1; })();",
+    "module.exports = function () {}();",
+    "module.exports = () => {};",
+    "obj.handler = () => 1;\nthis.x.y = function () {};\na.b.c = function named() {};",
+    "const api = { get: () => 1, put: async () => 2, del: function () {} };",
+    "export default function () {}",
+    "export default () => 1;",
+    "export default helper;\nfunction helper() {}",
+    "export { helper as default };\nfunction helper() {}",
+    "export default (class {});",
+    "exports.a = exports.b = function () {};",
+    "module.exports.x = () => {};\nexports.y = function y() {};",
+    "if (x) { exports.z = function z() {}; }",
+    "(function () { this.z = () => 1; })();\n(() => {})();",
+    "setTimeout(() => {}, 1);\n[1].map(function (v) { return v; });",
+    "const o = { nested: { deep() {}, arrow: () => 1 } };",
+)
+# Each import form `_parse_js_ts_imports` reads, and some it does not.
+IMPORT_FORMS = (
+    "import a from './a';",
+    "import * as ns from './b';",
+    "import { x, y as z } from './c';",
+    "import './side';",
+    "import {} from './empty';",
+    "import d, { e } from 'pkg';",
+    "import d2, * as all from '@scope/pkg/sub';",
+    "import p from 'node:path';",
+    "import q from 'ext:alias/x.ts';",
+    "import type { T } from './types';",
+    "import j from './data.json';",
+    "import r from '../up';",
+    "import s from './dir/index.js';",
+    "const fs = require('fs');",
+    "const { readFile, writeFile: wf, other = 1 } = require('fs');",
+    "let { a: { b } } = require('./nested');",
+    "var h = require('./h.js'), k = require(\"./k\");",
+    "const u = require('./u').v;",
+    "require('./setup');",
+    "await import('./lazy');",
+    "void import('./v');",
+    "export * from './all';",
+    "export * as math from './math';",
+    "export { p1, q1 as r1 } from './pq';",
+    "export { default as Dflt } from './d';",
+    "const { pad } = ns;",
+    "function inner() { const z = require('./inner'); require('./inner2'); }",
+    "const { m1, m2: n2 } = require('./destructured');",
+)
+
+
 def generated_definition_sources(
     rng: random.Random, count: int
 ) -> list[tuple[str, str]]:
@@ -297,6 +353,11 @@ def generated_definition_sources(
         ]
         if rng.random() < 0.3:
             declarations.append(declarations[0])
+        if rng.random() < 0.5:
+            declarations.append(_pick(rng, MODULE_EXTRAS))
+        if rng.random() < 0.5:
+            forms = [_pick(rng, IMPORT_FORMS) for _ in range(1 + rng.randrange(4))]
+            declarations.insert(0, "\n".join(forms))
         head = _pick(rng, DOCS) if rng.random() < 0.3 else ""
         tail = _pick(
             rng,

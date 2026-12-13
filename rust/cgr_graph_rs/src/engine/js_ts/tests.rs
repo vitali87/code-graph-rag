@@ -8,7 +8,9 @@ use std::fs;
 
 use tree_sitter::Tree;
 
-use super::extract::{extract, Captures, Kind, Names};
+use super::extract::{extract, Captures, Extracted, Kind, Names};
+use super::extras::{natural_qn, PrototypeLink};
+use super::parents::ParentRef;
 use super::*;
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::tests::Scratch;
@@ -24,8 +26,8 @@ fn parse(grammar: Grammar, source: &str) -> Tree {
         .unwrap()
 }
 
-/// Each row's label and qualified name, the Module's first.
-fn read(grammar: Grammar, source: &str) -> Vec<NodeRow> {
+/// Everything the extraction reads of `source`.
+fn extracted(grammar: Grammar, source: &str) -> Extracted {
     let tree = parse(grammar, source);
     let trees = rules();
     let walk = WalkRules {
@@ -40,6 +42,11 @@ fn read(grammar: Grammar, source: &str) -> Vec<NodeRow> {
         MODULE_QN,
         &walk,
     )
+}
+
+/// Each row's label and qualified name, the Module's first.
+fn read(grammar: Grammar, source: &str) -> Vec<NodeRow> {
+    extracted(grammar, source).rows
 }
 
 fn names(grammar: Grammar, source: &str) -> Vec<(String, String)> {
@@ -279,8 +286,20 @@ fn functions_register_before_classes_and_members_after_their_class() {
 
 #[test]
 fn a_function_with_no_name_waits_for_the_later_passes() {
-    let source = "setTimeout(() => 1);\nexport default function () {}\n(function () {})();\n";
-    assert_eq!(names(Grammar::JavaScript, source), named(&[]));
+    // Registered at the end of the file, by its position, once no named
+    // pass claimed it. With no semicolon the default export is the callee
+    // of the call on the next line.
+    let source = "setTimeout(() => 1);\nexport default function () {}\n(function () {})();\nexports.f = () => 2;\n(() => 3)();\n";
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[
+            ("Function", "f"),
+            ("Function", "anonymous_0_11"),
+            ("Function", "iife_direct_1_15"),
+            ("Function", "anonymous_2_1"),
+            ("Function", "iife_arrow_4_1"),
+        ])
+    );
 }
 
 #[test]
@@ -498,4 +517,136 @@ fn the_captures_are_the_queries_in_start_and_end_order() {
     let captures = Captures::of(javascript.root_node(), Grammar::JavaScript);
     let kinds: Vec<&str> = captures.functions.iter().map(|node| node.kind()).collect();
     assert_eq!(kinds, ["method_definition", "arrow_function"]);
+}
+
+// ------------------------------------------------------- the module extras
+
+#[test]
+fn the_module_extras_register_after_the_classes_in_pythons_order() {
+    let source = concat!(
+        "class A {}\n",
+        "const api = { get: function () {}, put: () => 1 };\n",
+        "exports.run = function () {};\n",
+        "obj.handler = () => 1;\n",
+        "Ctor.prototype.go = function () {};\n",
+        "setTimeout(() => 1);\n",
+    );
+    assert_eq!(
+        names(Grammar::JavaScript, source),
+        named(&[
+            ("Class", "A"),
+            ("Function", "get"),
+            ("Function", "run"),
+            ("Function", "put"),
+            ("Function", "handler"),
+            ("Function", "Ctor.go"),
+            ("Function", "anonymous_5_11"),
+        ])
+    );
+    let rows = read(Grammar::JavaScript, source);
+    assert_eq!(
+        property(&rows, "get", props::OBJECT_BINDING),
+        Some(&Value::Text(format!("{MODULE_QN}.api")))
+    );
+    assert_eq!(
+        property(&rows, "run", IS_EXPORTED),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(property(&rows, "handler", props::IS_OBJECT_MEMBER), None);
+}
+
+#[test]
+fn a_direct_export_marks_its_function_exported_and_an_invoked_one_runs_at_load() {
+    let exported = extracted(Grammar::JavaScript, "module.exports = function f() {};\n");
+    assert_eq!(
+        property(&exported.rows, "f", IS_EXPORTED),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        exported.extras.direct_export,
+        Some(format!("{MODULE_QN}.f"))
+    );
+    let invoked = extracted(
+        Grammar::JavaScript,
+        "module.exports = (function () { return 1; })();\n",
+    );
+    assert_eq!(invoked.extras.direct_export, None);
+    assert_eq!(
+        invoked.extras.load_calls,
+        vec![("Function", format!("{MODULE_QN}.iife_func_0_18"))]
+    );
+}
+
+#[test]
+fn the_default_export_names_what_it_exports_when_that_is_registered() {
+    let default_of = |source: &str| extracted(Grammar::TypeScript, source).extras.default_export;
+    assert_eq!(
+        default_of("export default function () {}\n"),
+        Some(format!("{MODULE_QN}.anonymous_0_15"))
+    );
+    assert_eq!(
+        default_of("function helper() {}\nexport { helper as default };\n"),
+        Some(format!("{MODULE_QN}.helper"))
+    );
+    assert_eq!(
+        default_of("export default (helper as Fn);\nfunction helper() {}\n"),
+        Some(format!("{MODULE_QN}.helper"))
+    );
+    assert_eq!(default_of("export default missing;\n"), None);
+    assert_eq!(default_of("export { x as default } from './x';\n"), None);
+}
+
+#[test]
+fn a_prototype_link_names_both_constructors_in_the_module() {
+    let source = "function A() {}\nfunction B() {}\nB.prototype = Object.create(A.prototype);\n";
+    assert_eq!(
+        extracted(Grammar::JavaScript, source)
+            .extras
+            .prototype_links,
+        vec![PrototypeLink {
+            child: format!("{MODULE_QN}.B"),
+            parent: format!("{MODULE_QN}.A"),
+            site: (3, 28, 3, 29),
+        }]
+    );
+}
+
+#[test]
+fn a_class_reads_its_parents_as_written_and_a_twin_appends() {
+    let source = concat!(
+        "interface Box extends Base<T>, ns.Other {}\n",
+        "class Box extends Mixed(One, Two(Three)) implements I, J<K> {}\n",
+    );
+    let classes = extracted(Grammar::TypeScript, source).classes;
+    let written = |parents: &[ParentRef]| {
+        parents
+            .iter()
+            .map(|parent| parent.written.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(classes.len(), 2);
+    assert!(!classes[0].append);
+    assert_eq!(written(&classes[0].extends), ["Base", "ns.Other"]);
+    // TypeScript's extends clause names a value, never a mixin call's
+    // arguments.
+    assert!(classes[1].append);
+    assert!(classes[1].extends.is_empty());
+    assert_eq!(written(&classes[1].implements), ["I", "J"]);
+    let javascript = extracted(
+        Grammar::JavaScript,
+        "class C extends mix(One, two(Three)) {}\n",
+    )
+    .classes;
+    assert_eq!(written(&javascript[0].extends), ["One", "Three"]);
+}
+
+#[test]
+fn natural_qn_strips_only_a_trailing_marker() {
+    assert_eq!(natural_qn("p.m.f@12"), "p.m.f");
+    assert_eq!(natural_qn("p.m.f@12_4"), "p.m.f");
+    assert_eq!(natural_qn("p.m@3.f"), "p.m@3.f");
+    assert_eq!(natural_qn("p.m.f_4"), "p.m.f_4");
+    assert_eq!(natural_qn("p.m.@event"), "p.m.@event");
+    assert_eq!(natural_qn("p.m.@event@7"), "p.m.@event");
+    assert_eq!(natural_qn("f@1@2"), "f@1");
 }

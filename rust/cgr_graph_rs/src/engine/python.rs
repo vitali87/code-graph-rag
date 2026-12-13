@@ -45,7 +45,10 @@ use super::go::link::{self, Property};
 use super::go::props::{self as go_props, NodeRow, Value};
 use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GO_LANGUAGE};
-use super::js_ts::{props as js_ts_props, syntax as js_ts_syntax, Claim, Grammar, WalkRules};
+use super::js_ts::{
+    parents as js_ts_parents, props as js_ts_props, queries as js_ts_queries,
+    syntax as js_ts_syntax, Claim, Grammar, JsTsFile, WalkRules,
+};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -725,6 +728,16 @@ impl PyEngine {
         )
     }
 
+    /// The queries the JS/TS engine runs, each as `(name of the constant
+    /// in codebase_rag/constants/ast_js.py, text)`
+    /// (`engine::js_ts::queries::TEXTS`); `imports` is the parser loader's
+    /// imports query.
+    #[classattr]
+    #[pyo3(name = "JS_TS_QUERIES")]
+    fn js_ts_queries() -> Vec<(&'static str, &'static str)> {
+        js_ts_queries::TEXTS.to_vec()
+    }
+
     /// Stage 4 for the JS/TS files of a run (`engine::js_ts`): each of
     /// `claims`, `(path from the root, language, module name)`, read whole
     /// under `root` once on the pool and summarised as pass 2 registers it
@@ -757,17 +770,7 @@ impl PyEngine {
         };
         let read = py.detach(|| self.engine.js_ts_read(&root, &claims, &walk_rules));
         read.into_iter()
-            .map(|file| {
-                file.map(|file| {
-                    let rows = file
-                        .rows
-                        .iter()
-                        .map(|row| node_row(py, row))
-                        .collect::<PyResult<Vec<_>>>()?;
-                    Ok((file.path, file.digest, rows))
-                })
-                .transpose()
-            })
+            .map(|file| file.map(|file| js_ts_file_tuple(py, file)).transpose())
             .collect()
     }
 
@@ -1822,8 +1825,85 @@ type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
 type JsTsDefinitionNames = (Vec<(&'static str, &'static str)>, Vec<(&'static str, String)>);
 
 /// One JS/TS file the engine read, as it crosses to Python (see
-/// `js_ts_read`): its path, the md5 of the bytes read and its rows.
-type JsTsFileTuple<'py> = (String, String, Vec<NodeRowTuple<'py>>);
+/// `js_ts_read`): its path, the md5 of the bytes read, its rows, the module
+/// extras' tables and each class's parents.
+type JsTsFileTuple<'py> = (
+    String,
+    String,
+    Vec<NodeRowTuple<'py>>,
+    JsTsExtrasTuple,
+    Vec<JsTsClassTuple>,
+);
+
+/// Where a node is written: start line, column, end line, column.
+type SiteTuple = (usize, usize, usize, usize);
+
+/// The module extras' tables (see `js_ts::extras::Extras`): the direct
+/// export, what an invoked one calls at load, the ESM default export, and
+/// the prototype links `(child, parent, site)`.
+type JsTsExtrasTuple = (
+    Option<String>,
+    Vec<(&'static str, String)>,
+    Option<String>,
+    Vec<(String, String, SiteTuple)>,
+);
+
+/// One class's parents (see `js_ts::parents::ClassParents`): its name and
+/// label, whether its `extends` append, and its `extends` and `implements`
+/// as `(written, site)`.
+type JsTsClassTuple = (
+    String,
+    &'static str,
+    bool,
+    Vec<(String, SiteTuple)>,
+    Vec<(String, SiteTuple)>,
+);
+
+/// A JS/TS file the engine read, as it crosses to Python.
+fn js_ts_file_tuple(py: Python<'_>, file: JsTsFile) -> PyResult<JsTsFileTuple<'_>> {
+    let rows = file
+        .rows
+        .iter()
+        .map(|row| node_row(py, row))
+        .collect::<PyResult<Vec<_>>>()?;
+    let extras = file.extras;
+    let links = extras
+        .prototype_links
+        .into_iter()
+        .map(|link| (link.child, link.parent, link.site))
+        .collect();
+    let references = |parents: Vec<js_ts_parents::ParentRef>| {
+        parents
+            .into_iter()
+            .map(|parent| (parent.written, parent.site))
+            .collect()
+    };
+    let classes = file
+        .classes
+        .into_iter()
+        .map(|class| {
+            (
+                class.qualified_name,
+                class.label,
+                class.append,
+                references(class.extends),
+                references(class.implements),
+            )
+        })
+        .collect();
+    Ok((
+        file.path,
+        file.digest,
+        rows,
+        (
+            extras.direct_export,
+            extras.load_calls,
+            extras.default_export,
+            links,
+        ),
+        classes,
+    ))
+}
 
 /// One node row as it crosses to Python: its label, its qualified name and
 /// its properties.

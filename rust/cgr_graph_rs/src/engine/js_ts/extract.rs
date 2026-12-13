@@ -40,6 +40,8 @@ use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 use super::exports::Exports;
+use super::extras::{self, Extras};
+use super::parents;
 use super::props::{
     self, overloads, Reader, IS_BODY_SCOPED_NAME, IS_OBJECT_MEMBER, OBJECT_BINDING,
 };
@@ -62,6 +64,13 @@ const ANONYMOUS: &str = "anonymous_";
 /// `cs.JS_COMPUTED_NAME_SUFFIX`), which keeps its dots.
 const COMPUTED_OPEN: char = '[';
 const COMPUTED_CLOSE: char = ']';
+/// What an invoked function's position name opens with
+/// (`cs.PREFIX_IIFE`, `cs.PREFIX_ARROW`, `cs.PREFIX_FUNC` and
+/// `cs.PREFIX_IIFE_DIRECT`).
+const IIFE: &str = "iife_";
+const IIFE_ARROW: &str = "arrow";
+const IIFE_FUNCTION: &str = "func";
+const IIFE_DIRECT: &str = "iife_direct_";
 /// The name of a default export's value (`cs.JS_DEFAULT_EXPORT_NAME`).
 const DEFAULT_EXPORT: &str = "default";
 
@@ -136,16 +145,16 @@ const WRITE_PATTERNS: [&str; 7] = [
     sx::PARENTHESIZED_EXPRESSION,
 ];
 
-fn kind_in(node: Node<'_>, kinds: &[&str]) -> bool {
+pub(super) fn kind_in(node: Node<'_>, kinds: &[&str]) -> bool {
     kinds.contains(&node.kind())
 }
 
-fn same(a: Node<'_>, b: Node<'_>) -> bool {
+pub(super) fn same(a: Node<'_>, b: Node<'_>) -> bool {
     a.id() == b.id()
 }
 
 /// Whether `child` is the node `parent`'s `field` holds.
-fn holds(parent: Node<'_>, field: &str, child: Node<'_>) -> bool {
+pub(super) fn holds(parent: Node<'_>, field: &str, child: Node<'_>) -> bool {
     parent
         .child_by_field_name(field)
         .is_some_and(|held| same(held, child))
@@ -157,7 +166,7 @@ fn decoded(node: Option<Node<'_>>, source: &[u8]) -> Option<String> {
 }
 
 /// The `name` field's text when it has any (`name_node and name_node.text`).
-fn own_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+pub(super) fn own_name(node: Node<'_>, source: &[u8]) -> Option<String> {
     decoded(node.child_by_field_name(sx::FIELD_NAME), source).filter(|name| !name.is_empty())
 }
 
@@ -218,13 +227,39 @@ impl Names {
     /// `register_unique_qn(natural, line, column, kind)` then
     /// `registry[name] = kind`: the name the definition takes.
     pub fn register(&mut self, natural: &str, line: usize, column: usize, kind: Kind) -> String {
-        let name = self.unique(natural, line, column, kind);
+        let name = self.unique(natural, line, column, Some(kind));
         self.insert(&name, kind);
         name
     }
 
-    fn unique(&mut self, natural: &str, line: usize, column: usize, kind: Kind) -> String {
-        if !self.entries.contains_key(natural) || self.claim_other_space(natural, kind) {
+    /// `register_unique_qn(natural, line, column)` with no kind, as the
+    /// module extras call it but for assignment arrows, then
+    /// `registry[name] = FUNCTION`: a type of the name does not let it keep
+    /// the plain one.
+    pub fn register_function(&mut self, natural: &str, line: usize, column: usize) -> String {
+        let name = self.unique(natural, line, column, None);
+        self.insert(&name, Kind::Function);
+        name
+    }
+
+    /// `name in function_registry`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
+    /// Whether a type and a value both hold `name`, so that the type space
+    /// reads another kind than the registry's entry (`type_kind(qn) !=
+    /// get(qn)`).
+    pub fn is_twin(&self, name: &str) -> bool {
+        self.twins
+            .get(name)
+            .is_some_and(|twin| self.entries.get(name) != Some(twin))
+    }
+
+    fn unique(&mut self, natural: &str, line: usize, column: usize, kind: Option<Kind>) -> String {
+        if !self.entries.contains_key(natural)
+            || kind.is_some_and(|kind| self.claim_other_space(natural, kind))
+        {
             return natural.to_owned();
         }
         let variant = format!("{natural}{DUP_MARKER}{line}");
@@ -374,7 +409,7 @@ fn value_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 }
 
 /// `arrow_binding_name`.
-fn arrow_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+pub(super) fn arrow_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
     let bound = matches!(
         node.kind(),
         sx::ARROW_FUNCTION | sx::FUNCTION_EXPRESSION | sx::GENERATOR_FUNCTION
@@ -445,7 +480,7 @@ fn scoped_name_parts(start: Option<Node<'_>>, source: &[u8]) -> Vec<String> {
 }
 
 /// `module_qn.part.part.name`.
-fn qualified(module_qn: &str, parts: &[String], name: &str) -> String {
+pub(super) fn qualified(module_qn: &str, parts: &[String], name: &str) -> String {
     let mut joined = String::from(module_qn);
     for part in parts.iter().map(String::as_str).chain([name]) {
         joined.push_str(DOT);
@@ -630,7 +665,7 @@ fn repeats_member_signature(member: Node<'_>, source: &[u8], seen: &mut HashSet<
 // --------------------------------------------------- an object's members
 
 /// `is_object_literal_method`: a method written in an object literal.
-fn is_object_literal_method(node: Node<'_>) -> bool {
+pub(super) fn is_object_literal_method(node: Node<'_>) -> bool {
     node.kind() == sx::METHOD_DEFINITION
         && node
             .parent()
@@ -726,12 +761,16 @@ fn file_written_names(root: Node<'_>, source: &[u8]) -> HashSet<String> {
 
 /// What the object-member marks read of the whole file once: the names it
 /// writes, made the first time a member asks.
-struct FileWrites<'t> {
+pub struct FileWrites<'t> {
     root: Node<'t>,
     names: Option<HashSet<String>>,
 }
 
-impl FileWrites<'_> {
+impl<'t> FileWrites<'t> {
+    pub(super) fn new(root: Node<'t>) -> Self {
+        FileWrites { root, names: None }
+    }
+
     fn written(&mut self, name: &str, source: &[u8]) -> bool {
         let root = self.root;
         self.names
@@ -882,9 +921,24 @@ fn name_is_body_scoped(node: Node<'_>, source: &[u8]) -> bool {
     Some(text(name, source)) != stored_under_name(holder, value, source)
 }
 
+/// `_mark_object_member`: an object member's mark, and the binding its
+/// object is reached through when it has one.
+pub(super) fn object_member_marks(
+    node: Node<'_>,
+    qualified_name: &str,
+    source: &[u8],
+    writes: &mut FileWrites<'_>,
+    properties: &mut Properties,
+) {
+    properties.push((IS_OBJECT_MEMBER, Value::Bool(true)));
+    if let Some(binding) = object_binding_qn(node, qualified_name, source, writes) {
+        properties.push((OBJECT_BINDING, Value::Text(binding)));
+    }
+}
+
 /// `_mark_js_ts_name_scope`: an object member's marks and a body-scoped
 /// name's.
-fn name_scope(
+pub(super) fn name_scope(
     node: Node<'_>,
     qualified_name: &str,
     source: &[u8],
@@ -892,10 +946,7 @@ fn name_scope(
     properties: &mut Properties,
 ) {
     if is_object_literal_method(node) {
-        properties.push((IS_OBJECT_MEMBER, Value::Bool(true)));
-        if let Some(binding) = object_binding_qn(node, qualified_name, source, writes) {
-            properties.push((OBJECT_BINDING, Value::Text(binding)));
-        }
+        object_member_marks(node, qualified_name, source, writes, properties);
     }
     if name_is_body_scoped(node, source) {
         properties.push((IS_BODY_SCOPED_NAME, Value::Bool(true)));
@@ -904,9 +955,105 @@ fn name_scope(
 
 // ------------------------------------------------------------------ a file
 
+/// Where a function the file registered starts: its line from 1 and its
+/// byte column (`function_span_key` within one module).
+pub type Span = (usize, usize);
+
+/// A node's span key.
+pub fn span(node: Node<'_>) -> Span {
+    let start = node.start_position();
+    (start.row + 1, start.column)
+}
+
+/// Where a function the file registered landed (`FunctionLocation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub kind: Kind,
+    pub qualified_name: String,
+}
+
+/// `_generate_anonymous_function_name`: a function no pass names is known
+/// by its position, an invoked one by how it is invoked.
+fn anonymous_name(node: Node<'_>) -> String {
+    let start = node.start_position();
+    let at = format!("{}_{}", start.row, start.column);
+    let parent = node.parent();
+    if let Some(parent) = parent.filter(|parent| parent.kind() == sx::PARENTHESIZED_EXPRESSION) {
+        let invoked = parent.parent().is_some_and(|call| {
+            call.kind() == sx::CALL_EXPRESSION && holds(call, sx::FIELD_FUNCTION, parent)
+        });
+        if invoked {
+            let shape = if node.kind() == sx::ARROW_FUNCTION {
+                IIFE_ARROW
+            } else {
+                IIFE_FUNCTION
+            };
+            return format!("{IIFE}{shape}_{at}");
+        }
+    }
+    let called = parent.is_some_and(|call| {
+        call.kind() == sx::CALL_EXPRESSION && holds(call, sx::FIELD_FUNCTION, node)
+    });
+    if called {
+        format!("{IIFE_DIRECT}{at}")
+    } else {
+        format!("{ANONYMOUS}{at}")
+    }
+}
+
+/// `_resolve_generic_function` for a function with no name: its position's
+/// name under the functions and classes around it.
+fn anonymous_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Identity {
+    let name = anonymous_name(node);
+    let qualified_name = nested_parts(node, source).map_or_else(
+        || qualified(module_qn, &[], &name),
+        |parts| qualified(module_qn, &parts, &name),
+    );
+    Identity {
+        qualified_name,
+        name,
+    }
+}
+
+/// What pass 2 keeps while it registers one file: the file's
+/// registrations, where each function landed, its rows so far, and the
+/// functions with no name the function pass held back.
+pub struct File<'r, 't> {
+    pub root: Node<'t>,
+    pub module_qn: &'r str,
+    pub reader: Reader<'r, 't>,
+    pub names: Names,
+    pub locations: HashMap<Span, Location>,
+    pub rows: Vec<NodeRow>,
+    pub writes: FileWrites<'t>,
+    pub deferred: Vec<(Node<'t>, Identity)>,
+    pub classes: Vec<parents::ClassParents>,
+}
+
+impl File<'_, '_> {
+    /// `function_locations[span] = location`.
+    pub fn locate(&mut self, node: Node<'_>, kind: Kind, qualified_name: &str) {
+        self.locations.insert(
+            span(node),
+            Location {
+                kind,
+                qualified_name: qualified_name.to_owned(),
+            },
+        );
+    }
+}
+
+/// What the engine extracts of one file: its rows in pass 2's order, the
+/// tables the module extras fill, and each class's parents.
+pub struct Extracted {
+    pub rows: Vec<NodeRow>,
+    pub extras: Extras,
+    pub classes: Vec<parents::ClassParents>,
+}
+
 /// One file's rows in pass 2's order: its Module's, then each function's,
-/// then each class's followed by its members', under the names its
-/// registrations give them.
+/// then each class's followed by its members', then the module extras',
+/// under the names its registrations give them.
 pub fn extract(
     root: Node<'_>,
     source: &[u8],
@@ -914,20 +1061,29 @@ pub fn extract(
     path: &str,
     module_qn: &str,
     rules: &WalkRules<'_>,
-) -> Vec<NodeRow> {
+) -> Extracted {
     let interface = rules
         .interface(grammar)
         .map(|(language, interface, scopes)| {
             interface_fingerprint(root, source, language, interface, scopes)
         });
     let module = props::module(path, docs::module_docstring(root, source), interface);
-    let mut rows = vec![NodeRow::new(MODULE, module_qn, module)];
-    let reader = Reader {
-        grammar,
-        source,
-        rules: rules.trees,
-        siblings: docs::SiblingIndex::default(),
-        exports: Exports::new(root, source),
+    let mut file = File {
+        root,
+        module_qn,
+        reader: Reader {
+            grammar,
+            source,
+            rules: rules.trees,
+            siblings: docs::SiblingIndex::default(),
+            exports: Exports::new(root, source),
+        },
+        names: Names::default(),
+        locations: HashMap::new(),
+        rows: vec![NodeRow::new(MODULE, module_qn, module)],
+        writes: FileWrites::new(root),
+        deferred: Vec::new(),
+        classes: Vec::new(),
     };
     let captures = Captures::of(root, grammar);
     let folded = if grammar.is_typescript() {
@@ -935,64 +1091,85 @@ pub fn extract(
     } else {
         HashSet::new()
     };
-    let mut names = Names::default();
-    let mut writes = FileWrites { root, names: None };
-    let has_classes = !captures.classes.is_empty();
-    for node in &captures.functions {
-        if (has_classes && is_method_node(*node)) || folded.contains(&node.start_byte()) {
-            continue;
-        }
-        let Some(identity) = function_identity(*node, source, module_qn) else {
-            continue;
-        };
-        let start = node.start_position();
-        let name = names.register(
-            &identity.qualified_name,
-            start.row + 1,
-            start.column,
-            Kind::Function,
-        );
-        let mut properties = props::function(*node, &identity.name, &reader);
-        name_scope(*node, &name, source, &mut writes, &mut properties);
-        rows.push(NodeRow::new(Kind::Function.label(), &name, properties));
-    }
+    functions(&mut file, &captures, &folded);
     for class in &captures.classes {
         let Some(identity) = class_identity(*class, source, module_qn) else {
             continue;
         };
         let kind = Kind::of_class(*class);
         let start = class.start_position();
-        let name = names.register(&identity.qualified_name, start.row + 1, start.column, kind);
-        let properties = props::declaration(*class, &identity.name, &reader);
-        rows.push(NodeRow::new(kind.label(), &name, properties));
-        members(
-            *class,
-            &name,
-            &captures.functions,
-            &folded,
-            &reader,
-            &mut names,
-            &mut rows,
-        );
+        let name = file
+            .names
+            .register(&identity.qualified_name, start.row + 1, start.column, kind);
+        let properties = props::declaration(*class, &identity.name, &file.reader);
+        file.rows
+            .push(NodeRow::new(kind.label(), &name, properties));
+        parents::record(&mut file, *class, &name, kind);
+        members(&mut file, *class, &name, &captures.functions, &folded);
     }
-    rows
+    let extras = extras::module_extras(&mut file);
+    Extracted {
+        rows: file.rows,
+        extras,
+        classes: file.classes,
+    }
+}
+
+/// `_ingest_all_functions`: each capture but a class's member and a folded
+/// overload, named and registered, or held back for the end of the file
+/// when it has no name.
+fn functions<'t>(file: &mut File<'_, 't>, captures: &Captures<'t>, folded: &HashSet<usize>) {
+    let source = file.reader.source;
+    let has_classes = !captures.classes.is_empty();
+    for node in &captures.functions {
+        if (has_classes && is_method_node(*node)) || folded.contains(&node.start_byte()) {
+            continue;
+        }
+        let Some(identity) = function_identity(*node, source, file.module_qn) else {
+            let identity = anonymous_identity(*node, source, file.module_qn);
+            file.deferred.push((*node, identity));
+            continue;
+        };
+        register_function(file, *node, &identity);
+    }
+}
+
+/// `_register_function` for JS/TS: the name the registry hands out, the
+/// function pass's properties and name-scope marks, and the location.
+pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, identity: &Identity) {
+    let start = node.start_position();
+    let name = file.names.register(
+        &identity.qualified_name,
+        start.row + 1,
+        start.column,
+        Kind::Function,
+    );
+    let mut properties = props::function(node, &identity.name, &file.reader);
+    name_scope(
+        node,
+        &name,
+        file.reader.source,
+        &mut file.writes,
+        &mut properties,
+    );
+    file.rows
+        .push(NodeRow::new(Kind::Function.label(), &name, properties));
+    file.locate(node, Kind::Function, &name);
 }
 
 /// `_ingest_class_methods`: each member of the class's body that belongs
-/// to it directly, registered under the class's name.
+/// to it directly, registered under the class's name and located there.
 fn members<'t>(
+    file: &mut File<'_, 't>,
     class: Node<'t>,
     class_qn: &str,
     functions: &[Node<'t>],
     folded: &HashSet<usize>,
-    reader: &Reader<'_, 't>,
-    names: &mut Names,
-    rows: &mut Vec<NodeRow>,
 ) {
     let Some(body) = class.child_by_field_name(sx::FIELD_BODY) else {
         return;
     };
-    let source = reader.source;
+    let source = file.reader.source;
     let mut seen = HashSet::new();
     for member in functions.iter().filter(|node| {
         (body.start_byte()..=body.end_byte()).contains(&node.start_byte())
@@ -1009,8 +1186,12 @@ fn members<'t>(
         };
         let start = member.start_position();
         let natural = format!("{class_qn}{DOT}{member_name}");
-        let name = names.register(&natural, start.row + 1, start.column, Kind::Method);
-        let properties: Properties = props::method(*member, &member_name, reader);
-        rows.push(NodeRow::new(Kind::Method.label(), &name, properties));
+        let name = file
+            .names
+            .register(&natural, start.row + 1, start.column, Kind::Method);
+        let properties: Properties = props::method(*member, &member_name, &file.reader);
+        file.rows
+            .push(NodeRow::new(Kind::Method.label(), &name, properties));
+        file.locate(*member, Kind::Method, &name);
     }
 }
