@@ -18,7 +18,7 @@ import tarfile
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 import pytest
 import yaml
@@ -751,51 +751,138 @@ CORPUS_ARTIFACT = "cifuzz-corpus-${{ matrix.target }}"
 UPLOAD_ARTIFACT = re.compile(r"^actions/upload-artifact@[0-9a-f]{40}$")
 FUZZ_MANIFEST = ROOT / "rust" / "cgr_graph_rs" / "fuzz" / "Cargo.toml"
 
+# The parts of cflite_pr.yml the tests below read, and no more.
+StepInputs = TypedDict(
+    "StepInputs",
+    {
+        "name": NotRequired[str],
+        "path": NotRequired[str],
+        "sparse-checkout": NotRequired[str],
+    },
+)
+WorkflowStep = TypedDict(
+    "WorkflowStep",
+    {
+        "id": NotRequired[str],
+        "uses": NotRequired[str],
+        "run": NotRequired[str],
+        "env": NotRequired[dict[str, str]],
+        "with": NotRequired[StepInputs],
+        "continue-on-error": NotRequired[str],
+    },
+)
 
-def _pr_corpus_jobs() -> tuple[dict[str, Any], str, str, str]:
-    """The PR workflow, and the ids of its fuzzing job, the job that uploads
-    the empty corpora and the job that finds the targets needing one."""
-    workflow = _workflow("cflite_pr.yml")
-    [(fuzzing, _)] = _steps(workflow, "run_fuzzers")
-    [seed] = [
+
+class JobMatrix(TypedDict):
+    target: NotRequired[str]
+
+
+class JobStrategy(TypedDict):
+    matrix: JobMatrix
+
+
+WorkflowJob = TypedDict(
+    "WorkflowJob",
+    {
+        "needs": NotRequired[str | list[str]],
+        "if": NotRequired[str],
+        "strategy": NotRequired[JobStrategy],
+        "outputs": NotRequired[dict[str, str]],
+        "steps": list[WorkflowStep],
+    },
+)
+
+
+class PrWorkflow(TypedDict):
+    jobs: dict[str, WorkflowJob]
+
+
+StepPredicate = Callable[[WorkflowStep], bool]
+
+
+def _pr_workflow() -> PrWorkflow:
+    """cflite_pr.yml, checked where it is read to have the jobs and steps
+    the tests below index into."""
+    loaded = yaml.safe_load(
+        (WORKFLOWS / "cflite_pr.yml").read_text(encoding=cs.ENCODING_UTF8)
+    )
+    assert isinstance(loaded, dict), loaded
+    jobs = loaded.get("jobs")
+    assert isinstance(jobs, dict), jobs
+    for job in jobs.values():
+        assert isinstance(job, dict), job
+        steps = job.get("steps")
+        assert isinstance(steps, list), job
+        assert all(isinstance(step, dict) for step in steps), steps
+    return PrWorkflow(jobs=jobs)
+
+
+def _job_with_step(workflow: PrWorkflow, predicate: StepPredicate) -> str:
+    """The id of the one job holding a step `predicate` accepts."""
+    [found] = [
         name
         for name, job in workflow["jobs"].items()
-        for step in job.get("steps", [])
-        if UPLOAD_ARTIFACT.match(step.get("uses", ""))
-        and step.get("with", {}).get("name") == CORPUS_ARTIFACT
+        if any(predicate(step) for step in job["steps"])
     ]
-    finder = workflow["jobs"][seed]["needs"]
-    return workflow, fuzzing, seed, finder
+    return found
 
 
-def _job_step(
-    job: dict[str, Any], predicate: Callable[[dict[str, Any]], Any]
-) -> dict[str, Any]:
+def _job_step(job: WorkflowJob, predicate: StepPredicate) -> WorkflowStep:
     [step] = [s for s in job["steps"] if predicate(s)]
     return step
+
+
+def _inputs(step: WorkflowStep) -> StepInputs:
+    return step.get("with", StepInputs())
+
+
+def _runs_fuzzers(step: WorkflowStep) -> bool:
+    match = CFLITE_ACTION.match(step.get("uses", ""))
+    return match is not None and match.group(1) == "run_fuzzers"
+
+
+def _uploads_a_corpus(step: WorkflowStep) -> bool:
+    return (
+        UPLOAD_ARTIFACT.match(step.get("uses", "")) is not None
+        and _inputs(step).get("name") == CORPUS_ARTIFACT
+    )
+
+
+def _uploads_sarif(step: WorkflowStep) -> bool:
+    return UPLOAD_SARIF.match(step.get("uses", "")) is not None
+
+
+def _pr_corpus_jobs() -> tuple[PrWorkflow, str, str, str]:
+    """The PR workflow, and the ids of its fuzzing job, the job that uploads
+    the empty corpora and the job that finds the targets needing one."""
+    workflow = _pr_workflow()
+    seed = _job_with_step(workflow, _uploads_a_corpus)
+    finder = workflow["jobs"][seed].get("needs")
+    assert isinstance(finder, str), finder
+    return workflow, _job_with_step(workflow, _runs_fuzzers), seed, finder
 
 
 def test_the_pr_job_fuzzes_after_every_new_target_has_a_corpus() -> None:
     workflow, fuzzing, seed, finder = _pr_corpus_jobs()
     jobs = workflow["jobs"]
-    assert jobs[fuzzing]["needs"] in (seed, [seed])
+    assert jobs[fuzzing].get("needs") in (seed, [seed])
     # It still fuzzes when nothing needed seeding (the job is skipped) or
     # the seeding failed.
-    assert jobs[fuzzing]["if"].replace(" ", "") == "${{!cancelled()}}"
+    assert jobs[fuzzing].get("if", "").replace(" ", "") == "${{!cancelled()}}"
     missing = f"needs.{finder}.outputs.missing"
-    assert jobs[seed]["if"] == f"{missing} != '[]'"
-    assert jobs[seed]["strategy"]["matrix"]["target"] == (
-        "${{ fromJSON(" + missing + ") }}"
-    )
-    assert jobs[finder]["outputs"]["missing"] == "${{ steps.find.outputs.missing }}"
+    assert jobs[seed].get("if") == f"{missing} != '[]'"
+    strategy = jobs[seed].get("strategy")
+    assert strategy is not None
+    assert strategy["matrix"].get("target") == "${{ fromJSON(" + missing + ") }}"
+    outputs = jobs[finder].get("outputs", {})
+    assert outputs.get("missing") == "${{ steps.find.outputs.missing }}"
     # The finder reads the harnesses and the cargo-fuzz manifest; a sparse
     # checkout without them would find no targets, silently.
     checkout = _job_step(
         jobs[finder], lambda s: s.get("uses", "").startswith("actions/checkout@")
     )
-    assert {"fuzz", "rust/cgr_graph_rs/fuzz"} <= set(
-        checkout["with"]["sparse-checkout"].split()
-    )
+    sparse = _inputs(checkout).get("sparse-checkout", "").split()
+    assert {"fuzz", "rust/cgr_graph_rs/fuzz"} <= set(sparse)
 
 
 def _listing(*expired: bool) -> str:
@@ -832,13 +919,10 @@ def _find(tmp_path: Path, tree: Path, listings: dict[str, str]) -> list[str]:
     )
     for stub in (gh, python):
         stub.chmod(0o755)
-    _, _, _, finder = _pr_corpus_jobs()
-    job = _workflow("cflite_pr.yml")["jobs"][finder]
+    workflow, _, _, finder = _pr_corpus_jobs()
+    find = _job_step(workflow["jobs"][finder], lambda s: s.get("id") == "find")
     script = tmp_path / "find.sh"
-    script.write_text(
-        _job_step(job, lambda s: s.get("id") == "find")["run"],
-        encoding=cs.ENCODING_UTF8,
-    )
+    script.write_text(find.get("run", ""), encoding=cs.ENCODING_UTF8)
     output = tmp_path / "output"
     output.touch()
     result = subprocess.run(
@@ -859,7 +943,10 @@ def _find(tmp_path: Path, tree: Path, listings: dict[str, str]) -> list[str]:
     assert result.returncode == 0, result.stderr
     [line] = output.read_text(encoding=cs.ENCODING_UTF8).splitlines()
     assert line.startswith("missing="), line
-    return json.loads(line.removeprefix("missing="))
+    missing = json.loads(line.removeprefix("missing="))
+    assert isinstance(missing, list), missing
+    assert all(isinstance(target, str) for target in missing), missing
+    return missing
 
 
 def test_the_finder_lists_only_the_targets_with_no_live_corpus(
@@ -897,12 +984,23 @@ def test_the_finder_lists_only_the_targets_with_no_live_corpus(
     assert missing == ["fuzz_new", "expired", "new"]
 
 
+def _cargo_fuzz_targets() -> list[str]:
+    """The `[[bin]]` names in the cargo-fuzz manifest: what `cargo fuzz
+    list` prints, and so what the Rust fuzz build makes."""
+    with FUZZ_MANIFEST.open("rb") as manifest:
+        bins = tomllib.load(manifest).get("bin")
+    assert isinstance(bins, list), bins
+    names = [target.get("name") for target in bins if isinstance(target, dict)]
+    strings = [name for name in names if isinstance(name, str)]
+    assert len(strings) == len(bins), bins
+    return strings
+
+
 def test_the_finder_looks_up_every_target_the_fuzz_build_makes(
     tmp_path: Path,
 ) -> None:
-    """Every harness, and every cargo-fuzz target `cargo fuzz list` names."""
-    with FUZZ_MANIFEST.open("rb") as manifest:
-        rust = [target["name"] for target in tomllib.load(manifest)["bin"]]
+    """Every harness, and every cargo-fuzz target."""
+    rust = _cargo_fuzz_targets()
     targets = [h.stem for h in HARNESSES] + rust
     assert rust
     missing = _find(tmp_path, ROOT, {f"cifuzz-corpus-{t}": _listing() for t in targets})
@@ -917,13 +1015,13 @@ def test_an_empty_corpus_is_packed_the_way_cifuzz_reads_one(tmp_path: Path) -> N
     five files or fewer, so an empty one keeps a harness's seeds."""
     if sys.platform == "win32" or shutil.which("bash") is None:
         pytest.skip("the step runs on an ubuntu runner")
-    _, _, seed, _ = _pr_corpus_jobs()
-    job = _workflow("cflite_pr.yml")["jobs"][seed]
+    workflow, _, seed, _ = _pr_corpus_jobs()
+    job = workflow["jobs"][seed]
     pack = _job_step(job, lambda s: "run" in s)
-    upload = _job_step(job, lambda s: UPLOAD_ARTIFACT.match(s.get("uses", "")))
-    assert pack["env"]["TARGET"] == "${{ matrix.target }}"
+    upload = _job_step(job, _uploads_a_corpus)
+    assert pack.get("env", {}).get("TARGET") == "${{ matrix.target }}"
     script = tmp_path / "pack.sh"
-    script.write_text(pack["run"], encoding=cs.ENCODING_UTF8)
+    script.write_text(pack.get("run", ""), encoding=cs.ENCODING_UTF8)
     work = tmp_path / "work"
     work.mkdir()
     result = subprocess.run(
@@ -937,8 +1035,10 @@ def test_an_empty_corpus_is_packed_the_way_cifuzz_reads_one(tmp_path: Path) -> N
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    name = upload["with"]["name"].replace("${{ matrix.target }}", "new_target")
-    path = upload["with"]["path"].replace("${{ matrix.target }}", "new_target")
+    inputs = _inputs(upload)
+    name = inputs.get("name", "").replace("${{ matrix.target }}", "new_target")
+    path = inputs.get("path", "").replace("${{ matrix.target }}", "new_target")
+    assert name == "cifuzz-corpus-new_target"
     assert Path(path).name == f"{name}.tar"
     corpus = tmp_path / "corpus"
     corpus.mkdir()
@@ -952,11 +1052,11 @@ def test_a_failed_sarif_upload_fails_the_pr_job_only_beside_a_crash() -> None:
     """The upload calls the REST API, so a rate limit reached elsewhere
     failed jobs that found nothing. A crash fails the run step (cifuzz exits
     2), and that alone fails the job, whatever the upload does."""
-    workflow = _workflow("cflite_pr.yml")
-    [(name, _)] = _steps(workflow, "run_fuzzers")
-    job = workflow["jobs"][name]
-    run = _job_step(job, lambda s: "run_fuzzers@" in s.get("uses", ""))
-    upload = _job_step(job, lambda s: UPLOAD_SARIF.match(s.get("uses", "")))
-    assert upload["continue-on-error"].replace(" ", "") == (
+    workflow = _pr_workflow()
+    job = workflow["jobs"][_job_with_step(workflow, _runs_fuzzers)]
+    run = _job_step(job, _runs_fuzzers)
+    upload = _job_step(job, _uploads_sarif)
+    assert "id" in run
+    assert upload.get("continue-on-error", "").replace(" ", "") == (
         "${{steps." + run["id"] + ".outcome=='success'}}"
     )
