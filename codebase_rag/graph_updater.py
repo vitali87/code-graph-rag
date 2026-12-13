@@ -3331,7 +3331,7 @@ class GraphUpdater:
         walk holds its target alone, nothing."""
         self.js_ts_engine_files = None
         if (
-            not cs.JS_TS_LANGUAGES <= self.rust_languages
+            not cs.JS_TS_LANGUAGES.issubset(self.rust_languages)
             or self._single_file is not None
         ):
             return
