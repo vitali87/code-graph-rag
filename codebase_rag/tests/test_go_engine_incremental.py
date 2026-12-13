@@ -782,6 +782,25 @@ _M_EDITED = "package p\n\n// edited\nfunc M() int { return 1 }\n"
 _M_REPLACED = "package p\n\nfunc Other() int { return 1 }\n"
 
 
+# A Go file in a folder an `__init__.py` turns into a Python package, its
+# Module, and a version the engine reads ahead in its place.
+_SERVER_FILE = "p/server.go"
+_SERVER_MODULE = f"{_PROJECT}.p.server"
+_SERVER_SOURCE = "package p\n\nfunc Serve() {}\n"
+_SERVER_REPLACED = "package p\n\nfunc Other() {}\n"
+_INIT_FILE = "p/__init__.py"
+
+
+def _containers_of(graph: list[str], module_qn: str) -> list[tuple[str, str]]:
+    """The label and key of each node in `graph` that holds the Module
+    `module_qn`."""
+    return [
+        (fields[2], fields[3])
+        for fields in (line.split("\t") for line in graph)
+        if fields[:2] == ["E", "CONTAINS_MODULE"] and fields[5] == f'"{module_qn}"'
+    ]
+
+
 def _observed_r_calls_m(graph: list[str]) -> list[str]:
     """The trace's observed `q.R -> p.M` call (`_observe`) in `graph`."""
     observed = (f'"{_PROJECT}.q.q.R"', f'"{_PROJECT}.p.m.M"')
@@ -1297,6 +1316,48 @@ class TestAFileOutOfReachAfterItsParse:
             assert hashes["app/app.go"] == cs.HASH_CACHE_UNREADABLE
 
             rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    @pytest.mark.parametrize("init", ["added", "deleted"])
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_a_package_flip_keeps_the_container_of_a_file_left_alone(
+        self, how: str, init: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # An `__init__.py` added beside `p/server.go` turns the Folder `p`
+        # into a Package, or deleted turns the Package into a Folder, and the
+        # run re-parses `server.go` to hang it off the new node. The engine
+        # reads it ahead as other bytes, so the run leaves it alone with its
+        # Module on the old node, which the run keeps rather than leave the
+        # Module with no container. The next sync re-parses it under the new
+        # node and drops the old one, as a fresh index has it.
+        old = {
+            "added": ("Folder", '"<root>/p"'),
+            "deleted": ("Package", f'"{_PROJECT}.p"'),
+        }[init]
+        files = {_SERVER_FILE: _SERVER_SOURCE}
+        if init == "deleted":
+            files[_INIT_FILE] = ""
+        repo = _repo(tmp_path / "repo", files)
+        state = tmp_path / "rust" / "state"
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        assert _containers_of(rust.graph, _SERVER_MODULE) == [old]
+        _write(repo, {_INIT_FILE: "" if init == "added" else None})
+        _out_of_reach_at_stage_6(
+            monkeypatch, repo / _SERVER_FILE, instead=_SERVER_REPLACED
+        )
+
+        if how == "sync":
+            rust.run()
+        elif init == "added":
+            rust.reingest([_INIT_FILE], [])
+        else:
+            rust.reingest([], [_INIT_FILE])
+
+        assert _containers_of(rust.graph, _SERVER_MODULE) == [old]
+        assert _hash_cache(state)[_SERVER_FILE] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
 
         _assert_fresh(rust, tmp_path / "fresh")
 
