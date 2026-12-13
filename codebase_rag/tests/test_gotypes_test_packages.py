@@ -134,7 +134,7 @@ def _helper() -> Path:
     go = shutil.which("go")
     if go is None:
         pytest.skip("go toolchain not available")
-    binary = go_frontend._build_tool(go)
+    binary = go_frontend._build_tool(go).path
     if binary is None:
         pytest.skip("gotypes tool could not build in this environment")
     return binary

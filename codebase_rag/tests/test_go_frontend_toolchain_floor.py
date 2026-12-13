@@ -200,7 +200,7 @@ def _race_two_workers(
     results: dict[str, Path | None] = {}
 
     def worker(name: str) -> None:
-        results[name] = fe._build_tool("/usr/bin/go")
+        results[name] = fe._build_tool("/usr/bin/go").path
 
     first = threading.Thread(target=worker, args=("first",))
     second = threading.Thread(target=worker, args=("second",))
@@ -681,12 +681,12 @@ def test_a_helper_built_under_a_lower_floor_is_not_reused(
     old_go = _FakeGo("go1.22.6", build_ok=True)
     monkeypatch.setattr(fe.subprocess, "run", old_go)
     monkeypatch.setattr(fe, "_required_go_version", lambda: (1, 22))
-    assert fe._build_tool("/usr/bin/go") is not None
+    assert fe._build_tool("/usr/bin/go").path is not None
     monkeypatch.setattr(fe, "_required_go_version", current_floor)
     warnings: list[str] = []
     sink = logger.add(warnings.append, level="WARNING", format="{message}")
     try:
-        binary = fe._build_tool("/usr/bin/go")
+        binary = fe._build_tool("/usr/bin/go").path
     finally:
         logger.remove(sink)
 
@@ -702,8 +702,8 @@ def test_a_helper_built_under_the_current_floor_is_reused(
     fake = _FakeGo("go1.27.2", build_ok=True)
     monkeypatch.setattr(fe.subprocess, "run", fake)
 
-    first = fe._build_tool("/usr/bin/go")
-    second = fe._build_tool("/usr/bin/go")
+    first = fe._build_tool("/usr/bin/go").path
+    second = fe._build_tool("/usr/bin/go").path
 
     assert first is not None
     assert second == first
@@ -768,7 +768,7 @@ def test_an_alias_is_not_a_second_implementer(tmp_path: Path) -> None:
     go = fe.shutil.which("go")
     if go is None:
         pytest.skip("go toolchain not available")
-    if fe._build_tool(go) is None:
+    if fe._build_tool(go).path is None:
         pytest.skip("gotypes tool could not build in this environment")
     (tmp_path / "go.mod").write_text("module example.com/alias\n\ngo 1.22\n")
     (tmp_path / "main.go").write_text(_ALIAS_FIXTURE, encoding=cs.ENCODING_UTF8)

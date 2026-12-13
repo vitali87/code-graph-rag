@@ -95,8 +95,9 @@ class SemanticFacts:
     analysed_roots: tuple[str, ...] = ()
     # The module roots, spelled as `analysed_roots` is, whose analysis did not
     # finish this run (a timeout, a crash, a process the kernel killed for
-    # memory): the fallback answered for them, so the run marks their files
-    # for the next one to read again (Go #1462).
+    # memory), every root when the tool's build or the wait for its lock ran
+    # out of time: the fallback answered for them, so the run marks their
+    # files for the next one to read again (Go #1462).
     degraded_roots: tuple[str, ...] = ()
     # The repo-relative files those analyses type-checked: a build reads only
     # the files its GOOS and tags select, so a pair resting on any other file

@@ -169,7 +169,13 @@ changes, except that the helper's time now overlaps the extraction.
 - **Timeouts.** 30 s for `go env GOVERSION`, 300 s for the build, 900 s for
   each helper run, and #3744's limit for `go mod edit -json`. A timeout is a
   failure of that step: a build degrades the whole frontend to tree-sitter,
-  a run degrades its anchor only.
+  a run degrades its anchor only. A build, or a wait for the build lock,
+  that runs out of time records every anchor degraded, as a timed-out run
+  records its own, since the next run builds again; every other way the
+  helper is missing (no Go, one below the floor, a failed build, a cache
+  or lock that cannot be written) records none, as each holds for the
+  next run too, and a Go installed or upgraded changes the parser
+  fingerprint, which has everything read again.
 - **The anchors.** One run per module root (each `go.mod` the module-path
   discovery keeps, by its own `rglob` walk, not the indexer's), in sorted
   order, each prefixed with its path from the repository root. A failed

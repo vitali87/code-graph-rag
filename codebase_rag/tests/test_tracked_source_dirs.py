@@ -37,6 +37,7 @@ from codebase_rag.config import (
 )
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.build_lock import CachedArtifact
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
 from codebase_rag.parsers.frontends.csharp import CSharpFrontend
 from codebase_rag.parsers.frontends.go import GoFrontend
@@ -393,7 +394,9 @@ RESCUED = frozenset({"out/Tracked.java", "out/tracked.go", "out/Tracked.cs"})
 def _run_go(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (repo / "go.mod").write_text(GO_MOD)
     monkeypatch.setattr(go_frontend.shutil, "which", lambda _name: "/usr/bin/go")
-    monkeypatch.setattr(go_frontend, "_build_tool", lambda _go: Path("/fake/gotypes"))
+    monkeypatch.setattr(
+        go_frontend, "_build_tool", lambda _go: CachedArtifact(Path("/fake/gotypes"))
+    )
     GoFrontend().run(repo, (), rescued_files=RESCUED)
 
 
