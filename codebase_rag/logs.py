@@ -1697,8 +1697,8 @@ JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
 )
 JS_TS_ENGINE_ROWS_KEPT = (
     "The Rust engine did not read {count} JS/TS file(s) as pass 2 did "
-    "(changed or unreadable in between, or read otherwise): they keep pass "
-    "2's definition rows"
+    "(changed or unreadable in between, or read otherwise): every JS/TS "
+    "file keeps pass 2's definition rows and facts"
 )
 JS_TS_ENGINE_IMPORTS_KEPT = (
     "The Rust engine resolved the imports of {count} JS/TS file(s) otherwise "

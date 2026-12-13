@@ -3435,11 +3435,14 @@ class GraphUpdater:
         queued theirs. On a run whose JS/TS files the engine did not read,
         Python's own.
 
-        A file the engine read other than pass 2 parsed it, as it could not
-        read it or it was edited in between, or whose Modules, definitions
-        or members its rows name otherwise than pass 2's, keeps pass 2's
-        rows and facts, which agree with everything else Python's passes
-        recorded of it: the registries are still Python's."""
+        When the engine read any JS/TS file other than pass 2 parsed it, as
+        it could not read it or it was edited in between, or names a
+        re-parsed file's Modules, definitions or members otherwise than pass
+        2's rows do, every file keeps pass 2's rows and facts, which agree
+        with everything else Python's passes recorded: the registries are
+        still Python's, and the engine built every file's rows against its
+        own, which then is not theirs (a definition another file hangs off,
+        gone from it, leaves that file's member to its module)."""
         files, self._js_ts_rows_files = self._js_ts_rows_files, []
         self._js_ts_facts = {}
         parts = self.js_ts_engine_index
@@ -3465,8 +3468,11 @@ class GraphUpdater:
             self._js_ts_rows.held_by_file(parsed),
             self._js_ts_rows.held_by_file(parsed, cs.JS_TS_ENGINE_MEMBER_LABELS),
         )
-        if kept:
-            logger.warning(ls.JS_TS_ENGINE_ROWS_KEPT, count=len(kept))
+        if kept or parts.unreadable:
+            logger.warning(
+                ls.JS_TS_ENGINE_ROWS_KEPT, count=len({*kept, *parts.unreadable})
+            )
+            kept = frozenset(parsed)
         found = [rows for rows in parts.rows if rows.path not in kept]
         files_written = frozenset(rows.path for rows in found)
 

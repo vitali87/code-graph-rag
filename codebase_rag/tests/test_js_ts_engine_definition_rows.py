@@ -583,8 +583,9 @@ class TestTheRunWritesTheEnginesRows:
     ) -> None:
         # Pass 2 parsed the file before the edit, the engine read it after:
         # its rows would describe another source than what else pass 2
-        # recorded of it. It keeps pass 2's, the others are the engine's,
-        # and the next sync reads it again.
+        # recorded of it. It keeps pass 2's, and so does every other file,
+        # whose rows the engine built against a registry this one's names
+        # changed; the next sync reads it again.
         repo = _repo(tmp_path / "repo", _EDITED)
         real = GraphUpdater._read_js_ts_on_the_engine
 
@@ -596,7 +597,7 @@ class TestTheRunWritesTheEnginesRows:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_first)
                 rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
-            assert written.last(rust.held) == ["a/two.js", "b/three.ts"]
+            assert written.last(rust.held) == []
             # Pass 2's source: the helper's local function, not the edit's
             # class.
             assert any(
@@ -640,6 +641,51 @@ class TestTheRunWritesTheEnginesRows:
         module = rust.ingestor.nodes[(cs.NodeLabel.MODULE, f"{_PROJECT}.a.imp")]
         assert module[cs.KEY_UNRESOLVED_SPECIFIERS] == ["./missing.js"]
 
+    def test_a_file_edited_between_the_two_reads_leaves_no_file_the_engines_rows(
+        self,
+        tmp_path: Path,
+        previewed: None,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # `foo/bar.ts`'s prototype method hangs off `foo.ts`'s `Ctor`, a
+        # method pass 2 registered; `foo.ts` lost it before the engine read
+        # the run. Its rows built against that registry would leave the
+        # method to its module, though `foo/bar.ts` is unchanged: no file's
+        # rows are the engine's, and the graph is what pass 2 wrote.
+        files = {
+            "foo.ts": "export class bar { Ctor() {} }\n",
+            "foo/bar.ts": (
+                "declare const Ctor: any;\nCtor.prototype.m = function () {};\n"
+            ),
+        }
+        repo = _repo(tmp_path / "repo", files)
+        real = GraphUpdater._read_js_ts_on_the_engine
+
+        def edited_first(updater: GraphUpdater) -> None:
+            _edited(repo, {"foo.ts": "export class bar {}\n"})
+            try:
+                real(updater)
+            finally:
+                _edited(repo, files)
+
+        monkeypatch.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_first)
+        python = _indexed(repo, tmp_path / "python", L.PYTHON)
+        rust = _indexed(repo, tmp_path / "rust", _SELECTION)
+
+        assert written.last(rust) == []
+        expected, found = python.ingestor, rust.ingestor
+        assert isinstance(expected, _Recording)
+        assert isinstance(found, _Recording)
+        assert expected.stored() == found.stored()
+        defines = [
+            edge
+            for edge in found.keyed_edges
+            if edge[2] == cs.RelationshipType.DEFINES
+            and edge[4] == "demo.foo.bar.Ctor.m"
+        ]
+        assert [edge[0] for edge in defines] == [cs.NodeLabel.METHOD]
+
     def test_a_file_the_engine_could_not_read_keeps_pass_2s_rows(
         self,
         tmp_path: Path,
@@ -648,8 +694,8 @@ class TestTheRunWritesTheEnginesRows:
         written: Written,
     ) -> None:
         # One the fold read no rows for, as it could not read or parse it:
-        # pass 2's rows of it are all there are, and the others are the
-        # engine's.
+        # pass 2's rows of it are all there are, and the others keep pass
+        # 2's too, the engine's registry lacking its names.
         repo = _repo(tmp_path / "repo", _EDITED)
         python = _indexed(repo, tmp_path / "python", L.PYTHON)
         real = GraphUpdater._read_js_ts_on_the_engine
@@ -669,7 +715,7 @@ class TestTheRunWritesTheEnginesRows:
         monkeypatch.setattr(GraphUpdater, "_read_js_ts_on_the_engine", unread)
         rust = _indexed(repo, tmp_path / "rust", _SELECTION)
 
-        assert written.last(rust) == ["a/one.ts", "a/two.js"]
+        assert written.last(rust) == []
         expected, found = python.ingestor, rust.ingestor
         assert isinstance(expected, _Recording)
         assert isinstance(found, _Recording)
@@ -683,7 +729,8 @@ class TestTheRunWritesTheEnginesRows:
         written: Written,
     ) -> None:
         # Where the engine names a file's definitions otherwise than pass 2
-        # did, that file keeps pass 2's rows; the others are the engine's.
+        # did, its registry is not pass 2's: every file keeps pass 2's
+        # rows.
         repo = _repo(tmp_path / "repo", _EDITED)
         python = _indexed(repo, tmp_path / "python", L.PYTHON)
         real = js_ts_engine.engine_definitions
@@ -697,7 +744,7 @@ class TestTheRunWritesTheEnginesRows:
         monkeypatch.setattr(js_ts_engine, "engine_definitions", one_more)
         rust = _indexed(repo, tmp_path / "rust", _SELECTION)
 
-        assert written.last(rust) == ["a/two.js", "b/three.ts"]
+        assert written.last(rust) == []
         expected, found = python.ingestor, rust.ingestor
         assert isinstance(expected, _Recording)
         assert isinstance(found, _Recording)

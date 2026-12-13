@@ -429,7 +429,8 @@ class TestTheRunTakesTheEnginesFacts:
     ) -> None:
         # Pass 2 parsed p/a.ts before the edit, the engine read it after: as
         # its rows, its facts and members stay pass 2's, which describe what
-        # else pass 2 recorded of it, and the next sync reads it again.
+        # else pass 2 recorded of it, and so do every other file's, and the
+        # next sync reads it again.
         _with_capture(monkeypatch, _MEMBERS)
         repo = _repo(
             tmp_path / "repo",
@@ -453,7 +454,7 @@ class TestTheRunTakesTheEnginesFacts:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_first)
                 rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
-            assert written.last(rust.held) == ["p/b.ts"]
+            assert written.last(rust.held) == []
             found = _js_ts_only(recorder.last(rust.held))
             assert [fact.qualified_name for fact in found.type_facts] == [
                 f"{_PROJECT}.p.a.f"
@@ -479,11 +480,11 @@ class TestTheRunTakesTheEnginesFacts:
         recorder: Recorder,
         written: Written,
     ) -> None:
-        # Pass 2 bound `util` to `a/util.js`; the file was away while the
-        # engine read the run, so its resolver found the directory's index
-        # instead. The importer itself is unchanged, and its rows are the
-        # engine's, but its IMPORTS entries stay pass 2's, which the rest of
-        # the run binds the name by.
+        # Pass 2 bound `util` to the directory's index, the only module of
+        # the name; `a/util.js` was made before the engine read the run, so
+        # its resolver found that file instead. No file of the run changed,
+        # and the rows are the engine's, but the importer's IMPORTS entries
+        # stay pass 2's, which the rest of the run binds the name by.
         repo = _repo(
             tmp_path / "repo",
             {
@@ -491,31 +492,28 @@ class TestTheRunTakesTheEnginesFacts:
                     "import * as util from './util';\n"
                     "export function go() { return util.run(); }\n"
                 ),
-                "a/util.js": "export function run() { return 1; }\n",
                 "a/util/index.js": "export function run() { return 2; }\n",
             },
         )
-        moved = repo / "a" / "util.js"
-        aside = tmp_path / "util.js"
+        made = repo / "a" / "util.js"
         real = GraphUpdater._read_js_ts_on_the_engine
 
-        def moved_away(updater: GraphUpdater) -> None:
-            moved.rename(aside)
+        def made_first(updater: GraphUpdater) -> None:
+            made.write_text("export function run() { return 1; }\n")
             try:
                 real(updater)
             finally:
-                aside.rename(moved)
+                made.unlink()
 
+        monkeypatch.setattr(GraphUpdater, "_read_js_ts_on_the_engine", made_first)
         with ExitStack() as held_open:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            with monkeypatch.context() as racing:
-                racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", moved_away)
-                rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
 
-            assert "a/use.js" in written.last(rust.held)
+            assert written.last(rust.held) == ["a/use.js", "a/util/index.js"]
             found = _js_ts_only(recorder.last(rust.held))
             assert [entry.full_name for entry in found.imports] == [
-                f"{_PROJECT}.a.util"
+                f"{_PROJECT}.a.util.index"
             ]
             _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
             _assert_same(python.graph, rust.graph, "graph")
@@ -529,9 +527,8 @@ class TestTheRunTakesTheEnginesFacts:
         written: Written,
     ) -> None:
         # Where the engine's parameters, fields or enum variants of a file
-        # are not those pass 2 wrote, that file keeps pass 2's rows and
-        # facts, as one whose definitions differ does; the others are the
-        # engine's.
+        # are not those pass 2 wrote, every file keeps pass 2's rows and
+        # facts, as where its definitions differ.
         real = js_ts_engine.engine_members
 
         def one_more(found: JsTsDefinitionRows) -> set[tuple[str, str]]:
@@ -547,7 +544,7 @@ class TestTheRunTakesTheEnginesFacts:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
 
-            assert written.last(rust.held) == ["b/side.js", "c/c.js"]
+            assert written.last(rust.held) == []
             _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
             _assert_same(python.graph, rust.graph, "graph")
         assert any(f'"{_PROJECT}.b.b.ts.make.0"' in line for line in rust.graph)
