@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from codebase_rag import constants as cs
+from codebase_rag.tests.time_bounds import STEP_TIMEOUT_S
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "deferred-release.yml"
@@ -134,7 +135,7 @@ def _run(
         check=False,
         # MSYS2 Git Bash under parallel xdist on Windows runners can exceed
         # 15 s when spawning jq/python stubs, turning healthy runs red.
-        timeout=60,
+        timeout=STEP_TIMEOUT_S,
     )
     calls = tmp_path / "calls"
     lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
