@@ -18,6 +18,7 @@
 # whose helper answers each anchor as the test says.
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -31,6 +32,7 @@ import pytest
 
 from codebase_rag import cli
 from codebase_rag import constants as cs
+from codebase_rag import graph_updater as graph_updater_module
 from codebase_rag import logs as ls
 from codebase_rag.config import settings
 from codebase_rag.go_type_checker import (
@@ -750,3 +752,305 @@ class TestATypeCheckOffForAReasonTheNextRunMeetsAgain:
         assert degraded.synced.held.go_types_degraded == ()
         retry = _opening(ls.GO_FRONTEND_DEGRADED_RETRY)
         assert not any(retry in line for line in degraded.warned), degraded.warned
+
+
+# What outlives a run: the Go modules still owed a type check, kept in the
+# state folder beside the hash cache until a run checks each one. The marks
+# in the cache serve the next run alone. A run that could not check a module
+# (its build lock refused, its build failed and remembered for an hour) read
+# the marked files, linked them by name again and published fresh hashes in
+# their place; a sync or re-ingest whose cache failed to publish never left
+# them. Either way the next healthy sync left the name-matched links alone.
+
+
+def _owed_state(synced: Synced) -> Path:
+    """Where the runs of `synced` keep the Go modules owed a type check."""
+    return synced.scratch / "state" / cs.GO_TYPES_OWED_STATE
+
+
+@contextmanager
+def _killed_and_unpublished(killed: Path) -> Generator[None]:
+    """The helper killed, and the hash cache's publish failing, as on a full
+    disk."""
+
+    def refused(cache_path: Path) -> tuple[int, str]:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(cache_path))
+
+    with pytest.MonkeyPatch.context() as patch, _while_present(killed):
+        patch.setattr(graph_updater_module, "_open_exclusive_temp", refused)
+        yield
+
+
+def _hour_passes() -> None:
+    """The hour a failed build of the helper is remembered for passes: the
+    helper's cache goes, and the failure it records with it."""
+    shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+
+
+@contextmanager
+def _tree_sitter_only(_fake_go: FakeGo) -> Generator[None]:
+    """The Go frontend set to tree-sitter: no type check is asked for."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+        yield
+
+
+_CARRIERS = pytest.mark.parametrize(
+    "carrier", ["a failed build", "a lock that cannot be made"]
+)
+_TURNED_OFF = {
+    "the go frontend set to tree-sitter": _tree_sitter_only,
+    "no go toolchain": _no_go,
+}
+
+
+def _assert_in_sync_next(synced: Synced) -> None:
+    """The next sync of `synced`, nothing changed, finds the graph in sync."""
+    synced.run()
+    assert synced.held is not None
+    assert synced.held.skipped_because_in_sync
+
+
+class TestATypeCheckStillOwedOutlivesTheRun:
+    """A module the type checker did not cover keeps its debt, in the state
+    folder, until a run checks it and reads its files again, however many
+    runs come between that cannot."""
+
+    @_SPECS
+    @_CARRIERS
+    @pytest.mark.parametrize("runs_out", sorted(_RUNS_OUT))
+    def test_a_run_that_cannot_check_them_carries_the_retry(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        carrier: str,
+        runs_out: str,
+    ) -> None:
+        _built_helper(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "sync",
+            lambda: _RUNS_OUT[runs_out](fake_go),
+            _TWO_MODULES,
+        )
+        off, warning = _CONFIGURATIONS[carrier]
+        with off(fake_go):
+            warned = _warnings(degraded.synced.run)
+        assert any(warning in line for line in warned), warned
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+        _hour_passes()
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        _assert_in_sync_next(degraded.synced)
+
+    @_SPECS
+    @pytest.mark.parametrize("off_in", ["sync", "reingest"])
+    def test_a_retry_outlives_a_hash_cache_that_was_not_published(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        off_in: str,
+    ) -> None:
+        killed = _killable_helper(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            off_in,
+            lambda: _killed_and_unpublished(killed),
+        )
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+        assert cs.HASH_CACHE_UNREADABLE not in _hashes(degraded.synced).values()
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        _assert_in_sync_next(degraded.synced)
+
+    @_SPECS
+    @_CARRIERS
+    def test_a_build_that_starts_working_reads_them_again(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        carrier: str,
+    ) -> None:
+        """A build that failed, or a lock that could not be made, holds for
+        the runs after it, so its run marks nothing (the class above). Once
+        the build works, nothing in the parser fingerprint has changed, and
+        the first run that checks the modules reads them again; a sync with
+        nothing to read stays in sync meanwhile, spending no run on it."""
+        _built_helper(fake_go)
+        off, _warning = _CONFIGURATIONS[carrier]
+        degraded = _checker_off(
+            tmp_path, monkeypatch, spec, "sync", lambda: off(fake_go), _TWO_MODULES
+        )
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+        _hour_passes()
+        _assert_in_sync_next(degraded.synced)
+        repo = degraded.synced.repo
+        (repo / _EDITED).write_text(
+            _TWO_MODULES[_EDITED] + "\nfunc U() int { return 3 }\n",
+            encoding=cs.ENCODING_UTF8,
+        )
+
+        degraded.synced.run()
+
+        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        assert _implements_lines(fresh) == [_PROVEN_LINE]
+        _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
+
+    @_SPECS
+    def test_a_run_that_checks_them_clears_the_record(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+    ) -> None:
+        _built_helper(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _build_runs_out(fake_go),
+            _TWO_MODULES,
+        )
+        state = _owed_state(degraded.synced)
+        assert json.loads(state.read_text(encoding=cs.ENCODING_UTF8)) == {
+            cs.GoTypesOwedKey.VERSION: cs.GO_TYPES_OWED_VERSION,
+            cs.GoTypesOwedKey.RETRY: [".", "sub"],
+            cs.GoTypesOwedKey.UNCHECKED: [],
+        }
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        assert not state.exists()
+        _assert_in_sync_next(degraded.synced)
+
+    @_SPECS
+    @pytest.mark.parametrize(
+        "record",
+        [
+            pytest.param("{not json", id="not-json"),
+            pytest.param(
+                '{"version": 99, "retry": ["."], "unchecked": []}',
+                id="unknown-version",
+            ),
+        ],
+    )
+    def test_an_unreadable_record_is_warned_of_and_owes_nothing(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        record: str,
+    ) -> None:
+        """Read as owing nothing, with a warning; the marks the hash cache
+        holds still have the next run read the modules again, and the run
+        writes the record afresh."""
+        _built_helper(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _build_runs_out(fake_go),
+            _TWO_MODULES,
+        )
+        state = _owed_state(degraded.synced)
+        state.write_text(record, encoding=cs.ENCODING_UTF8)
+
+        warned = _warnings(degraded.synced.run)
+
+        unreadable = _opening(ls.GO_TYPES_OWED_UNREADABLE)
+        assert any(unreadable in line for line in warned), warned
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        assert not state.exists()
+        _assert_in_sync_next(degraded.synced)
+
+    @_SPECS
+    def test_a_missing_record_owes_nothing_and_is_not_warned_of(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+    ) -> None:
+        _built_helper(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _build_runs_out(fake_go),
+            _TWO_MODULES,
+        )
+        _owed_state(degraded.synced).unlink()
+
+        warned = _warnings(degraded.synced.run)
+
+        unreadable = _opening(ls.GO_TYPES_OWED_UNREADABLE)
+        assert not any(unreadable in line for line in warned), warned
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        _assert_in_sync_next(degraded.synced)
+
+    @_SPECS
+    @pytest.mark.parametrize("turned_off", sorted(_TURNED_OFF))
+    def test_a_type_checker_turned_off_settles_the_record(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        turned_off: str,
+    ) -> None:
+        """With the type checker off by setting, or for want of a toolchain,
+        no run can pay the debt, and keeping it would cost every sync the
+        in-sync check. Turning the checker back on changes the parser
+        fingerprint, which reads every file again."""
+        _built_helper(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _build_runs_out(fake_go),
+            _TWO_MODULES,
+        )
+        state = _owed_state(degraded.synced)
+        assert state.is_file()
+        off = _TURNED_OFF[turned_off]
+        with off(fake_go):
+            degraded.synced.run()
+            assert not state.exists()
+            _assert_in_sync_next(degraded.synced)
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
