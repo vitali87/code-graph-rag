@@ -218,6 +218,65 @@ def test_a_listed_crate_under_a_licence_with_no_template_is_refused(
         _crate_text(crate, [crate], found)
 
 
+# tree-sitter-typescript 0.23.2 (docs/reports/PHASE4_JSTS.md, section 3)
+# declares MIT and packages no licence file, though its repository keeps one
+# at its root. For the releases named in `REPOSITORY_TEXTS`, and only those,
+# the notice is that file as the repository holds it at the release's tag.
+
+_TYPESCRIPT = "tree-sitter-typescript"
+_TYPESCRIPT_REPO = "https://github.com/tree-sitter/tree-sitter-typescript"
+_TYPESCRIPT_AUTHORS = ("Max Brunsfeld <maxbrunsfeld@gmail.com>",)
+
+
+def _typescript(tmp_path: Path, version: str, licence_file: str | None) -> str:
+    crate = grl.Crate(_TYPESCRIPT, version, "MIT")
+    found = {
+        (_TYPESCRIPT, version): grl.Source(
+            _package(tmp_path, "typescript", licence_file),
+            _TYPESCRIPT_REPO,
+            _TYPESCRIPT_AUTHORS,
+        )
+    }
+    return _crate_text(crate, [crate], found)
+
+
+def test_a_listed_release_without_its_file_gets_its_repositorys_copy(
+    tmp_path: Path,
+) -> None:
+    copied = grl.REPOSITORY_TEXTS[(_TYPESCRIPT, "0.23.2")]
+
+    text = _typescript(tmp_path, "0.23.2", None)
+
+    assert text == copied.read_text(encoding=grl.ENCODING).strip()
+    # The repository's own notice, not a template over the crate's authors.
+    assert text.startswith(
+        "The MIT License (MIT)\n\nCopyright (c) 2017 Max Brunsfeld\n"
+    )
+    assert not text.startswith(grl.TEMPLATE_NOTE.format(licence="MIT"))
+
+
+def test_a_listed_release_that_ships_its_licence_keeps_its_own_text(
+    tmp_path: Path,
+) -> None:
+    assert _typescript(tmp_path, "0.23.2", "LICENSE") == _MIT
+
+
+def test_another_release_of_a_listed_crate_is_refused_until_looked_at(
+    tmp_path: Path,
+) -> None:
+    # Its repository's file may have changed since the copy was made.
+    with pytest.raises(SystemExit, match="tree-sitter-typescript 0.23.3: no MIT"):
+        _typescript(tmp_path, "0.23.3", None)
+
+
+def test_every_repository_copy_is_a_licence_text() -> None:
+    for (name, version), copied in grl.REPOSITORY_TEXTS.items():
+        text = copied.read_text(encoding=grl.ENCODING)
+        assert copied.name == f"{name}-{version}.txt"
+        assert "Permission is hereby granted, free of charge" in text
+        assert "<copyright holders>" not in text
+
+
 def test_the_path_crate_standing_in_for_a_runtime_is_not_third_party() -> None:
     # `shims/tree-sitter-0.25` is this project's own code under its own
     # licence; only the tree-sitter Cargo fetched is listed.
