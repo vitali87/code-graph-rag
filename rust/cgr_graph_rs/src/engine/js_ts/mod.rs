@@ -35,11 +35,15 @@
 //! pass 2 re-parses gets its Module, its definitions and what contains
 //! each, the module extras' prototype links and load-time calls, as pass 2
 //! and stage 6 write them, and the run writes those at stage 6 in place of
-//! Python's (`codebase_rag/js_ts_engine.py`). Pass 2 still reads every
-//! JS/TS file for the tables Python keeps;
-//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds each
-//! row, name and table to what it wrote, and
-//! `codebase_rag/tests/test_js_ts_engine_definition_rows.py` the rows and
+//! Python's (`codebase_rag/js_ts_engine.py`). Step 4c adds what pass 2
+//! hands on besides (`facts`): each definition's parameters, fields and
+//! enum variants where the capture groups ask for them, and what the file's
+//! pass 2 queues for after stage 6, its type facts, its members' types and
+//! its IMPORTS entries. Pass 2 still reads every JS/TS file for the tables
+//! Python keeps; `codebase_rag/tests/test_js_ts_engine_definition_props.py`
+//! holds each row, name, table, fact and member to what it wrote, and
+//! `codebase_rag/tests/test_js_ts_engine_definition_rows.py` and
+//! `test_js_ts_engine_definition_facts.py` the rows, the run's lists and
 //! the graph.
 //!
 //! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
@@ -51,6 +55,7 @@ pub mod docs;
 pub mod exports;
 pub mod extract;
 pub mod extras;
+pub mod facts;
 pub mod fold;
 pub mod imports;
 pub mod index_lines;
@@ -165,10 +170,13 @@ pub struct Claim {
 
 /// The tree walks' rules the extraction reads: the fingerprints' and anchor
 /// hash's, and, for the Module's interface fingerprint, the interface walk's
-/// and its scope rules'. Without the last two the Module carries none.
+/// and its scope rules'. Without the last two the Module carries none. With
+/// them, the capture groups the run asks for definitions' members by
+/// (`facts`).
 pub struct WalkRules<'r> {
     pub trees: &'r Rules,
     pub interface: Option<(&'r InterfaceRules, &'r ScopeRules)>,
+    pub groups: facts::Groups,
 }
 
 impl WalkRules<'_> {

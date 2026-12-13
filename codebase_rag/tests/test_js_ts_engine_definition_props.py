@@ -46,6 +46,16 @@ package import and folded overload. Repositories beside other languages'
 files (`FOLD_CORNERS`) hold names other languages take under a JS/TS
 module's name, bases declared in another language, and clashes across
 files that make the fold read a file again over the project's registry.
+
+Step 4c's facts are held the same way: the repository is indexed with the
+`parameters`, `fields` and `enum_variants` capture groups on, and for each
+JS/TS file what its pass 2 queued for the passes after stage 6 (each
+function's and method's type facts with their masked spans, each
+parameter's and field's declared type, each IMPORTS entry with its site),
+which the run's gate takes out of its lists, and the Parameter, Field and
+EnumVariant rows it wrote, which the run's sink holds back, are held to what
+the engine read of the file, entry for entry in Python's order and key for
+key (`_facts_differences`).
 """
 
 from __future__ import annotations
@@ -56,7 +66,14 @@ import hashlib
 import inspect
 import json
 import random
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -66,8 +83,15 @@ import pytest
 from tree_sitter import Language, Node
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, index_engine, js_ts_engine, parser_loader
+from codebase_rag import (
+    engine_frame,
+    go_engine,
+    index_engine,
+    js_ts_engine,
+    parser_loader,
+)
 from codebase_rag.canonical_graph import canonical_json
+from codebase_rag.capture import resolve_capture
 from codebase_rag.constants import ast_js
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.handoff import module_language
@@ -79,15 +103,18 @@ from codebase_rag.parsers.class_ingest.base_targets import base_target_kinds
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.js_ts.reexports import JsExport, JsNamespaceExport
+from codebase_rag.services import IngestorProtocol
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
     written_snippets,
 )
 from codebase_rag.tests.test_handoff_js_sections import JS_SECTION_FIXTURES
 from codebase_rag.types_defs import (
+    GoFileProps,
     JsTsClaim,
     JsTsClassParents,
     JsTsDefinitionFile,
+    JsTsDefinitionRows,
     JsTsImports,
     JsTsIndexParts,
     JsTsParentRef,
@@ -145,6 +172,11 @@ _RUN_KEYS = frozenset(
     }
 )
 _JS_TS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+# Every member group on, as `--capture +parameters,+fields,+enum_variants`
+# sets them, so the engine's members are held to Python's too (step 4c).
+MEMBERS = resolve_capture(["+parameters", "+fields", "+enum_variants"])
+_MEMBER_LABELS = cs.JS_TS_ENGINE_MEMBER_LABELS
+_MEMBER_RELATIONSHIPS = cs.JS_TS_ENGINE_MEMBER_RELATIONSHIPS
 
 # The corners of each rule, each a repository of its own.
 CORNERS: dict[str, dict[str, str | bytes]] = {
@@ -397,6 +429,113 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
 }
 # The `index.txt` kinds module resolution's inputs fill, which Python
 # writes until resolution moves to the engine.
+# The corners of what pass 2 hands on of a file for after stage 6 (step 4c),
+# each a repository of its own: what an annotation's masking blanks, the
+# slots parameters take, the fields and enum members each form declares,
+# the IMPORTS entries of each import form, and the names twins, overloads and
+# clashes across files give the members.
+FACTS_CORNERS: dict[str, dict[str, str | bytes]] = {
+    "masked_annotations": {
+        "a.ts": (
+            "function g<T, K extends keyof T>(x: T, o: { a: Item; [k: string]: T;"
+            ' "q": T }, f: (y: Item, ...z: T[]) => T, m: { [P in K as `get${P}`]:'
+            " T[P] }, c: T extends Array<infer U> ? U : never, n: N.T,"
+            " q: typeof T.x): asserts x is T {}\n"
+        ),
+        "b.ts": (
+            "export class Box<T> {\n"
+            "  map<U>(f: <V>(v: V, t: T) => U, g: new (t: T) => Box<T>): Box<U>"
+            " { return null as any; }\n"
+            "  pick(o: { (a: T): U; new (b: T): T; m<W>(w: W): T }): T"
+            " extends string ? 'yes' : \"no\" { return null as any; }\n"
+            "  keyed(k: { readonly [key in keyof T]?: T[key] }, i: { [i: number]: T })"
+            ": [first: T, rest?: string] { return null as any; }\n"
+            "}\n"
+            "export interface Api<R> {\n  call<A>(a: A, r: R): Promise<R | A>;\n"
+            "  readonly name: `api-${string}`;\n}\n"
+            "export type Fn = (a: number) => string;\n"
+            "export function pred(x: unknown): x is Box<number> { return true; }\n"
+            "export function multi(\n  a:\n    | string\n    | number,\n): Map<\n"
+            "  string,\n  number\n> { return new Map(); }\n"
+        ),
+    },
+    "parameter_slots": {
+        "p.ts": (
+            "function f(this: Window, a, b = 1, {c}, [d], ...e, g: string = 'x',"
+            " h?: number, /* c */ i: T) {}\n"
+            "const k = x => x;\n"
+            "const l = async (u: number, {v}: {v: string} = {v: ''}) => u;\n"
+            "function n(...[o]: number[]) {}\n"
+            "class C { m(this: C, p?: string) {} static s(q = 2, ...r: any[]) {} }\n"
+        ),
+        "p.js": (
+            "function f(a, b = 1, {c}, [d], ...e) {}\n"
+            "const g = x => x;\n"
+            "const h = async function (u, ...[v]) {};\n"
+            "export default function (w = () => 1) {}\n"
+        ),
+    },
+    "fields": {
+        "f.ts": (
+            "/** Shape. */\nexport interface Shape {\n  /** The area. */\n"
+            "  area: number;\n  name?: string;\n  readonly id: string;\n"
+            "  method(): void;\n}\n"
+            "abstract class Box<T> implements Shape {\n  /** Doc of area. */\n"
+            "  area = 1;\n  static count: number = 0;\n"
+            "  private readonly secret: T;\n  declare label: string;\n"
+            "  protected abstract size: number;\n  override name = 'b';\n"
+            "  #hidden = 2;\n  ['computed'] = 3;\n  'quoted': string;\n"
+            "  id: string; id = 'again';\n  /** The constructor. */\n"
+            "  constructor(public w: number, private h = 2, readonly q?: string,"
+            " plain: number, override o: T) { super(); }\n"
+            "  constructor(private second: number) {}\n  method(): void {}\n}\n"
+            "const Expr = class { x: number = 1; };\n"
+        ),
+        "f.js": (
+            "class A {\n  /** Doc. */\n  x = 1;\n  static y;\n  #z = 3;\n"
+            "  ['w'] = 4;\n  static #s;\n  m() {}\n}\n"
+            "const B = class { f = () => 1; };\n"
+        ),
+    },
+    "enum_variants": {
+        "e.ts": (
+            "enum Color {\n  /** Red doc. */\n  Red,\n  Green = 3,\n"
+            '  "Blue-ish" = "b",\n'
+            "  'a\\u0062\\x63\\u{1F600}\\uD83D\\uDE00\\uD83D\\n\\q\\\nz' = 4,\n"
+            "  Computed = Green * 2,\n  ['x'] = 5,\n  // not a doc\n  Last\n}\n"
+            "const enum E { A = /* c */ 1, }\ndeclare enum F {}\n"
+            "export enum G { 'a' = 'a', b = 'b', 'a' = 'c' }\n"
+        ),
+        "e.tsx": "export enum T { A = 'a', B }\nexport const t = <div />;\n",
+    },
+    "imports": {
+        "a.js": "export const x = 1;\nexport default function d() {}\n",
+        "b.ts": (
+            "import d, { x as y } from './a';\nimport * as ns from './a';\n"
+            "import './a';\nexport { x } from './a';\nexport * from './a';\n"
+            "export * as all from './a';\nconst { x: z } = require('./a');\n"
+            "require('./a');\nimport('./a');\nimport { q as w } from 'pkg';\n"
+            "import missing from './gone';\n"
+        ),
+        "c.js": (
+            "const { a, b: bb } = require('./a');\nimport { a } from './b';\n"
+            "const lib = require('./a');\nconst { x } = lib;\n"
+        ),
+    },
+    "twins_overloads_and_clashes": {
+        "t.ts": (
+            "export interface Foo { a: string }\n"
+            "export class Foo { b = 1; constructor(public c: number) {} }\n"
+            "export enum Bar { X }\nexport namespace Bar { export const y = 1; }\n"
+            "function twice(a: number): void;\nfunction twice(a: string): void;\n"
+            "function twice(a: any) {}\n"
+            "function again(x: number) {}\nfunction again(y: string) {}\n"
+        ),
+        "foo.ts": "export class bar { baz(p: number) {} }\n",
+        "foo/bar.ts": "export function baz(q: string): number { return 1; }\n",
+    },
+}
+
 _RESOLUTION_KINDS = frozenset({cs.HandoffKind.JS_PACKAGE, cs.HandoffKind.JS_TSCONFIG})
 
 
@@ -689,16 +828,122 @@ class _FoldRecorder:
         return run
 
 
+# A member's edge as pass 2 or the engine hands it the sink: `(start label,
+# start qn, rel_type, end label, end qn, properties)`.
+type _MemberEdge = tuple[str, str, str, str, str, tuple[tuple[str, PropertyValue], ...]]
+
+
+class _FactsRecorder:
+    """What `updater`'s pass 2 queued of each JS/TS file for the passes after
+    stage 6, which the run's gate took out of its lists
+    (`go_engine.GoFactsGate`); the Parameter, Field and EnumVariant rows it
+    wrote, which the run's sink held back (`js_ts_engine.JsTsRowsGate`); and
+    the engine's rows of the same file, with what it read of it for after
+    stage 6. Its own gates' and sink's alone, as `_ParentRecorder` keeps its
+    registry's."""
+
+    def __init__(self, updater: GraphUpdater) -> None:
+        self.updater = updater
+        self.queued: dict[str, go_engine.GoPendingFacts] = {}
+        self.nodes: dict[str, dict[tuple[str, str], PropertyDict]] = {}
+        self.edges: dict[str, list[_MemberEdge]] = {}
+        self.engine: dict[str, JsTsDefinitionRows] = {}
+
+    def patch(self, patch: pytest.MonkeyPatch) -> None:
+        holding = go_engine.GoFactsGate.holding
+        release = js_ts_engine.JsTsRowsGate.release
+        write = js_ts_engine.write_definition_rows
+
+        @contextmanager
+        def held(
+            gate: go_engine.GoFactsGate,
+            lists: Callable[[], go_engine.GoPendingFacts],
+            path: str | None,
+            active: bool = True,
+        ) -> Generator[go_engine.HeldGoFacts]:
+            with holding(gate, lists, path, active) as batch:
+                yield batch
+            if gate is self.updater._go_facts and active and path is not None:
+                if path.endswith(_JS_TS_SUFFIXES):
+                    self.queued[path] = batch.queued
+
+        def released(
+            gate: js_ts_engine.JsTsRowsGate,
+            files: Collection[str] = frozenset(),
+            written: Collection[tuple[str, str]] = frozenset(),
+            members: bool = False,
+        ) -> None:
+            if gate is self.updater._js_ts_rows:
+                self.keep(gate)
+            release(gate, files, written, members)
+
+        def wrote(
+            found: Sequence[JsTsDefinitionRows],
+            file_props: Mapping[str, GoFileProps],
+            sink: IngestorProtocol,
+            then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+        ) -> frozenset[tuple[str, str]]:
+            if sink is self.updater._sink:
+                self.engine.update((rows.path, rows) for rows in found)
+            return write(found, file_props, sink, then)
+
+        patch.setattr(go_engine.GoFactsGate, "holding", held)
+        patch.setattr(js_ts_engine.JsTsRowsGate, "release", released)
+        patch.setattr(js_ts_engine, "write_definition_rows", wrote)
+
+    def keep(self, gate: js_ts_engine.JsTsRowsGate) -> None:
+        """The members each file's held rows write, merged as the store
+        merges a node written twice."""
+        for batch in gate._batches:
+            if batch.path is None:
+                continue
+            nodes = self.nodes.setdefault(batch.path, {})
+            edges = self.edges.setdefault(batch.path, [])
+            for row in batch.rows:
+                if isinstance(row, go_engine._HeldNode):
+                    if row.label in _MEMBER_LABELS:
+                        node = (
+                            str(row.label),
+                            str(row.properties[cs.KEY_QUALIFIED_NAME]),
+                        )
+                        nodes.setdefault(node, {}).update(row.properties)
+                elif row.rel_type in _MEMBER_RELATIONSHIPS:
+                    properties = row.kwargs.get("properties") or (
+                        row.args[0] if row.args else None
+                    )
+                    edges.append(
+                        _member_edge(row.start, row.rel_type, row.end, properties)
+                    )
+
+
+def _member_edge(
+    start: tuple[str, str, PropertyValue],
+    rel_type: str,
+    end: tuple[str, str, PropertyValue],
+    properties: PropertyDict | None,
+) -> _MemberEdge:
+    return (
+        str(start[0]),
+        str(start[2]),
+        str(rel_type),
+        str(end[0]),
+        str(end[2]),
+        tuple(sorted((properties or {}).items())),
+    )
+
+
 @contextmanager
 def _covering(
     store: _CoveredStore,
     parents: _ParentRecorder,
     imports: _ImportRecorder,
     fold: _FoldRecorder,
+    facts: _FactsRecorder,
 ) -> Generator[None]:
     """Mark what the covered passes write, and record what the class pass
-    reads of each class's parents, what the imports pass leaves and how the
-    run called the fold, while the block runs."""
+    reads of each class's parents, what the imports pass leaves, how the run
+    called the fold and what pass 2 and the engine hand on of each file for
+    after stage 6, while the block runs."""
     with pytest.MonkeyPatch.context() as patch:
         for name in _COVERED_PASSES:
             patch.setattr(
@@ -710,6 +955,7 @@ def _covering(
         parents.patch(patch)
         imports.patch(patch)
         fold.patch(patch)
+        facts.patch(patch)
         yield
 
 
@@ -719,10 +965,12 @@ def _is_js_ts(props: Mapping[str, PropertyValue]) -> bool:
 
 class Read:
     """A repository Python indexed, with JS/TS on Python and the engine's
-    fold beside it, under the preview: what its covered passes wrote on each
-    JS/TS node, what the whole run left there, the registries and tables it
-    left, the `index.txt` it wrote, and the engine's index of the same
-    files, each in walk order under the module name the fold gave it."""
+    fold beside it, under the preview and with every member group on: what
+    its covered passes wrote on each JS/TS node, what the whole run left
+    there, the registries and tables it left, the `index.txt` it wrote, what
+    its pass 2 queued and wrote of each file for after stage 6, and the
+    engine's index of the same files, each in walk order under the module
+    name the fold gave it."""
 
     def __init__(self, repo: Path, scratch: Path) -> None:
         store = _CoveredStore()
@@ -741,17 +989,20 @@ class Read:
                 state_dir=scratch / "state",
                 handoff_dir=scratch / "handoffs",
                 index_engine=parse_index_engine(_SELECTION),
+                capture=MEMBERS,
             )
             recorder = _ParentRecorder(updater)
             imported = _ImportRecorder(updater)
             fold = _FoldRecorder(updater)
-            with _covering(store, recorder, imported, fold):
+            facts = _FactsRecorder(updater)
+            with _covering(store, recorder, imported, fold, facts):
                 updater.run(force=True)
         index = updater.js_ts_engine_index
         assert index is not None, "the preview did not fold the JS/TS files"
         assert fold.again is not None
         self.index = index
         self.fold_again = fold.again
+        self.facts = facts
         self.updater = updater
         self.written = (scratch / "handoffs" / _INDEX).read_bytes()
         self.python = {
@@ -1197,6 +1448,89 @@ def _index_differences(read: Read) -> list[str]:
     ] or ["index: the same lines in another order"]
 
 
+def _list_differences[T](
+    name: str, python: Sequence[T], engine: Sequence[T]
+) -> list[str]:
+    """Two lists entry for entry, in order."""
+    differences = [
+        f"{name}[{at}]: - {expected!r}\n  + {found!r}"
+        for at, (expected, found) in enumerate(zip(python, engine, strict=False))
+        if expected != found
+    ]
+    if len(python) != len(engine):
+        differences.append(
+            f"{name}: {len(python)} entries - Python's, {len(engine)} + the engine's;"
+            f" past the shorter: - {list(python[len(engine) :])[:3]!r}"
+            f" + {list(engine[len(python) :])[:3]!r}"
+        )
+    return differences
+
+
+def _engine_members(
+    rows: JsTsDefinitionRows,
+) -> tuple[dict[tuple[str, str], PropertyDict], list[_MemberEdge]]:
+    """The engine's members of one file: each node, merged as the store
+    merges a node written twice, without its file's paths, which the run
+    adds as it does a definition's (`_RUN_KEYS`), and what declares each."""
+    nodes: dict[tuple[str, str], PropertyDict] = {}
+    for row in rows.nodes:
+        if row.label in _MEMBER_LABELS:
+            node = (str(row.label), row.qualified_name)
+            nodes.setdefault(node, {}).update(row.properties)
+    edges = [
+        _member_edge(link.start, link.rel_type, link.end, link.properties)
+        for link in rows.relationships
+        if link.rel_type in _MEMBER_RELATIONSHIPS
+    ]
+    return nodes, edges
+
+
+def _facts_differences(read: Read) -> list[str]:
+    """For each JS/TS file, what Python's pass 2 queued for after stage 6,
+    entry for entry and in order, and the members it wrote, key for key,
+    against what the engine read of the file."""
+    facts = read.facts
+    differences: list[str] = []
+    for path in sorted(set(facts.queued) | set(facts.engine)):
+        python = facts.queued.get(path)
+        rows = facts.engine.get(path)
+        if python is None or rows is None or rows.pending is None:
+            differences.append(f"facts of {path}: - {python!r} + {rows!r}")
+            continue
+        for name, expected, found in zip(
+            go_engine.GoPendingFacts._fields, python, rows.pending, strict=True
+        ):
+            differences += _list_differences(f"{name} of {path}", expected, found)
+        nodes, edges = _engine_members(rows)
+        differences += _differences(facts.nodes.get(path, {}), nodes)
+        python_edges = sorted(facts.edges.get(path, []))
+        if python_edges != sorted(edges):
+            missing = set(python_edges) - set(edges)
+            extra = set(edges) - set(python_edges)
+            differences += [f"- {edge}" for edge in sorted(missing)]
+            differences += [f"+ {edge}" for edge in sorted(extra)]
+            if not missing and not extra:
+                differences.append(f"member edges of {path}: as often - no")
+    return differences
+
+
+def _facts_sizes(read: Read) -> tuple[int, int, int, int, int]:
+    """How many type facts, parameter types, field types and IMPORTS entries
+    the engine handed on, and how many members it wrote."""
+    pending = [rows.pending for rows in read.facts.engine.values() if rows.pending]
+    return (
+        sum(len(found.type_facts) for found in pending),
+        sum(len(found.parameter_types) for found in pending),
+        sum(len(found.field_types) for found in pending),
+        sum(len(found.imports) for found in pending),
+        sum(
+            row.label in _MEMBER_LABELS
+            for rows in read.facts.engine.values()
+            for row in rows.nodes
+        ),
+    )
+
+
 def _assert_same(read: Read) -> int:
     engine = read.engine()
     differences = (
@@ -1206,6 +1540,7 @@ def _assert_same(read: Read) -> int:
         + _registry_differences(read)
         + _fold_table_differences(read)
         + _index_differences(read)
+        + _facts_differences(read)
     )
     assert not differences, (
         f"{len(differences)} differences, - Python's, + the engine's:\n"
@@ -1285,11 +1620,18 @@ class TestTheEnginesDefinitionsArePythons:
             },
         )
 
-        rows = _assert_same(Read(repo, tmp_path))
+        read = Read(repo, tmp_path)
+        rows = _assert_same(read)
 
         # The corpus must not shrink unnoticed.
         assert len(snippets) > 1500
         assert rows > 6000
+        facts, parameters, fields, imports, members = _facts_sizes(read)
+        assert facts > 2500
+        assert parameters > 1200
+        assert fields > 400
+        assert imports > 800
+        assert members > 3500
 
     def test_on_generated_files(self, tmp_path: Path) -> None:
         rng = random.Random(_SEED)
@@ -1303,7 +1645,26 @@ class TestTheEnginesDefinitionsArePythons:
             },
         )
 
-        assert _assert_same(Read(repo, tmp_path)) > 2000
+        read = Read(repo, tmp_path)
+        assert _assert_same(read) > 2000
+        facts, parameters, fields, imports, members = _facts_sizes(read)
+        assert facts > 500
+        assert parameters > 150
+        assert fields > 25
+        assert imports > 600
+        assert members > 550
+
+
+class TestTheFactsArePythons:
+    @pytest.mark.parametrize("corner", sorted(FACTS_CORNERS))
+    def test_on_each_corner_of_a_fact(self, corner: str, tmp_path: Path) -> None:
+        repo = _repo(tmp_path / "repo", FACTS_CORNERS[corner])
+
+        read = Read(repo, tmp_path)
+
+        assert _assert_same(read) > 0
+        facts, parameters, fields, imports, members = _facts_sizes(read)
+        assert facts + parameters + fields + imports + members > 3
 
 
 class TestTheFoldIsPythons:

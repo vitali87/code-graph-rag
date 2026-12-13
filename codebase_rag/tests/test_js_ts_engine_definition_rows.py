@@ -14,7 +14,9 @@ These tests hold the ingestor calls of a run under the preview to those of
 the same run on Python, as a multiset (the engine's rows arrive at stage 6,
 where pass 2 wrote them file by file), and the stored graph to Python's, on
 the corners of the definition read and the fold, every JS/TS source the
-tests write and generated files, with the member capture groups on too;
+tests write and generated files, and again with the member capture groups
+on, whose Parameter, Field and EnumVariant rows are the engine's too (step
+4c), on those and the corners of each fact;
 check that pass 2 and the deferred links reach the store with none of
 JS/TS's definition rows, fresh, on a sync and on a re-ingest; that a file
 the engine did not read as pass 2 parsed it, or named otherwise, keeps
@@ -52,7 +54,9 @@ from codebase_rag.tests.test_go_engine_incremental import (
 )
 from codebase_rag.tests.test_js_ts_engine_definition_props import (
     CORNERS,
+    FACTS_CORNERS,
     FOLD_CORNERS,
+    MEMBERS,
     _repo,
 )
 from codebase_rag.types_defs import (
@@ -84,8 +88,8 @@ type _End = tuple[str, str, _Frozen]
 # `(start, rel_type, end, positional properties, keyword properties)`.
 type _Call = tuple[str, _Props] | tuple[_End, str, _End, tuple[_Props, ...], _Props]
 
-# The member groups whose rows stay Python's in this step, written after the
-# engine's nodes they hang off.
+# A file of each member the groups ask for, whose rows are the engine's too
+# (step 4c), written after the definitions' nodes they hang off.
 _MEMBERS = {
     "m.ts": (
         "export enum Color { Red, Green = 3 }\n"
@@ -134,6 +138,17 @@ _REINGESTED = {
 def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The family runs on Rust only under its preview.
     monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+
+
+@pytest.fixture
+def members_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every member group on, as `CGR_CAPTURE=+parameters,+fields,+enum_variants`
+    # sets them: the engine's Parameter, Field and EnumVariant rows replace
+    # Python's.
+    def with_members() -> CaptureSelection:
+        return MEMBERS
+
+    monkeypatch.setattr(graph_updater, "default_capture", with_members)
 
 
 def _frozen(value: PropertyValue) -> _Frozen:
@@ -328,8 +343,8 @@ class TestTheIngestorCallsArePythons:
     def test_with_parameters_fields_and_enum_variants_on(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: Written
     ) -> None:
-        # Python's pass 2 writes them, held until the engine's nodes they
-        # hang off are written.
+        # The engine's members, written after the definitions' nodes they
+        # hang off, in place of Python's (step 4c).
         captured = resolve_capture(["+parameters", "+fields", "+enum_variants"])
 
         def with_groups() -> CaptureSelection:
@@ -338,6 +353,38 @@ class TestTheIngestorCallsArePythons:
         monkeypatch.setattr(graph_updater, "default_capture", with_groups)
 
         assert _assert_calls_are_pythons(_MEMBERS, tmp_path, written) > 50
+        labels = {row.label for file in written.made[-1][1] for row in file.nodes}
+        assert labels >= cs.JS_TS_ENGINE_MEMBER_LABELS
+
+
+class TestTheIngestorCallsArePythonsWithTheMembersOn:
+    @pytest.mark.parametrize("corner", sorted(FACTS_CORNERS))
+    def test_on_each_corner_of_a_fact(
+        self, corner: str, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        assert _assert_calls_are_pythons(FACTS_CORNERS[corner], tmp_path, written) > 10
+
+    @pytest.mark.parametrize("corner", sorted(CORNERS))
+    def test_on_each_corner_of_the_read(
+        self, corner: str, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        assert _assert_calls_are_pythons(CORNERS[corner], tmp_path, written) > 10
+
+    def test_on_every_js_ts_source_the_tests_write(
+        self, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        files = _corpus(iter(written_snippets()), "s")
+
+        # The corpus must not shrink unnoticed.
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 35000
+
+    def test_on_generated_files(
+        self, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret
+        files = _corpus(iter(generated_definition_sources(rng, _GENERATED)), "g")
+
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 9000
 
 
 class Recorded:

@@ -519,6 +519,24 @@ def _field_type(raw: RawGoMemberType) -> PendingFieldType:
     return PendingFieldType(*raw)
 
 
+def pending_facts(
+    facts: Sequence[RawGoTypeFact],
+    parameters: Sequence[RawGoMemberType],
+    fields: Sequence[RawGoMemberType],
+    imports: list[DeferredImportEdge],
+) -> GoPendingFacts:
+    """What a Rust engine read of one file for the passes after stage 6,
+    in the shape of the run's own lists: its type facts and its parameters'
+    and fields' types as the engine hands them back, and its IMPORTS
+    entries. JS/TS's engine hands back these lists too (js_ts_engine.py)."""
+    return GoPendingFacts(
+        [_type_fact(raw) for raw in facts],
+        [_parameter_type(raw) for raw in parameters],
+        [_field_type(raw) for raw in fields],
+        imports,
+    )
+
+
 def _import(raw: RawGoImport) -> DeferredImportEdge:
     module_qn, full_name, (line, col, end_line, end_col), alias = raw
     site: PropertyDict = {
@@ -547,12 +565,7 @@ def go_definition_facts(
     return [
         GoDefinitionFacts(
             path,
-            GoPendingFacts(
-                [_type_fact(raw) for raw in facts],
-                [_parameter_type(raw) for raw in parameters],
-                [_field_type(raw) for raw in fields],
-                [_import(raw) for raw in imports],
-            ),
+            pending_facts(facts, parameters, fields, [_import(raw) for raw in imports]),
             GoPendingFacts(
                 [_type_fact(raw) for raw in placed_facts],
                 [_parameter_type(raw) for raw in placed_parameters],
@@ -941,17 +954,20 @@ class GoRowsGate(FilteringIngestor):
         return frozenset(found)
 
     def held_by_file(
-        self, files: Collection[str]
+        self, files: Collection[str], labels: Collection[str] | None = None
     ) -> dict[str, frozenset[tuple[str, str]]]:
         """Each Module and definition the rows held for each file of `files`
-        write, by its path from the root, `(label, qualified name)`: their
-        own pass 2's alone, read in one pass over what is held."""
+        write, or each node of the other `labels` (their members), by its
+        path from the root, `(label, qualified name)`: their own pass 2's
+        alone, read in one pass over what is held."""
+        if labels is None:
+            labels = self.DEFINITION_LABELS
         found: dict[str, set[tuple[str, str]]] = {path: set() for path in files}
         for batch in self._batches:
             if batch.path is None or (own := found.get(batch.path)) is None:
                 continue
             for row in batch.rows:
-                if isinstance(row, _HeldNode) and row.label in self.DEFINITION_LABELS:
+                if isinstance(row, _HeldNode) and row.label in labels:
                     own.add((row.label, str(row.properties.get(cs.KEY_QUALIFIED_NAME))))
         return {path: frozenset(own) for path, own in found.items()}
 

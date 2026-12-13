@@ -46,6 +46,7 @@ use tree_sitter::Node;
 
 use super::exports::Exports;
 use super::extras::{self, Extras};
+use super::facts::{self, Groups, Member, Members, Owner, Pending};
 use super::parents;
 use super::props::{
     self, overloads, Reader, IS_BODY_SCOPED_NAME, IS_OBJECT_MEMBER, OBJECT_BINDING,
@@ -1252,6 +1253,7 @@ fn anonymous_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Identit
 /// functions with no name the function pass held back.
 pub struct File<'r, 't> {
     pub root: Node<'t>,
+    pub path: &'r str,
     pub module_qn: &'r str,
     pub reader: Reader<'r, 't>,
     pub names: Names<'r>,
@@ -1265,6 +1267,12 @@ pub struct File<'r, 't> {
     pub class_marks: Vec<usize>,
     /// What contains each definition of `rows`, the Module's aside.
     pub containment: Vec<Containment>,
+    /// The capture groups the run asks members for.
+    pub groups: Groups,
+    /// The definitions' parameters, fields and enum variants, and what pass
+    /// 2 queues of them for after stage 6, in its order (`facts`).
+    pub members: Vec<Member>,
+    pub pending: Pending,
 }
 
 impl File<'_, '_> {
@@ -1284,19 +1292,39 @@ impl File<'_, '_> {
         self.rows.push(row);
         self.containment.push(containment);
     }
+
+    /// What the definition registered as `kind` under `qualified_name`
+    /// declares and annotates, where pass 2 writes and queues it, right
+    /// after its node.
+    pub fn declare(&mut self, kind: Kind, qualified_name: &str, members: Members) {
+        let owner = Owner {
+            kind,
+            qualified_name,
+            module_qn: self.module_qn,
+            path: self.path,
+        };
+        owner.add(members, &mut self.members, &mut self.pending);
+    }
 }
 
 /// What the engine extracts of one file: its rows in pass 2's order, what
-/// contains each definition among them, where each function and method
-/// landed, the tables the module extras fill, each class's parents, its
-/// registrations with what they read (`Names`) and where each class's
-/// parents were read among them, and the start bytes of the overload
-/// signatures folded (TypeScript's alone, sorted).
+/// contains each definition among them, its definitions' members and
+/// pending facts (`facts`), where each function and method landed, the
+/// tables the module extras fill, each class's parents, its registrations
+/// with what they read (`Names`) and where each class's parents were read
+/// among them, and the start bytes of the overload signatures folded
+/// (TypeScript's alone, sorted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub rows: Vec<NodeRow>,
     /// One for each row but the Module's, in order.
     pub containment: Vec<Containment>,
+    /// The definitions' parameters, fields and enum variants, in the order
+    /// pass 2 writes them.
+    pub members: Vec<Member>,
+    /// Their type facts and declared types, in the order pass 2 queues
+    /// them; the file's IMPORTS entries are the fold's (`rows`).
+    pub pending: Pending,
     pub locations: HashMap<Span, Location>,
     pub extras: Extras,
     pub classes: Vec<parents::ClassParents>,
@@ -1314,7 +1342,7 @@ pub fn extract<'r>(
     root: Node<'_>,
     source: &'r [u8],
     grammar: Grammar,
-    path: &str,
+    path: &'r str,
     module_qn: &'r str,
     rules: &'r WalkRules<'r>,
     names: Names<'r>,
@@ -1327,6 +1355,7 @@ pub fn extract<'r>(
     let module = props::module(path, docs::module_docstring(root, source), interface);
     let mut file = File {
         root,
+        path,
         module_qn,
         reader: Reader {
             grammar,
@@ -1343,6 +1372,9 @@ pub fn extract<'r>(
         classes: Vec::new(),
         class_marks: Vec::new(),
         containment: Vec::new(),
+        groups: rules.groups,
+        members: Vec::new(),
+        pending: Pending::default(),
     };
     let captures = Captures::of(root, grammar);
     let folded = if grammar.is_typescript() {
@@ -1363,6 +1395,14 @@ pub fn extract<'r>(
         let properties = props::declaration(*class, &identity.name, &file.reader);
         let containment = Containment::of(enclosing_parent(&file, *class, &name));
         file.push(NodeRow::new(kind.label(), &name, properties), containment);
+        let declared = facts::declaration(
+            *class,
+            kind,
+            grammar.is_typescript(),
+            (source, &file.reader.siblings),
+            file.groups,
+        );
+        file.declare(kind, &name, declared);
         parents::record(&mut file, *class, &name, kind);
         file.class_marks.push(file.names.registrations.len());
         members(
@@ -1385,6 +1425,8 @@ pub fn extract<'r>(
     Extracted {
         rows: file.rows,
         containment: file.containment,
+        members: file.members,
+        pending: file.pending,
         locations: file.locations,
         extras,
         classes: file.classes,
@@ -1439,6 +1481,8 @@ pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, ide
         NodeRow::new(Kind::Function.label(), &name, properties),
         containment,
     );
+    let declared = facts::callable(node, file.reader.source, file.groups);
+    file.declare(Kind::Function, &name, declared);
 }
 
 /// The captures that start and end inside `body`. The captures are sorted
@@ -1496,6 +1540,8 @@ fn members<'t>(
             NodeRow::new(Kind::Method.label(), &name, properties),
             container,
         );
+        let declared = facts::callable(*member, source, file.groups);
+        file.declare(Kind::Method, &name, declared);
         file.locate(*member, Kind::Method, &name);
     }
 }

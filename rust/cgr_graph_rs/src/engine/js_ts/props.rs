@@ -136,7 +136,7 @@ const SIGNATURES: [&str; 3] = [
 ];
 /// The parameters a type annotation and a pattern wrap
 /// (`_JS_TS_WRAPPED`, `_TS_TYPED`).
-const WRAPPED_PARAMETERS: [&str; 2] = [sx::REQUIRED_PARAMETER, sx::OPTIONAL_PARAMETER];
+pub(super) const WRAPPED_PARAMETERS: [&str; 2] = [sx::REQUIRED_PARAMETER, sx::OPTIONAL_PARAMETER];
 
 /// The full highlights query text Python compiles for `grammar`
 /// (`_highlights_source`).
@@ -501,7 +501,7 @@ fn positional_params(node: Node<'_>, source: &[u8]) -> Option<Vec<String>> {
 
 /// `_annotation_text`: a node's stripped text, past a type annotation's
 /// colon.
-fn annotation_text(node: Option<Node<'_>>, source: &[u8]) -> String {
+pub(super) fn annotation_text(node: Option<Node<'_>>, source: &[u8]) -> String {
     let Some(node) = node else {
         return String::new();
     };

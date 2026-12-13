@@ -10,6 +10,7 @@ use std::fs;
 use super::{fold, Folded, Inputs};
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::js_ts::bases::{Other, Others};
+use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::js_ts::tables::ExportKind;
 use crate::engine::js_ts::{index_lines, LiveTrees, WalkRules};
@@ -92,6 +93,16 @@ pub(crate) fn folded(
     held: Vec<(Held, Option<Label>)>,
     others: Vec<Other>,
 ) -> (ProjectIndex, Vec<Folded>) {
+    folded_with(name, files, (held, others), Groups::default())
+}
+
+/// `folded`, its definitions' members read for `groups`.
+pub(crate) fn folded_with(
+    name: &str,
+    files: &[(&str, &str)],
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    groups: Groups,
+) -> (ProjectIndex, Vec<Folded>) {
     let scratch = Scratch::new(name);
     let naming = naming();
     let claims = claimed(&scratch, files);
@@ -107,6 +118,7 @@ pub(crate) fn folded(
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        groups,
     };
     let prepared = Engine::new(1)
         .unwrap()
@@ -393,6 +405,7 @@ fn a_run_keeps_no_more_trees_alive_than_its_workers() {
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        groups: Default::default(),
     };
     let live = LiveTrees::default();
 
