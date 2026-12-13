@@ -841,7 +841,12 @@ def test_a_reused_updater_relearns_a_renamed_module_under_jedi(
     # renamed file loses its declared location.
     pytest.importorskip("jedi")
     from codebase_rag.config import settings
+    from codebase_rag.parsers.py_frontend import frontend as py_fe
 
+    # Cold typeshed inference under loaded CI workers can exceed the 10s
+    # default budget and degrade to heuristics; budget degradation is not
+    # what this test exercises.
+    monkeypatch.setattr(py_fe, "_FILE_BUDGET_SECONDS", 60.0)
     monkeypatch.setattr(settings, "PYTHON_FRONTEND", cs.PythonFrontend.JEDI)
     root = temp_repo / "proj"
     _materialise(
@@ -864,6 +869,18 @@ def test_a_reused_updater_relearns_a_renamed_module_under_jedi(
         {"core.py": JEDI_CORE, "main.py": JEDI_MAIN.format(module="core")},
         cs.SupportedLanguage.PYTHON,
     )
+
+
+def test_jedi_cache_directory_is_isolated_under_session_temp(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    # Each pytest process (including xdist workers and nested pytest
+    # subprocesses) must keep Jedi's parso pickle cache under its own temp
+    # root so concurrent workers never race non-atomic writes in ~/.cache/jedi.
+    jedi = pytest.importorskip("jedi")
+    cache_dir = Path(jedi.settings.cache_directory).resolve()
+    basetemp = tmp_path_factory.getbasetemp().resolve()
+    assert cache_dir.is_relative_to(basetemp)
 
 
 # Two resolver indexes are derived from module_qn_to_file_path and rebuilt
