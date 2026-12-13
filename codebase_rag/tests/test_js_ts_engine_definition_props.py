@@ -27,10 +27,12 @@ them. No later pass writes again on a node the engine reads
 
 The imports pass is held too: the engine reads each import statement, each
 `require`, each `export ... from`, each side-effect `require` or `import()`
-and each CommonJS destructuring, hands their specifiers to Python's import
-processor to resolve, and builds the module's tables from the answers; each
-is compared with what `parse_imports` and `_ingest_missing_import_patterns`
-left. Each class's bases are held to what the class pass named them.
+and each CommonJS destructuring, resolves their specifiers by its own module
+resolution (`engine::js_ts::resolve`, held to Python's resolver answer for
+answer by `test_js_ts_engine_resolution.py`), and builds the module's tables
+from the answers; each is compared with what `parse_imports` and
+`_ingest_missing_import_patterns` left. Each class's bases are held to what
+the class pass named them.
 
 The repository is indexed under the preview, so the engine reads every file
 through its fold (`js_ts_engine.js_ts_index`), beside pass 2: the module
@@ -395,9 +397,6 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
     },
     **{name: dict(files) for name, files in JS_SECTION_FIXTURES.items()},
 }
-# The `index.txt` kinds module resolution's inputs fill, which Python
-# writes until resolution moves to the engine.
-_RESOLUTION_KINDS = frozenset({cs.HandoffKind.JS_PACKAGE, cs.HandoffKind.JS_TSCONFIG})
 
 
 def _typed(value: PropertyValue) -> tuple[str, PropertyValue]:
@@ -974,8 +973,8 @@ def _named(parents: Sequence[JsTsParentRef], names: Sequence[str]) -> _Resolved:
 
 
 def _import_differences(read: Read) -> list[str]:
-    """Each module's import tables, the engine's (its read, resolved through
-    Python's import processor) against what Python's imports pass left."""
+    """Each module's import tables, the engine's (its read, resolved by its
+    own module resolution) against what Python's imports pass left."""
     differences: list[str] = []
     for module_qn, file in read.modules():
         python = read.imports.get(module_qn)
@@ -1137,9 +1136,8 @@ def _fold_table_differences(read: Read) -> list[str]:
     )
 
 
-# The kinds of `index.txt` line that hold JS/TS's facts alone; the workspace
-# packages and tsconfig rules are module resolution's inputs, which Python
-# reads until resolution moves to the engine.
+# The kinds of `index.txt` line that hold JS/TS's facts alone, module
+# resolution's workspace packages and tsconfig rules among them.
 _JS_TS_ONLY_KINDS = frozenset(
     {
         cs.HandoffKind.JS_EXPORT,
@@ -1147,6 +1145,8 @@ _JS_TS_ONLY_KINDS = frozenset(
         cs.HandoffKind.JS_DEFAULT_EXPORT,
         cs.HandoffKind.JS_COMMONJS_EXPORT,
         cs.HandoffKind.TS_OVERLOAD,
+        cs.HandoffKind.JS_PACKAGE,
+        cs.HandoffKind.JS_TSCONFIG,
     }
 )
 
@@ -1341,9 +1341,7 @@ class TestTheFoldIsPythons:
         }
 
         assert kinds >= {
-            str(kind)
-            for kind in cs.HandoffKind
-            if kind.startswith(("js_", "ts_")) and kind not in _RESOLUTION_KINDS
+            str(kind) for kind in cs.HandoffKind if kind.startswith(("js_", "ts_"))
         } | {"module", "definition", "simple_name", "imports", "inherits"}
         _assert_same(read)
 
@@ -1634,8 +1632,9 @@ class TestThePreviewReadsBesidePass2:
     ) -> None:
         # `./fmt.js` names no file when pass 2 reads it, only `fmt/index.js`,
         # and the import pass marks it so. A `fmt.js` made before the
-        # engine's read resolves the specifier again must leave the mark,
-        # and what call resolution makes of it, as Python's run left them.
+        # engine's own resolution reads the specifier again must leave the
+        # mark, and what call resolution makes of it, as Python's run left
+        # them.
         repo = _repo(
             tmp_path / "repo",
             {
