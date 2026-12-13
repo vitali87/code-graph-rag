@@ -872,15 +872,15 @@ def test_a_reused_updater_relearns_a_renamed_module_under_jedi(
 
 
 def test_jedi_cache_directory_is_isolated_under_session_temp(
-    tmp_path_factory: pytest.TempPathFactory,
+    tmp_path: Path,
 ) -> None:
     # Each pytest process (including xdist workers and nested pytest
     # subprocesses) must keep Jedi's parso pickle cache under its own temp
     # root so concurrent workers never race non-atomic writes in ~/.cache/jedi.
     jedi = pytest.importorskip("jedi")
     cache_dir = Path(jedi.settings.cache_directory).resolve()
-    basetemp = tmp_path_factory.getbasetemp().resolve()
-    assert cache_dir.is_relative_to(basetemp)
+    session_tmp = tmp_path.resolve().parent
+    assert cache_dir.is_relative_to(session_tmp)
 
 
 # Two resolver indexes are derived from module_qn_to_file_path and rebuilt
