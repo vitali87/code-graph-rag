@@ -5,6 +5,7 @@
 //! two on every JS/TS source the tests write.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use tree_sitter::Node;
 
@@ -17,6 +18,13 @@ use crate::engine::merge::Label;
 use crate::trees::tests::rules;
 
 const MODULE_QN: &str = "proj.m";
+/// How many type parameters a generated function declares, and how many
+/// times its return type names the last: a lookup of each use among them
+/// one by one takes their product, minutes on a debug build.
+const MANY: usize = 50_000;
+/// What reading one large generated declaration may take on a debug build,
+/// far past what it takes.
+const BUDGET: Duration = Duration::from_secs(10);
 const PATH: &str = "m.ts";
 const ALL: Groups = Groups {
     parameters: true,
@@ -627,4 +635,28 @@ fn the_names_are_each_listed_once() {
     let names: BTreeSet<&str> = NAMES.iter().map(|(name, _)| *name).collect();
 
     assert_eq!(names.len(), NAMES.len());
+}
+
+#[test]
+fn each_use_of_one_of_many_type_parameters_is_found_by_its_name() {
+    let params: Vec<String> = (0..MANY).map(|k| format!("T{k}")).collect();
+    let last = &params[MANY - 1];
+    let uses = vec![last.as_str(); MANY].join(", ");
+    let source = format!("function f<{}>(): [{uses}] {{}}\n", params.join(", "));
+
+    let started = Instant::now();
+    let facts = first_of(
+        Grammar::TypeScript,
+        &source,
+        "function_declaration",
+        |node| type_facts(node, source.as_bytes()),
+    )
+    .unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+    let masked = facts.return_span.unwrap().text;
+    // Every use is blanked: what is left is the colon, brackets and commas.
+    assert!(!masked.contains('T'));
+    assert_eq!(masked.matches(',').count(), MANY - 1);
 }

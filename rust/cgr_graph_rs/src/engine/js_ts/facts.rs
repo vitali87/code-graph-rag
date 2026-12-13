@@ -31,13 +31,13 @@
 //! make. `codebase_rag/tests/test_js_ts_engine_definition_facts.py` holds
 //! every one to what Python queues and writes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use tree_sitter::Node;
 
 use super::docs::{self, SiblingIndex};
-use super::extract::{holds, Kind};
+use super::extract::Kind;
 use super::imports::{ImportSite, Imports};
 use super::props::{annotation_text, WRAPPED_PARAMETERS};
 use super::syntax as sx;
@@ -319,8 +319,10 @@ fn span(node: Node<'_>, source: &[u8]) -> Option<Span> {
 }
 
 /// The type parameters a node's children see, shared down the walk until
-/// one of them declares more.
-type Shadowed = Rc<Vec<String>>;
+/// one of them declares more, and asked by name as Python's frozenset is:
+/// a declaration of many type parameters used many times costs the
+/// product of the two when each use is held to each name in turn.
+type Shadowed = Rc<HashSet<String>>;
 
 /// `_mask_annotation_ast` for a JS/TS annotation: its bytes with each name
 /// that declares something blanked in place, decoded as Python decodes them.
@@ -351,11 +353,15 @@ pub fn masked(node: Node<'_>, source: &[u8]) -> String {
                 declared.push(target.id());
             }
         }
+        let scope = child_scope(current, &shadowed, source);
         for child in named_children(current) {
             if declared.contains(&child.id()) {
                 continue;
             }
-            let seen = child_shadowed(current, child, &shadowed, source);
+            let seen = match &scope {
+                Some(scope) if scope.holds(child) => Rc::clone(&scope.names),
+                _ => Rc::clone(&shadowed),
+            };
             stack.push((child, seen));
         }
     }
@@ -391,7 +397,7 @@ fn stripped(node: Option<Node<'_>>, source: &[u8]) -> String {
 
 /// `_is_shadowed_type_ref`: a use of a type parameter in scope, not the
 /// member part of a qualified name.
-fn is_shadowed(node: Node<'_>, shadowed: &[String], source: &[u8]) -> bool {
+fn is_shadowed(node: Node<'_>, shadowed: &HashSet<String>, source: &[u8]) -> bool {
     if shadowed.is_empty() || !matches!(node.kind(), sx::TYPE_IDENTIFIER | sx::IDENTIFIER) {
         return false;
     }
@@ -431,8 +437,8 @@ fn list_names(list: Option<Node<'_>>, source: &[u8]) -> Vec<String> {
 /// `node` declares. A JS/TS declaration holds them in its `type_parameters`
 /// field alone: no JS/TS grammar has the `type_parameter_list` Python looks
 /// for among the children otherwise.
-fn enclosing_type_params(node: Node<'_>, source: &[u8]) -> Vec<String> {
-    let mut names = Vec::new();
+fn enclosing_type_params(node: Node<'_>, source: &[u8]) -> HashSet<String> {
+    let mut names = HashSet::new();
     let mut current = node.parent();
     while let Some(ancestor) = current {
         names.extend(list_names(
@@ -468,46 +474,72 @@ fn infer_names(node: Option<Node<'_>>, source: &[u8]) -> Vec<String> {
     names
 }
 
-/// `_child_shadowed_names`: what `child` of `current` sees in scope, more
-/// than `current` where `current` declares type parameters, a mapped
-/// type's key or a conditional type's `infer` names for it.
-fn child_shadowed(
-    current: Node<'_>,
-    child: Node<'_>,
-    shadowed: &Shadowed,
-    source: &[u8],
-) -> Shadowed {
-    let extra = match current.kind() {
-        kind if SCOPED_TYPE_PARAMETERS.contains(&kind) => list_names(
-            current.child_by_field_name(sx::FIELD_TYPE_PARAMETERS),
-            source,
+/// What `current` declares for its children to see besides `shadowed`
+/// (`_child_shadowed_names`): `names`, seen by all of them but one
+/// (`except`), or by one alone (`only`).
+struct Scope {
+    names: Shadowed,
+    only: Option<usize>,
+    except: Option<usize>,
+}
+
+impl Scope {
+    /// Whether `child` sees the names.
+    fn holds(&self, child: Node<'_>) -> bool {
+        self.only.is_none_or(|only| only == child.id()) && self.except != Some(child.id())
+    }
+}
+
+/// `_child_shadowed_names` for every child of `current` at once: the type
+/// parameters a function type or signature declares, for each child; a
+/// mapped type's key, for each child of an index signature but the mapped
+/// clause, and for the clause's `as` alias; a conditional type's `infer`
+/// names, for its true branch. None where `current` declares none, as its
+/// children then see what it does.
+fn child_scope(current: Node<'_>, shadowed: &Shadowed, source: &[u8]) -> Option<Scope> {
+    let named =
+        |node: Option<Node<'_>>| Some(stripped(node, source)).filter(|name| !name.is_empty());
+    let (extra, only, except) = match current.kind() {
+        kind if SCOPED_TYPE_PARAMETERS.contains(&kind) => (
+            list_names(
+                current.child_by_field_name(sx::FIELD_TYPE_PARAMETERS),
+                source,
+            ),
+            None,
+            None,
         ),
-        sx::INDEX_SIGNATURE => named_children(current)
-            .into_iter()
-            .find(|found| found.kind() == sx::MAPPED_TYPE_CLAUSE)
-            .filter(|mapped| mapped.id() != child.id())
-            .map(|mapped| stripped(mapped.child_by_field_name(sx::FIELD_NAME), source))
-            .filter(|name| !name.is_empty())
-            .into_iter()
-            .collect(),
-        sx::MAPPED_TYPE_CLAUSE if holds(current, sx::FIELD_ALIAS, child) => Some(stripped(
-            current.child_by_field_name(sx::FIELD_NAME),
-            source,
-        ))
-        .filter(|name| !name.is_empty())
-        .into_iter()
-        .collect(),
-        sx::CONDITIONAL_TYPE if holds(current, sx::FIELD_CONSEQUENCE, child) => {
-            infer_names(current.child_by_field_name(sx::FIELD_RIGHT), source)
+        sx::INDEX_SIGNATURE => {
+            let mapped = named_children(current)
+                .into_iter()
+                .find(|found| found.kind() == sx::MAPPED_TYPE_CLAUSE)?;
+            let name = named(mapped.child_by_field_name(sx::FIELD_NAME))?;
+            (vec![name], None, Some(mapped.id()))
         }
-        _ => Vec::new(),
+        sx::MAPPED_TYPE_CLAUSE => {
+            let alias = current.child_by_field_name(sx::FIELD_ALIAS)?;
+            let name = named(current.child_by_field_name(sx::FIELD_NAME))?;
+            (vec![name], Some(alias.id()), None)
+        }
+        sx::CONDITIONAL_TYPE => {
+            let consequence = current.child_by_field_name(sx::FIELD_CONSEQUENCE)?;
+            (
+                infer_names(current.child_by_field_name(sx::FIELD_RIGHT), source),
+                Some(consequence.id()),
+                None,
+            )
+        }
+        _ => return None,
     };
     if extra.is_empty() {
-        return Rc::clone(shadowed);
+        return None;
     }
-    let mut seen = shadowed.as_ref().clone();
-    seen.extend(extra);
-    Rc::new(seen)
+    let mut names = shadowed.as_ref().clone();
+    names.extend(extra);
+    Some(Scope {
+        names: Rc::new(names),
+        only,
+        except,
+    })
 }
 
 // ------------------------------------------------------------ parameters
