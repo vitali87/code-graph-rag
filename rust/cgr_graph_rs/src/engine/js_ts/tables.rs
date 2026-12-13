@@ -20,7 +20,7 @@
 //! `Symbol(...)` or `Symbol.for(...)` (`_collect_symbol_declarator`,
 //! `_collect_symbol_pair` in `call_processor.py`), outside every function.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use tree_sitter::Node;
 
@@ -110,10 +110,25 @@ pub struct Export {
 /// A name's entry, in the order first set, a later one replacing it.
 pub type Exports = Vec<(String, Export)>;
 
-fn set(table: &mut Exports, name: &str, export: Export) {
-    match table.iter_mut().find(|(held, _)| held == name) {
-        Some(entry) => entry.1 = export,
-        None => table.push((name.to_owned(), export)),
+/// `Exports` as it is filled, each name's place found by the name: a scan
+/// of the entries per name costs a module of many exports the square of
+/// their number.
+#[derive(Default)]
+struct Table {
+    entries: Exports,
+    places: HashMap<String, usize>,
+}
+
+impl Table {
+    /// The name's entry set to `export`, in its first place.
+    fn set(&mut self, name: &str, export: Export) {
+        match self.places.get(name) {
+            Some(&at) => self.entries[at].1 = export,
+            None => {
+                self.places.insert(name.to_owned(), self.entries.len());
+                self.entries.push((name.to_owned(), export));
+            }
+        }
     }
 }
 
@@ -346,7 +361,7 @@ pub fn export_table<'r>(
     resolve: impl Fn(&Request) -> &'r Target,
 ) -> Exports {
     let own = |name: &str| format!("{module_qn}{DOT}{name}");
-    let mut table = Exports::new();
+    let mut table = Table::default();
     for statement in statements {
         let source_module = statement
             .request
@@ -359,69 +374,30 @@ pub fn export_table<'r>(
                 target,
                 kind: ExportKind::Namespace,
             };
-            set(&mut table, namespace, export);
+            table.set(namespace, export);
         }
-        let mut exported = Exports::new();
-        if let Some(local) = &statement.default_local {
-            let export = Export {
-                target: own(local),
-                kind: ExportKind::Local,
-            };
-            set(&mut exported, DEFAULT, export);
-        }
-        let earlier = (statement.reexport && source_module.is_none())
-            .then(|| mapping_before(module_qn, steps, statement.start, &resolve));
-        for (local, name) in &statement.specifiers {
-            if !statement.reexport {
-                let export = Export {
-                    target: own(local),
-                    kind: ExportKind::Local,
-                };
-                set(&mut exported, name, export);
-                continue;
-            }
-            let target = match (&earlier, source_module) {
-                (Some(earlier), _) => earlier
-                    .iter()
-                    .find(|(bound, _)| bound == name)
-                    .map(|(_, target)| target.clone()),
-                (None, Some(source)) => statement
-                    .specifiers
-                    .iter()
-                    .rev()
-                    .find(|(_, exported)| exported == name)
-                    .map(|(original, _)| format!("{source}{DOT}{original}")),
-                (None, None) => None,
-            };
-            if let Some(target) = target {
-                let export = Export {
-                    target,
-                    kind: ExportKind::Reexport,
-                };
-                set(&mut exported, name, export);
-            }
-        }
-        for name in &statement.declared {
-            let export = Export {
-                target: own(name),
-                kind: ExportKind::Local,
-            };
-            set(&mut exported, name, export);
-        }
-        for (name, export) in exported {
-            set(&mut table, &name, export);
+        for (name, export) in
+            statement_exports(module_qn, steps, statement, source_module, &resolve)
+        {
+            table.set(&name, export);
         }
     }
-    for published in commonjs.into_iter().flatten() {
+    let commonjs = commonjs.unwrap_or_default();
+    // What the map binds each local name to first, read once: a scan per
+    // published import costs a module of many the square of their number.
+    let mut bound: HashMap<&str, &str> = HashMap::new();
+    if commonjs.iter().any(|published| published.imported) {
+        for (local, target) in mapping {
+            bound.entry(local.as_str()).or_insert(target.as_str());
+        }
+    }
+    for published in commonjs {
         let export = if published.imported {
-            let Some((_, target)) = mapping
-                .iter()
-                .find(|(local, _)| *local == published.binding)
-            else {
+            let Some(target) = bound.get(published.binding.as_str()) else {
                 continue;
             };
             Export {
-                target: target.clone(),
+                target: (*target).to_owned(),
                 kind: ExportKind::Reexport,
             }
         } else {
@@ -430,7 +406,86 @@ pub fn export_table<'r>(
                 kind: ExportKind::Local,
             }
         };
-        set(&mut table, &published.name, export);
+        table.set(&published.name, export);
     }
-    table
+    table.entries
+}
+
+/// What one statement publishes (`_record_js_export_bindings`), in order:
+/// a default export's local name, each specifier and each name it declares.
+/// A re-exported specifier is what the import map has just bound its name
+/// to: the source's binding of the last specifier exporting that name, or,
+/// when the source resolves to nothing, what the map bound the name to
+/// before the statement.
+fn statement_exports<'r>(
+    module_qn: &str,
+    steps: &[Step],
+    statement: &ExportStatement,
+    source_module: Option<&str>,
+    resolve: &impl Fn(&Request) -> &'r Target,
+) -> Exports {
+    let own = |name: &str| format!("{module_qn}{DOT}{name}");
+    let mut exported = Table::default();
+    if let Some(local) = &statement.default_local {
+        let export = Export {
+            target: own(local),
+            kind: ExportKind::Local,
+        };
+        exported.set(DEFAULT, export);
+    }
+    let reexported = statement
+        .reexport
+        .then(|| reexport_targets(module_qn, steps, statement, source_module, resolve));
+    for (local, name) in &statement.specifiers {
+        let export = match &reexported {
+            None => Export {
+                target: own(local),
+                kind: ExportKind::Local,
+            },
+            Some(targets) => {
+                let Some(target) = targets.get(name.as_str()) else {
+                    continue;
+                };
+                Export {
+                    target: target.clone(),
+                    kind: ExportKind::Reexport,
+                }
+            }
+        };
+        exported.set(name, export);
+    }
+    for name in &statement.declared {
+        let export = Export {
+            target: own(name),
+            kind: ExportKind::Local,
+        };
+        exported.set(name, export);
+    }
+    exported.entries
+}
+
+/// Each name a re-export statement publishes with its target, read once
+/// for the statement: a search of its specifiers or the earlier map per
+/// name costs a statement of many names the square of their number.
+fn reexport_targets<'r>(
+    module_qn: &str,
+    steps: &[Step],
+    statement: &ExportStatement,
+    source_module: Option<&str>,
+    resolve: &impl Fn(&Request) -> &'r Target,
+) -> HashMap<String, String> {
+    let mut targets = HashMap::new();
+    let Some(source) = source_module else {
+        // The first binding of each name the map held before the statement.
+        for (bound, target) in mapping_before(module_qn, steps, statement.start, resolve) {
+            targets.entry(bound).or_insert(target);
+        }
+        return targets;
+    };
+    // The last specifier exporting each name: the import map's binding of
+    // it once the statement is applied.
+    for (original, exported) in &statement.specifiers {
+        targets.insert(exported.clone(), format!("{source}{DOT}{original}"));
+    }
+    targets
 }

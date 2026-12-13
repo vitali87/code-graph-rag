@@ -248,13 +248,31 @@ fn named_value(value: Option<Node<'_>>) -> Option<Node<'_>> {
     value.filter(|value| kind_in(*value, &NAME_TYPES))
 }
 
-/// A name's value in an exports object, None when it names no binding.
-type Names<'t> = Vec<(String, Option<Node<'t>>)>;
+/// An exports object's names in the order first set, each with its value,
+/// None when it names no binding, a later value replacing an earlier one in
+/// place, as Python's dict keeps them. Each name's place is found by the
+/// name: a scan of the entries per name costs an object of many names the
+/// square of their number.
+#[derive(Default)]
+struct Names<'t> {
+    entries: Vec<(String, Option<Node<'t>>)>,
+    places: HashMap<String, usize>,
+}
 
-fn set<'t>(names: &mut Names<'t>, name: String, value: Option<Node<'t>>) {
-    match names.iter_mut().find(|(held, _)| *held == name) {
-        Some(entry) => entry.1 = value,
-        None => names.push((name, value)),
+impl<'t> Names<'t> {
+    fn set(&mut self, name: String, value: Option<Node<'t>>) {
+        match self.places.get(&name) {
+            Some(&at) => self.entries[at].1 = value,
+            None => {
+                self.places.insert(name.clone(), self.entries.len());
+                self.entries.push((name, value));
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.places.clear();
     }
 }
 
@@ -262,7 +280,7 @@ fn set<'t>(names: &mut Names<'t>, name: String, value: Option<Node<'t>>) {
 /// computed key makes it opaque.
 fn object_names<'t>(value: Option<Node<'t>>, source: &[u8]) -> Option<Names<'t>> {
     let value = value.filter(|value| value.kind() == sx::OBJECT)?;
-    let mut names = Names::new();
+    let mut names = Names::default();
     for child in named_children(value) {
         let (name, held) = match child.kind() {
             sx::SHORTHAND_PROPERTY_IDENTIFIER => (Some(text(child, source)), Some(child)),
@@ -277,7 +295,7 @@ fn object_names<'t>(value: Option<Node<'t>>, source: &[u8]) -> Option<Names<'t>>
             ),
             _ => return None,
         };
-        set(&mut names, name?, held);
+        names.set(name?, held);
     }
     Some(names)
 }
@@ -1000,7 +1018,7 @@ impl<'m, 't> Exports<'m, 't> {
     fn new(module: &'m Module<'t>) -> Self {
         Exports {
             module,
-            objects: vec![Names::new()],
+            objects: vec![Names::default()],
             module_ref: 0,
             exports_ref: 0,
         }
@@ -1066,7 +1084,7 @@ impl<'m, 't> Exports<'m, 't> {
             match object_names(unwrapped(Some(*argument)), source) {
                 None => self.objects[owner].clear(),
                 Some(names) => {
-                    for (name, value) in names {
+                    for (name, value) in names.entries {
                         self.set(owner, Some(name), value);
                     }
                 }
@@ -1099,7 +1117,7 @@ impl<'m, 't> Exports<'m, 't> {
 
     fn set(&mut self, owner: usize, name: Option<String>, value: Option<Node<'t>>) {
         if let Some(name) = name {
-            set(&mut self.objects[owner], name, value);
+            self.objects[owner].set(name, value);
         }
     }
 }
@@ -1131,6 +1149,7 @@ pub fn published(root: Node<'_>, source: &[u8]) -> Option<Vec<Published>> {
         exports.apply(publication);
     }
     let published = exports.objects[exports.module_ref]
+        .entries
         .iter()
         .filter_map(|(name, value)| {
             let (binding, imported) = module.resolve((*value)?)?;

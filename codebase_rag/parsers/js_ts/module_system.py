@@ -25,6 +25,7 @@ from .utils import get_js_ts_language_obj
 if TYPE_CHECKING:
     from ...services import IngestorProtocol
     from ...types_defs import (
+        FunctionLocation,
         FunctionLocations,
         FunctionRegistryTrieProtocol,
         LanguageQueries,
@@ -42,6 +43,23 @@ def _es6_declaration_name(export_function: ASTNode | None) -> str | None:
     if not name_node or not name_node.text:
         return None
     return safe_decode_text(name_node)
+
+
+def _direct_export_entry(export_function: ASTNode) -> tuple[ASTNode, bool] | None:
+    # A function is the export itself; a call exports what an invoked
+    # function or arrow returns, and runs it at load.
+    if export_function.type != cs.TS_CALL_EXPRESSION:
+        return export_function, False
+    callee: ASTNode | None = export_function.child_by_field_name(cs.FIELD_FUNCTION)
+    while callee is not None and callee.type == cs.TS_PARENTHESIZED_EXPRESSION:
+        callee = callee.named_children[0] if callee.named_children else None
+    if callee is None or callee.type not in (
+        cs.TS_FUNCTION_EXPRESSION,
+        cs.TS_ARROW_FUNCTION,
+    ):
+        # Any other call expression is not a function export.
+        return None
+    return callee, True
 
 
 def _default_alias_spec(statement: ASTNode) -> ASTNode | None:
@@ -381,6 +399,20 @@ class JsTsModuleSystemMixin:
         # anonymous flush, resolving each node's qn by its own SOURCE SPAN so
         # a name collision or refused registration can never point the edge
         # or the alias map at an unrelated namesake.
+        pending = self._direct_module_export_nodes(root_node, language_obj)
+        for export_function, invoked in pending:
+            if not invoked:
+                self._register_direct_export_function(
+                    export_function, module_qn, language
+                )
+        return pending
+
+    def _direct_module_export_nodes(
+        self, root_node: ASTNode, language_obj: Language
+    ) -> list[tuple[ASTNode, bool]]:
+        # Each load-time `module.exports = <function>` in order, with whether
+        # it is invoked on the spot; nothing is registered, so a reader
+        # beside the run (the hand-off's) can ask too.
         pending: list[tuple[ASTNode, bool]] = []
         try:
             cursor = QueryCursor(
@@ -403,32 +435,17 @@ class JsTsModuleSystemMixin:
                 # Assigned when the enclosing function runs, not at module
                 # load: neither a load-time call nor the module's export.
                 continue
-            entry = self._pending_direct_export_entry(
-                export_function, module_qn, language
-            )
+            entry = _direct_export_entry(export_function)
             if entry is not None:
                 pending.append(entry)
         return pending
 
-    def _pending_direct_export_entry(
+    def _register_direct_export_function(
         self,
         export_function: ASTNode,
         module_qn: str,
         language: cs.SupportedLanguage,
-    ) -> tuple[ASTNode, bool] | None:
-        if export_function.type == cs.TS_CALL_EXPRESSION:
-            callee: ASTNode | None = export_function.child_by_field_name(
-                cs.FIELD_FUNCTION
-            )
-            while callee is not None and callee.type == cs.TS_PARENTHESIZED_EXPRESSION:
-                callee = callee.named_children[0] if callee.named_children else None
-            if callee is None or callee.type not in (
-                cs.TS_FUNCTION_EXPRESSION,
-                cs.TS_ARROW_FUNCTION,
-            ):
-                # Any other call expression is not a function export.
-                return None
-            return callee, True
+    ) -> None:
         # The function IS the export: register it (own name, or its position
         # when anonymous) marked exported. A refusal (span already claimed by
         # the node's earlier registration) is fine: finalisation reads the
@@ -445,20 +462,49 @@ class JsTsModuleSystemMixin:
             cs.JS_EXPORT_TYPE_COMMONJS_MODULE,
             language,
         )
-        return export_function, False
+
+    def _registered_span_location(
+        self, module_qn: str, node: ASTNode
+    ) -> FunctionLocation | None:
+        # An unregistered span means the node was refused everywhere; a
+        # registry without its qn holds a STALE claim from before a
+        # watch-mode removal purged it. Either names nothing.
+        loc = self.function_locations.get(function_span_key(module_qn, node))
+        if loc is None or loc.qualified_name not in self.function_registry:
+            return None
+        return loc
+
+    def commonjs_direct_export_target(
+        self,
+        root_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+    ) -> str | None:
+        """The function the module's last direct `module.exports = function`
+        exports, as `_finalise_direct_module_exports` records it, read
+        without registering or writing anything: an incremental run's
+        hand-off asks it of a module the run did not parse."""
+        language_obj = get_js_ts_language_obj(language, queries)
+        if not language_obj:
+            return None
+        target = None
+        for node, invoked in self._direct_module_export_nodes(root_node, language_obj):
+            loc = self._registered_span_location(module_qn, node)
+            if not invoked and loc is not None:
+                target = loc.qualified_name
+        return target
 
     def _finalise_direct_module_exports(
         self, module_qn: str, pending: list[tuple[ASTNode, bool]]
     ) -> None:
         # Runs AFTER the deferred anonymous flush: every function node's
-        # minted qn is now in the span registry. An unregistered span means
-        # the node was refused everywhere; emit nothing rather than guess.
+        # minted qn is now in the span registry. A node naming nothing
+        # emits nothing rather than guess: writing anything would resurrect
+        # a sparse node for a function that no longer exists.
         for node, invoked in pending:
-            loc = self.function_locations.get(function_span_key(module_qn, node))
-            if loc is None or loc.qualified_name not in self.function_registry:
-                # No claim, or a STALE claim from before a watch-mode removal
-                # purged the registry: writing anything would resurrect a
-                # sparse node for a function that no longer exists.
+            loc = self._registered_span_location(module_qn, node)
+            if loc is None:
                 continue
             if invoked:
                 self.ingestor.ensure_relationship_batch(
@@ -492,13 +538,15 @@ class JsTsModuleSystemMixin:
         also calls it for each unchanged module a re-parsed file imports from,
         since it parses only the changed files.
         """
-        target = self._esm_default_export_target(root_node, module_qn)
+        target = self.esm_default_export_target(root_node, module_qn)
         if target is not None:
             self.import_processor.esm_default_exports[module_qn] = target
 
-    def _esm_default_export_target(
+    def esm_default_export_target(
         self, root_node: ASTNode, module_qn: str
     ) -> str | None:
+        """What `record_esm_default_export` records, read without recording
+        it."""
         for statement in root_node.named_children:
             if statement.type != cs.TS_EXPORT_STATEMENT:
                 continue

@@ -23,7 +23,7 @@
 //! the name another pass already gave a function's span skips it, and the
 //! first claim of a span holds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
 
@@ -142,8 +142,14 @@ pub struct PrototypeLink {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Extras {
     /// The definition a direct `module.exports = function ...` exports
-    /// (`commonjs_direct_exports`).
+    /// (`commonjs_direct_exports`): the last one's.
     pub direct_export: Option<String>,
+    /// Each definition a direct export marked exported at the end of the
+    /// file that was registered not exported. Pass 2 marks such a
+    /// definition its module's own as it registers it
+    /// (`mark_js_ts_module_private`), and the end of the file, which
+    /// rewrites its row, leaves that mark: the rows no longer say it.
+    pub registered_unexported: HashSet<String>,
     /// What an invoked direct export calls when the module loads: the
     /// label and name of each (the Module's CALLS rows).
     pub load_calls: Vec<(&'static str, String)>,
@@ -723,10 +729,35 @@ fn finalise_direct_exports<'t>(
             exported.push(landed);
         }
     }
+    extras.registered_unexported = unexported(&file.rows, &exported);
     mark_exported(&mut file.rows, &exported);
     if let Some((_, qualified_name)) = exported.pop() {
         extras.direct_export = Some(qualified_name);
     }
+}
+
+/// The qualified names of `exported` whose last row says it is not
+/// exported, before `mark_exported` says it is.
+fn unexported(rows: &[NodeRow], exported: &[(&'static str, String)]) -> HashSet<String> {
+    let wanted: HashSet<(&str, &str)> = exported
+        .iter()
+        .map(|(label, qualified_name)| (*label, qualified_name.as_str()))
+        .collect();
+    let mut last = HashMap::new();
+    for row in rows {
+        let key = (row.label, row.qualified_name.as_str());
+        if wanted.contains(&key) {
+            last.insert(key, row);
+        }
+    }
+    last.into_values()
+        .filter(|row| {
+            row.properties
+                .iter()
+                .any(|(key, value)| *key == IS_EXPORTED && *value == Value::Bool(false))
+        })
+        .map(|row| row.qualified_name.clone())
+        .collect()
 }
 
 /// The last row of each `(label, qualified name)` of `exported` marked

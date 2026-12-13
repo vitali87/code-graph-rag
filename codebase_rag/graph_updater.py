@@ -200,6 +200,7 @@ from .types_defs import (
     JsProjectIndex,
     JsTsDefinitionFile,
     JsTsIndexParts,
+    JsTsModuleTables,
     LanguageQueries,
     NodeType,
     PendingExpansionCall,
@@ -11065,6 +11066,7 @@ class GraphUpdater:
             return
         dp = self.factory.definition_processor
         imports = self._project_index_import_state(known_module_paths)
+        js_tables = self._project_index_js_tables(imports)
         write_project_index(
             self.handoff_dir,
             self.repo_path,
@@ -11086,14 +11088,45 @@ class GraphUpdater:
                 ),
                 js=JsProjectIndex(
                     exports=imports.js_export_bindings,
-                    default_exports=imports.esm_default_exports,
-                    commonjs_exports=imports.commonjs_direct_exports,
+                    default_exports=js_tables.default_exports,
+                    commonjs_exports=js_tables.commonjs_exports,
                     packages=imports.js_workspace_packages,
                     tsconfigs=imports.js_tsconfigs,
-                    overloads=dp.folded_overloads,
+                    overloads=js_tables.overloads,
                 ),
             ),
         )
+
+    def _project_index_js_tables(self, imports: ImportProcessor) -> JsTsModuleTables:
+        """Each JS/TS module's default and CommonJS exports and folded
+        overloads, as a fresh index holds them.
+
+        Pass 2 records them as it parses a module. An incremental run parses
+        the files it re-parses only, and of an unchanged module whose imports
+        it restores records the default export alone, so the hand-off reads
+        what a table lacks off the module's tree, as pass 2 reads it, into
+        tables of its own: the run's stay as they are, and so does the graph.
+        Pass 2 folds every TypeScript module it parses, empty or not, so one
+        with an entry there was parsed; a JavaScript module has no such mark
+        and is read again, which finds what pass 2 found.
+        """
+        dp = self.factory.definition_processor
+        tables = JsTsModuleTables(
+            default_exports=dict(imports.esm_default_exports),
+            commonjs_exports=dict(imports.commonjs_direct_exports),
+            overloads=dict(dp.folded_overloads),
+        )
+        if self._is_full_build:
+            return tables
+        for module_qn, path in dp.module_qn_to_file_path.items():
+            language = self._imports_language(path)
+            if language not in cs.JS_TS_LANGUAGES or module_qn in tables.overloads:
+                continue
+            if (entry := self.ast_cache.peek(path)) is not None:
+                dp.recover_js_ts_tables(
+                    entry[0], module_qn, language, self.queries, tables
+                )
+        return tables
 
     def _project_index_import_state(
         self, known_module_paths: dict[str, str]

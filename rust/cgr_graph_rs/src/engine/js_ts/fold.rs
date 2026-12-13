@@ -12,10 +12,12 @@
 //! - **Clashes across files.** A file read on the pool saw its own names
 //!   only (`extract::Names`), and kept every name it asked about. When the
 //!   registry held none of them before the file, its read is pass 2's and
-//!   is replayed into the registry; when it held any, the file is read again
-//!   over the registry as the walk left it, so its names, its export checks
-//!   (`qn in function_registry`, which Python asks of the whole project,
-//!   other languages' names included) and its twins are the project's.
+//!   is replayed into the registry; when it held any, the file is parsed
+//!   again from the bytes the pool read (the pool keeps no tree) and read
+//!   again over the registry as the walk left it, so its names, its export
+//!   checks (`qn in function_registry`, which Python asks of the whole
+//!   project, other languages' names included) and its twins are the
+//!   project's.
 //! - **TypeScript's twins** register as Python's registry registers them
 //!   (`Registry::register_js_ts`).
 //! - **Parents.** Each class's `extends` and `implements` that the module's
@@ -32,15 +34,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use tree_sitter::Tree;
-
 use super::bases::{Deferred, Others, Search, Stage};
 use super::extract::{self, Extracted, Kind, Names, Registration};
 use super::imports::{self, Imports, Request, Step, Target};
 use super::parents::{ClassParents, ParentRef};
 use super::reexports::Tables;
 use super::tables::{self, ExportStatement, Exports, Published};
-use super::{Grammar, WalkRules};
+use super::{Grammar, Parsers, WalkRules};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Held, Label, ProjectIndex, Registry};
@@ -48,7 +48,8 @@ use crate::engine::merge::{Held, Label, ProjectIndex, Registry};
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
 const DOT: char = '.';
 
-/// One JS/TS file the pool read and extracted for the fold.
+/// One JS/TS file the pool read and extracted for the fold: the bytes it
+/// read, not their tree.
 pub struct Read {
     pub walk_index: usize,
     pub path: String,
@@ -57,7 +58,6 @@ pub struct Read {
     pub module_qn: String,
     pub digest: String,
     pub source: Vec<u8>,
-    pub tree: Tree,
     pub steps: Vec<Step>,
     pub exports: Vec<ExportStatement>,
     pub commonjs: Option<Vec<Published>>,
@@ -119,9 +119,10 @@ pub fn fold(
     }
     files.sort_by_key(|file| file.walk_index);
     let mut pending = Pending::default();
+    let mut parsers = Parsers::default();
     let folded: Vec<Folded> = files
         .into_iter()
-        .map(|file| fold_file(&mut index, file, inputs, &mut pending))
+        .map(|file| fold_file(&mut index, file, inputs, &mut pending, &mut parsers))
         .collect();
     deferred_bases(&mut index, &folded, inputs, &pending);
     (index, folded)
@@ -147,6 +148,7 @@ fn fold_file(
     file: Read,
     inputs: &Inputs<'_>,
     pending: &mut Pending,
+    parsers: &mut Parsers,
 ) -> Folded {
     let Read {
         walk_index,
@@ -156,7 +158,6 @@ fn fold_file(
         module_qn,
         digest,
         source,
-        tree,
         steps,
         exports,
         commonjs,
@@ -164,7 +165,12 @@ fn fold_file(
         mut extracted,
     } = file;
     let reread = clashes(&index.registry, &extracted);
-    if reread {
+    // The bytes parsed once already, so they parse again to the same tree,
+    // which lives only while the file is read again.
+    let tree = reread
+        .then(|| parsers.of(grammar)?.parse(&source, None))
+        .flatten();
+    if let Some(tree) = tree {
         extracted = extract::extract(
             tree.root_node(),
             &source,
@@ -277,16 +283,18 @@ fn simple_name(extracted: &Extracted, at: usize, registration: &Registration) ->
 /// (`mark_js_ts_module_private`): a function, a class or an assigned
 /// function not exported, as the function, class and assignment passes
 /// register them (with their kind, unlike a member or another extra).
-/// Pass 2 marks it as it registers it, so the function a direct
+/// Pass 2 marks it as it registers it, so each function a direct
 /// `module.exports = function f` exports, which the end of the file marks
-/// exported (`_finalise_direct_module_exports`), stays marked: no ES name
-/// of the module is `f`.
+/// exported (`_finalise_direct_module_exports`), stays marked, the last
+/// one's as much as an earlier one's: no ES name of the module is `f`.
 fn is_private(extracted: &Extracted, at: usize, registration: &Registration) -> bool {
-    let directly_exported =
-        extracted.extras.direct_export.as_deref() == Some(registration.qualified_name.as_str());
+    let registered_unexported = extracted
+        .extras
+        .registered_unexported
+        .contains(&registration.qualified_name);
     registration.typed
         && registration.kind != Kind::Method
-        && (directly_exported
+        && (registered_unexported
             || row_text(extracted, at, registration, IS_EXPORTED) == Some(Value::Bool(false)))
 }
 
