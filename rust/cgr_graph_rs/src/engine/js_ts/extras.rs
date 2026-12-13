@@ -711,34 +711,52 @@ fn finalise_direct_exports<'t>(
     pending: &[(Node<'t>, bool)],
     extras: &mut Extras,
 ) {
+    let mut exported = Vec::new();
     for (node, invoked) in pending {
-        let Some(location) = file.locations.get(&span(*node)).cloned() else {
+        let Some(location) = file.locations.get(&span(*node)) else {
             continue;
         };
         if !file.names.contains(&location.qualified_name) {
             continue;
         }
-        let label = location.kind.label();
+        let landed = (location.kind.label(), location.qualified_name.clone());
         if *invoked {
-            extras.load_calls.push((label, location.qualified_name));
-            continue;
+            extras.load_calls.push(landed);
+        } else {
+            exported.push(landed);
         }
-        if let Some(row) = file
-            .rows
+    }
+    mark_exported(&mut file.rows, &exported);
+    if let Some((_, qualified_name)) = exported.pop() {
+        extras.direct_export = Some(qualified_name);
+    }
+}
+
+/// The last row of each `(label, qualified name)` of `exported` marked
+/// exported. The rows are indexed once: looking each up from the end costs
+/// a file of many direct exports the square of their number.
+pub(super) fn mark_exported(rows: &mut [NodeRow], exported: &[(&'static str, String)]) {
+    if exported.is_empty() {
+        return;
+    }
+    let mut last = HashMap::new();
+    for (at, row) in rows.iter().enumerate() {
+        last.insert((row.label, row.qualified_name.as_str()), at);
+    }
+    let places: Vec<usize> = exported
+        .iter()
+        .filter_map(|(label, qualified_name)| last.get(&(*label, qualified_name.as_str())).copied())
+        .collect();
+    for at in places {
+        let row = &mut rows[at];
+        match row
+            .properties
             .iter_mut()
-            .rev()
-            .find(|row| row.label == label && row.qualified_name == location.qualified_name)
+            .find(|(key, _)| *key == IS_EXPORTED)
         {
-            match row
-                .properties
-                .iter_mut()
-                .find(|(key, _)| *key == IS_EXPORTED)
-            {
-                Some((_, value)) => *value = Value::Bool(true),
-                None => row.properties.push((IS_EXPORTED, Value::Bool(true))),
-            }
+            Some((_, value)) => *value = Value::Bool(true),
+            None => row.properties.push((IS_EXPORTED, Value::Bool(true))),
         }
-        extras.direct_export = Some(location.qualified_name);
     }
 }
 

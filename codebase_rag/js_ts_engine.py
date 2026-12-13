@@ -76,10 +76,14 @@ def _resolve(
     in its own step (PHASE4_JSTS.md, section 4): each `(module, specifier,
     require)` the engine read, answered with the module or external name it
     resolves to, whether that is a workspace package, and whether it is a
-    relative specifier naming no file, by the rules `imports` read."""
+    relative specifier naming no file, by the rules `imports` read. The
+    import pass's marks of files that are missing stay as it left them, as
+    the run's call resolution reads them."""
     answers = []
     for module_qn, specifier, require in requests:
-        target = imports._resolve_js_import_target(specifier, module_qn, require)
+        target = imports._resolve_js_import_target(
+            specifier, module_qn, require, mark_missing=False
+        )
         answers.append(
             (
                 target.module_qn,

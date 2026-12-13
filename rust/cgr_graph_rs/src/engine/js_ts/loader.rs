@@ -425,6 +425,14 @@ pub struct LocalBindings<'t> {
     top_names: Option<HashSet<String>>,
     reassigned: Option<HashSet<Binding>>,
     builtins: HashMap<Builtin, (HashSet<Binding>, HashSet<Binding>)>,
+    /// Each scope's declarations of each name, and the value of the one
+    /// `const` declarator binding each name, read once per scope: every
+    /// `require` call asks again, and a module of many would otherwise
+    /// read its statements once per call.
+    declared: HashMap<Key, HashMap<String, usize>>,
+    const_values: HashMap<Key, HashMap<String, Option<Node<'t>>>>,
+    /// Each bound loader's answer, as every call through it gets the same.
+    loaders: HashMap<Binding, Option<String>>,
 }
 
 impl<'t> LocalBindings<'t> {
@@ -437,6 +445,9 @@ impl<'t> LocalBindings<'t> {
             top_names: None,
             reassigned: None,
             builtins: HashMap::new(),
+            declared: HashMap::new(),
+            const_values: HashMap::new(),
+            loaders: HashMap::new(),
         }
     }
 
@@ -447,10 +458,16 @@ impl<'t> LocalBindings<'t> {
     /// `loader_base`: the directory, relative to the module's own, a loader
     /// named `identifier` resolves a relative specifier from.
     pub fn loader_base(&mut self, identifier: Node<'t>) -> Option<String> {
-        if self.binding_scope(identifier).is_none() {
+        let Some(scope) = self.binding_scope(identifier) else {
             return Some(CURRENT.to_owned());
+        };
+        let binding = (self.text(identifier), key(scope));
+        if let Some(known) = self.loaders.get(&binding) {
+            return known.clone();
         }
-        self.loader(Some(identifier), 0)
+        let base = self.loader(Some(identifier), 0);
+        self.loaders.insert(binding, base.clone());
+        base
     }
 
     // ---------------------------------------------------------- the scopes
@@ -526,6 +543,19 @@ impl<'t> LocalBindings<'t> {
 
     /// `declarations_in`.
     fn declarations_in(&mut self, scope: Node<'t>, name: &str) -> usize {
+        let scope_key = key(scope);
+        if !self.declared.contains_key(&scope_key) {
+            let mut counts = HashMap::new();
+            for bound in self.declared_in(scope) {
+                *counts.entry(bound).or_insert(0) += 1;
+            }
+            self.declared.insert(scope_key, counts);
+        }
+        self.declared[&scope_key].get(name).copied().unwrap_or(0)
+    }
+
+    /// Every declaration `scope` holds, by the name it binds.
+    fn declared_in(&mut self, scope: Node<'t>) -> Vec<String> {
         let strict = self.is_strict(scope);
         let mut names = Vec::new();
         if scope.id() == self.root.id() {
@@ -543,7 +573,7 @@ impl<'t> LocalBindings<'t> {
                 function_scope_names(function, strict, self.source, &mut names);
             }
         }
-        names.iter().filter(|bound| bound.as_str() == name).count()
+        names
     }
 
     /// `_reassigned`: each binding something writes after its declaration.
@@ -588,7 +618,15 @@ impl<'t> LocalBindings<'t> {
         if !self.is_settled(identifier, scope) {
             return None;
         }
-        cast_free(sole_const_value(scope, &self.text(identifier), self.source))
+        let (name, source) = (self.text(identifier), self.source);
+        let value = self
+            .const_values
+            .entry(key(scope))
+            .or_insert_with(|| sole_const_values(scope, source))
+            .get(&name)
+            .copied()
+            .flatten();
+        cast_free(value)
     }
 
     /// `_bindings`.
@@ -898,24 +936,32 @@ fn rebinds_module_name(node: Node<'_>, root: Node<'_>) -> bool {
     true
 }
 
-/// `_sole_const_value`: the value the one `const` declarator `scope` binds
-/// `name` with gives it.
-fn sole_const_value<'t>(scope: Node<'t>, name: &str, source: &[u8]) -> Option<Node<'t>> {
-    let declarators: Vec<Node<'t>> = scope_declarations(scope)
+/// `_sole_const_value` of every name `scope` declares: the value the one
+/// declarator binding the name gives it when that is a `const`, and None
+/// for a name more than one declarator binds.
+fn sole_const_values<'t>(scope: Node<'t>, source: &[u8]) -> HashMap<String, Option<Node<'t>>> {
+    let mut values = HashMap::new();
+    for declarator in scope_declarations(scope)
         .into_iter()
         .flat_map(named_children)
-        .filter(|declarator| {
-            declarator.kind() == sx::VARIABLE_DECLARATOR
-                && declarator
-                    .child_by_field_name(sx::FIELD_NAME)
-                    .is_some_and(|target| {
-                        target.kind() == sx::IDENTIFIER && text(target, source) == name
-                    })
-        })
-        .collect();
-    let [declarator] = declarators[..] else {
-        return None;
-    };
+        .filter(|declarator| declarator.kind() == sx::VARIABLE_DECLARATOR)
+    {
+        let Some(target) = declarator
+            .child_by_field_name(sx::FIELD_NAME)
+            .filter(|target| target.kind() == sx::IDENTIFIER)
+        else {
+            continue;
+        };
+        values
+            .entry(text(target, source))
+            .and_modify(|value| *value = None)
+            .or_insert_with(|| const_value(declarator));
+    }
+    values
+}
+
+/// The value a declarator gives its name when it is a `const`.
+fn const_value(declarator: Node<'_>) -> Option<Node<'_>> {
     let constant = declarator.parent().is_some_and(|declaration| {
         declaration.kind() == sx::LEXICAL_DECLARATION
             && declaration

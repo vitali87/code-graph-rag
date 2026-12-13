@@ -132,16 +132,18 @@ fn strip_block_close(body: &str) -> &str {
 pub fn clean_block(text: &str) -> String {
     let opened = block_open().replace(text, "");
     let body = strip_block_close(&opened);
-    let mut lines: Vec<String> = splitlines(body)
+    let lines: Vec<String> = splitlines(body)
         .map(|line| block_line_prefix().replace(line, "").into_owned())
         .collect();
-    while lines.first().is_some_and(|line| strip(line).is_empty()) {
-        lines.remove(0);
-    }
-    while lines.last().is_some_and(|line| strip(line).is_empty()) {
-        lines.pop();
-    }
-    let joined = lines
+    // The blank lines at either end are dropped by slicing, not by removing
+    // them one at a time, which shifts the rest each time: a block of many
+    // blank lines would cost their square.
+    let is_text = |line: &String| !strip(line).is_empty();
+    let Some(first) = lines.iter().position(is_text) else {
+        return String::new();
+    };
+    let last = lines.iter().rposition(is_text).unwrap_or(first);
+    let joined = lines[first..=last]
         .iter()
         .map(|line| rstrip(line))
         .collect::<Vec<_>>()

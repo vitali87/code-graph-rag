@@ -2,10 +2,16 @@
 //! definition or the one declaration wrapping it, and above a file's first
 //! statement when it touches no declaration.
 
+use std::time::{Duration, Instant};
+
 use tree_sitter::Node;
 
 use super::*;
 use crate::engine::js_ts::{Grammar, Parsers};
+
+/// What cleaning a long block may take on a debug build, far past what it
+/// takes.
+const LONG_BLOCK_BUDGET: Duration = Duration::from_secs(10);
 
 fn with_tree<R>(source: &str, read: impl FnOnce(Node<'_>, &[u8]) -> R) -> R {
     let tree = Parsers::default()
@@ -48,6 +54,31 @@ fn a_block_is_cleaned_of_its_delimiters_and_its_lines_asterisks() {
     assert_eq!(clean_block("/**/"), "");
     assert_eq!(clean_block("/**\r\n * crlf\r\n */"), "crlf");
     assert_eq!(clean_block("/** a ****/"), "a");
+}
+
+#[test]
+fn a_block_keeps_its_inner_blank_lines_and_an_all_blank_one_is_empty() {
+    assert_eq!(
+        clean_block("/**\n *\n * a\n *\n *\n * b\n *\n */"),
+        "a\n\n\nb"
+    );
+    assert_eq!(clean_block("/**\n *\n *   \n */"), "");
+}
+
+#[test]
+fn a_block_of_many_blank_lines_is_cleaned_in_one_pass() {
+    // Dropping the blank lines one at a time from the front shifted the
+    // rest each time, which for these 400,000 took a minute where one pass
+    // takes a moment.
+    let blank = " *\n".repeat(200_000);
+    let block = format!("/**\n{blank} * text\n *\n * more\n{blank} */");
+    let started = Instant::now();
+
+    let cleaned = clean_block(&block);
+
+    let elapsed = started.elapsed();
+    assert!(elapsed < LONG_BLOCK_BUDGET, "{elapsed:?}");
+    assert_eq!(cleaned, "text\n\nmore");
 }
 
 #[test]

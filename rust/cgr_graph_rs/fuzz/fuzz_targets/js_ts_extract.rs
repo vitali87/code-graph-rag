@@ -6,9 +6,12 @@
 //! three grammars and every walk over the tree: the captures, the names and
 //! their registrations, the documentation, the export rule, the highlights
 //! query and the fingerprints. A panic is a bug, and so is a summary that
-//! differs between one thread and four. The input is up to 4,096 bytes of
-//! source, raw or a run of the fragments JS/TS declarations are made of,
-//! written once under each of the family's languages.
+//! differs between one thread and four: the three files are read on the
+//! calling thread, as a batch too small to share is, and on a pool of four
+//! that takes every batch, as a repository's many files are. The input is
+//! up to 4,096 bytes of source, raw or a run of the fragments JS/TS
+//! declarations are made of, written once under each of the family's
+//! languages.
 #![no_main]
 
 use std::fs;
@@ -156,15 +159,13 @@ fn rules() -> Rules {
     }
 }
 
-/// Each file read and summarised on `threads`.
-fn run(root: &PathBuf, claims: &[Claim], rules: &Rules, threads: usize) -> Vec<Option<JsTsFile>> {
+/// Each file read and summarised by `engine`.
+fn run(root: &PathBuf, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<Option<JsTsFile>> {
     let walk = WalkRules {
         trees: rules,
         interface: None,
     };
-    Engine::new(threads)
-        .expect("a pool")
-        .js_ts_read(root, claims, &walk)
+    engine.js_ts_read(root, claims, &walk)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -183,8 +184,10 @@ fuzz_target!(|data: &[u8]| {
         })
         .collect();
     let rules = rules();
-    let one = run(&scratch.0, &claims, &rules, 1);
-    let four = run(&scratch.0, &claims, &rules, 4);
+    let serial = Engine::new(1).expect("a pool");
+    let pooled = Engine::always_pooled(4).expect("a pool");
+    let one = run(&scratch.0, &claims, &rules, &serial);
+    let four = run(&scratch.0, &claims, &rules, &pooled);
     require!(one == four, "one thread and four disagree");
     require!(
         one.iter().all(Option::is_some),
