@@ -670,19 +670,25 @@ def _parent_differences(
     append rule, where each parent is written, and, for one the module's
     imports bind, what Python resolved it to; any other the class pass
     resolved against the registry as the walk stood, which the fold does."""
-    engine: dict[str, list[JsTsClassParents]] = {}
-    for _module_qn, file in modules:
+    engine: dict[str, list[tuple[JsTsClassParents, Mapping[str, str]]]] = {}
+    for module_qn, file in modules:
+        tables = read.imports.get(module_qn)
+        bound = {} if tables is None else tables.mapping
         for found in file.classes:
-            engine.setdefault(found.qualified_name, []).append(found)
+            engine.setdefault(found.qualified_name, []).append((found, bound))
     differences = []
     for class_qn in sorted(set(read.class_parents) | set(engine)):
         python = read.class_parents.get(class_qn, [])
         ours = engine.get(class_qn, [])
         theirs: list[_ClassRecord | None] = [*python, *[None] * len(ours)]
         if [_python_parents(found) for found in python] != [
-            _engine_parents(found, their) for found, their in zip(ours, theirs)
+            _engine_parents(found, bound, their)
+            for (found, bound), their in zip(ours, theirs)
         ]:
-            differences.append(f"parents of {class_qn}: - {python!r} + {ours!r}")
+            read_parents = [found for found, _bound in ours]
+            differences.append(
+                f"parents of {class_qn}: - {python!r} + {read_parents!r}"
+            )
     return differences
 
 
@@ -700,23 +706,33 @@ def _python_parents(found: _ClassRecord) -> _Parents:
     )
 
 
-def _resolved(parents: Sequence[JsTsParentRef], theirs: _Sited) -> _Resolved:
+def _resolved(
+    parents: Sequence[JsTsParentRef], bound: Mapping[str, str], theirs: _Sited
+) -> _Resolved:
     """The engine's parents with what the imports bind them to, and, for
-    one they do not bind, the name Python resolved, which only the fold can
-    check."""
+    one they do not bind (`bound`, the module's import map), the name
+    Python resolved, which only the fold can check. One they bind carries
+    its target itself, so a read that lost it differs."""
     names: list[str | None] = [qn for qn, _site in theirs] + [None] * len(parents)
     return [
-        (parent.imported if parent.imported is not None else name, parent.site)
+        (
+            name
+            if parent.imported is None and parent.written not in bound
+            else parent.imported,
+            parent.site,
+        )
         for parent, name in zip(parents, names)
     ]
 
 
-def _engine_parents(found: JsTsClassParents, python: _ClassRecord | None) -> _Parents:
+def _engine_parents(
+    found: JsTsClassParents, bound: Mapping[str, str], python: _ClassRecord | None
+) -> _Parents:
     return (
         found.label,
         found.append,
-        _resolved(found.extends, python.extends if python else []),
-        _resolved(found.implements, python.implements if python else []),
+        _resolved(found.extends, bound, python.extends if python else []),
+        _resolved(found.implements, bound, python.implements if python else []),
     )
 
 
@@ -779,6 +795,40 @@ class TestTheEnginesDefinitionsArePythons:
         repo = _repo(tmp_path / "repo", CORNERS[corner])
 
         assert _assert_same(Read(repo, tmp_path)) > len(CORNERS[corner])
+
+    def test_a_parent_the_imports_bind_carries_their_target(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "base.ts": "export class Base {}\n",
+                "child.ts": (
+                    "import { Base } from './base';\nclass Child extends Base {}\n"
+                ),
+            },
+        )
+        child, target = f"{_PROJECT}.child.Child", f"{_PROJECT}.base.Base"
+
+        read = Read(repo, tmp_path)
+
+        python = read.class_parents[child][0]
+        engine = next(
+            parents
+            for _module_qn, file in read.modules()
+            for parents in file.classes
+            if parents.qualified_name == child
+        )
+        bound = read.imports[f"{_PROJECT}.child"].mapping
+        assert bound == {"Base": target}
+        assert [qn for qn, _site in python.extends] == [target]
+        assert [parent.imported for parent in engine.extends] == [target]
+        # A read that lost the target differs; Python's name stands in only
+        # for a parent no import binds.
+        lost = [parent._replace(imported=None) for parent in engine.extends]
+        assert _resolved(lost, bound, python.extends) != python.extends
+        assert _resolved(lost, {}, python.extends) == python.extends
+        assert _assert_same(read) > 2
 
     def test_on_every_js_ts_source_the_tests_write(self, tmp_path: Path) -> None:
         snippets = written_snippets()
@@ -1021,6 +1071,47 @@ class TestThePreviewReadsBesidePass2:
         assert read is not None
         assert len(read) == len(files)
         assert all(file is not None for file in read)
+        assert _nodes(preview_store) == _nodes(python_store)
+        assert preview_store.edge_props == python_store.edge_props
+
+    def test_a_file_made_before_the_read_leaves_pythons_resolution_as_it_was(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `./fmt.js` names no file when pass 2 reads it, only `fmt/index.js`,
+        # and the import pass marks it so. A `fmt.js` made before the
+        # engine's read resolves the specifier again must leave the mark,
+        # and what call resolution makes of it, as Python's run left them.
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "fmt/index.js": "export function trim(s) { return s.trim(); }\n",
+                "a.js": (
+                    "import { trim } from './fmt.js';\n"
+                    "export function run(s) { return trim(s); }\n"
+                ),
+            },
+        )
+        made = repo / "fmt.js"
+        hand_back = GraphUpdater._hand_back_go_index
+
+        def making(updater: GraphUpdater) -> None:
+            made.write_bytes(b"export const other = 1;\n")
+            hand_back(updater)
+
+        monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", making)
+        python_run, python_store = _index(repo, tmp_path / "python", L.PYTHON)
+        made.unlink()
+        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+        selection = ",".join(
+            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
+        )
+
+        preview_run, preview_store = _index(repo, tmp_path / "preview", selection)
+
+        assert preview_run.js_ts_engine_files is not None
+        missing = {f"{_PROJECT}.fmt"}
+        assert python_run.factory.import_processor._js_missing_file_modules == missing
+        assert preview_run.factory.import_processor._js_missing_file_modules == missing
         assert _nodes(preview_store) == _nodes(python_store)
         assert preview_store.edge_props == python_store.edge_props
 

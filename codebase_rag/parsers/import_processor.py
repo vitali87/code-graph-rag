@@ -7062,7 +7062,12 @@ class ImportProcessor:
         )
 
     def _resolve_js_import_target(
-        self, import_path: str, current_module: str, require: bool = False
+        self,
+        import_path: str,
+        current_module: str,
+        require: bool = False,
+        *,
+        mark_missing: bool = True,
     ) -> JsImportTarget:
         if not import_path.startswith(cs.PATH_CURRENT_DIR):
             return self._resolve_js_bare_import_target(
@@ -7073,6 +7078,12 @@ class ImportProcessor:
         if self._strip_js_extension(import_path) == import_path:
             return JsImportTarget(self._js_directory_index_qn(parts), False)
         module_qn = cs.SEPARATOR_DOT.join(parts)
+        if not mark_missing:
+            # A reader beside the import pass (the Rust engine's preview)
+            # leaves the marks call resolution reads as that pass left them:
+            # a file made since would clear one, and a call through the
+            # specifier would then reach the directory's index.
+            return JsImportTarget(module_qn, False)
         if self._js_names_directory_only(parts):
             self._js_missing_file_modules.add(module_qn)
         else:

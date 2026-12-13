@@ -707,23 +707,24 @@ fn computed_key(member: Node<'_>) -> bool {
         .is_some_and(|key| key.kind() == sx::COMPUTED_PROPERTY_NAME)
 }
 
-/// `_overridden_later`: a later spread, same key or computed key may
-/// replace the member's value.
-fn overridden_later(object: Node<'_>, member: Node<'_>, source: &[u8]) -> bool {
-    let key = member_key(member, source);
-    let mut later = false;
-    for child in named_children(object) {
-        if same(child, member) {
-            later = true;
-        } else if later
-            && (child.kind() == sx::SPREAD_ELEMENT
-                || (key.is_some() && member_key(child, source) == key)
-                || computed_key(child))
-        {
-            return true;
+/// `_overridden_later` for every member of `object` at once: the ids of
+/// those a later spread, same key or computed key may replace the value
+/// of. Read from the last member back, so the object is walked once
+/// rather than once per member, which a literal of many members would pay
+/// the square of.
+fn overridden_members(object: Node<'_>, source: &[u8]) -> HashSet<usize> {
+    let mut overridden = HashSet::new();
+    let mut later_keys = HashSet::new();
+    let mut later_wildcard = false;
+    for child in named_children(object).into_iter().rev() {
+        let key = member_key(child, source);
+        if later_wildcard || key.as_ref().is_some_and(|key| later_keys.contains(key)) {
+            overridden.insert(child.id());
         }
+        later_wildcard |= child.kind() == sx::SPREAD_ELEMENT || computed_key(child);
+        later_keys.extend(key);
     }
-    false
+    overridden
 }
 
 /// `_written_names`: the plain names a write's target spells.
@@ -759,16 +760,22 @@ fn file_written_names(root: Node<'_>, source: &[u8]) -> HashSet<String> {
     names
 }
 
-/// What the object-member marks read of the whole file once: the names it
-/// writes, made the first time a member asks.
+/// What the object-member marks read of the file once: the names it
+/// writes, made the first time a member asks, and each object literal's
+/// overridden members, made the first time one of its members asks.
 pub struct FileWrites<'t> {
     root: Node<'t>,
     names: Option<HashSet<String>>,
+    overridden: HashMap<usize, HashSet<usize>>,
 }
 
 impl<'t> FileWrites<'t> {
     pub(super) fn new(root: Node<'t>) -> Self {
-        FileWrites { root, names: None }
+        FileWrites {
+            root,
+            names: None,
+            overridden: HashMap::new(),
+        }
     }
 
     fn written(&mut self, name: &str, source: &[u8]) -> bool {
@@ -776,6 +783,15 @@ impl<'t> FileWrites<'t> {
         self.names
             .get_or_insert_with(|| file_written_names(root, source))
             .contains(name)
+    }
+
+    /// `_overridden_later`: a later spread, same key or computed key of
+    /// `object` may replace `member`'s value.
+    fn overridden_later(&mut self, object: Node<'_>, member: Node<'_>, source: &[u8]) -> bool {
+        self.overridden
+            .entry(object.id())
+            .or_insert_with(|| overridden_members(object, source))
+            .contains(&member.id())
     }
 }
 
@@ -825,7 +841,7 @@ fn object_literal_binding(
         member = object;
         object = object.parent()?;
     }
-    if object.kind() != sx::OBJECT || overridden_later(object, member, source) {
+    if object.kind() != sx::OBJECT || writes.overridden_later(object, member, source) {
         return None;
     }
     object_holder_name(object, source, writes)
@@ -1157,6 +1173,22 @@ pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, ide
     file.locate(node, Kind::Function, &name);
 }
 
+/// The captures that start and end inside `body`. The captures are sorted
+/// by their start, so the body's are one run of them, found by halving:
+/// reading every capture of the file for each class costs a file of many
+/// classes the square of their number.
+pub(super) fn body_captures<'c, 't>(
+    body: Node<'t>,
+    functions: &'c [Node<'t>],
+) -> impl Iterator<Item = &'c Node<'t>> {
+    let (start, end) = (body.start_byte(), body.end_byte());
+    let first = functions.partition_point(|node| node.start_byte() < start);
+    let last = functions.partition_point(|node| node.start_byte() <= end);
+    functions[first..last]
+        .iter()
+        .filter(move |node| node.end_byte() <= end)
+}
+
 /// `_ingest_class_methods`: each member of the class's body that belongs
 /// to it directly, registered under the class's name and located there.
 fn members<'t>(
@@ -1171,10 +1203,7 @@ fn members<'t>(
     };
     let source = file.reader.source;
     let mut seen = HashSet::new();
-    for member in functions.iter().filter(|node| {
-        (body.start_byte()..=body.end_byte()).contains(&node.start_byte())
-            && node.end_byte() <= body.end_byte()
-    }) {
+    for member in body_captures(body, functions) {
         if folded.contains(&member.start_byte())
             || !belongs_directly(*member, class)
             || repeats_member_signature(*member, source, &mut seen)

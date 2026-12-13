@@ -5,18 +5,29 @@
 //! two on every JS/TS source the tests write.
 
 use std::fs;
+use std::time::{Duration, Instant};
 
-use tree_sitter::Tree;
+use tree_sitter::{Node, Tree};
 
-use super::extract::{extract, Captures, Extracted, Kind, Names};
-use super::extras::{natural_qn, PrototypeLink};
+use super::extract::{
+    body_captures, extract, name_scope, Captures, Extracted, FileWrites, Kind, Names,
+};
+use super::extras::{mark_exported, natural_qn, PrototypeLink};
+use super::loader::LocalBindings;
 use super::parents::ParentRef;
 use super::*;
-use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
+use crate::engine::go::extract::named_children;
+use crate::engine::go::props::{Properties, Value, IS_EXPORTED, NAME};
 use crate::engine::tests::Scratch;
 use crate::trees::tests::rules;
 
 const MODULE_QN: &str = "proj.m";
+/// How many members, classes or statements a large generated file holds.
+const MANY: usize = 50_000;
+/// What reading one part of such a file may take on a debug build: far past
+/// what it takes, and far short of a scan of the whole file per member,
+/// class or statement, which takes half a minute or more.
+const LARGE_FILE_BUDGET: Duration = Duration::from_secs(10);
 
 fn parse(grammar: Grammar, source: &str) -> Tree {
     Parsers::default()
@@ -430,6 +441,28 @@ fn an_object_member_and_a_body_scoped_name_are_marked() {
 }
 
 #[test]
+fn an_object_member_a_later_key_spread_or_computed_key_may_replace_has_no_binding() {
+    let source = concat!(
+        "const a = { a1() {}, a2() {}, a1: 1, a3() {} };\n",
+        "const b = { b1() {}, ...rest, b2() {} };\n",
+        "const c = { c1() {}, [k]: 1, c2() {} };\n",
+        "const d = { d1() {}, d2() {}, 'd1': 2 };\n",
+    );
+    let rows = read(Grammar::JavaScript, source);
+    let binding = |qn: &str| property(&rows, qn, props::OBJECT_BINDING).cloned();
+    let held = |object: &str| Some(Value::Text(format!("{MODULE_QN}.{object}")));
+    assert_eq!(binding("a1"), None);
+    assert_eq!(binding("a2"), held("a"));
+    assert_eq!(binding("a3"), held("a"));
+    assert_eq!(binding("b1"), None);
+    assert_eq!(binding("b2"), held("b"));
+    assert_eq!(binding("c1"), None);
+    assert_eq!(binding("c2"), held("c"));
+    assert_eq!(binding("d1"), None);
+    assert_eq!(binding("d2"), held("d"));
+}
+
+#[test]
 fn a_definition_is_exported_by_each_of_the_export_forms() {
     let source = concat!(
         "export function a() {}\nfunction b() {}\nfunction c() {}\n",
@@ -669,6 +702,168 @@ fn a_statement_matched_by_one_alternative_is_captured_once() {
         .map(|node| node.start_position().row)
         .collect();
     assert_eq!(rows, [0, 1, 2]);
+}
+
+// ------------------------------------------------------------- large files
+
+/// `read`'s answer, which must come within `LARGE_FILE_BUDGET`.
+fn timed<R>(read: impl FnOnce() -> R) -> R {
+    let started = Instant::now();
+    let found = read();
+    let elapsed = started.elapsed();
+    assert!(elapsed < LARGE_FILE_BUDGET, "{elapsed:?}");
+    found
+}
+
+/// `node` and its named descendants of `kind`, in preorder.
+fn of_kind<'t>(node: Node<'t>, kind: &str) -> Vec<Node<'t>> {
+    let mut found = Vec::new();
+    let mut pending = vec![node];
+    while let Some(here) = pending.pop() {
+        if here.kind() == kind {
+            found.push(here);
+        }
+        let mut next = named_children(here);
+        next.reverse();
+        pending.extend(next);
+    }
+    found
+}
+
+#[test]
+fn an_object_of_many_members_is_read_once_for_what_overrides_them() {
+    let members: String = (0..MANY).map(|k| format!("  m{k}() {{}},\n")).collect();
+    let source = format!("const api = {{\n{members}}};\n");
+    let tree = parse(Grammar::JavaScript, &source);
+    let methods = of_kind(tree.root_node(), syntax::METHOD_DEFINITION);
+    let mut writes = FileWrites::new(tree.root_node());
+
+    let marks: Vec<Properties> = timed(|| {
+        methods
+            .iter()
+            .enumerate()
+            .map(|(k, method)| {
+                let mut properties = Properties::new();
+                name_scope(
+                    *method,
+                    &format!("{MODULE_QN}.m{k}"),
+                    source.as_bytes(),
+                    &mut writes,
+                    &mut properties,
+                );
+                properties
+            })
+            .collect()
+    });
+
+    let binding = Value::Text(format!("{MODULE_QN}.api"));
+    assert_eq!(marks.len(), MANY);
+    assert!(marks
+        .iter()
+        .all(|marks| marks.contains(&(props::OBJECT_BINDING, binding.clone()))));
+}
+
+#[test]
+fn each_of_many_classes_reads_only_the_captures_in_its_body() {
+    let source: String = (0..MANY)
+        .map(|k| format!("class C{k} {{ m() {{}} }}\n"))
+        .collect();
+    let tree = parse(Grammar::TypeScript, &source);
+    let captures = Captures::of(tree.root_node(), Grammar::TypeScript);
+    let bodies: Vec<Node<'_>> = captures
+        .classes
+        .iter()
+        .filter_map(|class| class.child_by_field_name(syntax::FIELD_BODY))
+        .collect();
+
+    let members: Vec<Vec<usize>> = timed(|| {
+        bodies
+            .iter()
+            .map(|body| {
+                body_captures(*body, &captures.functions)
+                    .map(|member| member.start_position().row)
+                    .collect()
+            })
+            .collect()
+    });
+
+    assert_eq!(members.len(), MANY);
+    assert!(members
+        .iter()
+        .enumerate()
+        .all(|(row, found)| found == &[row]));
+}
+
+#[test]
+fn many_direct_exports_find_their_rows_in_one_pass() {
+    let mut rows: Vec<NodeRow> = (0..MANY)
+        .map(|k| NodeRow::new("Function", &format!("{MODULE_QN}.f{k}"), Properties::new()))
+        .collect();
+    rows.push(NodeRow::new(
+        "Function",
+        &format!("{MODULE_QN}.f0"),
+        Properties::new(),
+    ));
+    let exported: Vec<(&'static str, String)> = (0..MANY)
+        .rev()
+        .map(|k| ("Function", format!("{MODULE_QN}.f{k}")))
+        .collect();
+
+    timed(|| mark_exported(&mut rows, &exported));
+
+    let marked = |row: &NodeRow| row.properties.contains(&(IS_EXPORTED, Value::Bool(true)));
+    assert!(!marked(&rows[0]));
+    assert!(rows[1..].iter().all(marked));
+}
+
+/// Where each statement-level call to a loader named `loader` loads from,
+/// timed.
+fn loader_bases(source: &str, loader: impl Fn(&str) -> bool) -> Vec<Option<String>> {
+    let tree = parse(Grammar::JavaScript, source);
+    let callees: Vec<Node<'_>> = named_children(tree.root_node())
+        .into_iter()
+        .filter(|statement| statement.kind() == syntax::EXPRESSION_STATEMENT)
+        .filter_map(|statement| statement.named_child(0))
+        .filter_map(|call| call.child_by_field_name(syntax::FIELD_FUNCTION))
+        .filter(|callee| callee.utf8_text(source.as_bytes()).is_ok_and(&loader))
+        .collect();
+    let mut bindings = LocalBindings::new(tree.root_node(), source.as_bytes());
+    timed(|| {
+        callees
+            .iter()
+            .map(|callee| bindings.loader_base(*callee))
+            .collect()
+    })
+}
+
+#[test]
+fn many_requires_of_one_loader_read_its_declaration_once() {
+    let header = concat!(
+        "import { createRequire } from 'node:module';\n",
+        "const require = createRequire(new URL('../lib/a.js', import.meta.url));\n",
+    );
+    let source = format!("{header}{}", "require('./x');\n".repeat(MANY));
+
+    let bases = loader_bases(&source, |callee| callee == "require");
+
+    assert_eq!(bases.len(), MANY);
+    assert!(bases.iter().all(|base| base.as_deref() == Some("../lib")));
+}
+
+#[test]
+fn many_loaders_read_the_modules_declarations_once() {
+    // A quarter as many: the walks the first loader makes of the whole
+    // module, twice as long per loader, are timed too.
+    let many = MANY / 4;
+    let loaders: String = (0..many)
+        .map(|k| format!("const r{k} = createRequire(import.meta.dirname);\nr{k}('./x');\n"))
+        .collect();
+    let source = format!("import {{ createRequire }} from 'node:module';\n{loaders}");
+
+    let bases = loader_bases(&source, |callee| callee.starts_with('r'));
+
+    assert_eq!(bases.len(), many);
+    assert!(bases.iter().all(|base| base.as_deref() == Some("..")));
 }
 
 // ------------------------------------------------------------- the imports
