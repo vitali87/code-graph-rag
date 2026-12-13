@@ -236,6 +236,14 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
             "class Widget extends React.Component { render() { return <span />; } }\n"
         ),
     },
+    "object_methods": {
+        "o.js": (
+            "const api = { list() {}, get: function () {}, put: () => 1 };\n"
+            "function make() { return { build() {}, run: function named() {} }; }\n"
+            "class Shop { open() { return { serve() {}, keep: function () {} }; } }\n"
+            "export default { start() {} };\n"
+        ),
+    },
     "recovered": {
         "c.ts": (
             "function broken( {\n  const x = ;\n}\nclass { m() {} }\n"
