@@ -47,6 +47,14 @@
 //! `test_js_ts_engine_definition_facts.py` the rows, the run's lists and
 //! the graph.
 //!
+//! Step 6 hands the fold's export tables back: each module's exported names
+//! (`tables`, with what a CommonJS module publishes, `commonjs`), its ESM
+//! default export and its direct `module.exports` export (`extras`) replace
+//! what pass 2 recorded in Python's import processor, which stage 6's
+//! deferred bases, the call pass's re-export walk (`reexports`, the
+//! engine's own for its deferred bases) and the project index hand-off
+//! read (`codebase_rag/tests/test_js_ts_engine_exports.py`).
+//!
 //! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
 //! than moved: step 3 moves the shared parts out of Go's engine.
 
