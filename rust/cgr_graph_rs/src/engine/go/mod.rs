@@ -217,31 +217,49 @@ type ReadFile = Option<(Option<Extracted>, Option<String>)>;
 /// while the engine's index is the run's: what each registers is known from
 /// here at its place in the walk, and the fold at stage 6 takes the same
 /// reads, so the run reads each file once. A read is of one root, with the
-/// rows and members it was asked for (`covers`).
+/// rules, rows and members it was asked for (`covers`).
 #[derive(Debug, Clone, Default)]
 pub struct GoRead {
-    root: PathBuf,
-    /// None read for no rows; else the files read for them, None for every
-    /// one.
-    rows: Option<Option<BTreeSet<String>>>,
+    /// The root as an absolute path (`anchored`); None for one that could
+    /// not be made one, which no fold takes.
+    root: Option<PathBuf>,
+    /// None read for no rows; else the rules they were read with and the
+    /// files read for them, None for every one.
+    rows: Option<(Rules, Option<BTreeSet<String>>)>,
     groups: Groups,
     files: HashMap<String, ReadFile>,
 }
 
+/// `root` as an absolute path, against the working folder of the moment:
+/// a relative root names another checkout once the process moves, so a read
+/// is held by the folder it read, not by how the root was spelled. None
+/// where there is no working folder to resolve a relative one against.
+fn anchored(root: &Path) -> Option<PathBuf> {
+    std::path::absolute(root).ok()
+}
+
 impl GoRead {
     /// Whether this read is the one a fold of the files under `root` asks
-    /// for: read there, for the rows of `only` (every file when None) when
-    /// `rules` is set and for none when not, with the members of `groups`.
-    /// A file it holds is then taken as it is; another read's would name
-    /// another repository's definitions, or lack the rows asked for.
+    /// for: read in the same folder, for the rows of `only` (every file when
+    /// None) with the same `rules` when they are set and for none when not,
+    /// with the members of `groups`. A file it holds is then taken as it
+    /// is; another read's would name another repository's definitions, lack
+    /// the rows asked for, or hold rows whose anchors other rules made.
     pub fn covers(
         &self,
         root: &Path,
-        rules: bool,
+        rules: Option<&Rules>,
         only: Option<&BTreeSet<String>>,
         groups: Groups,
     ) -> bool {
-        self.root == root && self.rows == rules.then(|| only.cloned()) && self.groups == groups
+        let rows = self
+            .rows
+            .as_ref()
+            .map(|(held, files)| (held, files.as_ref()));
+        self.root.is_some()
+            && self.root == anchored(root)
+            && rows == rules.map(|rules| (rules, only))
+            && self.groups == groups
     }
 
     /// The definitions of the Go file at `path` (from the root), in the
@@ -406,8 +424,8 @@ impl Engine {
         groups: Groups,
     ) -> Result<ProjectIndex, PatternError> {
         let read = GoRead {
-            root: inputs.root.to_owned(),
-            rows: rules.map(|_| only.cloned()),
+            root: anchored(inputs.root),
+            rows: rules.map(|rules| (rules.clone(), only.cloned())),
             groups,
             files: HashMap::new(),
         };
@@ -456,8 +474,8 @@ impl Engine {
             Some((extracted, digest))
         });
         GoRead {
-            root: root.to_owned(),
-            rows: rules.map(|_| only.cloned()),
+            root: anchored(root),
+            rows: rules.map(|rules| (rules.clone(), only.cloned())),
             groups,
             files: rel_paths.iter().cloned().zip(read).collect(),
         }
@@ -466,9 +484,10 @@ impl Engine {
     /// `go_index_members` over the Go files `read` holds, each read once:
     /// a Go claim it does not hold is read now, with `rules`, `only` and
     /// `groups` as `go_read` takes them. A read that does not cover this
-    /// fold (`GoRead::covers`), of another root or for other rows or
-    /// members, is set aside, and every file is read now. The read is left
-    /// as it was, so a fold that did not finish can be made again from it.
+    /// fold (`GoRead::covers`), of another folder, with other rules or for
+    /// other rows or members, is set aside, and every file is read now. The
+    /// read is left as it was, so a fold that did not finish can be made
+    /// again from it.
     pub fn go_index_read(
         &self,
         read: &GoRead,
@@ -479,7 +498,7 @@ impl Engine {
         (rules, only, groups): (Option<&Rules>, Option<&BTreeSet<String>>, Groups),
     ) -> Result<ProjectIndex, PatternError> {
         let reused = read
-            .covers(inputs.root, rules.is_some(), only, groups)
+            .covers(inputs.root, rules, only, groups)
             .then_some(&read.files);
         let go: Vec<&Claim> = claims
             .iter()
