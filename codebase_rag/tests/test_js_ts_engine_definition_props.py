@@ -494,6 +494,13 @@ class TestTheRulesAreTheSameText:
         if made is None or not hasattr(made, "JS_TS_DEFINITION_NAMES"):
             pytest.skip("the extension lacks the JS/TS engine")
         _names, highlights = made.JS_TS_DEFINITION_NAMES
+        # Python reads the modifiers from each grammar's own query file,
+        # which a base install (no `treesitter-full` extra) does not ship:
+        # there Python parses no JS/TS file, so it has no modifiers to hold
+        # the engine's to.
+        parsers, _queries = parser_loader.load_parsers()
+        if any(language not in parsers for language in (L.JS, L.TS, L.TSX)):
+            pytest.skip("the JS/TS grammars are not installed")
 
         assert dict(highlights) == {
             language: parser_loader._highlights_source(language)
