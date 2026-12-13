@@ -759,12 +759,21 @@ def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     entries = raw if isinstance(raw, list) else [raw]
     found: list[Path] = []
     for entry in reversed(entries):
-        if not isinstance(entry, str) or not entry.startswith(cs.PATH_CURRENT_DIR):
+        # A name that is not UTF-8 is one the walk leaves out (#3722).
+        if (
+            not isinstance(entry, str)
+            or not entry.startswith(cs.PATH_CURRENT_DIR)
+            or not is_utf8_name(entry)
+        ):
             continue
         target = Path(os.path.normpath(cfg.parent / entry))
         # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
         # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
         if not is_regular_file(target):
+            # The filesystem root, which enough `..` reach, has no name to
+            # add `.json` to: `with_name` raised and ended the run.
+            if not target.name:
+                continue
             target = target.with_name(f"{target.name}{cs.TSCONFIG_EXTENSION}")
         if is_regular_file(target) and target.is_relative_to(repo_path):
             found.append(target)
@@ -6947,6 +6956,10 @@ class ImportProcessor:
         the tsconfig-alias resolver and the unresolved-specifier probe so the
         two cannot disagree about what "exists" means.
         """
+        # A name that is not UTF-8 is one the walk leaves out (#3722): the
+        # module it would name holds a surrogate no hand-off file can write.
+        if not is_utf8_name(normalized):
+            return None
         # Never raises: `Path.is_file` and `is_dir` did on Python 3.12 and
         # 3.13 inside a folder cgr may not enter, and the import parse lost
         # every import of the file (#3750).
