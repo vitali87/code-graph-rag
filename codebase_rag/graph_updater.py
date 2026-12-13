@@ -13073,6 +13073,10 @@ class GraphUpdater:
             return
         elements = self.factory.structure_processor.structural_elements
         for rel in sorted(flipped_dirs):
+            # A Go file of the directory left alone still hangs off the old
+            # node, as the run's prune keeps it (`_holds_left_alone`).
+            if self._holds_left_alone(rel):
+                continue
             directory = self.repo_path / rel if rel != "." else self.repo_path
             absolute = cached_resolve_posix(directory)
             # Keyed on Path(rel), which is Path(".") for the root -- the same
@@ -14291,6 +14295,16 @@ class GraphUpdater:
         prefix = path + cs.SEPARATOR_SLASH
         return any(key == path or key.startswith(prefix) for key in self._go_left_alone)
 
+    def _holds_left_alone(self, path: str) -> bool:
+        """Whether the directory at `path`, from the root, directly holds a Go
+        file this run left alone (`_left_alone_at`). The file's Module and
+        File hang off the directory's node until a run re-parses the file,
+        so a node of the kind the directory no longer is stays through the
+        run: deleted, it would take the file's containment with it until
+        then. The file's retry mark has the next sync re-parse it under the
+        new node, and that sync's prune drops the old one."""
+        return any(Path(key).parent.as_posix() == path for key in self._go_left_alone)
+
     def _stale_orphan_key(
         self,
         path: str,
@@ -14300,7 +14314,13 @@ class GraphUpdater:
     ) -> str | None:
         """The delete key of a node that is stale or whose path is gone."""
         packages_now, directories_now = structure_now
-        stale_kind = (
+        # Whatever kind its directory is now, a container still holds the Go
+        # files the run left alone, until a sync re-parses them.
+        holds_left_alone = label in (
+            cs.NodeLabel.FOLDER,
+            cs.NodeLabel.PACKAGE,
+        ) and self._holds_left_alone(path)
+        stale_kind = not holds_left_alone and (
             (
                 label == "Folder"
                 and (path in packages_now or path not in directories_now)

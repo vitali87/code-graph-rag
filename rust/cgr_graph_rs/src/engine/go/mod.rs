@@ -239,6 +239,21 @@ fn anchored(root: &Path) -> Option<PathBuf> {
     std::path::absolute(root).ok()
 }
 
+/// What `Engine::go_read` runs after it reads each file, given the file's
+/// path from the root: a test that moves the process to another working
+/// folder in the middle of a read sets it, in a process of its own.
+#[cfg(test)]
+pub(crate) static AFTER_READING: std::sync::Mutex<Option<fn(&str)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn after_reading(rel_path: &str) {
+    let after = *AFTER_READING.lock().unwrap();
+    if let Some(after) = after {
+        after(rel_path);
+    }
+}
+
 impl GoRead {
     /// Whether this read is the one a fold of the files under `root` asks
     /// for: read in the same folder, for the rows of `only` (every file when
@@ -452,8 +467,15 @@ impl Engine {
         only: Option<&BTreeSet<String>>,
         groups: Groups,
     ) -> GoRead {
+        // Once, before the first file is read: a relative root resolved
+        // after the reads names the folder the process is in by then, which
+        // need not be the one the bytes came from.
+        let anchor = anchored(root);
+        let from = anchor.as_deref().unwrap_or(root);
         let read = self.map_init_ordered(rel_paths, go_parser, |parser, rel_path| {
-            let read = read_whole(&joined(root, rel_path))?;
+            let read = read_whole(&joined(from, rel_path))?;
+            #[cfg(test)]
+            after_reading(rel_path);
             let rows_rules = rules.filter(|_| only.is_none_or(|only| only.contains(rel_path)));
             // Every file's, not only those read for rows: the run holds each
             // read against the bytes it commits to its hash cache.
@@ -475,7 +497,7 @@ impl Engine {
             Some((extracted, digest))
         });
         GoRead {
-            root: anchored(root),
+            root: anchor,
             rows: rules.map(|rules| (rules.clone(), only.cloned())),
             groups,
             files: rel_paths.iter().cloned().zip(read).collect(),
