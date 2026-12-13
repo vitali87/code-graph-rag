@@ -275,7 +275,7 @@ def test_a_recording_writes_the_first_runs_files_once_every_run_agrees(
     written = sorted(p.relative_to(out).as_posix() for p in out.rglob("*.txt"))
     assert written == ["demo/files.txt", "demo/index.txt"]
     index = (out / "demo" / cs.HandoffFile.INDEX).read_bytes()
-    assert index.startswith(b"# cgr handoff index.txt 2\n")
+    assert index.startswith(b"# cgr handoff index.txt 3\n")
     assert f"\n{HELPER}\n".encode() in index
 
     _drop_helper_on_later_runs(monkeypatch)
