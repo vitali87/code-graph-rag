@@ -1575,17 +1575,24 @@ def _read_bytes(path: Path) -> bytes:
         return b""
 
 
+def _read_regular_bytes(path: Path) -> bytes:
+    """`path`'s bytes, opened without blocking and read only once it proves
+    a regular file, as the engine reads one: a named pipe put in a source's
+    place after the walk would otherwise stall the run until something wrote
+    to it (issue #3721). Raises OSError when it cannot be read or is no
+    regular file."""
+    with open(path, "rb", opener=_open_without_blocking) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(errno.EINVAL, ex.SOURCE_NOT_REGULAR, str(path))
+        return handle.read()
+
+
 def _read_bytes_or_none(path: Path) -> bytes | None:
-    """`path`'s bytes, or None when it cannot be read or is no regular file:
-    a caller's own read of it then reports that as it does. Opened without
-    blocking and read only once it proves a regular file, as the engine
-    reads one: a named pipe put in a source's place after the walk would
-    otherwise stall the run until something wrote to it (issue #3721)."""
+    """`path`'s bytes (`_read_regular_bytes`), or None when it cannot be read
+    or is no regular file: a caller's own read of it then reports that as it
+    does."""
     try:
-        with open(path, "rb", opener=_open_without_blocking) as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return None
-            return handle.read()
+        return _read_regular_bytes(path)
     except OSError:
         return None
 
@@ -2370,6 +2377,10 @@ class GraphUpdater:
         # Whether an engine read of a Go file saw other bytes than the run
         # commits to its hash cache (`_note_go_reads_apart`).
         self._go_read_apart = False
+        # The md5 of the bytes the engine's index was read from, of each Go
+        # file it folded, by path from the root, where pass 2 parsed no Go
+        # file: what a later read of one is held against (the route scan).
+        self._go_engine_digests: dict[str, str | None] = {}
         # The Go files pass 2 re-parsed, or registered from the engine's read
         # (`_register_go_slot`), while their rows are the engine's, in the
         # order it did, each with the md5 of the bytes the run read of it:
@@ -2393,10 +2404,12 @@ class GraphUpdater:
         # not re-parse, which the engine's read of each such Go file is held
         # against (`_note_go_reads_apart`).
         self._go_committed: Mapping[str, str] = {}
-        # The Go files the run was to re-parse that the engine holds no read
-        # of from ahead of pass 2: left alone, as the hash pass leaves a file
-        # it cannot read, they are not back until a run reads them.
-        self._go_unregistered: set[str] = set()
+        # The Go files the run was to re-parse that it leaves alone, as the
+        # hash pass leaves a file it cannot read: each one in the folder, its
+        # Go package, of a file the engine could not read ahead of pass 2 or
+        # read other bytes of than the run hashed. Not back until a run reads
+        # them.
+        self._go_left_alone: set[str] = set()
         self._go_slots: dict[str, list[go_engine.GoSlotDefinition] | None] | None = None
         # Whether the repository declares string dispatchers, read before the
         # call processor exists (`_declares_string_calls`).
@@ -3406,7 +3419,12 @@ class GraphUpdater:
             if is_notebook_path(path)
         } - self._reparsed_file_keys
         claims: list[engine_frame.ModuleClaim] = []
+        # A package the run leaves alone is folded nowhere: what the graph
+        # holds of it is not what the engine read ahead.
+        left = self._go_left_alone
         for index, (filepath, key) in enumerate(files):
+            if key in left:
+                continue
             match self._route(filepath):
                 case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                     language is not None
@@ -3473,11 +3491,13 @@ class GraphUpdater:
         # it from a file the run re-parsed are missing. All of them are read
         # again by the next run (PR #3959 review), and so are the unchanged
         # files whose edges into it cannot be restored
-        # (`_restore_inbound_edges`).
-        self._go_index_unreadable = frozenset(parts.unreadable)
-        if parts.unreadable:
+        # (`_restore_inbound_edges`). So does a package the run left alone,
+        # which no index of the run holds.
+        unreadable = {*parts.unreadable, *left}
+        self._go_index_unreadable = frozenset(unreadable)
+        if unreadable:
             self._mark_unreadable_for_retry(
-                sorted({*parts.unreadable, *self._reparsed_file_keys})
+                sorted({*unreadable, *self._reparsed_file_keys})
             )
         self._note_go_reads_apart(self._go_unchanged_read_apart(claims))
 
@@ -3492,19 +3512,22 @@ class GraphUpdater:
         held = self._go_engine_index
         if held is None or self._go_slots is None:
             return []
+        read = go_engine.go_read_digests(
+            held,
+            [
+                claim.rel_path
+                for claim in claims
+                if claim.language == cs.SupportedLanguage.GO
+            ],
+        )
+        self._go_engine_digests = read
         rows = set(self._go_read_rows)
-        keys = [
-            claim.rel_path
-            for claim in claims
-            if claim.language == cs.SupportedLanguage.GO and claim.rel_path not in rows
-        ]
-        read = go_engine.go_read_digests(held, keys)
         return [
             key
-            for key in keys
-            if (committed := self._go_committed.get(key)) is not None
-            and committed != cs.HASH_CACHE_UNREADABLE
-            and read.get(key) != committed
+            for key, digest in read.items()
+            if key not in rows
+            and (committed := self._go_committed.get(key)) is not None
+            and committed not in (cs.HASH_CACHE_UNREADABLE, digest)
         ]
 
     def _write_go_definition_rows(self) -> None:
@@ -3672,7 +3695,7 @@ class GraphUpdater:
         self._go_read_rows = []
         self._go_slots = None
         self._go_committed = {}
-        self._go_unregistered = set()
+        self._go_left_alone = set()
 
     def _go_facts_on_the_engine(self) -> bool:
         """Whether a run takes from the Rust engine what pass 2 hands on of
@@ -4323,6 +4346,7 @@ class GraphUpdater:
         self._unreadable_for_retry.clear()
         self._go_index_unreadable = frozenset()
         self._go_read_apart = False
+        self._go_engine_digests = {}
         self._string_calls_declared = None
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
@@ -5184,12 +5208,40 @@ class GraphUpdater:
                 files.setdefault(qn, path)
         else:
             files = {qn: p for qn, p in files.items() if qn in only}
+        engine_read = self._go_route_digests(files.values())
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
+        apart: list[str] = []
         for qn, path in files.items():
-            entry = self.ast_cache.load(path)
+            key = cached_relative_path(path, self.repo_path).as_posix()
+            if key not in engine_read:
+                entry = self.ast_cache.load(path)
+            elif (root := self._go_tree(path, engine_read[key])) is not None:
+                entry = (root, cs.SupportedLanguage.GO)
+            else:
+                # Read as other bytes than the engine read, or not at all:
+                # its endpoints stay as they were, and the next run reads it.
+                apart.append(key)
+                continue
             if entry is not None and entry[1] in ROUTE_CALL_LANGUAGES:
                 out[qn] = (entry[0], entry[1], path)
+        self._mark_unreadable_for_retry(sorted(apart))
         return out
+
+    def _go_route_digests(self, paths: Iterable[Path]) -> dict[str, str | None]:
+        """The md5 of the bytes the engine's index was read from, of each Go
+        file of `paths`, by its path from the root, where pass 2 parsed no Go
+        file (`_read_go_ahead`): the route scan reads those files from disk,
+        and takes only those bytes. None for one the index did not fold, as
+        a package the run left alone; empty on any other run."""
+        if self._go_slots is None:
+            return {}
+        digests = self._go_engine_digests
+        return {
+            key: digests.get(key)
+            for path in paths
+            if get_language_for_extension(path.suffix) == cs.SupportedLanguage.GO
+            and (key := cached_relative_path(path, self.repo_path).as_posix())
+        }
 
     def _is_test_module(self, path: Path | None) -> bool:
         # Judged on the repo-relative POSIX path; an unknown path (a
@@ -8594,29 +8646,31 @@ class GraphUpdater:
         self._restored_type_targets = {}
         if not captured:
             return
-        restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
+        rejected = [
+            row for row in captured if not self._restore_single_inbound_edge(row)
+        ]
+        restored = len(captured) - len(rejected)
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
         if self._go_index_unreadable or self._go_read_apart:
-            self._mark_unreadable_for_retry(sorted(self._callers_left_out(captured)))
+            self._mark_unreadable_for_retry(sorted(self._callers_left_out(rejected)))
 
-    def _callers_left_out(self, captured: Sequence[ResultRow]) -> set[str]:
-        """The files of the captured edges whose target the run did not
-        bring back, on a run whose Go index lacks a file it parsed, or read
-        one apart from the run's own read: the target may be one of that
-        file's, back once it is read again, and an edge dropped now is gone
-        for the next run's caller query, so only re-parsing the caller brings
-        it back, as a fresh index would make it (PR #3959 review). An edge
-        its link writes again is not one."""
+    @staticmethod
+    def _callers_left_out(rejected: Sequence[ResultRow]) -> set[str]:
+        """The files of the captured edges the restore did not bring back,
+        whatever kept each out (its target gone, or back as another kind at
+        the same name), on a run whose Go index lacks a file it parsed, or
+        read one apart from the run's own read: the target may be one of that
+        file's, back as it was once it is read again, and an edge dropped now
+        is gone for the next run's caller query, so only re-parsing the
+        caller brings it back, as a fresh index would make it (PR #3959
+        review). An edge its link writes again on every run is not one."""
         return {
             path
-            for row in captured
+            for row in rejected
             if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
             and path
             and not _relinked_edge(row)
-            and isinstance(label := row.get(cs.KEY_TARGET_LABEL), str)
-            and isinstance(qn := row.get(cs.KEY_TARGET_QN), str)
-            and not self._restore_target_exists(label, qn)
         }
 
     def known_module_paths(self) -> dict[str, str]:
@@ -10044,15 +10098,23 @@ class GraphUpdater:
         # survivor (issue #1569).
         deleted_set = set(deleted_before_parse)
         # Before anything is captured or deleted, as the pre-parse is: a read
-        # that fails leaves the graph as it was. A changed Go file it could
-        # not read is left alone, as the hash pass leaves a file it cannot
-        # read, so the inbound edges below are captured around it.
+        # that fails leaves the graph as it was. A Go package it could not
+        # read as the hash pass read it is left alone, as the hash pass
+        # leaves a file it cannot read, so the inbound edges below are
+        # captured around it.
         self._read_go_ahead(
             eligible_files,
             {file_key for _fp, file_key, _new, _b in scan.changed_entries},
             scan.new_hashes,
         )
-        reindexed_keys = self._leave_go_files_unread_ahead_alone(scan, reindexed_keys)
+        # Only into a graph that holds the packages already: a full build
+        # has nothing of them to keep, and writes what the engine read, which
+        # the next sync reads again where it is not what the run hashed.
+        if not is_full_build:
+            self._go_left_alone = self._go_packages_read_apart(
+                {key: data for _fp, key, _new, data in scan.changed_entries}
+            )
+        reindexed_keys = self._leave_go_packages_read_apart_alone(scan, reindexed_keys)
         # Discovery and change detection are done: nothing below changes what
         # `scan` holds. The plan is written here, before the inbound edges are
         # captured and any subtree deleted, so a write that fails leaves the
@@ -11696,7 +11758,7 @@ class GraphUpdater:
         of from ahead of pass 2, by their path from the root: left alone, or
         reached by pass 2 with nothing to register, the engine wrote no rows
         for them."""
-        return set(self._go_unregistered)
+        return set(self._go_left_alone)
 
     def _register_go_slot(self, filepath: Path, key: str | None) -> bool:
         """Register a Go file at its place in pass 2 from what the engine read
@@ -11708,7 +11770,7 @@ class GraphUpdater:
         read."""
         definitions = None if self._go_slots is None else self._go_slots.get(key or "")
         if definitions is None:
-            self._go_unregistered.add(key or "")
+            self._go_left_alone.add(key or "")
             return False
         dp = self.factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
@@ -11745,7 +11807,7 @@ class GraphUpdater:
         self._go_read_rows = []
         self._go_slots = None
         self._go_committed = committed
-        self._go_unregistered = set()
+        self._go_left_alone = set()
         if not self._go_facts_on_the_engine():
             return
         go_files = [
@@ -11765,22 +11827,50 @@ class GraphUpdater:
             fields=self._go_members(cs.RelationshipType.HAS_FIELD),
         )
         self._go_slots = go_engine.go_slot_definitions(self._go_read, rows)
-        self._go_unregistered = {
-            key for key, definitions in self._go_slots.items() if definitions is None
-        }
 
-    def _leave_go_files_unread_ahead_alone(
+    def _go_packages_read_apart(self, hashed: Mapping[str, bytes] | None) -> set[str]:
+        """The Go files the run re-parses in the folder of one the engine
+        could not read ahead of pass 2 (`_read_go_ahead`), or read other bytes
+        of than `hashed`, the bytes the run's own read took where it read them
+        before (a sync's change scan), holds for it: a file's declarations
+        place what the other files of its package hang off them (a method on
+        a type of another file, the package's fold), so the package is left
+        alone as one (`_leave_go_packages_read_apart_alone`). None on a run
+        whose engine read no Go file ahead."""
+        if self._go_slots is None or self._go_read is None:
+            return set()
+        rows = self._go_read_rows
+        slots = self._go_slots
+        read = (
+            {}
+            if hashed is None
+            else go_engine.go_read_ahead_digests(self._go_read, rows)
+        )
+        apart = {
+            key
+            for key in rows
+            if slots.get(key) is None
+            or (hashed is not None and read.get(key) != _md5_hex(hashed.get(key)))
+        }
+        folders = {posixpath.dirname(key) for key in apart}
+        return {key for key in rows if posixpath.dirname(key) in folders}
+
+    def _leave_go_packages_read_apart_alone(
         self, scan: _FileScan, reindexed_keys: list[str]
     ) -> list[str]:
-        """Take the changed Go files the engine could not read ahead of pass 2
-        out of the run's re-parse (`_read_go_ahead`), before anything is
-        captured or deleted, as the hash pass leaves a file it cannot read:
-        each keeps its subtree, the edges into it and the runtime
-        observations on it, and its hash cache entry is the unreadable mark,
-        so the next sync re-parses it as a known file. The run's stage 6
-        finds no read of it either, and marks what the run re-parsed beside
-        it (`_hand_back_go_index`). The re-indexed keys without them."""
-        left = self._go_unregistered
+        """Take the Go packages read apart ahead of pass 2 out of the run's
+        re-parse (`_go_packages_read_apart`), before anything is captured or
+        deleted, as the hash pass leaves a file it cannot read: each of their
+        files keeps its subtree, the edges into it and the runtime
+        observations on it, through the run's prune too (`_left_alone_at`),
+        and its hash cache entry is the unreadable mark, so the next sync
+        re-parses it as a known file. The run's stage 6 folds none of them,
+        and marks what the run re-parsed beside them (`_hand_back_go_index`).
+        Pass 2 parsed the bytes the hash pass read before the engine read Go;
+        the engine's read is the run's only one now, and one apart from those
+        bytes may lack what the graph holds. The re-indexed keys without
+        them."""
+        left = self._go_left_alone
         if not left:
             return reindexed_keys
         scan.changed_entries[:] = [
@@ -11834,21 +11924,23 @@ class GraphUpdater:
             return
         self._carry_trace_edges(captured, gone_paths)
 
-    def _reingest_without_unread_go_files(
+    def _reingest_without_go_packages_read_apart(
         self,
         reparse: dict[str, Path],
         all_keys: Sequence[str],
         captured: list[ResultRow],
         captured_trace: list[CapturedTraceEdge],
     ) -> tuple[dict[str, Path], list[ResultRow], list[CapturedTraceEdge]]:
-        """A re-ingest's re-parse and what it captured, without the Go files
-        the engine could not read ahead of pass 2 (`_read_go_ahead`), as a
-        run leaves them alone (`_leave_go_files_unread_ahead_alone`): each
-        keeps its subtree, so the edges out of it into the files re-parsed
-        are captured again, now that it is a caller the re-ingest leaves
-        alone, and nothing on it is. The re-ingest marks them for the next
+        """A re-ingest's re-parse and what it captured, without the Go
+        packages of a file the engine could not read ahead of pass 2
+        (`_go_packages_read_apart`), as a run leaves them alone
+        (`_leave_go_packages_read_apart_alone`): each file keeps its subtree,
+        so the edges out of it into the files re-parsed are captured again,
+        now that it is a caller the re-ingest leaves alone, and nothing on it
+        is. A re-ingest reads its files first there, so no bytes of its own
+        hold the engine's read apart. The re-ingest marks them for the next
         run (`_go_unread_ahead`)."""
-        left = self._go_unregistered
+        left = self._go_left_alone
         if not left:
             return reparse, captured, captured_trace
         logger.warning(ls.GO_ENGINE_LEFT_UNREAD.format(count=len(left)))
@@ -12024,7 +12116,7 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            file_bytes = file_path.read_bytes()
+            file_bytes = _read_regular_bytes(file_path)
             overlay_key = cached_relative_path(file_path, self.repo_path).as_posix()
             file_bytes = self._delombok_overlay.get(overlay_key, file_bytes)
         except OSError as e:
@@ -13548,6 +13640,7 @@ class GraphUpdater:
         self._unreadable_for_retry.clear()
         self._go_index_unreadable = frozenset()
         self._go_read_apart = False
+        self._go_engine_digests = {}
         self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
@@ -13709,8 +13802,11 @@ class GraphUpdater:
         # Before anything is deleted, as a run reads them. A Go file it could
         # not read is left alone, as a run leaves one.
         self._read_go_ahead(walked or (), reparse.keys(), hashes)
-        reparse, captured, captured_trace = self._reingest_without_unread_go_files(
-            reparse, all_keys, captured, captured_trace
+        self._go_left_alone = self._go_packages_read_apart(None)
+        reparse, captured, captured_trace = (
+            self._reingest_without_go_packages_read_apart(
+                reparse, all_keys, captured, captured_trace
+            )
         )
         # Build the File rows for every file about to re-parse BEFORE deleting
         # stale subtrees, matching the batch path so a failure here leaves the
@@ -14157,6 +14253,16 @@ class GraphUpdater:
     def _repo_scope_params(repo_abs: str) -> PropertyParams:
         return {cs.KEY_REPO_ROOT: repo_abs, cs.KEY_REPO_PREFIX: repo_abs + "/"}
 
+    def _left_alone_at(self, path: str) -> bool:
+        """Whether `path`, from the root, is a Go file this run left alone as
+        the engine read its package apart ahead of pass 2, or a folder that
+        holds one (`_leave_go_packages_read_apart_alone`). Its subtree and
+        what hangs on it stay through the run however long it is out of
+        reach; its unreadable mark has the next sync re-parse it, or delete
+        it if it is gone for good."""
+        prefix = path + cs.SEPARATOR_SLASH
+        return any(key == path or key.startswith(prefix) for key in self._go_left_alone)
+
     def _stale_orphan_key(
         self,
         path: str,
@@ -14197,7 +14303,9 @@ class GraphUpdater:
         # the unreadable branch had marked it for retry but before
         # that marker could commit, so the retry this PR adds never
         # landed (bot review on PR #1993).
-        if stale_kind or _vanished(self.repo_path / path):
+        if stale_kind or (
+            _vanished(self.repo_path / path) and not self._left_alone_at(path)
+        ):
             # File/Folder deletes key on the absolute path: a sibling
             # project's node can share the relative path (issue #897).
             return (

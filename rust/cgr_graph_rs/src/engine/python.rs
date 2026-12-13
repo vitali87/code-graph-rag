@@ -1422,6 +1422,16 @@ impl PyGoRead {
             })
             .collect()
     }
+
+    /// The md5 of the bytes the read read of each Go file of `paths` (from
+    /// the root), as the hash cache records one; None for a file it could
+    /// not read, or does not hold.
+    fn go_digests(&self, paths: Vec<String>) -> Vec<Option<String>> {
+        paths
+            .iter()
+            .map(|path| self.read.digest(path).map(str::to_owned))
+            .collect()
+    }
 }
 
 /// A Go project index `go_index` read, held for `go_link` at stage 6: the

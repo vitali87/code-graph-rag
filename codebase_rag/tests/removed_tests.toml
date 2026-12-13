@@ -634,7 +634,16 @@ pull_request = 3975
 test = "codebase_rag/tests/test_go_engine_incremental.py::TestAFileOutOfReachAfterItsParse::test_an_unchanged_caller_of_a_file_it_drops_is_marked_too"
 replaced_by = [
     "codebase_rag/tests/test_go_engine_incremental.py::TestAFileOutOfReachAfterItsParse::test_an_unchanged_caller_of_a_file_left_alone_keeps_its_edge",
-    "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_an_unchanged_caller_whose_edge_the_engines_read_drops_is_read_again",
+    "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_an_unchanged_caller_keeps_its_edge_into_a_package_read_apart",
 ]
-reason = "Checked that a Go file the engine could not read for its index was dropped from the run, and that an unchanged caller whose edge into it could not be restored was marked for the next sync. The engine reads the files ahead of pass 2 now, before anything is deleted, and a changed file it cannot read is left alone with its subtree, as the hash pass leaves a file it cannot read, so the caller's edge is never lost. The first replacement checks that the caller keeps its edge, that the file's own edges are restored, and that the next sync leaves a fresh index's graph; the second still checks the marking of a caller whose edge cannot be restored, for a file the engine read as other bytes."
+reason = "Checked that a Go file the engine could not read for its index was dropped from the run, and that an unchanged caller whose edge into it could not be restored was marked for the next sync. The engine reads the files ahead of pass 2 now, before anything is deleted, and a changed file it cannot read is left alone with its subtree, as the hash pass leaves a file it cannot read, so the caller's edge is never lost. The first replacement checks that the caller keeps its edge, that the file's own edges are restored, and that the next sync leaves a fresh index's graph; the second checks the same for a file the engine read as other bytes than the run hashed."
+pull_request = 3975
+
+[[removed]]
+test = "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_an_unchanged_caller_whose_edge_the_engines_read_drops_is_read_again"
+replaced_by = [
+    "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_an_unchanged_caller_keeps_its_edge_into_a_package_read_apart",
+    "codebase_rag/tests/test_go_engine_incremental.py::TestAFileOutOfReachAfterItsParse::test_a_package_read_apart_keeps_what_the_graph_held",
+]
+reason = "Checked that where the engine read a re-parsed Go file as other bytes than the run hashed, lacking a type an unchanged caller's captured edge pointed at, the run wrote the engine's rows and marked that caller for the next sync. A re-parsed Go package the engine reads apart from what the run hashed is now left alone before anything is captured or deleted, so the type and the edge into it are never lost. The replacements check, on the same files, that the type and the caller's edge stay through the sync and the next sync leaves a fresh index's graph, and that a definition and a runtime observation on it survive both a read without it and a method declared beside its type's file."
 pull_request = 3975

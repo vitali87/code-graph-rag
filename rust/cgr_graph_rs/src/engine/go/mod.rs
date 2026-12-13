@@ -252,6 +252,13 @@ impl GoRead {
         let (extracted, _digest) = self.files.get(path)?.as_ref()?;
         extracted.as_ref().map(|file| file.definitions.as_slice())
     }
+
+    /// The md5 of the bytes this read read of the Go file at `path`; None
+    /// for one it could not read, or does not hold.
+    pub fn digest(&self, path: &str) -> Option<&str> {
+        let (_extracted, digest) = self.files.get(path)?.as_ref()?;
+        digest.as_deref()
+    }
 }
 
 impl Engine {
