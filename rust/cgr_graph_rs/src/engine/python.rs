@@ -825,9 +825,9 @@ impl PyEngine {
     /// parameters and each struct's fields. Raises `ValueError` where Python
     /// raises on a pattern pathspec refuses. With `read`, a `GoRead`
     /// `go_read` made, its files are folded, read once, and the read is left
-    /// as it was: it must be of `root`, read with rules where they are
-    /// given, for the same `rows_paths` and `members`, or `ValueError` is
-    /// raised.
+    /// as it was: it must be of `root`, read with the same rules where they
+    /// are given, for the same `rows_paths` and `members`, or `ValueError`
+    /// is raised.
     /// The interpreter lock is released meanwhile.
     #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None, rules = None, rows_paths = None, members = (false, false), read = None))]
     #[allow(clippy::too_many_arguments)]
@@ -887,7 +887,7 @@ impl PyEngine {
             Some(held)
                 if !held
                     .read
-                    .covers(&root, tree_rules.is_some(), only.as_ref(), groups) =>
+                    .covers(&root, tree_rules.as_ref(), only.as_ref(), groups) =>
             {
                 return Err(PyValueError::new_err(GO_READ_NOT_COVERED));
             }
@@ -1454,10 +1454,10 @@ struct Linked {
     others: link::Others,
 }
 
-/// What `go_index` says of a read of another root, or one read for other
-/// rows or members than the fold asks for.
+/// What `go_index` says of a read of another root, or one read with other
+/// rules or for other rows or members than the fold asks for.
 const GO_READ_NOT_COVERED: &str =
-    "go_index was handed a read of another root, or one read for other rows or members";
+    "go_index was handed a read of another root, or one read with other rules or for other rows or members";
 
 /// What `go_calls` says when stage 6 has not run on the index.
 const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";

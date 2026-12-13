@@ -10107,13 +10107,20 @@ class GraphUpdater:
             {file_key for _fp, file_key, _new, _b in scan.changed_entries},
             scan.new_hashes,
         )
-        # Only into a graph that holds the packages already: a full build
-        # has nothing of them to keep, and writes what the engine read, which
-        # the next sync reads again where it is not what the run hashed.
-        if not is_full_build:
-            self._go_left_alone = self._go_packages_read_apart(
-                {key: data for _fp, key, _new, data in scan.changed_entries}
-            )
+        # Only the packages the graph holds a file of: a first build has
+        # nothing of them to keep, and writes what the engine read, which the
+        # next sync reads again where it is not what the run hashed. A full
+        # scan is no first build when the hash cache alone is gone: the graph
+        # still holds the packages, and the runtime observations on them
+        # live nowhere else.
+        self._go_left_alone = self._go_packages_read_apart(
+            {key: data for _fp, key, _new, data in scan.changed_entries},
+            (
+                {key for _fp, key, new, _b in scan.changed_entries if not new}
+                if is_full_build
+                else None
+            ),
+        )
         reindexed_keys = self._leave_go_packages_read_apart_alone(scan, reindexed_keys)
         # Discovery and change detection are done: nothing below changes what
         # `scan` holds. The plan is written here, before the inbound edges are
@@ -11828,31 +11835,31 @@ class GraphUpdater:
         )
         self._go_slots = go_engine.go_slot_definitions(self._go_read, rows)
 
-    def _go_packages_read_apart(self, hashed: Mapping[str, bytes] | None) -> set[str]:
+    def _go_packages_read_apart(
+        self, hashed: Mapping[str, bytes], held: Collection[str] | None = None
+    ) -> set[str]:
         """The Go files the run re-parses in the folder of one the engine
         could not read ahead of pass 2 (`_read_go_ahead`), or read other bytes
-        of than `hashed`, the bytes the run's own read took where it read them
-        before (a sync's change scan), holds for it: a file's declarations
-        place what the other files of its package hang off them (a method on
-        a type of another file, the package's fold), so the package is left
-        alone as one (`_leave_go_packages_read_apart_alone`). None on a run
-        whose engine read no Go file ahead."""
+        of than `hashed`, the bytes the run's own read takes of it (a sync's
+        change scan, a re-ingest's source read), holds for it: a file's
+        declarations place what the other files of its package hang off them
+        (a method on a type of another file, the package's fold), so the
+        package is left alone as one (`_leave_go_packages_read_apart_alone`).
+        With `held`, the files the graph holds, only the packages one of them
+        is in. None on a run whose engine read no Go file ahead."""
         if self._go_slots is None or self._go_read is None:
             return set()
         rows = self._go_read_rows
         slots = self._go_slots
-        read = (
-            {}
-            if hashed is None
-            else go_engine.go_read_ahead_digests(self._go_read, rows)
-        )
+        read = go_engine.go_read_ahead_digests(self._go_read, rows)
         apart = {
             key
             for key in rows
-            if slots.get(key) is None
-            or (hashed is not None and read.get(key) != _md5_hex(hashed.get(key)))
+            if slots.get(key) is None or read.get(key) != _md5_hex(hashed.get(key))
         }
         folders = {posixpath.dirname(key) for key in apart}
+        if held is not None:
+            folders &= {posixpath.dirname(key) for key in held}
         return {key for key in rows if posixpath.dirname(key) in folders}
 
     def _leave_go_packages_read_apart_alone(
@@ -11932,14 +11939,13 @@ class GraphUpdater:
         captured_trace: list[CapturedTraceEdge],
     ) -> tuple[dict[str, Path], list[ResultRow], list[CapturedTraceEdge]]:
         """A re-ingest's re-parse and what it captured, without the Go
-        packages of a file the engine could not read ahead of pass 2
-        (`_go_packages_read_apart`), as a run leaves them alone
+        packages of a file the engine could not read ahead of pass 2, or read
+        other bytes of than the re-parse takes (`_go_packages_read_apart`,
+        `_pin_reingest_go_sources`), as a run leaves them alone
         (`_leave_go_packages_read_apart_alone`): each file keeps its subtree,
         so the edges out of it into the files re-parsed are captured again,
         now that it is a caller the re-ingest leaves alone, and nothing on it
-        is. A re-ingest reads its files first there, so no bytes of its own
-        hold the engine's read apart. The re-ingest marks them for the next
-        run (`_go_unread_ahead`)."""
+        is. The re-ingest marks them for the next run (`_go_unread_ahead`)."""
         left = self._go_left_alone
         if not left:
             return reparse, captured, captured_trace
@@ -13271,6 +13277,25 @@ class GraphUpdater:
         pinned = self._reingest_pinned_sources.pop(key, None)
         return path.read_bytes() if pinned is None else pinned
 
+    def _pin_reingest_go_sources(self, reparse: Mapping[str, Path]) -> dict[str, bytes]:
+        """The bytes the re-parse takes of each Go file the engine read ahead
+        for its rows (`_read_go_ahead`), pinned so it takes these
+        (`_reingest_source`): those its interface or flow was judged on, else
+        read now, before anything is deleted. A re-ingest has no change scan,
+        so these are what the engine's read is held against
+        (`_go_packages_read_apart`): a read of a version saved for a moment
+        would otherwise replace the definitions the graph holds and drop
+        the runtime observations on them for good. A file that cannot be
+        read now has none, and its package is left alone."""
+        pinned = self._reingest_pinned_sources
+        for key in self._go_read_rows:
+            if (
+                key not in pinned
+                and (data := _read_bytes_or_none(reparse[key])) is not None
+            ):
+                pinned[key] = data
+        return {key: pinned[key] for key in self._go_read_rows if key in pinned}
+
     def _reingest_delete(
         self, reparse: dict[str, Path], gone: dict[str, Path], hashes: FileHashCache
     ) -> None:
@@ -13799,10 +13824,13 @@ class GraphUpdater:
         if walked is not None:
             walked = _with_unwalked_go_files(walked, reparse)
             self._go_engine_files = walked
-        # Before anything is deleted, as a run reads them. A Go file it could
-        # not read is left alone, as a run leaves one.
+        # Before anything is deleted, as a run reads them. A Go package with a
+        # file it could not read, or read other bytes of than the re-parse
+        # takes, is left alone, as a run leaves one.
         self._read_go_ahead(walked or (), reparse.keys(), hashes)
-        self._go_left_alone = self._go_packages_read_apart(None)
+        self._go_left_alone = self._go_packages_read_apart(
+            self._pin_reingest_go_sources(reparse)
+        )
         reparse, captured, captured_trace = (
             self._reingest_without_go_packages_read_apart(
                 reparse, all_keys, captured, captured_trace

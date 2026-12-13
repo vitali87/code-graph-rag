@@ -845,6 +845,32 @@ def _observe(
     ingestor.flush_all()
 
 
+# `p.M`, the target of `q.R`'s observed call; the edit a run re-parses it
+# for; and a version without it that the engine reads ahead in its place.
+_M_FILE = "p/m.go"
+_M_SOURCE = "package p\n\nfunc M() int { return 1 }\n"
+_M_EDITED = "package p\n\n// edited\nfunc M() int { return 1 }\n"
+_M_REPLACED = "package p\n\nfunc Other() int { return 1 }\n"
+
+
+def _observed_r_calls_m(graph: list[str]) -> list[str]:
+    """The trace's observed `q.R -> p.M` call (`_observe`) in `graph`."""
+    observed = (f'"{_PROJECT}.q.q.R"', f'"{_PROJECT}.p.m.M"')
+    return [
+        line
+        for line in graph
+        if line.startswith("E\tCALLS\t")
+        and (line.split("\t")[3], line.split("\t")[5]) == observed
+        and '"dynamic":true' in line
+    ]
+
+
+def _hash_cache(state: Path) -> dict[str, str]:
+    return json.loads(
+        (state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
+    )
+
+
 @pytest.mark.usefixtures("go_previewed")
 class TestAFileOutOfReachAfterItsParse:
     """A Go file a sync or a re-ingest hashed, out of reach when the engine
@@ -1139,6 +1165,88 @@ class TestAFileOutOfReachAfterItsParse:
             rust.run()
 
         carried = observations(rust.graph)
+        assert len(carried) == 1
+        fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
+        _assert_same(
+            fresh.graph, [line for line in rust.graph if line not in carried], "graph"
+        )
+
+    def test_a_full_scan_into_a_graph_that_holds_the_package_keeps_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A trace saw `q.R` call `p.M`. With the hash cache gone, a sync
+        # scans every file afresh, but into a graph that still holds `M` and
+        # the observation. The engine reads `p/m.go` ahead as a version
+        # without `M`, put back after: a first build would write that read,
+        # this sync would delete `M` and the observation with it for good, so
+        # it leaves the package alone as a sync with its cache does, and the
+        # next sync re-parses it and carries the observation over.
+        repo = _repo(
+            tmp_path / "repo",
+            {_M_FILE: _M_SOURCE, "q/q.go": "package q\n\nfunc R() {}\n"},
+        )
+        state = tmp_path / "rust" / "state"
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        with _embedded_graph(tmp_path / "rust" / "graph.sqlite") as ingestor:
+            _observe(ingestor, repo, "q.q.R", "p.m.M")
+        _write(repo, {_M_FILE: _M_EDITED})
+        (state / cs.HASH_CACHE_FILENAME).unlink()
+        _out_of_reach_at_stage_6(monkeypatch, repo / _M_FILE, instead=_M_REPLACED)
+
+        rust.run()
+
+        assert any(f'"{_PROJECT}.p.m.M"' in line for line in rust.graph)
+        assert len(_observed_r_calls_m(rust.graph)) == 1
+        assert _hash_cache(state)[_M_FILE] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
+
+        carried = _observed_r_calls_m(rust.graph)
+        assert len(carried) == 1
+        fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
+        _assert_same(
+            fresh.graph, [line for line in rust.graph if line not in carried], "graph"
+        )
+
+    def test_a_reingest_that_read_another_version_ahead_keeps_the_observations(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A trace saw `q.R` call `p.M`. While the engine reads `p/m.go` ahead
+        # of a re-ingest, `Other` stands in `M`'s place, and `M` is back
+        # before the re-ingest reads the file itself. A re-ingest has no
+        # change scan to hold the engine's read against, so it holds it
+        # against the bytes its re-parse takes: they differ, so it leaves
+        # the package alone, with `M` and the observation on it, which a
+        # write of the engine's read would have dropped for good. The next
+        # sync re-parses it and carries the observation over.
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                _M_FILE: _M_SOURCE,
+                "q/q.go": (
+                    'package q\n\nimport "example.com/m/p"\n\n'
+                    "func Q() int { return p.M() }\n\nfunc R() {}\n"
+                ),
+            },
+        )
+        state = tmp_path / "rust" / "state"
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            _observe(rust.held.ingestor, repo, "q.q.R", "p.m.M")
+            _write(repo, {_M_FILE: _M_EDITED})
+            _out_of_reach_at_stage_6(monkeypatch, repo / _M_FILE, instead=_M_REPLACED)
+
+            report = rust.reingest([_M_FILE], [])
+
+            assert any(f'"{_PROJECT}.p.m.M"' in line for line in rust.graph)
+            assert len(_observed_r_calls_m(rust.graph)) == 1
+            assert _hash_cache(state)[_M_FILE] == cs.HASH_CACHE_UNREADABLE
+            assert _M_FILE not in report.reparsed
+
+            rust.run()
+
+        carried = _observed_r_calls_m(rust.graph)
         assert len(carried) == 1
         fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
         _assert_same(
