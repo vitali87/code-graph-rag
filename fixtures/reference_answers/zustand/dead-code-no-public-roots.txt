@@ -1,0 +1,38 @@
+$ cgr -q dead-code --project zustand --no-public-roots --format json
+status: 0
+--- stdout
+[
+  {
+    "label": "Function",
+    "name": "anonymous_92_15",
+    "qualified_name": "zustand.rollup.config.anonymous_92_15",
+    "path": "rollup.config.mjs",
+    "start_line": 93,
+    "end_line": 105
+  },
+  {
+    "label": "Function",
+    "name": "ssrSafe",
+    "qualified_name": "zustand.src.middleware.ssrSafe.ssrSafe",
+    "path": "src/middleware/ssrSafe.ts",
+    "start_line": 6,
+    "end_line": 25
+  },
+  {
+    "label": "Function",
+    "name": "anonymous_14_9",
+    "qualified_name": "zustand.src.middleware.ssrSafe.ssrSafe.anonymous_14_9",
+    "path": "src/middleware/ssrSafe.ts",
+    "start_line": 15,
+    "end_line": 24
+  },
+  {
+    "label": "Function",
+    "name": "ssrSet",
+    "qualified_name": "zustand.src.middleware.ssrSafe.ssrSafe.ssrSet",
+    "path": "src/middleware/ssrSafe.ts",
+    "start_line": 19,
+    "end_line": 21
+  }
+]
+--- stderr

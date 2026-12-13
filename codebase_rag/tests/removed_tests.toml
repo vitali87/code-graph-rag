@@ -22050,6 +22050,12 @@ reason = "Tests static .github/dependabot.yml YAML entries (no codebase_rag runt
 pull_request = 3958
 
 [[removed]]
+test = "codebase_rag/tests/test_dependabot_config.py::test_the_js_and_ts_python_packages_still_get_updates"
+replaced_by = ["codebase_rag/tests/test_test_removals.py::test_a_base_that_reads_as_an_option_never_reaches_git_fetch"]
+reason = "Tests static .github/dependabot.yml YAML entries (no codebase_rag runtime coverage)."
+pull_request = 3958
+
+[[removed]]
 test = "codebase_rag/tests/test_dependabot_config.py::test_the_msbuild_locator_is_not_held"
 replaced_by = ["codebase_rag/tests/test_test_removals.py::test_a_base_that_reads_as_an_option_never_reaches_git_fetch"]
 reason = "Tests static .github/dependabot.yml YAML entries (no codebase_rag runtime coverage)."
@@ -32424,7 +32430,31 @@ reason = "Tests scripts/generate_rust_licenses.py helper (already checked live b
 pull_request = 3958
 
 [[removed]]
+test = "codebase_rag/tests/test_generate_rust_licenses.py::test_a_listed_release_that_ships_its_licence_keeps_its_own_text"
+replaced_by = ["codebase_rag/tests/test_rust_extension_packaging.py::test_publish_workflow_and_release_script_gate_on_crate_wheels"]
+reason = "Tests scripts/generate_rust_licenses.py helper (already checked live by CI rust-graph-core job)."
+pull_request = 3958
+
+[[removed]]
+test = "codebase_rag/tests/test_generate_rust_licenses.py::test_a_listed_release_without_its_file_gets_its_repositorys_copy"
+replaced_by = ["codebase_rag/tests/test_rust_extension_packaging.py::test_publish_workflow_and_release_script_gate_on_crate_wheels"]
+reason = "Tests scripts/generate_rust_licenses.py helper (already checked live by CI rust-graph-core job)."
+pull_request = 3958
+
+[[removed]]
 test = "codebase_rag/tests/test_generate_rust_licenses.py::test_an_unlisted_crate_without_a_licence_file_is_still_refused"
+replaced_by = ["codebase_rag/tests/test_rust_extension_packaging.py::test_crate_version_markers_uv_sources_licences_and_pyinstaller"]
+reason = "Tests scripts/generate_rust_licenses.py helper (already checked live by CI rust-graph-core job)."
+pull_request = 3958
+
+[[removed]]
+test = "codebase_rag/tests/test_generate_rust_licenses.py::test_another_release_of_a_listed_crate_is_refused_until_looked_at"
+replaced_by = ["codebase_rag/tests/test_rust_extension_packaging.py::test_publish_workflow_and_release_script_gate_on_crate_wheels"]
+reason = "Tests scripts/generate_rust_licenses.py helper (already checked live by CI rust-graph-core job)."
+pull_request = 3958
+
+[[removed]]
+test = "codebase_rag/tests/test_generate_rust_licenses.py::test_every_repository_copy_is_a_licence_text"
 replaced_by = ["codebase_rag/tests/test_rust_extension_packaging.py::test_crate_version_markers_uv_sources_licences_and_pyinstaller"]
 reason = "Tests scripts/generate_rust_licenses.py helper (already checked live by CI rust-graph-core job)."
 pull_request = 3958
