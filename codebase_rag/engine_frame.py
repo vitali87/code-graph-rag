@@ -494,7 +494,7 @@ type RawJsTsIndex = tuple[
     list[RawJsTsDefinition],
     list[tuple[str, list[str]]],
     list[tuple[str, list[str]]],
-    str,
+    str | None,
     list[str],
     list[RawJsTsDefinitionRows] | None,
 ]
@@ -726,7 +726,8 @@ class Engine(Protocol):
     # with `rows_paths`, those files' definition rows, their Modules
     # contained by the structure map `elements`, their members those of the
     # capture groups `parameters`, `fields` and `variants` name, and what
-    # their pass 2 queues for after stage 6.
+    # their pass 2 queues for after stage 6; without `index`, stage 6 names
+    # no deferred base, and no parents or index text come back.
     def js_ts_index(
         self,
         root: Path,
@@ -747,6 +748,7 @@ class Engine(Protocol):
         parameters: bool = False,
         fields: bool = False,
         variants: bool = False,
+        index: bool = True,
     ) -> RawJsTsIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's

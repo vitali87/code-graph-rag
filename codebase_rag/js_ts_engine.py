@@ -155,6 +155,7 @@ def js_ts_index(
     rows_paths: Collection[str] | None = None,
     elements: Iterable[tuple[str, str | None]] = (),
     groups: JsTsMemberGroups | None = None,
+    index: bool = True,
 ) -> JsTsIndexParts:
     """The engine's fold of a run's files: `claims` are every file the run
     parses, in walk order; `held` the names other languages hold under a
@@ -166,9 +167,11 @@ def js_ts_index(
     contained by `elements`, the run's structure map `(folder from the
     root, package qn or None)` and carrying the specifiers pass 2 noted
     unresolved in it (`_as_noted`), its members those of the capture groups
-    `groups` turns on, and what its pass 2 queues for after stage 6. Raises
-    `RuntimeError` when the extension holds no JS/TS fold, and `ValueError`
-    where Python raises on a pattern."""
+    `groups` turns on, and what its pass 2 queues for after stage 6. Without
+    `index`, stage 6 names no deferred base and the parts hold no parents or
+    index text: the rows read neither. Raises `RuntimeError` when the
+    extension holds no JS/TS fold, and `ValueError` where Python raises on
+    a pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
     if made is None or naming is None or not hasattr(made, cs.EG_RUST_JS_TS_INDEX):
@@ -194,6 +197,7 @@ def js_ts_index(
             parameters=groups.parameters,
             fields=groups.fields,
             variants=groups.variants,
+            index=index,
         )
     )
     folded = [_folded_file(file) for file in files]
@@ -210,7 +214,7 @@ def js_ts_index(
         },
         simple_names={name: frozenset(found) for name, found in simple_names},
         parents={qn: list(found) for qn, found in parents},
-        index_text=text,
+        index_text=text or "",
         unreadable=tuple(unreadable),
         rows=[
             _definition_rows(found, digests, imports.unresolved_specifiers)

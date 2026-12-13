@@ -3406,6 +3406,11 @@ class GraphUpdater:
                 for folder, qn in self.factory.structure_processor.structural_elements.items()
             ),
             groups=self._js_ts_member_groups(),
+            # Only a full build's stage 6 names every class's bases again in
+            # Python; on a sync or re-ingest the rows, all the run reads of
+            # the fold, need none of them, and an unchanged file's bases are
+            # not walked through every barrel again.
+            index=self._is_full_build,
         )
         self.js_ts_engine_index = parts
         self.js_ts_engine_files = [folded.file for folded in parts.files]

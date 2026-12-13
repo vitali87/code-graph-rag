@@ -1230,10 +1230,10 @@ class JsTsIndexParts(NamedTuple):
     from the root; each JS/TS file folded, in walk order; each definition
     the JS/TS files registered, in order; the label each name's entry holds;
     each simple name with the JS/TS definitions it finds; each class's
-    parents; the project index hand-off's JS/TS sections as the engine
-    writes them; the JS/TS files it could not read; and the rows of each
-    file the fold was asked to build them for (`JsTsDefinitionRows`), in
-    walk order."""
+    parents and the project index hand-off's JS/TS sections as the engine
+    writes them, when the fold was asked for the project index, else empty;
+    the JS/TS files it could not read; and the rows of each file the fold
+    was asked to build them for (`JsTsDefinitionRows`), in walk order."""
 
     modules: Mapping[str, str]
     files: Sequence[JsTsFoldedFile]

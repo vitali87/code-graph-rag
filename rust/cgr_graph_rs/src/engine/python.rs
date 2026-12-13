@@ -861,7 +861,9 @@ impl PyEngine {
     /// `case_table` as `Engine.structure` takes it; with `parameters`,
     /// `fields` and `variants`, the capture groups the run writes, the rows
     /// hold each definition's members of those groups
-    /// (`engine::js_ts::facts`).
+    /// (`engine::js_ts::facts`). Without `index`, stage 6 names no deferred
+    /// base, and the parents and index text come back empty: a run that
+    /// reads the rows alone asks for none of them.
     ///
     /// Returns `(modules, files, definitions, simple names, parents, index
     /// text, unreadable, rows)`: each module named, `(qn, path, language)`;
@@ -884,7 +886,7 @@ impl PyEngine {
     /// imported name or None)`. Raises `ValueError` where Python raises on
     /// a pattern. The interpreter lock is released but for the two calls.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, resolve, missing, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, resolve, missing, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -906,6 +908,7 @@ impl PyEngine {
         parameters: bool,
         fields: bool,
         variants: bool,
+        index: bool,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
@@ -976,6 +979,7 @@ impl PyEngine {
         let elements = elements.unwrap_or_default();
         let (index, files, text, rows) = py.detach(|| {
             let fold_inputs = js_ts_fold::Inputs {
+                index,
                 root: &root,
                 targets: &targets,
                 held,
@@ -985,7 +989,9 @@ impl PyEngine {
                 rules: &walk_rules,
             };
             let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs);
-            let text = js_ts_index_lines::text(&index, &files);
+            let text = fold_inputs
+                .index
+                .then(|| js_ts_index_lines::text(&index, &files));
             let rows = rows_paths.map(|paths| {
                 let inputs = js_ts_rows::RowInputs {
                     root: &root,
@@ -2329,7 +2335,7 @@ fn js_ts_index_tuple<'py>(
     py: Python<'py>,
     index: merge::ProjectIndex,
     files: Vec<js_ts_fold::Folded>,
-    text: String,
+    text: Option<String>,
     unreadable: Vec<String>,
     rows: Option<Vec<js_ts_rows::FileRows>>,
 ) -> PyResult<Bound<'py, PyTuple>> {
@@ -2387,11 +2393,16 @@ fn js_ts_index_tuple<'py>(
         })
         .filter(|(_, found): &(String, Vec<String>)| !found.is_empty())
         .collect();
-    let parents: Vec<(String, Vec<String>)> = index
-        .parents
-        .iter()
-        .map(|(qn, found)| (qn.clone(), found.clone()))
-        .collect();
+    // Without the index the parents are the class pass's, half named: none.
+    let parents: Vec<(String, Vec<String>)> = if text.is_some() {
+        index
+            .parents
+            .iter()
+            .map(|(qn, found)| (qn.clone(), found.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let folded = files
         .into_iter()
         .map(|file| {

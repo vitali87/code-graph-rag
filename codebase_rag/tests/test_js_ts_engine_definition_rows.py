@@ -26,6 +26,7 @@ the graph's names.
 
 from __future__ import annotations
 
+import inspect
 import random
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -41,6 +42,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.js_ts_engine_corpus import (
@@ -64,6 +66,7 @@ from codebase_rag.types_defs import (
     GoDefinitionRow,
     GoFileProps,
     JsTsDefinitionRows,
+    JsTsIndexParts,
     PropertyDict,
     PropertyValue,
 )
@@ -503,6 +506,73 @@ class TestTheRunWritesTheEnginesRows:
             _assert_same(python.graph, rust.graph, "graph")
 
             assert recorded.of(rust.held) == []
+
+    def test_only_a_full_build_asks_the_fold_for_the_project_index(
+        self,
+        tmp_path: Path,
+        previewed: None,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # The rows read none of the bases stage 6 names: a sync or re-ingest
+        # asks the fold for no project index, so an unchanged file's bases
+        # are not walked through every barrel again, where Python's stage 6
+        # names only a re-parsed file's. A full build asks, as Python's
+        # names every class's bases again.
+        asked: list[tuple[ImportProcessor, bool]] = []
+        real = js_ts_engine.js_ts_index
+        signature = inspect.signature(real)
+
+        def recorded(*args: object, **kwargs: object) -> JsTsIndexParts:
+            bound = signature.bind(*args, **kwargs)
+            bound.apply_defaults()
+            imports = bound.arguments["imports"]
+            assert isinstance(imports, ImportProcessor)
+            asked.append((imports, bool(bound.arguments["index"])))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(js_ts_engine, "js_ts_index", recorded)
+        files = {
+            "a/base.ts": "export class Base {}\n",
+            "a/child.ts": (
+                "import { Base } from './base';\nexport class Child extends Base {}\n"
+            ),
+            "b/other.py": "def f():\n    return 1\n",
+        }
+        repo = _repo(tmp_path / "repo", files)
+
+        def own(updater: GraphUpdater | None) -> list[bool]:
+            assert updater is not None
+            processor = updater.factory.import_processor
+            return [index for imports, index in asked if imports is processor]
+
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            assert rust.held is not None
+            assert own(rust.held) == [True]
+            parts = rust.held.js_ts_engine_index
+            assert parts is not None
+            assert parts.parents[f"{_PROJECT}.a.child.Child"] == [
+                f"{_PROJECT}.a.base.Base"
+            ]
+
+            _edited(repo, {"b/other.py": "def f():\n    return 2\n"})
+            for synced in (python, rust):
+                synced.run()
+            assert own(rust.held) == [True, False]
+            parts = rust.held.js_ts_engine_index
+            assert parts is not None
+            assert not parts.parents
+            assert not parts.index_text
+            _assert_engines_agree(python, rust)
+
+            _edited(repo, {"a/child.ts": files["a/child.ts"] + "// edited\n"})
+            for synced in (python, rust):
+                synced.reingest(["a/child.ts"], [])
+            assert own(rust.held) == [True, False, False]
+            assert written.last(rust.held) == ["a/child.ts"]
+            _assert_same(python.graph, rust.graph, "graph")
 
     def test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows(
         self,
