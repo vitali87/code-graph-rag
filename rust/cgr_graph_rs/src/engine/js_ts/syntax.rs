@@ -27,19 +27,27 @@ names! {
         AMBIENT_DECLARATION = "ambient_declaration",
         ARRAY_TYPE = "array_type",
         AS_EXPRESSION = "as_expression",
+        CALL_SIGNATURE = "call_signature",
+        CONDITIONAL_TYPE = "conditional_type",
+        CONSTRUCTOR_TYPE = "constructor_type",
+        CONSTRUCT_SIGNATURE = "construct_signature",
         ENUM_ASSIGNMENT = "enum_assignment",
         ENUM_BODY = "enum_body",
         ENUM_DECLARATION = "enum_declaration",
         EXTENDS_CLAUSE = "extends_clause",
         EXTENDS_TYPE_CLAUSE = "extends_type_clause",
         FUNCTION_SIGNATURE = "function_signature",
+        FUNCTION_TYPE = "function_type",
         GENERIC_TYPE = "generic_type",
         IMPLEMENTS_CLAUSE = "implements_clause",
         IMPORT_ALIAS = "import_alias",
+        INDEX_SIGNATURE = "index_signature",
+        INFER_TYPE = "infer_type",
         INSTANTIATION_EXPRESSION = "instantiation_expression",
         INTERFACE_BODY = "interface_body",
         INTERFACE_DECLARATION = "interface_declaration",
         INTERNAL_MODULE = "internal_module",
+        MAPPED_TYPE_CLAUSE = "mapped_type_clause",
         METHOD_SIGNATURE = "method_signature",
         MODULE = "module",
         NESTED_TYPE_IDENTIFIER = "nested_type_identifier",
@@ -47,6 +55,7 @@ names! {
         OPTIONAL_PARAMETER = "optional_parameter",
         PARENTHESIZED_TYPE = "parenthesized_type",
         PREDEFINED_TYPE = "predefined_type",
+        PROPERTY_SIGNATURE = "property_signature",
         PUBLIC_FIELD_DEFINITION = "public_field_definition",
         READONLY_TYPE = "readonly_type",
         REQUIRED_PARAMETER = "required_parameter",
@@ -58,6 +67,9 @@ names! {
         TYPE_ANNOTATION = "type_annotation",
         TYPE_ARGUMENTS = "type_arguments",
         TYPE_IDENTIFIER = "type_identifier",
+        TYPE_PARAMETER = "type_parameter",
+        TYPE_PARAMETERS = "type_parameters",
+        TYPE_QUERY = "type_query",
         UNION_TYPE = "union_type",
     }
 }
@@ -85,6 +97,7 @@ names! {
         COMPUTED_PROPERTY_NAME = "computed_property_name",
         DECORATOR = "decorator",
         ELSE_CLAUSE = "else_clause",
+        ESCAPE_SEQUENCE = "escape_sequence",
         EXPORT_CLAUSE = "export_clause",
         EXPORT_SPECIFIER = "export_specifier",
         EXPORT_STATEMENT = "export_statement",
@@ -209,7 +222,11 @@ names! {
 names! {
     /// Anonymous node kinds, the tokens read by their text, TypeScript's and TSX's grammars have, and JavaScript's lacks.
     TYPESCRIPT_TOKENS {
+        ABSTRACT = "abstract",
+        DECLARE = "declare",
+        OVERRIDE = "override",
         PRIVATE = "private",
+        READONLY = "readonly",
     }
 }
 
@@ -260,5 +277,6 @@ names! {
         FIELD_RETURN_TYPE = "return_type",
         FIELD_TYPE = "type",
         FIELD_TYPE_ARGUMENTS = "type_arguments",
+        FIELD_TYPE_PARAMETERS = "type_parameters",
     }
 }

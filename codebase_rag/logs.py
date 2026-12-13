@@ -1702,8 +1702,13 @@ JS_TS_RESOLUTION_READ_CHANGED = (
 )
 JS_TS_ENGINE_ROWS_KEPT = (
     "The Rust engine did not read {count} JS/TS file(s) as pass 2 did "
-    "(changed or unreadable in between, or read otherwise): they keep pass "
-    "2's definition rows"
+    "(changed or unreadable in between, or read otherwise): every JS/TS "
+    "file keeps pass 2's definition rows and facts"
+)
+JS_TS_ENGINE_IMPORTS_KEPT = (
+    "The Rust engine resolved the imports of {count} JS/TS file(s) otherwise "
+    "than pass 2 did (a file they import moved in between): they keep pass "
+    "2's IMPORTS entries"
 )
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "

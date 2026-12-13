@@ -14,7 +14,9 @@ These tests hold the ingestor calls of a run under the preview to those of
 the same run on Python, as a multiset (the engine's rows arrive at stage 6,
 where pass 2 wrote them file by file), and the stored graph to Python's, on
 the corners of the definition read and the fold, every JS/TS source the
-tests write and generated files, with the member capture groups on too;
+tests write and generated files, and again with the member capture groups
+on, whose Parameter, Field and EnumVariant rows are the engine's too (step
+4c), on those and the corners of each fact;
 check that pass 2 and the deferred links reach the store with none of
 JS/TS's definition rows, fresh, on a sync and on a re-ingest; that a file
 the engine did not read as pass 2 parsed it, or named otherwise, keeps
@@ -24,6 +26,7 @@ the graph's names.
 
 from __future__ import annotations
 
+import inspect
 import random
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -39,6 +42,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.js_ts_engine_corpus import (
@@ -52,7 +56,9 @@ from codebase_rag.tests.test_go_engine_incremental import (
 )
 from codebase_rag.tests.test_js_ts_engine_definition_props import (
     CORNERS,
+    FACTS_CORNERS,
     FOLD_CORNERS,
+    MEMBERS,
     _repo,
 )
 from codebase_rag.types_defs import (
@@ -60,6 +66,7 @@ from codebase_rag.types_defs import (
     GoDefinitionRow,
     GoFileProps,
     JsTsDefinitionRows,
+    JsTsIndexParts,
     PropertyDict,
     PropertyValue,
 )
@@ -84,8 +91,8 @@ type _End = tuple[str, str, _Frozen]
 # `(start, rel_type, end, positional properties, keyword properties)`.
 type _Call = tuple[str, _Props] | tuple[_End, str, _End, tuple[_Props, ...], _Props]
 
-# The member groups whose rows stay Python's in this step, written after the
-# engine's nodes they hang off.
+# A file of each member the groups ask for, whose rows are the engine's too
+# (step 4c), written after the definitions' nodes they hang off.
 _MEMBERS = {
     "m.ts": (
         "export enum Color { Red, Green = 3 }\n"
@@ -134,6 +141,17 @@ _REINGESTED = {
 def previewed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The family runs on Rust only under its preview.
     monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+
+
+@pytest.fixture
+def members_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every member group on, as `CGR_CAPTURE=+parameters,+fields,+enum_variants`
+    # sets them: the engine's Parameter, Field and EnumVariant rows replace
+    # Python's.
+    def with_members() -> CaptureSelection:
+        return MEMBERS
+
+    monkeypatch.setattr(graph_updater, "default_capture", with_members)
 
 
 def _frozen(value: PropertyValue) -> _Frozen:
@@ -328,8 +346,8 @@ class TestTheIngestorCallsArePythons:
     def test_with_parameters_fields_and_enum_variants_on(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: Written
     ) -> None:
-        # Python's pass 2 writes them, held until the engine's nodes they
-        # hang off are written.
+        # The engine's members, written after the definitions' nodes they
+        # hang off, in place of Python's (step 4c).
         captured = resolve_capture(["+parameters", "+fields", "+enum_variants"])
 
         def with_groups() -> CaptureSelection:
@@ -338,6 +356,38 @@ class TestTheIngestorCallsArePythons:
         monkeypatch.setattr(graph_updater, "default_capture", with_groups)
 
         assert _assert_calls_are_pythons(_MEMBERS, tmp_path, written) > 50
+        labels = {row.label for file in written.made[-1][1] for row in file.nodes}
+        assert labels >= cs.JS_TS_ENGINE_MEMBER_LABELS
+
+
+class TestTheIngestorCallsArePythonsWithTheMembersOn:
+    @pytest.mark.parametrize("corner", sorted(FACTS_CORNERS))
+    def test_on_each_corner_of_a_fact(
+        self, corner: str, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        assert _assert_calls_are_pythons(FACTS_CORNERS[corner], tmp_path, written) > 10
+
+    @pytest.mark.parametrize("corner", sorted(CORNERS))
+    def test_on_each_corner_of_the_read(
+        self, corner: str, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        assert _assert_calls_are_pythons(CORNERS[corner], tmp_path, written) > 10
+
+    def test_on_every_js_ts_source_the_tests_write(
+        self, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        files = _corpus(iter(written_snippets()), "s")
+
+        # The corpus must not shrink unnoticed.
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 35000
+
+    def test_on_generated_files(
+        self, tmp_path: Path, members_on: None, written: Written
+    ) -> None:
+        rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret
+        files = _corpus(iter(generated_definition_sources(rng, _GENERATED)), "g")
+
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 9000
 
 
 class Recorded:
@@ -457,6 +507,73 @@ class TestTheRunWritesTheEnginesRows:
 
             assert recorded.of(rust.held) == []
 
+    def test_only_a_full_build_asks_the_fold_for_the_project_index(
+        self,
+        tmp_path: Path,
+        previewed: None,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # The rows read none of the bases stage 6 names: a sync or re-ingest
+        # asks the fold for no project index, so an unchanged file's bases
+        # are not walked through every barrel again, where Python's stage 6
+        # names only a re-parsed file's. A full build asks, as Python's
+        # names every class's bases again.
+        asked: list[tuple[ImportProcessor, bool]] = []
+        real = js_ts_engine.js_ts_index
+        signature = inspect.signature(real)
+
+        def recorded(*args: object, **kwargs: object) -> JsTsIndexParts:
+            bound = signature.bind(*args, **kwargs)
+            bound.apply_defaults()
+            imports = bound.arguments["imports"]
+            assert isinstance(imports, ImportProcessor)
+            asked.append((imports, bool(bound.arguments["index"])))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(js_ts_engine, "js_ts_index", recorded)
+        files = {
+            "a/base.ts": "export class Base {}\n",
+            "a/child.ts": (
+                "import { Base } from './base';\nexport class Child extends Base {}\n"
+            ),
+            "b/other.py": "def f():\n    return 1\n",
+        }
+        repo = _repo(tmp_path / "repo", files)
+
+        def own(updater: GraphUpdater | None) -> list[bool]:
+            assert updater is not None
+            processor = updater.factory.import_processor
+            return [index for imports, index in asked if imports is processor]
+
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            assert rust.held is not None
+            assert own(rust.held) == [True]
+            parts = rust.held.js_ts_engine_index
+            assert parts is not None
+            assert parts.parents[f"{_PROJECT}.a.child.Child"] == [
+                f"{_PROJECT}.a.base.Base"
+            ]
+
+            _edited(repo, {"b/other.py": "def f():\n    return 2\n"})
+            for synced in (python, rust):
+                synced.run()
+            assert own(rust.held) == [True, False]
+            parts = rust.held.js_ts_engine_index
+            assert parts is not None
+            assert not parts.parents
+            assert not parts.index_text
+            _assert_engines_agree(python, rust)
+
+            _edited(repo, {"a/child.ts": files["a/child.ts"] + "// edited\n"})
+            for synced in (python, rust):
+                synced.reingest(["a/child.ts"], [])
+            assert own(rust.held) == [True, False, False]
+            assert written.last(rust.held) == ["a/child.ts"]
+            _assert_same(python.graph, rust.graph, "graph")
+
     def test_a_file_edited_between_the_two_reads_keeps_pass_2s_rows(
         self,
         tmp_path: Path,
@@ -466,8 +583,9 @@ class TestTheRunWritesTheEnginesRows:
     ) -> None:
         # Pass 2 parsed the file before the edit, the engine read it after:
         # its rows would describe another source than what else pass 2
-        # recorded of it. It keeps pass 2's, the others are the engine's,
-        # and the next sync reads it again.
+        # recorded of it. It keeps pass 2's, and so does every other file,
+        # whose rows the engine built against a registry this one's names
+        # changed; the next sync reads it again.
         repo = _repo(tmp_path / "repo", _EDITED)
         real = GraphUpdater._read_js_ts_on_the_engine
 
@@ -479,7 +597,7 @@ class TestTheRunWritesTheEnginesRows:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_first)
                 rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
-            assert written.last(rust.held) == ["a/two.js", "b/three.ts"]
+            assert written.last(rust.held) == []
             # Pass 2's source: the helper's local function, not the edit's
             # class.
             assert any(
@@ -523,6 +641,51 @@ class TestTheRunWritesTheEnginesRows:
         module = rust.ingestor.nodes[(cs.NodeLabel.MODULE, f"{_PROJECT}.a.imp")]
         assert module[cs.KEY_UNRESOLVED_SPECIFIERS] == ["./missing.js"]
 
+    def test_a_file_edited_between_the_two_reads_leaves_no_file_the_engines_rows(
+        self,
+        tmp_path: Path,
+        previewed: None,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # `foo/bar.ts`'s prototype method hangs off `foo.ts`'s `Ctor`, a
+        # method pass 2 registered; `foo.ts` lost it before the engine read
+        # the run. Its rows built against that registry would leave the
+        # method to its module, though `foo/bar.ts` is unchanged: no file's
+        # rows are the engine's, and the graph is what pass 2 wrote.
+        files = {
+            "foo.ts": "export class bar { Ctor() {} }\n",
+            "foo/bar.ts": (
+                "declare const Ctor: any;\nCtor.prototype.m = function () {};\n"
+            ),
+        }
+        repo = _repo(tmp_path / "repo", files)
+        real = GraphUpdater._read_js_ts_on_the_engine
+
+        def edited_first(updater: GraphUpdater) -> None:
+            _edited(repo, {"foo.ts": "export class bar {}\n"})
+            try:
+                real(updater)
+            finally:
+                _edited(repo, files)
+
+        monkeypatch.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_first)
+        python = _indexed(repo, tmp_path / "python", L.PYTHON)
+        rust = _indexed(repo, tmp_path / "rust", _SELECTION)
+
+        assert written.last(rust) == []
+        expected, found = python.ingestor, rust.ingestor
+        assert isinstance(expected, _Recording)
+        assert isinstance(found, _Recording)
+        assert expected.stored() == found.stored()
+        defines = [
+            edge
+            for edge in found.keyed_edges
+            if edge[2] == cs.RelationshipType.DEFINES
+            and edge[4] == "demo.foo.bar.Ctor.m"
+        ]
+        assert [edge[0] for edge in defines] == [cs.NodeLabel.METHOD]
+
     def test_a_file_the_engine_could_not_read_keeps_pass_2s_rows(
         self,
         tmp_path: Path,
@@ -531,8 +694,8 @@ class TestTheRunWritesTheEnginesRows:
         written: Written,
     ) -> None:
         # One the fold read no rows for, as it could not read or parse it:
-        # pass 2's rows of it are all there are, and the others are the
-        # engine's.
+        # pass 2's rows of it are all there are, and the others keep pass
+        # 2's too, the engine's registry lacking its names.
         repo = _repo(tmp_path / "repo", _EDITED)
         python = _indexed(repo, tmp_path / "python", L.PYTHON)
         real = GraphUpdater._read_js_ts_on_the_engine
@@ -552,7 +715,7 @@ class TestTheRunWritesTheEnginesRows:
         monkeypatch.setattr(GraphUpdater, "_read_js_ts_on_the_engine", unread)
         rust = _indexed(repo, tmp_path / "rust", _SELECTION)
 
-        assert written.last(rust) == ["a/one.ts", "a/two.js"]
+        assert written.last(rust) == []
         expected, found = python.ingestor, rust.ingestor
         assert isinstance(expected, _Recording)
         assert isinstance(found, _Recording)
@@ -566,7 +729,8 @@ class TestTheRunWritesTheEnginesRows:
         written: Written,
     ) -> None:
         # Where the engine names a file's definitions otherwise than pass 2
-        # did, that file keeps pass 2's rows; the others are the engine's.
+        # did, its registry is not pass 2's: every file keeps pass 2's
+        # rows.
         repo = _repo(tmp_path / "repo", _EDITED)
         python = _indexed(repo, tmp_path / "python", L.PYTHON)
         real = js_ts_engine.engine_definitions
@@ -580,7 +744,7 @@ class TestTheRunWritesTheEnginesRows:
         monkeypatch.setattr(js_ts_engine, "engine_definitions", one_more)
         rust = _indexed(repo, tmp_path / "rust", _SELECTION)
 
-        assert written.last(rust) == ["a/two.js", "b/three.ts"]
+        assert written.last(rust) == []
         expected, found = python.ingestor, rust.ingestor
         assert isinstance(expected, _Recording)
         assert isinstance(found, _Recording)

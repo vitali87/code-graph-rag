@@ -519,6 +519,24 @@ def _field_type(raw: RawGoMemberType) -> PendingFieldType:
     return PendingFieldType(*raw)
 
 
+def pending_facts(
+    facts: Sequence[RawGoTypeFact],
+    parameters: Sequence[RawGoMemberType],
+    fields: Sequence[RawGoMemberType],
+    imports: list[DeferredImportEdge],
+) -> GoPendingFacts:
+    """What a Rust engine read of one file for the passes after stage 6,
+    in the shape of the run's own lists: its type facts and its parameters'
+    and fields' types as the engine hands them back, and its IMPORTS
+    entries. JS/TS's engine hands back these lists too (js_ts_engine.py)."""
+    return GoPendingFacts(
+        [_type_fact(raw) for raw in facts],
+        [_parameter_type(raw) for raw in parameters],
+        [_field_type(raw) for raw in fields],
+        imports,
+    )
+
+
 def _import(raw: RawGoImport) -> DeferredImportEdge:
     module_qn, full_name, (line, col, end_line, end_col), alias = raw
     site: PropertyDict = {
@@ -547,12 +565,7 @@ def go_definition_facts(
     return [
         GoDefinitionFacts(
             path,
-            GoPendingFacts(
-                [_type_fact(raw) for raw in facts],
-                [_parameter_type(raw) for raw in parameters],
-                [_field_type(raw) for raw in fields],
-                [_import(raw) for raw in imports],
-            ),
+            pending_facts(facts, parameters, fields, [_import(raw) for raw in imports]),
             GoPendingFacts(
                 [_type_fact(raw) for raw in placed_facts],
                 [_parameter_type(raw) for raw in placed_parameters],
@@ -613,7 +626,11 @@ class GoFactsGate:
     not write (pass 2 failed on it, or it changed between the two reads)
     keeps Python's own, as its rows do, and so does a run stopped before
     then. The lists are asked for each time (`lists`): the import processor
-    replaces its own once it flushes."""
+    replaces its own once it flushes. JS/TS's files go through the same gate
+    while their rows are the engine's (js_ts_engine.py), and one release
+    puts both families' back: two gates' releases would each put a file's
+    entries at its place without the other's, and where a JS/TS file and a
+    later Go file held one place the later file's would land first."""
 
     def __init__(self) -> None:
         self._held: list[HeldGoFacts] = []
@@ -677,6 +694,15 @@ class GoFactsGate:
             else:
                 entries = batch.queued
             lists.put(batch.marks, entries)
+
+    def queued_by_file(self, paths: Collection[str]) -> dict[str, GoPendingFacts]:
+        """What pass 2 queued for each file of `paths` (by its path from the
+        root) and was held, not yet put back."""
+        return {
+            batch.path: batch.queued
+            for batch in self._held
+            if batch.path is not None and batch.path in paths
+        }
 
     def discard(self) -> None:
         """Forget what an earlier run or re-ingest held and never released."""
@@ -941,17 +967,20 @@ class GoRowsGate(FilteringIngestor):
         return frozenset(found)
 
     def held_by_file(
-        self, files: Collection[str]
+        self, files: Collection[str], labels: Collection[str] | None = None
     ) -> dict[str, frozenset[tuple[str, str]]]:
         """Each Module and definition the rows held for each file of `files`
-        write, by its path from the root, `(label, qualified name)`: their
-        own pass 2's alone, read in one pass over what is held."""
+        write, or each node of the other `labels` (their members), by its
+        path from the root, `(label, qualified name)`: their own pass 2's
+        alone, read in one pass over what is held."""
+        if labels is None:
+            labels = self.DEFINITION_LABELS
         found: dict[str, set[tuple[str, str]]] = {path: set() for path in files}
         for batch in self._batches:
             if batch.path is None or (own := found.get(batch.path)) is None:
                 continue
             for row in batch.rows:
-                if isinstance(row, _HeldNode) and row.label in self.DEFINITION_LABELS:
+                if isinstance(row, _HeldNode) and row.label in labels:
                     own.add((row.label, str(row.properties.get(cs.KEY_QUALIFIED_NAME))))
         return {path: frozenset(own) for path, own in found.items()}
 

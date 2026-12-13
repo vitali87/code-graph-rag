@@ -200,6 +200,7 @@ from .types_defs import (
     JsProjectIndex,
     JsTsDefinitionFile,
     JsTsIndexParts,
+    JsTsMemberGroups,
     JsTsModuleTables,
     LanguageQueries,
     NodeType,
@@ -2098,7 +2099,9 @@ class GraphUpdater:
         self._js_ts_rows = js_ts_engine.JsTsRowsGate(self._go_rows, self.capture)
         # And holds what pass 2 queues of them for the passes after stage 6
         # (type facts, members' types, IMPORTS entries) until the engine's
-        # take its place (go_engine.py).
+        # take its place (go_engine.py), JS/TS's beside Go's in the one gate,
+        # whose single release puts each file's back in walk order
+        # (`_release_engine_facts`).
         self._go_facts = go_engine.GoFactsGate()
         self._sink: IngestorProtocol = self._js_ts_rows
         self._single_file: Path | None = None
@@ -2288,6 +2291,9 @@ class GraphUpdater:
         # md5 of the bytes it parsed, and the definitions the engine wrote.
         self._js_ts_rows_files: list[tuple[Path, cs.SupportedLanguage, str | None]] = []
         self._js_ts_rows_written: frozenset[tuple[str, str]] = frozenset()
+        # What the engine read of those files for the passes after stage 6,
+        # by path, for the files whose rows it wrote; released with Go's.
+        self._js_ts_facts: dict[str, go_engine.GoDefinitionFacts] = {}
         # Whether the repository declares string dispatchers, read before the
         # call processor exists (`_declares_string_calls`).
         self._string_calls_declared: bool | None = None
@@ -3406,6 +3412,12 @@ class GraphUpdater:
                 (folder.as_posix(), qn)
                 for folder, qn in self.factory.structure_processor.structural_elements.items()
             ),
+            groups=self._js_ts_member_groups(),
+            # Only a full build's stage 6 names every class's bases again in
+            # Python; on a sync or re-ingest the rows, all the run reads of
+            # the fold, need none of them, and an unchanged file's bases are
+            # not walked through every barrel again.
+            index=self._is_full_build,
         )
         self.js_ts_engine_index = parts
         self.js_ts_engine_files = [folded.file for folded in parts.files]
@@ -3446,19 +3458,36 @@ class GraphUpdater:
             )
         )
 
+    def _js_ts_member_groups(self) -> JsTsMemberGroups:
+        """The capture groups the run writes JS/TS's members for, which the
+        engine then reads (js_ts_engine.py): the ones whose edges pass 2's
+        emitters check before they write a member."""
+        return JsTsMemberGroups(
+            parameters=self.capture.rel_enabled(cs.RelationshipType.HAS_PARAMETER),
+            fields=self.capture.rel_enabled(cs.RelationshipType.HAS_FIELD),
+            variants=self.capture.rel_enabled(cs.RelationshipType.HAS_VARIANT),
+        )
+
     def _write_js_ts_definition_rows(self) -> None:
         """Write the Rust engine's rows for the JS/TS files pass 2 re-parsed:
-        their Modules, definitions and what contains each, with what is
-        their files' (js_ts_engine.py); then what Python held back for them
-        but those. On a run whose JS/TS files the engine did not read,
+        their Modules, definitions, parameters, fields and enum variants and
+        what contains or declares each, with what is their files'
+        (js_ts_engine.py); then what Python held back for them but those;
+        and keep what the engine read of them for the passes after stage 6,
+        which `_release_engine_facts` puts in the run's lists where pass 2
+        queued theirs. On a run whose JS/TS files the engine did not read,
         Python's own.
 
-        A file the engine read other than pass 2 parsed it, as it could not
-        read it or it was edited in between, or whose Modules and
-        definitions its rows name otherwise than pass 2's, keeps pass 2's
-        rows, which agree with everything else Python's passes recorded of
-        it: the registries are still Python's."""
+        When the engine read any JS/TS file other than pass 2 parsed it, as
+        it could not read it or it was edited in between, or names a
+        re-parsed file's Modules, definitions or members otherwise than pass
+        2's rows do, every file keeps pass 2's rows and facts, which agree
+        with everything else Python's passes recorded: the registries are
+        still Python's, and the engine built every file's rows against its
+        own, which then is not theirs (a definition another file hangs off,
+        gone from it, leaves that file's member to its module)."""
         files, self._js_ts_rows_files = self._js_ts_rows_files, []
+        self._js_ts_facts = {}
         parts = self.js_ts_engine_index
         if parts is None or not files:
             self._js_ts_rows.release()
@@ -3477,27 +3506,66 @@ class GraphUpdater:
                 module=dp.module_file_props(path, language),
             )
         kept = js_ts_engine.kept_files(
-            parts.rows, parsed, self._js_ts_rows.held_by_file(parsed)
+            parts.rows,
+            parsed,
+            self._js_ts_rows.held_by_file(parsed),
+            self._js_ts_rows.held_by_file(parsed, cs.JS_TS_ENGINE_MEMBER_LABELS),
         )
-        if kept:
-            logger.warning(ls.JS_TS_ENGINE_ROWS_KEPT, count=len(kept))
+        if kept or parts.unreadable:
+            logger.warning(
+                ls.JS_TS_ENGINE_ROWS_KEPT, count=len({*kept, *parts.unreadable})
+            )
+            kept = frozenset(parsed)
         found = [rows for rows in parts.rows if rows.path not in kept]
         files_written = frozenset(rows.path for rows in found)
 
         def release_the_rest(written: frozenset[tuple[str, str]]) -> None:
             # Before the engine's relationship rows: a node Python's rows
-            # still write (a parameter, a field) may start one.
-            self._js_ts_rows.release(files=files_written, written=written)
+            # still write (a file the engine read apart) may start one.
+            self._js_ts_rows.release(files=files_written, written=written, members=True)
 
         self._js_ts_rows_written = js_ts_engine.write_definition_rows(
             found, props, self._sink, then=release_the_rest
         )
+        # The same files' facts, as their rows, but the IMPORTS entries of a
+        # file whose imports the engine resolved otherwise than pass 2 did.
+        queued = self._go_facts.queued_by_file(files_written)
+        facts = js_ts_engine.with_pass_2s_imports(found, queued)
+        resolved_apart = sum(
+            1
+            for rows in found
+            if rows.pending is not None
+            and facts[rows.path].imports is not rows.pending.imports
+        )
+        if resolved_apart:
+            logger.warning(ls.JS_TS_ENGINE_IMPORTS_KEPT, count=resolved_apart)
+        self._js_ts_facts = {
+            path: go_engine.GoDefinitionFacts(
+                path, pending, go_engine.GoPendingFacts([], [], [], [])
+            )
+            for path, pending in facts.items()
+        }
 
     def _forget_js_ts_rows(self) -> None:
-        """Start a run or a re-ingest with nothing of JS/TS's rows held."""
+        """Start a run or a re-ingest with nothing of JS/TS's rows or facts
+        held."""
         self._js_ts_rows.discard()
         self._js_ts_rows_files = []
         self._js_ts_rows_written = frozenset()
+        self._js_ts_facts = {}
+
+    def _release_engine_facts(
+        self, go: Mapping[str, go_engine.GoDefinitionFacts] | None = None
+    ) -> None:
+        """Put back what pass 2 and the receiver methods queued for the
+        passes after stage 6 and the gate held, in one release, each where
+        it stood: the engine's for each JS/TS file whose rows it wrote
+        (`_write_js_ts_definition_rows`) and for each Go file of `go`, and
+        Python's own for every other. One release for both families, as two
+        would put a later file's entries before an earlier one's where they
+        held one place (go_engine.GoFactsGate)."""
+        js_ts, self._js_ts_facts = self._js_ts_facts, {}
+        self._go_facts.release(self._go_pending(), {**js_ts, **(go or {})})
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:
@@ -3505,8 +3573,9 @@ class GraphUpdater:
         or declares each, with what is their files' (go_engine.py); then
         what Python held back for them but those; and put the engine's type
         facts, members' types and IMPORTS entries in the run's lists where
-        pass 2 and the receiver methods queued theirs. On a run whose Go
-        index is not the engine's, Python's own.
+        pass 2 and the receiver methods queued theirs, with JS/TS's
+        (`_release_engine_facts`). On a run whose Go index is not the
+        engine's, Python's own.
 
         When the engine read any of them other than pass 2 parsed it, as it
         could not read it or it was edited in between, every one keeps pass
@@ -3517,7 +3586,7 @@ class GraphUpdater:
         facts = self._go_facts_on_the_engine()
         if held is None or not files:
             self._go_rows.release()
-            self._go_facts.release(self._go_pending())
+            self._release_engine_facts()
             return
         dp = self.factory.definition_processor
         parsed: dict[str, str | None] = {}
@@ -3568,7 +3637,7 @@ class GraphUpdater:
                 sorted({*unmatched, *self._reparsed_file_keys})
             )
             self._go_rows.release()
-            self._go_facts.release(self._go_pending())
+            self._release_engine_facts()
             return
         files_written = frozenset(props)
 
@@ -3582,8 +3651,7 @@ class GraphUpdater:
         )
         # The same files' facts, as their rows: the engine's where it wrote
         # those.
-        self._go_facts.release(
-            self._go_pending(),
+        self._release_engine_facts(
             {
                 read.path: read
                 for read in go_engine.go_definition_facts(held, list(props))
@@ -3617,7 +3685,8 @@ class GraphUpdater:
 
     def _go_pending(self) -> go_engine.GoPendingFacts:
         """The run's lists of what the passes after stage 6 read, which hold
-        Go's part from the engine while its rows are the engine's."""
+        Go's part, and JS/TS's under the preview, from the engine while their
+        rows are the engine's."""
         dp = self.factory.definition_processor
         return go_engine.GoPendingFacts(
             dp.pending_type_facts,
@@ -11500,7 +11569,7 @@ class GraphUpdater:
                 # A Go file's rows are the engine's (go_engine.py): what pass 2
                 # writes for it waits until the engine's are written, and what
                 # it queues for after stage 6 gives way to the engine's. So are
-                # a JS/TS file's rows, under the family's preview
+                # a JS/TS file's rows and facts, under the family's preview
                 # (js_ts_engine.py).
                 engine_rows = (
                     language == cs.SupportedLanguage.GO and self._go_on_the_engine()
@@ -11525,7 +11594,9 @@ class GraphUpdater:
                 with (
                     self._go_rows.holding(engine_rows, key),
                     self._js_ts_rows.holding(js_ts_rows, key),
-                    self._go_facts.holding(self._go_pending, key, engine_facts),
+                    self._go_facts.holding(
+                        self._go_pending, key, engine_facts or js_ts_rows
+                    ),
                 ):
                     result = self.factory.definition_processor.process_file(
                         filepath,

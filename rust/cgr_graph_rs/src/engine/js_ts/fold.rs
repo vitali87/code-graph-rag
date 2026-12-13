@@ -95,6 +95,12 @@ pub struct Folded {
 /// definitions of theirs a base may name, the modules whose import named a
 /// missing file, the project's name and the tree walks' rules.
 pub struct Inputs<'a> {
+    /// Whether stage 6 names each deferred base against the whole registry
+    /// (`deferred_bases`): the parents the project index holds. The rows
+    /// read none of them, so a run that reads the rows alone asks for none,
+    /// and an unchanged file's bases, which Python's stage 6 does not name
+    /// again on such a run, are not walked through every barrel again.
+    pub index: bool,
     pub root: &'a Path,
     pub targets: &'a HashMap<(String, Request), Target>,
     pub held: Vec<(Held, Option<Label>)>,
@@ -130,7 +136,9 @@ pub fn fold(
         .into_iter()
         .map(|file| fold_file(&mut index, file, inputs, &mut pending, &mut parsers))
         .collect();
-    deferred_bases(&mut index, &folded, inputs, &pending);
+    if inputs.index {
+        deferred_bases(&mut index, &folded, inputs, &pending);
+    }
     (index, folded)
 }
 
@@ -393,13 +401,13 @@ fn deferred_bases(
         .map(|file| (file.module_qn.clone(), file.exports.clone()))
         .collect();
     let named: Vec<(String, usize, String)> = {
-        let tables = Tables {
-            imports: &index.imports,
-            exports: &exports,
-            modules: &index.modules,
-            registry: &index.registry,
-            private: &pending.private,
-        };
+        let tables = Tables::new(
+            &index.imports,
+            &exports,
+            &index.modules,
+            &index.registry,
+            &pending.private,
+        );
         let stage = Stage {
             search: Search {
                 registry: &index.registry,

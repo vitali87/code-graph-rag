@@ -24,12 +24,22 @@
 //! - **The module extras' edges**: each prototype link's INHERITS with
 //!   where its parent is written, and each CALLS an invoked direct export
 //!   makes at load.
+//! - **The members** (step 4c), where the capture groups ask for them: each
+//!   function's and method's Parameter nodes with HAS_PARAMETER and its
+//!   place, each class's and interface's Field nodes with HAS_FIELD, and
+//!   each TypeScript enum's EnumVariant nodes with HAS_VARIANT and its
+//!   place, after the definitions' rows (`facts`).
+//! - **What pass 2 queues for after stage 6** (`facts::Pending`): each
+//!   function's and method's type facts, each parameter's and field's
+//!   declared type, and the file's IMPORTS entries from its import tables,
+//!   each in Python's order.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::extract::{Containment, Location, Span};
 use super::extras::Site;
+use super::facts::{self, Member, Pending};
 use super::fold::Folded;
 use crate::engine::go::calls::walk::{CALLS, KEY_COL, KEY_END_COL, KEY_END_LINE, KEY_LINE};
 use crate::engine::go::props::{NodeRow, Value, IS_EXPORTED, MODULE};
@@ -70,15 +80,19 @@ pub const NAMES: &[(&str, &str)] = &[
 const ANONYMOUS: &str = "anonymous_";
 const POSITION_SEPARATOR: char = '_';
 
-/// One JS/TS file's rows: its node rows as pass 2 first writes them, the
-/// nodes it writes again with a property or two, and its relationship
-/// rows, each list in pass 2's order.
+/// One JS/TS file's rows: its node rows as pass 2 first writes them, its
+/// members' among them, the nodes it writes again with a property or two,
+/// and its relationship rows, each list in pass 2's order; and, for its
+/// language and module, what its pass 2 queues for after stage 6.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRows {
     pub path: String,
+    pub language: String,
+    pub module_qn: String,
     pub nodes: Vec<NodeRow>,
     pub updates: Vec<NodeRow>,
     pub relationships: Vec<Relationship>,
+    pub pending: Pending,
 }
 
 /// What the rows read besides the fold: the repository's root and project,
@@ -135,6 +149,19 @@ fn unmarked(row: &NodeRow, was: Option<&Value>) -> NodeRow {
     row
 }
 
+/// What declares a member (`emit_declared_parameters`,
+/// `emit_declared_fields`, `emit_declared_variants`), with the place the
+/// first and last pass.
+fn member_relationship(member: &Member) -> Relationship {
+    let (rel_type, properties) = member.edge.relationship();
+    Relationship {
+        start: Endpoint::named(member.owner_label, &member.owner_qn),
+        rel_type,
+        end: Endpoint::named(member.row.label, &member.row.qualified_name),
+        properties,
+    }
+}
+
 /// A site as `node_site_properties` writes it.
 fn site_properties((line, col, end_line, end_col): Site) -> Vec<(&'static str, Value)> {
     vec![
@@ -171,6 +198,7 @@ impl Parents<'_> {
                 Some(was) => unmarked(row, *was),
                 None => row.clone(),
             })
+            .chain(extracted.members.iter().map(|member| member.row.clone()))
             .collect();
         let mut updates = vec![NodeRow::new(
             MODULE,
@@ -190,6 +218,7 @@ impl Parents<'_> {
         let module = Endpoint::named(MODULE, &file.module_qn);
         let mut relationships = Vec::with_capacity(
             extracted.containment.len()
+                + extracted.members.len()
                 + extras.prototype_links.len()
                 + extras.load_calls.len()
                 + 1,
@@ -209,6 +238,7 @@ impl Parents<'_> {
                 properties: None,
             });
         }
+        relationships.extend(extracted.members.iter().map(member_relationship));
         relationships.extend(extras.prototype_links.iter().map(|link| Relationship {
             start: Endpoint::named(FUNCTION, &link.child),
             rel_type: INHERITS,
@@ -223,11 +253,18 @@ impl Parents<'_> {
                 properties: None,
             }
         }));
+        let pending = Pending {
+            imports: facts::pending_imports(&file.imports),
+            ..extracted.pending.clone()
+        };
         FileRows {
             path: file.path.clone(),
+            language: file.language.clone(),
+            module_qn: file.module_qn.clone(),
             nodes,
             updates,
             relationships,
+            pending,
         }
     }
 

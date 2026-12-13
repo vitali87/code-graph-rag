@@ -28,6 +28,9 @@ use super::extras::{site, Site};
 use super::syntax as sx;
 use crate::engine::go::extract::{children, named_children, text};
 
+#[cfg(test)]
+mod tests;
+
 /// What a heritage clause's parent may be written as
 /// (`JS_TS_PARENT_REF_TYPES`).
 const PARENT_REFS: [&str; 2] = [sx::IDENTIFIER, sx::MEMBER_EXPRESSION];
@@ -133,14 +136,24 @@ fn heritage_parents(heritage: Node<'_>, source: &[u8], out: &mut Vec<ParentRef>)
     }
 }
 
-/// `_extract_mixin_parent_classes_with_sites`.
+/// `_extract_mixin_parent_classes_with_sites`: each name among a mixin
+/// call's arguments, a nested call's in its place, depth first. The walk
+/// keeps a stack of argument lists of its own, so a call nested deeper
+/// than a worker's stack holds a call per level is read too.
 fn mixin_parents(call: Node<'_>, source: &[u8], out: &mut Vec<ParentRef>) {
-    let Some(arguments) = first_of(call, sx::ARGUMENTS) else {
-        return;
-    };
-    for argument in children(arguments) {
+    let mut pending: Vec<std::vec::IntoIter<Node<'_>>> = first_of(call, sx::ARGUMENTS)
+        .map(|arguments| children(arguments).into_iter())
+        .into_iter()
+        .collect();
+    while let Some(arguments) = pending.last_mut() {
+        let Some(argument) = arguments.next() else {
+            pending.pop();
+            continue;
+        };
         if argument.kind() == sx::CALL_EXPRESSION {
-            mixin_parents(argument, source, out);
+            pending.extend(
+                first_of(argument, sx::ARGUMENTS).map(|nested| children(nested).into_iter()),
+            );
         } else if argument.kind() == sx::IDENTIFIER {
             reference(argument, source, out);
         }

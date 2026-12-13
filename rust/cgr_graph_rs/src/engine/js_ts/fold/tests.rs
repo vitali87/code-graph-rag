@@ -7,10 +7,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::{fold, Folded, Inputs};
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::js_ts::bases::{Other, Others};
+use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::js_ts::tables::ExportKind;
 use crate::engine::js_ts::{index_lines, Live, WalkRules};
@@ -20,6 +22,12 @@ use crate::engine::{md5_bytes, Engine};
 use crate::trees::tests::rules;
 
 const PROJECT: &str = "proj";
+/// How many layers of two converging `export *` paths a base's lookup
+/// crosses before a barrel leads back to the first: each path is walked
+/// again, as Python's stage 6 walks it, minutes on a debug build.
+const LAYERS: usize = 22;
+/// What folding them may take on a debug build, far past what it takes.
+const BUDGET: Duration = Duration::from_secs(10);
 /// A specifier the stand-in resolver resolves to nothing.
 const NOWHERE: &str = "nowhere";
 
@@ -93,16 +101,26 @@ pub(crate) fn folded(
     held: Vec<(Held, Option<Label>)>,
     others: Vec<Other>,
 ) -> (ProjectIndex, Vec<Folded>) {
-    folded_with(name, files, held, others, |_| {})
+    folded_with(name, files, (held, others), Groups::default())
 }
 
-/// `folded`, with `between` done to the files' root once the pool read
-/// them and before the fold.
-fn folded_with(
+/// `folded`, its definitions' members read for `groups`.
+pub(crate) fn folded_with(
     name: &str,
     files: &[(&str, &str)],
-    held: Vec<(Held, Option<Label>)>,
-    others: Vec<Other>,
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    groups: Groups,
+) -> (ProjectIndex, Vec<Folded>) {
+    folded_between(name, files, (held, others), (groups, true), |_| {})
+}
+
+/// `folded_with`, with `between` done to the files' root once the pool read
+/// them and before the fold.
+fn folded_between(
+    name: &str,
+    files: &[(&str, &str)],
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    (groups, index): (Groups, bool),
     between: impl FnOnce(&Path),
 ) -> (ProjectIndex, Vec<Folded>) {
     let scratch = Scratch::new(name);
@@ -120,6 +138,7 @@ fn folded_with(
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        groups,
     };
     let prepared = Engine::new(1)
         .unwrap()
@@ -141,6 +160,7 @@ fn folded_with(
     let others = Others::new(others);
     let missing = HashSet::new();
     let fold_inputs = Inputs {
+        index,
         root: &scratch.0,
         targets: &targets,
         held,
@@ -207,7 +227,7 @@ fn a_file_read_again_is_read_from_the_disk_and_falls_back_when_it_changed() {
     // kept; the one edited in between is read as it is now, and its md5 is
     // none pass 2 took, so the run keeps pass 2's rows for it.
     let unchanged = "export function r() {}\n";
-    let (_, files) = folded_with(
+    let (_, files) = folded_between(
         "fold-changed",
         &[
             ("foo.ts", "export class bar { baz() {} }\n"),
@@ -215,8 +235,8 @@ fn a_file_read_again_is_read_from_the_disk_and_falls_back_when_it_changed() {
             ("zed.ts", "export class q { r() {} }\n"),
             ("zed/q.ts", unchanged),
         ],
-        Vec::new(),
-        Vec::new(),
+        (Vec::new(), Vec::new()),
+        (Groups::default(), true),
         |root| fs::write(root.join("foo/bar.ts"), "export function qux() {}\n").unwrap(),
     );
 
@@ -443,6 +463,7 @@ fn counted(name: &str) -> (Live, usize) {
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        groups: Default::default(),
     };
     let live = Live::default();
 
@@ -583,4 +604,69 @@ fn a_re_export_of_nothing_publishes_what_the_name_was_imported_as() {
         .map(|(name, export)| (name.as_str(), export.target.as_str(), export.kind))
         .collect();
     assert_eq!(exports, [("a", "proj.n.a", ExportKind::Reexport)]);
+}
+
+/// Barrels of `LAYERS` layers of two converging `export *` paths, the last
+/// re-exporting the first, and a class whose base the first is imported
+/// from and no barrel defines, folded with the project index or without.
+fn converging_barrels(index: bool) -> (ProjectIndex, Vec<Folded>, Duration) {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for k in 0..LAYERS {
+        let next = format!("./l{}", k + 1);
+        files.push((
+            format!("l{k}.ts"),
+            format!("export * from './a{k}';\nexport * from './b{k}';\n"),
+        ));
+        for side in ["a", "b"] {
+            files.push((
+                format!("{side}{k}.ts"),
+                format!("export * from '{next}';\n"),
+            ));
+        }
+    }
+    files.push((
+        format!("l{LAYERS}.ts"),
+        "export * from './l0';\n".to_owned(),
+    ));
+    files.push((
+        "c.ts".to_owned(),
+        "import { Base } from './l0';\nexport class C extends Base {}\n".to_owned(),
+    ));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let started = Instant::now();
+    let (found, folded) = folded_between(
+        if index {
+            "fold-barrels-index"
+        } else {
+            "fold-barrels-rows"
+        },
+        &files,
+        (Vec::new(), Vec::new()),
+        (Groups::default(), index),
+        |_| {},
+    );
+    (found, folded, started.elapsed())
+}
+
+#[test]
+fn a_fold_for_the_rows_alone_walks_no_deferred_base_through_the_barrels() {
+    // Python's stage 6 names the base again only where the class's file is
+    // parsed again; the rows read none of the names stage 6 gives, so a run
+    // that reads them alone walks none of the barrels.
+    let (index, folded, elapsed) = converging_barrels(false);
+
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+    let class = folded.iter().find(|file| file.path == "c.ts").unwrap();
+    // The class pass's name for the base, as the import binds it.
+    assert_eq!(
+        class.parents,
+        [(vec!["proj.l0.Base".to_owned()], Vec::new())]
+    );
+    assert_eq!(
+        index.parents.get("proj.c.C"),
+        Some(&vec!["proj.l0.Base".to_owned()])
+    );
 }

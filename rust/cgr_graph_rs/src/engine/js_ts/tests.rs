@@ -44,6 +44,7 @@ fn extracted(grammar: Grammar, source: &str) -> Extracted {
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        groups: Default::default(),
     };
     extract(
         tree.root_node(),
@@ -225,6 +226,7 @@ fn files_are_read_on_the_pool_as_one_thread_reads_them() {
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        groups: Default::default(),
     };
     let one = Engine::new(1)
         .unwrap()
@@ -273,6 +275,7 @@ fn a_file_it_cannot_read_or_whose_language_is_not_the_familys_reads_as_none() {
     let walk = WalkRules {
         trees: &trees,
         interface: None,
+        groups: Default::default(),
     };
     let read = Engine::new(2)
         .unwrap()

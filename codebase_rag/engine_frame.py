@@ -463,13 +463,30 @@ type RawJsTsFolded = tuple[
 type RawJsTsDefinition = tuple[str, str, str, str, int, int, str | None]
 type RawJsTsHeldName = tuple[str, str, int, int, str | None, str | None]
 type RawJsTsOther = tuple[str, str, int, list[str]]
+# An IMPORTS entry a JS/TS file's pass 2 queues: its target, and the site of
+# the binding or side-effect import that wrote it, `(span, alias, imported
+# name)`, or None for one that records none.
+type RawJsTsImport = tuple[str, tuple[RawSite, str | None, str | None] | None]
+# What a JS/TS file's pass 2 queues for after stage 6: its language and
+# module, its type facts, its parameters' and fields' types, and its IMPORTS
+# entries, each as a Go file's are.
+type RawJsTsPending = tuple[
+    str,
+    str,
+    list[RawGoTypeFact],
+    list[RawGoMemberType],
+    list[RawGoMemberType],
+    list[RawJsTsImport],
+]
 # A JS/TS file's rows: its path from the root, its node rows, the nodes
-# pass 2 writes again, then its relationship rows.
+# pass 2 writes again, then its relationship rows, and what its pass 2
+# queues for after stage 6.
 type RawJsTsDefinitionRows = tuple[
     str,
     list[RawGoDefinitionRow],
     list[RawGoDefinitionRow],
     list[RawGoDefinitionLink],
+    RawJsTsPending,
 ]
 type RawJsTsIndex = tuple[
     list[tuple[str, str, str]],
@@ -477,7 +494,7 @@ type RawJsTsIndex = tuple[
     list[RawJsTsDefinition],
     list[tuple[str, list[str]]],
     list[tuple[str, list[str]]],
-    str,
+    str | None,
     list[str],
     list[RawJsTsDefinitionRows] | None,
     list[tuple[str, str | None]],
@@ -719,7 +736,10 @@ class Engine(Protocol):
     # walk order around `held`, its bases searched with `others`' answers,
     # and the project index hand-off's JS/TS sections; with `rows_paths`,
     # those files' definition rows, their Modules contained by the
-    # structure map `elements`.
+    # structure map `elements`, their members those of the capture groups
+    # `parameters`, `fields` and `variants` name, and what their pass 2
+    # queues for after stage 6; without `index`, stage 6 names no deferred
+    # base, and no parents or index text come back.
     def js_ts_index(
         self,
         root: Path,
@@ -735,6 +755,10 @@ class Engine(Protocol):
         rows_paths: Sequence[str] | None = None,
         elements: Sequence[tuple[str, str | None]] | None = None,
         case_table: Sequence[tuple[str, str]] | None = None,
+        parameters: bool = False,
+        fields: bool = False,
+        variants: bool = False,
+        index: bool = True,
     ) -> RawJsTsIndex: ...
 
     # JS/TS module resolution (js_ts_engine.py): each `(importer's path,

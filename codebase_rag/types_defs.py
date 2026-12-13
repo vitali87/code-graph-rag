@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from rich.style import Style
     from tree_sitter import Language, Node, Parser, Query
 
+    from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
     from .parsers.go.builds import Expr, GoBuilds
@@ -1237,18 +1238,31 @@ class JsTsResolution(NamedTuple):
     reads: tuple[tuple[str, str | None], ...]
 
 
+class JsTsMemberGroups(NamedTuple):
+    """The capture groups a run writes JS/TS definitions' members for, as
+    the Rust engine's fold reads them: `parameters` each callable's
+    Parameter nodes, `fields` each class's and interface's Field nodes,
+    `variants` (`enum_variants`) each TypeScript enum's EnumVariant
+    nodes."""
+
+    parameters: bool = False
+    fields: bool = False
+    variants: bool = False
+
+
 class JsTsIndexParts(NamedTuple):
     """The Rust engine's JS/TS index (docs/reports/PHASE4_JSTS.md, section
     3): every module the run's claims name, by qualified name, with its path
     from the root; each JS/TS file folded, in walk order; each definition
     the JS/TS files registered, in order; the label each name's entry holds;
     each simple name with the JS/TS definitions it finds; each class's
-    parents; the project index hand-off's JS/TS sections as the engine
-    writes them; the JS/TS files it could not read; the rows of each file
-    the fold was asked to build them for (`JsTsDefinitionRows`), in walk
-    order; and each manifest and tsconfig its module resolution read, by its
-    path from the root, with the md5 of the bytes read, None where it could
-    not be read."""
+    parents and the project index hand-off's JS/TS sections as the engine
+    writes them, when the fold was asked for the project index, else empty;
+    the JS/TS files it could not read; the rows of each file the fold was
+    asked to build them for (`JsTsDefinitionRows`), in walk order; and each
+    manifest and tsconfig its module resolution read, by its path from the
+    root, with the md5 of the bytes read, None where it could not be
+    read."""
 
     modules: Mapping[str, str]
     files: Sequence[JsTsFoldedFile]
@@ -1291,17 +1305,22 @@ class GoDefinitionRows(NamedTuple):
 class JsTsDefinitionRows(NamedTuple):
     """A JS/TS file's rows as the Rust engine builds them (docs/reports/
     PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
-    rows as pass 2 first writes them, the nodes pass 2 writes again with a
-    property or two (its Module's unresolved specifiers, a direct export's
-    mark), the relationship rows that contain its Module and each of its
-    definitions with the module extras' INHERITS and CALLS, and the md5 of
-    the bytes the engine read them from, as lowercase hex."""
+    rows as pass 2 first writes them, its members' (parameters, fields, enum
+    variants) among them when the capture groups ask for those, the nodes
+    pass 2 writes again with a property or two (its Module's unresolved
+    specifiers, a direct export's mark), the relationship rows that contain
+    its Module and each of its definitions with the module extras' INHERITS
+    and CALLS and what declares each member, and the md5 of the bytes the
+    engine read them from, as lowercase hex; and what its pass 2 queues for
+    the passes after stage 6 (type facts, members' types, IMPORTS entries),
+    in Python's order, None where it was not read."""
 
     path: str
     nodes: Sequence[GoDefinitionRow]
     updates: Sequence[GoDefinitionRow]
     relationships: Sequence[GoDefinitionLink]
     digest: str
+    pending: GoPendingFacts | None = None
 
 
 class GoFileProps(NamedTuple):
