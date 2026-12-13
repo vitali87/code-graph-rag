@@ -4211,11 +4211,7 @@ class GraphUpdater:
         logger.info(ls.PASS_2_FILES)
         try:
             self._process_files(force=force)
-            # Once pass 2 has stashed the cache the run publishes, which
-            # holds every walked file: a module the type check did not
-            # finish has its files read again by the next run.
-            if self._pending_hash_cache is not None:
-                self._mark_go_types_degraded_for_retry(self._pending_hash_cache[1])
+            self._mark_run_go_types_degraded_for_retry()
             # Before the partial join on an incremental run: rebuild the type
             # locations for unchanged .cs files so a partial part living in one
             # still joins its group (issue #1229). Pass-2 entries for re-parsed
@@ -11752,6 +11748,14 @@ class GraphUpdater:
         for key in keys:
             new_hashes[key] = cs.HASH_CACHE_UNREADABLE
         return True
+
+    def _mark_run_go_types_degraded_for_retry(self) -> None:
+        """Once pass 2 has stashed the cache the run publishes, which holds
+        every walked file: a module the type check did not finish has its
+        files read again by the next run. A run that stashed no cache (one
+        that found the graph in sync) ran no type check to mark for."""
+        if self._pending_hash_cache is not None:
+            self._mark_go_types_degraded_for_retry(self._pending_hash_cache[1])
 
     def _mark_go_types_degraded_for_retry(self, keys: Iterable[str]) -> None:
         """Mark, of `keys`, the Go files of each module whose type check did
