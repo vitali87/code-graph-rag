@@ -203,6 +203,11 @@ def test_python_type_checking_guards_on_reexports_and_definitions(
             f"import typing\n\nif not typing.TYPE_CHECKING:\n    {REEXPORT}",
             False,
         ),
+        # Issue #3675: a module's own `TYPE_CHECKING = True` runs the guarded
+        # branch; its own `= False`, and typing's flag under another name, do not.
+        ("own_true", f"TYPE_CHECKING = True\nif TYPE_CHECKING:\n    {REEXPORT}", False),
+        ("own_false", f"TYPE_CHECKING = False\nif TYPE_CHECKING:\n    {REEXPORT}", True),
+        ("aliased", f"import typing as t\n\nif t.TYPE_CHECKING:\n    {REEXPORT}", True),
     ]
     for tag, util_src, should_dangle in guard_cases:
         r = tmp_path / tag

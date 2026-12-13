@@ -1646,7 +1646,9 @@ def _dunder_all_write(node: ast.AST) -> tuple[bool, frozenset[str] | None]:
     return False, None
 
 
-def _names_bound_by(node: ast.AST, pending: list[ast.AST]) -> Iterator[str]:
+def _names_bound_by(
+    node: ast.AST, pending: list[ast.AST], flag: _TypeCheckingFlag
+) -> Iterator[str]:
     """The names one top-level statement binds, other than by `from` import.
 
     The statement lists nested in it (an `if` body, a `try` handler) are
@@ -1655,7 +1657,7 @@ def _names_bound_by(node: ast.AST, pending: list[ast.AST]) -> Iterator[str]:
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
         yield from _definition_bindings(node)
         return
-    if (branches := _type_checking_branches(node)) is not None:
+    if (branches := _type_checking_branches(node, flag)) is not None:
         # One branch runs for type checkers only; the other runs instead.
         pending.extend(branches[1])
         return
@@ -1711,15 +1713,16 @@ def _python_top_level_names(text: str) -> _SourceNames | None:
     inert: set[str] = set()
     live: set[str] = set()
     typing_only: list[tuple[int, int]] = []
+    flag = _type_checking_flag(tree)
     pending: list[ast.AST] = list(tree.body)
     while pending:
         node = pending.pop()
         if isinstance(node, ast.ImportFrom):
             imported.update(alias.asname or alias.name for alias in node.names)
             continue
-        if (span := _typing_only_span(node)) is not None:
+        if (span := _typing_only_span(node, flag)) is not None:
             typing_only.append(span)
-        bound = set(_names_bound_by(node, pending))
+        bound = set(_names_bound_by(node, pending, flag))
         assigned_inert = _inert_targets(node)
         own.update(bound)
         inert.update(assigned_inert)
@@ -1735,16 +1738,81 @@ def _python_top_level_names(text: str) -> _SourceNames | None:
     )
 
 
-def _is_type_checking(test: ast.expr) -> bool:
-    """`TYPE_CHECKING` or `typing.TYPE_CHECKING`, true for type checkers only."""
+_PY_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
+
+
+class _TypeCheckingFlag(NamedTuple):
+    """How a module binds the names a `TYPE_CHECKING` guard reads.
+
+    `bare_is_typing`: a bare `TYPE_CHECKING` is false at import time: every
+    binding of it is typing's constant or `= False`, or it has none (taken at
+    its word). `typing_modules`: the names `typing` is imported under, so
+    `t.TYPE_CHECKING` counts and another module's `settings.TYPE_CHECKING`
+    does not. Mirrors `import_processor._is_type_checking_test`.
+    """
+
+    bare_is_typing: bool
+    typing_modules: frozenset[str]
+
+
+def _type_checking_flag(tree: ast.Module) -> _TypeCheckingFlag:
+    """What a module's `TYPE_CHECKING` guards read (issue #3675)."""
+    bare_is_typing = True
+    typing_modules = set(_PY_TYPING_MODULES)
+    for node in ast.walk(tree):
+        match node:
+            case ast.Import(names=names):
+                for alias in names:
+                    if alias.name in _PY_TYPING_MODULES and alias.asname:
+                        typing_modules.add(alias.asname)
+                    if alias.asname == cs.PY_TYPE_CHECKING:
+                        bare_is_typing = False
+            case ast.ImportFrom(module=module, names=names):
+                for alias in names:
+                    if (alias.asname or alias.name) != cs.PY_TYPE_CHECKING:
+                        continue
+                    if (
+                        module not in _PY_TYPING_MODULES
+                        or alias.name != cs.PY_TYPE_CHECKING
+                    ):
+                        bare_is_typing = False
+            case ast.Assign(targets=targets, value=value):
+                if any(
+                    isinstance(t, ast.Name) and t.id == cs.PY_TYPE_CHECKING
+                    for t in targets
+                ) and not _is_false(value):
+                    bare_is_typing = False
+            case ast.AnnAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING), value=value):
+                if not _is_false(value):
+                    bare_is_typing = False
+            case (
+                ast.AugAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING))
+                | ast.NamedExpr(target=ast.Name(id=cs.PY_TYPE_CHECKING))
+            ):
+                bare_is_typing = False
+    return _TypeCheckingFlag(bare_is_typing, frozenset(typing_modules))
+
+
+def _is_false(value: ast.expr | None) -> bool:
+    return isinstance(value, ast.Constant) and value.value is False
+
+
+def _is_type_checking(test: ast.expr, flag: _TypeCheckingFlag) -> bool:
+    """`typing.TYPE_CHECKING` under any name, true for type checkers only.
+
+    A module's own `TYPE_CHECKING = True` runs the guarded branch at import
+    time, so it is no such flag.
+    """
     match test:
-        case ast.Name(id=cs.PY_TYPE_CHECKING) | ast.Attribute(attr=cs.PY_TYPE_CHECKING):
-            return True
+        case ast.Name(id=cs.PY_TYPE_CHECKING):
+            return flag.bare_is_typing
+        case ast.Attribute(value=ast.Name(id=head), attr=cs.PY_TYPE_CHECKING):
+            return head in flag.typing_modules
     return False
 
 
 def _type_checking_branches(
-    node: ast.AST,
+    node: ast.AST, flag: _TypeCheckingFlag
 ) -> tuple[list[ast.stmt], list[ast.stmt]] | None:
     """(The branch only type checkers read, the one that runs) of a guard.
 
@@ -1754,17 +1822,19 @@ def _type_checking_branches(
     """
     if not isinstance(node, ast.If):
         return None
-    if _is_type_checking(node.test):
+    if _is_type_checking(node.test, flag):
         return node.body, node.orelse
     match node.test:
-        case ast.UnaryOp(op=ast.Not(), operand=operand) if _is_type_checking(operand):
+        case ast.UnaryOp(op=ast.Not(), operand=operand) if _is_type_checking(
+            operand, flag
+        ):
             return node.orelse, node.body
     return None
 
 
-def _typing_only_span(node: ast.AST) -> tuple[int, int] | None:
+def _typing_only_span(node: ast.AST, flag: _TypeCheckingFlag) -> tuple[int, int] | None:
     """The (first, last) lines of the branch of a guard that never runs."""
-    branches = _type_checking_branches(node)
+    branches = _type_checking_branches(node, flag)
     if branches is None or not branches[0]:
         return None
     first, last = branches[0][0], branches[0][-1]
