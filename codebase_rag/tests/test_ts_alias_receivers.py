@@ -19,6 +19,7 @@ from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_resolver import CallResolver
+from codebase_rag.types_defs import FunctionRegistryTrieProtocol
 from evals.cgr_graph import _StatefulIngestor
 
 TYPES = (
@@ -393,11 +394,13 @@ def test_aliases_referring_to_each_other_through_unions_are_read_once_per_hop(
     # Every member was read at every level, so this one call read the two
     # aliases 87,381 times; the first member that is not foreign settles a
     # union, so each alias is read once per hop until the depth limit.
-    reads: list[str] = []
+    # Counted for this run's resolver alone: the `both` engine mode indexes
+    # the repository twice more inside the run, with resolvers of its own.
+    reads: list[tuple[FunctionRegistryTrieProtocol, str]] = []
     read_alias = CallResolver.ts_type_alias
 
     def counting(resolver: CallResolver, module_qn: str, name: str) -> Node | None:
-        reads.append(name)
+        reads.append((resolver.function_registry, name))
         return read_alias(resolver, module_qn, name)
 
     monkeypatch.setattr(CallResolver, "ts_type_alias", counting)
@@ -406,10 +409,15 @@ def test_aliases_referring_to_each_other_through_unions_are_read_once_per_hop(
         'import { W, Box } from "./types";\n\n'
         "export function loop(h: W): number {\n  return h.size();\n}\n"
     )
-    calls = _size_calls({"src/types.ts": types, "src/use.ts": use}, temp_repo / "proj")
+    store, updater = _index(
+        {"src/types.ts": types, "src/use.ts": use}, temp_repo / "proj"
+    )
+    calls = _size_edges(store)
+    own = [name for registry, name in reads if registry is updater.function_registry]
 
     assert calls.get("loop") == {("Box", cs.EdgeResolution.HEURISTIC)}, calls
-    assert len(reads) <= cs.TS_ALIAS_MAX_DEPTH + 1, len(reads)
+    assert own
+    assert len(own) <= cs.TS_ALIAS_MAX_DEPTH + 1, len(own)
 
 
 def _calls_through_alias(subclass: str, temp_repo: Path) -> set[tuple[str, str]]:
