@@ -495,6 +495,34 @@ class TestTheRunWritesTheEnginesRows:
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             _assert_same(python.graph, rust.graph, "graph")
 
+    def test_a_file_made_between_the_two_reads_leaves_pass_2s_unresolved_note(
+        self,
+        tmp_path: Path,
+        previewed: None,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # Pass 2 found nothing at `./missing.js` and noted the specifier, the
+        # only record of the import; the engine's resolver finds the file
+        # made since. The Module keeps pass 2's note until pass 2 parses the
+        # importer again, as on Python.
+        repo = _repo(
+            tmp_path / "repo", {"a/imp.js": "import { m } from './missing.js';\n"}
+        )
+        real = GraphUpdater._read_js_ts_on_the_engine
+
+        def made_first(updater: GraphUpdater) -> None:
+            _edited(repo, {"a/missing.js": "export const m = 1;\n"})
+            real(updater)
+
+        monkeypatch.setattr(GraphUpdater, "_read_js_ts_on_the_engine", made_first)
+        rust = _indexed(repo, tmp_path / "rust", _SELECTION)
+
+        assert written.last(rust) == ["a/imp.js"]
+        assert isinstance(rust.ingestor, _Recording)
+        module = rust.ingestor.nodes[(cs.NodeLabel.MODULE, f"{_PROJECT}.a.imp")]
+        assert module[cs.KEY_UNRESOLVED_SPECIFIERS] == ["./missing.js"]
+
     def test_a_file_the_engine_could_not_read_keeps_pass_2s_rows(
         self,
         tmp_path: Path,

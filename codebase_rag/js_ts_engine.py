@@ -144,7 +144,8 @@ def js_ts_index(
     each finds (`other_bases`). With `rows_paths` (from the root), each of
     those files the fold read also gets its definition rows, its Module
     contained by `elements`, the run's structure map `(folder from the
-    root, package qn or None)`. Raises `RuntimeError` when the extension
+    root, package qn or None)`, and carrying the specifiers pass 2 noted
+    unresolved in it (`_as_noted`). Raises `RuntimeError` when the extension
     holds no JS/TS fold, and `ValueError` where Python raises on a
     pattern."""
     made = engine_frame.engine()
@@ -186,7 +187,10 @@ def js_ts_index(
         parents={qn: list(found) for qn, found in parents},
         index_text=text,
         unreadable=tuple(unreadable),
-        rows=[_definition_rows(found, digests) for found in rows or ()],
+        rows=[
+            _definition_rows(found, digests, imports.unresolved_specifiers)
+            for found in rows or ()
+        ],
     )
 
 
@@ -211,16 +215,36 @@ def _link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
 
 
 def _definition_rows(
-    raw: RawJsTsDefinitionRows, digests: Mapping[str, str]
+    raw: RawJsTsDefinitionRows,
+    digests: Mapping[str, str],
+    noted: Mapping[str, Collection[str]],
 ) -> JsTsDefinitionRows:
     path, nodes, updates, links = raw
     return JsTsDefinitionRows(
         path,
         [_row(row) for row in nodes],
-        [_row(row) for row in updates],
+        [_as_noted(_row(row), noted) for row in updates],
         [_link(link) for link in links],
         digests[path],
     )
+
+
+def _as_noted(
+    row: GoDefinitionRow, noted: Mapping[str, Collection[str]]
+) -> GoDefinitionRow:
+    """A Module's update with the specifiers pass 2 noted unresolved in it
+    (`ImportProcessor.unresolved_specifiers`), as pass 2 wrote it: the
+    engine asked the resolver again at stage 6, and a file made since then
+    would empty a note that is the only record of an import naming nothing,
+    which must stay until pass 2 parses the importer again."""
+    if (
+        row.label != cs.NodeLabel.MODULE
+        or cs.KEY_UNRESOLVED_SPECIFIERS not in row.properties
+    ):
+        return row
+    properties = dict(row.properties)
+    properties[cs.KEY_UNRESOLVED_SPECIFIERS] = sorted(noted.get(row.qualified_name, ()))
+    return row._replace(properties=properties)
 
 
 def _folded_file(raw: RawJsTsFolded) -> JsTsFoldedFile:
