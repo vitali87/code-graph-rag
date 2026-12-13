@@ -332,6 +332,7 @@ drives and checks:
 | `go_build_constraint` | the Go build-constraint reader, `decide` and the package clause (`engine::go`) on any file name and head |
 | `gotypes_payload` | the reader of the Go type checker's answer (`engine::go::gotypes::payload`) on any bytes as the helper's output: facts or a refusal, never a part of them |
 | `go_extract` | the Go engine's extraction, fold, interface link and call pass (`engine::go`), with the callers the I/O group's walks read, on any bytes as a Go file: no panic, and the same index, rows and callers on one thread and on four |
+| `js_ts_extract` | the JS/TS engine's read and extraction (`engine::js_ts`) on any bytes as a `.js`, `.ts` and `.tsx` file: no panic, and the same summaries on one thread and on four |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 
