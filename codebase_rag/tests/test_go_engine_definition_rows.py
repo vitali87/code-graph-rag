@@ -1351,11 +1351,10 @@ class TestTheGate:
 
         sink = Refusing()
         released: list[frozenset[tuple[str, str]]] = []
+        files = [rows("a"), rows("b")]
 
         with pytest.raises(RuntimeError, match="store refused"):
-            go_engine.write_definition_rows(
-                [rows("a"), rows("b")], {}, sink, then=released.append
-            )
+            go_engine.write_definition_rows(files, {}, sink, then=released.append)
 
         assert sink.rows == [
             ("Module", "m.a"),
