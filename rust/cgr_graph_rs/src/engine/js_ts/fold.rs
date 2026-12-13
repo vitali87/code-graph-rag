@@ -277,10 +277,17 @@ fn simple_name(extracted: &Extracted, at: usize, registration: &Registration) ->
 /// (`mark_js_ts_module_private`): a function, a class or an assigned
 /// function not exported, as the function, class and assignment passes
 /// register them (with their kind, unlike a member or another extra).
+/// Pass 2 marks it as it registers it, so the function a direct
+/// `module.exports = function f` exports, which the end of the file marks
+/// exported (`_finalise_direct_module_exports`), stays marked: no ES name
+/// of the module is `f`.
 fn is_private(extracted: &Extracted, at: usize, registration: &Registration) -> bool {
+    let directly_exported =
+        extracted.extras.direct_export.as_deref() == Some(registration.qualified_name.as_str());
     registration.typed
         && registration.kind != Kind::Method
-        && row_text(extracted, at, registration, IS_EXPORTED) == Some(Value::Bool(false))
+        && (directly_exported
+            || row_text(extracted, at, registration, IS_EXPORTED) == Some(Value::Bool(false)))
 }
 
 /// The file's registrations made in the registry, in order, each class's

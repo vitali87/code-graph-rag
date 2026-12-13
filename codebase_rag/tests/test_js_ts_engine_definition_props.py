@@ -342,6 +342,14 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
             "class D extends lib.Thing {}\nclass E extends lib.Private {}\n"
         ),
     },
+    # The function a direct `module.exports = function f` exports is no ES
+    # name of its module: `export *` passes the other module's `f` on alone.
+    "direct_export_behind_a_barrel": {
+        "barrel.ts": "export * from './cjs';\nexport * from './other';\n",
+        "cjs.js": "module.exports = function f() {};\n",
+        "other.ts": "export class f {}\n",
+        "app.ts": "import { f } from './barrel';\nclass A extends f {}\n",
+    },
     "symbols": {
         "k.ts": (
             "export const kA = Symbol('a');\nconst table = { kB: Symbol.for('b') };\n"
