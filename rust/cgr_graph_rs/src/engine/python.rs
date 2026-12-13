@@ -49,8 +49,8 @@ use super::ignore::{self, PatternError};
 use super::js_ts::{
     bases as js_ts_bases, fold as js_ts_fold, imports as js_ts_imports,
     index_lines as js_ts_index_lines, parents as js_ts_parents, props as js_ts_props,
-    queries as js_ts_queries, syntax as js_ts_syntax, tables as js_ts_tables, Claim, Grammar,
-    JsTsFile, WalkRules,
+    queries as js_ts_queries, rows as js_ts_rows, syntax as js_ts_syntax, tables as js_ts_tables,
+    Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -730,6 +730,15 @@ impl PyEngine {
         )
     }
 
+    /// The graph's names the JS/TS definitions' rows carry beyond Go's,
+    /// each as `(name in codebase_rag/constants, value)`
+    /// (`engine::js_ts::rows::NAMES`).
+    #[classattr]
+    #[pyo3(name = "JS_TS_DEFINITION_ROW_NAMES")]
+    fn js_ts_definition_row_names() -> Vec<(&'static str, &'static str)> {
+        js_ts_rows::NAMES.to_vec()
+    }
+
     /// The project index hand-off's JS/TS sections as the fold writes them
     /// (`engine::js_ts::index_lines`): its header, each kind of line by its
     /// `cs.HandoffKind` member, each key of a line's value by its constant's
@@ -844,19 +853,29 @@ impl PyEngine {
     /// definitions of other languages each finds, `(name, label, walk index
     /// of its file, [simple names])`.
     ///
+    /// With `rows_paths`, the files a run re-parsed (from the root), each
+    /// of those the fold read also gets its definitions' rows
+    /// (`engine::js_ts::rows`), with `elements` the run's structure map,
+    /// `(folder from the root, package qn or None)`, `.` for the root, and
+    /// `case_table` as `Engine.structure` takes it.
+    ///
     /// Returns `(modules, files, definitions, simple names, parents, index
-    /// text, unreadable)`: each module named, `(qn, path, language)`; each
-    /// JS/TS file folded, in walk order, as `(module, file as js_ts_read
-    /// gives it, [(extends, implements)], [(name, binding, kind)], [Symbol
-    /// constant], folded overload starts or None, read again)`; each
-    /// registration, in order, `(qn, natural, label, name, line, column,
-    /// its entry's label)`, None for a name another language holds; each
-    /// simple name with the JS/TS definitions it finds; each class's
-    /// parents; the project index hand-off's JS/TS sections as text; and the
-    /// JS/TS files that could not be read. Raises `ValueError` where Python
-    /// raises on a pattern. The interpreter lock is released but for the two
-    /// calls.
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, resolve, missing, others))]
+    /// text, unreadable, rows)`: each module named, `(qn, path, language)`;
+    /// each JS/TS file folded, in walk order, as `(module, file as
+    /// js_ts_read gives it, [(extends, implements)], [(name, binding,
+    /// kind)], [Symbol constant], folded overload starts or None, read
+    /// again)`; each registration, in order, `(qn, natural, label, name,
+    /// line, column, its entry's label)`, None for a name another language
+    /// holds; each simple name with the JS/TS definitions it finds; each
+    /// class's parents; the project index hand-off's JS/TS sections as
+    /// text; the JS/TS files that could not be read; and, with
+    /// `rows_paths`, each such file's rows as `(path, nodes, updates,
+    /// relationships)`, the nodes and updates as `go_definition_props`
+    /// hands rows and the relationships as `go_definition_rows` does, else
+    /// None. Raises `ValueError` where Python raises on a pattern. The
+    /// interpreter lock is released but for the two calls.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, resolve, missing, others, rows_paths=None, elements=None, case_table=None))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -872,6 +891,9 @@ impl PyEngine {
         resolve: &Bound<'py, PyAny>,
         missing: Vec<String>,
         others: &Bound<'py, PyAny>,
+        rows_paths: Option<Vec<String>>,
+        elements: Option<Vec<(String, Option<String>)>>,
+        case_table: Option<Vec<(char, String)>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
@@ -910,6 +932,12 @@ impl PyEngine {
                 .collect(),
         );
         let missing: HashSet<String> = missing.into_iter().collect();
+        let held_labels: HashMap<String, String> = held
+            .iter()
+            .filter_map(|(qualified_name, .., label)| {
+                Some((qualified_name.clone(), label.clone()?))
+            })
+            .collect();
         let held = held
             .into_iter()
             .map(|(qualified_name, natural, line, column, origin, label)| {
@@ -927,7 +955,9 @@ impl PyEngine {
             })
             .collect();
         let unreadable = prepared.unreadable;
-        let (index, files, text) = py.detach(|| {
+        let case = case_table.map(structure::CaseTable::new);
+        let elements = elements.unwrap_or_default();
+        let (index, files, text, rows) = py.detach(|| {
             let fold_inputs = js_ts_fold::Inputs {
                 targets: &targets,
                 held,
@@ -938,9 +968,19 @@ impl PyEngine {
             };
             let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs);
             let text = js_ts_index_lines::text(&index, &files);
-            (index, files, text)
+            let rows = rows_paths.map(|paths| {
+                let inputs = js_ts_rows::RowInputs {
+                    root: &root,
+                    project_name: &project_name,
+                    elements: &elements,
+                    held: &held_labels,
+                    case: case.as_ref(),
+                };
+                js_ts_rows::rows(&index, &files, &inputs, &paths.into_iter().collect())
+            });
+            (index, files, text, rows)
         });
-        js_ts_index_tuple(py, index, files, text, unreadable)
+        js_ts_index_tuple(py, index, files, text, unreadable, rows)
     }
 
     /// The graph's names the definitions' relationship rows carry, each as
@@ -2181,6 +2221,32 @@ type JsTsFoldedTuple<'py> = (
     bool,
 );
 
+/// One JS/TS file's rows as they cross to Python (see `js_ts_index`).
+type JsTsRowsTuple<'py> = (
+    String,
+    Vec<NodeRowTuple<'py>>,
+    Vec<NodeRowTuple<'py>>,
+    Vec<RelationshipTuple<'py>>,
+);
+
+fn js_ts_rows_tuple(py: Python<'_>, found: js_ts_rows::FileRows) -> PyResult<JsTsRowsTuple<'_>> {
+    let rows = |rows: &[NodeRow]| {
+        rows.iter()
+            .map(|row| node_row(py, row))
+            .collect::<PyResult<Vec<_>>>()
+    };
+    Ok((
+        found.path,
+        rows(&found.nodes)?,
+        rows(&found.updates)?,
+        found
+            .relationships
+            .into_iter()
+            .map(|row| relationship_tuple(py, row))
+            .collect::<PyResult<Vec<_>>>()?,
+    ))
+}
+
 /// The fold's index as it crosses to Python (see `js_ts_index`).
 fn js_ts_index_tuple<'py>(
     py: Python<'py>,
@@ -2188,7 +2254,15 @@ fn js_ts_index_tuple<'py>(
     files: Vec<js_ts_fold::Folded>,
     text: String,
     unreadable: Vec<String>,
+    rows: Option<Vec<js_ts_rows::FileRows>>,
 ) -> PyResult<Bound<'py, PyTuple>> {
+    let rows = rows
+        .map(|rows| {
+            rows.into_iter()
+                .map(|found| js_ts_rows_tuple(py, found))
+                .collect::<PyResult<Vec<_>>>()
+        })
+        .transpose()?;
     let modules: Vec<(String, String, String)> = index
         .modules
         .iter()
@@ -2277,6 +2351,7 @@ fn js_ts_index_tuple<'py>(
         parents,
         text,
         unreadable,
+        rows,
     )
         .into_pyobject(py)
 }

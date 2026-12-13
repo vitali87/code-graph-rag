@@ -446,4 +446,4 @@ pub fn searched_names(files: &[Read]) -> BTreeSet<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

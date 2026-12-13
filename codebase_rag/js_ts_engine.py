@@ -26,28 +26,62 @@ the Symbol constants, the workspace package imports and the folded overloads.
 It writes the project index hand-off's JS/TS sections as well. Under the
 preview the run keeps the fold beside its own registries
 (`GraphUpdater.js_ts_engine_index`); nothing is handed back yet.
+
+Step 4b writes JS/TS's definition rows from the engine: asked with
+`rows_paths`, the fold also builds, for each JS/TS file pass 2 re-parsed,
+the rows pass 2 and stage 6 write of it (`JsTsDefinitionRows`): its Module,
+its definitions and what contains each, CONTAINS_MODULE, DEFINES and
+DEFINES_METHOD, the deferred DEFINES resolved as stage 6 resolves them, and
+the module extras' prototype INHERITS and load-time CALLS, with the nodes pass
+2 writes twice written twice. The run writes them at stage 6, right after the
+fold, with what is the file's rather than its source's
+(`write_definition_rows`), in place of Python's. Pass 2 still runs for JS/TS,
+for the registries and tables it records, so the run's sink holds back what
+it writes for a JS/TS file (`JsTsRowsGate`) and lets through, once the
+engine's rows are written, all but what those replace: its parameters, fields
+and enum variants, its type facts and imports stay Python's (step 4c). A file
+the engine did not read as pass 2 parsed it, or whose definitions it named
+otherwise than pass 2 did, keeps pass 2's rows (`kept_files`), as does a run
+that stops before stage 6. With no preview nothing here runs.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
+
+from loguru import logger
 
 from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
-from .engine_frame import ModuleClaim, RawJsTsFolded, RawJsTsHeldName, RawJsTsOther
+from . import logs as ls
+from .engine_frame import (
+    ModuleClaim,
+    RawGoDefinitionLink,
+    RawGoDefinitionRow,
+    RawJsTsDefinitionRows,
+    RawJsTsFolded,
+    RawJsTsHeldName,
+    RawJsTsOther,
+    RawNodeId,
+)
+from .go_engine import GoRowsGate
 from .language_spec import get_language_for_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
 from .parsers.native_trees import rules as tree_rules
+from .services import IngestorProtocol
 from .types_defs import (
     EngineDefinition,
+    GoDefinitionLink,
     GoDefinitionRow,
+    GoFileProps,
     JsTsClaim,
     JsTsClassParents,
     JsTsDefinitionFile,
+    JsTsDefinitionRows,
     JsTsExport,
     JsTsExtras,
     JsTsFoldedFile,
@@ -55,6 +89,7 @@ from .types_defs import (
     JsTsIndexParts,
     JsTsParentRef,
     JsTsPrototypeLink,
+    NodeIdentifier,
     NodeType,
     PropertyDict,
     SimpleNameLookup,
@@ -98,20 +133,25 @@ def js_ts_index(
     held: Sequence[RawJsTsHeldName],
     imports: ImportProcessor,
     others: Callable[[list[str]], list[RawJsTsOther]],
+    rows_paths: Collection[str] | None = None,
+    elements: Iterable[tuple[str, str | None]] = (),
 ) -> JsTsIndexParts:
     """The engine's fold of a run's files: `claims` are every file the run
     parses, in walk order; `held` the names other languages hold under a
     JS/TS module's name (`held_names`); `imports` the import processor whose
     rules resolve the files' specifiers; `others` answers the simple names
     the files' bases are searched by with the definitions of other languages
-    each finds (`other_bases`). Raises `RuntimeError` when the extension
+    each finds (`other_bases`). With `rows_paths` (from the root), each of
+    those files the fold read also gets its definition rows, its Module
+    contained by `elements`, the run's structure map `(folder from the
+    root, package qn or None)`. Raises `RuntimeError` when the extension
     holds no JS/TS fold, and `ValueError` where Python raises on a
     pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
     if made is None or naming is None or not hasattr(made, cs.EG_RUST_JS_TS_INDEX):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
-    modules, files, definitions, simple_names, parents, text, unreadable = (
+    modules, files, definitions, simple_names, parents, text, unreadable, rows = (
         made.js_ts_index(
             repo_path,
             project_name,
@@ -125,11 +165,16 @@ def js_ts_index(
             partial(_resolve, imports),
             sorted(imports._js_missing_file_modules),
             others,
+            rows_paths=None if rows_paths is None else sorted(rows_paths),
+            elements=list(elements),
+            case_table=engine_frame.path_case_table(),
         )
     )
+    folded = [_folded_file(file) for file in files]
+    digests = {file.file.path: file.file.digest for file in folded}
     return JsTsIndexParts(
         modules={qn: path for qn, path, _language in modules},
-        files=[_folded_file(file) for file in files],
+        files=folded,
         definitions=[
             EngineDefinition(qn, natural, NodeType(label), name, line, column, None)
             for qn, natural, label, name, line, column, _entry in definitions
@@ -141,6 +186,40 @@ def js_ts_index(
         parents={qn: list(found) for qn, found in parents},
         index_text=text,
         unreadable=tuple(unreadable),
+        rows=[_definition_rows(found, digests) for found in rows or ()],
+    )
+
+
+def _row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
+    label, qualified_name, properties = raw
+    return GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
+
+
+def _identifier(raw: RawNodeId) -> NodeIdentifier:
+    label, key, value = raw
+    return (cs.NodeLabel(label), key, value)
+
+
+def _link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
+    start, rel_type, end, properties = raw
+    return GoDefinitionLink(
+        _identifier(start),
+        cs.RelationshipType(rel_type),
+        _identifier(end),
+        None if properties is None else dict(properties),
+    )
+
+
+def _definition_rows(
+    raw: RawJsTsDefinitionRows, digests: Mapping[str, str]
+) -> JsTsDefinitionRows:
+    path, nodes, updates, links = raw
+    return JsTsDefinitionRows(
+        path,
+        [_row(row) for row in nodes],
+        [_row(row) for row in updates],
+        [_link(link) for link in links],
+        digests[path],
     )
 
 
@@ -279,10 +358,7 @@ def _definition_file(file: engine_frame.RawJsTsFile) -> JsTsDefinitionFile:
     return JsTsDefinitionFile(
         path,
         digest,
-        [
-            GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
-            for label, qualified_name, properties in rows
-        ],
+        [_row(row) for row in rows],
         JsTsExtras(
             direct_export,
             load_calls,
@@ -336,3 +412,106 @@ def _site_props(
     if imported is not None:
         props[cs.KEY_IMPORTED_NAME] = imported
     return props
+
+
+class JsTsRowsGate(GoRowsGate):
+    """The run's sink, which holds back what Python's pass 2 writes for a
+    JS/TS file while the family's definition rows are the Rust engine's
+    (docs/reports/PHASE4_JSTS.md, section 3, "The rows"), as `GoRowsGate`
+    holds Go's: each JS/TS file's rows wait inside `holding`, and once the
+    engine's rows are written, `release` lets through all but its Module,
+    definition, CONTAINS_MODULE, DEFINES, DEFINES_METHOD, prototype INHERITS
+    and load-time CALLS rows; its parameters', fields' and enum variants'
+    rows follow the engine's nodes they hang off. Inside `replacing`, the
+    deferred containment edges into the engine's definitions are dropped."""
+
+    DEFINITION_LABELS: ClassVar[frozenset[str]] = cs.JS_TS_ENGINE_DEFINITION_LABELS
+    DEFINITION_RELATIONSHIPS: ClassVar[frozenset[str]] = (
+        cs.JS_TS_ENGINE_DEFINITION_RELATIONSHIPS
+    )
+    # The engine writes none of them yet (step 4c).
+    MEMBER_LABELS: ClassVar[frozenset[str]] = frozenset()
+    MEMBER_RELATIONSHIPS: ClassVar[frozenset[str]] = frozenset()
+
+
+def engine_definitions(found: JsTsDefinitionRows) -> set[tuple[str, str]]:
+    """Each Module and definition the engine's rows of one file write,
+    `(label, qualified name)`."""
+    return {
+        (row.label, row.qualified_name)
+        for row in (*found.nodes, *found.updates)
+        if row.label in cs.JS_TS_ENGINE_DEFINITION_LABELS
+    }
+
+
+def kept_files(
+    found: Sequence[JsTsDefinitionRows],
+    parsed: Mapping[str, str | None],
+    held: Mapping[str, Collection[tuple[str, str]]],
+) -> frozenset[str]:
+    """The files of `parsed` (by their path from the root, each with the md5
+    of the bytes pass 2 parsed) that keep pass 2's rows: one the engine
+    built no rows for, as it could not read it; one it read other bytes of,
+    edited in between; and one whose Modules and definitions its rows name
+    otherwise than pass 2's held rows do (`held`). A digest missing on
+    either side matches nothing."""
+    built = {rows.path: rows for rows in found}
+    kept = set()
+    for path, digest in parsed.items():
+        rows = built.get(path)
+        if (
+            rows is None
+            or digest is None
+            or rows.digest != digest
+            or engine_definitions(rows) != set(held.get(path, ()))
+        ):
+            kept.add(path)
+    return frozenset(kept)
+
+
+def write_definition_rows(
+    found: Sequence[JsTsDefinitionRows],
+    file_props: Mapping[str, GoFileProps],
+    sink: IngestorProtocol,
+    then: Callable[[frozenset[tuple[str, str]]], None] | None = None,
+) -> frozenset[tuple[str, str]]:
+    """Write the engine's rows for JS/TS's files through `sink`: every
+    file's node rows, each with what `file_props` holds for its file (by its
+    path from the root), then what pass 2 writes again of them as it is;
+    then `then`, with each definition written, for what else must reach
+    `sink` before them; then every relationship row, so that no batch flush
+    writes an edge before a node it joins. Returns each definition written,
+    `(label, qualified name)`: the deferred links Python resolves into them
+    are the engine's too (`JsTsRowsGate.replacing`)."""
+    written: set[tuple[str, str]] = set()
+    for file in found:
+        props = file_props.get(file.path, GoFileProps({}, {}))
+        for row in file.nodes:
+            properties: PropertyDict = dict(row.properties)
+            if row.label == cs.NodeLabel.MODULE:
+                properties.update(props.module)
+            else:
+                properties.update(props.definition)
+                written.add((row.label, row.qualified_name))
+            sink.ensure_node_batch(row.label, properties)
+        for row in file.updates:
+            sink.ensure_node_batch(row.label, dict(row.properties))
+    if then is not None:
+        then(frozenset(written))
+    relationships = 0
+    for file in found:
+        for link in file.relationships:
+            if link.properties is None:
+                sink.ensure_relationship_batch(link.start, link.rel_type, link.end)
+            else:
+                # Positionally, as the prototype pass passes a site.
+                sink.ensure_relationship_batch(
+                    link.start, link.rel_type, link.end, link.properties
+                )
+            relationships += 1
+    logger.debug(
+        ls.JS_TS_ENGINE_DEFINITIONS_WRITTEN.format(
+            files=len(found), nodes=len(written), relationships=relationships
+        )
+    )
+    return frozenset(written)

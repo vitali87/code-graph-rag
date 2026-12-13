@@ -463,6 +463,14 @@ type RawJsTsFolded = tuple[
 type RawJsTsDefinition = tuple[str, str, str, str, int, int, str | None]
 type RawJsTsHeldName = tuple[str, str, int, int, str | None, str | None]
 type RawJsTsOther = tuple[str, str, int, list[str]]
+# A JS/TS file's rows: its path from the root, its node rows, the nodes
+# pass 2 writes again, then its relationship rows.
+type RawJsTsDefinitionRows = tuple[
+    str,
+    list[RawGoDefinitionRow],
+    list[RawGoDefinitionRow],
+    list[RawGoDefinitionLink],
+]
 type RawJsTsIndex = tuple[
     list[tuple[str, str, str]],
     list[RawJsTsFolded],
@@ -471,6 +479,7 @@ type RawJsTsIndex = tuple[
     list[tuple[str, list[str]]],
     str,
     list[str],
+    list[RawJsTsDefinitionRows] | None,
 ]
 
 
@@ -696,7 +705,9 @@ class Engine(Protocol):
     # The fold (js_ts_engine.py): every file of a run `(walk index, path,
     # language)` named as `module_plan` names it, each JS/TS one read,
     # registered in walk order around `held`, its bases searched with
-    # `others`' answers, and the project index hand-off's JS/TS sections.
+    # `others`' answers, and the project index hand-off's JS/TS sections;
+    # with `rows_paths`, those files' definition rows, their Modules
+    # contained by the structure map `elements`.
     def js_ts_index(
         self,
         root: Path,
@@ -711,6 +722,9 @@ class Engine(Protocol):
         resolve: Callable[[list[tuple[str, str, bool]]], list[tuple[str, bool, bool]]],
         missing: list[str],
         others: Callable[[list[str]], list[RawJsTsOther]],
+        rows_paths: Sequence[str] | None = None,
+        elements: Sequence[tuple[str, str | None]] | None = None,
+        case_table: Sequence[tuple[str, str]] | None = None,
     ) -> RawJsTsIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's

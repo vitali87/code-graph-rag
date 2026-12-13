@@ -31,11 +31,16 @@
 //! fills JS/TS's own tables (`tables`); `index_lines` writes them as the
 //! project index hand-off's JS/TS sections.
 //!
-//! Nothing is written from it yet: a run under the preview reads and folds
-//! beside pass 2 (`codebase_rag/js_ts_engine.py`), and
+//! Step 4b writes the definitions' rows from it (`rows`): each JS/TS file
+//! pass 2 re-parses gets its Module, its definitions and what contains
+//! each, the module extras' prototype links and load-time calls, as pass 2
+//! and stage 6 write them, and the run writes those at stage 6 in place of
+//! Python's (`codebase_rag/js_ts_engine.py`). Pass 2 still reads every
+//! JS/TS file for the tables Python keeps;
 //! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds each
-//! row, name and table to what Python's pass 2 wrote. The rows are the next
-//! slices'.
+//! row, name and table to what it wrote, and
+//! `codebase_rag/tests/test_js_ts_engine_definition_rows.py` the rows and
+//! the graph.
 //!
 //! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
 //! than moved: step 3 moves the shared parts out of Go's engine.
@@ -54,6 +59,7 @@ pub mod parents;
 pub mod props;
 pub mod queries;
 pub mod reexports;
+pub mod rows;
 pub mod syntax;
 pub mod tables;
 #[cfg(test)]

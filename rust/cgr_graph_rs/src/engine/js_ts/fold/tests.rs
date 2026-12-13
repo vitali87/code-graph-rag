@@ -68,7 +68,7 @@ fn target(module_qn: &str, request: &Request) -> Target {
 
 /// The fold of `files`, each `(path, source)` claimed in that order, with
 /// what other languages hold and declare.
-fn folded(
+pub(crate) fn folded(
     name: &str,
     files: &[(&str, &str)],
     held: Vec<(Held, Option<Label>)>,

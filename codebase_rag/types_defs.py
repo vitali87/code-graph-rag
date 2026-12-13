@@ -1218,7 +1218,9 @@ class JsTsIndexParts(NamedTuple):
     the JS/TS files registered, in order; the label each name's entry holds;
     each simple name with the JS/TS definitions it finds; each class's
     parents; the project index hand-off's JS/TS sections as the engine
-    writes them; and the JS/TS files it could not read."""
+    writes them; the JS/TS files it could not read; and the rows of each
+    file the fold was asked to build them for (`JsTsDefinitionRows`), in
+    walk order."""
 
     modules: Mapping[str, str]
     files: Sequence[JsTsFoldedFile]
@@ -1228,6 +1230,7 @@ class JsTsIndexParts(NamedTuple):
     parents: Mapping[str, Sequence[str]]
     index_text: str
     unreadable: tuple[str, ...]
+    rows: Sequence[JsTsDefinitionRows] = ()
 
 
 class GoDefinitionLink(NamedTuple):
@@ -1254,6 +1257,22 @@ class GoDefinitionRows(NamedTuple):
     nodes: Sequence[GoDefinitionRow]
     relationships: Sequence[GoDefinitionLink]
     digest: str | None = None
+
+
+class JsTsDefinitionRows(NamedTuple):
+    """A JS/TS file's rows as the Rust engine builds them (docs/reports/
+    PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
+    rows as pass 2 first writes them, the nodes pass 2 writes again with a
+    property or two (its Module's unresolved specifiers, a direct export's
+    mark), the relationship rows that contain its Module and each of its
+    definitions with the module extras' INHERITS and CALLS, and the md5 of
+    the bytes the engine read them from, as lowercase hex."""
+
+    path: str
+    nodes: Sequence[GoDefinitionRow]
+    updates: Sequence[GoDefinitionRow]
+    relationships: Sequence[GoDefinitionLink]
+    digest: str
 
 
 class GoFileProps(NamedTuple):

@@ -342,6 +342,23 @@ impl<'g> Names<'g> {
             .is_some_and(|twin| self.entry(name) != Some(twin))
     }
 
+    /// `_method_container_label`: the kind a member's DEFINES_METHOD starts
+    /// from, its container declared as `declared`. The declared kind where
+    /// the type space reads it so, as a TypeScript interface beside a value
+    /// of its name keeps its members; else the registered kind, unless a
+    /// method holds the name.
+    pub fn container_kind(&self, container: &str, declared: Kind) -> Kind {
+        self.note(container);
+        let type_side = self.twin(container).or_else(|| self.entry(container));
+        if type_side == Some(declared) {
+            return declared;
+        }
+        match self.entry(container) {
+            Some(kind) if kind != Kind::Method => kind,
+            _ => declared,
+        }
+    }
+
     fn note(&self, name: &str) {
         if self.base.is_none() {
             self.read.borrow_mut().push(name.to_owned());
@@ -1132,6 +1149,90 @@ fn anonymous_name(node: Node<'_>) -> String {
     }
 }
 
+/// What contains a definition, as pass 2 decides it when it registers one
+/// (`_emit_or_defer_defines`, `ingest_method`), for the rows
+/// (`rows`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Containment {
+    /// DEFINES from its module, which pass 2 writes at once.
+    Module,
+    /// DEFINES_METHOD from the class, interface or enum it is a member of,
+    /// under the label the registry gave that then.
+    Member {
+        label: &'static str,
+        qualified_name: String,
+    },
+    /// DEFINES from a function or method, or from a prototype member's
+    /// constructor, which waits for the end of stage 6
+    /// (`resolve_deferred_parent_links`): the name pass 2 guessed, and the
+    /// function or method written around it to fall back on, with its
+    /// label.
+    Deferred {
+        qualified_name: String,
+        fallback: Option<(&'static str, String)>,
+    },
+}
+
+impl Containment {
+    /// A definition at its module's level, or one whose parent is
+    /// `enclosing`, which waits with no fallback.
+    pub fn of(enclosing: Option<(&'static str, String)>) -> Containment {
+        match enclosing {
+            Some((_, qualified_name)) => Containment::Deferred {
+                qualified_name,
+                fallback: None,
+            },
+            None => Containment::Module,
+        }
+    }
+}
+
+/// `_determine_function_parent`: the function or method a definition at
+/// `node`, registered as `qualified_name`, is written in, with the label
+/// pass 2 guesses for it; None for one its module holds. Namespaces and
+/// classes are passed over: only a function contains.
+pub(super) fn enclosing_parent(
+    file: &File<'_, '_>,
+    node: Node<'_>,
+    qualified_name: &str,
+) -> Option<(&'static str, String)> {
+    let mut current = node.parent();
+    while let Some(here) = current.filter(|here| here.kind() != sx::PROGRAM) {
+        if kind_in(here, &FUNCTION_TYPES) {
+            return enclosing_function(file, here, qualified_name);
+        }
+        current = here.parent();
+    }
+    None
+}
+
+/// `_enclosing_function_parent` for JS/TS: the name the file registered the
+/// function's span under, when it did and that is another name; else the
+/// name the function would take, rebuilt from its node, when that is not
+/// the child's own.
+fn enclosing_function(
+    file: &File<'_, '_>,
+    function: Node<'_>,
+    qualified_name: &str,
+) -> Option<(&'static str, String)> {
+    if let Some(recorded) = file.locations.get(&span(function)) {
+        if recorded.qualified_name != qualified_name
+            && file.names.contains(&recorded.qualified_name)
+        {
+            return Some((recorded.kind.label(), recorded.qualified_name.clone()));
+        }
+    }
+    let label = if is_method_node(function) {
+        Kind::Method
+    } else {
+        Kind::Function
+    };
+    let source = file.reader.source;
+    let identity = function_identity(function, source, file.module_qn)
+        .unwrap_or_else(|| anonymous_identity(function, source, file.module_qn));
+    (identity.qualified_name != qualified_name).then(|| (label.label(), identity.qualified_name))
+}
+
 /// `_resolve_generic_function` for a function with no name: its position's
 /// name under the functions and classes around it.
 fn anonymous_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Identity {
@@ -1162,6 +1263,8 @@ pub struct File<'r, 't> {
     /// How many registrations the file had made when each class's parents
     /// were read: the registry they are resolved against (`fold`).
     pub class_marks: Vec<usize>,
+    /// What contains each definition of `rows`, the Module's aside.
+    pub containment: Vec<Containment>,
 }
 
 impl File<'_, '_> {
@@ -1175,16 +1278,26 @@ impl File<'_, '_> {
             },
         );
     }
+
+    /// A definition's row, and what contains it.
+    pub fn push(&mut self, row: NodeRow, containment: Containment) {
+        self.rows.push(row);
+        self.containment.push(containment);
+    }
 }
 
-/// What the engine extracts of one file: its rows in pass 2's order, the
-/// tables the module extras fill, each class's parents, its registrations
-/// with what they read (`Names`) and where each class's parents were read
-/// among them, and the start bytes of the overload signatures folded
-/// (TypeScript's alone, sorted).
+/// What the engine extracts of one file: its rows in pass 2's order, what
+/// contains each definition among them, where each function and method
+/// landed, the tables the module extras fill, each class's parents, its
+/// registrations with what they read (`Names`) and where each class's
+/// parents were read among them, and the start bytes of the overload
+/// signatures folded (TypeScript's alone, sorted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub rows: Vec<NodeRow>,
+    /// One for each row but the Module's, in order.
+    pub containment: Vec<Containment>,
+    pub locations: HashMap<Span, Location>,
     pub extras: Extras,
     pub classes: Vec<parents::ClassParents>,
     pub registrations: Vec<Registration>,
@@ -1229,6 +1342,7 @@ pub fn extract<'r>(
         deferred: Vec::new(),
         classes: Vec::new(),
         class_marks: Vec::new(),
+        containment: Vec::new(),
     };
     let captures = Captures::of(root, grammar);
     let folded = if grammar.is_typescript() {
@@ -1247,11 +1361,17 @@ pub fn extract<'r>(
             .names
             .register(&identity.qualified_name, start.row + 1, start.column, kind);
         let properties = props::declaration(*class, &identity.name, &file.reader);
-        file.rows
-            .push(NodeRow::new(kind.label(), &name, properties));
+        let containment = Containment::of(enclosing_parent(&file, *class, &name));
+        file.push(NodeRow::new(kind.label(), &name, properties), containment);
         parents::record(&mut file, *class, &name, kind);
         file.class_marks.push(file.names.registrations.len());
-        members(&mut file, *class, &name, &captures.functions, &folded);
+        members(
+            &mut file,
+            (*class, kind),
+            &name,
+            &captures.functions,
+            &folded,
+        );
     }
     let extras = extras::module_extras(&mut file);
     let registrations = std::mem::take(&mut file.names.registrations);
@@ -1261,8 +1381,11 @@ pub fn extract<'r>(
         starts.sort_unstable();
         starts
     });
+    debug_assert_eq!(file.containment.len() + 1, file.rows.len());
     Extracted {
         rows: file.rows,
+        containment: file.containment,
+        locations: file.locations,
         extras,
         classes: file.classes,
         registrations,
@@ -1310,9 +1433,12 @@ pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, ide
         &mut file.writes,
         &mut properties,
     );
-    file.rows
-        .push(NodeRow::new(Kind::Function.label(), &name, properties));
     file.locate(node, Kind::Function, &name);
+    let containment = Containment::of(enclosing_parent(file, node, &name));
+    file.push(
+        NodeRow::new(Kind::Function.label(), &name, properties),
+        containment,
+    );
 }
 
 /// The captures that start and end inside `body`. The captures are sorted
@@ -1332,10 +1458,11 @@ pub(super) fn body_captures<'c, 't>(
 }
 
 /// `_ingest_class_methods`: each member of the class's body that belongs
-/// to it directly, registered under the class's name and located there.
+/// to it directly, registered under the class's name, `kind`, and located
+/// there.
 fn members<'t>(
     file: &mut File<'_, 't>,
-    class: Node<'t>,
+    (class, kind): (Node<'t>, Kind),
     class_qn: &str,
     functions: &[Node<'t>],
     folded: &HashSet<usize>,
@@ -1361,8 +1488,14 @@ fn members<'t>(
             .names
             .register(&natural, start.row + 1, start.column, Kind::Method);
         let properties: Properties = props::method(*member, &member_name, &file.reader);
-        file.rows
-            .push(NodeRow::new(Kind::Method.label(), &name, properties));
+        let container = Containment::Member {
+            label: file.names.container_kind(class_qn, kind).label(),
+            qualified_name: class_qn.to_owned(),
+        };
+        file.push(
+            NodeRow::new(Kind::Method.label(), &name, properties),
+            container,
+        );
         file.locate(*member, Kind::Method, &name);
     }
 }

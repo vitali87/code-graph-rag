@@ -384,7 +384,10 @@ type _Relationship = tuple[str, str, str, str, str, tuple[tuple[str, int], ...]]
 class _CoveredStore(_StatefulIngestor):
     """The graph store, which also keeps, for each node the covered passes
     write, what they wrote, merged as the store merges it, and the load
-    calls and prototype links they write."""
+    calls and prototype links they write. Each is kept as the passes hand it
+    to the run's sink (`_covering`): under the preview the sink holds a
+    JS/TS file's rows back, and the engine's take their place at stage 6
+    (js_ts_engine.py, step 4b)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -392,13 +395,12 @@ class _CoveredStore(_StatefulIngestor):
         self.covered: dict[tuple[str, str], PropertyDict] = {}
         self.relationships: list[_Relationship] = []
 
-    def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+    def cover_node(self, label: str, properties: PropertyDict) -> None:
         if self.covering and label in _LABELS:
             node = (str(label), str(properties[cs.KEY_QUALIFIED_NAME]))
             self.covered.setdefault(node, {}).update(properties)
-        super().ensure_node_batch(label, properties)
 
-    def ensure_relationship_batch(
+    def cover_relationship(
         self,
         from_spec: tuple[str, str, PropertyValue],
         rel_type: str,
@@ -422,7 +424,34 @@ class _CoveredStore(_StatefulIngestor):
                     ),
                 )
             )
-        super().ensure_relationship_batch(from_spec, rel_type, to_spec, properties)
+
+
+def _recording_at_the_sink(patch: pytest.MonkeyPatch, store: _CoveredStore) -> None:
+    """Have `store` keep each row the covered passes hand the run's sink,
+    which then writes it on as it would."""
+    real_node = js_ts_engine.JsTsRowsGate.ensure_node_batch
+    real_relationship = js_ts_engine.JsTsRowsGate.ensure_relationship_batch
+
+    def node(
+        gate: js_ts_engine.JsTsRowsGate, label: str, properties: PropertyDict
+    ) -> None:
+        store.cover_node(label, properties)
+        real_node(gate, label, properties)
+
+    def relationship(
+        gate: js_ts_engine.JsTsRowsGate,
+        from_spec: tuple[str, str, PropertyValue],
+        rel_type: str,
+        to_spec: tuple[str, str, PropertyValue],
+        *args: PropertyDict | None,
+        **kwargs: PropertyDict | None,
+    ) -> None:
+        properties = args[0] if args else kwargs.get("properties")
+        store.cover_relationship(from_spec, rel_type, to_spec, properties)
+        real_relationship(gate, from_spec, rel_type, to_spec, *args, **kwargs)
+
+    patch.setattr(js_ts_engine.JsTsRowsGate, "ensure_node_batch", node)
+    patch.setattr(js_ts_engine.JsTsRowsGate, "ensure_relationship_batch", relationship)
 
 
 class _ClassRecord(NamedTuple):
@@ -632,6 +661,7 @@ def _covering(
                 name,
                 _marking(store, getattr(DefinitionProcessor, name)),
             )
+        _recording_at_the_sink(patch, store)
         parents.patch(patch)
         imports.patch(patch)
         fold.patch(patch)

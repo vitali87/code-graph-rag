@@ -23,13 +23,13 @@
 //! the name another pass already gave a function's span skips it, and the
 //! first claim of a span holds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
 
 use super::extract::{
-    arrow_binding_name, kind_in, object_member_marks, qualified, register_function, span, File,
-    Kind, Location,
+    arrow_binding_name, enclosing_parent, kind_in, object_member_marks, qualified,
+    register_function, span, Containment, File, Kind, Location,
 };
 use super::props;
 use super::queries::{Captures, Pass};
@@ -151,6 +151,13 @@ pub struct Extras {
     pub default_export: Option<String>,
     /// The prototype links, in the order Python records them.
     pub prototype_links: Vec<PrototypeLink>,
+    /// The functions the direct exports mark exported, in order: pass 2
+    /// writes each a second time with that mark alone, over what its first
+    /// row held, which `unmarked` keeps for the rows (`rows`).
+    pub exported: Vec<(&'static str, String)>,
+    /// Each row the direct exports marked, by its place among the file's
+    /// rows, with what it held of the mark before, if anything.
+    pub unmarked: Vec<(usize, Option<Value>)>,
 }
 
 /// What a module-extras registration writes besides the common properties.
@@ -159,6 +166,20 @@ enum Mark {
     None,
     ObjectMember,
     Exported,
+}
+
+/// What contains a function the module extras register, as each pass has
+/// it.
+enum Within<'a> {
+    /// The module (`ingest_exported_function`).
+    Module,
+    /// The function written around it, else the module
+    /// (`_lexical_defines_fallback`, then `_emit_or_defer_defines`).
+    Lexical,
+    /// The constructor whose prototype it is assigned to, deferred, the
+    /// function written around it to fall back on
+    /// (`_process_prototype_method_captures`).
+    Constructor(&'a str),
 }
 
 /// The module extras of `file`, in `_ingest_js_ts_module_extras`' order.
@@ -236,14 +257,15 @@ fn strip_marker(name: &str) -> &str {
 }
 
 /// A function the module extras register: its name from the registry, the
-/// module function's properties with `mark`'s, the entry and the claim.
+/// module function's properties with `mark`'s, the entry, the claim, and
+/// what contains it, read once it is claimed.
 fn register<'t>(
     file: &mut File<'_, 't>,
     node: Node<'t>,
-    name: &str,
-    natural: &str,
+    (name, natural): (&str, &str),
     keep_beside_type: bool,
     mark: Mark,
+    within: Within<'_>,
 ) -> String {
     let start = node.start_position();
     let qualified_name = if keep_beside_type {
@@ -271,12 +293,17 @@ fn register<'t>(
         }
         Mark::None => {}
     }
-    file.rows.push(NodeRow::new(
-        Kind::Function.label(),
-        &qualified_name,
-        properties,
-    ));
+    let row = NodeRow::new(Kind::Function.label(), &qualified_name, properties);
     claim(file, node, &qualified_name);
+    let containment = match within {
+        Within::Module => Containment::Module,
+        Within::Lexical => Containment::of(enclosing_parent(file, node, &qualified_name)),
+        Within::Constructor(constructor) => Containment::Deferred {
+            qualified_name: constructor.to_owned(),
+            fallback: enclosing_parent(file, node, &qualified_name),
+        },
+    };
+    file.push(row, containment);
     qualified_name
 }
 
@@ -430,10 +457,10 @@ fn object_method<'t>(file: &mut File<'_, 't>, name: Node<'t>, function: Node<'t>
     register(
         file,
         function,
-        &method_name,
-        &natural,
+        (&method_name, &natural),
         false,
         Mark::ObjectMember,
+        Within::Lexical,
     );
 }
 
@@ -458,7 +485,14 @@ fn export_function<'t>(file: &mut File<'_, 't>, function: Node<'t>, name: &str) 
         }
         current = here.parent();
     }
-    register(file, function, name, &natural, false, Mark::Exported);
+    register(
+        file,
+        function,
+        (name, &natural),
+        false,
+        Mark::Exported,
+        Within::Module,
+    );
 }
 
 /// `_ingest_commonjs_exports`: the direct exports first, held for the end
@@ -635,7 +669,7 @@ fn assigned_function<'t>(
     mark: Mark,
 ) {
     if !claimed_for(file, function, natural) {
-        register(file, function, name, natural, true, mark);
+        register(file, function, (name, natural), true, mark, Within::Lexical);
     }
 }
 
@@ -682,9 +716,17 @@ fn prototypes<'t>(file: &mut File<'_, 't>, extras: &mut Extras) {
         if constructor.is_empty() || method.is_empty() {
             continue;
         }
-        let natural = format!("{}{DOT}{constructor}{DOT}{method}", file.module_qn);
+        let constructor = format!("{}{DOT}{constructor}", file.module_qn);
+        let natural = format!("{constructor}{DOT}{method}");
         if !claimed_for(file, *function, &natural) {
-            register(file, *function, &method, &natural, false, Mark::None);
+            register(
+                file,
+                *function,
+                (&method, &natural),
+                false,
+                Mark::None,
+                Within::Constructor(&constructor),
+            );
         }
     }
 }
@@ -723,18 +765,24 @@ fn finalise_direct_exports<'t>(
             exported.push(landed);
         }
     }
-    mark_exported(&mut file.rows, &exported);
-    if let Some((_, qualified_name)) = exported.pop() {
-        extras.direct_export = Some(qualified_name);
-    }
+    extras.unmarked = mark_exported(&mut file.rows, &exported);
+    extras.direct_export = exported
+        .last()
+        .map(|(_, qualified_name)| qualified_name.clone());
+    extras.exported = exported;
 }
 
 /// The last row of each `(label, qualified name)` of `exported` marked
-/// exported. The rows are indexed once: looking each up from the end costs
-/// a file of many direct exports the square of their number.
-pub(super) fn mark_exported(rows: &mut [NodeRow], exported: &[(&'static str, String)]) {
+/// exported, as the store merges the second write into the first: each row
+/// marked, by its place, with what it held of the mark before, the first
+/// time it is marked. The rows are indexed once: looking each up from the
+/// end costs a file of many direct exports the square of their number.
+pub(super) fn mark_exported(
+    rows: &mut [NodeRow],
+    exported: &[(&'static str, String)],
+) -> Vec<(usize, Option<Value>)> {
     if exported.is_empty() {
-        return;
+        return Vec::new();
     }
     let mut last = HashMap::new();
     for (at, row) in rows.iter().enumerate() {
@@ -744,17 +792,24 @@ pub(super) fn mark_exported(rows: &mut [NodeRow], exported: &[(&'static str, Str
         .iter()
         .filter_map(|(label, qualified_name)| last.get(&(*label, qualified_name.as_str())).copied())
         .collect();
+    let mut unmarked: Vec<(usize, Option<Value>)> = Vec::new();
+    let mut seen = HashSet::new();
     for at in places {
         let row = &mut rows[at];
-        match row
+        let held = row
             .properties
             .iter_mut()
-            .find(|(key, _)| *key == IS_EXPORTED)
-        {
+            .find(|(key, _)| *key == IS_EXPORTED);
+        let was = held.as_ref().map(|(_, value)| value.clone());
+        match held {
             Some((_, value)) => *value = Value::Bool(true),
             None => row.properties.push((IS_EXPORTED, Value::Bool(true))),
         }
+        if seen.insert(at) {
+            unmarked.push((at, was));
+        }
     }
+    unmarked
 }
 
 /// `_esm_default_export_target`: what the first top-level `export default`
