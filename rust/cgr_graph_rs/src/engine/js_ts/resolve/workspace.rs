@@ -425,6 +425,12 @@ fn source_module(files: &Files, directory: &str, target: &str) -> Option<String>
         .into_iter()
         .find_map(|candidate| {
             let base = pure(&joined(directory, &candidate));
+            if !under_root(files, &base) {
+                // `_repo_relative` refuses it: on Windows a drive-prefixed
+                // target (`C:/x`) replaces the root when joined. Refused
+                // before any probe, so no folder outside the root is read.
+                return None;
+            }
             if has_source_file(files, &base) {
                 return Some(base);
             }
@@ -448,6 +454,12 @@ fn absolute(files: &Files, path: &str) -> PathBuf {
     } else {
         files.root().join(path)
     }
+}
+
+/// Whether `path` joined to the root stays under it, part by part as
+/// `Path.relative_to` compares them.
+fn under_root(files: &Files, path: &str) -> bool {
+    absolute(files, path).starts_with(files.root())
 }
 
 /// `_within_package`: the target as a path inside the package, its module

@@ -381,14 +381,23 @@ fn namespace_destructures(declaration: Node<'_>, source: &[u8], steps: &mut Vec<
         let (Some(name), Some(value)) = (name, value) else {
             continue;
         };
-        let namespace = text(value, source);
-        if namespace.is_empty() {
+        if value.byte_range().is_empty() {
             continue;
         }
+        let names = destructured_names(name, source);
+        // A declarator that binds no names (`export const data = "…"`)
+        // keeps its step, whose place among the steps counts, but not its
+        // value: a generated module's large initialisers would otherwise
+        // be held for every file until the fold.
+        let namespace = if names.is_empty() {
+            String::new()
+        } else {
+            text(value, source)
+        };
         steps.push(Step::Destructure {
             namespace,
             site: site(declaration),
-            names: destructured_names(name, source),
+            names,
         });
     }
 }
