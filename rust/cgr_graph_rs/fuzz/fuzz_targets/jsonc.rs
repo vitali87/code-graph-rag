@@ -82,7 +82,12 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(document) = document_kept(&text) {
         require!(stripped == text, "the stripper changed JSON: {text:?}");
         let expected = matches!(document, Node::Object(_)).then_some(document);
-        require!(object == expected, "JSON read as JSONC is another document");
+        // `Node::Float(NaN)` is not equal to itself, so the two documents
+        // are compared as spelled.
+        require!(
+            format!("{object:?}") == format!("{expected:?}"),
+            "JSON read as JSONC is another document"
+        );
     }
     if let Some(found) = &object {
         require!(

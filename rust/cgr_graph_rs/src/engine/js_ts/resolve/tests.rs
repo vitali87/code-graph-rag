@@ -505,3 +505,24 @@ fn a_module_keeps_the_mark_its_last_specifier_written_whole_gives() {
         ["demo.a.b"]
     );
 }
+
+/// A manifest target spelled with a drive (`C:/elsewhere/x`) replaces the
+/// root when joined on Windows: `_repo_relative` refuses what that names,
+/// and so does the engine, before it looks at the folder at all.
+#[cfg(windows)]
+#[test]
+fn a_drive_prefixed_manifest_target_names_no_module_outside_the_root() {
+    let scratch = tree(
+        "drive-target",
+        &[("outside/x.ts", ""), ("repo/main.ts", "")],
+    );
+    let outside = scratch.0.join("outside").join("x");
+    let target = outside.to_str().unwrap().replace('\\', "/");
+    fs::write(
+        scratch.0.join("repo").join("package.json"),
+        format!(r#"{{"name": "pkg", "main": "{target}"}}"#),
+    )
+    .unwrap();
+    let found = module(&scratch.0.join("repo"), "main.ts", "pkg");
+    assert!(!found.contains("outside"), "{found}");
+}
