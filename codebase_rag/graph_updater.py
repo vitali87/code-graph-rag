@@ -2278,6 +2278,9 @@ class GraphUpdater:
         # The module roots the type checker covers (`_go_types_roots`), read
         # once a run, and only by a run that needs them.
         self._go_types_module_roots: frozenset[str] | None = None
+        # Of the modules checked, those with a Go file the run could not
+        # read again (`_queue_go_files_owed_a_check`).
+        self._go_types_unread: frozenset[str] = frozenset()
         # The Go files the engine could not read for this run's index
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
@@ -11875,6 +11878,7 @@ class GraphUpdater:
         self._go_types_owed = GoTypesOwedState.read(self._go_types_owed_path)
         self._go_types_ran = False
         self._go_types_checked = frozenset()
+        self._go_types_unread = frozenset()
         self._go_types_module_roots = None
 
     @property
@@ -11944,10 +11948,21 @@ class GraphUpdater:
 
     def _settle_go_types_owed(self) -> None:
         """Clear from the record the modules this run checked and read again
-        (`_queue_go_files_owed_a_check`), once the graph holds what it read."""
+        (`_queue_go_files_owed_a_check`), once the graph holds what it read,
+        whether or not the hash cache published.
+
+        A module with a Go file the run could not read, at the hash pass or
+        a later stage, is owed a retry instead: the unreadable mark the run
+        gives that file reaches the next run only if the cache publishes,
+        and its unchanged hash would otherwise read as in sync."""
         checked, self._go_types_checked = self._go_types_checked, frozenset()
+        unread = checked & (
+            self._go_types_unread
+            | frozenset(self._go_modules_by_file(self._unreadable_for_retry).values())
+        )
+        self._go_types_unread = frozenset()
         owed = self._go_types_owed
-        owed.write(self._go_types_owed_path, owed.owed.paid(checked))
+        owed.write(self._go_types_owed_path, owed.owed.paid(checked).owing(unread, ()))
 
     def _queue_go_files_owed_a_check(
         self, scan: _FileScan, eligible_files: list[tuple[Path, str]]
@@ -11975,12 +11990,17 @@ class GraphUpdater:
         self._go_types_checked = due
         if not due:
             return
+        modules = {
+            key: module
+            for key, module in self._go_modules_by_file(paths).items()
+            if module in due
+        }
         present = {key for _fp, key, _new, _b in scan.changed_entries}
-        files = [
+        files = sorted(
             key
-            for key in self._go_files_of_modules(due, paths)
+            for key in modules
             if key not in present and key not in scan.unreadable_keys
-        ]
+        )
         if files:
             logger.info(
                 ls.GO_TYPES_OWED_CHECKED.format(
@@ -11988,12 +12008,22 @@ class GraphUpdater:
                 )
             )
         for key in files:
-            hashed = _hash_file_with_bytes(paths[key])
-            if hashed is None:
-                self._record_unreadable_change(scan, paths[key], key)
-                continue
-            scan.new_hashes[key], data = hashed
-            scan.changed_entries.append((paths[key], key, False, data))
+            self._queue_go_file_owed_a_check(scan, paths[key], key)
+        self._go_types_unread = frozenset(
+            module for key, module in modules.items() if key in scan.unreadable_keys
+        )
+
+    def _queue_go_file_owed_a_check(
+        self, scan: _FileScan, path: Path, key: str
+    ) -> None:
+        """Queue the Go file at `path` as changed, or, out of reach, mark it
+        as the hash pass marks a file it cannot read."""
+        hashed = _hash_file_with_bytes(path)
+        if hashed is None:
+            self._record_unreadable_change(scan, path, key)
+            return
+        scan.new_hashes[key], data = hashed
+        scan.changed_entries.append((path, key, False, data))
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.
