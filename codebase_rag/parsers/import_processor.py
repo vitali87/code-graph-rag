@@ -739,9 +739,17 @@ def _parse_tsconfig_aliases(data: dict, dir_prefix: str) -> list[tuple[str, str,
 
 def _tsconfig_base_prefix(options: dict) -> str:
     # `baseUrl` as a path prefix relative to the tsconfig's own directory.
-    base = options.get(cs.TS_BASE_URL_KEY) or cs.PATH_CURRENT_DIR
-    base = str(base).strip(cs.SEPARATOR_SLASH)
+    base = _declared_base_url(options) or cs.PATH_CURRENT_DIR
+    base = base.strip(cs.SEPARATOR_SLASH)
     return "" if base in ("", cs.PATH_CURRENT_DIR) else base + cs.SEPARATOR_SLASH
+
+
+def _declared_base_url(options: dict) -> str | None:
+    # tsc refuses a `baseUrl` that is not a string and goes on as if the
+    # config set none, so the one it extends applies; `str()` of a number or
+    # a list named a folder nobody wrote.
+    base = options.get(cs.TS_BASE_URL_KEY)
+    return base if isinstance(base, str) and base else None
 
 
 def _tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
@@ -790,7 +798,7 @@ def _tsconfig_base_url(
     if not data:
         return None
     options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
+    if isinstance(options, dict) and _declared_base_url(options) is not None:
         return _tsconfig_dir_prefix(cfg, repo_path) + _tsconfig_base_prefix(options)
     for parent in _tsconfig_extends(data, cfg, repo_path):
         if (base := _tsconfig_base_url(parent, repo_path, seen | {cfg})) is not None:
@@ -801,24 +809,19 @@ def _tsconfig_base_url(
 def _ts_base_urls(
     rules: Iterable[TsconfigRules],
 ) -> tuple[tuple[str, str | None], ...]:
-    # (config directory as a dotted module prefix, its effective `baseUrl` as a
-    # repo-relative path prefix or None), deepest directory first. With a
-    # `baseUrl`, TypeScript resolves a bare specifier against it before
-    # node_modules, so `widgets` names `<baseUrl>/widgets.tsx` with no `paths`
-    # entry at all; but only for files that config governs: those under its
-    # directory, the nearest config winning, so a sibling app's `baseUrl`
-    # never reaches this app's imports. The first config file found in a
-    # directory governs it (tsconfig.json before jsconfig.json).
+    # (config directory as a repo-relative path prefix, its effective
+    # `baseUrl` as a repo-relative path prefix or None), deepest directory
+    # first. With a `baseUrl`, TypeScript resolves a bare specifier against it
+    # before node_modules, so `widgets` names `<baseUrl>/widgets.tsx` with no
+    # `paths` entry at all; but only for files that config governs: those
+    # under its directory, the nearest config winning, so a sibling app's
+    # `baseUrl` never reaches this app's imports. The first config file found
+    # in a directory governs it (tsconfig.json before jsconfig.json). The
+    # prefix keeps its slashes, as `_ts_custom_conditions` explains.
     governing = [
-        (_dotted_dir(rule.directory), rule.base_url)
-        for rule in rules
-        if rule.governs_base_url
+        (rule.directory, rule.base_url) for rule in rules if rule.governs_base_url
     ]
     return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def _dotted_dir(directory: str) -> str:
-    return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 
 
 def _tsconfig_custom_conditions(
@@ -867,43 +870,29 @@ def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
     # governing tables from these, and the project index hand-off writes
     # them as they are, so it names the rules resolution used
     # (docs/reports/PHASE4_JSTS.md, section 7).
-    base_url_dirs: set[str] = set()
-    condition_dirs: set[str] = set()
+    governed: set[str] = set()
     rules: list[TsconfigRules] = []
     for cfg in _find_tsconfig_files(repo_path):
         directory = _tsconfig_dir_prefix(cfg, repo_path)
-        dotted = _dotted_dir(directory)
-        rules.append(
-            _tsconfig_rules(
-                cfg,
-                repo_path,
-                governs_base_url=dotted not in base_url_dirs,
-                governs_conditions=directory not in condition_dirs,
-            )
-        )
-        base_url_dirs.add(dotted)
-        condition_dirs.add(directory)
+        rules.append(_tsconfig_rules(cfg, repo_path, directory not in governed))
+        governed.add(directory)
     return tuple(rules)
 
 
-def _tsconfig_rules(
-    cfg: Path, repo_path: Path, governs_base_url: bool, governs_conditions: bool
-) -> TsconfigRules:
+def _tsconfig_rules(cfg: Path, repo_path: Path, governs: bool) -> TsconfigRules:
     # A file that governs no directory has its `extends` chain left unread,
     # as the separate loaders left it: only its own aliases count.
     directory = _tsconfig_dir_prefix(cfg, repo_path)
     data = _load_jsonc(cfg)
-    base_url = _tsconfig_base_url(cfg, repo_path) if governs_base_url else None
-    conditions = (
-        _tsconfig_custom_conditions(cfg, repo_path) if governs_conditions else None
-    )
+    base_url = _tsconfig_base_url(cfg, repo_path) if governs else None
+    conditions = _tsconfig_custom_conditions(cfg, repo_path) if governs else None
     return TsconfigRules(
         path=cfg.relative_to(repo_path).as_posix(),
         directory=directory,
         aliases=tuple(_parse_tsconfig_aliases(data, directory)) if data else (),
-        governs_base_url=governs_base_url,
+        governs_base_url=governs,
         base_url=base_url,
-        governs_conditions=governs_conditions,
+        governs_conditions=governs,
         custom_conditions=conditions or frozenset(),
     )
 
@@ -6916,15 +6905,13 @@ class ImportProcessor:
 
     def _js_governing_base_url(self, current_module: str) -> str | None:
         # The `baseUrl` of the nearest tsconfig whose directory holds the
-        # module; module qns spell directories as dotted segments, as the
-        # relative-specifier resolver below reads them.
-        project_prefix = f"{self.project_name}{cs.SEPARATOR_DOT}"
-        relative = current_module.removeprefix(project_prefix)
+        # module (`_js_importer_directory`).
+        importer_dir = self._js_importer_directory(current_module)
         return next(
             (
                 base
                 for directory, base in self.js_base_urls
-                if relative.startswith(directory)
+                if importer_dir.startswith(directory)
             ),
             None,
         )
@@ -6932,13 +6919,8 @@ class ImportProcessor:
     def _js_governing_custom_conditions(self, current_module: str) -> frozenset[str]:
         # The `customConditions` of the nearest tsconfig whose directory
         # holds the module, read the way `_js_governing_base_url` reads its
-        # `baseUrl`. The importer's DIRECTORY is matched, as a path, not its
-        # qualified name: `packages/app.test.ts` is `packages.app.test`, which
-        # reads as though it sat inside `packages/app/`.
-        importer_dir = "".join(
-            f"{part}{cs.SEPARATOR_SLASH}"
-            for part in self._js_module_directory_parts(current_module)[1:]
-        )
+        # `baseUrl`.
+        importer_dir = self._js_importer_directory(current_module)
         return next(
             (
                 conditions
@@ -6946,6 +6928,16 @@ class ImportProcessor:
                 if importer_dir.startswith(directory)
             ),
             frozenset(),
+        )
+
+    def _js_importer_directory(self, current_module: str) -> str:
+        # The importer's DIRECTORY as a path prefix from the root, matched
+        # against a config's, not its qualified name: `packages/app.test.ts`
+        # is `packages.app.test`, which reads as though it sat inside
+        # `packages/app/`, and `a.b/` and `a/b/` are one dotted name.
+        return "".join(
+            f"{part}{cs.SEPARATOR_SLASH}"
+            for part in self._js_module_directory_parts(current_module)[1:]
         )
 
     def _js_module_rel_on_disk(self, normalized: str) -> str | None:

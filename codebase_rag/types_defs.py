@@ -1310,12 +1310,11 @@ class TsconfigRules(NamedTuple):
     prefix from the root and whether it is a wildcard.
 
     A folder's `baseUrl` and `customConditions` come from the first file
-    found in it (`governs_base_url`, `governs_conditions`): by the folder's
-    dotted name for `baseUrl`, by its path for `customConditions`. Only that
-    file's are read, each through `extends`: `base_url` is a path prefix
-    from the root, or None where no file of the chain sets one, and
-    `custom_conditions` is empty where none does. Another file's are None
-    and empty, unread."""
+    found in it, by its path (`governs_base_url`, `governs_conditions`, the
+    two always alike). Only that file's are read, each through `extends`:
+    `base_url` is a path prefix from the root, or None where no file of the
+    chain sets one as a string, and `custom_conditions` is empty where none
+    does. Another file's are None and empty, unread."""
 
     path: str
     directory: str
