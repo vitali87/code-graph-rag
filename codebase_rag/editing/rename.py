@@ -28,6 +28,7 @@ rewritten: prose is not a graph edge.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import unicodedata
@@ -80,6 +81,7 @@ from .contract import (
     rewrite_signature_qn_from_params,
     verify,
 )
+from .import_paths import module_key
 from .imports import (
     _JS_DECLARATIONS,
     ANY_MODULE,
@@ -3309,6 +3311,26 @@ class Renamer:
             rel_path, read_package_clause(self.repo_root / rel_path)
         )
 
+    def _python_decorator_reexports(
+        self, imports: list[ImportSite], definition: str, old_name: str
+    ) -> tuple[tuple[str, bool], ...]:
+        packages: dict[str, bool] = {}
+        patcher = Patcher(self.repo_root)
+        for site in imports:
+            if Path(site.path).name != cs.PY_PACKAGE_INIT_FILES[
+                0
+            ] or site.alias not in (None, old_name):
+                continue
+            try:
+                parsed = ast.parse(patcher.source(site.path))
+            except (PatcherError, SyntaxError, ValueError):
+                packages[site.path] = False
+                continue
+            packages[site.path] = _proves_python_reexport(
+                parsed, site, module_key(definition), old_name
+            ) and packages.get(site.path, True)
+        return tuple(sorted(packages.items()))
+
     def _unplanned(
         self,
         sites: list[RenameSite],
@@ -3351,6 +3373,12 @@ class Renamer:
             if kind is cs.RenameTargetKind.METHOD
             else frozenset(),
             frozenset((s.path, s.line, s.col) for s in definitions),
+            python_reexports=(
+                self._python_decorator_reexports(imports, definition, old_name)
+                if language is cs.SupportedLanguage.PYTHON
+                and kind is cs.RenameTargetKind.FUNCTION
+                else ()
+            ),
         )
         planned = {(s.path, s.line, s.col) for s in sites} | getattr(
             self, "_stub_preserved", set()
@@ -3371,15 +3399,9 @@ class Renamer:
             else set()
         )
         namesakes = self._namesakes(old_name, hierarchy, target)
-        unplanned = [
-            RenameSite(
-                "call" if occurrence.called else "reference",
-                occurrence.path,
-                occurrence.line,
-                occurrence.col,
-                base_module_qn(Path(occurrence.path), self.project),
-                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
-            )
+        unplanned: list[RenameSite] = []
+        eligible = (
+            occurrence
             for occurrence in leftover
             if occurrence.path not in foreign
             and (occurrence.path, occurrence.line, occurrence.col)
@@ -3387,7 +3409,22 @@ class Renamer:
             and not _inside(occurrence, namesakes.statements)
             and not (occurrence.bare and _inside(occurrence, namesakes.bound))
             and not (occurrence.bare and occurrence.path in chosen)
-        ]
+        )
+        for occurrence in eligible:
+            site = RenameSite(
+                "call" if occurrence.called else "reference",
+                occurrence.path,
+                occurrence.line,
+                occurrence.col,
+                base_module_qn(Path(occurrence.path), self.project),
+                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
+            )
+            if occurrence.proven_decorator:
+                sites.append(
+                    site._replace(kind="decorator", resolution=cs.EdgeResolution.EXACT)
+                )
+            else:
+                unplanned.append(site)
         positions = {(s.path, s.line, s.col) for s in unplanned}
         companions = tuple(
             other
@@ -4615,6 +4652,46 @@ def _owner_class(member: str) -> str:
     colon = head.rfind(cs.LUA_METHOD_SEPARATOR)
     cut = max(dot, colon)
     return head[:cut] if cut >= 0 else ""
+
+
+def _proves_python_reexport(
+    parsed: ast.Module, site: ImportSite, definition: tuple[str, ...], name: str
+) -> bool:
+    # The graph identified this import, but its current source must still
+    # bind the same definition, once and without a conditional or override.
+    parent = Path(site.path).parent.parts
+    matching = [
+        node
+        for node in parsed.body
+        if isinstance(node, ast.ImportFrom)
+        and node.lineno == site.line
+        and 0 < node.level <= len(parent)
+        and node.module is not None
+        and (*parent[: len(parent) + 1 - node.level], *node.module.split("."))
+        == definition
+        and any(
+            alias.name == name and alias.asname in (None, name) for alias in node.names
+        )
+    ]
+    if len(matching) != 1:
+        return False
+    imported = 0
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.alias):
+            if node.name == "*" or (node.asname or node.name.split(".")[0]) == name:
+                imported += 1
+        elif (
+            isinstance(node, ast.Name)
+            and node.id == name
+            and isinstance(node.ctx, ast.Store | ast.Del)
+        ):
+            return False
+        elif (
+            isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            and node.name == name
+        ):
+            return False
+    return imported == 1
 
 
 def _statement(site: ImportSite) -> _Span:

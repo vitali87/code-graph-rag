@@ -154,6 +154,9 @@ class Target(NamedTuple):
     # (file, line, byte column) of each definition's name. A `.pyi` stub of
     # the file declares the same symbol under the same names around it.
     definitions: frozenset[tuple[str, int, int]] = frozenset()
+    # Python package initializers that import the name; True means the
+    # current source proves the direct re-export is unconditional.
+    python_reexports: tuple[tuple[str, bool], ...] = ()
 
 
 class Occurrence(NamedTuple):
@@ -169,6 +172,7 @@ class Occurrence(NamedTuple):
     # may be the method, so it is held to the plan, but rewriting it would
     # be a guess even `allow_heuristic` does not take.
     certain: bool = True
+    proven_decorator: bool = False
 
 
 class _Access(Enum):
@@ -269,6 +273,27 @@ class _Modules(NamedTuple):
     # Whether the target is a module-level definition, which an import
     # names: not a method, nor a class or function nested in another.
     importable: bool = False
+    reexport_candidates: tuple[tuple[tuple[str, ...], int, bool | None], ...] = ()
+
+
+def _module_candidates(
+    repo_root: Path, candidates: tuple[tuple[str, bool], ...]
+) -> tuple[tuple[tuple[str, ...], int, bool | None], ...]:
+    if not candidates:
+        return ()
+    known = dict(candidates)
+    spellings = {module_key(path)[-1] for path in known if module_key(path)}
+    ignore = load_ignore_patterns(repo_root)
+    out = []
+    for _directory, name, path in walk_eligible_files(
+        repo_root, ignore.exclude or None, ignore.unignore or None
+    ):
+        if Path(name).suffix != cs.EXT_PY:
+            continue
+        key = module_key(path)
+        if key and key[-1] in spellings:
+            out.append((key, spelled_length(repo_root, path), known.get(path)))
+    return tuple(out)
 
 
 def _modules(repo_root: Path, target: Target) -> _Modules:
@@ -299,6 +324,7 @@ def _modules(repo_root: Path, target: Target) -> _Modules:
         else None,
         importable=target.kind is not cs.RenameTargetKind.METHOD
         and all(len(names) == 1 for _path, names in declared),
+        reexport_candidates=_module_candidates(repo_root, target.python_reexports),
     )
 
 
@@ -841,6 +867,64 @@ class _File:
             return True
         return False if _possibly_project(paths) else None
 
+    def reexported_decorator(self, token: Node) -> bool | None:
+        """Whether a bare Python decorator uses a proven package binding.
+
+        A shadowed qualifier is not that package; tied or unproven bindings
+        make the site refusal-only rather than an automatic rewrite.
+        """
+        if not self.target.python_reexports or not self.modules.importable:
+            return None
+        attribute = token.parent
+        if (
+            attribute is None
+            or attribute.type != cs.TS_ATTRIBUTE
+            or attribute.parent is None
+            or attribute.parent.type != cs.TS_PY_DECORATOR
+            or (receiver := _receiver_node(token)) is None
+            or receiver.type != cs.TS_IDENTIFIER
+        ):
+            return None
+        around = [
+            entry
+            for entry in self._bindings(_text(receiver))
+            if entry[0] <= receiver.start_byte < entry[1]
+        ]
+        if not around:
+            return None
+        width = min(end - start for start, end, _ in around)
+        bindings = [paths for start, end, paths in around if end - start == width]
+        candidates = self.modules.reexport_candidates
+        matches = [
+            verdict
+            for paths in bindings
+            if paths is not None
+            for path in paths
+            if (verdict := self._reexport_path(path, candidates)) is not None
+        ]
+        if not matches:
+            return None
+        return all(matches) and len(bindings) == 1 and len(bindings[0] or ()) == 1
+
+    @staticmethod
+    def _reexport_path(
+        path: ModulePath,
+        candidates: tuple[tuple[tuple[str, ...], int, bool | None], ...],
+    ) -> bool | None:
+        matched = [
+            proven
+            for key, width, proven in candidates
+            if (
+                path.kind is PathKind.EXACT
+                and path.segments == key
+                or path.kind is PathKind.SUFFIX
+                and path.segments in (key, key[-width:])
+            )
+        ]
+        if not any(verdict is not None for verdict in matched):
+            return None
+        return len(matched) == 1 and matched[0] is True
+
     @cached_property
     def imports_method(self) -> bool:
         """Whether an import names the method through its class
@@ -955,6 +1039,10 @@ def _use(file: _File, token: Node, shadows: list[tuple[int, int]]) -> Occurrence
         start <= token.start_byte < end for start, end in shadows
     ):
         return None
+    if (proven := file.reexported_decorator(token)) is not None:
+        return _occurrence(
+            file.path, token, called=True, bare=False, certain=proven
+        )._replace(proven_decorator=proven)
     called = _CALL_OPEN.match(file.source, token.end_byte) is not None
     match file.target.kind:
         case cs.RenameTargetKind.TYPE:

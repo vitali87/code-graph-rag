@@ -269,6 +269,13 @@ def _replace_entries(
     return rewritten
 
 
+def _py_rewrite_entry(entry: str, move: SymbolMove) -> str:
+    parts = _split_on_as(entry)
+    if move.rebind and move.new_name and parts == [move.symbol, move.symbol]:
+        return re.sub(rf"\b{re.escape(move.symbol)}\b", move.new_name, entry)
+    return _rewrite_entry(entry, move.new_name, keep_local=not move.rebind)
+
+
 def _py_rewrite(statement: str, move: SymbolMove) -> str | None:
     if parsed := _match_py_from(statement):
         lead, module, mid, raw_names = parsed
@@ -288,11 +295,9 @@ def _py_rewrite(statement: str, move: SymbolMove) -> str | None:
         # Every entry binding the symbol moves: `helper, helper as h` binds it
         # twice, and keeping only the first would drop the `h` binding. The
         # local name is kept unless the move rebinds it, in which case the use
-        # sites are renamed with it and the alias goes (issue #1530).
-        moved_entries = [
-            _rewrite_entry(entry, move.new_name, keep_local=not move.rebind)
-            for entry in moved
-        ]
+        # sites follow the new binding. Keep explicit self-aliases: Python
+        # type checkers use `from .util import name as name` as a public export.
+        moved_entries = [_py_rewrite_entry(entry, move) for entry in moved]
         new_module = _target_module(module, move)
         if new_module == module:
             # Same module (a rename): only the renamed entries' own text
