@@ -466,8 +466,11 @@ class TestAManifestEditedBeforeTheReadIsReadAgain:
         hand_back = GraphUpdater._hand_back_go_index
 
         def editing(updater: GraphUpdater) -> None:
+            # The same bytes each time: the `both` engine mode's runs of the
+            # repository call this too, and must each read what the last
+            # left.
             if edit is not None:
-                (repo / edit).write_bytes((repo / edit).read_bytes() + b"\n")
+                (repo / edit).write_text(f"{self._FILES[edit]}\n", encoding="utf-8")
             hand_back(updater)
 
         monkeypatch.setattr(GraphUpdater, "_hand_back_go_index", editing)
