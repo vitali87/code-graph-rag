@@ -33,7 +33,7 @@ from tree_sitter import Node, Parser, QueryCursor
 
 from . import constants as cs
 from . import cypher_queries as cq
-from . import engine_frame, go_engine
+from . import engine_frame, go_engine, js_ts_engine
 from . import exceptions as ex
 from . import logs as ls
 from .analyzers import FindingAnalyzer
@@ -197,6 +197,8 @@ from .types_defs import (
     IndexEngineSelection,
     JsonValue,
     JsProjectIndex,
+    JsTsClaim,
+    JsTsDefinitionFile,
     LanguageQueries,
     NodeType,
     PendingExpansionCall,
@@ -2245,6 +2247,11 @@ class GraphUpdater:
         # The same index once the link has run on it, held for the call
         # pass, which the engine runs for Go's files in Python's place.
         self._go_engine_calls: engine_frame.GoIndexHandle | None = None
+        # What the Rust engine read of the run's JS/TS files at stage 6, under
+        # a preview that puts the family on Rust (js_ts_engine.py, phase 4's
+        # step 4a): kept beside pass 2's own registrations, which it writes
+        # nothing in place of yet. None on any other run.
+        self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
         # The files a stage after the re-parse could not read again, this run
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
@@ -3103,6 +3110,9 @@ class GraphUpdater:
         # After every registration Go's files make in Python and before any
         # stage that reads them, the interface link first.
         self._hand_back_go_index()
+        # Beside pass 2's own JS/TS registrations, which it replaces nothing
+        # of yet: the engine's read of the same files (js_ts_engine.py).
+        self._read_js_ts_on_the_engine()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
         self._write_go_definition_rows()
@@ -3311,6 +3321,34 @@ class GraphUpdater:
             self._mark_unreadable_for_retry(
                 sorted({*parts.unreadable, *self._reparsed_file_keys})
             )
+
+    def _read_js_ts_on_the_engine(self) -> None:
+        """Under a preview that puts JavaScript, TypeScript and TSX on Rust,
+        have the engine read every JS/TS file pass 2 parsed this run, under
+        the module names pass 2 gave them, and keep what it extracted
+        (`js_ts_engine_files`); nothing is written from it yet
+        (js_ts_engine.py). On any other run, and on a single file's, whose
+        walk holds its target alone, nothing."""
+        self.js_ts_engine_files = None
+        if (
+            not cs.JS_TS_LANGUAGES <= self.rust_languages
+            or self._single_file is not None
+        ):
+            return
+        modules = {
+            path: module_qn
+            for module_qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
+        }
+        claims = [
+            JsTsClaim(
+                cached_relative_path(path, self.repo_path).as_posix(),
+                language,
+                modules[path],
+            )
+            for path, language in self._parsed_files
+            if language in cs.JS_TS_LANGUAGES and path in modules
+        ]
+        self.js_ts_engine_files = js_ts_engine.js_ts_read(self.repo_path, claims)
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:
