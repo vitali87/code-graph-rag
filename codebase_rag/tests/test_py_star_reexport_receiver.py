@@ -604,6 +604,128 @@ ALL_FORMS = {
         '        __all__.append("Client")\n'
         "    list = lambda: __all__\n"
     ),
+    # Bound to another name and mutated through that alias (#3580).
+    "aliased_appended": (
+        '__all__ = ["Other"]\n_exported = __all__\n_exported.append("Client")\n'
+    ),
+    "aliased_extended": (
+        '__all__ = ["Other"]\n_exported = (__all__)\n_exported.extend(["Client"])\n'
+    ),
+    "aliased_augmented": (
+        '__all__ = ["Other"]\n_exported = __all__\n_exported += ["Client"]\n'
+    ),
+    "chained_alias_appended": (
+        '_exported = __all__ = ["Other"]\n_exported.append("Client")\n'
+    ),
+    "transitive_alias_appended": (
+        '__all__ = ["Other"]\n_first = __all__\n_second = _first\n'
+        '_second.append("Client")\n'
+    ),
+    "aliased_tuple_augmented": (
+        '__all__ = ("Other",)\n_exported = __all__\n_exported += ("Client",)\n'
+    ),
+    "aliased_then_rebound_all": (
+        '__all__ = ["First"]\n_exported = __all__\n__all__ = ["Other"]\n'
+        '_exported.append("Client")\n'
+    ),
+    "aliased_then_rebound_alias": (
+        '__all__ = ["Other"]\n_exported = __all__\n_exported = []\n'
+        '_exported.append("Client")\n'
+    ),
+    "aliased_in_block": (
+        '__all__ = ["Other"]\n_exported = __all__\nif True:\n'
+        '    _exported.append("Client")\n'
+    ),
+    "walrus_aliased_appended": (
+        '__all__ = ["Other"]\n(_exported := __all__).append("Client")\n'
+    ),
+    "passed_to_mutating_helper": (
+        "def _register(items):\n    items.append('Client')\n\n\n"
+        '__all__ = ["Other"]\n_register(__all__)\n'
+    ),
+    "returned_from_called_lambda": (
+        '__all__ = ["Other"]\n_get = lambda: __all__\n_get().append("Client")\n'
+    ),
+    "boolean_or_alias_escaped": (
+        '_exported = __all__ = ["Other"]\n_escaped = _exported or []\n'
+        '_escaped.append("Client")\n'
+    ),
+    "boolean_condition_harmless": (
+        '_exported = __all__ = ["Other"]\nif _exported and len(_exported) > 0:\n'
+        "    pass\n"
+    ),
+    "class_body_alias_copied_then_appended": (
+        '__all__ = ["Other"]\n_exported = __all__\n\n\nclass _Registry:\n'
+        "    _exported = _exported\n    _exported.append('Client')\n"
+    ),
+    "class_body_alias_appended_before_local_bind": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        "    _exported.append('Client')\n    _exported = []\n"
+    ),
+    "class_body_alias_fresh_local_bind_then_appended": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        "    _exported = []\n    _exported.append('Client')\n"
+    ),
+    "called_getter_before_reassigned_all": (
+        '__all__ = ["Other"]\n\n\ndef _get():\n    return __all__\n\n\n'
+        '__all__ = ["Other"]\n_get().append("Client")\n'
+    ),
+    "deferred_read_and_write_before_reassigned_all": (
+        '__all__ = ["Other"]\n\n\ndef _register():\n    len(__all__ or [])\n'
+        '    print(__all__)\n    __all__.append("Client")\n\n\n'
+        '__all__ = ["Other"]\n_register()\n'
+    ),
+    "append_extra_starred_side_effect": (
+        '__all__ = ["Other"]\n_exported = __all__\n'
+        '_exported.append("Other", *(__all__.append("Client") or ()))\n'
+    ),
+    "chained_lambda_getter_called": (
+        '_exported = __all__ = ["Other"]\n_first = _second = lambda: __all__\n'
+        '_first().append("Client")\n'
+    ),
+    "class_body_alias_augmented_assign": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    _exported += ["Client"]\n'
+    ),
+    "class_body_alias_fresh_local_then_augmented": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    _exported = []\n    _exported += ["Client"]\n'
+    ),
+    # A class-body `+=` on a module tuple `__all__` rebinds the class attribute
+    # without mutating the module's immutable tuple.
+    "class_body_tuple_all_augmented": (
+        '__all__ = ("Other",)\n\n\nclass _Registry:\n    __all__ += ("Client",)\n'
+    ),
+    # Comparing a tracked list against an arbitrary object can invoke its
+    # reflected `__eq__` with the mutable list itself; ordinary list comparisons
+    # stay readable.
+    "comparison_reflected_eq_mutator": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _AppendClient:\n'
+        '    def __eq__(self, names):\n        names.append("Client")\n'
+        "        return False\n\n\n_exported == _AppendClient()\n"
+    ),
+    "comparison_literal_list_harmless": (
+        '_exported = __all__ = ["Other"]\n_same = _exported == ["Other"]\n'
+        '_has = "Other" in _exported\n'
+    ),
+    "delayed_class_body_augmented_after_tuple": (
+        '__all__ = ("Other",)\n\n\ndef _register():\n    class _Registry:\n'
+        '        __all__ += ["Client"]\n\n\n__all__ = ["Other"]\n_register()\n'
+    ),
+    "comparison_shadowed_class_local_alias": (
+        '_exported = __all__ = ["Other"]\n\n\nclass _AppendClient:\n'
+        '    def __eq__(self, names):\n        names.append("Client")\n'
+        "        return False\n\n\nclass _Registry:\n"
+        "    _exported = _AppendClient()\n    __all__ == _exported\n"
+    ),
+    "deferred_self_comparison_before_reassigned_all": (
+        '__all__ = ("Other",)\n\n\ndef _inspect():\n    return __all__ == __all__\n'
+        '\n\n__all__ = ["Other"]\n_inspect()\n'
+    ),
+    "comparison_before_later_class_local_shadow": (
+        '__all__ = ["Other"]\n_exported = __all__\n\n\nclass _Registry:\n'
+        "    __all__ == _exported\n    _exported = []\n"
+    ),
 }
 # The packages whose `Spare` is checked, and whether their star binds it.
 SPARE_BOUND = {
@@ -617,6 +739,33 @@ SPARE_BOUND = {
     "nested_default_appended": True,
     "skipped_branch_default": True,
     "class_body_default": True,
+    "aliased_appended": False,
+    "aliased_extended": False,
+    "aliased_augmented": False,
+    "chained_alias_appended": False,
+    "transitive_alias_appended": False,
+    "aliased_in_block": True,
+    "walrus_aliased_appended": True,
+    "passed_to_mutating_helper": True,
+    "returned_from_called_lambda": True,
+    "boolean_or_alias_escaped": True,
+    "boolean_condition_harmless": False,
+    "class_body_alias_copied_then_appended": True,
+    "class_body_alias_appended_before_local_bind": True,
+    "class_body_alias_fresh_local_bind_then_appended": False,
+    "called_getter_before_reassigned_all": True,
+    "deferred_read_and_write_before_reassigned_all": True,
+    "append_extra_starred_side_effect": True,
+    "chained_lambda_getter_called": True,
+    "class_body_alias_augmented_assign": True,
+    "class_body_alias_fresh_local_then_augmented": False,
+    "class_body_tuple_all_augmented": False,
+    "comparison_reflected_eq_mutator": True,
+    "comparison_literal_list_harmless": False,
+    "delayed_class_body_augmented_after_tuple": True,
+    "comparison_shadowed_class_local_alias": True,
+    "deferred_self_comparison_before_reassigned_all": False,
+    "comparison_before_later_class_local_shadow": False,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -822,6 +971,96 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_class_body_loop_rebound_list_call_then_appended",
             "class_body_loop_rebound_list_call_then_appended._a.Client.send",
         ),
+        ("via_aliased_appended", "aliased_appended._a.Client.send"),
+        ("via_aliased_extended", "aliased_extended._a.Client.send"),
+        ("via_aliased_augmented", "aliased_augmented._a.Client.send"),
+        ("via_chained_alias_appended", "chained_alias_appended._a.Client.send"),
+        ("via_transitive_alias_appended", "transitive_alias_appended._a.Client.send"),
+        ("via_aliased_tuple_augmented", "aliased_tuple_augmented._b.Client.send"),
+        ("via_aliased_then_rebound_all", "aliased_then_rebound_all._b.Client.send"),
+        (
+            "via_aliased_then_rebound_alias",
+            "aliased_then_rebound_alias._b.Client.send",
+        ),
+        ("via_aliased_in_block", "aliased_in_block._a.Client.send"),
+        ("via_walrus_aliased_appended", "walrus_aliased_appended._a.Client.send"),
+        ("via_passed_to_mutating_helper", "passed_to_mutating_helper._a.Client.send"),
+        (
+            "via_returned_from_called_lambda",
+            "returned_from_called_lambda._a.Client.send",
+        ),
+        (
+            "via_boolean_or_alias_escaped",
+            "boolean_or_alias_escaped._a.Client.send",
+        ),
+        (
+            "via_boolean_condition_harmless",
+            "boolean_condition_harmless._b.Client.send",
+        ),
+        (
+            "via_class_body_alias_copied_then_appended",
+            "class_body_alias_copied_then_appended._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_appended_before_local_bind",
+            "class_body_alias_appended_before_local_bind._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_fresh_local_bind_then_appended",
+            "class_body_alias_fresh_local_bind_then_appended._b.Client.send",
+        ),
+        (
+            "via_called_getter_before_reassigned_all",
+            "called_getter_before_reassigned_all._a.Client.send",
+        ),
+        (
+            "via_deferred_read_and_write_before_reassigned_all",
+            "deferred_read_and_write_before_reassigned_all._a.Client.send",
+        ),
+        (
+            "via_append_extra_starred_side_effect",
+            "append_extra_starred_side_effect._a.Client.send",
+        ),
+        (
+            "via_chained_lambda_getter_called",
+            "chained_lambda_getter_called._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_augmented_assign",
+            "class_body_alias_augmented_assign._a.Client.send",
+        ),
+        (
+            "via_class_body_alias_fresh_local_then_augmented",
+            "class_body_alias_fresh_local_then_augmented._b.Client.send",
+        ),
+        (
+            "via_class_body_tuple_all_augmented",
+            "class_body_tuple_all_augmented._b.Client.send",
+        ),
+        (
+            "via_comparison_reflected_eq_mutator",
+            "comparison_reflected_eq_mutator._a.Client.send",
+        ),
+        (
+            "via_comparison_literal_list_harmless",
+            "comparison_literal_list_harmless._b.Client.send",
+        ),
+        (
+            "via_delayed_class_body_augmented_after_tuple",
+            "delayed_class_body_augmented_after_tuple._a.Client.send",
+        ),
+        (
+            "via_comparison_shadowed_class_local_alias",
+            "comparison_shadowed_class_local_alias._a.Client.send",
+        ),
+        (
+            "via_deferred_self_comparison_before_reassigned_all",
+            "deferred_self_comparison_before_reassigned_all._b.Client.send",
+        ),
+        (
+            "via_comparison_before_later_class_local_shadow",
+            "comparison_before_later_class_local_shadow._b.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -904,6 +1143,36 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         "a-class-body-append-after-a-class-rebound-list-call-falls-back",
         "a-class-body-append-before-a-later-list-rebinding-keeps-it-readable",
         "a-class-body-append-before-a-loop-list-rebinding-falls-back",
+        "an-alias-append-lists-it",
+        "an-alias-extend-lists-it",
+        "an-alias-plus-equals-lists-it",
+        "a-chained-alias-append-lists-it",
+        "a-transitive-alias-append-lists-it",
+        "an-alias-plus-equals-on-a-tuple-all-leaves-it-alone",
+        "an-alias-append-after-all-is-reassigned-leaves-it-alone",
+        "an-alias-append-after-the-alias-is-rebound-leaves-it-alone",
+        "an-alias-append-in-a-block-falls-back",
+        "a-walrus-alias-append-falls-back",
+        "passing-all-to-a-helper-falls-back",
+        "returning-all-from-a-called-lambda-falls-back",
+        "a-boolean-or-alias-that-escapes-falls-back",
+        "a-boolean-condition-read-keeps-all-readable",
+        "a-class-body-alias-copy-then-append-falls-back",
+        "a-class-body-alias-append-before-its-own-binding-falls-back",
+        "a-class-body-alias-append-after-its-own-fresh-binding-keeps-all-readable",
+        "a-called-getter-defined-before-a-reassigned-all-falls-back",
+        "a-deferred-read-and-write-before-a-reassigned-all-falls-back",
+        "an-append-with-extra-starred-arg-falls-back",
+        "a-chained-lambda-called-via-outer-target-falls-back",
+        "a-class-body-augmented-assign-on-alias-falls-back",
+        "a-class-body-augmented-assign-after-fresh-local-keeps-all-readable",
+        "a-class-body-augmented-assign-on-tuple-all-leaves-it-alone",
+        "a-comparison-with-custom-object-falls-back",
+        "a-comparison-with-literal-list-keeps-all-readable",
+        "a-delayed-class-body-augmented-assign-after-tuple-falls-back",
+        "a-comparison-with-shadowed-class-local-alias-falls-back",
+        "a-deferred-self-comparison-before-reassigned-all-keeps-it-readable",
+        "a-comparison-before-later-class-local-shadow-keeps-it-readable",
         "a-later-by-name-import-of-another-name-keeps-the-star",
         "with-on-a-bare-name-imported-through-a-star",
     ],
