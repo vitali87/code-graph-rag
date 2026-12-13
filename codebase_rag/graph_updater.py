@@ -3135,11 +3135,13 @@ class GraphUpdater:
         # After every registration Go's files make in Python and before any
         # stage that reads them, the interface link first.
         self._hand_back_go_index()
-        # Beside pass 2's own JS/TS registrations, which it replaces nothing
-        # of yet: the engine's read of the same files (js_ts_engine.py), and
-        # the definition rows it builds from it, before any stage writes an
-        # edge into a JS/TS definition.
+        # Beside pass 2's own JS/TS registrations, of which it replaces only
+        # the export tables: the engine's read of the same files
+        # (js_ts_engine.py), and the definition rows it builds from it,
+        # before any stage writes an edge into a JS/TS definition or follows
+        # a re-export.
         self._read_js_ts_on_the_engine()
+        self._hand_back_js_ts_exports()
         self._write_js_ts_definition_rows()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
@@ -3457,6 +3459,32 @@ class GraphUpdater:
                 if get_language_for_extension(path.suffix) in cs.JS_TS_LANGUAGES
             )
         )
+
+    def _hand_back_js_ts_exports(self) -> None:
+        """Take the Rust engine's JS/TS export tables, ESM default exports
+        and direct CommonJS exports in place of what pass 2 and the import
+        walk recorded for every JS/TS module it folded (js_ts_engine.py),
+        before stage 6's deferred bases and the call pass follow a re-export
+        through them; on a run whose files the engine read otherwise than
+        pass 2 parsed them, or that it did not fold, Python's own. Read
+        before the rows are written, which takes pass 2's digests."""
+        parts = self.js_ts_engine_index
+        if parts is None:
+            return
+        parsed = {
+            cached_relative_path(path, self.repo_path).as_posix(): digest
+            for path, _language, digest in self._js_ts_rows_files
+        }
+        if js_ts_engine.exports_read_as_pass_2(
+            parts,
+            parsed,
+            self.factory.definition_processor.module_qn_to_file_path,
+            self.repo_path,
+        ):
+            handed = js_ts_engine.hand_back_exports(
+                parts, self.factory.import_processor
+            )
+            logger.debug(ls.JS_TS_ENGINE_EXPORTS_HANDED_BACK.format(modules=handed))
 
     def _js_ts_member_groups(self) -> JsTsMemberGroups:
         """The capture groups the run writes JS/TS's members for, which the

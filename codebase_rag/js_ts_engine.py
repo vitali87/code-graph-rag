@@ -69,6 +69,20 @@ md5 of its bytes (`JsTsIndexParts.resolution_reads`): one edited since the
 run's walk hashed it marks the run's JS/TS files to be read again
 (`GraphUpdater._check_js_ts_resolution_reads`). `js_ts_resolve` asks the
 resolution alone, as the differential test does.
+
+Step 6 hands the export tables back (PHASE4_JSTS.md, section 3, "Stage 6").
+The fold builds, as the imports pass and the module extras fill them, each
+module's export table (each `export` statement's names, its `* as ns`
+re-exports, and what a CommonJS module's `module.exports` publishes), its
+ESM default export and the function a direct `module.exports = function`
+exports. Right after the fold, those replace what pass 2 recorded for every
+JS/TS module the fold read (`hand_back_exports`): the import processor's
+`js_export_bindings`, `esm_default_exports` and `commonjs_direct_exports`,
+which stage 6's deferred bases, the call pass's re-export walk and the
+project index hand-off read. A run whose JS/TS files the engine read
+otherwise than pass 2 parsed them, or named otherwise, keeps Python's
+(`exports_read_as_pass_2`), as it keeps its rows. JS/TS writes no EXPORTS or
+EXPORTS_MODULE row on either engine: those are C++'s module exports alone.
 """
 
 from __future__ import annotations
@@ -98,6 +112,7 @@ from .engine_frame import (
 from .go_engine import GoPendingFacts, GoRowsGate, pending_facts
 from .language_spec import get_language_for_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
+from .parsers.js_ts.reexports import JsExport, JsNamespaceExport
 from .parsers.native_trees import rules as tree_rules
 from .services import IngestorProtocol
 from .types_defs import (
@@ -125,6 +140,7 @@ from .types_defs import (
     PropertyDict,
     SimpleNameLookup,
 )
+from .utils.path_utils import cached_relative_path
 
 if TYPE_CHECKING:
     from .function_registry import FunctionRegistryTrie
@@ -655,3 +671,73 @@ def write_definition_rows(
         )
     )
     return frozenset(written)
+
+
+def _js_export(export: JsTsExport) -> JsExport:
+    """An exported name as the import processor holds it."""
+    match export.kind:
+        case cs.JsExportKind.NAMESPACE:
+            return JsNamespaceExport(export.target, local=False)
+        case cs.JsExportKind.LOCAL:
+            return JsExport(export.target, local=True)
+        case _:
+            return JsExport(export.target, local=False)
+
+
+def exports_read_as_pass_2(
+    parts: JsTsIndexParts,
+    parsed: Mapping[str, str | None],
+    modules: Mapping[str, Path],
+    repo_path: Path,
+) -> bool:
+    """Whether the engine's export tables can stand for the run's: it read
+    every JS/TS file of the walk, each file of `parsed` (by its path from
+    the root, with the md5 of the bytes pass 2 parsed) as pass 2 parsed it,
+    and named each module the file the run's module map (`modules`) names.
+    Otherwise the tables name definitions by other bytes or other names than
+    the registries they are read against, which are still pass 2's, and the
+    run keeps pass 2's tables, as it keeps its rows (`kept_files`). A digest
+    missing on either side matches nothing."""
+    if parts.unreadable:
+        return False
+    for folded in parts.files:
+        path = folded.file.path
+        named = modules.get(folded.module_qn)
+        if named is None or cached_relative_path(named, repo_path).as_posix() != path:
+            return False
+        if path in parsed and (
+            (digest := parsed[path]) is None or digest != folded.file.digest
+        ):
+            return False
+    return True
+
+
+def _put[V](table: dict[str, V], module_qn: str, value: V | None) -> None:
+    if value is None:
+        table.pop(module_qn, None)
+    else:
+        table[module_qn] = value
+
+
+def hand_back_exports(parts: JsTsIndexParts, imports: ImportProcessor) -> int:
+    """Put the engine's export tables in the run's import processor for each
+    JS/TS module the fold read, in place of what pass 2 recorded for it:
+    each exported name and what it stands for (`js_export_bindings`), the
+    definition its `export default` names (`esm_default_exports`) and the
+    function a direct `module.exports = function` exports
+    (`commonjs_direct_exports`). A table the engine holds nothing in drops
+    Python's entry: pass 2 records one only for a module that exports
+    something, and an earlier run's that a reused updater still holds is
+    stale. Returns how many modules were handed back."""
+    for folded in parts.files:
+        module_qn = folded.module_qn
+        _put(
+            imports.js_export_bindings,
+            module_qn,
+            {name: _js_export(export) for name, export in folded.exports.items()}
+            or None,
+        )
+        extras = folded.file.extras
+        _put(imports.esm_default_exports, module_qn, extras.default_export)
+        _put(imports.commonjs_direct_exports, module_qn, extras.direct_export)
+    return len(parts.files)

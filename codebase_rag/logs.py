@@ -1695,6 +1695,9 @@ JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
     "The Rust engine's JS/TS definition rows replaced Python's: {files} files, "
     "{nodes} definitions, {relationships} relationships"
 )
+JS_TS_ENGINE_EXPORTS_HANDED_BACK = (
+    "The Rust engine's JS/TS export tables replaced Python's: {modules} modules"
+)
 JS_TS_RESOLUTION_READ_CHANGED = (
     "{count} manifest(s) or tsconfig(s) JS/TS module resolution read changed "
     "since the walk hashed them (first: {path}): the run's JS/TS files are "
