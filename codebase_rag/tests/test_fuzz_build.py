@@ -912,7 +912,9 @@ def test_the_finder_looks_up_every_target_the_fuzz_build_makes(
 def test_an_empty_corpus_is_packed_the_way_cifuzz_reads_one(tmp_path: Path) -> None:
     """cifuzz unzips the artifact, expects `<artifact name>.tar` in it, and
     extracts that with the `data` filter into the target's corpus directory
-    (filestore/github_actions/__init__.py)."""
+    (filestore/github_actions/__init__.py). It must extract to nothing: the
+    libFuzzer engine unpacks the build's seed corpus only into a corpus of
+    five files or fewer, so an empty one keeps a harness's seeds."""
     if sys.platform == "win32" or shutil.which("bash") is None:
         pytest.skip("the step runs on an ubuntu runner")
     _, _, seed, _ = _pr_corpus_jobs()

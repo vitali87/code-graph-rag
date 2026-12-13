@@ -36,9 +36,10 @@ jobs:
   # for the rate limit: twenty minutes and nearly 5,000 requests, after which
   # every other workflow in the repository is refused too. A target new in
   # this pull request has no corpus until the nightly batch on main gives it
-  # one, so these two jobs upload an empty one for it first. It starts from
-  # an empty corpus either way. A target that already has a corpus is left
-  # alone, so the corpus the batch has grown is never replaced.
+  # one, so these two jobs upload an empty one for it first. That changes
+  # nothing it fuzzes from: a target the build ships a seed corpus for still
+  # gets it, as below. A target that already has a corpus is left alone, so
+  # the corpus the batch has grown is never replaced.
   corpora:
     name: Find targets with no corpus
     runs-on: ubuntu-latest
@@ -112,6 +113,11 @@ jobs:
     steps:
       # The layout cifuzz uploads a corpus in and reads one back from: a zip
       # holding cifuzz-corpus-<target>.tar, the corpus directory tarred as `.`.
+      # Empty, not the target's seeds: before fuzzing, ClusterFuzz's libFuzzer
+      # engine unpacks <target>_seed_corpus.zip from the build into any
+      # corpus of five files or fewer (unpack_seed_corpus_if_needed), so a
+      # harness with a fuzz/corpus/ directory starts from its seeds, here and
+      # in the nightly batch, as it would with no corpus at all.
       - name: Pack an empty corpus
         env:
           TARGET: ${{ matrix.target }}
