@@ -771,16 +771,32 @@ def _owed_state(synced: Synced) -> Path:
     return synced.scratch / "state" / cs.GO_TYPES_OWED_STATE
 
 
+def _publish_refused(cache_path: Path) -> tuple[int, str]:
+    """The hash cache's publish failing, as on a full disk."""
+    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(cache_path))
+
+
 @contextmanager
 def _killed_and_unpublished(killed: Path) -> Generator[None]:
-    """The helper killed, and the hash cache's publish failing, as on a full
-    disk."""
-
-    def refused(cache_path: Path) -> tuple[int, str]:
-        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(cache_path))
-
+    """The helper killed, and the hash cache's publish failing."""
     with pytest.MonkeyPatch.context() as patch, _while_present(killed):
-        patch.setattr(graph_updater_module, "_open_exclusive_temp", refused)
+        patch.setattr(graph_updater_module, "_open_exclusive_temp", _publish_refused)
+        yield
+
+
+@contextmanager
+def _unread_and_unpublished(*rels: str) -> Generator[None]:
+    """The files at `rels` out of reach when the run reads them, and the
+    hash cache's publish failing."""
+    real = graph_updater_module._hash_file_with_bytes
+
+    def hashed(filepath: Path) -> tuple[str, bytes] | None:
+        unread = any(filepath.as_posix().endswith(f"/{rel}") for rel in rels)
+        return None if unread else real(filepath)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(graph_updater_module, "_hash_file_with_bytes", hashed)
+        patch.setattr(graph_updater_module, "_open_exclusive_temp", _publish_refused)
         yield
 
 
@@ -916,6 +932,42 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         fresh = Synced(repo, tmp_path / "fresh-after", spec)
         assert _implements_lines(fresh) == [_PROVEN_LINE]
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
+
+    @_SPECS
+    @_CARRIERS
+    def test_a_file_the_check_could_not_read_again_keeps_it_owed(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        carrier: str,
+    ) -> None:
+        """A run that checks a module owed a check, but cannot read its
+        files again (here the pair's two), marks them only in a cache that
+        may not publish; the module stays owed, a retry now, so the next
+        sync reads them again whatever the cache holds."""
+        _built_helper(fake_go)
+        off, _warning = _CONFIGURATIONS[carrier]
+        degraded = _checker_off(
+            tmp_path, monkeypatch, spec, "sync", lambda: off(fake_go), _TWO_MODULES
+        )
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+        _hour_passes()
+        repo = degraded.synced.repo
+        (repo / _EDITED).write_text(
+            _TWO_MODULES[_EDITED] + "\nfunc U() int { return 3 }\n",
+            encoding=cs.ENCODING_UTF8,
+        )
+        with _unread_and_unpublished(_I["file"], _T["file"]):
+            degraded.synced.run()
+
+        degraded.synced.run()
+
+        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        assert _implements_lines(fresh) == [_PROVEN_LINE]
+        _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
+        _assert_in_sync_next(degraded.synced)
 
     @_SPECS
     def test_a_run_that_checks_them_clears_the_record(
