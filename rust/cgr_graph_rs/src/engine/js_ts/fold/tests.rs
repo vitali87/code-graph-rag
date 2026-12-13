@@ -12,7 +12,7 @@ use crate::engine::ignore::IgnoreRules;
 use crate::engine::js_ts::bases::{Other, Others};
 use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::js_ts::tables::ExportKind;
-use crate::engine::js_ts::{index_lines, WalkRules};
+use crate::engine::js_ts::{index_lines, LiveTrees, WalkRules};
 use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
 use crate::engine::tests::Scratch;
 use crate::engine::Engine;
@@ -66,16 +66,9 @@ fn target(module_qn: &str, request: &Request) -> Target {
     }
 }
 
-/// The fold of `files`, each `(path, source)` claimed in that order, with
-/// what other languages hold and declare.
-pub(crate) fn folded(
-    name: &str,
-    files: &[(&str, &str)],
-    held: Vec<(Held, Option<Label>)>,
-    others: Vec<Other>,
-) -> (ProjectIndex, Vec<Folded>) {
-    let scratch = Scratch::new(name);
-    let naming = naming();
+/// Each `(path, source)` of `files` written under `scratch` and claimed in
+/// that order.
+fn claimed(scratch: &Scratch, files: &[(&str, &str)]) -> Vec<(usize, String, String)> {
     let mut claims = Vec::new();
     for (walk_index, (path, source)) in files.iter().enumerate() {
         let file = scratch.0.join(path);
@@ -88,6 +81,20 @@ pub(crate) fn folded(
         };
         claims.push((walk_index, (*path).to_owned(), language.to_owned()));
     }
+    claims
+}
+
+/// The fold of `files`, each `(path, source)` claimed in that order, with
+/// what other languages hold and declare.
+pub(crate) fn folded(
+    name: &str,
+    files: &[(&str, &str)],
+    held: Vec<(Held, Option<Label>)>,
+    others: Vec<Other>,
+) -> (ProjectIndex, Vec<Folded>) {
+    let scratch = Scratch::new(name);
+    let naming = naming();
+    let claims = claimed(&scratch, files);
     let ignore = IgnoreRules::new([""; 0], [""; 0]);
     let inputs = NamingInputs {
         root: &scratch.0,
@@ -317,6 +324,92 @@ fn a_base_a_barrel_renames_is_followed_to_its_class() {
     );
 
     assert_eq!(index.parents["proj.dog.Dog"], ["proj.animal.Animal"]);
+}
+
+#[test]
+fn the_functions_two_direct_exports_export_stay_their_modules_own() {
+    // `export *` passes on the names a module exports; a function
+    // `module.exports = function f` assigns is none of them, the first of
+    // two as much as the last, so the other module's is the one passed on.
+    let (index, files) = folded(
+        "fold-direct-exports",
+        &[
+            (
+                "barrel.ts",
+                "export * from './cjs';\nexport * from './other';\n",
+            ),
+            (
+                "cjs.js",
+                "module.exports = function Base() {};\nmodule.exports = function Current() {};\n",
+            ),
+            (
+                "other.ts",
+                "export class Base {}\nexport class Current {}\n",
+            ),
+            (
+                "app.ts",
+                "import { Base, Current } from './barrel';\n\
+                 class A extends Base {}\nclass B extends Current {}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        files[1].extracted.extras.direct_export.as_deref(),
+        Some("proj.cjs.Current")
+    );
+    assert_eq!(index.parents["proj.app.A"], ["proj.other.Base"]);
+    assert_eq!(index.parents["proj.app.B"], ["proj.other.Current"]);
+}
+
+#[test]
+fn a_run_keeps_no_more_trees_alive_than_its_workers() {
+    const FILES: usize = 64;
+    const WORKERS: usize = 2;
+    let scratch = Scratch::new("fold-live-trees");
+    let sources: Vec<(String, String)> = (0..FILES)
+        .map(|k| {
+            let source = format!("export class C{k} {{ m() {{}} }}\nexport function f{k}() {{}}\n");
+            (format!("m{k}.ts"), source)
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let claims = claimed(&scratch, &files);
+    let naming = naming();
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let inputs = NamingInputs {
+        root: &scratch.0,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+    };
+    let live = LiveTrees::default();
+
+    let prepared = Engine::always_pooled(WORKERS)
+        .unwrap()
+        .js_ts_prepare_counted(claims, &inputs, &walk, &live)
+        .unwrap();
+
+    // Each file was parsed and read, and its tree dropped with it: a tree
+    // per worker at most was alive at once, and none is now.
+    assert_eq!(prepared.files.len(), FILES);
+    assert!(prepared
+        .files
+        .iter()
+        .all(|file| file.extracted.rows.len() == 4));
+    assert!((1..=WORKERS).contains(&live.peak()), "{}", live.peak());
+    assert_eq!(live.live(), 0);
 }
 
 #[test]

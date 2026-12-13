@@ -7,13 +7,14 @@
 //! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds equal
 //! to the constants), compiled once per grammar. Python zips a query's
 //! capture lists by position, so a capture list must be the very nodes, in
-//! the very order, Python's holds. py-tree-sitter's `captures` walks the
-//! cursor's matches, not its captures: each match that passes the query's
-//! `#eq?` predicates gives its captures once, where the cursor's capture
-//! walk can yield one node again for each alternative it matched by. The
-//! lists are then sorted by start and end byte, ties left in match order.
+//! the very order, Python's holds. py-tree-sitter's `captures` keeps the
+//! captures of the matches that pass the query's `#eq?` predicates, each
+//! node once under each name (it gathers them as a dict's keys): one
+//! `Object.create(A.prototype, B.prototype)` matches twice, once for each
+//! argument, and holds its child once. The lists are then sorted by start
+//! and end byte, ties left in the order first met.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
@@ -254,10 +255,14 @@ impl<'t> Captures<'t> {
         let mut found: HashMap<&'static str, Vec<Node<'t>>> = HashMap::new();
         if let Some(query) = compiled(grammar, pass) {
             let names = query.capture_names();
+            let mut seen: HashSet<(u32, usize)> = HashSet::new();
             let mut cursor = QueryCursor::new();
             let mut matches = cursor.matches(query, root, source);
             while let Some(matched) = matches.next() {
                 for capture in matched.captures() {
+                    if !seen.insert((capture.index, capture.node.id())) {
+                        continue;
+                    }
                     found
                         .entry(names[capture.index as usize])
                         .or_default()

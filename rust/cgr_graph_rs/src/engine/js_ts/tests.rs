@@ -612,6 +612,29 @@ fn a_direct_export_marks_its_function_exported_and_an_invoked_one_runs_at_load()
 }
 
 #[test]
+fn two_direct_exports_mark_both_exported_and_export_the_last() {
+    let source = "module.exports = function Base() {};\nmodule.exports = function Current() {};\n";
+    let found = extracted(Grammar::JavaScript, source);
+    for name in ["Base", "Current"] {
+        assert_eq!(
+            property(&found.rows, name, IS_EXPORTED),
+            Some(&Value::Bool(true))
+        );
+    }
+    assert_eq!(
+        found.extras.direct_export,
+        Some(format!("{MODULE_QN}.Current"))
+    );
+    // Both were registered not exported, as the rows no longer say.
+    let mut unexported: Vec<String> = found.extras.registered_unexported.into_iter().collect();
+    unexported.sort();
+    assert_eq!(
+        unexported,
+        [format!("{MODULE_QN}.Base"), format!("{MODULE_QN}.Current")]
+    );
+}
+
+#[test]
 fn the_default_export_names_what_it_exports_when_that_is_registered() {
     let default_of = |source: &str| extracted(Grammar::TypeScript, source).extras.default_export;
     assert_eq!(
@@ -642,6 +665,44 @@ fn a_prototype_link_names_both_constructors_in_the_module() {
             parent: format!("{MODULE_QN}.A"),
             site: (3, 28, 3, 29),
         }]
+    );
+}
+
+#[test]
+fn a_prototype_made_with_property_descriptors_links_its_first_argument() {
+    // `Object.create`'s second argument holds property descriptors. The
+    // query matches once for each argument, each match capturing the child;
+    // py-tree-sitter keeps a node once under each name, and the lists are
+    // zipped by position, so the child pairs with the first argument alone,
+    // and a later call's child with the earlier call's second argument.
+    let links = |source: &str| -> Vec<(String, String)> {
+        extracted(Grammar::JavaScript, source)
+            .extras
+            .prototype_links
+            .into_iter()
+            .map(|link| (link.child, link.parent))
+            .collect()
+    };
+    let link = |child: &str, parent: &str| {
+        (
+            format!("{MODULE_QN}.{child}"),
+            format!("{MODULE_QN}.{parent}"),
+        )
+    };
+    assert_eq!(
+        links("B.prototype = Object.create(A.prototype, O.prototype);\n"),
+        [link("B", "A")]
+    );
+    assert_eq!(
+        links("B.prototype = Object.create(A.prototype);\n"),
+        [link("B", "A")]
+    );
+    assert_eq!(
+        links(concat!(
+            "B.prototype = Object.create(A.prototype, O.prototype, P.prototype);\n",
+            "D.prototype = Object.create(C.prototype);\n",
+        )),
+        [link("B", "A"), link("D", "O")]
     );
 }
 
@@ -688,7 +749,7 @@ fn natural_qn_strips_only_a_trailing_marker() {
 #[test]
 fn a_statement_matched_by_one_alternative_is_captured_once() {
     // The cursor's capture walk yields `require(...)` once per alternative
-    // of the query; Python reads the matches, which hold it once.
+    // of the query; py-tree-sitter holds a node once under each name.
     let source = "require('./setup');\nawait import('./lazy');\nfoo();\n";
     let tree = parse(Grammar::JavaScript, source);
     let captures = super::queries::Captures::of(
@@ -815,6 +876,200 @@ fn many_direct_exports_find_their_rows_in_one_pass() {
     let marked = |row: &NodeRow| row.properties.contains(&(IS_EXPORTED, Value::Bool(true)));
     assert!(!marked(&rows[0]));
     assert!(rows[1..].iter().all(marked));
+}
+
+/// What `source` publishes as a CommonJS module, each name with the
+/// binding it stands for, in the order published.
+fn published(source: &str) -> Vec<(String, String)> {
+    let tree = parse(Grammar::JavaScript, source);
+    commonjs::published(tree.root_node(), source.as_bytes())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|published| (published.name, published.binding))
+        .collect()
+}
+
+#[test]
+fn a_published_name_keeps_its_first_place_and_its_last_value() {
+    let entry = |name: &str, binding: &str| (name.to_owned(), binding.to_owned());
+    let functions = "function a() {}\nfunction b() {}\nfunction c() {}\n";
+    let again = format!("{functions}exports.a = a;\nexports.b = b;\nexports.a = c;\n");
+    assert_eq!(published(&again), [entry("a", "c"), entry("b", "b")]);
+    // An object the module cannot read empties what was published before.
+    let emptied = format!(
+        "{functions}exports.a = a;\nObject.assign(exports, {{ ...rest }});\n\
+         exports.b = b;\nexports.a = c;\n"
+    );
+    assert_eq!(published(&emptied), [entry("b", "b"), entry("a", "c")]);
+}
+
+#[test]
+fn an_object_of_many_names_is_published_in_one_pass() {
+    let functions: String = (0..MANY)
+        .map(|k| format!("function {}() {{}}\n", generated(k)))
+        .collect();
+    let object: String = (0..MANY).map(|k| format!("{}, ", generated(k))).collect();
+    // The object as the exports, and assigned onto them.
+    for publication in [
+        format!("module.exports = {{ {object}}};\n"),
+        format!("Object.assign(module.exports, {{ {object}}});\n"),
+    ] {
+        let source = format!("{functions}{publication}");
+        let tree = parse(Grammar::JavaScript, &source);
+
+        let published =
+            timed(|| commonjs::published(tree.root_node(), source.as_bytes())).unwrap_or_default();
+
+        assert_eq!(published.len(), MANY);
+        assert!(published.iter().enumerate().all(|(k, published)| {
+            published.name == generated(k) && published.binding == published.name
+        }));
+    }
+}
+
+/// The export table of `source` read as a TypeScript module, timed, each
+/// specifier resolving to `proj.<specifier without ./>`, or to nothing when
+/// it names no file of the project (`nowhere`).
+fn export_table(source: &str) -> tables::Exports {
+    export_table_of(Grammar::TypeScript, source)
+}
+
+/// `export_table` for a module of `grammar`, with what it publishes as a
+/// CommonJS module.
+fn export_table_of(grammar: Grammar, source: &str) -> tables::Exports {
+    use super::imports::{Request, Target};
+    let tree = parse(grammar, source);
+    let (statements, _) = tables::read(tree.root_node(), source.as_bytes());
+    let commonjs = commonjs::published(tree.root_node(), source.as_bytes());
+    let read = super::imports::read(tree.root_node(), grammar, source.as_bytes());
+    let targets: std::collections::HashMap<Request, Target> = read
+        .iter()
+        .filter_map(super::imports::Step::request)
+        .chain(
+            statements
+                .iter()
+                .filter_map(|statement| statement.request.as_ref()),
+        )
+        .map(|request| {
+            let module_qn = match request.specifier.strip_prefix("./") {
+                Some(file) => format!("proj.{file}"),
+                None => String::new(),
+            };
+            let target = Target {
+                module_qn,
+                is_package: false,
+                unresolved: false,
+            };
+            (request.clone(), target)
+        })
+        .collect();
+    let mapping = super::imports::build(MODULE_QN, &read, |request| &targets[request]).mapping;
+    timed(|| {
+        tables::export_table(
+            MODULE_QN,
+            &read,
+            &statements,
+            commonjs.as_deref(),
+            &mapping,
+            |request| &targets[request],
+        )
+    })
+}
+
+fn exports(table: &tables::Exports) -> Vec<(&str, &str, tables::ExportKind)> {
+    table
+        .iter()
+        .map(|(name, export)| (name.as_str(), export.target.as_str(), export.kind))
+        .collect()
+}
+
+#[test]
+fn a_name_exported_again_keeps_its_first_place_and_its_last_target() {
+    use tables::ExportKind::{Local, Reexport};
+    let source = concat!(
+        "function a() {}\nfunction b() {}\n",
+        "export { a, b };\n",
+        "export { x as a, y as c, z as a } from './n';\n",
+    );
+    let table = export_table(source);
+    assert_eq!(
+        exports(&table),
+        [
+            ("a", "proj.n.z", Reexport),
+            ("b", "proj.m.b", Local),
+            ("c", "proj.n.y", Reexport),
+        ]
+    );
+}
+
+/// The `k`th of many generated names: one length and one long prefix, as a
+/// generator writes them, so telling two apart reads most of each.
+fn generated(k: usize) -> String {
+    format!("generated_export_{k:05}")
+}
+
+#[test]
+fn a_module_of_many_exported_declarations_fills_its_table_in_one_pass() {
+    let statements: String = (0..MANY)
+        .map(|k| format!("export function {}() {{}}\n", generated(k)))
+        .collect();
+    let declarators: Vec<String> = (0..MANY)
+        .map(|k| format!("{} = {k}", generated(k)))
+        .collect();
+    let statement = format!("export const {};\n", declarators.join(", "));
+    // A statement per declaration, and one declaring them all, whose names
+    // Python's stack yields last first.
+    for (source, reversed) in [(statements, false), (statement, true)] {
+        let table = export_table(&source);
+
+        assert_eq!(table.len(), MANY);
+        assert!(table.iter().enumerate().all(|(k, (name, export))| {
+            *name == generated(if reversed { MANY - 1 - k } else { k })
+                && export.target == format!("{MODULE_QN}.{name}")
+                && export.kind == tables::ExportKind::Local
+        }));
+    }
+}
+
+#[test]
+fn a_re_export_of_many_names_reads_its_specifiers_once() {
+    let names: String = (0..MANY).map(|k| format!("{}, ", generated(k))).collect();
+    // Resolved, each name is the source's; resolved to nothing, each is
+    // what an earlier import bound it to.
+    for (source, target) in [
+        (format!("export {{ {names}}} from './api';\n"), "proj.api"),
+        (
+            format!("import {{ {names}}} from './lib';\nexport {{ {names}}} from 'nowhere';\n"),
+            "proj.lib",
+        ),
+    ] {
+        let table = export_table(&source);
+
+        assert_eq!(table.len(), MANY);
+        assert!(table.iter().enumerate().all(|(k, (name, export))| {
+            *name == generated(k)
+                && export.target == format!("{target}.{name}")
+                && export.kind == tables::ExportKind::Reexport
+        }));
+    }
+}
+
+#[test]
+fn a_commonjs_module_publishing_many_imports_reads_its_map_once() {
+    let requires: String = (0..MANY)
+        .map(|k| format!("const {} = require('./m{k}');\n", generated(k)))
+        .collect();
+    let object: String = (0..MANY).map(|k| format!("{}, ", generated(k))).collect();
+    let source = format!("{requires}module.exports = {{ {object}}};\n");
+
+    let table = export_table_of(Grammar::JavaScript, &source);
+
+    assert_eq!(table.len(), MANY);
+    assert!(table.iter().enumerate().all(|(k, (name, export))| {
+        *name == generated(k)
+            && export.target == format!("proj.m{k}")
+            && export.kind == tables::ExportKind::Reexport
+    }));
 }
 
 /// Where each statement-level call to a loader named `loader` loads from,

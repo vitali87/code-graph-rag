@@ -260,6 +260,17 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
             "class Widget extends React.Component { render() { return <span />; } }\n"
         ),
     },
+    # `Object.create`'s second argument holds property descriptors: each
+    # argument matches the query, and the child is captured once.
+    "prototype_descriptors": {
+        "p.js": (
+            "function Base() {}\nfunction Other() {}\nfunction Child() {}\n"
+            "Child.prototype = Object.create(Base.prototype, Other.prototype);\n"
+            "function A() {}\nfunction B() {}\n"
+            "A.prototype = Object.create(Base.prototype, Other.prototype, "
+            "Child.prototype);\nB.prototype = Object.create(A.prototype);\n"
+        ),
+    },
     "recovered": {
         "c.ts": (
             "function broken( {\n  const x = ;\n}\nclass { m() {} }\n"
@@ -349,6 +360,22 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
         "cjs.js": "module.exports = function f() {};\n",
         "other.ts": "export class f {}\n",
         "app.ts": "import { f } from './barrel';\nclass A extends f {}\n",
+    },
+    # Two of them: the first function is no ES name of its module either,
+    # and the last is the module's whole export.
+    "direct_exports_twice_behind_a_barrel": {
+        "barrel.ts": "export * from './cjs';\nexport * from './other';\n",
+        "cjs.js": (
+            "module.exports = function Base() {};\n"
+            "module.exports = function Current() {};\n"
+        ),
+        "other.ts": "export class Base {}\nexport class Current {}\n",
+        "app.ts": (
+            "import { Base, Current } from './barrel';\n"
+            "import * as cjs from './cjs';\n"
+            "class A extends Base {}\nclass B extends Current {}\n"
+            "class C extends cjs.Base {}\n"
+        ),
     },
     "symbols": {
         "k.ts": (

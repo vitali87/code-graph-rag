@@ -1343,6 +1343,16 @@ class JsProjectIndex(NamedTuple):
     overloads: Mapping[str, frozenset[int]]
 
 
+class JsTsModuleTables(NamedTuple):
+    """The JS/TS tables pass 2 fills for each module it parses, keyed by
+    module: its ESM default export, its CommonJS whole-module export and the
+    start bytes of its folded overload signatures."""
+
+    default_exports: dict[str, str]
+    commonjs_exports: dict[str, str]
+    overloads: dict[str, frozenset[int]]
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
