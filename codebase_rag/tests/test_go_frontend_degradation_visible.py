@@ -1259,3 +1259,99 @@ class TestADebtOfAModuleThatIsGone:
         assert not _owed_state(degraded.synced).exists()
         fresh = Synced(repo, tmp_path / "fresh-after", spec)
         _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
+
+
+# The pair lives in the nested module, whose type check is the one that does
+# not finish; the repository's own module checks nothing of note.
+_NESTED_PAIR = {
+    "go.mod": "module example.com/m\n\ngo 1.22\n",
+    "q/q.go": _SOURCES["q/q.go"],
+    "sub/go.mod": "module example.com/sub\n\ngo 1.22\n",
+    "sub/p/i.go": _SOURCES["p/i.go"],
+    "sub/p/t.go": _SOURCES["p/t.go"],
+}
+_ROOT_ANSWER = json.dumps({"calls": [], "checked": ["q/q.go"]})
+
+
+def _nested_pair_checked(fake_go: FakeGo) -> None:
+    """The fake `go` builds the helper, unless `_FAIL` exists. The helper
+    answers `_PROVEN` for `sub`, whose run never ends while `_HANG_SUB`
+    exists, and `_ROOT_ANSWER` for the repository's own module."""
+    folder = fake_go.folder
+    (folder / "proven.json").write_text(_PROVEN, encoding=cs.ENCODING_UTF8)
+    fake_go.set(
+        build=f'if [ -e "$fake/{_FAIL}" ]; then {BUILD_FAILS}fi\n{BUILD_OK}',
+        helper=(
+            'case "$1" in\n*/sub)\n'
+            f'  if [ -e "{folder}/{_HANG_SUB}" ]; then exec sleep 60; fi\n'
+            f'  cat "{folder}/proven.json" ;;\n'
+            f"*) echo '{_ROOT_ANSWER}' ;;\nesac\n"
+        ),
+    )
+
+
+@contextmanager
+def _go_mod_unreadable(folder: str) -> Generator[None]:
+    """The `go.mod` in `folder` still there, but every read of its text
+    refused, as with its permission taken away."""
+    real = Path.read_text
+    name = f"/{folder}/{cs.DEP_FILE_GOMOD}"
+
+    def read_text(
+        self: Path, encoding: str | None = None, errors: str | None = None
+    ) -> str:
+        if self.as_posix().endswith(name):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(self))
+        return real(self, encoding, errors)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", read_text)
+        yield
+
+
+def _heuristic(synced: Synced) -> list[str]:
+    return [line for line in _implements_lines(synced) if "heuristic" in line]
+
+
+class TestAModuleTheDiscoveryCannotRead:
+    """A `go.mod` the module discovery cannot read leaves its module out of
+    the type checker's run, which is no proof the module is gone: its files
+    are still its own, and so is the debt a check that did not finish left
+    it. Read as gone, the debt was settled, and the next healthy sync left
+    the module's name-matched links alone."""
+
+    @_SPECS
+    @_CARRIERS
+    def test_its_retry_is_kept_until_a_run_checks_it(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        carrier: str,
+    ) -> None:
+        _nested_pair_checked(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _nested_module_runs_out(fake_go),
+            _NESTED_PAIR,
+        )
+        assert _owed_retry(degraded.synced) == ["sub"]
+        assert _heuristic(degraded.synced)
+        assert _implements_lines(degraded.fresh)
+        assert not _heuristic(degraded.fresh)
+        off, _warning = _CONFIGURATIONS[carrier]
+        with off(fake_go), _go_mod_unreadable("sub"):
+            degraded.synced.run()
+        _hour_passes()
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        _assert_in_sync_next(degraded.synced)
+        assert not _owed_state(degraded.synced).exists()
