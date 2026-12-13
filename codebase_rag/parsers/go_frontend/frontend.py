@@ -668,6 +668,16 @@ def _module_anchors(repo_path: Path) -> list[Path]:
     return sorted(anchors)
 
 
+def go_module_roots(repo_path: Path) -> frozenset[str]:
+    """The module roots a run of the type checker covers, either driver's,
+    as its facts name them (`.` for the repository's own): each is analysed
+    or degraded by a run that builds the helper, so a root missing here is
+    one no run will check again."""
+    return frozenset(
+        _recorded_anchor(repo_path, anchor)[1] for anchor in _module_anchors(repo_path)
+    )
+
+
 def _recorded_anchor(repo_path: Path, anchor: Path) -> tuple[str, str]:
     """`anchor`'s path from the repository's root, empty for the root's own
     module, and the name the facts record it by, `.` for the root's."""

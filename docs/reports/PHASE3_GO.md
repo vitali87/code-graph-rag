@@ -190,9 +190,12 @@ changes, except that the helper's time now overlaps the extraction.
   `go_types_owed.py`) that a run which cannot check it (its build lock
   refused, its build failed) carries, as does one whose cache fails to
   publish: no sync is in sync while a module is owed a retry, and the first
-  run whose type check covers it reads its Go files again and clears it. A
-  run with no type check at all for a cause the next run meets too (a
-  failed build, a lock that cannot be made) records every module as
+  run whose type check covers it reads its Go files again and clears it.
+  A module the type checker no longer covers (deleted, moved away, its
+  `go.mod` removed), which no run would check again, passes its debt to
+  the modules that now hold Go files under its folder, or is cleared when
+  none do. A run with no type check at all for a cause the next run meets
+  too (a failed build, a lock that cannot be made) records every module as
   unchecked, which the first run that checks it reads again, while a sync
   with nothing to read stays in sync; with the type checker off by its
   setting or for want of Go, the record is cleared, as turning it back on
