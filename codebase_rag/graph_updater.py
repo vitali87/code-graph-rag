@@ -1926,6 +1926,25 @@ def _go_package_dirs(keys: Iterable[str]) -> set[str]:
     }
 
 
+def _go_manifest_removed(repo_path: Path, root: str) -> bool:
+    """Whether the `go.mod` of the module at `root` is confirmed removed:
+    nothing at its path, or no regular file there.
+
+    A link to nothing counts as removed: `go_utils.module_root` and the
+    module discovery both pass over one, so the folder's files are the
+    enclosing module's, which takes the debt. A manifest that is there but
+    cannot be read, or whose folder cannot be searched, is not: the
+    discovery leaves its module out of the type checker's run, but its
+    files still map to it, and nothing else would owe their check."""
+    try:
+        mode = (repo_path / root / cs.DEP_FILE_GOMOD).stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return not stat.S_ISREG(mode)
+
+
 def _go_heirs(
     held: Sequence[tuple[str, str]], modules: frozenset[str]
 ) -> frozenset[str]:
@@ -11905,7 +11924,8 @@ class GraphUpdater:
         that failed, a lock that cannot be made), leaves each module unchecked:
         its links are the heuristics', and the build working again changes
         nothing the parser fingerprint holds, so they would stay until an
-        edit touched each file."""
+        edit touched each file. It only adds, so a module its discovery
+        cannot read keeps the debt the record holds for it."""
         unchecked: frozenset[str] = frozenset()
         if self._go_types_ran and not (
             self._go_types_degraded
@@ -11919,17 +11939,25 @@ class GraphUpdater:
         )
 
     def _go_types_owed_reconciled(self, keys: Iterable[str]) -> GoTypesOwed:
-        """The record with each module the type checker no longer covers
-        (deleted, moved away, its `go.mod` removed) passed to the modules
-        that now hold Go files of `keys` under its folder, as the debt it
-        was, or settled when none do; written at once, as it loses no debt.
+        """The record with each module whose `go.mod` is removed (the module
+        deleted, moved away, or folded into the one around it) passed to
+        the modules that now hold Go files of `keys` under its folder, as
+        the debt it was, or settled when none do; written at once, as it
+        loses no debt.
 
         No run checks such a module again, so its debt was never paid, and
         a retry refused every later sync the in-sync check. Its files, where
-        some are left, are another module's now, which owes their check."""
+        some are left, are another module's now, which owes their check. A
+        module the type checker's discovery leaves out only for a `go.mod`
+        it cannot read is still there (`_go_manifest_removed`), and stays
+        owed until that reads again and a run checks it."""
         state = self._go_types_owed
         roots = self._go_types_roots()
-        gone = state.owed.modules - roots
+        gone = frozenset(
+            root
+            for root in state.owed.modules - roots
+            if _go_manifest_removed(self.repo_path, root)
+        )
         if not gone:
             return state.owed
         held = [

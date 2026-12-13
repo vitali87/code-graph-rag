@@ -24,8 +24,9 @@ The two debts differ in when they are paid:
 With the type checker off by its setting, or for want of Go, no run can pay
 either, and a run clears the record instead: turning the checker back on
 changes the parser fingerprint, which has every file read again. A module
-the type checker no longer covers is never checked again either, so a run
-passes its debt to the modules that now hold its Go files, or clears it.
+whose `go.mod` is removed is never checked again either, so a run passes
+its debt to the modules that now hold its Go files, or clears it; one whose
+`go.mod` is there but cannot be read stays owed.
 """
 
 from __future__ import annotations
