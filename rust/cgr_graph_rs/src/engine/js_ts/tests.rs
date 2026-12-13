@@ -627,10 +627,10 @@ fn a_class_reads_its_parents_as_written_and_a_twin_appends() {
     assert_eq!(classes.len(), 2);
     assert!(!classes[0].append);
     assert_eq!(written(&classes[0].extends), ["Base", "ns.Other"]);
-    // TypeScript's extends clause names a value, never a mixin call's
-    // arguments.
+    // TypeScript's extends clause reads a mixin call's arguments as
+    // JavaScript's extends does.
     assert!(classes[1].append);
-    assert!(classes[1].extends.is_empty());
+    assert_eq!(written(&classes[1].extends), ["One", "Three"]);
     assert_eq!(written(&classes[1].implements), ["I", "J"]);
     let javascript = extracted(
         Grammar::JavaScript,

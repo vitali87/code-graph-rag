@@ -252,6 +252,18 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
             'export default "./x";\nfunction kept() {}\n'
         ),
     },
+    "mixins": {
+        "m.ts": (
+            "class Base {}\nfunction Mix(B) { return class extends B {}; }\n"
+            "class One extends Mix(Base) {}\n"
+            "class Two extends Mix(Mix(Base))<T> implements I {}\n"
+            "class Three extends Mix(Base, ns.Other) {}\nclass Four extends Mix() {}\n"
+        ),
+        "m.js": (
+            "class Base {}\nfunction Mix(B) { return class extends B {}; }\n"
+            "class One extends Mix(Base) {}\n"
+        ),
+    },
     "recovered": {
         "c.ts": (
             "function broken( {\n  const x = ;\n}\nclass { m() {} }\n"
