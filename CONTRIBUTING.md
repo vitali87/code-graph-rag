@@ -333,6 +333,8 @@ drives and checks:
 | `gotypes_payload` | the reader of the Go type checker's answer (`engine::go::gotypes::payload`) on any bytes as the helper's output: facts or a refusal, never a part of them |
 | `go_extract` | the Go engine's extraction, fold, interface link and call pass (`engine::go`), with the callers the I/O group's walks read, on any bytes as a Go file: no panic, and the same index, rows and callers on one thread and on four |
 | `js_ts_extract` | the JS/TS engine's read and extraction (`engine::js_ts`) on any bytes as a `.js`, `.ts` and `.tsx` file: no panic, and the same summaries on one thread and on four |
+| `js_module_resolution` | JS/TS module resolution (`engine::js_ts::resolve`) on any `package.json` and tsconfig bytes and a specifier: no panic, an end on an `extends` cycle, the same answers when the same files are read again, and the md5 of each file read |
+| `jsonc` | the JSONC reader of a tsconfig (`engine::js_ts::resolve::jsonc`) on any bytes: no panic, and JSON stripped to itself and read as the same document |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 
