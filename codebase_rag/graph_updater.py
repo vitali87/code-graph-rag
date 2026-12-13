@@ -3348,7 +3348,9 @@ class GraphUpdater:
             for path, language in self._parsed_files
             if language in cs.JS_TS_LANGUAGES and path in modules
         ]
-        self.js_ts_engine_files = js_ts_engine.js_ts_read(self.repo_path, claims)
+        self.js_ts_engine_files = js_ts_engine.js_ts_read(
+            self.repo_path, claims, self.factory.import_processor
+        )
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:

@@ -412,7 +412,8 @@ type RawGoLink = tuple[
 # of the bytes read, its rows `(label, qualified name, properties)`, the
 # module extras' tables `(direct export, load calls, default export,
 # prototype links)` and each class's parents `(name, label, append, extends,
-# implements)`, each parent `(as written, site)`.
+# implements)`, each parent `(as written, site, what the module's imports bind
+# it to)`.
 type RawSite = tuple[int, int, int, int]
 type RawJsTsExtras = tuple[
     str | None,
@@ -420,11 +421,27 @@ type RawJsTsExtras = tuple[
     str | None,
     list[tuple[str, str, RawSite]],
 ]
-type RawJsTsClass = tuple[
-    str, str, bool, list[tuple[str, RawSite]], list[tuple[str, RawSite]]
+type RawJsTsParent = tuple[str, RawSite, str | None]
+type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParent]]
+# A module's import tables: the map, each binding's site `(local, site,
+# alias, imported)`, the bare and package imports, the side-effect imports
+# `(target, site)`, the unresolved specifiers and the missing patterns' edges.
+type RawJsTsImports = tuple[
+    list[tuple[str, str]],
+    list[tuple[str, RawSite, str | None, str | None]],
+    list[str],
+    list[str],
+    list[tuple[str, RawSite]],
+    list[str],
+    list[str],
 ]
 type RawJsTsFile = tuple[
-    str, str, list[RawGoDefinitionRow], RawJsTsExtras, list[RawJsTsClass]
+    str,
+    str,
+    list[RawGoDefinitionRow],
+    RawJsTsExtras,
+    list[RawJsTsClass],
+    RawJsTsImports | None,
 ]
 
 
@@ -643,6 +660,8 @@ class Engine(Protocol):
         root: Path,
         claims: Sequence[tuple[str, str, str]],
         rules: TreeRules,
+        resolve: Callable[[list[tuple[str, str, bool]]], list[tuple[str, bool, bool]]]
+        | None = None,
     ) -> list[RawJsTsFile | None]: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's

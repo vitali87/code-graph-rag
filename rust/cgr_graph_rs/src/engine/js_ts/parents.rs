@@ -19,6 +19,8 @@
 //! but a TypeScript class and an interface of one name append to each
 //! other's (`append`).
 
+use std::collections::HashMap;
+
 use tree_sitter::Node;
 
 use super::extract::{File, Kind};
@@ -38,11 +40,13 @@ const IMPLEMENTERS: [&str; 3] = [
     sx::ENUM_DECLARATION,
 ];
 
-/// A parent as written: its name and where.
+/// A parent as written: its name and where, and what the module's imports
+/// bind that name to, once they are resolved (`resolve`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParentRef {
     pub written: String,
     pub site: Site,
+    pub imported: Option<String>,
 }
 
 /// One class's parents, in the order the class pass reads them.
@@ -100,6 +104,7 @@ fn reference(node: Node<'_>, source: &[u8], out: &mut Vec<ParentRef>) {
         out.push(ParentRef {
             written,
             site: site(node),
+            imported: None,
         });
     }
 }
@@ -153,6 +158,23 @@ fn type_names(clause: Node<'_>, source: &[u8], out: &mut Vec<ParentRef>) {
         };
         if let Some(named) = named.filter(|named| TYPE_NAMES.contains(&named.kind())) {
             reference(named, source, out);
+        }
+    }
+}
+
+/// `resolve_js_ts_parent_class`'s and `resolve_class_name`'s first tier:
+/// each parent the module's import map binds is what it binds. The rest
+/// the fold resolves against the registry as the walk stands.
+pub fn resolve(classes: &mut [ClassParents], mapping: &[(String, String)]) {
+    let bound: HashMap<&str, &str> = mapping
+        .iter()
+        .map(|(local, target)| (local.as_str(), target.as_str()))
+        .collect();
+    for class in classes {
+        for parent in class.extends.iter_mut().chain(class.implements.iter_mut()) {
+            parent.imported = bound
+                .get(parent.written.as_str())
+                .map(|target| (*target).to_owned());
         }
     }
 }

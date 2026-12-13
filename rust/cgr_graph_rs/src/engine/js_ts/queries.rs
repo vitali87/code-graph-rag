@@ -7,9 +7,11 @@
 //! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds equal
 //! to the constants), compiled once per grammar. Python zips a query's
 //! capture lists by position, so a capture list must be the very nodes, in
-//! the very order, Python's holds: the captures of every match that passes
-//! the query's `#eq?` predicates, in the order the query cursor yields them,
-//! sorted by start and end byte with ties left in that order.
+//! the very order, Python's holds. py-tree-sitter's `captures` walks the
+//! cursor's matches, not its captures: each match that passes the query's
+//! `#eq?` predicates gives its captures once, where the cursor's capture
+//! walk can yield one node again for each alternative it matched by. The
+//! lists are then sorted by start and end byte, ties left in match order.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -253,13 +255,14 @@ impl<'t> Captures<'t> {
         if let Some(query) = compiled(grammar, pass) {
             let names = query.capture_names();
             let mut cursor = QueryCursor::new();
-            let mut captures = cursor.captures(query, root, source);
-            while let Some((matched, index)) = captures.next() {
-                let capture = matched.captures()[*index];
-                found
-                    .entry(names[capture.index as usize])
-                    .or_default()
-                    .push(capture.node);
+            let mut matches = cursor.matches(query, root, source);
+            while let Some(matched) = matches.next() {
+                for capture in matched.captures() {
+                    found
+                        .entry(names[capture.index as usize])
+                        .or_default()
+                        .push(capture.node);
+                }
             }
         }
         for nodes in found.values_mut() {

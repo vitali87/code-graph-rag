@@ -1132,10 +1132,13 @@ class JsTsExtras(NamedTuple):
 
 
 class JsTsParentRef(NamedTuple):
-    """A JS/TS class's parent as written, and where."""
+    """A JS/TS class's parent as written, where, and what the module's
+    imports bind that name to, when they bind it and were resolved; any
+    other parent is resolved against the registry as the walk stands."""
 
     written: str
     site: tuple[int, int, int, int]
+    imported: str | None
 
 
 class JsTsClassParents(NamedTuple):
@@ -1150,17 +1153,35 @@ class JsTsClassParents(NamedTuple):
     implements: Sequence[JsTsParentRef]
 
 
+class JsTsImports(NamedTuple):
+    """One JS/TS module's import tables as the import processor fills them:
+    its import map, each binding's site, the names it imports from a
+    non-standard scheme and from a workspace package, its side-effect
+    imports with their sites, the relative specifiers naming no file, and
+    the IMPORTS edges the CommonJS destructuring fallback defers."""
+
+    mapping: dict[str, str]
+    sites: dict[str, PropertyDict]
+    bare: frozenset[str]
+    package: frozenset[str]
+    side_effects: Sequence[tuple[str, PropertyDict]]
+    unresolved: Sequence[str]
+    missing: Sequence[str]
+
+
 class JsTsDefinitionFile(NamedTuple):
     """What the Rust engine reads of a JS/TS file: its path from the root,
     the md5 of the bytes it read, as lowercase hex, its node rows in pass
     2's order, the Module's first, each as `GoDefinitionRow` holds a Go
-    node's, the module extras' tables and each class's parents."""
+    node's, the module extras' tables, each class's parents, and its import
+    tables when the read was given the import processor to resolve them."""
 
     path: str
     digest: str
     rows: Sequence[GoDefinitionRow]
     extras: JsTsExtras
     classes: Sequence[JsTsClassParents]
+    imports: JsTsImports | None
 
 
 class GoDefinitionLink(NamedTuple):

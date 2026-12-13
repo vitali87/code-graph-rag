@@ -16,7 +16,10 @@
 //! `queries`): the object literals' methods, the CommonJS and ES exports,
 //! the assigned arrows and functions, the prototype methods and links, the
 //! functions with no name no pass claimed, the direct `module.exports`
-//! export and the ESM default export. Each definition carries the
+//! export and the ESM default export; and its imports pass (`imports`,
+//! with the `require` loaders `loader` tells apart), whose specifiers the
+//! import processor resolves through a bridge until module resolution
+//! moves. Each definition carries the
 //! properties pass 2 writes on its node (`props`, with the documentation
 //! `docs` reads and the export rule `exports` applies), under the names
 //! pass 2's registry gives them in that file.
@@ -33,6 +36,8 @@ pub mod docs;
 pub mod exports;
 pub mod extract;
 pub mod extras;
+pub mod imports;
+pub mod loader;
 pub mod parents;
 pub mod props;
 pub mod queries;
@@ -168,6 +173,8 @@ pub struct JsTsFile {
     pub extras: extras::Extras,
     /// Each class's parents as written (`parents`).
     pub classes: Vec<parents::ClassParents>,
+    /// The imports pass's steps, unresolved (`imports`).
+    pub imports: Vec<imports::Step>,
 }
 
 impl Engine {
@@ -187,6 +194,7 @@ impl Engine {
             let digest = md5_bytes(&read);
             let source = wide_source(&read).unwrap_or(read);
             let tree = parsers.of(grammar)?.parse(&source, None)?;
+            let steps = imports::read(tree.root_node(), grammar, &source);
             let extracted = extract::extract(
                 tree.root_node(),
                 &source,
@@ -201,6 +209,7 @@ impl Engine {
                 rows: extracted.rows,
                 extras: extracted.extras,
                 classes: extracted.classes,
+                imports: steps,
             })
         })
     }

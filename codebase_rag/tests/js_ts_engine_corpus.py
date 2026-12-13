@@ -336,6 +336,9 @@ IMPORT_FORMS = (
     "const { pad } = ns;",
     "function inner() { const z = require('./inner'); require('./inner2'); }",
     "const { m1, m2: n2 } = require('./destructured');",
+    "import { Base, I } from './base';",
+    "const { Base } = require('./base');",
+    "const req = createRequire(import.meta.url);\nreq('./made');",
 )
 
 

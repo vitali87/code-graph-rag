@@ -650,3 +650,146 @@ fn natural_qn_strips_only_a_trailing_marker() {
     assert_eq!(natural_qn("p.m.@event@7"), "p.m.@event");
     assert_eq!(natural_qn("f@1@2"), "f@1");
 }
+
+#[test]
+fn a_statement_matched_by_one_alternative_is_captured_once() {
+    // The cursor's capture walk yields `require(...)` once per alternative
+    // of the query; Python reads the matches, which hold it once.
+    let source = "require('./setup');\nawait import('./lazy');\nfoo();\n";
+    let tree = parse(Grammar::JavaScript, source);
+    let captures = super::queries::Captures::of(
+        super::queries::Pass::CallStatement,
+        Grammar::JavaScript,
+        tree.root_node(),
+        source.as_bytes(),
+    );
+    let rows: Vec<usize> = captures
+        .get("statement")
+        .iter()
+        .map(|node| node.start_position().row)
+        .collect();
+    assert_eq!(rows, [0, 1, 2]);
+}
+
+// ------------------------------------------------------------- the imports
+
+fn steps(grammar: Grammar, source: &str) -> Vec<super::imports::Step> {
+    let tree = parse(grammar, source);
+    super::imports::read(tree.root_node(), grammar, source.as_bytes())
+}
+
+/// The tables a file's steps build when each specifier resolves to
+/// `proj.<specifier without ./>`, a package when it has no `./`.
+fn import_tables(grammar: Grammar, source: &str) -> super::imports::Imports {
+    use super::imports::{build, Request, Target};
+    let read = steps(grammar, source);
+    let targets: std::collections::HashMap<Request, Target> = read
+        .iter()
+        .filter_map(super::imports::Step::request)
+        .map(|request| {
+            let relative = request.specifier.starts_with("./");
+            let target = Target {
+                module_qn: format!("proj.{}", request.specifier.trim_start_matches("./")),
+                is_package: !relative,
+                unresolved: relative && request.specifier.contains("missing"),
+            };
+            (request.clone(), target)
+        })
+        .collect();
+    build(MODULE_QN, &read, |request| &targets[request])
+}
+
+#[test]
+fn every_import_form_binds_what_the_import_processor_binds() {
+    let source = concat!(
+        "import d, { a, b as c } from './m';\n",
+        "import * as ns from 'pkg';\n",
+        "import './side';\n",
+        "const fs = require('fs');\n",
+        "const { x, y: z } = require('./r');\n",
+        "export * from './all';\n",
+        "export { p as q } from './p';\n",
+        "export * as math from './math';\n",
+        "const { pad } = ns;\n",
+        "import gone from './missing';\n",
+    );
+    let found = import_tables(Grammar::TypeScript, source);
+    let mapping: Vec<(&str, &str)> = found
+        .mapping
+        .iter()
+        .map(|(local, target)| (local.as_str(), target.as_str()))
+        .collect();
+    assert_eq!(
+        mapping,
+        [
+            ("d", "proj.m.default"),
+            ("a", "proj.m.a"),
+            ("c", "proj.m.b"),
+            ("ns", "proj.pkg"),
+            ("fs", "proj.fs"),
+            ("x", "proj.r.x"),
+            ("z", "proj.r.y"),
+            ("*proj.all", "proj.all"),
+            ("q", "proj.p.p"),
+            ("math", "proj.math"),
+            ("gone", "proj.missing.default"),
+            ("pad", "proj.pkg.pad"),
+        ]
+    );
+    assert_eq!(
+        found.side_effects,
+        [("proj.side".to_owned(), (3, 0, 3, 16))]
+    );
+    assert_eq!(found.package, ["fs", "ns", "pad"]);
+    assert_eq!(found.unresolved, ["./missing"]);
+    let star = found
+        .sites
+        .iter()
+        .find(|(local, _)| local == "*proj.all")
+        .map(|(_, site)| site.clone());
+    assert_eq!(
+        star,
+        Some(super::imports::ImportSite {
+            site: (6, 0, 6, 22),
+            alias: None,
+            imported: Some("*".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_require_the_module_binds_loads_from_where_create_require_points() {
+    use super::imports::Step;
+    let specifiers = |source: &str| -> Vec<String> {
+        steps(Grammar::JavaScript, source)
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::SideEffect { request, .. } => Some(request.specifier),
+                _ => None,
+            })
+            .collect()
+    };
+    let made = concat!(
+        "import { createRequire } from 'node:module';\n",
+        "const require = createRequire(new URL('../plugins/entry.js', import.meta.url));\n",
+        "require('./setup');\n",
+    );
+    assert_eq!(specifiers(made), ["../plugins/./setup"]);
+    let own = "const { createRequire: make } = require('module');\nconst load = make(__filename);\nload('./a');\nrequire('./b');\n";
+    assert_eq!(specifiers(own), ["./b"]);
+    let parameter = "function run(require) { require('./c'); }\nrequire('./d');\n";
+    assert_eq!(specifiers(parameter), ["./d"]);
+    let dirname = "import m from 'module';\nconst require = m.createRequire(import.meta.dirname);\nrequire('./e');\n";
+    assert_eq!(specifiers(dirname), [".././e"]);
+}
+
+#[test]
+fn an_aliased_scheme_is_one_no_external_scheme_names() {
+    use super::imports::has_aliased_scheme;
+    assert!(has_aliased_scheme("ext:alias/x.ts"));
+    assert!(!has_aliased_scheme("node:fs"));
+    assert!(!has_aliased_scheme("HTTPS://x"));
+    assert!(!has_aliased_scheme("@scope/pkg"));
+    assert!(!has_aliased_scheme("./a:b"));
+    assert!(!has_aliased_scheme("1x:y"));
+}

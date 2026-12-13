@@ -24,6 +24,15 @@ marks the function it exports `is_exported`; with them the tables they fill
 load, the prototype links) and each class's parents as the class pass read
 them. No later pass writes again on a node the engine reads
 (`test_later_passes_rewrite_only_what_the_next_slice_moves`).
+
+The imports pass is held too: the engine reads each import statement, each
+`require`, each `export ... from`, each side-effect `require` or `import()`
+and each CommonJS destructuring, hands their specifiers to Python's import
+processor to resolve, and builds the module's tables from the answers; each
+is compared with what `parse_imports` and `_ingest_missing_import_patterns`
+left. A parent the module's imports bind is held to what the class pass
+resolved it to; any other is the registry's as the walk stood, which the
+fold resolves.
 """
 
 from __future__ import annotations
@@ -33,13 +42,13 @@ import codecs
 import hashlib
 import inspect
 import random
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from tree_sitter import Language
+from tree_sitter import Language, Node
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, index_engine, js_ts_engine, parser_loader
@@ -50,13 +59,18 @@ from codebase_rag.language_spec import LANGUAGE_SPECS
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.class_ingest import parent_extraction, relationships
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
     written_snippets,
 )
 from codebase_rag.types_defs import (
     JsTsClaim,
+    JsTsClassParents,
     JsTsDefinitionFile,
+    JsTsImports,
+    JsTsParentRef,
+    LanguageQueries,
     PropertyDict,
     PropertyValue,
 )
@@ -393,10 +407,83 @@ def _marking[**P, R](store: _CoveredStore, original: Callable[P, R]) -> Callable
     return run
 
 
+class _ImportRecorder:
+    """Each JS/TS module's import tables as `parse_imports` left them, and
+    the IMPORTS edges the missing patterns deferred after it."""
+
+    def __init__(self) -> None:
+        self.tables: dict[str, JsTsImports] = {}
+        self.missing: dict[str, list[str]] = {}
+
+    def patch(self, patch: pytest.MonkeyPatch) -> None:
+        parse = ImportProcessor.parse_imports
+        missing = DefinitionProcessor._ingest_missing_import_patterns
+
+        def parse_imports(
+            processor: ImportProcessor,
+            root_node: Node,
+            module_qn: str,
+            language: cs.SupportedLanguage,
+            queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+            pre_captures: dict[str, list[Node]] | None = None,
+            *,
+            defer_edges: bool = True,
+        ) -> None:
+            parse(
+                processor,
+                root_node,
+                module_qn,
+                language,
+                queries,
+                pre_captures,
+                defer_edges=defer_edges,
+            )
+            if language in cs.JS_TS_LANGUAGES:
+                self.tables[module_qn] = _tables_of(processor, module_qn)
+
+        def ingest_missing(
+            processor: DefinitionProcessor,
+            root_node: Node,
+            module_qn: str,
+            language: cs.SupportedLanguage,
+            queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        ) -> None:
+            edges = processor.import_processor.deferred_import_edges
+            before = len(edges)
+            missing(processor, root_node, module_qn, language, queries)
+            self.missing[module_qn] = [edge.full_name for edge in edges[before:]]
+
+        patch.setattr(ImportProcessor, "parse_imports", parse_imports)
+        patch.setattr(
+            DefinitionProcessor, "_ingest_missing_import_patterns", ingest_missing
+        )
+
+
+def _tables_of(processor: ImportProcessor, module_qn: str) -> JsTsImports:
+    return JsTsImports(
+        dict(processor.import_mapping.get(module_qn, {})),
+        {
+            local: dict(site)
+            for local, site in processor._import_sites.get(module_qn, {}).items()
+        },
+        frozenset(processor.js_ts_bare_imports.get(module_qn, ())),
+        frozenset(processor.js_ts_package_imports.get(module_qn, ())),
+        [
+            (target, dict(site))
+            for target, site in processor._js_side_effect_imports.get(module_qn, [])
+        ],
+        sorted(processor.unresolved_specifiers.get(module_qn, ())),
+        [],
+    )
+
+
 @contextmanager
-def _covering(store: _CoveredStore, parents: _ParentRecorder) -> Generator[None]:
+def _covering(
+    store: _CoveredStore, parents: _ParentRecorder, imports: _ImportRecorder
+) -> Generator[None]:
     """Mark what the covered passes write, and record what the class pass
-    reads of each class's parents, while the block runs."""
+    reads of each class's parents and the imports pass leaves, while the
+    block runs."""
     with pytest.MonkeyPatch.context() as patch:
         for name in _COVERED_PASSES:
             patch.setattr(
@@ -405,6 +492,7 @@ def _covering(store: _CoveredStore, parents: _ParentRecorder) -> Generator[None]
                 _marking(store, getattr(DefinitionProcessor, name)),
             )
         parents.patch(patch)
+        imports.patch(patch)
         yield
 
 
@@ -424,6 +512,7 @@ class Read:
             pytest.skip("the JS/TS parsers are not available")
         store = _CoveredStore()
         recorder = _ParentRecorder()
+        imported = _ImportRecorder()
         updater = GraphUpdater(
             ingestor=store,
             repo_path=repo,
@@ -434,16 +523,20 @@ class Read:
             state_dir=scratch / "state",
             index_engine=parse_index_engine(L.PYTHON),
         )
-        with _covering(store, recorder):
+        with _covering(store, recorder, imported):
             updater.run(force=True)
         self.python = {
             node: props for node, props in store.covered.items() if _is_js_ts(props)
         }
         self.relationships = sorted(store.relationships)
         self.class_parents = recorder.classes
-        imports = updater.factory.import_processor
-        self.direct_exports = dict(imports.commonjs_direct_exports)
-        self.default_exports = dict(imports.esm_default_exports)
+        self.import_processor = updater.factory.import_processor
+        self.direct_exports = dict(self.import_processor.commonjs_direct_exports)
+        self.default_exports = dict(self.import_processor.esm_default_exports)
+        self.imports = {
+            module_qn: tables._replace(missing=imported.missing.get(module_qn, []))
+            for module_qn, tables in imported.tables.items()
+        }
         self.final = {
             (label, str(props[cs.KEY_QUALIFIED_NAME])): props
             for (label, _uid), props in store.nodes.items()
@@ -463,7 +556,7 @@ class Read:
         self.repo = repo
 
     def files(self) -> list[JsTsDefinitionFile | None]:
-        return js_ts_engine.js_ts_read(self.repo, self.claims)
+        return js_ts_engine.js_ts_read(self.repo, self.claims, self.import_processor)
 
     def engine(self) -> dict[tuple[str, str], PropertyDict]:
         return {
@@ -574,42 +667,85 @@ def _parent_differences(
     read: Read, modules: list[tuple[str, JsTsDefinitionFile]]
 ) -> list[str]:
     """Each class's parents, read in the class pass's order: the label, the
-    append rule, and where each parent is written."""
-    engine: dict[str, list[_ClassRecord]] = {}
+    append rule, where each parent is written, and, for one the module's
+    imports bind, what Python resolved it to; any other the class pass
+    resolved against the registry as the walk stood, which the fold does."""
+    engine: dict[str, list[JsTsClassParents]] = {}
     for _module_qn, file in modules:
         for found in file.classes:
-            engine.setdefault(found.qualified_name, []).append(
-                _ClassRecord(
-                    found.label,
-                    found.append,
-                    [(parent.written, parent.site) for parent in found.extends],
-                    [(parent.written, parent.site) for parent in found.implements],
-                )
-            )
+            engine.setdefault(found.qualified_name, []).append(found)
     differences = []
     for class_qn in sorted(set(read.class_parents) | set(engine)):
-        python = [_sites(found) for found in read.class_parents.get(class_qn, [])]
-        ours = [_sites(found) for found in engine.get(class_qn, [])]
-        if python != ours:
+        python = read.class_parents.get(class_qn, [])
+        ours = engine.get(class_qn, [])
+        theirs: list[_ClassRecord | None] = [*python, *[None] * len(ours)]
+        if [_python_parents(found) for found in python] != [
+            _engine_parents(found, their) for found, their in zip(ours, theirs)
+        ]:
             differences.append(f"parents of {class_qn}: - {python!r} + {ours!r}")
     return differences
 
 
 type _Site = tuple[int, int, int, int] | None
+type _Resolved = list[tuple[str | None, _Site]]
+type _Parents = tuple[str, bool, _Resolved, _Resolved]
 
 
-def _sites(found: _ClassRecord) -> tuple[str, bool, list[_Site], list[_Site]]:
+def _python_parents(found: _ClassRecord) -> _Parents:
     return (
         found.label,
         found.append,
-        [site for _name, site in found.extends],
-        [site for _name, site in found.implements],
+        [(qn, site) for qn, site in found.extends],
+        [(qn, site) for qn, site in found.implements],
     )
+
+
+def _resolved(parents: Sequence[JsTsParentRef], theirs: _Sited) -> _Resolved:
+    """The engine's parents with what the imports bind them to, and, for
+    one they do not bind, the name Python resolved, which only the fold can
+    check."""
+    names: list[str | None] = [qn for qn, _site in theirs] + [None] * len(parents)
+    return [
+        (parent.imported if parent.imported is not None else name, parent.site)
+        for parent, name in zip(parents, names)
+    ]
+
+
+def _engine_parents(found: JsTsClassParents, python: _ClassRecord | None) -> _Parents:
+    return (
+        found.label,
+        found.append,
+        _resolved(found.extends, python.extends if python else []),
+        _resolved(found.implements, python.implements if python else []),
+    )
+
+
+def _import_differences(read: Read) -> list[str]:
+    """Each module's import tables, the engine's (its read, resolved through
+    Python's import processor) against what Python's imports pass left."""
+    differences: list[str] = []
+    for module_qn, file in read.modules():
+        python = read.imports.get(module_qn)
+        engine = file.imports
+        if python is None or engine is None:
+            differences.append(f"imports of {module_qn}: - {python!r} + {engine!r}")
+            continue
+        for field in JsTsImports._fields:
+            expected, found = getattr(python, field), getattr(engine, field)
+            if expected != found:
+                differences.append(
+                    f"{field} of {module_qn}: - {expected!r} + {found!r}"
+                )
+    return differences
 
 
 def _assert_same(read: Read) -> int:
     engine = read.engine()
-    differences = _differences(read.python, engine) + _table_differences(read)
+    differences = (
+        _differences(read.python, engine)
+        + _table_differences(read)
+        + _import_differences(read)
+    )
     assert not differences, (
         f"{len(differences)} differences, - Python's, + the engine's:\n"
         + "\n".join(differences[:_SHOWN])
