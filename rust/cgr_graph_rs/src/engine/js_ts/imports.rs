@@ -666,20 +666,48 @@ pub fn build<'r>(
     steps: &[Step],
     resolve: impl Fn(&Request) -> &'r Target,
 ) -> Imports {
-    let mut tables = Tables {
-        mapping: Vec::new(),
-        at: HashMap::new(),
-        sites: Vec::new(),
-        site_at: HashMap::new(),
-        bare: BTreeSet::new(),
-        package: BTreeSet::new(),
-        side_effects: Vec::new(),
-        unresolved: BTreeSet::new(),
-        missing: Vec::new(),
-    };
-    let mut deferred: HashSet<String> = HashSet::new();
+    let mut builder = Builder::new(module_qn);
     for step in steps {
-        let target = step.request().map(&resolve);
+        builder.take(step, step.request().map(&resolve));
+    }
+    builder.finish()
+}
+
+/// The module's tables as the imports pass fills them, one step at a time,
+/// so that what the map holds at any step can be read on the way.
+pub struct Builder<'m> {
+    module_qn: &'m str,
+    tables: Tables,
+    deferred: HashSet<String>,
+}
+
+impl<'m> Builder<'m> {
+    pub fn new(module_qn: &'m str) -> Builder<'m> {
+        Builder {
+            module_qn,
+            tables: Tables {
+                mapping: Vec::new(),
+                at: HashMap::new(),
+                sites: Vec::new(),
+                site_at: HashMap::new(),
+                bare: BTreeSet::new(),
+                package: BTreeSet::new(),
+                side_effects: Vec::new(),
+                unresolved: BTreeSet::new(),
+                missing: Vec::new(),
+            },
+            deferred: HashSet::new(),
+        }
+    }
+
+    /// What the map binds `local` to now.
+    pub fn bound(&self, local: &str) -> Option<&String> {
+        self.tables.get(local)
+    }
+
+    /// The next step taken, its request resolved to `target`.
+    pub fn take(&mut self, step: &Step, target: Option<&Target>) {
+        let tables = &mut self.tables;
         if let (Some(request), Some(target)) = (step.request(), target) {
             if target.unresolved && !matches!(step, Step::Missing { .. }) {
                 tables.unresolved.insert(request.specifier.clone());
@@ -694,7 +722,7 @@ pub fn build<'r>(
                 },
                 Some(target),
             ) => {
-                import(&mut tables, request, *site, clauses.as_deref(), target);
+                import(tables, request, *site, clauses.as_deref(), target);
             }
             (Step::Require { site, bound, .. }, Some(target)) => match bound {
                 Required::Whole(local) => {
@@ -715,7 +743,7 @@ pub fn build<'r>(
                 Required::Nothing => {}
             },
             (Step::Reexport { site, parts, .. }, Some(target)) if !target.module_qn.is_empty() => {
-                reexports(&mut tables, *site, parts, &target.module_qn);
+                reexports(tables, *site, parts, &target.module_qn);
             }
             (
                 Step::Destructure {
@@ -726,7 +754,7 @@ pub fn build<'r>(
                 None,
             ) => {
                 let Some(module) = tables.get(namespace).cloned() else {
-                    continue;
+                    return;
                 };
                 let is_package = tables.package.contains(namespace);
                 for (local, imported) in names {
@@ -742,21 +770,30 @@ pub fn build<'r>(
                 let bound = tables.get(name).is_some_and(|bound| {
                     bound == resolved || bound.starts_with(&format!("{resolved}{DOT}"))
                 });
-                if !bound && deferred.insert(format!("{module_qn}->{resolved}")) {
+                if !bound
+                    && self
+                        .deferred
+                        .insert(format!("{}->{resolved}", self.module_qn))
+                {
                     tables.missing.push(resolved.clone());
                 }
             }
             _ => {}
         }
     }
-    Imports {
-        mapping: tables.mapping,
-        sites: tables.sites,
-        bare: tables.bare.into_iter().collect(),
-        package: tables.package.into_iter().collect(),
-        side_effects: tables.side_effects,
-        unresolved: tables.unresolved.into_iter().collect(),
-        missing: tables.missing,
+
+    /// The tables once every step is taken.
+    pub fn finish(self) -> Imports {
+        let tables = self.tables;
+        Imports {
+            mapping: tables.mapping,
+            sites: tables.sites,
+            bare: tables.bare.into_iter().collect(),
+            package: tables.package.into_iter().collect(),
+            side_effects: tables.side_effects,
+            unresolved: tables.unresolved.into_iter().collect(),
+            missing: tables.missing,
+        }
     }
 }
 

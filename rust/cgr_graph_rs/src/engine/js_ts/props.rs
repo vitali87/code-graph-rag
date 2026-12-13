@@ -346,13 +346,17 @@ pub mod overloads {
     /// `folded_overload_signatures`: the start bytes of the signatures that
     /// fold into another declaration of their function, block by block.
     pub fn folded<'t>(functions: &[Node<'t>], source: &[u8]) -> HashSet<usize> {
+        // The blocks in the order first met, each once: a scan of those
+        // already met per signature costs a declaration file of many
+        // namespaces the square of their number.
         let mut blocks: Vec<Node<'t>> = Vec::new();
+        let mut seen_blocks: HashSet<usize> = HashSet::new();
         for node in functions {
             if node.kind() != sx::FUNCTION_SIGNATURE {
                 continue;
             }
             if let Some(block) = statement_of(*node).parent() {
-                if !blocks.iter().any(|known| known.id() == block.id()) {
+                if seen_blocks.insert(block.id()) {
                     blocks.push(block);
                 }
             }

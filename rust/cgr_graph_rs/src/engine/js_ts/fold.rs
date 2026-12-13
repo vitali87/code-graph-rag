@@ -12,12 +12,13 @@
 //! - **Clashes across files.** A file read on the pool saw its own names
 //!   only (`extract::Names`), and kept every name it asked about. When the
 //!   registry held none of them before the file, its read is pass 2's and
-//!   is replayed into the registry; when it held any, the file is parsed
-//!   again from the bytes the pool read (the pool keeps no tree) and read
-//!   again over the registry as the walk left it, so its names, its export
-//!   checks (`qn in function_registry`, which Python asks of the whole
-//!   project, other languages' names included) and its twins are the
-//!   project's.
+//!   is replayed into the registry; when it held any, the file is read
+//!   from the disk again (the pool keeps neither its tree nor its bytes)
+//!   and read again over the registry as the walk left it, so its names,
+//!   its export checks (`qn in function_registry`, which Python asks of the
+//!   whole project, other languages' names included) and its twins are the
+//!   project's. Bytes that changed since the pool read them are read as
+//!   they are, and the file's rows fall back to pass 2's.
 //! - **TypeScript's twins** register as Python's registry registers them
 //!   (`Registry::register_js_ts`).
 //! - **Parents.** Each class's `extends` and `implements` that the module's
@@ -33,6 +34,7 @@
 //!   overloads.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use super::bases::{Deferred, Others, Search, Stage};
 use super::extract::{self, Extracted, Kind, Names, Registration};
@@ -40,7 +42,7 @@ use super::imports::{self, Imports, Request, Step, Target};
 use super::parents::{ClassParents, ParentRef};
 use super::reexports::Tables;
 use super::tables::{self, ExportStatement, Exports, Published};
-use super::{Grammar, Parsers, WalkRules};
+use super::{read_source, Grammar, Parsers, WalkRules};
 use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Held, Label, ProjectIndex, Registry};
@@ -48,8 +50,8 @@ use crate::engine::merge::{Held, Label, ProjectIndex, Registry};
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
 const DOT: char = '.';
 
-/// One JS/TS file the pool read and extracted for the fold: the bytes it
-/// read, not their tree.
+/// One JS/TS file the pool read and extracted for the fold: what it made
+/// of the bytes, and their md5, but neither the bytes nor their tree.
 pub struct Read {
     pub walk_index: usize,
     pub path: String,
@@ -57,7 +59,6 @@ pub struct Read {
     pub grammar: Grammar,
     pub module_qn: String,
     pub digest: String,
-    pub source: Vec<u8>,
     pub steps: Vec<Step>,
     pub exports: Vec<ExportStatement>,
     pub commonjs: Option<Vec<Published>>,
@@ -72,6 +73,10 @@ pub struct Folded {
     pub path: String,
     pub language: String,
     pub module_qn: String,
+    /// The md5 of the bytes read, as lowercase hex; empty when the file
+    /// changed between the pool's read and the fold's second one, which
+    /// matches no md5 pass 2 took, so its rows are pass 2's
+    /// (`kept_files`).
     pub digest: String,
     pub extracted: Extracted,
     /// Each class's `extends` and `implements` as the class pass named
@@ -85,11 +90,12 @@ pub struct Folded {
     pub reread: bool,
 }
 
-/// What the fold is handed besides the files: the resolver's answers, the
-/// names other languages hold, the definitions of theirs a base may name,
-/// the modules whose import named a missing file, the project's name and
-/// the tree walks' rules.
+/// What the fold is handed besides the files: the root they are read
+/// under, the resolver's answers, the names other languages hold, the
+/// definitions of theirs a base may name, the modules whose import named a
+/// missing file, the project's name and the tree walks' rules.
 pub struct Inputs<'a> {
+    pub root: &'a Path,
     pub targets: &'a HashMap<(String, Request), Target>,
     pub held: Vec<(Held, Option<Label>)>,
     pub others: &'a Others,
@@ -156,8 +162,7 @@ fn fold_file(
         language,
         grammar,
         module_qn,
-        digest,
-        source,
+        mut digest,
         steps,
         exports,
         commonjs,
@@ -165,21 +170,30 @@ fn fold_file(
         mut extracted,
     } = file;
     let reread = clashes(&index.registry, &extracted);
-    // The bytes parsed once already, so they parse again to the same tree,
-    // which lives only while the file is read again.
-    let tree = reread
-        .then(|| parsers.of(grammar)?.parse(&source, None))
-        .flatten();
-    if let Some(tree) = tree {
-        extracted = extract::extract(
-            tree.root_node(),
-            &source,
-            grammar,
-            &path,
-            &module_qn,
-            inputs.rules,
-            Names::over(&index.registry),
-        );
+    if reread {
+        // The bytes the pool parsed parse again to the same tree, which
+        // lives only while the file is read again. Bytes edited since, or
+        // gone, are read as they are now: the registry takes the names they
+        // make, the file's tables stay the first bytes', and the empty md5
+        // leaves its rows to pass 2.
+        let (source, again) = read_source(inputs.root, &path).unwrap_or_default();
+        if again != digest {
+            digest.clear();
+        }
+        if let Some(tree) = parsers
+            .of(grammar)
+            .and_then(|parser| parser.parse(&source, None))
+        {
+            extracted = extract::extract(
+                tree.root_node(),
+                &source,
+                grammar,
+                &path,
+                &module_qn,
+                inputs.rules,
+                Names::over(&index.registry),
+            );
+        }
     }
     let resolve = |request: &Request| &inputs.targets[&(module_qn.clone(), request.clone())];
     let imports = imports::build(&module_qn, &steps, resolve);

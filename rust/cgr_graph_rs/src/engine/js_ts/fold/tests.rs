@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 
 use super::{fold, Folded, Inputs};
 use crate::engine::ignore::IgnoreRules;
@@ -13,10 +14,10 @@ use crate::engine::js_ts::bases::{Other, Others};
 use crate::engine::js_ts::facts::Groups;
 use crate::engine::js_ts::imports::{Request, Target};
 use crate::engine::js_ts::tables::ExportKind;
-use crate::engine::js_ts::{index_lines, LiveTrees, WalkRules};
+use crate::engine::js_ts::{index_lines, Live, WalkRules};
 use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
 use crate::engine::tests::Scratch;
-use crate::engine::Engine;
+use crate::engine::{md5_bytes, Engine};
 use crate::trees::tests::rules;
 
 const PROJECT: &str = "proj";
@@ -103,6 +104,18 @@ pub(crate) fn folded_with(
     (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
     groups: Groups,
 ) -> (ProjectIndex, Vec<Folded>) {
+    folded_between(name, files, (held, others), groups, |_| {})
+}
+
+/// `folded_with`, with `between` done to the files' root once the pool read
+/// them and before the fold.
+fn folded_between(
+    name: &str,
+    files: &[(&str, &str)],
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    groups: Groups,
+    between: impl FnOnce(&Path),
+) -> (ProjectIndex, Vec<Folded>) {
     let scratch = Scratch::new(name);
     let naming = naming();
     let claims = claimed(&scratch, files);
@@ -136,9 +149,11 @@ pub(crate) fn folded_with(
             targets.insert(key, target(&file.module_qn, request));
         }
     }
+    between(&scratch.0);
     let others = Others::new(others);
     let missing = HashSet::new();
     let fold_inputs = Inputs {
+        root: &scratch.0,
         targets: &targets,
         held,
         others: &others,
@@ -195,6 +210,36 @@ fn a_name_an_earlier_file_took_makes_the_later_file_read_again() {
         index.registry.label("proj.foo.bar.baz@1"),
         Some(Label::Function)
     );
+}
+
+#[test]
+fn a_file_read_again_is_read_from_the_disk_and_falls_back_when_it_changed() {
+    // Both later files clash with an earlier one's names, so the fold reads
+    // them again. The one left alone is read as the pool read it, its md5
+    // kept; the one edited in between is read as it is now, and its md5 is
+    // none pass 2 took, so the run keeps pass 2's rows for it.
+    let unchanged = "export function r() {}\n";
+    let (_, files) = folded_between(
+        "fold-changed",
+        &[
+            ("foo.ts", "export class bar { baz() {} }\n"),
+            ("foo/bar.ts", "export function baz() {}\n"),
+            ("zed.ts", "export class q { r() {} }\n"),
+            ("zed/q.ts", unchanged),
+        ],
+        (Vec::new(), Vec::new()),
+        Groups::default(),
+        |root| fs::write(root.join("foo/bar.ts"), "export function qux() {}\n").unwrap(),
+    );
+
+    assert_eq!(
+        files.iter().map(|file| file.reread).collect::<Vec<_>>(),
+        [false, true, false, true]
+    );
+    assert_eq!(names(&files[1]), ["proj.foo.bar.qux"]);
+    assert_eq!(files[1].digest, "");
+    assert_eq!(names(&files[3]), ["proj.zed.q.r@1"]);
+    assert_eq!(files[3].digest, md5_bytes(unchanged.as_bytes()));
 }
 
 #[test]
@@ -376,17 +421,22 @@ fn the_functions_two_direct_exports_export_stay_their_modules_own() {
     assert_eq!(index.parents["proj.app.B"], ["proj.other.Current"]);
 }
 
-#[test]
-fn a_run_keeps_no_more_trees_alive_than_its_workers() {
-    const FILES: usize = 64;
-    const WORKERS: usize = 2;
-    let scratch = Scratch::new("fold-live-trees");
-    let sources: Vec<(String, String)> = (0..FILES)
+/// How many files the counted runs read, and on how many workers.
+const COUNTED_FILES: usize = 64;
+const COUNTED_WORKERS: usize = 2;
+
+/// What a run held while it read `COUNTED_FILES` files on
+/// `COUNTED_WORKERS` workers, and the length each file has.
+fn counted(name: &str) -> (Live, usize) {
+    let scratch = Scratch::new(name);
+    let sources: Vec<(String, String)> = (0..COUNTED_FILES)
         .map(|k| {
-            let source = format!("export class C{k} {{ m() {{}} }}\nexport function f{k}() {{}}\n");
+            let source =
+                format!("export class C{k:02} {{ m() {{}} }}\nexport function f{k:02}() {{}}\n");
             (format!("m{k}.ts"), source)
         })
         .collect();
+    let length = sources[0].1.len();
     let files: Vec<(&str, &str)> = sources
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_str()))
@@ -407,22 +457,47 @@ fn a_run_keeps_no_more_trees_alive_than_its_workers() {
         interface: None,
         groups: Default::default(),
     };
-    let live = LiveTrees::default();
+    let live = Live::default();
 
-    let prepared = Engine::always_pooled(WORKERS)
+    let prepared = Engine::always_pooled(COUNTED_WORKERS)
         .unwrap()
         .js_ts_prepare_counted(claims, &inputs, &walk, &live)
         .unwrap();
 
-    // Each file was parsed and read, and its tree dropped with it: a tree
-    // per worker at most was alive at once, and none is now.
-    assert_eq!(prepared.files.len(), FILES);
+    assert_eq!(prepared.files.len(), COUNTED_FILES);
     assert!(prepared
         .files
         .iter()
         .all(|file| file.extracted.rows.len() == 4));
-    assert!((1..=WORKERS).contains(&live.peak()), "{}", live.peak());
-    assert_eq!(live.live(), 0);
+    (live, length)
+}
+
+#[test]
+fn a_run_keeps_no_more_trees_alive_than_its_workers() {
+    let (live, _) = counted("fold-live-trees");
+
+    // Each file was parsed and read, and its tree dropped with it: a tree
+    // per worker at most was alive at once, and none is now.
+    assert!(
+        (1..=COUNTED_WORKERS).contains(&live.trees.peak()),
+        "{}",
+        live.trees.peak()
+    );
+    assert_eq!(live.trees.live(), 0);
+}
+
+#[test]
+fn a_run_holds_no_more_source_bytes_than_its_workers_read() {
+    let (live, length) = counted("fold-live-bytes");
+
+    // Each file's bytes were dropped once it was read: a file per worker
+    // at most was held at once, not the run's, and none is now.
+    let peak = live.bytes.peak();
+    assert!(
+        (length..=COUNTED_WORKERS * length).contains(&peak),
+        "{peak}"
+    );
+    assert_eq!(live.bytes.live(), 0);
 }
 
 #[test]

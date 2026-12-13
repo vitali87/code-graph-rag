@@ -248,67 +248,115 @@ impl Engine {
     }
 }
 
-/// One JS/TS file's bytes as read on the pool, before its module is named:
-/// the snapshot every parse of it reads, so a tree can be dropped once the
-/// file is read and made again from the same bytes.
-struct Source {
-    walk_index: usize,
-    path: String,
-    language: String,
-    grammar: Grammar,
-    digest: String,
-    source: Vec<u8>,
-}
-
-/// How many parsed trees are alive at once while a run's files are read,
-/// and the most there were. A tree is many times its source, so a run
-/// keeps a file's tree only while it reads the file, and at most one per
-/// worker is alive: every file's tree held until the fold is the whole
-/// project's at once, which Python bounds its AST cache to avoid (an OOM
-/// at 11.5 GB on microsoft/vscode, issue #2926).
+/// How much of something a run holds at once, and the most it held.
 #[derive(Default)]
-struct LiveTrees {
+struct Gauge {
     live: AtomicUsize,
     peak: AtomicUsize,
 }
 
-impl LiveTrees {
-    /// `source` parsed, counted while the tree lives.
-    fn parse<'c>(&'c self, parser: &mut Parser, source: &[u8]) -> Option<Counted<'c>> {
-        let tree = parser.parse(source, None)?;
-        let live = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+impl Gauge {
+    fn add(&self, amount: usize) {
+        let live = self.live.fetch_add(amount, Ordering::SeqCst) + amount;
         self.peak.fetch_max(live, Ordering::SeqCst);
-        Some(Counted { tree, count: self })
     }
 
-    /// The most trees that were alive at once.
+    fn sub(&self, amount: usize) {
+        self.live.fetch_sub(amount, Ordering::SeqCst);
+    }
+
+    /// The most that was held at once.
     #[cfg(test)]
     fn peak(&self) -> usize {
         self.peak.load(Ordering::SeqCst)
     }
 
-    /// How many trees are alive now.
+    /// How much is held now.
     #[cfg(test)]
     fn live(&self) -> usize {
         self.live.load(Ordering::SeqCst)
     }
 }
 
-/// A tree `LiveTrees` counts until it is dropped.
+/// What a run's files hold while they are read: their parsed trees and
+/// their source bytes, each counted while it lives. A tree is many times
+/// its source, so a run keeps a file's tree only while it reads the file,
+/// and at most one per worker is alive: every file's tree held until the
+/// fold is the whole project's at once, which Python bounds its AST cache
+/// to avoid (an OOM at 11.5 GB on microsoft/vscode, issue #2926). The
+/// bytes go with the tree: a sync hands the whole walk, so every file's
+/// bytes held until the fold would be the project's source at once, and
+/// the fold reads again from the disk the few files it parses twice.
+#[derive(Default)]
+struct Live {
+    trees: Gauge,
+    bytes: Gauge,
+}
+
+impl Live {
+    /// `source` parsed, counted while the tree lives.
+    fn parse<'c>(&'c self, parser: &mut Parser, source: &[u8]) -> Option<Counted<'c>> {
+        let tree = parser.parse(source, None)?;
+        self.trees.add(1);
+        Some(Counted { tree, count: self })
+    }
+
+    /// `source`, counted while it is held.
+    fn hold(&self, source: Vec<u8>) -> Held<'_> {
+        self.bytes.add(source.len());
+        Held {
+            source,
+            count: self,
+        }
+    }
+}
+
+/// A tree `Live` counts until it is dropped.
 struct Counted<'c> {
     tree: Tree,
-    count: &'c LiveTrees,
+    count: &'c Live,
 }
 
 impl Drop for Counted<'_> {
     fn drop(&mut self) {
-        self.count.live.fetch_sub(1, Ordering::SeqCst);
+        self.count.trees.sub(1);
     }
 }
 
-/// What the fold reads of one file besides its bytes, made from its tree,
-/// which is dropped once these are made.
+/// A file's source bytes `Live` counts until they are dropped.
+struct Held<'c> {
+    source: Vec<u8>,
+    count: &'c Live,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.count.bytes.sub(self.source.len());
+    }
+}
+
+/// A file's bytes read from the disk, with their md5, decoded as pass 2
+/// decodes them; None when it cannot be read.
+fn read_source(root: &Path, path: &str) -> Option<(Vec<u8>, String)> {
+    let read = read_head(&joined(root, path), usize::MAX)?;
+    let digest = md5_bytes(&read);
+    Some((wide_source(&read).unwrap_or(read), digest))
+}
+
+/// A JS/TS file a run claims: its place in the walk, its path from the
+/// root and its language's grammar.
+struct Claimed<'c> {
+    walk_index: usize,
+    path: &'c str,
+    language: &'c str,
+    grammar: Grammar,
+}
+
+/// What the fold reads of one file: the md5 of the bytes read and what was
+/// made from their tree, which is dropped, with the bytes, once these are
+/// made.
 struct ReadParts {
+    digest: String,
     steps: Vec<imports::Step>,
     exports: Vec<tables::ExportStatement>,
     commonjs: Option<Vec<tables::Published>>,
@@ -316,30 +364,35 @@ struct ReadParts {
     extracted: extract::Extracted,
 }
 
-/// A file parsed and read for the fold under its module's name; None for a
-/// parse that did not finish.
+/// A file read, parsed and read for the fold under its module's name; None
+/// for a file that cannot be read or a parse that did not finish.
 fn read_parts(
     parsers: &mut Parsers,
-    file: &Source,
+    root: &Path,
+    file: &Claimed<'_>,
     module_qn: &str,
     rules: &WalkRules<'_>,
-    live: &LiveTrees,
+    live: &Live,
 ) -> Option<ReadParts> {
-    let parsed = live.parse(parsers.of(file.grammar)?, &file.source)?;
+    let (source, digest) = read_source(root, file.path)?;
+    let held = live.hold(source);
+    let source = held.source.as_slice();
+    let parsed = live.parse(parsers.of(file.grammar)?, source)?;
     let root = parsed.tree.root_node();
-    let steps = imports::read(root, file.grammar, &file.source);
-    let (exports, symbols) = tables::read(root, &file.source);
-    let commonjs = commonjs::published(root, &file.source);
+    let steps = imports::read(root, file.grammar, source);
+    let (exports, symbols) = tables::read(root, source);
+    let commonjs = commonjs::published(root, source);
     let extracted = extract::extract(
         root,
-        &file.source,
+        source,
         file.grammar,
-        &file.path,
+        file.path,
         module_qn,
         rules,
         extract::Names::default(),
     );
     Some(ReadParts {
+        digest,
         steps,
         exports,
         commonjs,
@@ -361,9 +414,9 @@ impl Engine {
     /// Stage 4 for a run's JS/TS files, up to the fold: each of `claims`,
     /// `(walk index, path from the root, language)` for every file the run
     /// parses, named as the frame names modules (`merge`), each JS/TS one
-    /// read whole once on the pool, then parsed and extracted under its
-    /// module's name, its tree dropped once it is read. A JS/TS file that
-    /// cannot be read or parsed claims no module, as pass 2 registers
+    /// read whole on the pool, parsed and extracted under its module's
+    /// name, its tree and its bytes dropped once it is read. A JS/TS file
+    /// that cannot be read or parsed claims no module, as pass 2 registers
     /// nothing of it. An error where Python raises on a pattern pathspec
     /// refuses.
     pub fn js_ts_prepare(
@@ -372,7 +425,7 @@ impl Engine {
         inputs: &NamingInputs<'_>,
         rules: &WalkRules<'_>,
     ) -> Result<Prepared, PatternError> {
-        self.js_ts_prepare_counted(claims, inputs, rules, &LiveTrees::default())
+        self.js_ts_prepare_counted(claims, inputs, rules, &Live::default())
     }
 
     fn js_ts_prepare_counted(
@@ -380,40 +433,26 @@ impl Engine {
         claims: Vec<(usize, String, String)>,
         inputs: &NamingInputs<'_>,
         rules: &WalkRules<'_>,
-        live: &LiveTrees,
+        live: &Live,
     ) -> Result<Prepared, PatternError> {
         let root = inputs.root;
-        let family: Vec<&(usize, String, String)> = claims
+        let family: Vec<Claimed<'_>> = claims
             .iter()
-            .filter(|(_, _, language)| Grammar::of(language).is_some())
-            .collect();
-        let read: Vec<Option<Source>> = self.map_ordered(&family, |claim| {
-            let (walk_index, path, language) = claim;
-            let grammar = Grammar::of(language)?;
-            let read = read_head(&joined(root, path), usize::MAX)?;
-            let digest = md5_bytes(&read);
-            let source = wide_source(&read).unwrap_or(read);
-            Some(Source {
-                walk_index: *walk_index,
-                path: path.clone(),
-                language: language.clone(),
-                grammar,
-                digest,
-                source,
+            .filter_map(|(walk_index, path, language)| {
+                Some(Claimed {
+                    walk_index: *walk_index,
+                    path,
+                    language,
+                    grammar: Grammar::of(language)?,
+                })
             })
-        });
-        let mut failed: HashSet<String> = family
-            .iter()
-            .zip(&read)
-            .filter(|(_, file)| file.is_none())
-            .map(|(claim, _)| claim.1.clone())
             .collect();
-        let mut sources: Vec<Source> = read.into_iter().flatten().collect();
+        let mut failed: HashSet<&str> = HashSet::new();
         loop {
             let summaries = claims
                 .iter()
                 .filter(|(_, path, language)| {
-                    Grammar::of(language).is_none() || !failed.contains(path)
+                    Grammar::of(language).is_none() || !failed.contains(path.as_str())
                 })
                 .map(|(walk_index, path, language)| {
                     FileSummary::new(*walk_index, path.clone(), language.clone())
@@ -425,30 +464,26 @@ impl Engine {
                 .iter()
                 .map(|(qn, module)| (module.path.as_str(), qn.as_str()))
                 .collect();
-            let named: Vec<(&Source, &str)> = sources
+            let named: Vec<(&Claimed<'_>, &str)> = family
                 .iter()
-                .filter_map(|file| Some((file, *module_of.get(file.path.as_str())?)))
+                .filter_map(|file| Some((file, *module_of.get(file.path)?)))
                 .collect();
             let parts: Vec<Option<ReadParts>> =
                 self.map_init_ordered(&named, Parsers::default, |parsers, (file, module_qn)| {
-                    read_parts(parsers, file, module_qn, rules, live)
+                    read_parts(parsers, root, file, module_qn, rules, live)
                 });
-            let unparsed: Vec<String> = named
+            let unread: Vec<&str> = named
                 .iter()
                 .zip(&parts)
                 .filter(|(_, parts)| parts.is_none())
-                .map(|((file, _), _)| file.path.clone())
+                .map(|((file, _), _)| file.path)
                 .collect();
-            if unparsed.is_empty() {
-                let named: HashMap<usize, String> = named
-                    .iter()
-                    .map(|(file, module_qn)| (file.walk_index, (*module_qn).to_owned()))
-                    .collect();
-                let files = assembled(sources, &named, parts);
+            if unread.is_empty() {
+                let files = assembled(&named, parts);
                 let unreadable = family
                     .iter()
-                    .filter(|claim| failed.contains(&claim.1))
-                    .map(|claim| claim.1.clone())
+                    .filter(|file| failed.contains(file.path))
+                    .map(|file| file.path.to_owned())
                     .collect();
                 return Ok(Prepared {
                     index,
@@ -456,40 +491,35 @@ impl Engine {
                     unreadable,
                 });
             }
-            // A parse that did not finish claims no module: the modules are
-            // named again without its file, as if it could not be read.
-            failed.extend(unparsed);
-            sources.retain(|file| !failed.contains(&file.path));
+            // A file that cannot be read, or whose parse did not finish,
+            // claims no module: the modules are named again without it, and
+            // the files read again under their names.
+            failed.extend(unread);
         }
     }
 }
 
-/// Each named file's bytes with what was read of it, in walk order.
-fn assembled(
-    sources: Vec<Source>,
-    named: &HashMap<usize, String>,
-    parts: Vec<Option<ReadParts>>,
-) -> Vec<fold::Read> {
-    let mut parts = parts.into_iter().flatten();
-    sources
-        .into_iter()
-        .filter_map(|file| {
-            let module_qn = named.get(&file.walk_index)?.clone();
+/// Each named file with what was read of it, in walk order.
+fn assembled(named: &[(&Claimed<'_>, &str)], parts: Vec<Option<ReadParts>>) -> Vec<fold::Read> {
+    named
+        .iter()
+        .zip(parts)
+        .filter_map(|((file, module_qn), parts)| {
             let ReadParts {
+                digest,
                 steps,
                 exports,
                 commonjs,
                 symbols,
                 extracted,
-            } = parts.next()?;
+            } = parts?;
             Some(fold::Read {
                 walk_index: file.walk_index,
-                path: file.path,
-                language: file.language,
+                path: file.path.to_owned(),
+                language: file.language.to_owned(),
                 grammar: file.grammar,
-                module_qn,
-                digest: file.digest,
-                source: file.source,
+                module_qn: (*module_qn).to_owned(),
+                digest,
                 steps,
                 exports,
                 commonjs,

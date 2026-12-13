@@ -325,27 +325,57 @@ pub struct Published {
     pub imported: bool,
 }
 
-/// The import pass's map as it stood once the steps before `start` were
-/// taken: what an unresolved re-export's names were bound to then.
-fn mapping_before<'r>(
-    module_qn: &str,
-    steps: &[Step],
+/// The import pass's map as it stood before each re-export whose source
+/// resolves to nothing, filled one step at a time as the statements come
+/// in order: building it again from the first step for each such
+/// statement costs a module of many the square of their number.
+struct MapBefore<'s, 'm> {
+    module_qn: &'m str,
+    steps: &'s [Step],
+    taken: usize,
     start: (usize, usize),
-    resolve: &impl Fn(&Request) -> &'r Target,
-) -> Vec<(String, String)> {
-    let taken = steps
-        .iter()
-        .take_while(|step| {
+    builder: imports::Builder<'m>,
+}
+
+impl<'s, 'm> MapBefore<'s, 'm> {
+    fn new(module_qn: &'m str, steps: &'s [Step]) -> MapBefore<'s, 'm> {
+        MapBefore {
+            module_qn,
+            steps,
+            taken: 0,
+            start: (0, 0),
+            builder: imports::Builder::new(module_qn),
+        }
+    }
+
+    /// The map once the steps before `start` were taken: the leading
+    /// imports, requires and re-exports that start no later.
+    fn at<'r>(
+        &mut self,
+        start: (usize, usize),
+        resolve: &impl Fn(&Request) -> &'r Target,
+    ) -> &imports::Builder<'m> {
+        if start < self.start {
+            // A statement before the last one read: the map it saw has
+            // fewer steps than this one holds.
+            *self = MapBefore::new(self.module_qn, self.steps);
+        }
+        self.start = start;
+        while let Some(step) = self.steps.get(self.taken) {
             let site = match step {
                 Step::Import { site, .. }
                 | Step::Require { site, .. }
                 | Step::Reexport { site, .. } => site,
-                _ => return false,
+                _ => break,
             };
-            (site.0, site.1) <= start
-        })
-        .count();
-    imports::build(module_qn, &steps[..taken], resolve).mapping
+            if (site.0, site.1) > start {
+                break;
+            }
+            self.builder.take(step, step.request().map(resolve));
+            self.taken += 1;
+        }
+        &self.builder
+    }
 }
 
 /// The module's export table from its export statements, its imports
@@ -362,6 +392,7 @@ pub fn export_table<'r>(
 ) -> Exports {
     let own = |name: &str| format!("{module_qn}{DOT}{name}");
     let mut table = Table::default();
+    let mut before = MapBefore::new(module_qn, steps);
     for statement in statements {
         let source_module = statement
             .request
@@ -377,7 +408,7 @@ pub fn export_table<'r>(
             table.set(namespace, export);
         }
         for (name, export) in
-            statement_exports(module_qn, steps, statement, source_module, &resolve)
+            statement_exports(module_qn, statement, source_module, &mut before, &resolve)
         {
             table.set(&name, export);
         }
@@ -419,9 +450,9 @@ pub fn export_table<'r>(
 /// before the statement.
 fn statement_exports<'r>(
     module_qn: &str,
-    steps: &[Step],
     statement: &ExportStatement,
     source_module: Option<&str>,
+    before: &mut MapBefore<'_, '_>,
     resolve: &impl Fn(&Request) -> &'r Target,
 ) -> Exports {
     let own = |name: &str| format!("{module_qn}{DOT}{name}");
@@ -435,7 +466,7 @@ fn statement_exports<'r>(
     }
     let reexported = statement
         .reexport
-        .then(|| reexport_targets(module_qn, steps, statement, source_module, resolve));
+        .then(|| reexport_targets(statement, source_module, before, resolve));
     for (local, name) in &statement.specifiers {
         let export = match &reexported {
             None => Export {
@@ -465,20 +496,22 @@ fn statement_exports<'r>(
 }
 
 /// Each name a re-export statement publishes with its target, read once
-/// for the statement: a search of its specifiers or the earlier map per
-/// name costs a statement of many names the square of their number.
+/// for the statement: a search of its specifiers per name costs a
+/// statement of many names the square of their number.
 fn reexport_targets<'r>(
-    module_qn: &str,
-    steps: &[Step],
     statement: &ExportStatement,
     source_module: Option<&str>,
+    before: &mut MapBefore<'_, '_>,
     resolve: &impl Fn(&Request) -> &'r Target,
 ) -> HashMap<String, String> {
     let mut targets = HashMap::new();
     let Some(source) = source_module else {
-        // The first binding of each name the map held before the statement.
-        for (bound, target) in mapping_before(module_qn, steps, statement.start, resolve) {
-            targets.entry(bound).or_insert(target);
+        // What the map bound each exported name to before the statement.
+        let map = before.at(statement.start, resolve);
+        for (_, exported) in &statement.specifiers {
+            if let Some(target) = map.bound(exported) {
+                targets.insert(exported.clone(), target.clone());
+            }
         }
         return targets;
     };

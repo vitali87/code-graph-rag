@@ -860,6 +860,72 @@ fn each_of_many_classes_reads_only_the_captures_in_its_body() {
 }
 
 #[test]
+fn the_overloads_of_many_namespaces_are_folded_block_by_block_in_one_pass() {
+    // A generated declaration file: each namespace's second signature
+    // folds into its first, and no namespace's into another's.
+    let source: String = (0..MANY)
+        .map(|k| format!("namespace N{k} {{\n  function f(): void;\n  function f(): void;\n}}\n"))
+        .collect();
+    let tree = parse(Grammar::TypeScript, &source);
+    let captures = Captures::of(tree.root_node(), Grammar::TypeScript);
+
+    let folded = timed(|| props::overloads::folded(&captures.functions, source.as_bytes()));
+
+    let mut rows: Vec<usize> = captures
+        .functions
+        .iter()
+        .filter(|node| folded.contains(&node.start_byte()))
+        .map(|node| node.start_position().row)
+        .collect();
+    rows.sort_unstable();
+    let second_signatures: Vec<usize> = (0..MANY).map(|k| 4 * k + 2).collect();
+    assert_eq!(rows, second_signatures);
+}
+
+#[test]
+fn many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass() {
+    // At the project's root `..` names no module the project holds, so each
+    // statement publishes what the map bound its name to just before it:
+    // the import above it, not the one below.
+    let source: String = (0..MANY)
+        .map(|k| {
+            let statement = format!("export {{ x as e{k} }} from '..';\n");
+            if k % 1000 == 0 {
+                format!("import {{ e{k} }} from './a';\n{statement}import {{ e{k} }} from './b';\n")
+            } else {
+                statement
+            }
+        })
+        .collect();
+    let tree = parse(Grammar::TypeScript, &source);
+    let steps = imports::read(tree.root_node(), Grammar::TypeScript, source.as_bytes());
+    let (statements, _) = tables::read(tree.root_node(), source.as_bytes());
+    let target = |module_qn: &str| imports::Target {
+        module_qn: module_qn.to_owned(),
+        is_package: false,
+        unresolved: false,
+    };
+    let (above, below, nothing) = (target("proj.a"), target("proj.b"), target(""));
+    let resolve = |request: &imports::Request| match request.specifier.as_str() {
+        "./a" => &above,
+        "./b" => &below,
+        _ => &nothing,
+    };
+
+    let table = timed(|| tables::export_table(MODULE_QN, &steps, &statements, None, &[], resolve));
+
+    let published: Vec<(String, String)> = table
+        .into_iter()
+        .map(|(name, export)| (name, export.target))
+        .collect();
+    let imported_above: Vec<(String, String)> = (0..MANY)
+        .step_by(1000)
+        .map(|k| (format!("e{k}"), format!("proj.a.e{k}")))
+        .collect();
+    assert_eq!(published, imported_above);
+}
+
+#[test]
 fn many_direct_exports_find_their_rows_in_one_pass() {
     let mut rows: Vec<NodeRow> = (0..MANY)
         .map(|k| NodeRow::new("Function", &format!("{MODULE_QN}.f{k}"), Properties::new()))

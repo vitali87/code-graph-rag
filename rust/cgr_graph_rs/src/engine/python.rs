@@ -976,6 +976,7 @@ impl PyEngine {
         let elements = elements.unwrap_or_default();
         let (index, files, text, rows) = py.detach(|| {
             let fold_inputs = js_ts_fold::Inputs {
+                root: &root,
                 targets: &targets,
                 held,
                 others: &others,
