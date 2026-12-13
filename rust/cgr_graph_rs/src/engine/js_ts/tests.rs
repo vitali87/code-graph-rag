@@ -883,10 +883,11 @@ fn the_overloads_of_many_namespaces_are_folded_block_by_block_in_one_pass() {
 }
 
 #[test]
-fn many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass() {
-    // At the project's root `..` names no module the project holds, so each
-    // statement publishes what the map bound its name to just before it:
-    // the import above it, not the one below.
+fn many_re_exports_of_nothing_publish_none_of_the_module_s_imports() {
+    // At the project's root `..` names no module the project holds. A
+    // re-export passes on its source's export and binds no local name, so
+    // one from no module publishes nothing, whatever the module imported
+    // under the name before or after it (#4006).
     let source: String = (0..MANY)
         .map(|k| {
             let statement = format!("export {{ x as e{k} }} from '..';\n");
@@ -911,18 +912,34 @@ fn many_re_exports_of_nothing_read_the_map_each_saw_in_one_pass() {
         "./b" => &below,
         _ => &nothing,
     };
+    let mapping = imports::build(MODULE_QN, &steps, resolve).mapping;
+    assert_eq!(mapping.len(), MANY / 1000);
 
-    let table = timed(|| tables::export_table(MODULE_QN, &steps, &statements, None, &[], resolve));
+    let table = timed(|| tables::export_table(MODULE_QN, &statements, None, &mapping, resolve));
 
-    let published: Vec<(String, String)> = table
-        .into_iter()
-        .map(|(name, export)| (name, export.target))
-        .collect();
-    let imported_above: Vec<(String, String)> = (0..MANY)
-        .step_by(1000)
-        .map(|k| (format!("e{k}"), format!("proj.a.e{k}")))
-        .collect();
-    assert_eq!(published, imported_above);
+    assert_eq!(table, Vec::new());
+}
+
+#[test]
+fn a_re_export_from_no_module_publishes_only_the_module_s_own_exports() {
+    use tables::ExportKind::Local;
+    // The barrel imports `B` as `A` for its own use, then re-exports the `A`
+    // of a source that names no module: its table holds its own function
+    // alone, not the import its map binds `A` to (#4006).
+    for source in ["..", ""] {
+        let barrel = format!(
+            "import {{ B as A }} from './a';\nexport {{ A }} from '{source}';\n\n\
+             export function own(): number {{\n  return A();\n}}\n"
+        );
+
+        let table = export_table(&barrel);
+
+        assert_eq!(
+            exports(&table),
+            [("own", "proj.m.own", Local)],
+            "{source:?}"
+        );
+    }
 }
 
 #[test]
@@ -1036,7 +1053,6 @@ fn export_table_of(grammar: Grammar, source: &str) -> tables::Exports {
     timed(|| {
         tables::export_table(
             MODULE_QN,
-            &read,
             &statements,
             commonjs.as_deref(),
             &mapping,
@@ -1103,24 +1119,20 @@ fn a_module_of_many_exported_declarations_fills_its_table_in_one_pass() {
 #[test]
 fn a_re_export_of_many_names_reads_its_specifiers_once() {
     let names: String = (0..MANY).map(|k| format!("{}, ", generated(k))).collect();
-    // Resolved, each name is the source's; resolved to nothing, each is
-    // what an earlier import bound it to.
-    for (source, target) in [
-        (format!("export {{ {names}}} from './api';\n"), "proj.api"),
-        (
-            format!("import {{ {names}}} from './lib';\nexport {{ {names}}} from 'nowhere';\n"),
-            "proj.lib",
-        ),
-    ] {
-        let table = export_table(&source);
+    // Resolved, each name is the source's; resolved to nothing, none is
+    // published, though an earlier import bound each.
+    let resolved = export_table(&format!("export {{ {names}}} from './api';\n"));
+    let nowhere = export_table(&format!(
+        "import {{ {names}}} from './lib';\nexport {{ {names}}} from 'nowhere';\n"
+    ));
 
-        assert_eq!(table.len(), MANY);
-        assert!(table.iter().enumerate().all(|(k, (name, export))| {
-            *name == generated(k)
-                && export.target == format!("{target}.{name}")
-                && export.kind == tables::ExportKind::Reexport
-        }));
-    }
+    assert_eq!(resolved.len(), MANY);
+    assert!(resolved.iter().enumerate().all(|(k, (name, export))| {
+        *name == generated(k)
+            && export.target == format!("proj.api.{name}")
+            && export.kind == tables::ExportKind::Reexport
+    }));
+    assert_eq!(nowhere, Vec::new());
 }
 
 #[test]

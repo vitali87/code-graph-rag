@@ -582,10 +582,11 @@ fn the_index_text_is_the_header_then_every_line_sorted() {
 }
 
 #[test]
-fn a_re_export_of_nothing_publishes_what_the_name_was_imported_as() {
-    // The source resolves to nothing, so the map is as the statements
-    // before left it, and the export is the earlier import's.
-    let (_, files) = folded(
+fn a_re_export_of_nothing_publishes_none_of_its_names() {
+    // The source resolves to nothing, and a re-export passes on only its
+    // source's exports: the module's own import of `a`, which the map holds,
+    // is not one of its exports (#4006).
+    let (index, files) = folded(
         "fold-unresolved",
         &[
             (
@@ -598,12 +599,11 @@ fn a_re_export_of_nothing_publishes_what_the_name_was_imported_as() {
         Vec::new(),
     );
 
-    let exports: Vec<(&str, &str, ExportKind)> = files[0]
-        .exports
-        .iter()
-        .map(|(name, export)| (name.as_str(), export.target.as_str(), export.kind))
-        .collect();
-    assert_eq!(exports, [("a", "proj.n.a", ExportKind::Reexport)]);
+    assert_eq!(files[0].exports, Vec::new());
+    assert_eq!(
+        index.imports.get("proj.m"),
+        Some(&vec![("a".to_owned(), "proj.n.a".to_owned())])
+    );
 }
 
 /// Barrels of `LAYERS` layers of two converging `export *` paths, the last

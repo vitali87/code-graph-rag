@@ -411,6 +411,21 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
             "class C extends cjs.Base {}\n"
         ),
     },
+    # A re-export passes on its source's export and binds no local name: one
+    # whose source names no module exports nothing, not the barrel's own
+    # import of the name, a consumer's or a class's base included (#4006).
+    "reexport_from_no_module": {
+        "lib/a.ts": "export class B {}\nexport function C() {}\n",
+        "barrel.ts": (
+            "import { B as A, C } from './lib/a';\n"
+            "export { A } from '..';\nexport { C as D, A as E } from '';\n"
+            "export { A as F } from './lib/a';\nexport function own() {}\n"
+        ),
+        "app.ts": (
+            "import { A, D, F } from './barrel';\nimport * as b from './barrel';\n"
+            "class X extends A {}\nclass Y extends b.E {}\nclass Z extends F {}\n"
+        ),
+    },
     "symbols": {
         "k.ts": (
             "export const kA = Symbol('a');\nconst table = { kB: Symbol.for('b') };\n"

@@ -682,16 +682,15 @@ pub fn build<'r>(
     builder.finish()
 }
 
-/// The module's tables as the imports pass fills them, one step at a time,
-/// so that what the map holds at any step can be read on the way.
-pub struct Builder<'m> {
+/// The module's tables as the imports pass fills them, one step at a time.
+struct Builder<'m> {
     module_qn: &'m str,
     tables: Tables,
     deferred: HashSet<String>,
 }
 
 impl<'m> Builder<'m> {
-    pub fn new(module_qn: &'m str) -> Builder<'m> {
+    fn new(module_qn: &'m str) -> Builder<'m> {
         Builder {
             module_qn,
             tables: Tables {
@@ -709,13 +708,8 @@ impl<'m> Builder<'m> {
         }
     }
 
-    /// What the map binds `local` to now.
-    pub fn bound(&self, local: &str) -> Option<&String> {
-        self.tables.get(local)
-    }
-
     /// The next step taken, its request resolved to `target`.
-    pub fn take(&mut self, step: &Step, target: Option<&Target>) {
+    fn take(&mut self, step: &Step, target: Option<&Target>) {
         let tables = &mut self.tables;
         if let (Some(request), Some(target)) = (step.request(), target) {
             if target.unresolved && !matches!(step, Step::Missing { .. }) {
@@ -792,7 +786,7 @@ impl<'m> Builder<'m> {
     }
 
     /// The tables once every step is taken.
-    pub fn finish(self) -> Imports {
+    fn finish(self) -> Imports {
         let tables = self.tables;
         Imports {
             mapping: tables.mapping,
