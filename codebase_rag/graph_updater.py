@@ -23,6 +23,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import NamedTuple, Self, cast
@@ -197,8 +198,8 @@ from .types_defs import (
     IndexEngineSelection,
     JsonValue,
     JsProjectIndex,
-    JsTsClaim,
     JsTsDefinitionFile,
+    JsTsIndexParts,
     LanguageQueries,
     NodeType,
     PendingExpansionCall,
@@ -2249,9 +2250,13 @@ class GraphUpdater:
         self._go_engine_calls: engine_frame.GoIndexHandle | None = None
         # What the Rust engine read of the run's JS/TS files at stage 6, under
         # a preview that puts the family on Rust (js_ts_engine.py, phase 4's
-        # step 4a): kept beside pass 2's own registrations, which it writes
-        # nothing in place of yet. None on any other run.
+        # step 4a), and the index its fold made of them: kept beside pass 2's
+        # own registrations, which it writes nothing in place of yet. None on
+        # any other run. The walk the fold names the run's modules by is set
+        # by pass 2 (by the re-ingest, from the walk) and taken at stage 6.
         self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
+        self.js_ts_engine_index: JsTsIndexParts | None = None
+        self._js_ts_engine_walk: list[tuple[Path, str]] | None = None
         # The files a stage after the re-parse could not read again, this run
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
@@ -3252,19 +3257,20 @@ class GraphUpdater:
         if typed:
             logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
 
-    def _hand_back_go_index(self) -> None:
-        """Take the Rust engine's Go index in place of what pass 2 and the
-        receiver methods registered for Go, on a run that read its files for
-        it (go_engine.py); on any other, nothing."""
-        files, self._go_engine_files = self._go_engine_files, None
-        if files is None:
-            return
-        # A notebook claims a module only when pass 2 parsed it as Python, as
-        # `_compare_module_plan` builds its claims: one of another language
-        # registers none (#3944 review). One a sync or a re-ingest leaves
-        # alone keeps the claim its last parse made: the run seeds its module
-        # from the graph (`_seed_module_qns_from_graph`), which holds one only
-        # for a notebook read as Python (PR #3959 review).
+    def _engine_claims(
+        self, files: list[tuple[Path, str]]
+    ) -> list[engine_frame.ModuleClaim]:
+        """The module claims of a run's walk `files`, as the Rust engine
+        names the run's modules: each file of the tree-sitter tier with its
+        language, by its place in the walk.
+
+        A notebook claims a module only when pass 2 parsed it as Python, as
+        `_compare_module_plan` builds its claims: one of another language
+        registers none (#3944 review). One a sync or a re-ingest leaves alone
+        keeps the claim its last parse made: the run seeds its module from
+        the graph (`_seed_module_qns_from_graph`), which holds one only for a
+        notebook read as Python (PR #3959 review).
+        """
         notebooks = {
             path for path, _language in self._parsed_files if is_notebook_path(path)
         }
@@ -3288,6 +3294,16 @@ class GraphUpdater:
                             index, key, cs.SupportedLanguage.PYTHON
                         )
                     )
+        return claims
+
+    def _hand_back_go_index(self) -> None:
+        """Take the Rust engine's Go index in place of what pass 2 and the
+        receiver methods registered for Go, on a run that read its files for
+        it (go_engine.py); on any other, nothing."""
+        files, self._go_engine_files = self._go_engine_files, None
+        if files is None:
+            return
+        claims = self._engine_claims(files)
         imports = self.factory.import_processor
         into = self._go_registries()
         # The files whose rows the engine writes in pass 2's place.
@@ -3322,35 +3338,45 @@ class GraphUpdater:
                 sorted({*parts.unreadable, *self._reparsed_file_keys})
             )
 
+    def _js_ts_on_the_engine(self) -> bool:
+        """Whether a run or a re-ingest reads and folds its JS/TS files on the
+        Rust engine (js_ts_engine.py): the family on Rust, which only a
+        preview makes, on any run but a single file's, whose walk holds its
+        target alone."""
+        return cs.JS_TS_LANGUAGES <= self.rust_languages and self._single_file is None
+
     def _read_js_ts_on_the_engine(self) -> None:
         """Under a preview that puts JavaScript, TypeScript and TSX on Rust,
-        have the engine read every JS/TS file pass 2 parsed this run, under
-        the module names pass 2 gave them, and keep what it extracted
-        (`js_ts_engine_files`); nothing is written from it yet
-        (js_ts_engine.py). On any other run, and on a single file's, whose
-        walk holds its target alone, nothing."""
+        have the engine read every JS/TS file of the run's walk and fold them
+        into its own index, its modules named by the walk's claims, around
+        the names other languages hold in the run's registry, and keep both
+        (`js_ts_engine_files`, `js_ts_engine_index`); nothing is written from
+        them yet (js_ts_engine.py). On any other run, nothing."""
+        files, self._js_ts_engine_walk = self._js_ts_engine_walk, None
         self.js_ts_engine_files = None
-        if (
-            not cs.JS_TS_LANGUAGES <= self.rust_languages
-            or self._single_file is not None
-        ):
+        self.js_ts_engine_index = None
+        if files is None or not self._js_ts_on_the_engine():
             return
-        modules = {
-            path: module_qn
-            for module_qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
-        }
-        claims = [
-            JsTsClaim(
-                cached_relative_path(path, self.repo_path).as_posix(),
-                language,
-                modules[path],
-            )
-            for path, language in self._parsed_files
-            if language in cs.JS_TS_LANGUAGES and path in modules
-        ]
-        self.js_ts_engine_files = js_ts_engine.js_ts_read(
-            self.repo_path, claims, self.factory.import_processor
+        modules = self.factory.definition_processor.module_qn_to_file_path
+        walk_indices = {path: index for index, (path, _key) in enumerate(files)}
+        parts = js_ts_engine.js_ts_index(
+            self.repo_path,
+            self.project_name,
+            self._engine_claims(files),
+            self.exclude_paths,
+            self.unignore_paths,
+            js_ts_engine.held_names(self.function_registry, modules),
+            self.factory.import_processor,
+            partial(
+                js_ts_engine.other_bases,
+                self.function_registry,
+                self.simple_name_lookup,
+                modules,
+                walk_indices,
+            ),
         )
+        self.js_ts_engine_index = parts
+        self.js_ts_engine_files = [folded.file for folded in parts.files]
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:
@@ -4096,6 +4122,7 @@ class GraphUpdater:
         # a reused updater's previous one.
         self.committed = False
         self._go_engine_files = None
+        self._js_ts_engine_walk = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
@@ -9898,6 +9925,9 @@ class GraphUpdater:
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
         self._go_engine_files = eligible_files if self._go_on_the_engine() else None
+        self._js_ts_engine_walk = (
+            eligible_files if self._js_ts_on_the_engine() else None
+        )
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -12994,6 +13024,7 @@ class GraphUpdater:
         # As at the start of run(): a reused updater must not hand this call
         # an index an earlier one read and did not get to use.
         self._go_engine_files = None
+        self._js_ts_engine_walk = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
@@ -13112,6 +13143,7 @@ class GraphUpdater:
         # of every walked Go file at stage 6, its link, and its calls of the
         # re-parsed ones (go_engine.py).
         self._go_engine_files = walked
+        self._js_ts_engine_walk = walked if self._js_ts_on_the_engine() else None
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving
         # the structure updates `structural_elements` and emits the container

@@ -30,9 +30,22 @@ The imports pass is held too: the engine reads each import statement, each
 and each CommonJS destructuring, hands their specifiers to Python's import
 processor to resolve, and builds the module's tables from the answers; each
 is compared with what `parse_imports` and `_ingest_missing_import_patterns`
-left. A parent the module's imports bind is held to what the class pass
-resolved it to; any other is the registry's as the walk stood, which the
-fold resolves.
+left. Each class's bases are held to what the class pass named them.
+
+The repository is indexed under the preview, so the engine reads every file
+through its fold (`js_ts_engine.js_ts_index`), beside pass 2: the module
+names are the frame's claims', each file's definitions are registered in the
+project's registry in walk order, and the bases the imports do not bind are
+named against that registry as the walk stood. The fold's names and tables
+are held to Python's registries key for key, and the project index
+hand-off's JS/TS sections it writes to the `index.txt` Python's run wrote,
+byte for byte (`_fold_differences`, `_index_differences`): every definition
+with its label, every simple name, every class's parents once stage 6 named
+its bases again, every import map, export table, Symbol constant, workspace
+package import and folded overload. Repositories beside other languages'
+files (`FOLD_CORNERS`) hold names other languages take under a JS/TS
+module's name, bases declared in another language, and clashes across
+files that make the fold read a file again over the project's registry.
 """
 
 from __future__ import annotations
@@ -41,9 +54,11 @@ import ast
 import codecs
 import hashlib
 import inspect
+import json
 import random
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -52,23 +67,29 @@ from tree_sitter import Language, Node
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, index_engine, js_ts_engine, parser_loader
+from codebase_rag.canonical_graph import canonical_json
 from codebase_rag.constants import ast_js
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.handoff import module_language
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.language_spec import LANGUAGE_SPECS
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.class_ingest import parent_extraction, relationships
+from codebase_rag.parsers.class_ingest.base_targets import base_target_kinds
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.import_processor import ImportProcessor
+from codebase_rag.parsers.js_ts.reexports import JsExport, JsNamespaceExport
 from codebase_rag.tests.js_ts_engine_corpus import (
     generated_definition_sources,
     written_snippets,
 )
+from codebase_rag.tests.test_handoff_js_sections import JS_SECTION_FIXTURES
 from codebase_rag.types_defs import (
     JsTsClaim,
     JsTsClassParents,
     JsTsDefinitionFile,
     JsTsImports,
+    JsTsIndexParts,
     JsTsParentRef,
     LanguageQueries,
     PropertyDict,
@@ -80,6 +101,9 @@ from evals.cgr_graph import _StatefulIngestor
 L = cs.SupportedLanguage
 _PROJECT = "demo"
 _SHOWN = 20
+_INDEX = "index.txt"
+# Every language of the family on Rust, which the preview allows.
+_SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 _SEED = 4074
 _GENERATED = 400
 # What a key Python leaves off reads as, so a missing key differs from None.
@@ -255,6 +279,90 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
         ),
     },
 }
+
+
+# The fold's corners, each a repository of its own: clashes across files,
+# TypeScript's twins across files, names and bases another language holds,
+# bases followed through barrels, and the project index hand-off's fixtures
+# (a barrel with `export *`, a CommonJS module, a workspace import, a
+# tsconfig alias), with TypeScript's overloads.
+FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
+    "clash_across_files": {
+        "foo.ts": "export class bar { baz() {} }\nexport function f() {}\n",
+        "foo/bar.ts": "export function baz() {}\nexport const f = () => 1;\n",
+        "x.ts": "export class y { z() {} }\n",
+        "x/y.ts": (
+            "export const z = () => 1;\nexport default z;\nexport function w() {}\n"
+        ),
+    },
+    "twins_across_files": {
+        "foo.ts": (
+            "export namespace bar { export function X() {} export class Y {} }\n"
+        ),
+        "foo/bar.ts": (
+            "export interface X { a: number }\nexport interface Y extends Z {}\n"
+            "export class X2 {}\nclass Y {}\n"
+        ),
+        "zz.ts": "export interface Z {}\n",
+    },
+    "held_by_python": {
+        "util.py": "class x:\n    def f(self):\n        pass\n    class I:\n        pass\n",
+        "util/x.ts": (
+            "export function f() {}\nexport interface I {}\nexport class C extends I {}\n"
+        ),
+    },
+    "held_by_csharp": {
+        "Core.cs": (
+            "namespace Util {\n    public class Helper {\n        public void Run() {}\n"
+            "    }\n}\n"
+        ),
+        "Core/Util.ts": (
+            "export function Helper() {}\nexport interface Helper2 {}\n"
+            "class K extends Helper {}\n"
+        ),
+    },
+    "bases_in_other_languages": {
+        "base.py": "class Base:\n    pass\n\nclass Shape:\n    pass\n",
+        "app.ts": "class A extends Base {}\nclass B extends Shape implements Base {}\n",
+        "zapp.ts": (
+            "class Z extends Base {}\nclass W extends Missing {}\nclass E extends Error {}\n"
+        ),
+    },
+    "bases_through_barrels": {
+        "lib/index.ts": (
+            "export * from './a';\nexport { Animal as AnimalBase } from './b';\n"
+            "export * as ns from './b';\n"
+        ),
+        "lib/a.ts": "export class Thing {}\nclass Private {}\n",
+        "lib/b.ts": "export class Animal {}\n",
+        "app.ts": (
+            "import { Thing, AnimalBase, ns } from './lib';\n"
+            "import * as lib from './lib';\nclass A extends Thing {}\n"
+            "class B extends AnimalBase {}\nclass C extends ns.Animal {}\n"
+            "class D extends lib.Thing {}\nclass E extends lib.Private {}\n"
+        ),
+    },
+    "symbols": {
+        "k.ts": (
+            "export const kA = Symbol('a');\nconst table = { kB: Symbol.for('b') };\n"
+            "class C {\n  static kC = Symbol('c');\n  [kA]() {}\n}\n"
+            "function f() {\n  const local = Symbol('x');\n}\n"
+        ),
+        "k.js": "class D {\n  kD = Symbol('d');\n}\nlet kE = Symbol, kF = Symbol();\n",
+    },
+    "overloads": {
+        "a.ts": (
+            "export function f(a: string): void;\nexport function f(a: number): void;\n"
+            "export function f(a: any) {}\nclass C {\n  m(): void;\n  m(a?: number) {}\n}\n"
+            "declare function g(): void;\n"
+        ),
+        "b.js": "function f() {}\nfunction f() {}\nexport { f };\n",
+    },
+    **{name: dict(files) for name, files in JS_SECTION_FIXTURES.items()},
+}
+# The `index.txt` kinds module resolution's inputs fill, which Python
+# writes until resolution moves to the engine.
+_RESOLUTION_KINDS = frozenset({cs.HandoffKind.JS_PACKAGE, cs.HandoffKind.JS_TSCONFIG})
 
 
 def _typed(value: PropertyValue) -> tuple[str, PropertyValue]:
@@ -477,13 +585,38 @@ def _tables_of(processor: ImportProcessor, module_qn: str) -> JsTsImports:
     )
 
 
+class _FoldRecorder:
+    """The run's call of the engine's fold, kept to make again: on another
+    engine, the index must be the same."""
+
+    def __init__(self) -> None:
+        self.again: Callable[[], JsTsIndexParts] | None = None
+
+    def patch(self, patch: pytest.MonkeyPatch) -> None:
+        patch.setattr(
+            js_ts_engine, "js_ts_index", self.recording(js_ts_engine.js_ts_index)
+        )
+
+    def recording[**P](
+        self, original: Callable[P, JsTsIndexParts]
+    ) -> Callable[P, JsTsIndexParts]:
+        def run(*args: P.args, **kwargs: P.kwargs) -> JsTsIndexParts:
+            self.again = partial(original, *args, **kwargs)
+            return original(*args, **kwargs)
+
+        return run
+
+
 @contextmanager
 def _covering(
-    store: _CoveredStore, parents: _ParentRecorder, imports: _ImportRecorder
+    store: _CoveredStore,
+    parents: _ParentRecorder,
+    imports: _ImportRecorder,
+    fold: _FoldRecorder,
 ) -> Generator[None]:
     """Mark what the covered passes write, and record what the class pass
-    reads of each class's parents and the imports pass leaves, while the
-    block runs."""
+    reads of each class's parents, what the imports pass leaves and how the
+    run called the fold, while the block runs."""
     with pytest.MonkeyPatch.context() as patch:
         for name in _COVERED_PASSES:
             patch.setattr(
@@ -493,6 +626,7 @@ def _covering(
             )
         parents.patch(patch)
         imports.patch(patch)
+        fold.patch(patch)
         yield
 
 
@@ -501,30 +635,42 @@ def _is_js_ts(props: Mapping[str, PropertyValue]) -> bool:
 
 
 class Read:
-    """A repository Python indexed, with JS/TS on Python: what its covered
-    passes wrote on each JS/TS node, what the whole run left there, and the
-    files the engine reads, in the order the run parsed them, under the
-    module names it gave them."""
+    """A repository Python indexed, with JS/TS on Python and the engine's
+    fold beside it, under the preview: what its covered passes wrote on each
+    JS/TS node, what the whole run left there, the registries and tables it
+    left, the `index.txt` it wrote, and the engine's index of the same
+    files, each in walk order under the module name the fold gave it."""
 
     def __init__(self, repo: Path, scratch: Path) -> None:
-        parsers, queries = load_parsers()
-        if not cs.JS_TS_LANGUAGES <= set(parsers):
-            pytest.skip("the JS/TS parsers are not available")
         store = _CoveredStore()
         recorder = _ParentRecorder()
         imported = _ImportRecorder()
-        updater = GraphUpdater(
-            ingestor=store,
-            repo_path=repo,
-            parsers=parsers,
-            queries=queries,
-            project_name=_PROJECT,
-            skip_embeddings=True,
-            state_dir=scratch / "state",
-            index_engine=parse_index_engine(L.PYTHON),
-        )
-        with _covering(store, recorder, imported):
-            updater.run(force=True)
+        fold = _FoldRecorder()
+        with pytest.MonkeyPatch.context() as previewed:
+            previewed.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+            parsers, queries = load_parsers()
+            if not cs.JS_TS_LANGUAGES <= set(parsers):
+                pytest.skip("the JS/TS parsers are not available")
+            updater = GraphUpdater(
+                ingestor=store,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=scratch / "state",
+                handoff_dir=scratch / "handoffs",
+                index_engine=parse_index_engine(_SELECTION),
+            )
+            with _covering(store, recorder, imported, fold):
+                updater.run(force=True)
+        index = updater.js_ts_engine_index
+        assert index is not None, "the preview did not fold the JS/TS files"
+        assert fold.again is not None
+        self.index = index
+        self.fold_again = fold.again
+        self.updater = updater
+        self.written = (scratch / "handoffs" / _INDEX).read_bytes()
         self.python = {
             node: props for node, props in store.covered.items() if _is_js_ts(props)
         }
@@ -542,37 +688,21 @@ class Read:
             for (label, _uid), props in store.nodes.items()
             if (label, str(props.get(cs.KEY_QUALIFIED_NAME))) in self.python
         }
-        modules = {
-            path: module_qn
-            for module_qn, path in updater.factory.definition_processor.module_qn_to_file_path.items()
-        }
-        self.claims = [
-            JsTsClaim(
-                cached_relative_path(path, repo).as_posix(), language, modules[path]
-            )
-            for path, language in updater._parsed_files
-            if language in cs.JS_TS_LANGUAGES and path in modules
-        ]
         self.repo = repo
 
-    def files(self) -> list[JsTsDefinitionFile | None]:
-        return js_ts_engine.js_ts_read(self.repo, self.claims, self.import_processor)
+    def files(self) -> list[JsTsDefinitionFile]:
+        return [folded.file for folded in self.index.files]
 
     def engine(self) -> dict[tuple[str, str], PropertyDict]:
         return {
             (str(row.label), row.qualified_name): row.properties
             for file in self.files()
-            if file is not None
             for row in file.rows
         }
 
     def modules(self) -> list[tuple[str, JsTsDefinitionFile]]:
         """Each file the engine read, with the module it read it as."""
-        return [
-            (claim.module_qn, file)
-            for claim, file in zip(self.claims, self.files(), strict=True)
-            if file is not None
-        ]
+        return [(folded.module_qn, folded.file) for folded in self.index.files]
 
 
 def _differences(
@@ -667,27 +797,46 @@ def _parent_differences(
     read: Read, modules: list[tuple[str, JsTsDefinitionFile]]
 ) -> list[str]:
     """Each class's parents, read in the class pass's order: the label, the
-    append rule, where each parent is written, and, for one the module's
-    imports bind, what Python resolved it to; any other the class pass
-    resolved against the registry as the walk stood, which the fold does."""
-    engine: dict[str, list[tuple[JsTsClassParents, Mapping[str, str]]]] = {}
+    append rule and where each parent is written, with what the class pass
+    named it. The read's own are held to it where the module's imports bind
+    the parent (`_engine_parents`), and the fold's names for every parent
+    (`_named`)."""
+    read_classes: dict[str, list[tuple[JsTsClassParents, Mapping[str, str]]]] = {}
     for module_qn, file in modules:
         tables = read.imports.get(module_qn)
         bound = {} if tables is None else tables.mapping
         for found in file.classes:
-            engine.setdefault(found.qualified_name, []).append((found, bound))
+            read_classes.setdefault(found.qualified_name, []).append((found, bound))
+    folded: dict[str, list[_Parents]] = {}
+    for file in read.index.files:
+        for found, (extends, implements) in zip(
+            file.file.classes, file.bases, strict=True
+        ):
+            folded.setdefault(found.qualified_name, []).append(
+                (
+                    found.label,
+                    found.append,
+                    _named(found.extends, extends),
+                    _named(found.implements, implements),
+                )
+            )
     differences = []
-    for class_qn in sorted(set(read.class_parents) | set(engine)):
+    for class_qn in sorted(set(read.class_parents) | set(read_classes) | set(folded)):
         python = read.class_parents.get(class_qn, [])
-        ours = engine.get(class_qn, [])
+        expected = [_python_parents(found) for found in python]
+        ours = read_classes.get(class_qn, [])
         theirs: list[_ClassRecord | None] = [*python, *[None] * len(ours)]
-        if [_python_parents(found) for found in python] != [
+        if expected != [
             _engine_parents(found, bound, their)
             for (found, bound), their in zip(ours, theirs)
         ]:
             read_parents = [found for found, _bound in ours]
             differences.append(
                 f"parents of {class_qn}: - {python!r} + {read_parents!r}"
+            )
+        if expected != folded.get(class_qn, []):
+            differences.append(
+                f"folded parents of {class_qn}: - {expected!r} + {folded.get(class_qn)!r}"
             )
     return differences
 
@@ -711,8 +860,8 @@ def _resolved(
 ) -> _Resolved:
     """The engine's parents with what the imports bind them to, and, for
     one they do not bind (`bound`, the module's import map), the name
-    Python resolved, which only the fold can check. One they bind carries
-    its target itself, so a read that lost it differs."""
+    Python resolved, which the fold's names check (`_named`). One they bind
+    carries its target itself, so a read that lost it differs."""
     names: list[str | None] = [qn for qn, _site in theirs] + [None] * len(parents)
     return [
         (
@@ -736,6 +885,11 @@ def _engine_parents(
     )
 
 
+def _named(parents: Sequence[JsTsParentRef], names: Sequence[str]) -> _Resolved:
+    """The engine's parents, each with the name the fold gave it."""
+    return [(name, parent.site) for parent, name in zip(parents, names, strict=True)]
+
+
 def _import_differences(read: Read) -> list[str]:
     """Each module's import tables, the engine's (its read, resolved through
     Python's import processor) against what Python's imports pass left."""
@@ -755,12 +909,220 @@ def _import_differences(read: Read) -> list[str]:
     return differences
 
 
+def _keyed_differences[K, V](
+    name: str, python: Mapping[K, V], engine: Mapping[K, V]
+) -> list[str]:
+    return [
+        f"{name} {key!r}: - {python.get(key)!r} + {engine.get(key)!r}"
+        for key in sorted(set(python) | set(engine), key=repr)
+        if python.get(key) != engine.get(key)
+    ]
+
+
+def _js_ts_modules(read: Read) -> dict[str, str]:
+    """Python's JS/TS modules, with their paths from the root."""
+    modules = read.updater.factory.definition_processor.module_qn_to_file_path
+    return {
+        qn: cached_relative_path(path, read.repo).as_posix()
+        for qn, path in modules.items()
+        if module_language(path) in cs.JS_TS_LANGUAGES
+    }
+
+
+def _registry_differences(read: Read) -> list[str]:
+    """The fold's modules, definitions, simple names and parents against
+    what Python's registries hold of JS/TS's."""
+    updater = read.updater
+    registry = updater.function_registry
+    dp = updater.factory.definition_processor
+    js_ts = _js_ts_modules(read)
+    index = read.index
+
+    def own(qn: str) -> bool:
+        return registry.language_of(qn) in cs.JS_TS_LANGUAGES
+
+    simple_names = {
+        name: frozenset(qn for qn in found if own(qn))
+        for name, found in updater.simple_name_lookup.items()
+    }
+    return (
+        _keyed_differences(
+            "module",
+            js_ts,
+            {folded.module_qn: folded.file.path for folded in index.files},
+        )
+        + _keyed_differences(
+            "definition",
+            {qn: str(label) for qn, label in registry.items() if own(qn)},
+            {qn: str(label) for qn, label in index.labels.items()},
+        )
+        + _keyed_differences(
+            "simple name",
+            {name: found for name, found in simple_names.items() if found},
+            dict(index.simple_names),
+        )
+        + _keyed_differences(
+            "parents",
+            {
+                qn: list(parents)
+                for qn, parents in dp.class_inheritance.items()
+                if dp.class_owner_module.get(qn) in js_ts
+            },
+            {qn: list(parents) for qn, parents in index.parents.items()},
+        )
+    )
+
+
+def _js_export_kind(export: JsExport) -> str:
+    if isinstance(export, JsNamespaceExport):
+        return str(cs.JsExportKind.NAMESPACE)
+    return str(cs.JsExportKind.LOCAL if export.local else cs.JsExportKind.REEXPORT)
+
+
+def _fold_table_differences(read: Read) -> list[str]:
+    """The fold's tables keyed by module against Python's: the import maps,
+    the export tables, the workspace package imports, the folded overloads
+    and the Symbol constants."""
+    updater = read.updater
+    imports = read.import_processor
+    js_ts = _js_ts_modules(read)
+    files = read.index.files
+    return (
+        _keyed_differences(
+            "import map",
+            {
+                m: dict(mapping)
+                for m, mapping in imports.import_mapping.items()
+                if m in js_ts
+            },
+            {
+                folded.module_qn: dict(folded.file.imports.mapping)
+                for folded in files
+                if folded.file.imports
+            },
+        )
+        + _keyed_differences(
+            "exports",
+            {
+                m: {
+                    name: (export.target, _js_export_kind(export))
+                    for name, export in table.items()
+                }
+                for m, table in imports.js_export_bindings.items()
+                if m in js_ts and table
+            },
+            {
+                folded.module_qn: {
+                    name: (export.target, export.kind)
+                    for name, export in folded.exports.items()
+                }
+                for folded in files
+                if folded.exports
+            },
+        )
+        + _keyed_differences(
+            "package imports",
+            {
+                m: frozenset(names)
+                for m, names in imports.js_ts_package_imports.items()
+                if m in js_ts and names
+            },
+            {
+                folded.module_qn: folded.file.imports.package
+                for folded in files
+                if folded.file.imports and folded.file.imports.package
+            },
+        )
+        + _keyed_differences(
+            "folded overloads",
+            {
+                m: frozenset(starts)
+                for m, starts in updater.factory.definition_processor.folded_overloads.items()
+                if m in js_ts
+            },
+            {
+                folded.module_qn: folded.overloads
+                for folded in files
+                if folded.overloads is not None
+            },
+        )
+        + _keyed_differences(
+            "Symbol constants",
+            {"all": frozenset(updater.factory.call_processor.js_symbol_constants)},
+            {"all": frozenset(qn for folded in files for qn in folded.symbols)},
+        )
+    )
+
+
+# The kinds of `index.txt` line that hold JS/TS's facts alone; the workspace
+# packages and tsconfig rules are module resolution's inputs, which Python
+# reads until resolution moves to the engine.
+_JS_TS_ONLY_KINDS = frozenset(
+    {
+        cs.HandoffKind.JS_EXPORT,
+        cs.HandoffKind.JS_STAR_EXPORT,
+        cs.HandoffKind.JS_DEFAULT_EXPORT,
+        cs.HandoffKind.JS_COMMONJS_EXPORT,
+        cs.HandoffKind.TS_OVERLOAD,
+    }
+)
+
+
+def _js_ts_line(read: Read, js_ts: Mapping[str, str], line: str) -> str | None:
+    """`line` of Python's `index.txt` as it holds JS/TS's facts, None for
+    one that holds none: a module, a definition, an import map or a class's
+    parents of JS/TS's, a simple name's JS/TS definitions alone."""
+    registry = read.updater.function_registry
+    owners = read.updater.factory.definition_processor.class_owner_module
+    kind, key, value = line.split(cs.REFERENCE_FIELD_SEPARATOR, 2)
+    match kind:
+        case cs.HandoffKind.MODULE | cs.HandoffKind.IMPORTS:
+            return line if key in js_ts else None
+        case cs.HandoffKind.DEFINITION:
+            return line if registry.language_of(key) in cs.JS_TS_LANGUAGES else None
+        case cs.HandoffKind.INHERITS:
+            return line if owners.get(key) in js_ts else None
+        case cs.HandoffKind.SIMPLE_NAME:
+            found = [
+                qn
+                for qn in json.loads(value)
+                if registry.language_of(qn) in cs.JS_TS_LANGUAGES
+            ]
+            if not found:
+                return None
+            return cs.REFERENCE_FIELD_SEPARATOR.join((kind, key, canonical_json(found)))
+        case _:
+            return line if kind in _JS_TS_ONLY_KINDS else None
+
+
+def _index_differences(read: Read) -> list[str]:
+    """The project index hand-off's JS/TS sections the fold wrote, byte for
+    byte, against the `index.txt` Python's run wrote, read for JS/TS's
+    facts."""
+    header, *lines = read.written.decode(cs.ENCODING_UTF8).split(cs.LINE_FEED)[:-1]
+    js_ts = _js_ts_modules(read)
+    kept = sorted(
+        found for line in lines if (found := _js_ts_line(read, js_ts, line)) is not None
+    )
+    python = "".join(f"{line}{cs.LINE_FEED}" for line in (header, *kept))
+    engine = read.index.index_text
+    if python.encode(cs.ENCODING_UTF8) == engine.encode(cs.ENCODING_UTF8):
+        return []
+    written, folded = set(python.splitlines()), set(engine.splitlines())
+    return [f"index - {line}" for line in sorted(written - folded)] + [
+        f"index + {line}" for line in sorted(folded - written)
+    ] or ["index: the same lines in another order"]
+
+
 def _assert_same(read: Read) -> int:
     engine = read.engine()
     differences = (
         _differences(read.python, engine)
         + _table_differences(read)
         + _import_differences(read)
+        + _registry_differences(read)
+        + _fold_table_differences(read)
+        + _index_differences(read)
     )
     assert not differences, (
         f"{len(differences)} differences, - Python's, + the engine's:\n"
@@ -861,6 +1223,48 @@ class TestTheEnginesDefinitionsArePythons:
         assert _assert_same(Read(repo, tmp_path)) > 2000
 
 
+class TestTheFoldIsPythons:
+    @pytest.mark.parametrize("corner", sorted(FOLD_CORNERS))
+    def test_on_each_corner_of_the_fold(self, corner: str, tmp_path: Path) -> None:
+        repo = _repo(tmp_path / "repo", FOLD_CORNERS[corner])
+
+        assert _assert_same(Read(repo, tmp_path)) > 0
+
+    def test_a_name_another_file_took_reads_the_file_again(
+        self, tmp_path: Path
+    ) -> None:
+        # `foo.ts`, walked first, holds `demo.foo.bar.baz`, which the
+        # function `baz` of `foo/bar.ts` asks for: the read on the pool named
+        # it plainly, and only the project's registry says otherwise.
+        repo = _repo(tmp_path / "repo", FOLD_CORNERS["clash_across_files"])
+
+        read = Read(repo, tmp_path)
+
+        reread = [folded.file.path for folded in read.index.files if folded.reread]
+        assert reread == ["foo/bar.ts", "x/y.ts"]
+        assert "demo.foo.bar.baz@1" in read.index.labels
+        _assert_same(read)
+
+    def test_the_index_holds_every_js_ts_section(self, tmp_path: Path) -> None:
+        files = {
+            f"{name}/{rel}": text
+            for name, fixture in FOLD_CORNERS.items()
+            for rel, text in fixture.items()
+        }
+        read = Read(_repo(tmp_path / "repo", files), tmp_path)
+
+        kinds = {
+            line.split("\t", 1)[0] for line in read.index.index_text.splitlines()[1:]
+        }
+
+        assert kinds >= {
+            str(kind)
+            for kind in cs.HandoffKind
+            if kind.startswith(("js_", "ts_")) and kind not in _RESOLUTION_KINDS
+        } | {"module", "definition", "simple_name", "imports", "inherits"}
+        _assert_same(read)
+
+
 @pytest.fixture(scope="module")
 def corpus(tmp_path_factory: pytest.TempPathFactory) -> Read:
     root = tmp_path_factory.mktemp("js_ts_props")
@@ -874,30 +1278,36 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Read:
     return Read(_repo(root / "repo", files), root)
 
 
-def _files_on(read: Read, threads: int) -> list[JsTsDefinitionFile | None]:
+def _index_on(read: Read, threads: int) -> JsTsIndexParts:
+    """The fold the run made, made again on `threads`."""
     made = engine_frame.new_engine(threads)
     assert made is not None, "the extension lacks the engine; rebuild the crate"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(engine_frame, "engine", lambda: made)
-        return read.files()
+        return read.fold_again()
 
 
 class TestTheReadIsTheSameEverywhere:
     def test_on_one_thread_two_and_every_core(self, corpus: Read) -> None:
-        one = _files_on(corpus, 1)
+        one = _index_on(corpus, 1)
 
-        assert sum(len(file.rows) for file in one if file is not None) > 8000
-        assert _files_on(corpus, 2) == one
-        assert _files_on(corpus, 0) == one
+        assert sum(len(folded.file.rows) for folded in one.files) > 8000
+        assert len(one.index_text.splitlines()) > 15000
+        assert _index_on(corpus, 2) == one
+        assert _index_on(corpus, 0) == one
 
     def test_each_file_carries_the_md5_of_the_bytes_read(self, corpus: Read) -> None:
-        for claim, file in zip(corpus.claims, corpus.files(), strict=True):
-            assert file is not None
-            data = (corpus.repo / claim.path).read_bytes()
-            assert (file.path, file.digest) == (
-                claim.path,
-                hashlib.md5(data, usedforsecurity=False).hexdigest(),
-            )
+        written = sorted(
+            path.relative_to(corpus.repo).as_posix()
+            for path in corpus.repo.rglob("*")
+            if path.is_file()
+        )
+        files = corpus.files()
+
+        assert sorted(file.path for file in files) == written
+        for file in files:
+            data = (corpus.repo / file.path).read_bytes()
+            assert file.digest == hashlib.md5(data, usedforsecurity=False).hexdigest()
 
     def test_a_file_that_cannot_be_read_reads_as_none(self, tmp_path: Path) -> None:
         repo = _repo(tmp_path / "repo", {"a.ts": "function f() {}\n"})
@@ -960,6 +1370,34 @@ class TestTheRulesAreTheSameText:
         names, _highlights = made.JS_TS_DEFINITION_NAMES
 
         assert dict(names) == {name: getattr(cs, name) for name, _value in names}
+
+    def test_the_index_lines_carry_the_hand_offs_names(self) -> None:
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, "JS_TS_INDEX_NAMES"):
+            pytest.skip("the extension lacks the JS/TS fold")
+        header, kinds, keys, export_kinds = made.JS_TS_INDEX_NAMES
+        index = cs.HandoffFile.INDEX
+
+        assert header == cs.HANDOFF_HEADER.format(
+            file=index, version=cs.HANDOFF_FORMAT_VERSIONS[index]
+        )
+        assert dict(kinds) == {name: str(cs.HandoffKind[name]) for name, _ in kinds}
+        assert dict(keys) == {name: getattr(cs, name) for name, _ in keys}
+        assert dict(export_kinds) == {
+            name: str(kind) for name, kind in cs.JsExportKind.__members__.items()
+        }
+
+    def test_the_bases_are_named_by_pythons_tables(self) -> None:
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, "JS_TS_BASE_NAMES"):
+            pytest.skip("the extension lacks the JS/TS fold")
+        global_classes, labels, builtin = made.JS_TS_BASE_NAMES
+
+        assert frozenset(global_classes) == cs.JS_GLOBAL_CLASS_NAMES
+        assert frozenset(labels) == {
+            str(kind) for kind in base_target_kinds(cs.SupportedLanguage.JS)
+        }
+        assert builtin == cs.BUILTIN_PREFIX
 
     def test_every_node_kind_and_field_ast_js_names_is_the_engines(self) -> None:
         # Each value `constants/ast_js.py` names that a JS/TS grammar has as

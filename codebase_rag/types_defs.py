@@ -1184,6 +1184,52 @@ class JsTsDefinitionFile(NamedTuple):
     imports: JsTsImports | None
 
 
+class JsTsExport(NamedTuple):
+    """What a name a JS/TS module exports stands for: the binding, and
+    whether that is one of the module's own (`local`), another module's
+    export (`reexport`) or a whole module (`namespace`)."""
+
+    target: str
+    kind: str
+
+
+class JsTsFoldedFile(NamedTuple):
+    """One JS/TS file as the Rust engine's fold registered it: the module the
+    claims named, what it read of the file under that name, each class's
+    `extends` and `implements` as the class pass resolved them, the
+    module's export table, the Symbol constants it mints by name, the start
+    bytes of its folded overload signatures (TypeScript's alone), and
+    whether the fold read it again over the project's registry, a name it
+    asked about being taken before it."""
+
+    module_qn: str
+    file: JsTsDefinitionFile
+    bases: Sequence[tuple[Sequence[str], Sequence[str]]]
+    exports: Mapping[str, JsTsExport]
+    symbols: frozenset[str]
+    overloads: frozenset[int] | None
+    reread: bool
+
+
+class JsTsIndexParts(NamedTuple):
+    """The Rust engine's JS/TS index (docs/reports/PHASE4_JSTS.md, section
+    3): every module the run's claims name, by qualified name, with its path
+    from the root; each JS/TS file folded, in walk order; each definition
+    the JS/TS files registered, in order; the label each name's entry holds;
+    each simple name with the JS/TS definitions it finds; each class's
+    parents; the project index hand-off's JS/TS sections as the engine
+    writes them; and the JS/TS files it could not read."""
+
+    modules: Mapping[str, str]
+    files: Sequence[JsTsFoldedFile]
+    definitions: Sequence[EngineDefinition]
+    labels: Mapping[str, NodeType]
+    simple_names: Mapping[str, frozenset[str]]
+    parents: Mapping[str, Sequence[str]]
+    index_text: str
+    unreadable: tuple[str, ...]
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its

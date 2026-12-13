@@ -443,6 +443,35 @@ type RawJsTsFile = tuple[
     list[RawJsTsClass],
     RawJsTsImports | None,
 ]
+# `Engine.js_ts_index`: each JS/TS file the fold registered `(module, file
+# as js_ts_read gives it, [(extends, implements)], [(name, binding, kind)],
+# [Symbol constant], folded overload starts or None, read again)`; each
+# registration `(qn, natural, label, name, line, column, entry's label)`,
+# the label None for a name another language holds; a name another language
+# holds under a JS/TS module's `(name, natural, line, column, origin,
+# label)`; another language's definition a base may name
+# `(name, label, walk index of its file, [simple names])`.
+type RawJsTsFolded = tuple[
+    str,
+    RawJsTsFile,
+    list[tuple[list[str], list[str]]],
+    list[tuple[str, str, str]],
+    list[str],
+    list[int] | None,
+    bool,
+]
+type RawJsTsDefinition = tuple[str, str, str, str, int, int, str | None]
+type RawJsTsHeldName = tuple[str, str, int, int, str | None, str | None]
+type RawJsTsOther = tuple[str, str, int, list[str]]
+type RawJsTsIndex = tuple[
+    list[tuple[str, str, str]],
+    list[RawJsTsFolded],
+    list[RawJsTsDefinition],
+    list[tuple[str, list[str]]],
+    list[tuple[str, list[str]]],
+    str,
+    list[str],
+]
 
 
 class GoIndexHandle(Protocol):
@@ -663,6 +692,26 @@ class Engine(Protocol):
         resolve: Callable[[list[tuple[str, str, bool]]], list[tuple[str, bool, bool]]]
         | None = None,
     ) -> list[RawJsTsFile | None]: ...
+
+    # The fold (js_ts_engine.py): every file of a run `(walk index, path,
+    # language)` named as `module_plan` names it, each JS/TS one read,
+    # registered in walk order around `held`, its bases searched with
+    # `others`' answers, and the project index hand-off's JS/TS sections.
+    def js_ts_index(
+        self,
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        exclude: Iterable[str] | None,
+        unignore: Iterable[str] | None,
+        held: Sequence[RawJsTsHeldName],
+        rules: TreeRules,
+        resolve: Callable[[list[tuple[str, str, bool]]], list[tuple[str, bool, bool]]],
+        missing: list[str],
+        others: Callable[[list[str]], list[RawJsTsOther]],
+    ) -> RawJsTsIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
