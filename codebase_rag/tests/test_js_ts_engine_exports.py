@@ -21,7 +21,8 @@ no EXPORTS or EXPORTS_MODULE row on either engine.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import inspect
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -29,7 +30,6 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import index_engine, js_ts_engine
-from codebase_rag.engine_frame import ModuleClaim, RawJsTsHeldName, RawJsTsOther
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
@@ -64,7 +64,7 @@ from codebase_rag.tests.test_ts_reexport_visibility import (
     ROUTER_TS,
     SHARED_STAR_FILES,
 )
-from codebase_rag.types_defs import JsTsExport, JsTsIndexParts, JsTsMemberGroups
+from codebase_rag.types_defs import JsTsExport, JsTsIndexParts
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -332,47 +332,31 @@ class TestARunReadApartKeepsPythonsTables:
     @staticmethod
     def _tables_with_the_fold_marked(apart: str, scratch: Path) -> _Tables:
         repo = _repo(scratch / "repo", dict(LOCAL_FILES))
-        real = js_ts_engine.js_ts_index
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
             rust = _updater(repo, scratch / "rust", _SELECTION)
-            own = rust.factory.import_processor
-
-            def folded(
-                repo_path: Path,
-                project_name: str,
-                claims: Sequence[ModuleClaim],
-                exclude: frozenset[str] | None,
-                unignore: frozenset[str] | None,
-                held: Sequence[RawJsTsHeldName],
-                imports: ImportProcessor,
-                others: Callable[[list[str]], list[RawJsTsOther]],
-                rows_paths: Collection[str] | None = None,
-                elements: Iterable[tuple[str, str | None]] = (),
-                groups: JsTsMemberGroups | None = None,
-                index: bool = True,
-            ) -> JsTsIndexParts:
-                parts = real(
-                    repo_path,
-                    project_name,
-                    claims,
-                    exclude,
-                    unignore,
-                    held,
-                    imports,
-                    others,
-                    rows_paths=rows_paths,
-                    elements=elements,
-                    groups=groups,
-                    index=index,
-                )
-                # The test's own run alone: `--engine-mode both` indexes the
-                # repository twice more, with updaters of its own.
-                return _marked(parts, apart) if imports is own else parts
-
-            patch.setattr(js_ts_engine, "js_ts_index", folded)
+            marking = _marking(
+                js_ts_engine.js_ts_index, rust.factory.import_processor, apart
+            )
+            patch.setattr(js_ts_engine, "js_ts_index", marking)
             rust.run(force=True)
         return _tables(rust)
+
+
+def _marking[**P](
+    real: Callable[P, JsTsIndexParts], own: ImportProcessor, apart: str
+) -> Callable[P, JsTsIndexParts]:
+    """The fold, its parts `_marked` for the run whose import processor is
+    `own`: `--engine-mode both` indexes the repository twice more inside the
+    run, with updaters of its own."""
+    signature = inspect.signature(real)
+
+    def folded(*args: P.args, **kwargs: P.kwargs) -> JsTsIndexParts:
+        parts = real(*args, **kwargs)
+        imports = signature.bind(*args, **kwargs).arguments["imports"]
+        return _marked(parts, apart) if imports is own else parts
+
+    return folded
 
 
 @pytest.fixture
