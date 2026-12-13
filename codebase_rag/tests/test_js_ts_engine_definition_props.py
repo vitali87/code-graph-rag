@@ -495,10 +495,13 @@ type _Sited = list[tuple[str, tuple[int, int, int, int] | None]]
 
 
 class _ParentRecorder:
-    """Each JS/TS class's parents as `create_class_relationships` read them,
-    by class, in the order the class pass reads them."""
+    """Each JS/TS class's parents as `create_class_relationships` read them
+    for `updater`, by class, in the order the class pass reads them. Its own
+    alone: the `both` engine mode indexes a compared repository twice more
+    inside its `run`, into registries of its own."""
 
-    def __init__(self) -> None:
+    def __init__(self, updater: GraphUpdater) -> None:
+        self.updater = updater
         self.classes: dict[str, list[_ClassRecord]] = {}
         self._read: dict[str, _Sited] = {}
 
@@ -520,7 +523,10 @@ class _ParentRecorder:
             append = registry.type_kind(class_qn) != registry.get(class_qn)
             self._read = {}
             original(*args, **kwargs)
-            if bound["language"] in cs.JS_TS_LANGUAGES:
+            if (
+                registry is self.updater.function_registry
+                and bound["language"] in cs.JS_TS_LANGUAGES
+            ):
                 self.classes.setdefault(class_qn, []).append(
                     _ClassRecord(
                         str(bound["node_type"]),
@@ -580,10 +586,12 @@ def _marking[**P, R](store: _CoveredStore, original: Callable[P, R]) -> Callable
 
 
 class _ImportRecorder:
-    """Each JS/TS module's import tables as `parse_imports` left them, and
-    the IMPORTS edges the missing patterns deferred after it."""
+    """Each JS/TS module's import tables as `parse_imports` left them for
+    `updater`, and the IMPORTS edges the missing patterns deferred after it:
+    its own processors' alone, as `_ParentRecorder` keeps its registry's."""
 
-    def __init__(self) -> None:
+    def __init__(self, updater: GraphUpdater) -> None:
+        self.updater = updater
         self.tables: dict[str, JsTsImports] = {}
         self.missing: dict[str, list[str]] = {}
 
@@ -610,7 +618,10 @@ class _ImportRecorder:
                 pre_captures,
                 defer_edges=defer_edges,
             )
-            if language in cs.JS_TS_LANGUAGES:
+            if (
+                processor is self.updater.factory.import_processor
+                and language in cs.JS_TS_LANGUAGES
+            ):
                 self.tables[module_qn] = _tables_of(processor, module_qn)
 
         def ingest_missing(
@@ -623,7 +634,8 @@ class _ImportRecorder:
             edges = processor.import_processor.deferred_import_edges
             before = len(edges)
             missing(processor, root_node, module_qn, language, queries)
-            self.missing[module_qn] = [edge.full_name for edge in edges[before:]]
+            if processor is self.updater.factory.definition_processor:
+                self.missing[module_qn] = [edge.full_name for edge in edges[before:]]
 
         patch.setattr(ImportProcessor, "parse_imports", parse_imports)
         patch.setattr(
@@ -650,10 +662,12 @@ def _tables_of(processor: ImportProcessor, module_qn: str) -> JsTsImports:
 
 
 class _FoldRecorder:
-    """The run's call of the engine's fold, kept to make again: on another
-    engine, the index must be the same."""
+    """`updater`'s call of the engine's fold, kept to make again: on another
+    engine, the index must be the same. Its own alone, the one handed its
+    import processor, as `_ImportRecorder` keeps that processor's."""
 
-    def __init__(self) -> None:
+    def __init__(self, updater: GraphUpdater) -> None:
+        self.updater = updater
         self.again: Callable[[], JsTsIndexParts] | None = None
 
     def patch(self, patch: pytest.MonkeyPatch) -> None:
@@ -664,8 +678,12 @@ class _FoldRecorder:
     def recording[**P](
         self, original: Callable[P, JsTsIndexParts]
     ) -> Callable[P, JsTsIndexParts]:
+        signature = inspect.signature(original)
+
         def run(*args: P.args, **kwargs: P.kwargs) -> JsTsIndexParts:
-            self.again = partial(original, *args, **kwargs)
+            imports = signature.bind(*args, **kwargs).arguments["imports"]
+            if imports is self.updater.factory.import_processor:
+                self.again = partial(original, *args, **kwargs)
             return original(*args, **kwargs)
 
         return run
@@ -708,9 +726,6 @@ class Read:
 
     def __init__(self, repo: Path, scratch: Path) -> None:
         store = _CoveredStore()
-        recorder = _ParentRecorder()
-        imported = _ImportRecorder()
-        fold = _FoldRecorder()
         with pytest.MonkeyPatch.context() as previewed:
             previewed.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
             parsers, queries = load_parsers()
@@ -727,6 +742,9 @@ class Read:
                 handoff_dir=scratch / "handoffs",
                 index_engine=parse_index_engine(_SELECTION),
             )
+            recorder = _ParentRecorder(updater)
+            imported = _ImportRecorder(updater)
+            fold = _FoldRecorder(updater)
             with _covering(store, recorder, imported, fold):
                 updater.run(force=True)
         index = updater.js_ts_engine_index
@@ -1328,6 +1346,40 @@ class TestTheFoldIsPythons:
             if kind.startswith(("js_", "ts_")) and kind not in _RESOLUTION_KINDS
         } | {"module", "definition", "simple_name", "imports", "inherits"}
         _assert_same(read)
+
+
+class TestTheRecordsAreTheRunsOwn:
+    def test_a_replica_run_inside_the_run_records_nothing(self, tmp_path: Path) -> None:
+        # The `both` engine mode indexes a compared repository twice more
+        # inside the run's `run`, through replicas: their class pass, imports
+        # pass and fold are not the run's.
+        repo = _repo(tmp_path / "repo", FOLD_CORNERS["bases_through_barrels"])
+        alone = Read(repo, tmp_path / "alone")
+        run = GraphUpdater.run
+
+        def run_then_a_replica(updater: GraphUpdater, force: bool = False) -> None:
+            run(updater, force)
+            replica = updater.replica(
+                _StatefulIngestor(),
+                state_dir=tmp_path / "replica" / "state",
+                handoff_dir=tmp_path / "replica" / "handoffs",
+            )
+            run(replica, True)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(GraphUpdater, "run", run_then_a_replica)
+            beside = Read(repo, tmp_path / "beside")
+
+        assert alone.class_parents
+        assert beside.class_parents == alone.class_parents
+        assert beside.imports == alone.imports
+        fold = beside.fold_again
+        assert isinstance(fold, partial)
+        called = inspect.signature(js_ts_engine.js_ts_index).bind(
+            *fold.args, **fold.keywords
+        )
+        assert called.arguments["imports"] is beside.import_processor
+        _assert_same(beside)
 
 
 @pytest.fixture(scope="module")
