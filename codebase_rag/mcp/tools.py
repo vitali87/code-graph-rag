@@ -31,6 +31,7 @@ from codebase_rag.editing.crud_types import (
 from codebase_rag.editing.extract_types import ExtractReport, InlineReport
 from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
+from codebase_rag.mcp.rename_receipt import rename_receipt
 from codebase_rag.models import ToolMetadata
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services import QueryProtocol
@@ -4833,6 +4834,9 @@ class MCPToolsRegistry:
                     cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE: prop(
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE
                     ),
+                    cs.MCPParamName.INCLUDE_DETAILS: prop(
+                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_INCLUDE_DETAILS
+                    ),
                     cs.MCPParamName.DRY_RUN: prop(
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
                     ),
@@ -5514,11 +5518,12 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
         allow_external_override: bool = False,
+        include_details: bool | None = None,
     ) -> object:
         # The graph read and the edit share the ingestor lock (taken by
         # `_graph_query`): a rebuild landing between planning and writing
         # would rewrite stale sites.
-        return await self._graph_query(
+        result = await self._graph_query(
             cs.MCPToolName.RENAME,
             project,
             lambda name: self._run_rename(
@@ -5530,6 +5535,7 @@ class MCPToolsRegistry:
                 allow_external_override,
             ),
         )
+        return rename_receipt(result, dry_run=dry_run, include_details=include_details)
 
     def _retained_updater_for(self, project_name: str) -> GraphUpdater | None:
         """The warm updater a rename re-ingests through, if this project has one.
