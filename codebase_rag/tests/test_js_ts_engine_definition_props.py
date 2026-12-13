@@ -244,6 +244,14 @@ CORNERS: dict[str, dict[str, str | bytes]] = {
             "export default { start() {} };\n"
         ),
     },
+    "exported_strings": {
+        "x.js": 'export default "./absent";\nfunction kept() {}\n',
+        "y.ts": 'export = "./absent";\nfunction kept() {}\n',
+        "z.ts": (
+            'export * from "./absent";\nexport { a } from "./x";\n'
+            'export default "./x";\nfunction kept() {}\n'
+        ),
+    },
     "recovered": {
         "c.ts": (
             "function broken( {\n  const x = ;\n}\nclass { m() {} }\n"

@@ -712,6 +712,7 @@ fn every_import_form_binds_what_the_import_processor_binds() {
         "export * as math from './math';\n",
         "const { pad } = ns;\n",
         "import gone from './missing';\n",
+        "export default './missing-value';\n",
     );
     let found = import_tables(Grammar::TypeScript, source);
     let mapping: Vec<(&str, &str)> = found

@@ -7318,6 +7318,11 @@ class ImportProcessor:
                 )
 
     def _parse_js_reexport(self, export_node: Node, current_module: str) -> None:
+        # Only `export ... from "./x"` names a module, in its `source` field:
+        # the string of `export default "./x"` or `export = "./x"` is the
+        # value exported, and must not wait on a `./x` file.
+        if export_node.child_by_field_name(cs.FIELD_SOURCE) is None:
+            return
         source = self._js_statement_source(export_node, current_module)
         source_module = source[1].module_qn if source is not None else None
         if not source_module:
