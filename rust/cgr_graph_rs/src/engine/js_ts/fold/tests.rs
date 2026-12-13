@@ -204,28 +204,38 @@ fn a_name_an_earlier_file_took_makes_the_later_file_read_again() {
 fn a_file_read_again_is_read_from_the_disk_and_falls_back_when_it_changed() {
     // Both later files clash with an earlier one's names, so the fold reads
     // them again. The one left alone is read as the pool read it, its md5
-    // kept; the one edited in between is read as it is now, and its md5 is
-    // none pass 2 took, so the run keeps pass 2's rows for it.
+    // kept. The one edited in between is neither read: its tables are the
+    // first bytes' and its definitions would be the new ones', so a class
+    // of the edit would extend what the first bytes imported. It holds
+    // nothing in the run's index, and its md5 is none pass 2 took, so the
+    // run keeps pass 2's rows for it.
     let unchanged = "export function r() {}\n";
-    let (_, files) = folded_with(
+    let (index, files) = folded_with(
         "fold-changed",
         &[
             ("foo.ts", "export class bar { baz() {} }\n"),
-            ("foo/bar.ts", "export function baz() {}\n"),
+            (
+                "foo/bar.ts",
+                "import { A } from './a';\nexport { A };\nexport function baz() {}\n",
+            ),
             ("zed.ts", "export class q { r() {} }\n"),
             ("zed/q.ts", unchanged),
         ],
         Vec::new(),
         Vec::new(),
-        |root| fs::write(root.join("foo/bar.ts"), "export function qux() {}\n").unwrap(),
+        |root| fs::write(root.join("foo/bar.ts"), "export class baz extends A {}\n").unwrap(),
     );
 
     assert_eq!(
         files.iter().map(|file| file.reread).collect::<Vec<_>>(),
         [false, true, false, true]
     );
-    assert_eq!(names(&files[1]), ["proj.foo.bar.qux"]);
+    assert!(names(&files[1]).is_empty(), "{:?}", names(&files[1]));
+    assert!(files[1].exports.is_empty());
+    assert!(files[1].imports.mapping.is_empty());
     assert_eq!(files[1].digest, "");
+    assert!(!index.parents.contains_key("proj.foo.bar.baz@1"));
+    assert_eq!(index.registry.label("proj.foo.bar.baz@1"), None);
     assert_eq!(names(&files[3]), ["proj.zed.q.r@1"]);
     assert_eq!(files[3].digest, md5_bytes(unchanged.as_bytes()));
 }
@@ -414,8 +424,9 @@ const COUNTED_FILES: usize = 64;
 const COUNTED_WORKERS: usize = 2;
 
 /// What a run held while it read `COUNTED_FILES` files on
-/// `COUNTED_WORKERS` workers, and the length each file has.
-fn counted(name: &str) -> (Live, usize) {
+/// `COUNTED_WORKERS` workers, claimed with `gone`, files not on the disk,
+/// after them; the length each file has; and the files it could not read.
+fn counted(name: &str, gone: &[&str]) -> (Live, usize, Vec<String>) {
     let scratch = Scratch::new(name);
     let sources: Vec<(String, String)> = (0..COUNTED_FILES)
         .map(|k| {
@@ -429,7 +440,15 @@ fn counted(name: &str) -> (Live, usize) {
         .iter()
         .map(|(path, source)| (path.as_str(), source.as_str()))
         .collect();
-    let claims = claimed(&scratch, &files);
+    let mut claims = claimed(&scratch, &files);
+    for path in gone {
+        let language = match path.rsplit('.').next() {
+            Some("tsx") => "tsx",
+            Some("ts") => "typescript",
+            _ => "javascript",
+        };
+        claims.push((claims.len(), (*path).to_owned(), language.to_owned()));
+    }
     let naming = naming();
     let ignore = IgnoreRules::new([""; 0], [""; 0]);
     let inputs = NamingInputs {
@@ -456,12 +475,12 @@ fn counted(name: &str) -> (Live, usize) {
         .files
         .iter()
         .all(|file| file.extracted.rows.len() == 4));
-    (live, length)
+    (live, length, prepared.unreadable)
 }
 
 #[test]
 fn a_run_keeps_no_more_trees_alive_than_its_workers() {
-    let (live, _) = counted("fold-live-trees");
+    let (live, _, _) = counted("fold-live-trees", &[]);
 
     // Each file was parsed and read, and its tree dropped with it: a tree
     // per worker at most was alive at once, and none is now.
@@ -475,7 +494,7 @@ fn a_run_keeps_no_more_trees_alive_than_its_workers() {
 
 #[test]
 fn a_run_holds_no_more_source_bytes_than_its_workers_read() {
-    let (live, length) = counted("fold-live-bytes");
+    let (live, length, _) = counted("fold-live-bytes", &[]);
 
     // Each file's bytes were dropped once it was read: a file per worker
     // at most was held at once, not the run's, and none is now.
@@ -485,6 +504,20 @@ fn a_run_holds_no_more_source_bytes_than_its_workers_read() {
         "{peak}"
     );
     assert_eq!(live.bytes.live(), 0);
+}
+
+#[test]
+fn files_the_run_cannot_read_are_left_out_before_any_file_is_read() {
+    // Claims of files gone from the disk, three sharing one module's name
+    // and one sharing a name with a file that is there, claim no module
+    // from the first naming on: each file that is there is read once, not
+    // again for each name a gone file held.
+    let gone = ["gone.ts", "gone.tsx", "gone.js", "m0.js"];
+
+    let (live, _, unreadable) = counted("fold-unreadable", &gone);
+
+    assert_eq!(live.reads(), COUNTED_FILES);
+    assert_eq!(unreadable, gone);
 }
 
 #[test]
