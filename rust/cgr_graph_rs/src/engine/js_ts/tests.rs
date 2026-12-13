@@ -52,6 +52,7 @@ fn extracted(grammar: Grammar, source: &str) -> Extracted {
         "m.ts",
         MODULE_QN,
         &walk,
+        Names::default(),
     )
 }
 

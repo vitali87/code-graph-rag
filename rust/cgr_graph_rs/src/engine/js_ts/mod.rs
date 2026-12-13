@@ -24,33 +24,50 @@
 //! `docs` reads and the export rule `exports` applies), under the names
 //! pass 2's registry gives them in that file.
 //!
-//! Nothing is written from it yet: a run under the preview reads the
-//! summaries beside pass 2 (`codebase_rag/js_ts_engine.py`), and
-//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds each to
-//! what Python's pass 2 wrote. The fold and the rows are the next slices'.
+//! The fold (`fold`) then registers every file's definitions in the
+//! project's registry in walk order, under the module names the frame's
+//! claims give them, beside the names other languages hold, resolves each
+//! class's bases against that registry as pass 2's class pass saw it, and
+//! fills JS/TS's own tables (`tables`); `index_lines` writes them as the
+//! project index hand-off's JS/TS sections.
+//!
+//! Nothing is written from it yet: a run under the preview reads and folds
+//! beside pass 2 (`codebase_rag/js_ts_engine.py`), and
+//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds each
+//! row, name and table to what Python's pass 2 wrote. The rows are the next
+//! slices'.
 //!
 //! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
 //! than moved: step 3 moves the shared parts out of Go's engine.
 
+pub mod bases;
+pub mod commonjs;
 pub mod docs;
 pub mod exports;
 pub mod extract;
 pub mod extras;
+pub mod fold;
 pub mod imports;
+pub mod index_lines;
 pub mod loader;
 pub mod parents;
 pub mod props;
 pub mod queries;
+pub mod reexports;
 pub mod syntax;
+pub mod tables;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use tree_sitter::{Language, Parser};
+use tree_sitter::{Language, Parser, Tree};
 
 use super::go::props::NodeRow;
 use super::go::{joined, read_head, wide_source};
+use super::ignore::PatternError;
+use super::merge::{FileSummary, NamingInputs, ProjectIndex};
 use super::{md5_bytes, Engine};
 use crate::trees::interface::{InterfaceRules, LanguageRules};
 use crate::trees::scopes::ScopeRules;
@@ -202,6 +219,7 @@ impl Engine {
                 &claim.path,
                 &claim.module_qn,
                 rules,
+                extract::Names::default(),
             );
             Some(JsTsFile {
                 path: claim.path.clone(),
@@ -211,6 +229,144 @@ impl Engine {
                 classes: extracted.classes,
                 imports: steps,
             })
+        })
+    }
+}
+
+/// One JS/TS file read and parsed on the pool, before its module is named.
+struct Parsed {
+    walk_index: usize,
+    path: String,
+    language: String,
+    grammar: Grammar,
+    digest: String,
+    source: Vec<u8>,
+    tree: Tree,
+    steps: Vec<imports::Step>,
+    exports: Vec<tables::ExportStatement>,
+    commonjs: Option<Vec<tables::Published>>,
+    symbols: Vec<String>,
+}
+
+/// A run's files read for the fold: the modules every claim names, each
+/// JS/TS file read and extracted under its module's name, in walk order,
+/// and the JS/TS files that could not be read.
+pub struct Prepared {
+    pub index: ProjectIndex,
+    pub files: Vec<fold::Read>,
+    pub unreadable: Vec<String>,
+}
+
+impl Engine {
+    /// Stage 4 for a run's JS/TS files, up to the fold: each of `claims`,
+    /// `(walk index, path from the root, language)` for every file the run
+    /// parses, named as the frame names modules (`merge`), each JS/TS one
+    /// read whole once on the pool and extracted under its module's name.
+    /// A JS/TS file that cannot be read or parsed claims no module, as pass
+    /// 2 registers nothing of it. An error where Python raises on a pattern
+    /// pathspec refuses.
+    pub fn js_ts_prepare(
+        &self,
+        claims: Vec<(usize, String, String)>,
+        inputs: &NamingInputs<'_>,
+        rules: &WalkRules<'_>,
+    ) -> Result<Prepared, PatternError> {
+        let root = inputs.root;
+        let family: Vec<&(usize, String, String)> = claims
+            .iter()
+            .filter(|(_, _, language)| Grammar::of(language).is_some())
+            .collect();
+        let parsed: Vec<Option<Parsed>> =
+            self.map_init_ordered(&family, Parsers::default, |parsers, claim| {
+                let (walk_index, path, language) = claim;
+                let grammar = Grammar::of(language)?;
+                let read = read_head(&joined(root, path), usize::MAX)?;
+                let digest = md5_bytes(&read);
+                let source = wide_source(&read).unwrap_or(read);
+                let tree = parsers.of(grammar)?.parse(&source, None)?;
+                let steps = imports::read(tree.root_node(), grammar, &source);
+                let (exports, symbols) = tables::read(tree.root_node(), &source);
+                let commonjs = commonjs::published(tree.root_node(), &source);
+                Some(Parsed {
+                    walk_index: *walk_index,
+                    path: path.clone(),
+                    language: language.clone(),
+                    grammar,
+                    digest,
+                    source,
+                    tree,
+                    steps,
+                    exports,
+                    commonjs,
+                    symbols,
+                })
+            });
+        let unreadable: Vec<String> = family
+            .iter()
+            .zip(&parsed)
+            .filter(|(_, file)| file.is_none())
+            .map(|(claim, _)| claim.1.clone())
+            .collect();
+        let parsed: Vec<Parsed> = parsed.into_iter().flatten().collect();
+        let skipped: HashSet<&str> = unreadable.iter().map(String::as_str).collect();
+        let summaries = claims
+            .into_iter()
+            .filter(|(_, path, language)| {
+                Grammar::of(language).is_none() || !skipped.contains(path.as_str())
+            })
+            .map(|(walk_index, path, language)| FileSummary::new(walk_index, path, language))
+            .collect();
+        let index = self.merge(summaries, inputs)?;
+        let names: HashMap<&str, &str> = index
+            .modules
+            .iter()
+            .map(|(qn, module)| (module.path.as_str(), qn.as_str()))
+            .collect();
+        let named: Vec<(&Parsed, &str)> = parsed
+            .iter()
+            .filter_map(|file| Some((file, *names.get(file.path.as_str())?)))
+            .collect();
+        let extracted = self.map_ordered(&named, |(file, module_qn)| {
+            extract::extract(
+                file.tree.root_node(),
+                &file.source,
+                file.grammar,
+                &file.path,
+                module_qn,
+                rules,
+                extract::Names::default(),
+            )
+        });
+        let module_of: HashMap<usize, String> = named
+            .iter()
+            .map(|(file, module_qn)| (file.walk_index, (*module_qn).to_owned()))
+            .collect();
+        let mut extracted = extracted.into_iter();
+        let files = parsed
+            .into_iter()
+            .filter_map(|file| {
+                let module_qn = module_of.get(&file.walk_index)?.clone();
+                Some(fold::Read {
+                    walk_index: file.walk_index,
+                    path: file.path,
+                    language: file.language,
+                    grammar: file.grammar,
+                    module_qn,
+                    digest: file.digest,
+                    source: file.source,
+                    tree: file.tree,
+                    steps: file.steps,
+                    exports: file.exports,
+                    commonjs: file.commonjs,
+                    symbols: file.symbols,
+                    extracted: extracted.next()?,
+                })
+            })
+            .collect();
+        Ok(Prepared {
+            index,
+            files,
+            unreadable,
         })
     }
 }

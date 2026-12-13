@@ -1,0 +1,418 @@
+//! The fold on small projects: names across files, names other languages
+//! hold, TypeScript's twins, bases named as the walk stood and again at
+//! stage 6, JS/TS's own tables and the index lines.
+//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds the
+//! fold to Python's registries on every JS/TS source the tests write.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+
+use super::{fold, Folded, Inputs};
+use crate::engine::ignore::IgnoreRules;
+use crate::engine::js_ts::bases::{Other, Others};
+use crate::engine::js_ts::imports::{Request, Target};
+use crate::engine::js_ts::tables::ExportKind;
+use crate::engine::js_ts::{index_lines, WalkRules};
+use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
+use crate::engine::tests::Scratch;
+use crate::engine::Engine;
+use crate::trees::tests::rules;
+
+const PROJECT: &str = "proj";
+/// A specifier the stand-in resolver resolves to nothing.
+const NOWHERE: &str = "nowhere";
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn naming() -> NamingRules {
+    let languages = [
+        (".py", "python"),
+        (".js", "javascript"),
+        (".ts", "typescript"),
+        (".tsx", "tsx"),
+    ];
+    NamingRules::new(
+        languages
+            .iter()
+            .map(|(ext, language)| ((*ext).to_owned(), (*language).to_owned()))
+            .collect(),
+        &[strings(&["javascript", "typescript", "tsx"])],
+        strings(&[".d.ts", ".tsx", ".ts", ".js"]),
+        ".d.",
+        strings(&["__init__.py"]),
+        ".ipynb".to_owned(),
+    )
+}
+
+/// What a relative specifier names from `module_qn`: the module of the
+/// same folder by its stem, else an external name.
+fn target(module_qn: &str, request: &Request) -> Target {
+    let module_qn = match request.specifier.strip_prefix("./") {
+        _ if request.specifier == NOWHERE => String::new(),
+        Some(stem) => {
+            let folder = module_qn
+                .rfind('.')
+                .map_or(module_qn, |at| &module_qn[..at]);
+            format!("{folder}.{}", stem.replace('/', "."))
+        }
+        None => request.specifier.clone(),
+    };
+    Target {
+        module_qn,
+        is_package: false,
+        unresolved: false,
+    }
+}
+
+/// The fold of `files`, each `(path, source)` claimed in that order, with
+/// what other languages hold and declare.
+fn folded(
+    name: &str,
+    files: &[(&str, &str)],
+    held: Vec<(Held, Option<Label>)>,
+    others: Vec<Other>,
+) -> (ProjectIndex, Vec<Folded>) {
+    let scratch = Scratch::new(name);
+    let naming = naming();
+    let mut claims = Vec::new();
+    for (walk_index, (path, source)) in files.iter().enumerate() {
+        let file = scratch.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, source).unwrap();
+        let language = match path.rsplit('.').next() {
+            Some("ts") => "typescript",
+            Some("js") => "javascript",
+            _ => "python",
+        };
+        claims.push((walk_index, (*path).to_owned(), language.to_owned()));
+    }
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let inputs = NamingInputs {
+        root: &scratch.0,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+    };
+    let prepared = Engine::new(1)
+        .unwrap()
+        .js_ts_prepare(claims, &inputs, &walk)
+        .unwrap();
+    let mut targets = HashMap::new();
+    for file in &prepared.files {
+        let requests = file.steps.iter().filter_map(|step| step.request()).chain(
+            file.exports
+                .iter()
+                .filter_map(|export| export.request.as_ref()),
+        );
+        for request in requests {
+            let key = (file.module_qn.clone(), request.clone());
+            targets.insert(key, target(&file.module_qn, request));
+        }
+    }
+    let others = Others::new(others);
+    let missing = HashSet::new();
+    let fold_inputs = Inputs {
+        targets: &targets,
+        held,
+        others: &others,
+        missing: &missing,
+        project_name: PROJECT,
+        rules: &walk,
+    };
+    fold(prepared.index, prepared.files, &fold_inputs)
+}
+
+fn names(folded: &Folded) -> Vec<String> {
+    folded
+        .extracted
+        .rows
+        .iter()
+        .skip(1)
+        .map(|row| row.qualified_name.clone())
+        .collect()
+}
+
+fn held(qualified_name: &str, label: Label) -> (Held, Option<Label>) {
+    let held = Held {
+        qualified_name: qualified_name.to_owned(),
+        natural: qualified_name.to_owned(),
+        line: 0,
+        column: 0,
+        origin: None,
+    };
+    (held, Some(label))
+}
+
+#[test]
+fn a_name_an_earlier_file_took_makes_the_later_file_read_again() {
+    let (index, files) = folded(
+        "fold-clash",
+        &[
+            ("foo.ts", "export class bar { baz() {} }\n"),
+            ("foo/bar.ts", "export function baz() {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        files.iter().map(|file| file.reread).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(names(&files[1]), ["proj.foo.bar.baz@1"]);
+    assert_eq!(
+        index.registry.label("proj.foo.bar.baz"),
+        Some(Label::Method)
+    );
+    assert_eq!(
+        index.registry.label("proj.foo.bar.baz@1"),
+        Some(Label::Function)
+    );
+}
+
+#[test]
+fn a_file_no_earlier_name_touches_keeps_its_read() {
+    let (_, files) = folded(
+        "fold-kept",
+        &[
+            ("a.ts", "function f() {}\nfunction f() {}\n"),
+            ("b.ts", "function f() {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert!(files.iter().all(|file| !file.reread));
+    assert_eq!(names(&files[0]), ["proj.a.f", "proj.a.f@2"]);
+    assert_eq!(names(&files[1]), ["proj.b.f"]);
+}
+
+#[test]
+fn a_name_another_language_holds_takes_its_variant_and_its_twin() {
+    let (index, files) = folded(
+        "fold-held",
+        &[(
+            "util/x.ts",
+            "export function f() {}\nexport interface I {}\nexport class C {}\n",
+        )],
+        vec![
+            held("proj.util.x.f", Label::Method),
+            held("proj.util.x.I", Label::Class),
+        ],
+        Vec::new(),
+    );
+
+    assert!(files[0].reread);
+    assert_eq!(
+        names(&files[0]),
+        ["proj.util.x.f@1", "proj.util.x.I", "proj.util.x.C"]
+    );
+    let text = index_lines::text(&index, &files);
+    // The interface is the held class's twin: the entry is the class's.
+    assert!(!text.contains("definition\tproj.util.x.I\t"));
+    assert!(text.contains("definition\tproj.util.x.f@1\t{\"label\":\"Function\"}\n"));
+}
+
+#[test]
+fn a_type_and_a_value_of_one_name_in_two_files_both_keep_it() {
+    let (index, files) = folded(
+        "fold-twins",
+        &[
+            (
+                "foo.ts",
+                "export namespace bar { export function X() {} }\n",
+            ),
+            (
+                "foo/bar.ts",
+                "export interface X { a: number }\nclass X {}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(names(&files[1]), ["proj.foo.bar.X", "proj.foo.bar.X@2"]);
+    // A namespace's function is its member, a value.
+    assert_eq!(index.registry.entry("proj.foo.bar.X"), Some(Label::Method));
+    assert_eq!(
+        index.registry.twin("proj.foo.bar.X"),
+        Some(Label::Interface)
+    );
+}
+
+#[test]
+fn bases_are_named_as_the_walk_stood_then_again_at_stage_six() {
+    let (index, files) = folded(
+        "fold-bases",
+        &[
+            ("a.ts", "class A extends B {}\nclass C extends Error {}\n"),
+            ("b.ts", "class B {}\n"),
+            ("c.ts", "class D extends B {}\nclass E extends Missing {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        files[0].parents,
+        [
+            (strings(&["proj.a.B"]), Vec::new()),
+            (strings(&["proj.a.Error"]), Vec::new()),
+        ]
+    );
+    assert_eq!(files[2].parents[0].0, ["proj.b.B"]);
+    let parents = |class: &str| index.parents[class].clone();
+    assert_eq!(parents("proj.a.A"), ["proj.b.B"]);
+    assert_eq!(parents("proj.a.C"), ["builtin.Error"]);
+    assert_eq!(parents("proj.c.D"), ["proj.b.B"]);
+    assert_eq!(parents("proj.c.E"), ["Missing"]);
+}
+
+#[test]
+fn another_languages_base_is_seen_once_its_file_was_walked() {
+    let others = vec![Other {
+        qualified_name: "proj.base.Base".to_owned(),
+        label: "Class".to_owned(),
+        walk_index: 1,
+        names: strings(&["Base"]),
+    }];
+    let (index, files) = folded(
+        "fold-others",
+        &[
+            ("app.ts", "class A extends Base {}\n"),
+            ("base.py", "class Base:\n    pass\n"),
+            ("zapp.ts", "class Z extends Base {}\n"),
+        ],
+        Vec::new(),
+        others,
+    );
+
+    assert_eq!(files[0].parents[0].0, ["proj.app.Base"]);
+    assert_eq!(files[1].parents[0].0, ["proj.base.Base"]);
+    assert_eq!(index.parents["proj.app.A"], ["proj.base.Base"]);
+}
+
+#[test]
+fn a_base_a_barrel_renames_is_followed_to_its_class() {
+    let (index, _) = folded(
+        "fold-barrels",
+        &[
+            ("index.ts", "export { Animal as Base } from './animal';\n"),
+            ("animal.ts", "export class Animal {}\n"),
+            (
+                "dog.ts",
+                "import { Base } from './index';\nclass Dog extends Base {}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(index.parents["proj.dog.Dog"], ["proj.animal.Animal"]);
+}
+
+#[test]
+fn the_tables_hold_exports_stars_symbols_and_overloads() {
+    let (index, files) = folded(
+        "fold-tables",
+        &[
+            (
+                "m.ts",
+                "const kX = Symbol('x');\nconst o = { k: Symbol.for('k') };\n\
+                 function f(a: string): void;\nfunction f(a: any) {}\nfunction g() {}\n\
+                 export { f as h };\nexport default g;\nexport * from './n';\n\
+                 export * as ns from './n';\nexport class C {}\n",
+            ),
+            ("n.js", "function a() {}\nmodule.exports = { a };\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let exports: Vec<(&str, &str, ExportKind)> = files[0]
+        .exports
+        .iter()
+        .map(|(name, export)| (name.as_str(), export.target.as_str(), export.kind))
+        .collect();
+    assert_eq!(
+        exports,
+        [
+            ("h", "proj.m.f", ExportKind::Local),
+            ("default", "proj.m.g", ExportKind::Local),
+            ("ns", "proj.n", ExportKind::Namespace),
+            ("C", "proj.m.C", ExportKind::Local),
+        ]
+    );
+    assert_eq!(files[0].symbols, ["k", "kX"]);
+    assert_eq!(files[0].extracted.folded.as_ref().map(Vec::len), Some(1));
+    assert_eq!(files[1].extracted.folded, None);
+    let text = index_lines::text(&index, &files);
+    for line in [
+        "js_star_export\tproj.m\t[\"proj.n\"]",
+        "js_export\tproj.n\t{\"binding\":\"proj.n.a\",\"kind\":\"local\",\"name\":\"a\"}",
+        "js_default_export\tproj.m\t{\"binding\":\"proj.m.g\"}",
+        "imports\tproj.m\t{\"*proj.n\":\"proj.n\",\"ns\":\"proj.n\"}",
+    ] {
+        assert!(text.contains(&format!("{line}\n")), "{line}\n{text}");
+    }
+}
+
+#[test]
+fn the_index_text_is_the_header_then_every_line_sorted() {
+    let (index, files) = folded(
+        "fold-lines",
+        &[(
+            "b.ts",
+            "export function f() {}\nclass B extends A {}\nclass A {}\n",
+        )],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        index_lines::text(&index, &files),
+        "# cgr handoff index.txt 3\n\
+         definition\tproj.b.A\t{\"label\":\"Class\"}\n\
+         definition\tproj.b.B\t{\"label\":\"Class\"}\n\
+         definition\tproj.b.f\t{\"label\":\"Function\"}\n\
+         inherits\tproj.b.B\t[\"proj.b.A\"]\n\
+         js_export\tproj.b\t{\"binding\":\"proj.b.f\",\"kind\":\"local\",\"name\":\"f\"}\n\
+         module\tproj.b\t{\"language\":\"typescript\",\"path\":\"b.ts\"}\n\
+         simple_name\tA\t[\"proj.b.A\"]\n\
+         simple_name\tB\t[\"proj.b.B\"]\n\
+         simple_name\tf\t[\"proj.b.f\"]\n"
+    );
+}
+
+#[test]
+fn a_re_export_of_nothing_publishes_what_the_name_was_imported_as() {
+    // The source resolves to nothing, so the map is as the statements
+    // before left it, and the export is the earlier import's.
+    let (_, files) = folded(
+        "fold-unresolved",
+        &[
+            (
+                "m.ts",
+                "import { a } from './n';\nexport { a, b } from 'nowhere';\n",
+            ),
+            ("n.ts", "export function a() {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let exports: Vec<(&str, &str, ExportKind)> = files[0]
+        .exports
+        .iter()
+        .map(|(name, export)| (name.as_str(), export.target.as_str(), export.kind))
+        .collect();
+    assert_eq!(exports, [("a", "proj.n.a", ExportKind::Reexport)]);
+}

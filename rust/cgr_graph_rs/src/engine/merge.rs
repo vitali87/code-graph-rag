@@ -140,7 +140,8 @@ pub struct FileSummary {
     /// the file defines, in the order pass 2 registers them. The first
     /// registration takes the plain name, later ones `@line`, then
     /// `@line_col`, across files with an `_10000·k` slot; the label is
-    /// last-wins. (TypeScript's type-and-value twins join with TypeScript.)
+    /// last-wins. (TypeScript's type-and-value twins register through
+    /// `Registry::register_js_ts`, in JS/TS's own fold, `js_ts::fold`.)
     pub definitions: Vec<Definition>,
     /// Each class's parents, in declaration order: the last assignment
     /// wins, but for a TypeScript class and interface of one name, whose

@@ -30,11 +30,16 @@
 //!   or bodied function between, an overloaded interface or abstract
 //!   member's first signature only.
 //!
-//! Every name goes through the file's registrations as
-//! `register_unique_qn` hands it out (`Names`): the first takes the plain
-//! name, a later one `@line`, then `@line_column`, and a type and a value of
-//! one name keep it both (TypeScript's declaration spaces).
+//! Every name goes through the registry as `register_unique_qn` hands it
+//! out (`Names`): the first takes the plain name, a later one `@line`, then
+//! `@line_column`, and a type and a value of one name keep it both
+//! (TypeScript's declaration spaces). Read on the pool, a file sees only
+//! its own names, and records every name it asked about; the fold
+//! (`fold`) keeps that read when none of those names was taken before the
+//! file in walk order, and otherwise reads the file again over the
+//! project's registry as the walk left it, as pass 2 sees it.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
@@ -49,6 +54,7 @@ use super::syntax as sx;
 use super::{docs, Grammar, WalkRules};
 use crate::engine::go::extract::{children, named_children, text};
 use crate::engine::go::props::{NodeRow, Properties, Value, MODULE};
+use crate::engine::merge::{Label, Registry};
 use crate::trees::interface::interface_fingerprint;
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
@@ -182,6 +188,30 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The fold registry's label for it.
+    pub fn registry_label(self) -> Label {
+        match self {
+            Kind::Function => Label::Function,
+            Kind::Method => Label::Method,
+            Kind::Class => Label::Class,
+            Kind::Interface => Label::Interface,
+            Kind::Enum => Label::Enum,
+            Kind::Type => Label::Type,
+        }
+    }
+
+    /// The kind a registry label stands for.
+    fn of_label(label: Label) -> Kind {
+        match label {
+            Label::Function => Kind::Function,
+            Label::Method => Kind::Method,
+            Label::Class => Kind::Class,
+            Label::Interface => Kind::Interface,
+            Label::Enum => Kind::Enum,
+            Label::Type => Kind::Type,
+        }
+    }
+
     /// The node label it is written as (`NodeType`'s value).
     pub fn label(self) -> &'static str {
         match self {
@@ -211,25 +241,55 @@ impl Kind {
     }
 }
 
-/// The file's registrations, as the function registry hands names out to
-/// them (`register_unique_qn`) and records them (`insert`).
+/// One registration a file made, in order: the name it asked for, the one
+/// it took, what it registered as, whether TypeScript's declaration spaces
+/// counted (`register_unique_qn`'s `kind`), and where it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registration {
+    pub natural: String,
+    pub qualified_name: String,
+    pub kind: Kind,
+    pub typed: bool,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// The registry as one file's registrations see it, as the function
+/// registry hands names out (`register_unique_qn`) and records them
+/// (`insert`): the file's own registrations over `base`, the project's
+/// registry as the walk left it before the file, when the fold gives it.
+/// Without it, every name the file asks about is kept (`read`,
+/// `line_claims`), so the fold can tell whether the project held any.
 #[derive(Default)]
-pub struct Names {
+pub struct Names<'g> {
+    base: Option<&'g Registry>,
     entries: HashMap<String, Kind>,
     /// A name a type and a value both hold, by the type's kind
     /// (`_type_twins`).
     twins: HashMap<String, Kind>,
     /// `natural@line` -> the column that first claimed that line.
     variant_columns: HashMap<String, usize>,
+    /// The file's registrations, in order.
+    pub registrations: Vec<Registration>,
+    /// Every name the file asked about (behind a cell: a lookup is a read),
+    /// and every `natural@line` it claimed.
+    read: RefCell<Vec<String>>,
+    line_claims: Vec<String>,
 }
 
-impl Names {
+impl<'g> Names<'g> {
+    /// The registrations of a file read over `base`.
+    pub fn over(base: &'g Registry) -> Self {
+        Names {
+            base: Some(base),
+            ..Names::default()
+        }
+    }
+
     /// `register_unique_qn(natural, line, column, kind)` then
     /// `registry[name] = kind`: the name the definition takes.
     pub fn register(&mut self, natural: &str, line: usize, column: usize, kind: Kind) -> String {
-        let name = self.unique(natural, line, column, Some(kind));
-        self.insert(&name, kind);
-        name
+        self.registered(natural, line, column, kind, true)
     }
 
     /// `register_unique_qn(natural, line, column)` with no kind, as the
@@ -237,36 +297,91 @@ impl Names {
     /// `registry[name] = FUNCTION`: a type of the name does not let it keep
     /// the plain one.
     pub fn register_function(&mut self, natural: &str, line: usize, column: usize) -> String {
-        let name = self.unique(natural, line, column, None);
-        self.insert(&name, Kind::Function);
+        self.registered(natural, line, column, Kind::Function, false)
+    }
+
+    fn registered(
+        &mut self,
+        natural: &str,
+        line: usize,
+        column: usize,
+        kind: Kind,
+        typed: bool,
+    ) -> String {
+        let name = self.unique(natural, line, column, typed.then_some(kind));
+        self.insert(&name, kind);
+        self.registrations.push(Registration {
+            natural: natural.to_owned(),
+            qualified_name: name.clone(),
+            kind,
+            typed,
+            line,
+            column,
+        });
         name
+    }
+
+    /// The names the file asked about and the lines it claimed, for the
+    /// fold's check.
+    pub fn into_reads(self) -> (Vec<String>, Vec<String>) {
+        (self.read.into_inner(), self.line_claims)
     }
 
     /// `name in function_registry`.
     pub fn contains(&self, name: &str) -> bool {
-        self.entries.contains_key(name)
+        self.note(name);
+        self.taken(name)
     }
 
     /// Whether a type and a value both hold `name`, so that the type space
     /// reads another kind than the registry's entry (`type_kind(qn) !=
     /// get(qn)`).
     pub fn is_twin(&self, name: &str) -> bool {
-        self.twins
-            .get(name)
-            .is_some_and(|twin| self.entries.get(name) != Some(twin))
+        self.note(name);
+        self.twin(name)
+            .is_some_and(|twin| self.entry(name) != Some(twin))
+    }
+
+    fn note(&self, name: &str) {
+        if self.base.is_none() {
+            self.read.borrow_mut().push(name.to_owned());
+        }
+    }
+
+    fn taken(&self, name: &str) -> bool {
+        self.entries.contains_key(name) || self.base.is_some_and(|base| base.contains(name))
+    }
+
+    fn entry(&self, name: &str) -> Option<Kind> {
+        self.entries.get(name).copied().or_else(|| {
+            self.base
+                .and_then(|base| base.entry(name))
+                .map(Kind::of_label)
+        })
+    }
+
+    fn twin(&self, name: &str) -> Option<Kind> {
+        self.twins.get(name).copied().or_else(|| {
+            self.base
+                .and_then(|base| base.twin(name))
+                .map(Kind::of_label)
+        })
     }
 
     fn unique(&mut self, natural: &str, line: usize, column: usize, kind: Option<Kind>) -> String {
-        if !self.entries.contains_key(natural)
-            || kind.is_some_and(|kind| self.claim_other_space(natural, kind))
-        {
+        self.note(natural);
+        if !self.taken(natural) || kind.is_some_and(|kind| self.claim_other_space(natural, kind)) {
             return natural.to_owned();
         }
         let variant = format!("{natural}{DUP_MARKER}{line}");
+        if self.base.is_none() {
+            self.line_claims.push(variant.clone());
+        }
+        let base = self.base;
         let claimed = *self
             .variant_columns
             .entry(variant.clone())
-            .or_insert(column);
+            .or_insert_with_key(|key| base.and_then(|base| base.line_claim(key)).unwrap_or(column));
         if claimed == column {
             variant
         } else {
@@ -277,10 +392,10 @@ impl Names {
     /// `claim_other_space`: a type sharing a value's name, or a value a
     /// type's, keeps it.
     fn claim_other_space(&mut self, natural: &str, kind: Kind) -> bool {
-        let Some(held) = self.entries.get(natural).copied() else {
+        let Some(held) = self.entry(natural) else {
             return false;
         };
-        if self.twins.contains_key(natural) || kind.is_type_space() == held.is_type_space() {
+        if self.twin(natural).is_some() || kind.is_type_space() == held.is_type_space() {
             return false;
         }
         let twin = if kind.is_type_space() { kind } else { held };
@@ -290,8 +405,8 @@ impl Names {
 
     /// `insert`: the value keeps the entry a type twin registers under.
     fn insert(&mut self, name: &str, kind: Kind) {
-        if let Some(held) = self.entries.get(name) {
-            if *held != kind && self.twins.get(name) == Some(&kind) {
+        if let Some(held) = self.entry(name) {
+            if held != kind && self.twin(name) == Some(kind) {
                 return;
             }
         }
@@ -1038,12 +1153,15 @@ pub struct File<'r, 't> {
     pub root: Node<'t>,
     pub module_qn: &'r str,
     pub reader: Reader<'r, 't>,
-    pub names: Names,
+    pub names: Names<'r>,
     pub locations: HashMap<Span, Location>,
     pub rows: Vec<NodeRow>,
     pub writes: FileWrites<'t>,
     pub deferred: Vec<(Node<'t>, Identity)>,
     pub classes: Vec<parents::ClassParents>,
+    /// How many registrations the file had made when each class's parents
+    /// were read: the registry they are resolved against (`fold`).
+    pub class_marks: Vec<usize>,
 }
 
 impl File<'_, '_> {
@@ -1060,23 +1178,33 @@ impl File<'_, '_> {
 }
 
 /// What the engine extracts of one file: its rows in pass 2's order, the
-/// tables the module extras fill, and each class's parents.
+/// tables the module extras fill, each class's parents, its registrations
+/// with what they read (`Names`) and where each class's parents were read
+/// among them, and the start bytes of the overload signatures folded
+/// (TypeScript's alone, sorted).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub rows: Vec<NodeRow>,
     pub extras: Extras,
     pub classes: Vec<parents::ClassParents>,
+    pub registrations: Vec<Registration>,
+    pub read: Vec<String>,
+    pub line_claims: Vec<String>,
+    pub class_marks: Vec<usize>,
+    pub folded: Option<Vec<usize>>,
 }
 
 /// One file's rows in pass 2's order: its Module's, then each function's,
 /// then each class's followed by its members', then the module extras',
 /// under the names its registrations give them.
-pub fn extract(
+pub fn extract<'r>(
     root: Node<'_>,
-    source: &[u8],
+    source: &'r [u8],
     grammar: Grammar,
     path: &str,
-    module_qn: &str,
-    rules: &WalkRules<'_>,
+    module_qn: &'r str,
+    rules: &'r WalkRules<'r>,
+    names: Names<'r>,
 ) -> Extracted {
     let interface = rules
         .interface(grammar)
@@ -1094,12 +1222,13 @@ pub fn extract(
             siblings: docs::SiblingIndex::default(),
             exports: Exports::new(root, source),
         },
-        names: Names::default(),
+        names,
         locations: HashMap::new(),
         rows: vec![NodeRow::new(MODULE, module_qn, module)],
         writes: FileWrites::new(root),
         deferred: Vec::new(),
         classes: Vec::new(),
+        class_marks: Vec::new(),
     };
     let captures = Captures::of(root, grammar);
     let folded = if grammar.is_typescript() {
@@ -1121,13 +1250,26 @@ pub fn extract(
         file.rows
             .push(NodeRow::new(kind.label(), &name, properties));
         parents::record(&mut file, *class, &name, kind);
+        file.class_marks.push(file.names.registrations.len());
         members(&mut file, *class, &name, &captures.functions, &folded);
     }
     let extras = extras::module_extras(&mut file);
+    let registrations = std::mem::take(&mut file.names.registrations);
+    let (read, line_claims) = file.names.into_reads();
+    let folded = grammar.is_typescript().then(|| {
+        let mut starts: Vec<usize> = folded.into_iter().collect();
+        starts.sort_unstable();
+        starts
+    });
     Extracted {
         rows: file.rows,
         extras,
         classes: file.classes,
+        registrations,
+        read,
+        line_claims,
+        class_marks: file.class_marks,
+        folded,
     }
 }
 

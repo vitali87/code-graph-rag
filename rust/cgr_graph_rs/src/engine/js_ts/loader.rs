@@ -108,16 +108,16 @@ const CONVERTERS: [Builtin; 2] = [
 ];
 
 /// A node's identity across the walks (`_key`).
-type Key = (usize, usize, u16);
+pub(super) type Key = (usize, usize, u16);
 /// A name and the scope that binds it.
 type Binding = (String, Key);
 
-fn key(node: Node<'_>) -> Key {
+pub(super) fn key(node: Node<'_>) -> Key {
     (node.start_byte(), node.end_byte(), node.kind_id())
 }
 
 /// `_subtree`: the named nodes from `root` down, in preorder.
-fn subtree(root: Node<'_>) -> Vec<Node<'_>> {
+pub(super) fn subtree(root: Node<'_>) -> Vec<Node<'_>> {
     let mut found = Vec::new();
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
@@ -159,7 +159,7 @@ fn call_arguments(call: Node<'_>) -> Vec<Node<'_>> {
 }
 
 /// `_string_content`: a string literal's first fragment.
-fn string_content(node: Option<Node<'_>>, source: &[u8]) -> Option<String> {
+pub(super) fn string_content(node: Option<Node<'_>>, source: &[u8]) -> Option<String> {
     let node = node.filter(|node| node.kind() == sx::STRING)?;
     named_children(node)
         .into_iter()
@@ -192,7 +192,7 @@ fn pattern_identifiers(pattern: Option<Node<'_>>) -> Vec<Node<'_>> {
     found
 }
 
-fn pattern_names(pattern: Option<Node<'_>>, source: &[u8], out: &mut Vec<String>) {
+pub(super) fn pattern_names(pattern: Option<Node<'_>>, source: &[u8], out: &mut Vec<String>) {
     out.extend(
         pattern_identifiers(pattern)
             .into_iter()
@@ -201,7 +201,7 @@ fn pattern_names(pattern: Option<Node<'_>>, source: &[u8], out: &mut Vec<String>
     );
 }
 
-fn declarator_names(declaration: Node<'_>, source: &[u8], out: &mut Vec<String>) {
+pub(super) fn declarator_names(declaration: Node<'_>, source: &[u8], out: &mut Vec<String>) {
     for declarator in named_children(declaration) {
         if declarator.kind() == sx::VARIABLE_DECLARATOR {
             pattern_names(declarator.child_by_field_name(sx::FIELD_NAME), source, out);
@@ -277,7 +277,7 @@ fn declares_var(lp: Node<'_>) -> bool {
 }
 
 /// `_declared_names`: the names `scope` itself binds.
-fn declared_names(scope: Node<'_>, strict: bool, source: &[u8], out: &mut Vec<String>) {
+pub(super) fn declared_names(scope: Node<'_>, strict: bool, source: &[u8], out: &mut Vec<String>) {
     match scope.kind() {
         sx::STATEMENT_BLOCK | sx::SWITCH_BODY => block_names(scope, source, out),
         sx::CATCH_CLAUSE => {
@@ -303,7 +303,7 @@ fn declared_names(scope: Node<'_>, strict: bool, source: &[u8], out: &mut Vec<St
 }
 
 /// `_import_local`.
-fn import_local(part: Node<'_>) -> Option<Node<'_>> {
+pub(super) fn import_local(part: Node<'_>) -> Option<Node<'_>> {
     if part.kind() == sx::IMPORT_SPECIFIER {
         return part
             .child_by_field_name(sx::FIELD_ALIAS)
