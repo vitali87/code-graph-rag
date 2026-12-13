@@ -393,13 +393,13 @@ fn deferred_bases(
         .map(|file| (file.module_qn.clone(), file.exports.clone()))
         .collect();
     let named: Vec<(String, usize, String)> = {
-        let tables = Tables {
-            imports: &index.imports,
-            exports: &exports,
-            modules: &index.modules,
-            registry: &index.registry,
-            private: &pending.private,
-        };
+        let tables = Tables::new(
+            &index.imports,
+            &exports,
+            &index.modules,
+            &index.registry,
+            &pending.private,
+        );
         let stage = Stage {
             search: Search {
                 registry: &index.registry,

@@ -19,6 +19,10 @@ const CHAIN: usize = 100_000;
 const LAYERS: usize = 24;
 /// What a lookup may take on a debug build, far past what it takes.
 const BUDGET: Duration = Duration::from_secs(10);
+/// How many names a generated barrel re-exports by name, each the base of a
+/// class of its own: reading the barrel's exports whole for each takes the
+/// square of their number, minutes on a debug build.
+const ALIASES: usize = 50_000;
 
 /// A barrel graph: each module's `export *` sources, the definitions
 /// registered with each module's exports of its own, by module name.
@@ -69,16 +73,30 @@ impl Graph {
             .push((name.to_owned(), export));
     }
 
+    /// `export { <original> as <name> } from ...` in `barrel`, leading to
+    /// `target`.
+    fn reexport(&mut self, barrel: &str, name: &str, target: &str) {
+        self.module(barrel);
+        let export = Export {
+            target: target.to_owned(),
+            kind: ExportKind::Reexport,
+        };
+        self.exports
+            .entry(barrel.to_owned())
+            .or_default()
+            .push((name.to_owned(), export));
+    }
+
     /// Where the import of `qualified_name` leads, within `BUDGET`.
     fn follow(&self, qualified_name: &str) -> String {
         let private = HashSet::new();
-        let tables = Tables {
-            imports: &self.imports,
-            exports: &self.exports,
-            modules: &self.modules,
-            registry: &self.registry,
-            private: &private,
-        };
+        let tables = Tables::new(
+            &self.imports,
+            &self.exports,
+            &self.modules,
+            &self.registry,
+            &private,
+        );
         let started = Instant::now();
         let reached = Walk::new(&tables).follow(qualified_name);
         let elapsed = started.elapsed();
@@ -98,6 +116,35 @@ fn a_chain_of_many_barrels_is_walked_without_a_call_per_barrel() {
     assert_eq!(graph.follow("proj.b0.Base"), format!("proj.b{CHAIN}.Base"));
     // A name the chain's end does not export is the name asked for.
     assert_eq!(graph.follow("proj.b0.Other"), "proj.b0.Other");
+}
+
+#[test]
+fn each_of_many_names_a_barrel_re_exports_is_found_without_reading_its_exports_whole() {
+    // As the fold names each class's base: one walk per base, over the same
+    // tables, each to a name the barrel re-exports for a definition of its
+    // own module that module exports too.
+    let mut graph = Graph::default();
+    for k in 0..ALIASES {
+        graph.class("proj.lib", &format!("C{k}"));
+        graph.reexport("proj.barrel", &format!("A{k}"), &format!("proj.lib.C{k}"));
+    }
+    let private = HashSet::new();
+    let tables = Tables::new(
+        &graph.imports,
+        &graph.exports,
+        &graph.modules,
+        &graph.registry,
+        &private,
+    );
+
+    let started = Instant::now();
+    for k in 0..ALIASES {
+        let reached = Walk::new(&tables).follow(&format!("proj.barrel.A{k}"));
+        assert_eq!(reached, format!("proj.lib.C{k}"));
+    }
+    let elapsed = started.elapsed();
+
+    assert!(elapsed < BUDGET, "{elapsed:?}");
 }
 
 #[test]
@@ -367,13 +414,13 @@ fn the_walk_answers_as_pythons_on_random_barrel_graphs() {
     let mut differences = Vec::new();
     for _ in 0..GRAPHS {
         let (graph, private, asked) = random_graph(&mut random);
-        let tables = Tables {
-            imports: &graph.imports,
-            exports: &graph.exports,
-            modules: &graph.modules,
-            registry: &graph.registry,
-            private: &private,
-        };
+        let tables = Tables::new(
+            &graph.imports,
+            &graph.exports,
+            &graph.modules,
+            &graph.registry,
+            &private,
+        );
         for qualified_name in asked {
             let mut python = Recursive {
                 tables: &tables,

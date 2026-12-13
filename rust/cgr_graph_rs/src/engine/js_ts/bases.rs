@@ -247,12 +247,7 @@ impl Stage<'_> {
     }
 
     fn mapped(&self, module_qn: &str, name: &str) -> Option<&String> {
-        self.tables
-            .imports
-            .get(module_qn)?
-            .iter()
-            .find(|(local, _)| local == name)
-            .map(|(_, target)| target)
+        self.tables.imported(module_qn, name)
     }
 
     /// `_resolve_deferred_parent_qn` for a JS/TS base: the name it takes,

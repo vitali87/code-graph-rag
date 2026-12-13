@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::tables::{ExportKind, Exports};
+use super::tables::{Export, ExportKind, Exports};
 use super::Grammar;
 use crate::engine::merge::{Module, Registry};
 
@@ -42,16 +42,76 @@ const DEFAULT: &str = "default";
 
 /// What the walk reads: the import maps and export tables by module, the
 /// modules by name, the registry, and the definitions their modules do not
-/// export (`is_module_private`).
+/// export (`is_module_private`); and each module's exports, bindings and
+/// `export *` sources by name, made once for every walk over the tables, as
+/// Python's dicts answer them: a barrel of many names read whole for each
+/// of many bases costs the square of their number.
 pub struct Tables<'a> {
     pub imports: &'a BTreeMap<String, Vec<(String, String)>>,
     pub exports: &'a HashMap<String, Exports>,
     pub modules: &'a BTreeMap<String, Module>,
     pub registry: &'a Registry,
     pub private: &'a HashSet<String>,
+    lookup: Lookup<'a>,
 }
 
-impl Tables<'_> {
+/// The tables' entries by module and name. A name is in a module's table
+/// once (a later export or binding of it replaces its target in place), so
+/// the first entry of a name is its only one.
+#[derive(Default)]
+struct Lookup<'a> {
+    exports: HashMap<&'a str, HashMap<&'a str, &'a Export>>,
+    imports: HashMap<&'a str, HashMap<&'a str, &'a String>>,
+    stars: HashMap<&'a str, Vec<&'a String>>,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(
+        imports: &'a BTreeMap<String, Vec<(String, String)>>,
+        exports: &'a HashMap<String, Exports>,
+    ) -> Lookup<'a> {
+        let mut lookup = Lookup::default();
+        for (module_qn, table) in exports {
+            let named = lookup.exports.entry(module_qn.as_str()).or_default();
+            for (name, export) in table {
+                named.entry(name.as_str()).or_insert(export);
+            }
+        }
+        for (module_qn, bindings) in imports {
+            let named = lookup.imports.entry(module_qn.as_str()).or_default();
+            for (local, target) in bindings {
+                named.entry(local.as_str()).or_insert(target);
+                if local.starts_with(WILDCARD) {
+                    lookup
+                        .stars
+                        .entry(module_qn.as_str())
+                        .or_default()
+                        .push(target);
+                }
+            }
+        }
+        lookup
+    }
+}
+
+impl<'a> Tables<'a> {
+    pub fn new(
+        imports: &'a BTreeMap<String, Vec<(String, String)>>,
+        exports: &'a HashMap<String, Exports>,
+        modules: &'a BTreeMap<String, Module>,
+        registry: &'a Registry,
+        private: &'a HashSet<String>,
+    ) -> Tables<'a> {
+        Tables {
+            imports,
+            exports,
+            modules,
+            registry,
+            private,
+            lookup: Lookup::new(imports, exports),
+        }
+    }
+
     /// `js_ts_module_qn`: the JS/TS module a specifier's name names, itself
     /// or its directory's index.
     pub fn js_ts_module(&self, module_qn: &str) -> Option<String> {
@@ -64,20 +124,21 @@ impl Tables<'_> {
             })
     }
 
-    fn export(&self, barrel: &str, name: &str) -> Option<&super::tables::Export> {
-        self.exports
-            .get(barrel)?
-            .iter()
-            .find(|(held, _)| held == name)
-            .map(|(_, export)| export)
+    fn export(&self, barrel: &str, name: &str) -> Option<&'a Export> {
+        self.lookup.exports.get(barrel)?.get(name).copied()
     }
 
-    fn imported(&self, module_qn: &str, name: &str) -> Option<&String> {
-        self.imports
-            .get(module_qn)?
-            .iter()
-            .find(|(local, _)| local == name)
-            .map(|(_, target)| target)
+    /// What `module_qn`'s import map binds `name` to.
+    pub fn imported(&self, module_qn: &str, name: &str) -> Option<&'a String> {
+        self.lookup.imports.get(module_qn)?.get(name).copied()
+    }
+
+    /// `module_qn`'s `export *` sources, in the order its map holds them.
+    fn stars(&self, module_qn: &str) -> &[&'a String] {
+        self.lookup
+            .stars
+            .get(module_qn)
+            .map_or(&[][..], Vec::as_slice)
     }
 }
 
@@ -383,12 +444,9 @@ impl<'a> Walk<'a> {
         // `_star_source`: each `export *` source's `name`, walked in turn.
         let sources: Vec<String> = self
             .tables
-            .imports
-            .get(&barrel)
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| key.starts_with(WILDCARD))
-            .map(|(_, source)| source.clone())
+            .stars(&barrel)
+            .iter()
+            .map(|source| (*source).clone())
             .collect();
         let Some(first) = sources.first() else {
             return Next::Step(None);
