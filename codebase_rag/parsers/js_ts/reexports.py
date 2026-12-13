@@ -92,6 +92,16 @@ class _Walked(NamedTuple):
 
 
 _UNCUT = _Walked(cut=False, met=frozenset())
+_CUT = _Walked(cut=True, met=frozenset())
+
+# What one lookup may keep of the walks cycles cut, counted in steps: the
+# steps they met, the shared trails, and the steps a reuse copies onto the
+# trail. A walk past it keeps and takes again no cut walk, and walks each
+# as the walk before #4017 did, which changes no answer: some graphs (a long
+# chain whose steps each meet another ancestor, many barrels re-exporting
+# one long cut chain) would otherwise keep the square of their size (review
+# on #4017). Converging barrels keep a few hundred steps.
+_CUT_WALK_BUDGET = 100_000
 
 
 class _CutWalk(NamedTuple):
@@ -107,6 +117,9 @@ class _CutWalk(NamedTuple):
     met: frozenset[_Step]
     trail: tuple[_Step, ...]
     start: int
+
+    def size(self) -> int:
+        return len(self.trail) - self.start
 
     def entered(self) -> Iterator[_Step]:
         # By index: `islice` would step through the shared steps before
@@ -180,6 +193,7 @@ class _ReexportWalk:
         "_trail",
         "_settled",
         "_cut",
+        "_kept",
     )
 
     def __init__(
@@ -200,6 +214,7 @@ class _ReexportWalk:
         self._trail: list[_Step] = []
         self._settled: dict[_Step, str] = {}
         self._cut: dict[_Step, _CutWalk] = {}
+        self._kept = 0
 
     def follow(self, qn: str) -> tuple[str, _Walked]:
         # `qn` names a module's export, then possibly one of its own bindings
@@ -240,16 +255,21 @@ class _ReexportWalk:
         if (settled := self._settled.get(step)) is not None:
             return _Step(settled, local=False), _UNCUT
         cut = self._cut.get(step)
-        if (
-            cut is not None
-            and self._path.issuperset(cut.met)
-            and self._path.isdisjoint(cut.entered())
-        ):
+        if cut is not None and self._reusable(cut):
+            self._kept += cut.size()
             self._trail.extend(cut.entered())
             return _Step(cut.qn, local=False), _Walked(cut=True, met=cut.met)
         if step in self._path:
             return step, _Walked(cut=True, met=frozenset((step,)))
         return None
+
+    def _reusable(self, cut: _CutWalk) -> bool:
+        # Within the budget, and every answer the path gives it the same.
+        return (
+            self._kept + cut.size() <= _CUT_WALK_BUDGET
+            and self._path.issuperset(cut.met)
+            and self._path.isdisjoint(cut.entered())
+        )
 
     def _leave(
         self, places: list[int], walks: list[_Walked], end: _Walked, qn: str
@@ -266,18 +286,26 @@ class _ReexportWalk:
             if not walked.cut:
                 self._settled[step] = qn
                 continue
+            if self._kept >= _CUT_WALK_BUDGET:
+                # No cut walk is kept or taken again past the budget, so
+                # what this one met is never read.
+                walked = _CUT
+                continue
             if shared is None:
                 # Made at the last step a cycle cut, once: every step
                 # before it was cut too, as a cut walk's steps all are.
                 shared = _SharedTrail(self._trail, places[0])
+                self._kept += len(shared.steps)
             walked = _Walked(cut=True, met=shared.not_entered(walked.met, place))
+            self._kept += len(walked.met)
             self._cut[step] = _CutWalk(
                 qn, walked.met, shared.steps, shared.first(place)
             )
-        if places and not walked.cut:
+        if places and (not walked.cut or self._kept >= _CUT_WALK_BUDGET):
             # A walk that met no step on the path ends the same wherever it
             # is reached, which is why it is settled, so the cut walks around
-            # it need not stay off the steps it entered.
+            # it need not stay off the steps it entered. Past the budget no
+            # cut walk is kept, so nothing reads the trail again.
             del self._trail[places[0] :]
         return walked
 

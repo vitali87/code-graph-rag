@@ -76,6 +76,32 @@ class TestCutWalkStorage:
         assert found == "m0.X"
         assert peak < 32 * 2**20
 
+    def test_a_chain_meeting_another_step_at_each_step_stays_in_budget(
+        self,
+    ) -> None:
+        # `a0` re-exports `a1.X`, and so on to the last, which re-exports
+        # `b.X`, and `b` has `export *` from every `a`: each step of the chain
+        # meets another, so each cut walk kept its own set of what it met,
+        # about 129 MiB for one lookup (review on #4017). Past the budget the
+        # walk keeps no cut walk, and still answers as the walk before did.
+        size = 2000
+        exports = {
+            f"a{at}": {"X": JsExport(f"a{at + 1}.X", local=False)}
+            for at in range(size - 1)
+        }
+        exports[f"a{size - 1}"] = {"X": JsExport("b.X", local=False)}
+        imports = {"b": _stars(*exports)}
+        paths = {module: Path(f"{module}.ts") for module in (*exports, "b")}
+        graph = _Graph(imports, exports, paths, FunctionRegistryTrie(), [])
+        tracemalloc.start()
+        try:
+            found = follow_js_reexports("a0.X", imports, exports, paths, graph.registry)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert found == _oracle(graph, "a0.X")
+        assert peak < 32 * 2**20
+
 
 class TestCutWalkReuse:
     # Each case gives a different answer when the walk takes a cut walk again
