@@ -812,6 +812,29 @@ def _comment(source: str) -> str:
     return source + "# note\n"
 
 
+def test_external_module_path_uses_the_module_not_the_last_import(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "a.py": "from functools import update_wrapper\n",
+        "z.py": "from functools import partial\n",
+    }
+    module = (cs.NodeLabel.EXTERNAL_MODULE, "functools")
+    _materialise(tmp_path, files)
+    store = _StatefulIngestor()
+    _updater(store, tmp_path).run(force=True)
+    before = store.nodes[module][cs.KEY_PATH]
+
+    _edit_after_cache(tmp_path, {"a.py": files["a.py"] + "# Just a comment.\n"})
+    _updater(store, tmp_path).reingest(["a.py"])
+
+    assert store.nodes[module][cs.KEY_PATH] == before
+    assert before == "functools"
+    actual = _snapshot(store)
+    expected = _clean(tmp_path)
+    assert actual == expected, _diff(actual, expected)
+
+
 def test_a_stable_file_whose_dependency_changed_in_the_same_sync_reparses_its_callers(
     temp_repo: Path,
 ) -> None:
