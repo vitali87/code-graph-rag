@@ -1057,3 +1057,153 @@ class TestATypeCheckStillOwedOutlivesTheRun:
         _assert_same(
             degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
         )
+
+
+# The nested module's own run of the helper hangs while this file exists in
+# the fake's folder; the repository's own module answers as ever.
+_HANG_SUB = "hang-sub"
+# Where the nested module goes when it is moved away.
+_MOVED_SUB = "lib"
+
+
+def _nested_module_hangs(fake_go: FakeGo) -> None:
+    """The helper answers `_PROVEN` for the repository's own module and
+    nothing for `sub`, or for `sub` moved to `_MOVED_SUB`, whose run never
+    ends while `_HANG_SUB` exists."""
+    folder = fake_go.folder
+    (folder / "proven.json").write_text(_PROVEN, encoding=cs.ENCODING_UTF8)
+    fake_go.set(
+        helper=(
+            f'case "$1" in\n*/sub|*/{_MOVED_SUB})\n'
+            f'  if [ -e "{folder}/{_HANG_SUB}" ]; then exec sleep 60; fi\n'
+            f"  echo '{_SUB_ANSWER}' ;;\n"
+            f'*) cat "{folder}/proven.json" ;;\nesac\n'
+        )
+    )
+
+
+@contextmanager
+def _nested_module_runs_out(fake_go: FakeGo) -> Generator[None]:
+    """The nested module's run of the helper out of time, given a second."""
+    with pytest.MonkeyPatch.context() as patch:
+        _quick(patch, {"_RUN_TIMEOUT": 1}, {"run_timeout": 1})
+        with _while_present(fake_go.folder / _HANG_SUB):
+            yield
+
+
+def _nested_module_gone(repo: Path, how: str) -> None:
+    sub = repo / "sub"
+    match how:
+        case "deleted":
+            shutil.rmtree(sub)
+        case "moved away":
+            sub.rename(repo / _MOVED_SUB)
+        case _:
+            (sub / "go.mod").unlink()
+
+
+def _owed_retry(synced: Synced) -> list[str]:
+    record = json.loads(_owed_state(synced).read_text(encoding=cs.ENCODING_UTF8))
+    return record[cs.GoTypesOwedKey.RETRY]
+
+
+class TestADebtOfAModuleThatIsGone:
+    """A nested module deleted, moved away or folded into its parent after
+    its type check did not finish is never checked again under its old
+    root, so its retry, kept, refused every later sync the in-sync check.
+    A run whose type check ran settles it, or passes it to the modules that
+    now hold its Go files; a module still there stays owed."""
+
+    @_SPECS
+    @pytest.mark.parametrize("gone", ["deleted", "moved away", "its go.mod removed"])
+    def test_a_healthy_sync_settles_it(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        gone: str,
+    ) -> None:
+        _nested_module_hangs(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _nested_module_runs_out(fake_go),
+            _TWO_MODULES,
+        )
+        assert _owed_retry(degraded.synced) == ["sub"]
+        repo = degraded.synced.repo
+        _nested_module_gone(repo, gone)
+
+        degraded.synced.run()
+
+        _assert_in_sync_next(degraded.synced)
+        assert not _owed_state(degraded.synced).exists()
+        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        assert _implements_lines(fresh) == [_PROVEN_LINE]
+        _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
+
+    @_SPECS
+    def test_a_module_degraded_again_stays_owed(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+    ) -> None:
+        _nested_module_hangs(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _nested_module_runs_out(fake_go),
+            _TWO_MODULES,
+        )
+        with _nested_module_runs_out(fake_go):
+            degraded.synced.run()
+        assert _owed_retry(degraded.synced) == ["sub"]
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+        _assert_in_sync_next(degraded.synced)
+
+    @_SPECS
+    def test_a_reingest_leaves_it_to_the_next_sync(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+    ) -> None:
+        """A re-ingest only adds to the record: it reads the files it is
+        given, not the repository, so the sync after it settles the debt."""
+        _nested_module_hangs(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _nested_module_runs_out(fake_go),
+            _TWO_MODULES,
+        )
+        repo = degraded.synced.repo
+        _nested_module_gone(repo, "deleted")
+        (repo / _EDITED).write_text(
+            _TWO_MODULES[_EDITED] + "\nfunc U() int { return 3 }\n",
+            encoding=cs.ENCODING_UTF8,
+        )
+        degraded.synced.reingest([_EDITED], ["sub/s.go", "sub/go.mod"])
+        assert _owed_retry(degraded.synced) == ["sub"]
+
+        degraded.synced.run()
+
+        _assert_in_sync_next(degraded.synced)
+        assert not _owed_state(degraded.synced).exists()
+        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
