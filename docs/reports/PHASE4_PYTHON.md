@@ -602,10 +602,20 @@ both engines read one query.
   - each single-byte codec Python knows, as a 256-entry table generated from
     Python's `codecs` and checked in;
   - the multi-byte codecs (Shift JIS, EUC-JP, GBK, GB18030, Big5, EUC-KR)
-    from `encoding_rs`, checked against Python's on a corpus.
+    from `encoding_rs`, checked against Python's on a corpus;
+  - every other codec the reader accepts today, which is any that
+    `codecs.lookup` resolves and that decodes ASCII as ASCII: CP932, CP949,
+    CP950, Big5-HKSCS, EUC-JIS-2004, EUC-JISX0213, GB2312, Johab, the
+    ISO-2022-JP family and the rest that check lets through. For these the
+    I/O layer decodes the bytes with Python's own codec, under the GIL,
+    once the pooled read has them, and hands the engine the text. A codec
+    of `encoding_rs` whose output differs from Python's on any byte
+    (GB2312 is decoded as GBK there, for one) goes this way too.
 
-  A codec the engine lacks makes the file unreadable to it; the run warns
-  and keeps that file's Python rows, under the per-file fallback (below).
+  So every file the reader decodes today, the engine decodes the same, and
+  none depends on the per-file fallback (below) for its rows when that
+  fallback ends at step 4d. A test enumerates every codec that passes the
+  reader's check and holds the engine's decoding of a sample to Python's.
   Latin-1 is decoded as Latin-1, never as `encoding_rs`'s windows-1252,
   which the WHATWG labels give it.
 - **Notebooks.** `notebook.py`'s reader is ported. It skips outputs,
@@ -773,7 +783,9 @@ As for Go and JS/TS:
   panic, is reported as a failing file is now (#3173), and the run goes on.
 - A file the engine could not read, read other bytes of, or named otherwise
   than pass 2, keeps pass 2's rows until step 4d makes the engine the only
-  reader (#3994's per-file fallback).
+  reader (#3994's per-file fallback). A file in a codec the engine does not
+  decode itself is not such a file: Python's codec decodes it for the
+  engine (step 4, decoding), before and after step 4d.
 - Every walk keeps a stack of its own, so deep nesting cannot overflow a
   worker's stack: 511 indentation levels, a long `elif` chain, a deeply
   nested expression.
@@ -1586,11 +1598,15 @@ Each step records, in a table appended here by its pull request:
   reference graphs again; the alternative keeps the graph dependent on the
   installation.
 - **PEP 263 needs Python's codecs.** A file in a codec the engine lacks
-  would lose its definitions. *Recommendation:* generated single-byte
-  tables and `encoding_rs`, checked against Python's `codecs`; warn and
-  keep Python's rows for a file the engine cannot decode while Python's
-  engine exists. None of the five repositories measured here declares an
-  encoding at all, so the risk is in older code the tests carry.
+  would lose its definitions once step 4d ends the per-file fallback.
+  *Recommendation:* generated single-byte tables and `encoding_rs`,
+  checked against Python's `codecs`, and Python's own codec, called by the
+  I/O layer, for every other codec the reader accepts, so no file needs
+  the fallback for its encoding. A test enumerates the codecs the reader
+  accepts and fails on one the engine decodes otherwise. Phase 8, which
+  moves the shell off Python, ports the codecs still decoded this way.
+  None of the five repositories measured here declares an encoding at
+  all, so the risk is in older code the tests carry.
 - **Generated Python.** Protocol buffer modules, migrations and vendored
   parsers make large files of one shape. *Recommendation:* lesson 3's
   shapes in the corpus and the fuzz seeds, timed.
