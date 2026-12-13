@@ -1,0 +1,5 @@
+$ cgr -q graph callers identity --project zustand
+status: 5
+--- stdout
+--- stderr
+'identity' names 2 definitions: zustand.src.react.identity, zustand.src.traditional.identity. Pass one of their qualified names.

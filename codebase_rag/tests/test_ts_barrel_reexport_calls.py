@@ -348,6 +348,46 @@ def test_an_export_naming_no_binding_records_nothing(tmp_path: Path) -> None:
     }
 
 
+def _reexport_from_no_module(source: str) -> dict[str, str]:
+    # The barrel imports `B` as `A` for its own use, then re-exports the `A`
+    # of a source that names no module: `..` climbs out of the project from
+    # its root, and `""` names nothing at all.
+    return {
+        "lib/a.ts": "export function B(): number {\n  return 1;\n}\n",
+        "barrel.ts": (
+            'import { B as A } from "./lib/a";\n'
+            f'export {{ A }} from "{source}";\n\n'
+            "export function own(): number {\n  return A();\n}\n"
+        ),
+        "app.ts": (
+            'import { A } from "./barrel";\n\n'
+            "export function run(): number {\n  return A();\n}\n"
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("..", id="climbs-out-of-the-project"),
+        pytest.param("", id="empty-specifier"),
+    ],
+)
+def test_a_reexport_from_no_module_does_not_export_the_same_named_import(
+    tmp_path: Path, source: str
+) -> None:
+    # `export { A } from "x"` passes on x's `A` and binds no local `A`. With x
+    # naming no module the export table took the barrel's private import of
+    # `A` instead, so a consumer's call bound exactly to `B`, which the
+    # barrel never exports.
+    updater, store = _run(tmp_path / "shadow", _reexport_from_no_module(source))
+    assert _calls(store, "shadow.app.run") == {}
+    # The barrel's own code still sees its import.
+    assert _calls(store, "shadow.barrel.own") == {9: ("shadow.lib.a.B", EXACT)}
+    exports = updater.factory.import_processor.js_export_bindings
+    assert exports["shadow.barrel"] == {"own": ("shadow.barrel.own", True)}
+
+
 # --- the issue comment: a plain named re-export ---------------------------------
 
 
