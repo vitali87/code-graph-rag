@@ -51,6 +51,7 @@ from .dispatch_dependents import (
 from .function_registry import FunctionRegistryTrie
 from .gloss_anchor import ParsedSource, parse_source
 from .gloss_repair import repair_mentions, repair_unanchored
+from .go_types_owed import GoTypesOwedState
 from .graph_query import _longer_project_prefixes
 from .handoff import clear_handoffs, write_file_plan, write_project_index
 from .index_engine import default_index_engine, resolve_index_engines
@@ -2252,6 +2253,13 @@ class GraphUpdater:
         # The Go module roots whose type check did not finish this run or
         # re-ingest (`_run_go_frontend`): the heuristics answered for them.
         self._go_types_degraded: tuple[str, ...] = ()
+        # Whether this run's or re-ingest's Go frontend gave facts, and the
+        # record of the modules still owed a type check (go_types_owed.py),
+        # read at the start of each, with those of them this run checked and
+        # read again, which its commit clears (`_settle_go_types_owed`).
+        self._go_types_ran = False
+        self._go_types_owed = GoTypesOwedState()
+        self._go_types_checked: frozenset[str] = frozenset()
         # The Go files the engine could not read for this run's index
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
@@ -2703,9 +2711,11 @@ class GraphUpdater:
         dp.go_checked_files.clear()
         dp.go_compared_types.clear()
         self._go_types_degraded = ()
+        self._go_types_ran = False
 
     def _apply_go_semantic_facts(self, facts: SemanticFacts) -> None:
         dp = self.factory.definition_processor
+        self._go_types_ran = True
         dp.go_call_sites.update(facts.resolved_call_sites)
         dp.go_external_sites.update(facts.external_sites)
         dp.go_implements.extend(facts.implements_pairs)
@@ -4164,6 +4174,8 @@ class GraphUpdater:
         self._pending_parser_fingerprint = None
         self._captured_trace_edges = []
         self._trace_gone_paths = frozenset()
+        # Before the in-sync check, which a retry still owed refuses.
+        self._read_go_types_owed()
         if not force and self._is_already_in_sync():
             self._finish_in_sync_run()
             self._retire_legacy_dotted_project()
@@ -4423,6 +4435,9 @@ class GraphUpdater:
         # statements, no-ops when every note is attached (issue #1808).
         self._reanchor_glosses()
         self.ingestor.flush_all()
+        # Clears nothing, but replaces a record that could not be read, which
+        # would otherwise be warned of on every run that finds the graph in sync.
+        self._settle_go_types_owed()
         if self._single_file is None and not self._graph_state_unknown:
             self._stamp_exclusion_state(only_if_changed=True)
         self._record_sync_time()
@@ -4549,6 +4564,10 @@ class GraphUpdater:
             _save_dir_mtimes(*self._pending_dir_mtimes)
         self._pending_dir_mtimes = None
         self._pending_cache_observed_at = None
+        # Whether or not the hash cache published: the modules it cleared
+        # were read again, with their type check, into the graph just
+        # flushed, and those still owed were written when the run met them.
+        self._settle_go_types_owed()
 
         if self._single_file is None:
             if self._graph_state_unknown:
@@ -9450,6 +9469,11 @@ class GraphUpdater:
             return True
         if self._embeddings_owed():
             return True
+        # A Go module whose type check did not finish is owed one however
+        # many runs since could not give it, and nothing on disk need change
+        # meanwhile for a hash to send the run to it (go_types_owed.py).
+        if self._go_types_owed.owed.retry:
+            return True
         # Nothing on disk changes when only the exclusion set does, so no
         # hash or directory mtime below can see it: a file excluded by a CLI
         # flag alone would keep the Module, Class and Method nodes the last
@@ -9608,6 +9632,9 @@ class GraphUpdater:
             scan, chosen, eligible_files, old_hashes, preexisting_paths
         )
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
+        # Before the expansions below, which then follow them as they follow
+        # a marked file the hash pass found changed.
+        self._queue_go_files_owed_a_check(scan, eligible_files)
 
         changed_count = 0
         processed_since_flush = 0
@@ -11764,10 +11791,13 @@ class GraphUpdater:
     def _mark_run_go_types_degraded_for_retry(self) -> None:
         """Once pass 2 has stashed the cache the run publishes, which holds
         every walked file: a module the type check did not finish has its
-        files read again by the next run. A run that stashed no cache (one
-        that found the graph in sync) ran no type check to mark for."""
-        if self._pending_hash_cache is not None:
-            self._mark_go_types_degraded_for_retry(self._pending_hash_cache[1])
+        files read again by the next run, and the record keeps each module
+        the check did not cover until a run does. A run that stashed no
+        cache (one that found the graph in sync) ran no type check to mark
+        for."""
+        keys = () if self._pending_hash_cache is None else self._pending_hash_cache[1]
+        self._record_go_types_owed(keys)
+        self._mark_go_types_degraded_for_retry(keys)
 
     def _mark_go_types_degraded_for_retry(self, keys: Iterable[str]) -> None:
         """Mark, of `keys`, the Go files of each module whose type check did
@@ -11781,7 +11811,7 @@ class GraphUpdater:
         proves only adds to the edge the guess wrote, which keeps its
         heuristic label, a guess it rejects stays, and so do the calls. The
         graph stayed so until an edit happened to touch each file."""
-        files = self._go_files_of_degraded_modules(keys)
+        files = self._go_files_of_modules(self._go_types_degraded, keys)
         if not files:
             return
         logger.warning(
@@ -11791,22 +11821,122 @@ class GraphUpdater:
         )
         self._mark_for_retry(files)
 
-    def _go_files_of_degraded_modules(self, keys: Iterable[str]) -> list[str]:
-        """Of `keys`, the Go files whose module (the nearest `go.mod`, as the
-        interface link finds it) is one the type check did not finish."""
-        if not self._go_types_degraded:
+    def _go_files_of_modules(
+        self, modules: Collection[str], keys: Iterable[str]
+    ) -> list[str]:
+        """Of `keys`, the Go files whose module is one of `modules`."""
+        if not modules:
             return []
-        degraded = frozenset(self._go_types_degraded)
-        roots: dict[str, str | None] = {}
+        wanted = frozenset(modules)
         return sorted(
             key
-            for key in keys
-            if key.endswith(cs.EXT_GO)
-            and go_utils.module_root(
-                self.repo_path, PurePosixPath(key).parent.as_posix(), roots
-            )
-            in degraded
+            for key, module in self._go_modules_by_file(keys).items()
+            if module in wanted
         )
+
+    def _go_modules_by_file(self, keys: Iterable[str]) -> dict[str, str]:
+        """Each Go file of `keys` and its module, the nearest `go.mod` as the
+        interface link finds it, spelled as the type checker's facts spell
+        the module; a file in no module is left out."""
+        roots: dict[str, str | None] = {}
+        modules: dict[str, str] = {}
+        for key in keys:
+            if not key.endswith(cs.EXT_GO):
+                continue
+            parent = PurePosixPath(key).parent.as_posix()
+            if (
+                module := go_utils.module_root(self.repo_path, parent, roots)
+            ) is not None:
+                modules[key] = module
+        return modules
+
+    def _read_go_types_owed(self) -> None:
+        """Read the record of the Go modules still owed a type check
+        (go_types_owed.py), for this run or re-ingest to add the modules its
+        own check does not cover, and for a run to clear those it checks."""
+        self._go_types_owed = GoTypesOwedState.read(self._go_types_owed_path)
+        self._go_types_ran = False
+        self._go_types_checked = frozenset()
+
+    @property
+    def _go_types_owed_path(self) -> Path:
+        return self.state_dir / cs.GO_TYPES_OWED_STATE
+
+    def _record_go_types_owed(self, keys: Iterable[str]) -> None:
+        """Add to the record each module this run's or re-ingest's type
+        check did not cover, as soon as the run knows them: written before
+        the hash cache that marks them is published, they stay owed when the
+        publish fails or the run stops short of its commit.
+
+        A module whose check did not finish is owed a retry. A run with no
+        type check at all, for a cause the runs after it meet too (a build
+        that failed, a lock that cannot be made), leaves each module of
+        `keys` unchecked: its links are the heuristics', and the build
+        working again changes nothing the parser fingerprint holds, so they
+        would stay until an edit touched each file."""
+        unchecked: frozenset[str] = frozenset()
+        if self._go_types_ran and not (
+            self._go_types_degraded
+            or self.factory.definition_processor.go_analysed_roots
+        ):
+            unchecked = frozenset(self._go_modules_by_file(keys).values())
+        owed = self._go_types_owed
+        owed.write(
+            self._go_types_owed_path,
+            owed.owed.owing(self._go_types_degraded, unchecked),
+        )
+
+    def _settle_go_types_owed(self) -> None:
+        """Clear from the record the modules this run checked and read again
+        (`_queue_go_files_owed_a_check`), once the graph holds what it read."""
+        checked, self._go_types_checked = self._go_types_checked, frozenset()
+        owed = self._go_types_owed
+        owed.write(self._go_types_owed_path, owed.owed.paid(checked))
+
+    def _queue_go_files_owed_a_check(
+        self, scan: _FileScan, eligible_files: list[tuple[Path, str]]
+    ) -> None:
+        """Queue, as changed, the Go files of each module the record owes a
+        check that this run's type check covers, and hold the modules for
+        the commit to clear. Nothing else need read them: the marks an
+        earlier run left for them may be gone from the hash cache.
+
+        A run with no Go facts at all, the type checker off by its setting
+        or for want of a toolchain or of a module, settles every debt
+        without reading: no run pays one while that lasts, so keeping it
+        would cost every sync its in-sync check, and the change that turns
+        the checker back on changes the parser fingerprint, which reads
+        every file again."""
+        owed = self._go_types_owed.owed.modules
+        if self._single_file is not None or not owed:
+            return
+        if not self._go_types_ran:
+            self._go_types_checked = owed
+            return
+        due = owed & self.factory.definition_processor.go_analysed_roots
+        self._go_types_checked = due
+        if not due:
+            return
+        present = {key for _fp, key, _new, _b in scan.changed_entries}
+        paths = {key: path for path, key in eligible_files}
+        files = [
+            key
+            for key in self._go_files_of_modules(due, paths)
+            if key not in present and key not in scan.unreadable_keys
+        ]
+        if files:
+            logger.info(
+                ls.GO_TYPES_OWED_CHECKED.format(
+                    modules=", ".join(sorted(due)), count=len(files)
+                )
+            )
+        for key in files:
+            hashed = _hash_file_with_bytes(paths[key])
+            if hashed is None:
+                self._record_unreadable_change(scan, paths[key], key)
+                continue
+            scan.new_hashes[key], data = hashed
+            scan.changed_entries.append((paths[key], key, False, data))
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.
@@ -12856,6 +12986,9 @@ class GraphUpdater:
     ) -> None:
         # Keep the hash cache honest so the next update_repository does not
         # re-parse what this call already applied.
+        # Recorded first, so the modules this call's check did not cover
+        # stay owed when the cache below is missing or fails to publish.
+        self._record_go_types_owed(hashes.keys() | reparse.keys())
         if not cache_path.is_file():
             return
         try:
@@ -13032,6 +13165,7 @@ class GraphUpdater:
         self._forget_go_rows()
         self._unreadable_for_retry.clear()
         self._go_types_degraded = ()
+        self._read_go_types_owed()
         self._go_index_unreadable = frozenset()
         self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)

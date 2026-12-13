@@ -320,6 +320,25 @@ EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
 # still retries once, then split into the per-project files above.
 EMBEDDINGS_PENDING_FILENAME = ".cgr-embeddings-pending"
 PARSER_FINGERPRINT_FILENAME = ".cgr-parser-fingerprint"
+# The Go modules a run left owed a type check, kept beside the hash cache until
+# a run checks each one and reads its files again (go_types_owed.py). Named
+# apart from the `_FILENAME` state files, as the embeddings files above are,
+# for the same reason: it is only ever written in the state directory, so no
+# checkout holds one to move out.
+GO_TYPES_OWED_STATE = ".cgr-go-types-owed.json"
+# The record's layout; a record of another version reads as owing nothing.
+GO_TYPES_OWED_VERSION = 1
+
+
+class GoTypesOwedKey(StrEnum):
+    VERSION = "version"
+    # Modules whose check did not finish: no sync is in sync until one checks them.
+    RETRY = "retry"
+    # Modules a run had no check for at all: the first run that checks them
+    # reads them again.
+    UNCHECKED = "unchecked"
+
+
 # The parser fingerprint asks each active toolchain for its version (`go
 # version`, `javac -version`, `dotnet --version`) on every sync. A probe that
 # misses the first timeout, or whose process the OS could not start for want

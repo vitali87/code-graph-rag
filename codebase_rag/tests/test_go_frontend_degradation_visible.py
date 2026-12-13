@@ -726,7 +726,10 @@ class TestATypeCheckOffForAReasonTheNextRunMeetsAgain:
     re-read the whole repository's Go on every sync and change nothing, so
     the run warns as it did and marks none, and the next run is in sync.
     The toolchain the parser fingerprint holds (`GO_VERSION`) is what reads
-    everything again once one is installed or upgraded."""
+    everything again once one is installed or upgraded; a build or a lock
+    that starts working leaves it alone, and the record of the modules owed
+    a type check has the first run that checks them read them again
+    (`TestATypeCheckStillOwedOutlivesTheRun`)."""
 
     @_SPECS
     @pytest.mark.parametrize("configuration", sorted(_CONFIGURATIONS))
