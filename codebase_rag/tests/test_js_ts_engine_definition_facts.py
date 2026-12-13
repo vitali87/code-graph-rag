@@ -471,6 +471,55 @@ class TestTheRunTakesTheEnginesFacts:
             _assert_same(python.graph, rust.graph, "graph")
             assert any(f'"{_PROJECT}.p.a.g.0"' in line for line in rust.graph)
 
+    def test_an_import_the_engine_resolved_otherwise_keeps_pass_2s_entries(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        previewed: None,
+        recorder: Recorder,
+        written: Written,
+    ) -> None:
+        # Pass 2 bound `util` to `a/util.js`; the file was away while the
+        # engine read the run, so its resolver found the directory's index
+        # instead. The importer itself is unchanged, and its rows are the
+        # engine's, but its IMPORTS entries stay pass 2's, which the rest of
+        # the run binds the name by.
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "a/use.js": (
+                    "import * as util from './util';\n"
+                    "export function go() { return util.run(); }\n"
+                ),
+                "a/util.js": "export function run() { return 1; }\n",
+                "a/util/index.js": "export function run() { return 2; }\n",
+            },
+        )
+        moved = repo / "a" / "util.js"
+        aside = tmp_path / "util.js"
+        real = GraphUpdater._read_js_ts_on_the_engine
+
+        def moved_away(updater: GraphUpdater) -> None:
+            moved.rename(aside)
+            try:
+                real(updater)
+            finally:
+                aside.rename(moved)
+
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", moved_away)
+                rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+
+            assert "a/use.js" in written.last(rust.held)
+            found = _js_ts_only(recorder.last(rust.held))
+            assert [entry.full_name for entry in found.imports] == [
+                f"{_PROJECT}.a.util"
+            ]
+            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
+            _assert_same(python.graph, rust.graph, "graph")
+
     def test_a_file_whose_members_the_engine_named_otherwise_keeps_pythons_own(
         self,
         tmp_path: Path,

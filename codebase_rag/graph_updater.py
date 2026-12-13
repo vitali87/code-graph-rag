@@ -3478,13 +3478,23 @@ class GraphUpdater:
         self._js_ts_rows_written = js_ts_engine.write_definition_rows(
             found, props, self._sink, then=release_the_rest
         )
-        # The same files' facts, as their rows.
-        self._js_ts_facts = {
-            rows.path: go_engine.GoDefinitionFacts(
-                rows.path, rows.pending, go_engine.GoPendingFacts([], [], [], [])
-            )
+        # The same files' facts, as their rows, but the IMPORTS entries of a
+        # file whose imports the engine resolved otherwise than pass 2 did.
+        queued = self._go_facts.queued_by_file(files_written)
+        facts = js_ts_engine.with_pass_2s_imports(found, queued)
+        resolved_apart = sum(
+            1
             for rows in found
             if rows.pending is not None
+            and facts[rows.path].imports is not rows.pending.imports
+        )
+        if resolved_apart:
+            logger.warning(ls.JS_TS_ENGINE_IMPORTS_KEPT, count=resolved_apart)
+        self._js_ts_facts = {
+            path: go_engine.GoDefinitionFacts(
+                path, pending, go_engine.GoPendingFacts([], [], [], [])
+            )
+            for path, pending in facts.items()
         }
 
     def _forget_js_ts_rows(self) -> None:

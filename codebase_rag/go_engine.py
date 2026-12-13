@@ -695,6 +695,15 @@ class GoFactsGate:
                 entries = batch.queued
             lists.put(batch.marks, entries)
 
+    def queued_by_file(self, paths: Collection[str]) -> dict[str, GoPendingFacts]:
+        """What pass 2 queued for each file of `paths` (by its path from the
+        root) and was held, not yet put back."""
+        return {
+            batch.path: batch.queued
+            for batch in self._held
+            if batch.path is not None and batch.path in paths
+        }
+
     def discard(self) -> None:
         """Forget what an earlier run or re-ingest held and never released."""
         self._held = []

@@ -518,6 +518,28 @@ class JsTsRowsGate(GoRowsGate):
     )
 
 
+def with_pass_2s_imports(
+    found: Sequence[JsTsDefinitionRows],
+    queued: Mapping[str, GoPendingFacts],
+) -> dict[str, GoPendingFacts]:
+    """What the engine read of each file of `found` for after stage 6, by
+    its path from the root, with pass 2's IMPORTS entries (`queued`) in
+    place of the engine's wherever the two differ. The engine resolves a
+    file's imports at stage 6, against the files then on disk: one a file
+    imports that moved in between leads its import elsewhere than pass 2's
+    binding, which the rest of the run reads the name by."""
+    facts: dict[str, GoPendingFacts] = {}
+    for rows in found:
+        if rows.pending is None:
+            continue
+        pending = rows.pending
+        held = queued.get(rows.path)
+        if held is not None and held.imports != pending.imports:
+            pending = pending._replace(imports=held.imports)
+        facts[rows.path] = pending
+    return facts
+
+
 def _named(found: JsTsDefinitionRows, labels: Collection[str]) -> set[tuple[str, str]]:
     return {
         (row.label, row.qualified_name)
