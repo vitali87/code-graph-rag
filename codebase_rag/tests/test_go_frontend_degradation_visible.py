@@ -1355,3 +1355,98 @@ class TestAModuleTheDiscoveryCannotRead:
         )
         _assert_in_sync_next(degraded.synced)
         assert not _owed_state(degraded.synced).exists()
+
+
+# The pair two modules down, in `mid/sub`, inside `mid`. Once `mid/sub`'s
+# go.mod goes, its files are `mid`'s, whose helper run then answers the pair.
+_DEEP_PAIR = {
+    "go.mod": "module example.com/m\n\ngo 1.22\n",
+    "q/q.go": _SOURCES["q/q.go"],
+    "mid/go.mod": "module example.com/mid\n\ngo 1.22\n",
+    "mid/sub/go.mod": "module example.com/sub\n\ngo 1.22\n",
+    "mid/sub/p/i.go": _SOURCES["p/i.go"],
+    "mid/sub/p/t.go": _SOURCES["p/t.go"],
+}
+_T_IN_MID = {**_T, "file": "sub/p/t.go"}
+_I_IN_MID = {**_I, "file": "sub/p/i.go"}
+_PROVEN_IN_MID = json.dumps(
+    {
+        "calls": [],
+        "externals": [],
+        "implements": [
+            {
+                **_T_IN_MID,
+                "name": "T",
+                "ifile": _I_IN_MID["file"],
+                "iline": _I_IN_MID["line"],
+                "icol": _I_IN_MID["col"],
+                "iname": "I",
+            }
+        ],
+        "checked": [_I_IN_MID["file"], _T_IN_MID["file"]],
+        "compared": [_I_IN_MID, _T_IN_MID],
+    }
+)
+_MID_ANSWER = json.dumps({"calls": [], "checked": []})
+
+
+def _deep_pair_checked(fake_go: FakeGo) -> None:
+    """The helper answers `_PROVEN` for `mid/sub`, whose run never ends
+    while `_HANG_SUB` exists; for `mid`, the pair it holds once `mid/sub`
+    has no go.mod; and `_ROOT_ANSWER` for the repository's own module."""
+    folder = fake_go.folder
+    (folder / "proven.json").write_text(_PROVEN, encoding=cs.ENCODING_UTF8)
+    (folder / "proven-mid.json").write_text(_PROVEN_IN_MID, encoding=cs.ENCODING_UTF8)
+    fake_go.set(
+        helper=(
+            'case "$1" in\n*/mid/sub)\n'
+            f'  if [ -e "{folder}/{_HANG_SUB}" ]; then exec sleep 60; fi\n'
+            f'  cat "{folder}/proven.json" ;;\n'
+            "*/mid)\n"
+            f"  if [ -e \"$1/sub/go.mod\" ]; then echo '{_MID_ANSWER}'; "
+            f'else cat "{folder}/proven-mid.json"; fi ;;\n'
+            f"*) echo '{_ROOT_ANSWER}' ;;\nesac\n"
+        ),
+    )
+
+
+class TestADebtPassedToAModuleTheDiscoveryCannotRead:
+    """A module whose go.mod is removed passes its debt to the module that
+    now holds its files. That module is owed their check even while the
+    discovery cannot read its own go.mod and leaves it out of the type
+    checker's run: dropped as an heir, the debt was settled with nothing to
+    take its place, and the next healthy sync left the name-matched links
+    alone."""
+
+    @_SPECS
+    def test_the_holder_owes_it_until_a_run_checks_it(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+    ) -> None:
+        _deep_pair_checked(fake_go)
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            "index",
+            lambda: _nested_module_runs_out(fake_go),
+            _DEEP_PAIR,
+        )
+        assert _owed_retry(degraded.synced) == ["mid/sub"]
+        assert _heuristic(degraded.synced)
+        repo = degraded.synced.repo
+        (repo / "mid" / "sub" / cs.DEP_FILE_GOMOD).unlink()
+        with _go_mod_unreadable("mid"):
+            degraded.synced.run()
+
+        degraded.synced.run()
+
+        fresh = Synced(repo, tmp_path / "fresh-after", spec)
+        assert _implements_lines(fresh)
+        assert not _heuristic(fresh)
+        _assert_same(fresh.graph, degraded.synced.graph, "graph against a fresh index")
+        _assert_in_sync_next(degraded.synced)
+        assert not _owed_state(degraded.synced).exists()
