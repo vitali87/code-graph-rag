@@ -127,6 +127,8 @@ def change_signature_expectation(
     unmapped: Iterable[str],
     heuristic_allowed: bool = False,
     renames: Iterable[tuple[str, str]] = (),
+    *,
+    affected_callers: Iterable[str] = (),
 ) -> Expectation:
     return Expectation(
         operation=cs.CONTRACT_OP_CHANGE_SIGNATURE,
@@ -135,6 +137,7 @@ def change_signature_expectation(
         # A parameter added with a default changes no caller count.
         caller_count_unchanged=True,
         heuristic_allowed=heuristic_allowed,
+        affected_callers=tuple(sorted(set(affected_callers))),
     )
 
 
@@ -631,6 +634,14 @@ def _arity_site_in_scope(
     site: Mapping[str, object],
     affected_callers: tuple[str, ...],
 ) -> bool:
+    if expectation.operation == cs.CONTRACT_OP_CHANGE_SIGNATURE:
+        # A changed declaration affects its callers; explicit body
+        # replacements also affect calls inside the changed definition.
+        # A separate call elsewhere in a caller file is not either.
+        return not affected_callers or any(
+            isinstance(owner, str) and _in_affected_callers(owner, affected_callers)
+            for owner in (site.get("caller"), site.get("callee"))
+        )
     if expectation.operation != cs.CONTRACT_OP_REPLACE_SYMBOL:
         return True
     caller = site.get("caller")
@@ -673,7 +684,7 @@ def _check_sites_mapped(
     affected_callers = (
         _replace_affected_callers(expectation, delta)
         if expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
-        else ()
+        else expectation.affected_callers
     )
     for site in delta["arity_findings"]:
         if not _arity_site_in_scope(expectation, site, affected_callers):

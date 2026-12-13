@@ -1665,3 +1665,30 @@ def test_the_assembled_delta_reports_none_when_nothing_moved() -> None:
     delta = structural_delta(lambda *_args, **_kwargs: [], "p", snapshot, snapshot)
 
     assert delta["stale_importers"] == []
+
+
+def test_signature_contract_checks_target_and_body_not_unrelated_calls() -> None:
+    targeted = {
+        **_site("pkg/app.py", 9, cs.DELTA_ARITY_TOO_MANY),
+        "caller": "p.pkg.app.run",
+        "callee": "p.pkg.util.helper",
+    }
+    inside = {
+        **_site("pkg/util.py", 8, cs.DELTA_ARITY_TOO_FEW),
+        "caller": "p.pkg.util.helper.inner",
+        "callee": "p.pkg.other.function",
+    }
+    unrelated = {
+        **_site("pkg/app.py", 14, cs.DELTA_ARITY_TOO_MANY),
+        "caller": "p.pkg.app.run",
+        "callee": "p.pkg.other.function",
+    }
+    expectation = change_signature_expectation(
+        [], affected_callers=("p.pkg.util.helper",)
+    )
+    assert verify(expectation, _delta(arity_findings=[unrelated])).ok
+    verdict = verify(expectation, _delta(arity_findings=[targeted, inside, unrelated]))
+    assert not verdict.ok
+    assert "pkg/app.py:9" in verdict.failures[0]
+    assert "pkg/util.py:8" in verdict.failures[0]
+    assert "pkg/app.py:14" not in verdict.failures[0]

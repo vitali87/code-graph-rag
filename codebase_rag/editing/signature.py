@@ -53,6 +53,7 @@ from .signature_bind import (
     _render_site,
     _take_receiver,
     _text,
+    explicit_body_edits,
 )
 from .signature_c import C
 from .signature_c_proto import PrototypePlan, apply_c_cpp_prototype_edits
@@ -118,7 +119,7 @@ class SignatureChanger:
         allow_heuristic: bool,
     ) -> tuple[SignatureReport, list[_Edit]]:
         """Everything the change touches, and the edits that do it."""
-        report, edits, _patcher, _renames = self._plan(
+        report, edits, _patcher, _renames, _strict = self._plan(
             qn, new_params, mapping, allow_heuristic
         )
         return report, edits
@@ -129,7 +130,10 @@ class SignatureChanger:
         new_params: Sequence[str],
         mapping: Mapping[str, str] | None,
         allow_heuristic: bool,
-    ) -> tuple[SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...]]:
+        body_replacements: Mapping[str, str] | None = None,
+    ) -> tuple[
+        SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...], bool
+    ]:
         """`plan`, plus the patcher holding the bytes every edit was read from.
 
         `_stage` splices the edits into those same bytes: a file re-read from
@@ -153,7 +157,11 @@ class SignatureChanger:
         old_names = [p.name for p in old]
         _check_hierarchy(qn, headers, old_names)
         new = _new_specs(
-            new_params, old, dialect.parse_new_param, dialect.defaults_last
+            new_params,
+            old,
+            dialect.parse_new_param,
+            dialect.defaults_last,
+            python_keywords=headers[0].language == cs.SupportedLanguage.PYTHON,
         )
         sources = _resolve_sources(new, old, mapping or {})
         for spec, source in zip(new, sources, strict=True):
@@ -204,6 +212,12 @@ class SignatureChanger:
                     ),
                 )
             )
+        if body_replacements:
+            if len(headers) != 1 or headers[0].language != cs.SupportedLanguage.PYTHON:
+                raise SignatureRefused(
+                    "Body replacements require one Python definition, without overrides"
+                )
+            edits.extend(explicit_body_edits(headers[0], body_replacements))
         apply_c_cpp_prototype_edits(
             headers,
             PrototypePlan(
@@ -231,7 +245,8 @@ class SignatureChanger:
                 count=sum(1 for s in sites if s.kind == _CALL), skipped=len(unmapped)
             ),
         )
-        return report, edits, patcher, expected_renames
+        strict = bool(body_replacements) or any(p.keyword_only for p in (*old, *new))
+        return report, edits, patcher, expected_renames, strict
 
     def _expected_renames(
         self,
@@ -512,10 +527,11 @@ class SignatureChanger:
         new_params: Sequence[str],
         mapping: Mapping[str, str] | None,
         allow_heuristic: bool,
+        body_replacements: Mapping[str, str] | None = None,
     ) -> SignatureReport:
         """Plan and stage, return the diff, and leave the tree untouched."""
-        report, edits, planned, _renames = self._plan(
-            qn, new_params, mapping, allow_heuristic
+        report, edits, planned, _renames, _strict = self._plan(
+            qn, new_params, mapping, allow_heuristic, body_replacements
         )
         tx, results, broken = self._stage(edits, planned)
         try:
@@ -537,11 +553,16 @@ class SignatureChanger:
         new_params: Sequence[str],
         mapping: Mapping[str, str] | None,
         allow_heuristic: bool,
+        body_replacements: Mapping[str, str] | None = None,
     ) -> SignatureReport:
         """Plan, patch, verify and commit; the tree is untouched on failure."""
-        report, edits, planned, expected_renames = self._plan(
-            qn, new_params, mapping, allow_heuristic
+        report, edits, planned, expected_renames, strict = self._plan(
+            qn, new_params, mapping, allow_heuristic, body_replacements
         )
+        if strict and report.unmapped:
+            return report._replace(
+                message="Nothing applied: resolve all unmapped calls before this signature edit"
+            )
         tx, results, broken = self._stage(edits, planned)
         if broken:
             tx.rollback()
@@ -776,6 +797,8 @@ def change_signature(
     allow_heuristic: bool = False,
     dry_run: bool = False,
     reingest: Reingest | None = None,
+    *,
+    body_replacements: Mapping[str, str] | None = None,
 ) -> SignatureReport:
     """The op: plan (and refuse what cannot be stated) or plan and apply.
 
@@ -784,5 +807,9 @@ def change_signature(
     """
     changer = SignatureChanger(repo_root, fetch_all, project_name, reingest=reingest)
     if dry_run:
-        return changer.preview(qualified_name, new_params, mapping, allow_heuristic)
-    return changer.apply(qualified_name, new_params, mapping, allow_heuristic)
+        return changer.preview(
+            qualified_name, new_params, mapping, allow_heuristic, body_replacements
+        )
+    return changer.apply(
+        qualified_name, new_params, mapping, allow_heuristic, body_replacements
+    )

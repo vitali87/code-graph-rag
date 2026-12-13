@@ -398,3 +398,21 @@ async def test_mcp_cold_apply_is_measured_and_clears_its_marker(repo: Indexed) -
     assert registry._live_updater is not None
     assert Path(registry._live_updater.repo_path).resolve() == root.resolve()
     assert not registry._persisted_incomplete(PROJECT)
+
+
+@pytest.mark.asyncio
+async def test_mcp_short_name_and_compact_body_transaction(repo: Indexed) -> None:
+    root = repo[0]
+    payload = await _registry(repo).change_signature(
+        qualified_name="helper",
+        new_params=["a", "b", "*", "pad: str"],
+        mapping={"pad": '=""'},
+        body_replacements={"return b * a": "return b * a + pad"},
+        include_details=False,
+        project=PROJECT,
+    )
+    assert isinstance(payload, dict) and payload["applied"], payload
+    assert payload["compact"] and payload["transaction_id"]
+    assert payload["verdict"]["ok"]
+    assert payload["unmapped_count"] == 0
+    assert "diff" not in payload and "return b * a + pad" in _read(root, UTIL)

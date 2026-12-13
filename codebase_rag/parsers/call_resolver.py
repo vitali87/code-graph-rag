@@ -5264,6 +5264,15 @@ class CallResolver:
         In the order the call should try them; the caller keeps the first
         one that is registered.
         """
+        if language == cs.SupportedLanguage.PYTHON:
+            # A named import can address a package's re-export rather than a
+            # definition. Follow the import map before the heuristic trie;
+            # it carries the actual target, including aliases in src layouts.
+            module, separator, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+            if separator and name in self.import_processor.import_mapping.get(
+                module, {}
+            ):
+                yield self._follow_reexports(imported_qn)
         if language == cs.SupportedLanguage.JULIA:
             # A Julia selected import (`using .api: alpha`) binds the local
             # name to the source MODULE; resolve the member exactly before

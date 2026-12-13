@@ -77,6 +77,7 @@ def enforce_contract(
             ],
             heuristic_allowed=allow_heuristic,
             renames=renames,
+            affected_callers=(*report.hierarchy, *(new for _, new in renames)),
         ),
         delta,
         rewritten=[

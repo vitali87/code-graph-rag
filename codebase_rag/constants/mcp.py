@@ -238,6 +238,8 @@ class MCPParamName(StrEnum):
     ALLOW_EXTERNAL_OVERRIDE = "allow_external_override"
     NEW_PARAMS = "new_params"
     MAPPING = "mapping"
+    BODY_REPLACEMENTS = "body_replacements"
+    INCLUDE_DETAILS = "include_details"
     TARGET_MODULE = "target_module"
     KEEP_ALIAS = "keep_alias"
     START_LINE = "start_line"

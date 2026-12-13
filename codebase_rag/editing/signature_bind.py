@@ -282,10 +282,9 @@ def _bind_arguments(
         cs.TS_COMMENT,
     }
     given = sum(1 for child in children if child.type not in positional_kinds)
-    if given > len(old):
-        raise _Unmapped(
-            cs.SIGNATURE_SITE_TOO_MANY.format(given=given, declared=len(old))
-        )
+    slots = sum(not spec.keyword_only for spec in old)
+    if given > slots:
+        raise _Unmapped(cs.SIGNATURE_SITE_TOO_MANY.format(given=given, declared=slots))
     bound: dict[int, _Binding] = {}
     positional = 0
     for position, child in enumerate(children):
@@ -377,7 +376,9 @@ def _render_arguments(
         _value_at_site(spec, source, bound)
         for spec, source in zip(new, sources, strict=True)
     ]
-    run = _positional_run(values, _order_matters(values))
+    ordered = _order_matters(values)
+    boundary = next((i for i, spec in enumerate(new) if spec.keyword_only), len(new))
+    run = _positional_run(values, ordered, boundary)
     positional: list[str] = []
     keywords: list[tuple[tuple[int, int], str]] = []
     for order, (spec, found) in enumerate(zip(new, values, strict=True)):
@@ -422,7 +423,9 @@ def _order_matters(values: Sequence[tuple[str, _Binding | None] | None]) -> bool
 
 
 def _positional_run(
-    values: Sequence[tuple[str, _Binding | None] | None], ordered: bool
+    values: Sequence[tuple[str, _Binding | None] | None],
+    ordered: bool,
+    boundary: int,
 ) -> int:
     """How many leading values can stay positional.
 
@@ -432,7 +435,7 @@ def _positional_run(
     run, before its first value written after one of those left for
     keywords.
     """
-    run = _leading_run(values, ordered)
+    run = min(_leading_run(values, ordered), boundary)
     return _before_keywords(values, run) if ordered else run
 
 
@@ -531,7 +534,12 @@ def _check_hierarchy(
     qn: str, headers: Sequence[_Header], old_names: Sequence[str]
 ) -> None:
     """Every override declares the same parameter names as the definition."""
+    kinds = [p.keyword_only for p in headers[0].params]
     for header in headers[1:]:
+        if [p.keyword_only for p in header.params] != kinds:
+            raise SignatureRefused(
+                f"{header.qn} has a different keyword-only boundary than {qn}"
+            )
         theirs = [p.name for p in header.params]
         if theirs != list(old_names):
             raise SignatureRefused(
@@ -587,6 +595,9 @@ def _definition_edits(
     """The header's new parameter list, and every body reference renamed."""
     own = {p.name: p for p in header.params}
     texts = [own[spec.name].text if spec.name in carried else spec.text for spec in new]
+    boundary = next((i for i, spec in enumerate(new) if spec.keyword_only), None)
+    if boundary is not None:
+        texts.insert(boundary, "*")
     if header.receiver is not None:
         texts.insert(0, header.receiver)
     params = f"({cs.SEPARATOR_COMMA_SPACE.join(texts)})"
@@ -603,6 +614,43 @@ def _definition_edits(
             _Edit(header.path, span, new_name)
             for span in _body_references(header, old_name, new_name, renamed_away)
         )
+    return edits
+
+
+def explicit_body_edits(
+    header: _Header, replacements: Mapping[str, str]
+) -> list[_Edit]:
+    """Anchor bounded same-line-shape replacements to the original Python body."""
+    body = header.function.child_by_field_name(cs.FIELD_BODY)
+    if body is None or len(replacements) > 16:
+        raise SignatureRefused("Expected a function body and up to 16 replacements")
+    original = header.source[body.start_byte : body.end_byte]
+    edits: list[_Edit] = []
+
+    def shape(text: str) -> list[str]:
+        return [
+            line[: len(line) - len(line.lstrip(" \t"))] for line in text.split("\n")
+        ]
+
+    for old, new in replacements.items():
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise SignatureRefused("Body replacements must map text to text")
+        needle = old.encode(cs.ENCODING_UTF8)
+        if not needle or len(needle) > 4096 or len(new.encode(cs.ENCODING_UTF8)) > 4096:
+            raise SignatureRefused("Each body replacement must use at most 4096 bytes")
+        # Do not let a replacement introduce a dedent or an explicit line
+        # continuation into the enclosing definition's source.
+        if (
+            shape(old) != shape(new)
+            or "\r" in new
+            or any(line.endswith("\\") for line in new.split("\n"))
+        ):
+            raise SignatureRefused("Body replacements must preserve line indentation")
+        found = original.find(needle)
+        if found < 0 or original.find(needle, found + 1) >= 0:
+            raise SignatureRefused(f"{old!r} must match once in the function body")
+        start = body.start_byte + found
+        edits.append(_Edit(header.path, (start, start + len(needle)), new))
     return edits
 
 
@@ -643,15 +691,19 @@ def _refuse_default_reading(
 
 
 def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
-    """Every parameter as a plain spec, or a refusal naming the odd one."""
+    """Read both sides of a bare star; reject positional-only and splats."""
     specs: list[ParamSpec] = []
+    keyword_only = False
     for child in params.named_children:
+        if child.type == cs.TS_PY_KEYWORD_SEPARATOR:
+            keyword_only = True
+            continue
         spec = _param_spec(child, source)
         if spec is None:
             raise SignatureRefused(
                 cs.SIGNATURE_UNSUPPORTED_PARAMS.format(qn=qn, text=_text(child, source))
             )
-        specs.append(spec)
+        specs.append(spec._replace(keyword_only=True) if keyword_only else spec)
     return specs
 
 
@@ -673,7 +725,7 @@ def _take_receiver(
         return None
     if _is_static(node, source):
         return None
-    if specs[0].name in cs.PY_RECEIVER_NAMES:
+    if not specs[0].keyword_only and specs[0].name in cs.PY_RECEIVER_NAMES:
         return specs.pop(0).text
     raise SignatureRefused(
         cs.SIGNATURE_UNUSUAL_RECEIVER.format(qn=qn, name=specs[0].name)
