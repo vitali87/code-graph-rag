@@ -2260,6 +2260,12 @@ class GraphUpdater:
         self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
         self.js_ts_engine_index: JsTsIndexParts | None = None
         self._js_ts_engine_walk: list[tuple[Path, str]] | None = None
+        # What a run's walk hashed of each file, by its path from the root,
+        # taken with the walk: a manifest or tsconfig the engine's module
+        # resolution read otherwise was edited in between
+        # (`_check_js_ts_resolution_reads`). None for a re-ingest, which
+        # hashes the files it was handed alone.
+        self._js_ts_walk_hashes: FileHashCache | None = None
         # The files a stage after the re-parse could not read again, this run
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
@@ -3370,6 +3376,7 @@ class GraphUpdater:
         next (`_write_js_ts_definition_rows`, js_ts_engine.py). On any other
         run, nothing."""
         files, self._js_ts_engine_walk = self._js_ts_engine_walk, None
+        hashes, self._js_ts_walk_hashes = self._js_ts_walk_hashes, None
         self.js_ts_engine_files = None
         self.js_ts_engine_index = None
         if files is None or not self._js_ts_on_the_engine():
@@ -3402,6 +3409,42 @@ class GraphUpdater:
         )
         self.js_ts_engine_index = parts
         self.js_ts_engine_files = [folded.file for folded in parts.files]
+        self._check_js_ts_resolution_reads(parts, files, hashes)
+
+    def _check_js_ts_resolution_reads(
+        self,
+        parts: JsTsIndexParts,
+        files: Sequence[tuple[Path, str]],
+        hashes: FileHashCache | None,
+    ) -> None:
+        """Mark the run's JS/TS files to be read again when a manifest or
+        tsconfig the engine's module resolution read is not what the run's
+        walk hashed (`hashes`): edited in between, its rules are not those of
+        the state the run records, and no rule of change detection names the
+        JS/TS files a manifest or tsconfig governs, so the next run reads them
+        all again and resolves them by what is on disk then. A file the walk
+        did not hash, or one it could not read and the engine could not
+        either, is no difference."""
+        if hashes is None:
+            return
+        changed = sorted(
+            path
+            for path, digest in parts.resolution_reads
+            if (walked := hashes.get(path)) is not None
+            and (None if walked == cs.HASH_CACHE_UNREADABLE else walked) != digest
+        )
+        if not changed:
+            return
+        logger.warning(
+            ls.JS_TS_RESOLUTION_READ_CHANGED, count=len(changed), path=changed[0]
+        )
+        self._mark_unreadable_for_retry(
+            sorted(
+                key
+                for path, key in files
+                if get_language_for_extension(path.suffix) in cs.JS_TS_LANGUAGES
+            )
+        )
 
     def _write_js_ts_definition_rows(self) -> None:
         """Write the Rust engine's rows for the JS/TS files pass 2 re-parsed:
@@ -4201,6 +4244,7 @@ class GraphUpdater:
         self.committed = False
         self._go_engine_files = None
         self._js_ts_engine_walk = None
+        self._js_ts_walk_hashes = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
@@ -10011,6 +10055,9 @@ class GraphUpdater:
         self._js_ts_engine_walk = (
             eligible_files if self._js_ts_on_the_engine() else None
         )
+        self._js_ts_walk_hashes = (
+            scan.new_hashes if self._js_ts_on_the_engine() else None
+        )
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -13149,6 +13196,7 @@ class GraphUpdater:
         # an index an earlier one read and did not get to use.
         self._go_engine_files = None
         self._js_ts_engine_walk = None
+        self._js_ts_walk_hashes = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
@@ -13275,6 +13323,7 @@ class GraphUpdater:
         # re-parsed ones (go_engine.py).
         self._go_engine_files = go_walked
         self._js_ts_engine_walk = walked if self._js_ts_on_the_engine() else None
+        self._js_ts_walk_hashes = None
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving
         # the structure updates `structural_elements` and emits the container

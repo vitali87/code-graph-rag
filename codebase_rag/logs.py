@@ -1695,6 +1695,11 @@ JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
     "The Rust engine's JS/TS definition rows replaced Python's: {files} files, "
     "{nodes} definitions, {relationships} relationships"
 )
+JS_TS_RESOLUTION_READ_CHANGED = (
+    "{count} manifest(s) or tsconfig(s) JS/TS module resolution read changed "
+    "since the walk hashed them (first: {path}): the run's JS/TS files are "
+    "read again by the next run"
+)
 JS_TS_ENGINE_ROWS_KEPT = (
     "The Rust engine did not read {count} JS/TS file(s) as pass 2 did "
     "(changed or unreadable in between, or read otherwise): they keep pass "

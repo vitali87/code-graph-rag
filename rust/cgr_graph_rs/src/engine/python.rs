@@ -49,8 +49,8 @@ use super::ignore::{self, PatternError};
 use super::js_ts::{
     bases as js_ts_bases, fold as js_ts_fold, imports as js_ts_imports,
     index_lines as js_ts_index_lines, parents as js_ts_parents, props as js_ts_props,
-    queries as js_ts_queries, rows as js_ts_rows, syntax as js_ts_syntax, tables as js_ts_tables,
-    Claim, Grammar, JsTsFile, WalkRules,
+    queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows, syntax as js_ts_syntax,
+    tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
@@ -788,16 +788,18 @@ impl PyEngine {
     /// `native_trees.rules()` gives them. In the order of `claims`: for each
     /// file it read, its path, the md5 of the bytes read and its rows, each
     /// `(label, qualified name, properties)`, the Module's first; None for a
-    /// file it could not read or parse. The interpreter lock is released
-    /// meanwhile.
-    #[pyo3(signature = (root, claims, rules, resolve=None))]
+    /// file it could not read or parse. With `project_name`, the project's
+    /// module resolution (`engine::js_ts::resolve`) resolves each file's
+    /// specifiers from its own folder, and each file carries its import
+    /// tables. The interpreter lock is released meanwhile.
+    #[pyo3(signature = (root, claims, rules, project_name=None))]
     fn js_ts_read<'py>(
         &self,
         py: Python<'py>,
         root: PathBuf,
         claims: Vec<(String, String, String)>,
         rules: &Bound<'py, PyDict>,
-        resolve: Option<&Bound<'py, PyAny>>,
+        project_name: Option<String>,
     ) -> PyResult<Vec<Option<JsTsFileTuple<'py>>>> {
         let trees = rules_from(rules)?;
         let (interface, scopes) = interface_rules_of(rules)?;
@@ -813,11 +815,14 @@ impl PyEngine {
             trees: &trees,
             interface: Some((&interface, &scopes)),
         };
-        let read = py.detach(|| self.engine.js_ts_read(&root, &claims, &walk_rules));
-        let targets = match resolve {
-            Some(resolve) => Some(js_ts_targets(&claims, &read, resolve)?),
-            None => None,
-        };
+        let (read, targets) = py.detach(|| {
+            let read = self.engine.js_ts_read(&root, &claims, &walk_rules);
+            let targets = project_name.map(|project_name| {
+                let resolver = js_ts_resolve::Resolver::load(&root, &project_name);
+                self.engine.js_ts_read_targets(&resolver, &read)
+            });
+            (read, targets)
+        });
         claims
             .iter()
             .zip(read)
@@ -826,7 +831,7 @@ impl PyEngine {
                     let mut file = file;
                     let imports = targets.as_ref().map(|targets| {
                         js_ts_imports::build(&claim.module_qn, &file.imports, |request| {
-                            &targets[&(claim.module_qn.clone(), request.clone())]
+                            &targets[&(file.path.clone(), request.clone())]
                         })
                     });
                     if let Some(imports) = &imports {
@@ -846,12 +851,12 @@ impl PyEngine {
     /// once on the pool, extracted under its module's name, and folded into
     /// the project's registry in walk order around `held`, the names other
     /// languages hold under a JS/TS module's name, each `(name, natural,
-    /// line, column, origin, label)`. `resolve` is the bridge to Python's
-    /// module resolution, as `js_ts_read` hands it, and `missing` names the
-    /// modules an import of a missing file named; `others` is handed the
-    /// simple names the files' bases are searched by and answers with the
-    /// definitions of other languages each finds, `(name, label, walk index
-    /// of its file, [simple names])`.
+    /// line, column, origin, label)`. The files' specifiers are resolved by
+    /// the project's module resolution (`engine::js_ts::resolve`), its
+    /// manifests and tsconfigs read now. `others` is handed the simple names
+    /// the files' bases are searched by and answers with the definitions of
+    /// other languages each finds, `(name, label, walk index of its file,
+    /// [simple names])`.
     ///
     /// With `rows_paths`, the files a run re-parsed (from the root), each
     /// of those the fold read also gets its definitions' rows
@@ -868,14 +873,17 @@ impl PyEngine {
     /// line, column, its entry's label)`, None for a name another language
     /// holds; each simple name with the JS/TS definitions it finds; each
     /// class's parents; the project index hand-off's JS/TS sections as
-    /// text; the JS/TS files that could not be read; and, with
-    /// `rows_paths`, each such file's rows as `(path, nodes, updates,
-    /// relationships)`, the nodes and updates as `go_definition_props`
-    /// hands rows and the relationships as `go_definition_rows` does, else
-    /// None. Raises `ValueError` where Python raises on a pattern. The
-    /// interpreter lock is released but for the two calls.
+    /// text, the resolution's `js_package` and `js_tsconfig` lines among
+    /// them; the JS/TS files that could not be read; with `rows_paths`,
+    /// each such file's rows as `(path, nodes, updates, relationships)`, the
+    /// nodes and updates as `go_definition_props` hands rows and the
+    /// relationships as `go_definition_rows` does, else None; and each
+    /// manifest and tsconfig resolution read, `(path from the root, md5 of
+    /// the bytes read or None)`. Raises `ValueError` where Python raises on
+    /// a pattern. The interpreter lock is released but for the call of
+    /// `others`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, resolve, missing, others, rows_paths=None, elements=None, case_table=None))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None))]
     fn js_ts_index<'py>(
         &self,
         py: Python<'py>,
@@ -888,8 +896,6 @@ impl PyEngine {
         unignore: Option<&Bound<'py, PyAny>>,
         held: Vec<JsTsHeldName>,
         rules: &Bound<'py, PyDict>,
-        resolve: &Bound<'py, PyAny>,
-        missing: Vec<String>,
         others: &Bound<'py, PyAny>,
         rows_paths: Option<Vec<String>>,
         elements: Option<Vec<(String, Option<String>)>>,
@@ -909,10 +915,14 @@ impl PyEngine {
             naming: &naming.naming,
             dot_suffix,
         };
-        let prepared = py
-            .detach(|| self.engine.js_ts_prepare(claims, &inputs, &walk_rules))
+        let (prepared, resolver, resolved) = py
+            .detach(|| {
+                let prepared = self.engine.js_ts_prepare(claims, &inputs, &walk_rules)?;
+                let resolver = js_ts_resolve::Resolver::load(&root, &project_name);
+                let resolved = self.engine.js_ts_fold_targets(&resolver, &prepared.files);
+                Ok((prepared, resolver, resolved))
+            })
             .map_err(value_error)?;
-        let targets = js_ts_fold_targets(&prepared.files, resolve)?;
         let searched: Vec<String> = js_ts_fold::searched_names(&prepared.files)
             .into_iter()
             .collect();
@@ -931,7 +941,6 @@ impl PyEngine {
                 )
                 .collect(),
         );
-        let missing: HashSet<String> = missing.into_iter().collect();
         let held_labels: HashMap<String, String> = held
             .iter()
             .filter_map(|(qualified_name, .., label)| {
@@ -960,15 +969,15 @@ impl PyEngine {
         let (index, files, text, rows) = py.detach(|| {
             let fold_inputs = js_ts_fold::Inputs {
                 root: &root,
-                targets: &targets,
+                targets: &resolved.targets,
                 held,
                 others: &others,
-                missing: &missing,
+                missing: &resolved.missing,
                 project_name: &project_name,
                 rules: &walk_rules,
             };
             let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs);
-            let text = js_ts_index_lines::text(&index, &files);
+            let text = js_ts_index_lines::resolved_text(&index, &files, &resolver);
             let rows = rows_paths.map(|paths| {
                 let inputs = js_ts_rows::RowInputs {
                     root: &root,
@@ -981,7 +990,50 @@ impl PyEngine {
             });
             (index, files, text, rows)
         });
-        js_ts_index_tuple(py, index, files, text, unreadable, rows)
+        js_ts_index_tuple(py, index, files, text, unreadable, rows, resolver.reads())
+    }
+
+    /// Module resolution on the engine (`engine::js_ts::resolve`), the
+    /// manifests and tsconfigs under `root` read now: each `(importer's path
+    /// from the root, specifier, require)` of `requests` answered, in order,
+    /// with `(module or external name, is a package, names no file, names a
+    /// folder holding only an index)`; then the project index hand-off's
+    /// `js_package` and `js_tsconfig` lines, sorted; then each file read,
+    /// `(path from the root, md5 of the bytes read or None)`. The
+    /// interpreter lock is released meanwhile.
+    fn js_ts_resolve(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        project_name: String,
+        requests: Vec<(String, String, bool)>,
+    ) -> JsTsResolution {
+        py.detach(|| {
+            let resolver = js_ts_resolve::Resolver::load(&root, &project_name);
+            let answers = self
+                .engine
+                .map_ordered(&requests, |(importer, specifier, require)| {
+                    let found = resolver.resolve(importer, specifier, *require);
+                    (
+                        found.target.module_qn,
+                        found.target.is_package,
+                        found.target.unresolved,
+                        found.missing,
+                    )
+                });
+            let mut lines = js_ts_index_lines::resolution_lines(&resolver);
+            lines.sort();
+            (answers, lines, resolver.reads())
+        })
+    }
+
+    /// Python's constants module resolution holds a copy of, each `(name in
+    /// codebase_rag/constants, its values)`, a set's sorted
+    /// (`engine::js_ts::resolve::names`).
+    #[classattr]
+    #[pyo3(name = "JS_TS_RESOLUTION_NAMES")]
+    fn js_ts_resolution_names() -> Vec<(&'static str, Vec<&'static str>)> {
+        js_ts_resolve::names()
     }
 
     /// The graph's names the definitions' relationship rows carry, each as
@@ -2073,60 +2125,13 @@ type JsTsClassTuple = (
     Vec<(String, SiteTuple, Option<String>)>,
 );
 
-/// Each request the read JS/TS files make, by module, resolved by
-/// `resolve`: the bridge to Python's import processor, handed every
-/// `(module, specifier, require)` once, in the order the files make them,
-/// and answering each with `(module or external name, is a workspace
-/// package, names no file)`.
-fn js_ts_targets(
-    claims: &[Claim],
-    read: &[Option<JsTsFile>],
-    resolve: &Bound<'_, PyAny>,
-) -> PyResult<HashMap<(String, js_ts_imports::Request), js_ts_imports::Target>> {
-    let mut asked: Vec<(String, js_ts_imports::Request)> = Vec::new();
-    let mut seen = HashSet::new();
-    for (claim, file) in claims.iter().zip(read) {
-        let Some(file) = file else {
-            continue;
-        };
-        for request in file.imports.iter().filter_map(js_ts_imports::Step::request) {
-            let key = (claim.module_qn.clone(), request.clone());
-            if seen.insert(key.clone()) {
-                asked.push(key);
-            }
-        }
-    }
-    let requests: Vec<(&str, &str, bool)> = asked
-        .iter()
-        .map(|(module_qn, request)| {
-            (
-                module_qn.as_str(),
-                request.specifier.as_str(),
-                request.require,
-            )
-        })
-        .collect();
-    let answers: Vec<(String, bool, bool)> = resolve.call1((requests,))?.extract()?;
-    if answers.len() != asked.len() {
-        return Err(PyValueError::new_err(
-            "the JS/TS resolver answered a different number of requests than it was asked",
-        ));
-    }
-    Ok(asked
-        .into_iter()
-        .zip(answers)
-        .map(|(key, (module_qn, is_package, unresolved))| {
-            (
-                key,
-                js_ts_imports::Target {
-                    module_qn,
-                    is_package,
-                    unresolved,
-                },
-            )
-        })
-        .collect())
-}
+/// What `js_ts_resolve` answers: each request's target, the resolution's
+/// hand-off lines and each file it read.
+type JsTsResolution = (
+    Vec<(String, bool, bool, bool)>,
+    Vec<String>,
+    Vec<(String, Option<String>)>,
+);
 
 /// The JS/TS sections' names (see `JS_TS_INDEX_NAMES`).
 type JsTsIndexNames = (
@@ -2152,63 +2157,6 @@ fn registry_label(name: &str) -> Option<merge::Label> {
     ]
     .into_iter()
     .find(|label| label.name() == name)
-}
-
-/// `js_ts_targets` for the files the fold reads, each under the module the
-/// claims named it.
-fn js_ts_fold_targets(
-    files: &[js_ts_fold::Read],
-    resolve: &Bound<'_, PyAny>,
-) -> PyResult<HashMap<(String, js_ts_imports::Request), js_ts_imports::Target>> {
-    let mut asked: Vec<(String, js_ts_imports::Request)> = Vec::new();
-    let mut seen = HashSet::new();
-    for file in files {
-        let requests = file
-            .steps
-            .iter()
-            .filter_map(js_ts_imports::Step::request)
-            .chain(
-                file.exports
-                    .iter()
-                    .filter_map(|export| export.request.as_ref()),
-            );
-        for request in requests {
-            let key = (file.module_qn.clone(), request.clone());
-            if seen.insert(key.clone()) {
-                asked.push(key);
-            }
-        }
-    }
-    let requests: Vec<(&str, &str, bool)> = asked
-        .iter()
-        .map(|(module_qn, request)| {
-            (
-                module_qn.as_str(),
-                request.specifier.as_str(),
-                request.require,
-            )
-        })
-        .collect();
-    let answers: Vec<(String, bool, bool)> = resolve.call1((requests,))?.extract()?;
-    if answers.len() != asked.len() {
-        return Err(PyValueError::new_err(
-            "the JS/TS resolver answered a different number of requests than it was asked",
-        ));
-    }
-    Ok(asked
-        .into_iter()
-        .zip(answers)
-        .map(|(key, (module_qn, is_package, unresolved))| {
-            (
-                key,
-                js_ts_imports::Target {
-                    module_qn,
-                    is_package,
-                    unresolved,
-                },
-            )
-        })
-        .collect())
 }
 
 /// One file the fold folded, as it crosses to Python (see `js_ts_index`).
@@ -2256,6 +2204,7 @@ fn js_ts_index_tuple<'py>(
     text: String,
     unreadable: Vec<String>,
     rows: Option<Vec<js_ts_rows::FileRows>>,
+    reads: Vec<(String, Option<String>)>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let rows = rows
         .map(|rows| {
@@ -2353,6 +2302,7 @@ fn js_ts_index_tuple<'py>(
         text,
         unreadable,
         rows,
+        reads,
     )
         .into_pyobject(py)
 }

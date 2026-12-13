@@ -11,15 +11,17 @@
 //!
 //! Each line is `kind<TAB>key<TAB>value`, the value JSON as
 //! `canonical_json` writes it (sorted keys, no ASCII escaping, no spaces),
-//! every line sorted after the header, `\n` after each. The workspace
-//! packages and tsconfig rules (`js_package`, `js_tsconfig`) are module
-//! resolution's inputs, which Python reads until resolution moves
-//! (PHASE4_JSTS.md, section 4, step 5), so Python writes those.
+//! every line sorted after the header, `\n` after each. With the run's
+//! module resolution (`resolved_text`), what it read beside the source as
+//! well: each workspace package's folder (`js_package`) and each tsconfig's
+//! rules with its place in the order found (`js_tsconfig`).
 
 use std::collections::BTreeSet;
 
 use super::fold::Folded;
+use super::resolve::{workspace, Resolver};
 use super::tables::Exports;
+use crate::engine::ignore::string_from_code_points;
 use crate::engine::merge::ProjectIndex;
 use crate::json_text::push_utf8_string;
 
@@ -27,6 +29,8 @@ use crate::json_text::push_utf8_string;
 /// `cs.HANDOFF_FORMAT_VERSIONS`).
 pub const HEADER: &str = "# cgr handoff index.txt 3";
 const TAB: char = '\t';
+/// The first lone surrogate a str holds, U+D800.
+const FIRST_SURROGATE: u32 = 0xD800;
 const LINE_FEED: char = '\n';
 /// What a module's `export *` sources are held under in its map
 /// (`cs.IMPORTED_NAME_WILDCARD`).
@@ -43,6 +47,8 @@ const JS_STAR_EXPORT: &str = "js_star_export";
 const JS_DEFAULT_EXPORT: &str = "js_default_export";
 const JS_COMMONJS_EXPORT: &str = "js_commonjs_export";
 const TS_OVERLOAD: &str = "ts_overload";
+const JS_PACKAGE: &str = "js_package";
+const JS_TSCONFIG: &str = "js_tsconfig";
 /// The keys of a line's value (`cs.HANDOFF_KEY_*`).
 const LANGUAGE: &str = "language";
 const PATH: &str = "path";
@@ -50,11 +56,15 @@ const LABEL: &str = "label";
 const BINDING: &str = "binding";
 const KIND: &str = "kind";
 const NAME: &str = "name";
+const ORDER: &str = "order";
+const PATHS: &str = "paths";
+const BASE_URL: &str = "base_url";
+const CUSTOM_CONDITIONS: &str = "custom_conditions";
 
 /// Each kind of line, by its `cs.HandoffKind` member, and each key, by its
 /// constant's name in `codebase_rag/constants`, as a test holds them to
 /// Python's.
-pub const KINDS: [(&str, &str); 10] = [
+pub const KINDS: [(&str, &str); 12] = [
     ("MODULE", MODULE),
     ("DEFINITION", DEFINITION),
     ("SIMPLE_NAME", SIMPLE_NAME),
@@ -65,18 +75,26 @@ pub const KINDS: [(&str, &str); 10] = [
     ("JS_DEFAULT_EXPORT", JS_DEFAULT_EXPORT),
     ("JS_COMMONJS_EXPORT", JS_COMMONJS_EXPORT),
     ("TS_OVERLOAD", TS_OVERLOAD),
+    ("JS_PACKAGE", JS_PACKAGE),
+    ("JS_TSCONFIG", JS_TSCONFIG),
 ];
-pub const KEYS: [(&str, &str); 6] = [
+pub const KEYS: [(&str, &str); 10] = [
     ("HANDOFF_KEY_LANGUAGE", LANGUAGE),
     ("HANDOFF_KEY_PATH", PATH),
     ("HANDOFF_KEY_LABEL", LABEL),
     ("HANDOFF_KEY_BINDING", BINDING),
     ("HANDOFF_KEY_KIND", KIND),
     ("HANDOFF_KEY_NAME", NAME),
+    ("HANDOFF_KEY_ORDER", ORDER),
+    ("HANDOFF_KEY_PATHS", PATHS),
+    ("HANDOFF_KEY_BASE_URL", BASE_URL),
+    ("HANDOFF_KEY_CUSTOM_CONDITIONS", CUSTOM_CONDITIONS),
 ];
 
 /// A JSON value as the lines hold them.
 enum Json<'a> {
+    Null,
+    Bool(bool),
     Text(&'a str),
     Number(usize),
     List(Vec<Json<'a>>),
@@ -86,6 +104,8 @@ enum Json<'a> {
 
 fn push(out: &mut String, value: &Json<'_>) {
     match value {
+        Json::Null => out.push_str("null"),
+        Json::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
         Json::Text(text) => push_utf8_string(out, text),
         Json::Number(number) => out.push_str(&number.to_string()),
         Json::List(items) => {
@@ -235,11 +255,93 @@ pub fn lines(index: &ProjectIndex, files: &[Folded]) -> Vec<String> {
     lines
 }
 
+/// The lines of what module resolution read beside the source
+/// (`_js_resolution_lines`): each workspace package's folder from the root,
+/// and each tsconfig's rules with its place in the order found, which
+/// breaks ties between two files' aliases; a folder's `baseUrl` and
+/// `customConditions` only on the file it takes them from. A lone
+/// surrogate their JSON spells is written as its `\uXXXX` escape.
+pub fn resolution_lines(resolver: &Resolver) -> Vec<String> {
+    let mut lines: Vec<String> = workspace::folders(resolver.packages())
+        .into_iter()
+        .map(|(name, folder)| {
+            line(
+                JS_PACKAGE,
+                name,
+                &Json::Object(vec![(PATH, Json::Text(&folder))]),
+            )
+        })
+        .collect();
+    for (order, rules) in resolver.tsconfigs().iter().enumerate() {
+        let paths = rules
+            .aliases
+            .iter()
+            .map(|alias| {
+                Json::List(vec![
+                    Json::Text(&alias.prefix),
+                    Json::Text(&alias.target),
+                    Json::Bool(alias.wildcard),
+                ])
+            })
+            .collect();
+        let mut value = vec![(ORDER, Json::Number(order)), (PATHS, Json::List(paths))];
+        if rules.governs {
+            value.push((
+                BASE_URL,
+                rules.base_url.as_deref().map_or(Json::Null, Json::Text),
+            ));
+            value.push((
+                CUSTOM_CONDITIONS,
+                Json::List(
+                    rules
+                        .custom_conditions
+                        .iter()
+                        .map(|c| Json::Text(c))
+                        .collect(),
+                ),
+            ));
+        }
+        lines.push(line(JS_TSCONFIG, &rules.path, &Json::Object(value)));
+    }
+    lines.iter().map(|text| surrogates_escaped(text)).collect()
+}
+
+/// `text` with each lone surrogate's stand-in
+/// (`ignore::string_from_code_points`) as the surrogate's `\uXXXX` escape,
+/// as `str.encode("utf-8", "backslashreplace")` writes it.
+fn surrogates_escaped(text: &str) -> String {
+    let first = string_from_code_points([FIRST_SURROGATE])
+        .and_then(|stand_in| stand_in.chars().next())
+        .unwrap_or(char::MAX);
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c >= first {
+            let surrogate = FIRST_SURROGATE + (u32::from(c) - u32::from(first));
+            out.push_str(&format!("\\u{surrogate:04x}"));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// The sections as the hand-off's text: the header, then each line.
 pub fn text(index: &ProjectIndex, files: &[Folded]) -> String {
+    written(lines(index, files))
+}
+
+/// `text`, with the lines of what `resolver` read (`resolution_lines`).
+pub fn resolved_text(index: &ProjectIndex, files: &[Folded], resolver: &Resolver) -> String {
+    let mut all = lines(index, files);
+    all.extend(resolution_lines(resolver));
+    all.sort();
+    written(all)
+}
+
+fn written(lines: Vec<String>) -> String {
     let mut out = String::from(HEADER);
     out.push(LINE_FEED);
-    for written in lines(index, files) {
+    for written in lines {
         out.push_str(&written);
         out.push(LINE_FEED);
     }

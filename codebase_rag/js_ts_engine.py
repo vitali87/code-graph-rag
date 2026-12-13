@@ -43,12 +43,22 @@ and enum variants, its type facts and imports stay Python's (step 4c). A file
 the engine did not read as pass 2 parsed it, or whose definitions it named
 otherwise than pass 2 did, keeps pass 2's rows (`kept_files`), as does a run
 that stops before stage 6. With no preview nothing here runs.
+
+Step 5 moves module resolution (PHASE4_JSTS.md, section 4): the engine reads
+the project's workspace packages and tsconfigs itself on every run and
+resolves each specifier it read (`rust/cgr_graph_rs/src/engine/js_ts/resolve`),
+where step 4a's bridge handed each to Python's import processor. The fold's
+`index.txt` sections then hold what resolution read (`js_package`,
+`js_tsconfig`), and each manifest and tsconfig it read comes back with the
+md5 of its bytes (`JsTsIndexParts.resolution_reads`): one edited since the
+run's walk hashed it marks the run's JS/TS files to be read again
+(`GraphUpdater._check_js_ts_resolution_reads`). `js_ts_resolve` asks the
+resolution alone, as the differential test does.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -89,6 +99,8 @@ from .types_defs import (
     JsTsIndexParts,
     JsTsParentRef,
     JsTsPrototypeLink,
+    JsTsResolution,
+    JsTsResolved,
     NodeIdentifier,
     NodeType,
     PropertyDict,
@@ -103,14 +115,14 @@ if TYPE_CHECKING:
 def js_ts_read(
     repo_path: Path,
     claims: Sequence[JsTsClaim],
-    imports: ImportProcessor | None = None,
+    project_name: str | None = None,
 ) -> list[JsTsDefinitionFile | None]:
     """Each file of `claims` read under `repo_path` by the engine and
     summarised, in order: its rows as pass 2 writes them, its Module's
     first, with every property but the file's paths and the run's marks;
     None for a file the engine could not read or parse, as pass 2 registers
-    nothing of it. With `imports`, the import processor whose rules resolve
-    the files' specifiers, each file's import tables too. Raises
+    nothing of it. With `project_name`, each file's import tables too, its
+    specifiers resolved by the engine's module resolution. Raises
     `RuntimeError` when the extension holds no JS/TS engine."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_JS_TS_READ):
@@ -119,9 +131,28 @@ def js_ts_read(
         repo_path,
         [(claim.path, claim.language, claim.module_qn) for claim in claims],
         tree_rules(),
-        None if imports is None else partial(_resolve, imports),
+        project_name,
     )
     return [None if file is None else _definition_file(file) for file in read]
+
+
+def js_ts_resolve(
+    repo_path: Path, project_name: str, requests: Sequence[tuple[str, str, bool]]
+) -> JsTsResolution:
+    """The engine's module resolution of the project at `repo_path`: each
+    `(importer's path from the root, specifier, require)` of `requests`
+    answered in order, what it writes of the manifests and tsconfigs it read
+    in the project index hand-off, and each of them with the md5 of the
+    bytes read. Raises `RuntimeError` when the extension holds none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_JS_TS_RESOLVE):
+        raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
+    answers, lines, reads = made.js_ts_resolve(repo_path, project_name, requests)
+    return JsTsResolution(
+        [JsTsResolved(*answer) for answer in answers],
+        lines,
+        tuple(reads),
+    )
 
 
 def js_ts_index(
@@ -138,38 +169,52 @@ def js_ts_index(
 ) -> JsTsIndexParts:
     """The engine's fold of a run's files: `claims` are every file the run
     parses, in walk order; `held` the names other languages hold under a
-    JS/TS module's name (`held_names`); `imports` the import processor whose
-    rules resolve the files' specifiers; `others` answers the simple names
+    JS/TS module's name (`held_names`); `others` answers the simple names
     the files' bases are searched by with the definitions of other languages
-    each finds (`other_bases`). With `rows_paths` (from the root), each of
-    those files the fold read also gets its definition rows, its Module
-    contained by `elements`, the run's structure map `(folder from the
-    root, package qn or None)`, and carrying the specifiers pass 2 noted
-    unresolved in it (`_as_noted`). Raises `RuntimeError` when the extension
-    holds no JS/TS fold, and `ValueError` where Python raises on a
-    pattern."""
+    each finds (`other_bases`). The engine resolves the files' specifiers
+    itself, from the manifests and tsconfigs it reads now
+    (`JsTsIndexParts.resolution_reads`). With `rows_paths` (from the root),
+    each of those files the fold read also gets its definition rows, its
+    Module contained by `elements`, the run's structure map `(folder from
+    the root, package qn or None)`, and carrying the specifiers pass 2, by
+    `imports`, the run's import processor, noted unresolved in it
+    (`_as_noted`). Raises `RuntimeError` when the extension holds no JS/TS
+    fold, and `ValueError` where Python raises on a pattern."""
     made = engine_frame.engine()
     naming = engine_frame.naming_rules()
-    if made is None or naming is None or not hasattr(made, cs.EG_RUST_JS_TS_INDEX):
+    # An extension from before step 5 folds with Python's resolver, which
+    # the fold no longer hands it.
+    if (
+        made is None
+        or naming is None
+        or not hasattr(made, cs.EG_RUST_JS_TS_INDEX)
+        or not hasattr(made, cs.EG_RUST_JS_TS_RESOLVE)
+    ):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
-    modules, files, definitions, simple_names, parents, text, unreadable, rows = (
-        made.js_ts_index(
-            repo_path,
-            project_name,
-            naming,
-            claims,
-            engine_frame.DOT_SUFFIX,
-            exclude,
-            unignore,
-            held,
-            tree_rules(),
-            partial(_resolve, imports),
-            sorted(imports._js_missing_file_modules),
-            others,
-            rows_paths=None if rows_paths is None else sorted(rows_paths),
-            elements=list(elements),
-            case_table=engine_frame.path_case_table(),
-        )
+    (
+        modules,
+        files,
+        definitions,
+        simple_names,
+        parents,
+        text,
+        unreadable,
+        rows,
+        reads,
+    ) = made.js_ts_index(
+        repo_path,
+        project_name,
+        naming,
+        claims,
+        engine_frame.DOT_SUFFIX,
+        exclude,
+        unignore,
+        held,
+        tree_rules(),
+        others,
+        rows_paths=None if rows_paths is None else sorted(rows_paths),
+        elements=list(elements),
+        case_table=engine_frame.path_case_table(),
     )
     folded = [_folded_file(file) for file in files]
     digests = {file.file.path: file.file.digest for file in folded}
@@ -191,6 +236,7 @@ def js_ts_index(
             _definition_rows(found, digests, imports.unresolved_specifiers)
             for found in rows or ()
         ],
+        resolution_reads=tuple(reads),
     )
 
 
@@ -337,43 +383,6 @@ def _declaring_walk_index(
             continue
         return walk_indices.get(path)
     return None
-
-
-def _resolve(
-    imports: ImportProcessor, requests: Sequence[tuple[str, str, bool]]
-) -> list[tuple[str, bool, bool]]:
-    """The bridge to Python's module resolution, which moves to the engine
-    in its own step (PHASE4_JSTS.md, section 4): each `(module, specifier,
-    require)` the engine read, answered with the module or external name it
-    resolves to, whether that is a workspace package, and whether it is a
-    relative specifier naming no file, by the rules `imports` read. The
-    import pass's marks of files that are missing stay as it left them, as
-    the run's call resolution reads them."""
-    answers = []
-    for module_qn, specifier, require in requests:
-        target = imports._resolve_js_import_target(
-            specifier, module_qn, require, mark_missing=False
-        )
-        answers.append(
-            (
-                target.module_qn,
-                target.is_package,
-                _names_no_file(imports, module_qn, specifier),
-            )
-        )
-    return answers
-
-
-def _names_no_file(imports: ImportProcessor, module_qn: str, specifier: str) -> bool:
-    """Whether `_note_unresolved_js_specifier` notes `specifier`: a relative
-    specifier inside the project that names no file on disk."""
-    if not specifier.startswith(cs.PATH_CURRENT_DIR):
-        return False
-    parts = imports._js_relative_target_parts(specifier, module_qn)
-    if len(parts) < 2 or parts[0] != imports.project_name:
-        return False
-    rel = cs.SEPARATOR_SLASH.join(parts[1:])
-    return imports._js_module_rel_on_disk(rel) is None
 
 
 def _definition_file(file: engine_frame.RawJsTsFile) -> JsTsDefinitionFile:

@@ -1211,6 +1211,32 @@ class JsTsFoldedFile(NamedTuple):
     reread: bool
 
 
+class JsTsResolved(NamedTuple):
+    """What the Rust engine's module resolution makes of one specifier
+    (docs/reports/PHASE4_JSTS.md, section 4): the module or external name it
+    names, whether that is a package, whether it is relative and names no
+    file (`_note_unresolved_js_specifier`), and whether, written with its
+    extension, it names a folder holding only an `index`
+    (`_js_missing_file_modules`)."""
+
+    module_qn: str
+    is_package: bool
+    unresolved: bool
+    missing: bool
+
+
+class JsTsResolution(NamedTuple):
+    """The Rust engine's module resolution of a project: each request's
+    answer, in order; the project index hand-off's `js_package` and
+    `js_tsconfig` lines it writes, sorted; and each manifest and tsconfig it
+    read, by its path from the root, with the md5 of the bytes read, None
+    where it could not be read."""
+
+    answers: Sequence[JsTsResolved]
+    lines: Sequence[str]
+    reads: tuple[tuple[str, str | None], ...]
+
+
 class JsTsIndexParts(NamedTuple):
     """The Rust engine's JS/TS index (docs/reports/PHASE4_JSTS.md, section
     3): every module the run's claims name, by qualified name, with its path
@@ -1218,9 +1244,11 @@ class JsTsIndexParts(NamedTuple):
     the JS/TS files registered, in order; the label each name's entry holds;
     each simple name with the JS/TS definitions it finds; each class's
     parents; the project index hand-off's JS/TS sections as the engine
-    writes them; the JS/TS files it could not read; and the rows of each
-    file the fold was asked to build them for (`JsTsDefinitionRows`), in
-    walk order."""
+    writes them; the JS/TS files it could not read; the rows of each file
+    the fold was asked to build them for (`JsTsDefinitionRows`), in walk
+    order; and each manifest and tsconfig its module resolution read, by its
+    path from the root, with the md5 of the bytes read, None where it could
+    not be read."""
 
     modules: Mapping[str, str]
     files: Sequence[JsTsFoldedFile]
@@ -1231,6 +1259,7 @@ class JsTsIndexParts(NamedTuple):
     index_text: str
     unreadable: tuple[str, ...]
     rows: Sequence[JsTsDefinitionRows] = ()
+    resolution_reads: tuple[tuple[str, str | None], ...] = ()
 
 
 class GoDefinitionLink(NamedTuple):

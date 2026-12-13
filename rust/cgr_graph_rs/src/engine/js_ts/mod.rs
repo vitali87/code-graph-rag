@@ -59,6 +59,7 @@ pub mod parents;
 pub mod props;
 pub mod queries;
 pub mod reexports;
+pub mod resolve;
 pub mod rows;
 pub mod syntax;
 pub mod tables;

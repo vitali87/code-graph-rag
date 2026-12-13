@@ -480,6 +480,16 @@ type RawJsTsIndex = tuple[
     str,
     list[str],
     list[RawJsTsDefinitionRows] | None,
+    list[tuple[str, str | None]],
+]
+# `Engine.js_ts_resolve`: each request's `(module or external name, is a
+# package, names no file, names a folder holding only an index)`, the
+# resolution's `js_package` and `js_tsconfig` lines, and each manifest and
+# tsconfig read `(path from the root, md5 or None)`.
+type RawJsTsResolution = tuple[
+    list[tuple[str, bool, bool, bool]],
+    list[str],
+    list[tuple[str, str | None]],
 ]
 
 
@@ -692,22 +702,24 @@ class Engine(Protocol):
     JS_TS_NODE_KINDS: list[str]
     JS_TS_TOKENS: list[str]
     JS_TS_FIELDS: list[str]
+    # The constants module resolution holds a copy of (js_ts_engine.py).
+    JS_TS_RESOLUTION_NAMES: list[tuple[str, list[str]]]
 
     def js_ts_read(
         self,
         root: Path,
         claims: Sequence[tuple[str, str, str]],
         rules: TreeRules,
-        resolve: Callable[[list[tuple[str, str, bool]]], list[tuple[str, bool, bool]]]
-        | None = None,
+        project_name: str | None = None,
     ) -> list[RawJsTsFile | None]: ...
 
     # The fold (js_ts_engine.py): every file of a run `(walk index, path,
-    # language)` named as `module_plan` names it, each JS/TS one read,
-    # registered in walk order around `held`, its bases searched with
-    # `others`' answers, and the project index hand-off's JS/TS sections;
-    # with `rows_paths`, those files' definition rows, their Modules
-    # contained by the structure map `elements`.
+    # language)` named as `module_plan` names it, each JS/TS one read, its
+    # specifiers resolved by the engine's module resolution, registered in
+    # walk order around `held`, its bases searched with `others`' answers,
+    # and the project index hand-off's JS/TS sections; with `rows_paths`,
+    # those files' definition rows, their Modules contained by the
+    # structure map `elements`.
     def js_ts_index(
         self,
         root: Path,
@@ -719,13 +731,21 @@ class Engine(Protocol):
         unignore: Iterable[str] | None,
         held: Sequence[RawJsTsHeldName],
         rules: TreeRules,
-        resolve: Callable[[list[tuple[str, str, bool]]], list[tuple[str, bool, bool]]],
-        missing: list[str],
         others: Callable[[list[str]], list[RawJsTsOther]],
         rows_paths: Sequence[str] | None = None,
         elements: Sequence[tuple[str, str | None]] | None = None,
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> RawJsTsIndex: ...
+
+    # JS/TS module resolution (js_ts_engine.py): each `(importer's path,
+    # specifier, require)` resolved against the manifests and tsconfigs
+    # under `root`.
+    def js_ts_resolve(
+        self,
+        root: Path,
+        project_name: str,
+        requests: Sequence[tuple[str, str, bool]],
+    ) -> RawJsTsResolution: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
