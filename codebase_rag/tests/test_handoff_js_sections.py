@@ -310,6 +310,28 @@ class TestTheJsSections:
             '{"config":"demo.src.config.config","format":"demo.src.util.format.format"}',
         ]
 
+    def test_a_lone_surrogate_is_written_as_its_escape(self, tmp_path: Path) -> None:
+        # A manifest's or tsconfig's JSON spells a lone surrogate as an
+        # escape, which Python holds in a str UTF-8 cannot encode: writing
+        # the hand-off raised UnicodeEncodeError and ended the run.
+        files = {
+            "package.json": '{"name": "@acme/\\ud800"}',
+            "tsconfig.json": (
+                '{"compilerOptions": {"paths": {"@s/*": ["./src/\\udcff*"]}}}'
+            ),
+            "main.ts": "export const a = 1;\n",
+        }
+
+        lines = _index(files, tmp_path)
+
+        assert _lines_of(lines, cs.HandoffKind.JS_PACKAGE) == [
+            'js_package\t@acme/\\ud800\t{"path":"."}'
+        ]
+        assert _lines_of(lines, cs.HandoffKind.JS_TSCONFIG) == [
+            'js_tsconfig\ttsconfig.json\t{"base_url":null,"custom_conditions":[],'
+            '"order":0,"paths":[["@s/","./src/\\udcff",true]]}'
+        ]
+
     @pytest.mark.parametrize(
         "language",
         [
