@@ -43,7 +43,7 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 
 `start_col` and `name_start_col` are 0-based UTF-8 byte offsets into their line, the unit tree-sitter counts, not characters: on a line with non-ASCII text before the definition they are larger than the column an editor shows (issue #3162).
 
-`ExternalModule` stands for an imported module that lives outside the repository (a third-party or stdlib target of `IMPORTS`, or a positively-external base class target of `INHERITS`/`IMPLEMENTS`).
+`ExternalModule` stands for an imported module that lives outside the repository (a third-party or stdlib target of `IMPORTS`, or a positively-external base class target of `INHERITS`/`IMPLEMENTS`). Its `path` is the resolved external module path, not a member name from an individual import. Rebuild indexes created by older versions to normalize all existing external-module paths.
 
 `Project.captured_relationships` lists the relationship types the project's last sync captured (the resolved capture selection, as the index manifest records it). The `endpoints`, `endpoint_callers` and `remote_dependencies` tools read it: on a project synced without the `io` group they explain that and how to re-index, instead of answering `[]`. A graph synced before the property existed has none, and those tools answer as before.
 

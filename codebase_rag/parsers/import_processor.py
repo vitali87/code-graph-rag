@@ -4137,7 +4137,7 @@ class ImportProcessor:
             # An external import target has no file pass to create its
             # node; without one here the IMPORTS edge MERGEs against
             # nothing and is silently dropped (issue #652).
-            self._ensure_external_module_node(module_path, entry.full_name)
+            self.ensure_external_module_node(module_path)
         else:
             verified = self._verify_internal_import_target(
                 module_path,
@@ -4154,7 +4154,7 @@ class ImportProcessor:
                 if absolute := self._python_absolute_fallback(
                     module_path, entry.module_qn
                 ):
-                    self._ensure_external_module_node(absolute, entry.full_name)
+                    self.ensure_external_module_node(absolute)
                     target_label = cs.NodeLabel.EXTERNAL_MODULE
                     verified = absolute
             if verified is None:
@@ -4209,7 +4209,7 @@ class ImportProcessor:
         # `_flush_resolved_import` reads the last one as an imported name
         # (`@scope`, `zone`), where `import x from` the same specifier
         # reaches the package.
-        self._ensure_external_module_node(entry.full_name, entry.full_name)
+        self.ensure_external_module_node(entry.full_name)
         self._emit_import_edge(entry, cs.NodeLabel.EXTERNAL_MODULE, entry.full_name)
         return True
 
@@ -6500,12 +6500,9 @@ class ImportProcessor:
         return cs.NodeLabel.EXTERNAL_MODULE
 
     def ensure_external_module_node(self, module_path: str) -> None:
-        # Public entry for non-import callers (deferred inheritance): an external
-        # base keeps its edge by targeting the same ExternalModule node an import of
-        # it would mint.
-        self._ensure_external_module_node(module_path, module_path)
-
-    def _ensure_external_module_node(self, module_path: str, full_name: str) -> None:
+        # Imports and deferred inheritance share nodes keyed by module.
+        # Store that canonical path, not one import's member name: a scoped
+        # re-ingest can update these shared nodes in a different order.
         if not self.ingestor or not module_path:
             return
         if cs.SEPARATOR_DOUBLE_COLON in module_path:
@@ -6517,7 +6514,7 @@ class ImportProcessor:
             {
                 cs.KEY_NAME: name,
                 cs.KEY_QUALIFIED_NAME: module_path,
-                cs.KEY_PATH: full_name,
+                cs.KEY_PATH: module_path,
             },
         )
 
@@ -6530,7 +6527,7 @@ class ImportProcessor:
             cs.SEPARATOR_DOUBLE_COLON.join(parts[:-1]) if len(parts) > 1 else parts[0]
         )
 
-        self._ensure_external_module_node(module_path, import_path)
+        self.ensure_external_module_node(module_path)
         return module_path
 
     def _resolve_module_path(
@@ -6564,7 +6561,7 @@ class ImportProcessor:
 
         module_path = self.stdlib_extractor.extract_module_path(full_name, language)
         if not module_path.startswith(project_prefix):
-            self._ensure_external_module_node(module_path, full_name)
+            self.ensure_external_module_node(module_path)
         return module_path
 
     def _handle_python_import_from_statement(
@@ -7774,7 +7771,7 @@ class ImportProcessor:
             # the import is not a library's either.
             self.note_unresolved(entry.module_qn, entry.full_name)
             return 0
-        self._ensure_external_module_node(entry.full_name, entry.full_name)
+        self.ensure_external_module_node(entry.full_name)
         self._emit_import_edge(entry, cs.NodeLabel.EXTERNAL_MODULE, entry.full_name)
         return 1
 
