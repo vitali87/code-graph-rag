@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Iterator, Mapping
-from itertools import islice
 from pathlib import Path
 from typing import NamedTuple
 
@@ -110,7 +109,9 @@ class _CutWalk(NamedTuple):
     start: int
 
     def entered(self) -> Iterator[_Step]:
-        return islice(self.trail, self.start, None)
+        # By index: `islice` would step through the shared steps before
+        # `start` on every reuse (review on #4017).
+        return (self.trail[at] for at in range(self.start, len(self.trail)))
 
 
 class _SharedTrail:
