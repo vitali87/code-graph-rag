@@ -509,7 +509,7 @@ class FlowSettler:
     def settle(self, files: Iterable[FileFlowFunctions]) -> FlowNames:
         """The flow names of `files`, as `settled_flow_names` gives them."""
         given = {id(file): file for file in files}
-        if not self._files.keys() <= given.keys():
+        if any(ident not in given for ident in self._files):
             self._reset()
         for ident, file in given.items():
             if ident not in self._files:
