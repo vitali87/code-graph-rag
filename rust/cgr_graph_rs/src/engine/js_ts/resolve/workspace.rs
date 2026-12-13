@@ -524,14 +524,3 @@ pub fn folders(packages: &[Package]) -> Vec<(&str, String)> {
         })
         .collect()
 }
-
-/// The path from the root of a folder under it, as `walked_manifests`
-/// spells it; kept for tests that build a package by hand.
-#[cfg(test)]
-pub fn package(name: &str, directory: &str, manifest: Node) -> Package {
-    Package {
-        name: name.to_owned(),
-        directory: directory.to_owned(),
-        manifest,
-    }
-}

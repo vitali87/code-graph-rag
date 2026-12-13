@@ -18,8 +18,9 @@
 //! functions with no name no pass claimed, the direct `module.exports`
 //! export and the ESM default export; and its imports pass (`imports`,
 //! with the `require` loaders `loader` tells apart), whose specifiers the
-//! import processor resolves through a bridge until module resolution
-//! moves. Each definition carries the
+//! engine's own module resolution resolves (`resolve`, reading the
+//! project's workspace packages and tsconfigs on every run). Each
+//! definition carries the
 //! properties pass 2 writes on its node (`props`, with the documentation
 //! `docs` reads and the export rule `exports` applies), under the names
 //! pass 2's registry gives them in that file.
