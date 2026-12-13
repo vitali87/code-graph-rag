@@ -9,7 +9,10 @@ use std::path::Path;
 use super::super::ignore::{IgnoreRules, PatternError};
 use super::super::tests::Scratch;
 use super::super::Engine;
-use super::{FileSummary, Held, Label, NamingInputs, NamingRules, ProjectIndex, Registry};
+use super::{
+    Definition, FileSummary, Held, Label, NamingInputs, NamingRules, Parents, ProjectIndex,
+    Registry,
+};
 
 const PROJECT_NAME: &str = "proj";
 
@@ -503,4 +506,33 @@ fn a_held_variant_keeps_its_line_s_column_and_its_file() {
     assert_eq!(register(1, 0, None), "p.m.F");
     assert_eq!(register(3, 0, None), "p.m.F@3_0");
     assert_eq!(register(5, 0, Some("m.go")), "p.m.F@5_10000");
+}
+
+#[test]
+fn a_typescript_twins_parents_append_and_any_others_replace() {
+    let mut index = ProjectIndex::default();
+    let mut summary = FileSummary::new(0, "m.ts".to_owned(), "typescript".to_owned());
+    summary.definitions.push(Definition {
+        name: "Box".to_owned(),
+        scope: Vec::new(),
+        label: Label::Class,
+        line: 1,
+        column: 0,
+        container: None,
+        per_file: false,
+    });
+    let parents = |names: &[&str], append: bool| Parents {
+        definition: 0,
+        parents: strings(names),
+        append,
+    };
+    summary.parents = vec![
+        parents(&["p.m.Gone"], false),
+        parents(&["p.m.A"], false),
+        parents(&["p.m.B"], true),
+    ];
+
+    index.fold("p.m", summary);
+
+    assert_eq!(index.parents["p.m.Box"], strings(&["p.m.A", "p.m.B"]));
 }
