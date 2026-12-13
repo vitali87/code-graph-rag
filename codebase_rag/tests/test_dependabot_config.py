@@ -234,7 +234,14 @@ def test_the_tree_sitter_pins_move_only_by_hand(crate: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "crate", ["tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp"]
+    "crate",
+    [
+        "tree-sitter-go",
+        "tree-sitter-javascript",
+        "tree-sitter-typescript",
+        "tree-sitter-c",
+        "tree-sitter-cpp",
+    ],
 )
 def test_a_compiled_grammar_never_moves_on_the_crate_side_alone(crate: str) -> None:
     # Each is the release or commit uv.lock holds for its Python package
@@ -257,6 +264,17 @@ def test_the_go_python_package_still_gets_updates() -> None:
     assert not any(
         fnmatch("tree-sitter-go", str(i.get("dependency-name"))) for i in ignores
     )
+
+
+@pytest.mark.parametrize(
+    "package", ["tree-sitter-javascript", "tree-sitter-typescript"]
+)
+def test_the_js_and_ts_python_packages_still_get_updates(package: str) -> None:
+    # Negative: as Go's, compiled in since phase 4 (PHASE4_JSTS.md, section
+    # 3), each bump arrives and fails test_grammar_pins.py until the crate
+    # moves too.
+    ignores = _ignores_for("uv", "/")
+    assert not any(fnmatch(package, str(i.get("dependency-name"))) for i in ignores)
 
 
 @pytest.mark.parametrize("crate", ["pyo3", "rusqlite", "blake2", "sha2"])
