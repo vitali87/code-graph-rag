@@ -972,15 +972,31 @@ def _covering(
         yield
 
 
+def _keeping_pythons_exports(patch: pytest.MonkeyPatch, updater: GraphUpdater) -> None:
+    """Leave `updater`'s export tables as pass 2 recorded them, its own
+    alone: these tests hold the engine's fold to them, and the hand-back
+    (step 6) would put the fold's own in their place, which
+    `test_js_ts_engine_exports.py` holds to Python's run instead."""
+    hand_back = js_ts_engine.hand_back_exports
+
+    def kept(parts: JsTsIndexParts, imports: ImportProcessor) -> int:
+        if imports is updater.factory.import_processor:
+            return 0
+        return hand_back(parts, imports)
+
+    patch.setattr(js_ts_engine, "hand_back_exports", kept)
+
+
 def _is_js_ts(props: Mapping[str, PropertyValue]) -> bool:
     return str(props.get(cs.KEY_PATH, "")).endswith(_JS_TS_SUFFIXES)
 
 
 class Read:
     """A repository Python indexed, with JS/TS on Python and the engine's
-    fold beside it, under the preview and with every member group on: what
-    its covered passes wrote on each JS/TS node, what the whole run left
-    there, the registries and tables it left, the `index.txt` it wrote, what
+    fold beside it, under the preview and with every member group on, its
+    export tables kept as pass 2 recorded them: what its covered passes
+    wrote on each JS/TS node, what the whole run left there, the registries
+    and tables it left, the `index.txt` it wrote, what
     its pass 2 queued and wrote of each file for after stage 6, and the
     engine's index of the same files, each in walk order under the module
     name the fold gave it."""
@@ -1008,6 +1024,7 @@ class Read:
             imported = _ImportRecorder(updater)
             fold = _FoldRecorder(updater)
             facts = _FactsRecorder(updater)
+            _keeping_pythons_exports(previewed, updater)
             with _covering(store, recorder, imported, fold, facts):
                 updater.run(force=True)
         index = updater.js_ts_engine_index
