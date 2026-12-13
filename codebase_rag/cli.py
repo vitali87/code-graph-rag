@@ -1285,6 +1285,7 @@ def _run_graph_sync(
             )
         )
         _report_call_pass_failures(repo, list(updater.call_pass_failures))
+        _report_go_types_degraded(updater.go_types_degraded)
     if interrupted is not None:
         raise interrupted
 
@@ -1305,6 +1306,22 @@ def _report_call_pass_failures(repo: Path, failed: list[Path]) -> None:
         style(
             cs.CLI_MSG_CALL_PASS_FAILURES.format(
                 count=len(names), files=", ".join(shown)
+            ),
+            cs.Color.YELLOW,
+        )
+    )
+
+
+def _report_go_types_degraded(modules: tuple[str, ...]) -> None:
+    # A Go module whose type check did not finish (a timeout, a helper the
+    # kernel killed for memory) was linked by name while the sync still
+    # reads "done": the warning scrolls away, so the summary names it.
+    if not modules:
+        return
+    app_context.console.print(
+        style(
+            cs.CLI_MSG_GO_TYPES_DEGRADED.format(
+                count=len(modules), modules=", ".join(modules)
             ),
             cs.Color.YELLOW,
         )
