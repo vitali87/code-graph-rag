@@ -137,7 +137,7 @@ from .parsers.frontends import (
 from .parsers.frontends.go import GoFrontend
 from .parsers.frontends.protocol import QueryCall
 from .parsers.go import interfaces as go_ifaces
-from .parsers.go import read_package_clause
+from .parsers.go import module_folder_kept, read_package_clause
 from .parsers.go import utils as go_utils
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.go_frontend import find_go_module, go_module_roots
@@ -11943,7 +11943,8 @@ class GraphUpdater:
         deleted, moved away, or folded into the one around it) passed to
         the modules that now hold Go files of `keys` under its folder, as
         the debt it was, or settled when none do; written at once, as it
-        loses no debt.
+        loses no debt. A holder whose own `go.mod` cannot be read yet takes
+        the debt too.
 
         No run checks such a module again, so its debt was never paid, and
         a retry refused every later sync the in-sync check. Its files, where
@@ -11960,10 +11961,15 @@ class GraphUpdater:
         )
         if not gone:
             return state.owed
+        # By the discovery's folder rule, not by `roots`: a holder it leaves
+        # out only for a go.mod it cannot read is still a module a run will
+        # check once that reads (as `_go_manifest_removed` keeps its own
+        # debt), while one in a folder it passes over for its name never is,
+        # and would owe for good.
         held = [
             (key, module)
             for key, module in self._go_modules_by_file(keys).items()
-            if module in roots
+            if module_folder_kept(PurePosixPath(module))
         ]
         state.write(
             self._go_types_owed_path,
