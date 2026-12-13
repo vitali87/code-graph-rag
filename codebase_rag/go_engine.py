@@ -626,7 +626,11 @@ class GoFactsGate:
     not write (pass 2 failed on it, or it changed between the two reads)
     keeps Python's own, as its rows do, and so does a run stopped before
     then. The lists are asked for each time (`lists`): the import processor
-    replaces its own once it flushes."""
+    replaces its own once it flushes. JS/TS's files go through the same gate
+    while their rows are the engine's (js_ts_engine.py), and one release
+    puts both families' back: two gates' releases would each put a file's
+    entries at its place without the other's, and where a JS/TS file and a
+    later Go file held one place the later file's would land first."""
 
     def __init__(self) -> None:
         self._held: list[HeldGoFacts] = []
