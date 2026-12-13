@@ -1190,3 +1190,29 @@ class TestFollowJsReexportsStarPaths:
         registry = _CountingRegistry("p.impl.Base")
         assert _js_follow("p.index.Base", imports, registry) == "p.impl.Base"
         assert registry.lookups < 50 * layers, registry.lookups
+
+    @pytest.mark.parametrize(
+        ("last_layer", "expected"),
+        [
+            pytest.param(("p.l0",), "p.l0.Base", id="defined_nowhere"),
+            pytest.param(("p.l0", "p.impl"), "p.impl.Base", id="defined_below"),
+        ],
+    )
+    def test_converging_barrels_behind_a_back_edge_are_walked_once_each(
+        self, last_layer: tuple[str, ...], expected: str
+    ) -> None:
+        # Each layer stars two barrels that both star the next, and the last
+        # layer stars the first again. Every barrel's walk meets `p.l0` on the
+        # path, and a walk a cycle cut was never remembered, so each barrel was
+        # walked again on each of the 2**layers paths reaching it (review on
+        # #4012).
+        layers = 16
+        imports: dict[str, dict[str, str]] = {}
+        for layer in range(layers):
+            imports[f"p.l{layer}"] = _stars(f"p.l{layer}a", f"p.l{layer}b")
+            imports[f"p.l{layer}a"] = _stars(f"p.l{layer + 1}")
+            imports[f"p.l{layer}b"] = _stars(f"p.l{layer + 1}")
+        imports[f"p.l{layers}"] = _stars(*last_layer)
+        registry = _CountingRegistry("p.impl.Base")
+        assert _js_follow("p.l0.Base", imports, registry) == expected
+        assert registry.lookups < 50 * layers, registry.lookups
