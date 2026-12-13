@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import random
+import tracemalloc
 from pathlib import Path
 from typing import NamedTuple
 
@@ -50,6 +51,30 @@ def _follow(
     )
     paths = {module: Path(f"{module}.ts") for module in modules}
     return follow_js_reexports(qn, imports, exports or {}, paths, registry)
+
+
+class TestCutWalkStorage:
+    def test_a_long_cycle_keeps_one_copy_of_its_steps(self) -> None:
+        # `m0` re-exports `m1.X`, and so on round to `m0`: every step is cut
+        # by the cycle. Each kept a copy of the steps after it, so one lookup
+        # held the square of the ring's length: about 256 MiB for 3,000
+        # modules (review on #4017). One shared copy holds a few MiB.
+        size = 3000
+        exports = {
+            f"m{at}": {"X": JsExport(f"m{(at + 1) % size}.X", local=False)}
+            for at in range(size)
+        }
+        paths = {module: Path(f"{module}.ts") for module in exports}
+        tracemalloc.start()
+        try:
+            found = follow_js_reexports(
+                "m0.X", {}, exports, paths, FunctionRegistryTrie()
+            )
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert found == "m0.X"
+        assert peak < 32 * 2**20
 
 
 class TestCutWalkReuse:

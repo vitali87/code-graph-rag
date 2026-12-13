@@ -10,7 +10,9 @@ followed: a barrel may import `foo` for its own use and export another `foo`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from bisect import bisect_left
+from collections.abc import Iterator, Mapping
+from itertools import islice
 from pathlib import Path
 from typing import NamedTuple
 
@@ -95,12 +97,57 @@ _UNCUT = _Walked(cut=False, met=frozenset())
 
 class _CutWalk(NamedTuple):
     """A walk a cycle cut: where it ended (`qn`), the steps on the path before
-    it that it met (`met`), and the steps it entered (`entered`), with those
-    of the cut walks it took again in place of walking them."""
+    it that it met (`met`), and the steps it entered, with those of the cut
+    walks it took again in place of walking them, each once: `trail` from
+    `start` on.
+
+    The cut walks of one `follow` share its trail, so a long cycle keeps one
+    copy of its steps, not one per step it entered (review on #4017)."""
 
     qn: str
     met: frozenset[_Step]
-    entered: frozenset[_Step]
+    trail: tuple[_Step, ...]
+    start: int
+
+    def entered(self) -> Iterator[_Step]:
+        return islice(self.trail, self.start, None)
+
+
+class _SharedTrail:
+    """The steps one `follow` entered, from its first step on, each once and
+    in the order it last stands on the trail: what the walk from any of its
+    steps entered is then a run of them to the end, so all its cut walks
+    share one copy."""
+
+    __slots__ = ("steps", "start", "_last", "_lasts")
+
+    def __init__(self, trail: list[_Step], start: int) -> None:
+        # Read from the end, each step is first seen where it last stands.
+        steps: list[_Step] = []
+        lasts: list[int] = []
+        seen: set[_Step] = set()
+        for at in range(len(trail) - 1, start - 1, -1):
+            if trail[at] not in seen:
+                seen.add(trail[at])
+                steps.append(trail[at])
+                lasts.append(at - start)
+        steps.reverse()
+        lasts.reverse()
+        self.steps = tuple(steps)
+        self.start = start
+        self._lasts = lasts
+        self._last = dict(zip(steps, lasts, strict=True))
+
+    def first(self, place: int) -> int:
+        # Where the steps the walk from `place` entered begin: those standing
+        # on the trail at `place` or after it.
+        return bisect_left(self._lasts, place - self.start)
+
+    def not_entered(self, met: frozenset[_Step], place: int) -> frozenset[_Step]:
+        # The steps of `met` the walk from `place` on did not enter itself:
+        # those that stand nowhere on the trail from there.
+        offset = place - self.start
+        return frozenset(step for step in met if self._last.get(step, -1) < offset)
 
 
 class _ReexportWalk:
@@ -195,9 +242,9 @@ class _ReexportWalk:
         if (
             cut is not None
             and self._path.issuperset(cut.met)
-            and cut.entered.isdisjoint(self._path)
+            and self._path.isdisjoint(cut.entered())
         ):
-            self._trail.extend(cut.entered)
+            self._trail.extend(cut.entered())
             return _Step(cut.qn, local=False), _Walked(cut=True, met=cut.met)
         if step in self._path:
             return step, _Walked(cut=True, met=frozenset((step,)))
@@ -211,15 +258,21 @@ class _ReexportWalk:
         # that it entered itself were not on the path before it.
         self._path.difference_update(self._trail[place] for place in places)
         walked = end
+        shared: _SharedTrail | None = None
         for place, own in zip(reversed(places), reversed(walks), strict=True):
             walked = own.joined(walked)
             step = self._trail[place]
             if not walked.cut:
                 self._settled[step] = qn
                 continue
-            entered = frozenset(self._trail[place:])
-            walked = _Walked(cut=True, met=walked.met - entered)
-            self._cut[step] = _CutWalk(qn, walked.met, entered)
+            if shared is None:
+                # Made at the last step a cycle cut, once: every step
+                # before it was cut too, as a cut walk's steps all are.
+                shared = _SharedTrail(self._trail, places[0])
+            walked = _Walked(cut=True, met=shared.not_entered(walked.met, place))
+            self._cut[step] = _CutWalk(
+                qn, walked.met, shared.steps, shared.first(place)
+            )
         if places and not walked.cut:
             # A walk that met no step on the path ends the same wherever it
             # is reached, which is why it is settled, so the cut walks around
