@@ -1759,7 +1759,7 @@ def _type_checking_flag(tree: ast.Module) -> _TypeCheckingFlag:
     """What a module's `TYPE_CHECKING` guards read (issue #3675)."""
     bare_is_typing = True
     typing_modules = set(_PY_TYPING_MODULES)
-    for node in ast.walk(tree):
+    for node in _module_scope_nodes(tree):
         match node:
             case ast.Import(names=names):
                 for alias in names:
@@ -1791,6 +1791,23 @@ def _type_checking_flag(tree: ast.Module) -> _TypeCheckingFlag:
             ):
                 bare_is_typing = False
     return _TypeCheckingFlag(bare_is_typing, frozenset(typing_modules))
+
+
+def _module_scope_nodes(tree: ast.Module) -> Iterator[ast.AST]:
+    """The nodes that bind names in the module's own namespace.
+
+    Descends into `if`, `try`, `with` and loops, not into `def`, `class` or
+    `lambda` bodies: a `TYPE_CHECKING = True` there binds a local name and
+    leaves the module's guard false at import time.
+    """
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            pending.extend(ast.iter_child_nodes(node))
 
 
 def _is_false(value: ast.expr | None) -> bool:
