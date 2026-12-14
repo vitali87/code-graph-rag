@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from codebase_rag import constants as cs
+from codebase_rag.tests.time_bounds import STEP_TIMEOUT_S
 
 WORKFLOW = (
     Path(__file__).resolve().parents[2] / ".github" / "workflows" / "version-bump.yml"
@@ -83,7 +84,7 @@ def _run(
         text=True,
         encoding=cs.ENCODING_UTF8,
         check=False,
-        timeout=15,
+        timeout=STEP_TIMEOUT_S,
     )
     lines = output.read_text(encoding=cs.ENCODING_UTF8).splitlines()
     return result, dict(line.split("=", 1) for line in lines if "=" in line)

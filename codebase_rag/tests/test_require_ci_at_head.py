@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from codebase_rag import constants as cs
+from codebase_rag.tests.time_bounds import STEP_TIMEOUT_S
 
 WORKFLOW = (
     Path(__file__).resolve().parents[2]
@@ -182,7 +183,7 @@ def _run_script(
         text=True,
         encoding=cs.ENCODING_UTF8,
         check=False,
-        timeout=15,
+        timeout=STEP_TIMEOUT_S,
     )
 
 
