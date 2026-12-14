@@ -84,16 +84,13 @@ def test_own(own_selection, tmp_path):
     report(tmp_path)
 """
 
-# The child's line for `rust` asked through the default, which this build
-# runs on Python, and for Go asked by name.
+# The child's line for `rust` asked through the default, for the languages
+# this build runs on Python: every one but Go, which the engine has listed
+# since phase 3's step 10. Go asked by name runs on Rust and is no line.
 CHILD_RUST_DEFAULT = (
     "Index engine: this build cannot index python, javascript, typescript, "
-    "tsx, rust, go, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
+    "tsx, rust, scala, java, c, cpp, php, lua, c_sharp, dart, sql, julia, "
     "lean on Rust, so they index on Python"
-)
-CHILD_GO_ON_RUST = (
-    "CGR_INDEX_ENGINE asks for go on Rust, which this build cannot index it "
-    "on; go indexes on Python"
 )
 
 # Indexes a small Go repository into an embedded graph, as a test of the
@@ -131,6 +128,12 @@ def go_on_rust(monkeypatch):
     )
 
 
+@pytest.fixture
+def nothing_listed(monkeypatch):
+    # A build that lists no language, as every build before phase 3's step 10.
+    monkeypatch.setattr(index_engine, "rust_engine_languages", frozenset)
+
+
 def go_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -149,7 +152,7 @@ def index(target, tmp_path):
 """
 
 COMPARISONS = """
-def test_nothing_moved(replicas, tmp_path):
+def test_nothing_moved(nothing_listed, replicas, tmp_path):
     updater = index(go_repo(tmp_path), tmp_path)
     assert updater.rust_languages == frozenset()
     assert replicas == []
@@ -199,10 +202,10 @@ from codebase_rag.tests import engine_modes
 
 @pytest.fixture
 def planted(monkeypatch):
-    original = engine_modes.fresh_index
+    original = engine_modes.scratch_index
 
-    def plant(updater, engine, scratch, run):
-        export = original(updater, engine, scratch, run)
+    def plant(updater, engine, scratch, apply):
+        export = original(updater, engine, scratch, apply)
         if engine == cs.IndexEngine.RUST:
             export["relationships"] = [
                 rel for rel in export["relationships"] if rel["type"] != "CALLS"
@@ -212,7 +215,7 @@ def planted(monkeypatch):
                     node["properties"]["extension"] = ".gox"
         return export
 
-    monkeypatch.setattr(engine_modes, "fresh_index", plant)
+    monkeypatch.setattr(engine_modes, "scratch_index", plant)
 
 
 def test_planted(go_on_rust, planted, tmp_path):
@@ -222,6 +225,7 @@ def test_planted(go_on_rust, planted, tmp_path):
 # A pass that raises on every file: each scratch run swallows it as the
 # test's own run does.
 SWALLOWED = """
+from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parsers.call_processor import CallProcessor
 
 
@@ -231,6 +235,9 @@ def broken_calls(monkeypatch):
         raise RuntimeError("pass exploded")
 
     monkeypatch.setattr(CallProcessor, "_ingest_function_calls", boom)
+    # Python's call pass on both sides: with Go on Rust the engine walks
+    # Go's calls, and the pass that swallows the failure never runs there.
+    monkeypatch.setattr(GraphUpdater, "_go_calls_on_the_engine", lambda self: None)
 
 
 def test_swallowed(go_on_rust, broken_calls, tmp_path):
@@ -244,18 +251,122 @@ from codebase_rag.tests import engine_modes
 
 @pytest.fixture
 def rust_raises(monkeypatch):
-    original = engine_modes.fresh_index
+    original = engine_modes.scratch_index
 
-    def raise_on_rust(updater, engine, scratch, run):
+    def raise_on_rust(updater, engine, scratch, apply):
         if engine == cs.IndexEngine.RUST:
             raise RuntimeError("the Rust side stopped")
-        return original(updater, engine, scratch, run)
+        return original(updater, engine, scratch, apply)
 
-    monkeypatch.setattr(engine_modes, "fresh_index", raise_on_rust)
+    monkeypatch.setattr(engine_modes, "scratch_index", raise_on_rust)
 
 
 def test_raising(go_on_rust, rust_raises, tmp_path):
     index(go_repo(tmp_path), tmp_path)
+"""
+
+# A test that syncs after an edit, and one that re-ingests: the comparison
+# follows each on its two scratch graphs. The Rust side's graph is planted
+# with a difference only once its scratch graph held an index before.
+FOLLOWED = """
+from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests import engine_modes
+
+EXTRA = "package main\\n\\nfunc extra() int { return helper() }\\n"
+
+
+@pytest.fixture
+def planted_on_sync(monkeypatch):
+    original = engine_modes.scratch_index
+
+    def plant(updater, engine, scratch, apply):
+        followed = (scratch / engine_modes.SCRATCH_GRAPH).exists()
+        export = original(updater, engine, scratch, apply)
+        if followed and engine == cs.IndexEngine.RUST:
+            export["relationships"] = [
+                rel for rel in export["relationships"] if rel["type"] != "CALLS"
+            ]
+        return export
+
+    monkeypatch.setattr(engine_modes, "scratch_index", plant)
+
+
+def test_synced(go_on_rust, replicas, planted_on_sync, tmp_path):
+    repo = go_repo(tmp_path)
+    updater = index(repo, tmp_path)
+    (repo / "extra.go").write_text(EXTRA, encoding="utf-8")
+    updater.run()
+    # The same files again leave nothing to do.
+    updater.run()
+    assert len(replicas) == 4
+
+
+def test_reingested(go_on_rust, replicas, planted_on_sync, tmp_path):
+    repo = go_repo(tmp_path)
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused", port=0, dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as ingestor:
+        ingestor.ensure_constraints()
+        updater = GraphUpdater(
+            ingestor=ingestor, repo_path=repo, parsers=parsers, queries=queries,
+            skip_embeddings=True, state_dir=tmp_path / "state",
+        )
+        updater.run()
+        (repo / "extra.go").write_text(EXTRA, encoding="utf-8")
+        updater.reingest([repo / "extra.go"])
+    assert len(replicas) == 4
+"""
+
+# What the comparison's runs leave out of a test's measures: a test that
+# stands in for the hand-off writers sees no call to them, while the
+# comparison still writes and compares its files; and a run with no grammar
+# for its language on Rust is not compared at all.
+UNDISTURBED = """
+from codebase_rag import graph_updater as gu
+from codebase_rag.tests import engine_modes
+
+WRITERS = ("clear_handoffs", "write_file_plan", "write_project_index")
+
+
+@pytest.fixture
+def handed_off(monkeypatch):
+    written = []
+    original = engine_modes.scratch_index
+
+    def listed(updater, engine, scratch, apply):
+        export = original(updater, engine, scratch, apply)
+        handoffs = scratch / engine_modes.SCRATCH_HANDOFF
+        written.append(sorted(path.name for path in handoffs.iterdir()))
+        return export
+
+    monkeypatch.setattr(engine_modes, "scratch_index", listed)
+    return written
+
+
+def test_writers_stood_in_for(go_on_rust, handed_off, monkeypatch, tmp_path):
+    writers = {name: MagicMock() for name in WRITERS}
+    for name, writer in writers.items():
+        monkeypatch.setattr(gu, name, writer)
+    index(go_repo(tmp_path), tmp_path)
+    assert handed_off == [["files.txt", "index.txt"]] * 2
+    for name, writer in writers.items():
+        assert not writer.called, name
+
+
+def test_no_grammar(go_on_rust, replicas, tmp_path):
+    parsers, queries = load_parsers()
+    python = cs.SupportedLanguage.PYTHON
+    updater = GraphUpdater(
+        ingestor=MagicMock(), repo_path=go_repo(tmp_path),
+        parsers={python: parsers[python]}, queries={python: queries[python]},
+        skip_embeddings=True, state_dir=tmp_path / "state",
+    )
+    updater.run()
+    assert updater.rust_languages == {cs.SupportedLanguage.GO}
+    assert replicas == []
 """
 
 # Differences planted in the Rust side's hand-off files, as its run left
@@ -269,15 +380,15 @@ from codebase_rag.tests import engine_modes
 def plant(edit):
     @pytest.fixture
     def planted(monkeypatch):
-        original = engine_modes.fresh_index
+        original = engine_modes.scratch_index
 
-        def edited(updater, engine, scratch, run):
-            export = original(updater, engine, scratch, run)
+        def edited(updater, engine, scratch, apply):
+            export = original(updater, engine, scratch, apply)
             if engine == cs.IndexEngine.RUST:
                 edit(scratch / engine_modes.SCRATCH_HANDOFF, export)
             return export
 
-        monkeypatch.setattr(engine_modes, "fresh_index", edited)
+        monkeypatch.setattr(engine_modes, "scratch_index", edited)
 
     return planted
 
@@ -385,8 +496,8 @@ from codebase_rag.tests import engine_modes
 
 
 def plant(original):
-    def planted(updater, engine, scratch, run):
-        export = original(updater, engine, scratch, run)
+    def planted(updater, engine, scratch, apply):
+        export = original(updater, engine, scratch, apply)
         if engine == cs.IndexEngine.RUST:
             export["relationships"] = [
                 rel for rel in export["relationships"] if rel["type"] != "CALLS"
@@ -414,7 +525,7 @@ def index_go_on_rust(tmp_path, plant_difference):
 
         mp.setattr(GraphUpdater, "replica", counted)
         if plant_difference:
-            mp.setattr(engine_modes, "fresh_index", plant(engine_modes.fresh_index))
+            mp.setattr(engine_modes, "scratch_index", plant(engine_modes.scratch_index))
         index(go_repo(tmp_path), tmp_path)
     return made
 
@@ -583,7 +694,7 @@ def test_rust_and_both_put_the_test_and_its_cgr_on_rust(
     assert _printed(result, "test_marked") == [
         "SETTING=go=rust",
         "VARIABLE=go=rust",
-        f"CHILD={[CHILD_GO_ON_RUST]}",
+        "CHILD=[]",
     ]
     assert _printed(result, "test_own") == [
         "SETTING=python",
@@ -603,7 +714,7 @@ def test_the_marker_applies_in_python_mode_too(
     assert _printed(result, "test_marked") == [
         "SETTING=go=rust",
         "VARIABLE=go=rust",
-        f"CHILD={[CHILD_GO_ON_RUST]}",
+        "CHILD=[]",
     ]
 
 
@@ -703,7 +814,7 @@ def test_a_planted_difference_is_reported_as_exactly_its_lines(
     assert len(differences) == 3
     assert fnmatch.fnmatch(differences[0], PLANTED_EDGE)
     assert differences[1:] == list(PLANTED_NODE)
-    for artefact, version in (("files", 1), ("index", 2)):
+    for artefact, version in (("files", 1), ("index", 3)):
         assert (test_dir / f"{artefact}.diff").read_bytes() == b""
         python = (test_dir / "python" / f"{artefact}.txt").read_bytes()
         assert python.startswith(f"# cgr handoff {artefact}.txt {version}\n".encode())
@@ -796,6 +907,67 @@ def test_a_scratch_run_that_raises_is_reported_not_compared(
     assert report[-1] == "    RuntimeError: the Rust side stopped"
 
 
+def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
+    pytester: pytest.Pytester,
+    clean_env: None,
+    go_grammar: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    diff_dir = pytester.path / "parity"
+    monkeypatch.setenv(engine_modes.PARITY_DIFF_DIR_ENV, str(diff_dir))
+    pytester.makepyfile(INDEXING + FOLLOWED)
+
+    result = _run(pytester, "--engine-mode", "both")
+
+    # Each first index is the same on both sides; the planted difference
+    # shows on the run after it alone.
+    result.assert_outcomes(passed=2, errors=2)
+    reports = _reports(result)
+    synced, reingested = reports["test_synced"], reports["test_reingested"]
+    assert fnmatch.fnmatch(
+        synced[0], "Python and Rust engines differ on *repo (go on Rust) after a sync"
+    )
+    # A sync's plan is compared, its project index is not: Python's then
+    # holds what it read back from the graph, the engine's a fresh index's.
+    assert synced[1:4] == [
+        "  files: same",
+        "  index: not compared",
+        "  graph: 2 lines only on Python, 0 only on Rust  <- first difference",
+    ]
+    assert fnmatch.fnmatch(
+        reingested[0],
+        "Python and Rust engines differ on *repo (go on Rust) after a re-ingest",
+    )
+    assert reingested[1:4] == [
+        "  files: not compared",
+        "  index: not compared",
+        "  graph: 2 lines only on Python, 0 only on Rust  <- first difference",
+    ]
+    # The sync was applied to the graphs the first run left: its plan
+    # re-parses the new file and, by Go's same-folder rule, the one beside.
+    plan = (
+        diff_dir
+        / "test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs.py__test_synced"
+        / "2"
+        / "python"
+        / "files.txt"
+    ).read_text(encoding="utf-8")
+    assert [line for line in plan.splitlines() if line.startswith("reparse")] == [
+        'reparse\textra.go\t{"reason":"new"}',
+        'reparse\tmain.go\t{"reason":"dependent"}',
+    ]
+
+
+def test_the_comparison_leaves_hand_off_stand_ins_and_grammarless_runs_alone(
+    pytester: pytest.Pytester, clean_env: None, go_grammar: None
+) -> None:
+    pytester.makepyfile(INDEXING + UNDISTURBED)
+
+    result = _run(pytester, "--engine-mode", "both")
+
+    result.assert_outcomes(passed=2)
+
+
 @pytest.mark.parametrize("mode", ["rust", "both"])
 def test_broader_scoped_fixtures_index_on_the_mode_and_the_marker_wins_in_its_test(
     pytester: pytest.Pytester, clean_env: None, mode: str
@@ -872,164 +1044,6 @@ def test_both_compares_a_broader_scoped_fixtures_run_and_reports_on_its_tests(
     assert diff[1:] == [f"    {line}" for line in PLANTED_NODE]
 
 
-# The frame's file plan checked on every index (docs/reports/PHASE2_FRAME.md,
-# section 4), whatever language is on Rust: a Python repository indexed
-# cleanly, with the frame's walk planted with a difference (its first file
-# left out), and so planted while the test patches Python's walk.
-FRAME = """
-from codebase_rag import engine_frame
-from codebase_rag.utils import path_utils
-
-
-@pytest.fixture
-def planted_frame(monkeypatch):
-    original = engine_frame.frame_file_plan
-
-    def plant(repo_path, exclude=None, unignore=None):
-        plan = original(repo_path, exclude, unignore)
-        return plan._replace(files=plan.files[1:], hashes=plan.hashes[1:])
-
-    monkeypatch.setattr(engine_frame, "frame_file_plan", plant)
-
-
-def py_repo(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / "a.py").write_text("def a():\\n    return 1\\n", encoding="utf-8")
-    (repo / "b.py").write_text("def b():\\n    return 2\\n", encoding="utf-8")
-    return repo
-
-
-def test_probe():
-    check = type(engine_frame.CHECK).__name__
-    print(f"\\nPROBE test_probe ENABLED={engine_frame.ENABLED} CHECK={check}")
-
-
-def test_clean(tmp_path):
-    index(py_repo(tmp_path), tmp_path)
-
-
-def test_planted(planted_frame, tmp_path):
-    index(py_repo(tmp_path), tmp_path)
-
-
-def test_patched_walk(planted_frame, monkeypatch, tmp_path):
-    monkeypatch.setattr(path_utils, "is_symlink_entry", lambda _path: False)
-    index(py_repo(tmp_path), tmp_path)
-"""
-
-
-def _frame_report(result: pytest.RunResult) -> list[str]:
-    """The lines of the first frame report in the session's output."""
-    lines = result.outlines
-    start = next(
-        i
-        for i, line in enumerate(lines)
-        if line.startswith("The frame's file plan differs from Python's on ")
-    )
-    end = start + 1
-    while end < len(lines) and lines[end].startswith("    "):
-        end += 1
-    return lines[start:end]
-
-
-@pytest.mark.parametrize("mode", ["both", "rust"])
-def test_every_index_checks_the_frame_s_file_plan_failing_on_a_difference(
-    pytester: pytest.Pytester, clean_env: None, mode: str
-) -> None:
-    pytester.makepyfile(INDEXING + FRAME)
-
-    result = _run(pytester, "-s", "--engine-mode", mode)
-
-    # Only the planted run differs; a test patching Python's walk is not
-    # compared. The planted test's own run passed, and fails at teardown.
-    result.assert_outcomes(passed=4, errors=1)
-    assert _printed(result, "test_probe") == [
-        f"ENABLED={mode == 'rust'} CHECK=FramePlanCheck"
-    ]
-    assert any("ERROR at teardown of test_planted" in line for line in result.outlines)
-    heading, *lines = _frame_report(result)
-    assert fnmatch.fnmatch(
-        heading,
-        "The frame's file plan differs from Python's on *repo:"
-        " 1 lines only in Python's, 0 only in the frame's",
-    )
-    assert len(lines) == 1
-    assert fnmatch.fnmatch(lines[0], "    - file\ta.py\t*\t*repo\ta.py")
-
-
-STRUCTURE = """
-from codebase_rag import engine_frame
-
-
-@pytest.fixture
-def planted_structure(monkeypatch):
-    original = engine_frame.frame_structure
-
-    def plant(*args):
-        found = original(*args)
-        *kept, last = found.rows
-        properties = tuple(
-            (key, "renamed" if key == "name" else value)
-            for key, value in last.node.properties
-        )
-        node = last.node._replace(properties=properties)
-        return found._replace(rows=(*kept, last._replace(node=node)))
-
-    monkeypatch.setattr(engine_frame, "frame_structure", plant)
-
-
-def folder_repo(tmp_path):
-    repo = tmp_path / "repo"
-    (repo / "pkg").mkdir(parents=True)
-    (repo / "pkg" / "a.py").write_text("X = 1\\n", encoding="utf-8")
-    return repo
-
-
-def test_structure_clean(tmp_path):
-    index(folder_repo(tmp_path), tmp_path)
-
-
-def test_structure_planted(planted_structure, tmp_path):
-    updater = index(folder_repo(tmp_path), tmp_path)
-    folders = [
-        call.args[1]["name"]
-        for call in updater.ingestor.ensure_node_batch.call_args_list
-        if call.args[0] == "Folder"
-    ]
-    print(f"\\nPROBE test_structure_planted {folders}")
-"""
-
-
-@pytest.mark.parametrize("mode", ["both", "rust"])
-def test_every_index_checks_the_frame_s_structure_failing_on_a_difference(
-    pytester: pytest.Pytester, clean_env: None, mode: str
-) -> None:
-    pytester.makepyfile(INDEXING + STRUCTURE)
-
-    result = _run(pytester, "-s", "--engine-mode", mode)
-
-    # The planted run's own test passed, and fails at teardown; `rust` wrote
-    # the frame's rows, which the strict check still reports.
-    result.assert_outcomes(passed=2, errors=1)
-    assert any(
-        "ERROR at teardown of test_structure_planted" in line
-        for line in result.outlines
-    )
-    assert _printed(result, "test_structure_planted") == [
-        "['renamed']" if mode == "rust" else "['pkg']"
-    ]
-    start = next(
-        i
-        for i, line in enumerate(result.outlines)
-        if line.startswith("The frame's structure differs from Python's on ")
-    )
-    heading, removed, added = result.outlines[start : start + 3]
-    assert heading.endswith(": 1 lines only in Python's, 1 only in the frame's")
-    assert fnmatch.fnmatch(removed, "    - node\tFolder\tpath=pkg\tname=pkg\t*")
-    assert fnmatch.fnmatch(added, "    + node\tFolder\tpath=pkg\tname=renamed\t*")
-
-
 MODULES = """
 from codebase_rag import engine_frame
 
@@ -1053,6 +1067,11 @@ def module_repo(tmp_path):
     return repo
 
 
+def test_probe():
+    check = type(engine_frame.CHECK).__name__
+    print(f"\\nPROBE test_probe ENABLED={engine_frame.ENABLED} CHECK={check}")
+
+
 def test_modules_clean(tmp_path):
     index(module_repo(tmp_path), tmp_path)
 
@@ -1072,13 +1091,20 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
 
     result = _run(pytester, "-s", "--engine-mode", mode)
 
-    # The planted run's own test passed, and fails at teardown; the run kept
-    # Python's module names in either mode.
-    result.assert_outcomes(passed=2, errors=1)
+    # The planted run's own test passed, and fails at teardown. Its run puts
+    # Go on Rust, so pass 2 names its modules by the frame's plan: `rust`,
+    # with the frame on, keeps the plan's names where the two differ, and
+    # `both` goes on with Python's (engine_frame.CHECK).
+    result.assert_outcomes(passed=3, errors=1)
+    assert _printed(result, "test_probe") == [
+        f"ENABLED={mode == 'rust'} CHECK=FramePlanCheck"
+    ]
     assert any(
         "ERROR at teardown of test_modules_planted" in line for line in result.outlines
     )
-    assert _printed(result, "test_modules_planted") == ["['repo.a']"]
+    assert _printed(result, "test_modules_planted") == [
+        "['repo.a.renamed']" if mode == "rust" else "['repo.a']"
+    ]
     start = next(
         i
         for i, line in enumerate(result.outlines)
@@ -1097,23 +1123,22 @@ def test_every_fresh_index_checks_the_frame_s_module_names_failing_on_a_differen
 def test_python_mode_leaves_the_frame_alone(
     pytester: pytest.Pytester, clean_env: None
 ) -> None:
-    pytester.makepyfile(INDEXING + FRAME)
+    pytester.makepyfile(INDEXING + MODULES)
 
     result = _run(pytester, "-s", "--engine-mode", "python")
 
-    # As users run it: on, with no check, so each run of the planted frame,
-    # the patched walk's too, warns once and goes on with Python's plan
-    # instead of failing.
-    result.assert_outcomes(passed=4)
+    # As users run it: on, with no check, so a planted difference in the
+    # remaining shadow-compared hook (module names) warns once and keeps
+    # Python's module map instead of failing.
+    result.assert_outcomes(passed=3)
     assert _printed(result, "test_probe") == ["ENABLED=True CHECK=NoneType"]
     warned = [
         line
         for line in [*result.outlines, *result.errlines]
-        if "The Rust engine's file plan" in line
+        if "The Rust engine's module names" in line
     ]
-    assert len(warned) == 2
-    assert any("test_planted0" in line for line in warned)
-    assert any("test_patched_walk0" in line for line in warned)
+    assert len(warned) == 1
+    assert any("test_modules_planted0" in line for line in warned)
 
 
 def test_the_pass_failure_gate_leaves_scratch_runs_to_the_comparison(

@@ -1,13 +1,8 @@
-# A TS/JS `new X()` runs X's `constructor` method, but the constructor-call
-# redirect only looked for Python's `__init__`, so an explicitly-declared
-# TypeScript constructor got INSTANTIATES -> class and no CALLS edge, and the
-# dead-code walk (which never traverses INSTANTIATES by default) reported every
-# such constructor as unreachable. Found dogfooding `cgr dead-code` on zod.
+# A TS/JS `new X()` calls `X.constructor` when declared (no phantom edge without
+# one), while Python `X()` keeps routing to `X.__init__`.
 from __future__ import annotations
 
 from pathlib import Path
-
-import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
@@ -16,37 +11,23 @@ from codebase_rag.types_defs import PropertyDict, PropertyValue, ResultRow
 
 PROJECT = "proj"
 
-# Type-annotation-free so the one source is valid JavaScript, TypeScript and TSX.
 JS_FAMILY_SRC = """class Widget {
-  constructor() {
-    this.x = 1;
-  }
+  constructor() { this.x = 1; }
 }
-
 class Plain {}
-
-function build() {
-  return new Widget();
-}
-
-function buildPlain() {
-  return new Plain();
-}
+function build() { return new Widget(); }
+function buildPlain() { return new Plain(); }
 """
 
-# Python regression: the language switch must keep routing `X()` to `__init__`.
 PY_SRC = """class Widget:
     def __init__(self) -> None:
         self.x = 1
 
-
 class Plain:
     pass
 
-
 def build() -> Widget:
     return Widget()
-
 
 def build_plain() -> Plain:
     return Plain()
@@ -82,14 +63,16 @@ class _Capture:
 
 
 def _calls(
-    tmp_path: Path, filename: str, src: str
+    tmp_path: Path, name: str, filename: str, src: str
 ) -> set[tuple[PropertyValue, PropertyValue]]:
-    (tmp_path / filename).write_text(src)
+    repo = tmp_path / name
+    repo.mkdir()
+    (repo / filename).write_text(src)
     parsers, queries = load_parsers()
     cap = _Capture()
     GraphUpdater(
         ingestor=cap,
-        repo_path=tmp_path,
+        repo_path=repo,
         parsers=parsers,
         queries=queries,
         project_name=PROJECT,
@@ -99,29 +82,16 @@ def _calls(
     }
 
 
-class TestJsFamilyConstructorCallResolution:
-    @pytest.mark.parametrize("filename", ["m.js", "m.ts", "m.tsx"])
-    def test_new_calls_constructor(self, tmp_path: Path, filename: str) -> None:
-        calls = _calls(tmp_path, filename, JS_FAMILY_SRC)
-        assert ("proj.m.build", "proj.m.Widget.constructor") in calls, calls
+def test_constructor_call_resolution_across_js_family_and_python(
+    tmp_path: Path,
+) -> None:
+    for filename in ("m.js", "m.ts", "m.tsx"):
+        calls = _calls(tmp_path, filename.replace(".", "_"), filename, JS_FAMILY_SRC)
+        assert ("proj.m.build", "proj.m.Widget.constructor") in calls, filename
+        assert ("proj.m.buildPlain", "proj.m.Plain") not in calls, filename
+        assert ("proj.m.buildPlain", "proj.m.Plain.constructor") not in calls, filename
 
-    @pytest.mark.parametrize("filename", ["m.js", "m.ts", "m.tsx"])
-    def test_new_without_constructor_emits_no_phantom_edge(
-        self, tmp_path: Path, filename: str
-    ) -> None:
-        calls = _calls(tmp_path, filename, JS_FAMILY_SRC)
-        # Plain declares no constructor: neither a CALLS edge to the class node
-        # nor a phantom CALLS edge to a non-existent `Plain.constructor` method.
-        assert ("proj.m.buildPlain", "proj.m.Plain") not in calls, calls
-        assert ("proj.m.buildPlain", "proj.m.Plain.constructor") not in calls, calls
-
-
-class TestPythonConstructorStillRoutesToInit:
-    def test_new_calls_init(self, tmp_path: Path) -> None:
-        # The `constructor`-vs-`__init__` language switch must not regress Python.
-        calls = _calls(tmp_path, "m.py", PY_SRC)
-        assert ("proj.m.build", "proj.m.Widget.__init__") in calls, calls
-        # Plain has no __init__: neither a CALLS edge to the class node nor a
-        # phantom edge to a non-existent Plain.__init__ method.
-        assert ("proj.m.build_plain", "proj.m.Plain") not in calls, calls
-        assert ("proj.m.build_plain", "proj.m.Plain.__init__") not in calls, calls
+    py_calls = _calls(tmp_path, "py", "m.py", PY_SRC)
+    assert ("proj.m.build", "proj.m.Widget.__init__") in py_calls
+    assert ("proj.m.build_plain", "proj.m.Plain") not in py_calls
+    assert ("proj.m.build_plain", "proj.m.Plain.__init__") not in py_calls

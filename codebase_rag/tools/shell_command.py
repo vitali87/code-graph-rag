@@ -39,15 +39,22 @@ SEGMENT_PATTERNS_COMPILED = tuple(
 
 
 def _is_outside_single_quotes(command: str, pos: int) -> bool:
+    # Double quotes are tracked too: a `'` inside them is a literal, not the
+    # start of a single-quoted span. Without that, `echo "'" $(id)` read as if
+    # `$(id)` sat inside single quotes, so the whole command passed while its
+    # own segment, checked alone, was refused (fuzz_shell_command).
     in_single = False
+    in_double = False
     i = 0
     while i < pos:
         char = command[i]
         if char == "\\" and not in_single and i + 1 < len(command):
             i += 2
             continue
-        if char == "'":
+        if char == "'" and not in_double:
             in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
         i += 1
     return not in_single
 
@@ -216,11 +223,13 @@ _UNRESOLVABLE_PATH_ERRORS = (OSError, RuntimeError, ValueError)
 
 def _resolve(path: Path) -> Path:
     # From 3.13 Path.resolve no longer raises on a loop: it returns one of the
-    # loop's own links unresolved. A result that is still a symlink is that
-    # loop, so it raises here as 3.12 does, and a loop gets the same verdict
-    # on every supported interpreter.
+    # loop's own links unresolved. A result that is still a symlink, or sits
+    # beneath one (`loop/sub`), is that loop, so it raises here as 3.12 does,
+    # and a loop gets the same verdict on every supported interpreter.
+    # os.path.islink instead of Path.is_symlink: before 3.14 Path.is_symlink
+    # raises ENAMETOOLONG on an overlong component instead of returning False.
     resolved = path.resolve()
-    if resolved.is_symlink():
+    if any(os.path.islink(part) for part in (resolved, *resolved.parents)):
         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
     return resolved
 
@@ -2545,7 +2554,10 @@ def _reaches_sensitive_file(parts: list[str], root: Path) -> bool:
         operands = operands[1:]
     if any(is_sensitive_path(root / name) for name in files + operands):
         return True
-    recurses = not operands or any((root / name).is_dir() for name in operands)
+    # os.path.isdir, not Path.is_dir: before 3.14 the latter raises on an
+    # operand too long to be a file name (ENAMETOOLONG), and a gate that
+    # raises is no verdict (fuzz_shell_command).
+    recurses = not operands or any(os.path.isdir(root / name) for name in operands)
     return (
         command == cs.SHELL_CMD_RG
         and cs.SHELL_RG_LIST_FILES not in names
@@ -2655,8 +2667,10 @@ def _option_value_escapes(arg: str, root: Path) -> bool:
 
 
 def _escapes_root(candidate: Path, root: Path) -> bool:
-    if not os.path.lexists(candidate):
-        return False
+    # Resolve even when `candidate` does not exist on disk: a path through an
+    # escaping symlink to a missing or non-directory child (`linked_file/{`,
+    # `linked_dir/missing`) makes os.path.lexists return False while still
+    # resolving outside `root` (fuzz_shell_command).
     try:
         return not _resolve(candidate).is_relative_to(root)
     except _UNRESOLVABLE_PATH_ERRORS:

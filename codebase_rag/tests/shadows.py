@@ -1,9 +1,7 @@
 """What the shadow plugins and the tests that run them share.
 
-A shadow plugin (`ignore_rules_shadow.py`, `discovery_shadow.py`,
-`change_shadow.py`) compares the frame with Python wherever a test run asks
-Python, and keeps each difference in a list. `ShadowFailures` turns that
-list into failures: a difference fails the phase of the test that made it,
+A shadow plugin (`ignore_rules_shadow.py`) compares the frame with Python
+wherever a test run asks Python, and keeps each difference in a list. `ShadowFailures` turns that list into failures: a difference fails the
 its setup, call or teardown, so one made in a fixture fails too; any
 difference fails the session. Under xdist each worker hands its
 differences to the controller, which fails its own session with them: the

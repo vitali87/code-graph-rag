@@ -1,0 +1,2906 @@
+$ cgr -q duplicates --project zustand --format json
+status: 0
+--- stdout
+{
+  "groups": [
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 18,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_656_11",
+          "name": "iife_arrow_656_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 657,
+          "end_line": 663
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_708_11",
+          "name": "iife_arrow_708_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 709,
+          "end_line": 715
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_759_11",
+          "name": "iife_arrow_759_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 760,
+          "end_line": 766
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_1939_11",
+          "name": "iife_arrow_1939_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1940,
+          "end_line": 1946
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_1954_11",
+          "name": "iife_arrow_1954_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1955,
+          "end_line": 1961
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_1969_11",
+          "name": "iife_arrow_1969_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1970,
+          "end_line": 1976
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_2103_11",
+          "name": "iife_arrow_2103_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2104,
+          "end_line": 2110
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_2118_11",
+          "name": "iife_arrow_2118_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2119,
+          "end_line": 2125
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_2133_11",
+          "name": "iife_arrow_2133_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2134,
+          "end_line": 2140
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_2264_11",
+          "name": "iife_arrow_2264_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2265,
+          "end_line": 2271
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_2279_11",
+          "name": "iife_arrow_2279_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2280,
+          "end_line": 2286
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.iife_arrow_2294_11",
+          "name": "iife_arrow_2294_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2295,
+          "end_line": 2301
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 24,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@129",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 129,
+          "end_line": 132
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@166",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 166,
+          "end_line": 169
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter2",
+          "name": "Counter2",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 197,
+          "end_line": 200
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@246",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 246,
+          "end_line": 249
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@358",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 358,
+          "end_line": 361
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@403",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 403,
+          "end_line": 406
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@455",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 455,
+          "end_line": 458
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@499",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 499,
+          "end_line": 502
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@552",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 552,
+          "end_line": 555
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@594",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 594,
+          "end_line": 597
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.Counter@744",
+          "name": "Counter",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 744,
+          "end_line": 747
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 17,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.examples.starter.src.index.inc",
+          "name": "inc",
+          "path": "examples/starter/src/index.tsx",
+          "start_line": 16,
+          "end_line": 16
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.inc@53",
+          "name": "inc",
+          "path": "tests/basic.test.tsx",
+          "start_line": 53,
+          "end_line": 53
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.inc@74",
+          "name": "inc",
+          "path": "tests/basic.test.tsx",
+          "start_line": 74,
+          "end_line": 74
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.inc@134",
+          "name": "inc",
+          "path": "tests/basic.test.tsx",
+          "start_line": 134,
+          "end_line": 134
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.inc@169",
+          "name": "inc",
+          "path": "tests/basic.test.tsx",
+          "start_line": 169,
+          "end_line": 169
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.createBearSlice.addBear",
+          "name": "addBear",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 831,
+          "end_line": 831
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.createFishSlice.addFish",
+          "name": "addFish",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 842,
+          "end_line": 842
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.inc",
+          "name": "inc",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 734,
+          "end_line": 734
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.inc",
+          "name": "inc",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 646,
+          "end_line": 646
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.vanilla.basic.test.inc@49",
+          "name": "inc",
+          "path": "tests/vanilla/basic.test.ts",
+          "start_line": 49,
+          "end_line": 49
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 26,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.examples.starter.src.index.anonymous_13_31",
+          "name": "anonymous_13_31",
+          "path": "examples/starter/src/index.tsx",
+          "start_line": 14,
+          "end_line": 17
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.anonymous_50_45",
+          "name": "anonymous_50_45",
+          "path": "tests/basic.test.tsx",
+          "start_line": 51,
+          "end_line": 54
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.anonymous_71_45",
+          "name": "anonymous_71_45",
+          "path": "tests/basic.test.tsx",
+          "start_line": 72,
+          "end_line": 75
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.anonymous_131_45",
+          "name": "anonymous_131_45",
+          "path": "tests/basic.test.tsx",
+          "start_line": 132,
+          "end_line": 135
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.anonymous_166_45",
+          "name": "anonymous_166_45",
+          "path": "tests/basic.test.tsx",
+          "start_line": 167,
+          "end_line": 170
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.createFishSlice",
+          "name": "createFishSlice",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 840,
+          "end_line": 843
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.anonymous_731_8",
+          "name": "anonymous_731_8",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 732,
+          "end_line": 735
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.anonymous_643_8",
+          "name": "anonymous_643_8",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 644,
+          "end_line": 647
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.vanilla.basic.test.anonymous_46_42",
+          "name": "anonymous_46_42",
+          "path": "tests/vanilla/basic.test.ts",
+          "start_line": 47,
+          "end_line": 50
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 15,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 44,
+          "end_line": 44
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@227",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 227,
+          "end_line": 227
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@254",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 254,
+          "end_line": 254
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@279",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 279,
+          "end_line": 279
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@307",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 307,
+          "end_line": 307
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@334",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 334,
+          "end_line": 334
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@451",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 451,
+          "end_line": 451
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@604",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 604,
+          "end_line": 604
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@782",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 782,
+          "end_line": 782
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 24,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_41_47",
+          "name": "anonymous_41_47",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 42,
+          "end_line": 45
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_224_28",
+          "name": "anonymous_224_28",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 225,
+          "end_line": 228
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_276_8",
+          "name": "anonymous_276_8",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 277,
+          "end_line": 280
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_304_8",
+          "name": "anonymous_304_8",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 305,
+          "end_line": 308
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_331_8",
+          "name": "anonymous_331_8",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 332,
+          "end_line": 335
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_601_12",
+          "name": "anonymous_601_12",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 602,
+          "end_line": 605
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_779_10",
+          "name": "anonymous_779_10",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 780,
+          "end_line": 783
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 16,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@158",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 158,
+          "end_line": 158
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@427",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 427,
+          "end_line": 427
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@476",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 476,
+          "end_line": 476
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@508",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 508,
+          "end_line": 508
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@570",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 570,
+          "end_line": 570
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 25,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@225",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 225,
+          "end_line": 231
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@338",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 338,
+          "end_line": 344
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@478",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 478,
+          "end_line": 484
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@1026",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 1026,
+          "end_line": 1032
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 22,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@273",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 273,
+          "end_line": 278
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@426",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 426,
+          "end_line": 429
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@575",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 575,
+          "end_line": 582
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@722",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 722,
+          "end_line": 725
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 18,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_557_13",
+          "name": "anonymous_557_13",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 558,
+          "end_line": 563
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1670_15",
+          "name": "anonymous_1670_15",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1671,
+          "end_line": 1676
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1681_15",
+          "name": "anonymous_1681_15",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1682,
+          "end_line": 1687
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1692_15",
+          "name": "anonymous_1692_15",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1693,
+          "end_line": 1698
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 29,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.MapDisplay",
+          "name": "MapDisplay",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 842,
+          "end_line": 845
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.MapDisplay@880",
+          "name": "MapDisplay",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 880,
+          "end_line": 883
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.MapDisplay2",
+          "name": "MapDisplay2",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 916,
+          "end_line": 919
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 25,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_155_8",
+          "name": "anonymous_155_8",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 156,
+          "end_line": 159
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_473_30",
+          "name": "anonymous_473_30",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 474,
+          "end_line": 477
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_505_10",
+          "name": "anonymous_505_10",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 506,
+          "end_line": 509
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 19,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_956_13",
+          "name": "anonymous_956_13",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 957,
+          "end_line": 960
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_2957_13",
+          "name": "anonymous_2957_13",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2958,
+          "end_line": 2961
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_3133_15",
+          "name": "anonymous_3133_15",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 3134,
+          "end_line": 3137
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 18,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_901_10",
+          "name": "anonymous_901_10",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 902,
+          "end_line": 907
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1275_14",
+          "name": "anonymous_1275_14",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1276,
+          "end_line": 1281
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1289_14",
+          "name": "anonymous_1289_14",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1290,
+          "end_line": 1295
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 17,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.increment@3004",
+          "name": "increment",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 3004,
+          "end_line": 3004
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.incBar@3033",
+          "name": "incBar",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 3033,
+          "end_line": 3033
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.incBaz@3034",
+          "name": "incBaz",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 3034,
+          "end_line": 3034
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 15,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.getItem@142",
+          "name": "getItem",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 142,
+          "end_line": 146
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.getItem@177",
+          "name": "getItem",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 177,
+          "end_line": 181
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.getItem@270",
+          "name": "getItem",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 270,
+          "end_line": 274
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 427,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_2061_100",
+          "name": "anonymous_2061_100",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2062,
+          "end_line": 2149
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_2223_100",
+          "name": "anonymous_2223_100",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2224,
+          "end_line": 2310
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 356,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1995_107",
+          "name": "anonymous_1995_107",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1996,
+          "end_line": 2060
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_2156_107",
+          "name": "anonymous_2156_107",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2157,
+          "end_line": 2222
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 61,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.anonymous_469_40",
+          "name": "anonymous_469_40",
+          "path": "tests/basic.test.tsx",
+          "start_line": 470,
+          "end_line": 480
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.vanilla.basic.test.anonymous_108_40",
+          "name": "anonymous_108_40",
+          "path": "tests/vanilla/basic.test.ts",
+          "start_line": 109,
+          "end_line": 120
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 52,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.createStore@865",
+          "name": "createStore",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 865,
+          "end_line": 875
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.createStore@695",
+          "name": "createStore",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 695,
+          "end_line": 705
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 51,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.createStore",
+          "name": "createStore",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 151,
+          "end_line": 161
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.createStore",
+          "name": "createStore",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 101,
+          "end_line": 111
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 44,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.getNamedConnectionApis",
+          "name": "getNamedConnectionApis",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 37,
+          "end_line": 43
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.getUnnamedConnectionApis",
+          "name": "getUnnamedConnectionApis",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 58,
+          "end_line": 62
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 43,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.anonymous_21_42",
+          "name": "anonymous_21_42",
+          "path": "tests/basic.test.tsx",
+          "start_line": 22,
+          "end_line": 43
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.vanilla.basic.test.anonymous_12_21",
+          "name": "anonymous_12_21",
+          "path": "tests/vanilla/basic.test.ts",
+          "start_line": 13,
+          "end_line": 39
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 37,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.ssr.test.anonymous_52_14",
+          "name": "anonymous_52_14",
+          "path": "tests/ssr.test.tsx",
+          "start_line": 53,
+          "end_line": 60
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.ssr.test.anonymous_93_31",
+          "name": "anonymous_93_31",
+          "path": "tests/ssr.test.tsx",
+          "start_line": 94,
+          "end_line": 101
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 34,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.ErrorWithV8Stack",
+          "name": "ErrorWithV8Stack",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 367,
+          "end_line": 377
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.ErrorWithGeckoStack",
+          "name": "ErrorWithGeckoStack",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 421,
+          "end_line": 431
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 30,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_120_8",
+          "name": "anonymous_120_8",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 121,
+          "end_line": 128
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_390_10",
+          "name": "anonymous_390_10",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 391,
+          "end_line": 398
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 28,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@763",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 763,
+          "end_line": 769
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@983",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 983,
+          "end_line": 989
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 27,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@1149",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 1149,
+          "end_line": 1154
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.getItem@1209",
+          "name": "getItem",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 1209,
+          "end_line": 1214
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 26,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistAsync.test.merge",
+          "name": "merge",
+          "path": "tests/persistAsync.test.tsx",
+          "start_line": 540,
+          "end_line": 548
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.persistSync.test.merge",
+          "name": "merge",
+          "path": "tests/persistSync.test.tsx",
+          "start_line": 315,
+          "end_line": 323
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 25,
+      "members": [
+        {
+          "label": "Method",
+          "qualified_name": "zustand.tests.basic.test.ErrorBoundary.render",
+          "name": "render",
+          "path": "tests/basic.test.tsx",
+          "start_line": 343,
+          "end_line": 346
+        },
+        {
+          "label": "Method",
+          "qualified_name": "zustand.tests.basic.test.ErrorBoundary@382.render",
+          "name": "render",
+          "path": "tests/basic.test.tsx",
+          "start_line": 393,
+          "end_line": 396
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 24,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.src.middleware.persist.persistImpl.setState",
+          "name": "setState",
+          "path": "src/middleware/persist.ts",
+          "start_line": 220,
+          "end_line": 223
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.src.middleware.persist.persistImpl.anonymous_225_4",
+          "name": "anonymous_225_4",
+          "path": "src/middleware/persist.ts",
+          "start_line": 226,
+          "end_line": 229
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 24,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_3432_11",
+          "name": "anonymous_3432_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 3433,
+          "end_line": 3438
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_3465_52",
+          "name": "anonymous_3465_52",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 3466,
+          "end_line": 3471
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 23,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.anonymous_155_17",
+          "name": "anonymous_155_17",
+          "path": "tests/types.test.tsx",
+          "start_line": 156,
+          "end_line": 161
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.anonymous_172_17",
+          "name": "anonymous_172_17",
+          "path": "tests/types.test.tsx",
+          "start_line": 173,
+          "end_line": 178
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 22,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_425_30",
+          "name": "anonymous_425_30",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 426,
+          "end_line": 428
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_568_32",
+          "name": "anonymous_568_32",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 569,
+          "end_line": 571
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 21,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_252_28",
+          "name": "anonymous_252_28",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 253,
+          "end_line": 255
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_449_30",
+          "name": "anonymous_449_30",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 450,
+          "end_line": 452
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 20,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.src.middleware.persist.persistImpl.onHydrate",
+          "name": "onHydrate",
+          "path": "src/middleware/persist.ts",
+          "start_line": 353,
+          "end_line": 359
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.src.middleware.persist.persistImpl.onFinishHydration",
+          "name": "onFinishHydration",
+          "path": "src/middleware/persist.ts",
+          "start_line": 360,
+          "end_line": 366
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 19,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_968_11",
+          "name": "anonymous_968_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 969,
+          "end_line": 971
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_979_11",
+          "name": "anonymous_979_11",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 980,
+          "end_line": 982
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "exact",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 16,
+      "members": [
+        {
+          "label": "Method",
+          "qualified_name": "zustand.tests.basic.test.ErrorBoundary.constructor",
+          "name": "constructor",
+          "path": "tests/basic.test.tsx",
+          "start_line": 336,
+          "end_line": 339
+        },
+        {
+          "label": "Method",
+          "qualified_name": "zustand.tests.basic.test.ErrorBoundary@382.constructor",
+          "name": "constructor",
+          "path": "tests/basic.test.tsx",
+          "start_line": 386,
+          "end_line": 389
+        }
+      ],
+      "exact_subgroups": [],
+      "links": []
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.875,
+      "max_similarity": 1.0,
+      "node_count": 211,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 163,
+          "end_line": 174
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@481",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 481,
+          "end_line": 498
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 46,
+          "end_line": 54
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 70,
+          "end_line": 78
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@230",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 230,
+          "end_line": 242
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 257,
+          "end_line": 265
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@284",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 284,
+          "end_line": 293
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@312",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 312,
+          "end_line": 325
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@339",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 339,
+          "end_line": 347
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 372,
+          "end_line": 383
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@432",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 432,
+          "end_line": 443
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@455",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 455,
+          "end_line": 467
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@576",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 576,
+          "end_line": 593
+        }
+      ],
+      "exact_subgroups": [
+        [
+          "zustand.tests.middlewareTypes.test.TestComponent",
+          "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "zustand.tests.middlewareTypes.test.TestComponent@339"
+        ],
+        [
+          "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "zustand.tests.middlewareTypes.test.TestComponent@432"
+        ],
+        [
+          "zustand.tests.middlewareTypes.test.TestComponent@230",
+          "zustand.tests.middlewareTypes.test.TestComponent@455"
+        ],
+        [
+          "zustand.tests.middlewareTypes.test.TestComponent@481",
+          "zustand.tests.middlewareTypes.test.TestComponent@576"
+        ]
+      ],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@481",
+          "similarity": 0.889
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@576",
+          "similarity": 0.889
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@284",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@312",
+          "similarity": 0.889
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@481",
+          "similarity": 0.889
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@576",
+          "similarity": 0.889
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@432",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@481",
+          "similarity": 0.889
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@432",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@576",
+          "similarity": 0.889
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@230",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@284",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@432",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@455",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@230",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@284",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@432",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@70",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@455",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@163",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@339",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@230",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@230",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@339",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@284",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@432",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@257",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@455",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@284",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@339",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@339",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@372",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@339",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@432",
+          "similarity": 0.875
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@339",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@455",
+          "similarity": 0.875
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 39,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "name": "anonymous_61_12",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 62,
+          "end_line": 68
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "name": "anonymous_356_10",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 357,
+          "end_line": 367
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@64",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 64,
+          "end_line": 67
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "name": "anonymous_64_14",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 65,
+          "end_line": 67
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@359",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 359,
+          "end_line": 366
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "name": "anonymous_360_16",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 361,
+          "end_line": 363
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "name": "anonymous_536_16",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 537,
+          "end_line": 543
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@539",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 539,
+          "end_line": 542
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "name": "anonymous_539_18",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 540,
+          "end_line": 542
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "name": "anonymous_640_18",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 641,
+          "end_line": 647
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@643",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 643,
+          "end_line": 646
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "name": "anonymous_643_20",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 644,
+          "end_line": 646
+        }
+      ],
+      "exact_subgroups": [
+        [
+          "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "zustand.tests.middlewareTypes.test.anonymous_640_18"
+        ],
+        [
+          "zustand.tests.middlewareTypes.test.inc@64",
+          "zustand.tests.middlewareTypes.test.inc@539",
+          "zustand.tests.middlewareTypes.test.inc@643"
+        ],
+        [
+          "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "zustand.tests.middlewareTypes.test.anonymous_643_20"
+        ]
+      ],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "second": "zustand.tests.middlewareTypes.test.inc@359",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "second": "zustand.tests.middlewareTypes.test.inc@539",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "second": "zustand.tests.middlewareTypes.test.inc@643",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_61_12",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.inc@359",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@64",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "second": "zustand.tests.middlewareTypes.test.inc@359",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "second": "zustand.tests.middlewareTypes.test.inc@539",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_64_14",
+          "second": "zustand.tests.middlewareTypes.test.inc@643",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "second": "zustand.tests.middlewareTypes.test.inc@539",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "second": "zustand.tests.middlewareTypes.test.inc@643",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_356_10",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@359",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@359",
+          "second": "zustand.tests.middlewareTypes.test.inc@539",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@359",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@359",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@359",
+          "second": "zustand.tests.middlewareTypes.test.inc@643",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@359",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "second": "zustand.tests.middlewareTypes.test.inc@539",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_360_16",
+          "second": "zustand.tests.middlewareTypes.test.inc@643",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "second": "zustand.tests.middlewareTypes.test.inc@643",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_536_16",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@539",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@539",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@539",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_640_18",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_539_18",
+          "second": "zustand.tests.middlewareTypes.test.inc@643",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@643",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_643_20",
+          "similarity": 1.0
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 31,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.foo",
+          "name": "foo",
+          "path": "tests/types.test.tsx",
+          "start_line": 208,
+          "end_line": 213
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.foo.anonymous_224_51",
+          "name": "anonymous_224_51",
+          "path": "tests/types.test.tsx",
+          "start_line": 225,
+          "end_line": 230
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.foo.anonymous_207_12",
+          "name": "anonymous_207_12",
+          "path": "tests/types.test.tsx",
+          "start_line": 208,
+          "end_line": 213
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.foo.increment",
+          "name": "increment",
+          "path": "tests/types.test.tsx",
+          "start_line": 210,
+          "end_line": 212
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.foo@225",
+          "name": "foo",
+          "path": "tests/types.test.tsx",
+          "start_line": 225,
+          "end_line": 230
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.foo.increment@227",
+          "name": "increment",
+          "path": "tests/types.test.tsx",
+          "start_line": 227,
+          "end_line": 229
+        }
+      ],
+      "exact_subgroups": [
+        [
+          "zustand.tests.types.test.foo",
+          "zustand.tests.types.test.foo@225"
+        ],
+        [
+          "zustand.tests.types.test.foo.anonymous_207_12",
+          "zustand.tests.types.test.foo.anonymous_224_51"
+        ],
+        [
+          "zustand.tests.types.test.foo.increment",
+          "zustand.tests.types.test.foo.increment@227"
+        ]
+      ],
+      "links": [
+        {
+          "first": "zustand.tests.types.test.foo",
+          "second": "zustand.tests.types.test.foo.anonymous_224_51",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.types.test.foo.anonymous_207_12",
+          "second": "zustand.tests.types.test.foo@225",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.types.test.foo",
+          "second": "zustand.tests.types.test.foo.increment@227",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.types.test.foo.anonymous_207_12",
+          "second": "zustand.tests.types.test.foo.increment@227",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.types.test.foo.increment",
+          "second": "zustand.tests.types.test.foo@225",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.types.test.foo.increment",
+          "second": "zustand.tests.types.test.foo.anonymous_224_51",
+          "similarity": 1.0
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.818,
+      "max_similarity": 1.0,
+      "node_count": 231,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@515",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 515,
+          "end_line": 527
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@612",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 612,
+          "end_line": 630
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@549",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 549,
+          "end_line": 561
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@654",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 654,
+          "end_line": 672
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@788",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 788,
+          "end_line": 806
+        }
+      ],
+      "exact_subgroups": [
+        [
+          "zustand.tests.middlewareTypes.test.TestComponent@515",
+          "zustand.tests.middlewareTypes.test.TestComponent@549"
+        ],
+        [
+          "zustand.tests.middlewareTypes.test.TestComponent@612",
+          "zustand.tests.middlewareTypes.test.TestComponent@654"
+        ]
+      ],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@515",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@612",
+          "similarity": 0.9
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@515",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@654",
+          "similarity": 0.9
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@549",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@612",
+          "similarity": 0.9
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@549",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@654",
+          "similarity": 0.9
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@612",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@788",
+          "similarity": 0.818
+        },
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@654",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@788",
+          "similarity": 0.818
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 34,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.Counter@139",
+          "name": "Counter",
+          "path": "tests/basic.test.tsx",
+          "start_line": 139,
+          "end_line": 143
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.Count",
+          "name": "Count",
+          "path": "tests/basic.test.tsx",
+          "start_line": 622,
+          "end_line": 625
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.Count1",
+          "name": "Count1",
+          "path": "tests/basic.test.tsx",
+          "start_line": 663,
+          "end_line": 666
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.basic.test.Count2",
+          "name": "Count2",
+          "path": "tests/basic.test.tsx",
+          "start_line": 668,
+          "end_line": 671
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.ssr.test.Component",
+          "name": "Component",
+          "path": "tests/ssr.test.tsx",
+          "start_line": 75,
+          "end_line": 78
+        }
+      ],
+      "exact_subgroups": [
+        [
+          "zustand.tests.basic.test.Count",
+          "zustand.tests.basic.test.Count1",
+          "zustand.tests.basic.test.Count2",
+          "zustand.tests.ssr.test.Component"
+        ]
+      ],
+      "links": [
+        {
+          "first": "zustand.tests.basic.test.Counter@139",
+          "second": "zustand.tests.basic.test.Count",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.basic.test.Counter@139",
+          "second": "zustand.tests.basic.test.Count1",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.basic.test.Counter@139",
+          "second": "zustand.tests.basic.test.Count2",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.basic.test.Counter@139",
+          "second": "zustand.tests.ssr.test.Component",
+          "similarity": 1.0
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 53,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_303_8",
+          "name": "anonymous_303_8",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 304,
+          "end_line": 309
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.types.test.stateCreator",
+          "name": "stateCreator",
+          "path": "tests/types.test.tsx",
+          "start_line": 59,
+          "end_line": 69
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_391_12",
+          "name": "anonymous_391_12",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 392,
+          "end_line": 397
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_445_10",
+          "name": "anonymous_445_10",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 446,
+          "end_line": 451
+        }
+      ],
+      "exact_subgroups": [
+        [
+          "zustand.tests.devtools.test.anonymous_303_8",
+          "zustand.tests.devtools.test.anonymous_391_12",
+          "zustand.tests.devtools.test.anonymous_445_10"
+        ]
+      ],
+      "links": [
+        {
+          "first": "zustand.tests.devtools.test.anonymous_303_8",
+          "second": "zustand.tests.types.test.stateCreator",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.devtools.test.anonymous_391_12",
+          "second": "zustand.tests.types.test.stateCreator",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.devtools.test.anonymous_445_10",
+          "second": "zustand.tests.types.test.stateCreator",
+          "similarity": 1.0
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.8,
+      "max_similarity": 1.0,
+      "node_count": 191,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_637_58",
+          "name": "anonymous_637_58",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 638,
+          "end_line": 670
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_741_58",
+          "name": "anonymous_741_58",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 742,
+          "end_line": 772
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_691_58",
+          "name": "anonymous_691_58",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 692,
+          "end_line": 721
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.devtools.test.anonymous_637_58",
+          "second": "zustand.tests.devtools.test.anonymous_741_58",
+          "similarity": 1.0
+        },
+        {
+          "first": "zustand.tests.devtools.test.anonymous_637_58",
+          "second": "zustand.tests.devtools.test.anonymous_691_58",
+          "similarity": 0.8
+        },
+        {
+          "first": "zustand.tests.devtools.test.anonymous_691_58",
+          "second": "zustand.tests.devtools.test.anonymous_741_58",
+          "similarity": 0.8
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 31,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.src.middleware.persist.toSyncThenable",
+          "name": "toSyncThenable",
+          "path": "src/middleware/persist.ts",
+          "start_line": 151,
+          "end_line": 157
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.src.middleware.persist.then@167",
+          "name": "then",
+          "path": "src/middleware/persist.ts",
+          "start_line": 167,
+          "end_line": 171
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.src.middleware.persist.then",
+          "name": "then",
+          "path": "src/middleware/persist.ts",
+          "start_line": 152,
+          "end_line": 156
+        }
+      ],
+      "exact_subgroups": [
+        [
+          "zustand.src.middleware.persist.then",
+          "zustand.src.middleware.persist.then@167"
+        ]
+      ],
+      "links": [
+        {
+          "first": "zustand.src.middleware.persist.toSyncThenable",
+          "second": "zustand.src.middleware.persist.then@167",
+          "similarity": 1.0
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.833,
+      "max_similarity": 0.833,
+      "node_count": 337,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1719_89",
+          "name": "anonymous_1719_89",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1720,
+          "end_line": 1765
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1766_90",
+          "name": "anonymous_1766_90",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1767,
+          "end_line": 1812
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.devtools.test.anonymous_1719_89",
+          "second": "zustand.tests.devtools.test.anonymous_1766_90",
+          "similarity": 0.833
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.8,
+      "max_similarity": 0.8,
+      "node_count": 319,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_596_51",
+          "name": "anonymous_596_51",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 597,
+          "end_line": 632
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_635_66",
+          "name": "anonymous_635_66",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 636,
+          "end_line": 674
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_596_51",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_635_66",
+          "similarity": 0.8
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.875,
+      "max_similarity": 0.875,
+      "node_count": 316,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_1420_63",
+          "name": "anonymous_1420_63",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 1421,
+          "end_line": 1464
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_2553_65",
+          "name": "anonymous_2553_65",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 2554,
+          "end_line": 2606
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.devtools.test.anonymous_1420_63",
+          "second": "zustand.tests.devtools.test.anonymous_2553_65",
+          "similarity": 0.875
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.818,
+      "max_similarity": 0.818,
+      "node_count": 312,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_672_33",
+          "name": "anonymous_672_33",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 673,
+          "end_line": 722
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_723_34",
+          "name": "anonymous_723_34",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 724,
+          "end_line": 773
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.devtools.test.anonymous_672_33",
+          "second": "zustand.tests.devtools.test.anonymous_723_34",
+          "similarity": 0.818
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.846,
+      "max_similarity": 0.846,
+      "node_count": 283,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_470_41",
+          "name": "anonymous_470_41",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 471,
+          "end_line": 500
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_564_51",
+          "name": "anonymous_564_51",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 565,
+          "end_line": 595
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_470_41",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_564_51",
+          "similarity": 0.846
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.818,
+      "max_similarity": 0.818,
+      "node_count": 215,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_40_22",
+          "name": "anonymous_40_22",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 41,
+          "end_line": 56
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_328_42",
+          "name": "anonymous_328_42",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 329,
+          "end_line": 349
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.anonymous_40_22",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_328_42",
+          "similarity": 0.818
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 175,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.examples.demo.src.components.Fireflies.Fireflies.anonymous_32_4",
+          "name": "anonymous_32_4",
+          "path": "examples/demo/src/components/Fireflies.jsx",
+          "start_line": 33,
+          "end_line": 57
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.examples.demo.src.components.Fireflies.Fireflies.anonymous_33_34",
+          "name": "anonymous_33_34",
+          "path": "examples/demo/src/components/Fireflies.jsx",
+          "start_line": 34,
+          "end_line": 57
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.examples.demo.src.components.Fireflies.Fireflies.anonymous_32_4",
+          "second": "zustand.examples.demo.src.components.Fireflies.Fireflies.anonymous_33_34",
+          "similarity": 1.0
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.833,
+      "max_similarity": 0.833,
+      "node_count": 144,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@132",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 132,
+          "end_line": 144
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.TestComponent@404",
+          "name": "TestComponent",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 404,
+          "end_line": 419
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.TestComponent@132",
+          "second": "zustand.tests.middlewareTypes.test.TestComponent@404",
+          "similarity": 0.833
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.889,
+      "max_similarity": 0.889,
+      "node_count": 143,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_615_75",
+          "name": "anonymous_615_75",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 616,
+          "end_line": 636
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_724_65",
+          "name": "anonymous_724_65",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 725,
+          "end_line": 740
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.devtools.test.anonymous_615_75",
+          "second": "zustand.tests.devtools.test.anonymous_724_65",
+          "similarity": 0.889
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 0.8,
+      "max_similarity": 0.8,
+      "node_count": 119,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_578_45",
+          "name": "anonymous_578_45",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 579,
+          "end_line": 595
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.devtools.test.anonymous_596_46",
+          "name": "anonymous_596_46",
+          "path": "tests/devtools.test.tsx",
+          "start_line": 597,
+          "end_line": 613
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.devtools.test.anonymous_578_45",
+          "second": "zustand.tests.devtools.test.anonymous_596_46",
+          "similarity": 0.8
+        }
+      ]
+    },
+    {
+      "kind": "similar",
+      "similarity": 1.0,
+      "max_similarity": 1.0,
+      "node_count": 114,
+      "members": [
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.inc@93",
+          "name": "inc",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 93,
+          "end_line": 103
+        },
+        {
+          "label": "Function",
+          "qualified_name": "zustand.tests.middlewareTypes.test.anonymous_93_16",
+          "name": "anonymous_93_16",
+          "path": "tests/middlewareTypes.test.tsx",
+          "start_line": 94,
+          "end_line": 103
+        }
+      ],
+      "exact_subgroups": [],
+      "links": [
+        {
+          "first": "zustand.tests.middlewareTypes.test.inc@93",
+          "second": "zustand.tests.middlewareTypes.test.anonymous_93_16",
+          "similarity": 1.0
+        }
+      ]
+    }
+  ],
+  "skipped_symbols": 0,
+  "truncated": false
+}
+--- stderr

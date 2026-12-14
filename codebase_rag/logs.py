@@ -156,6 +156,11 @@ GO_FRONTEND_ANCHOR_DEGRADED = (
     "to tree-sitter while the others keep their compiler facts. Recorded in "
     "degraded_modules so the mixture is not silent."
 )
+GO_FRONTEND_DEGRADED_RETRY = (
+    "Go type check did not finish for module(s) {modules}: their IMPLEMENTS, "
+    "OVERRIDES and calls are matched by name this run, and their {count} Go "
+    "file(s) are marked in the cache, so the next update reads them again"
+)
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
     "Tool diagnostics:\n{stderr}"
@@ -1630,23 +1635,11 @@ UNDECODABLE_NAMES_SKIPPED = (
     "Skipped {count} path(s) whose names are not valid UTF-8, which the graph "
     "cannot store: {paths}"
 )
-# The Rust engine's frame checked against Python's walk (engine_frame.py):
-# on any difference the run uses Python's plan.
-ENGINE_FRAME_PLAN_DIFFERS = (
-    "The Rust engine's file plan for {repo} differs from Python's, first at "
-    "{first}; this run uses Python's"
-)
-ENGINE_FRAME_CHANGES_DIFFER = (
-    "The Rust engine's change detection for {repo} differs from Python's, "
-    "first at {first}; this run uses Python's"
-)
-ENGINE_FRAME_STRUCTURE_DIFFERS = (
-    "The Rust engine's folder structure for {repo} differs from Python's, "
-    "first at {first}; this run uses Python's"
-)
-ENGINE_FRAME_FILE_ROWS_DIFFER = (
-    "The Rust engine's File rows for {repo} differ from Python's, first at "
-    "{first}; this run uses Python's"
+# The Rust engine's frame (engine_frame.py): only module names stay compared
+# beside Python until phase 3; the other frame parts run in Rust directly
+# (#3766).
+ENGINE_FRAME_UNAVAILABLE = (
+    "The Rust engine's frame is unavailable; rebuild or reinstall cgr-graph-rs"
 )
 ENGINE_FRAME_MODULES_DIFFER = (
     "The Rust engine's module names for {repo} differ from Python's, first at "
@@ -1682,6 +1675,27 @@ CAPTURE_RESOLVED = "Capture enabled: {rels}"
 # Index engine selection logs. Rust asked for by name is warned about, once per
 # process; asked through a default it is only noted, since a `.env` that works
 # on one build must not warn on another.
+GO_ENGINE_HANDED_BACK = (
+    "The Rust engine's Go index replaced Python's: {modules} modules, "
+    "{definitions} definitions"
+)
+GO_ENGINE_CALLED = (
+    "The Rust engine's Go call pass replaced Python's: {files} files, "
+    "{relationships} relationships"
+)
+GO_ENGINE_LINKED = (
+    "The Rust engine's Go interface link replaced Python's: {relationships} "
+    "relationships, {interfaces} interfaces"
+)
+GO_ENGINE_DEFINITIONS_WRITTEN = (
+    "The Rust engine's Go definition rows replaced Python's: {files} files, "
+    "{nodes} definitions, {relationships} relationships"
+)
+GO_ENGINE_ROWS_SOURCE_CHANGED = (
+    "The Rust engine could not read {count} Go file(s) as pass 2 parsed them "
+    "(changed or unreadable in between): every Go file keeps pass 2's "
+    "definition rows, and the next update reads them again"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

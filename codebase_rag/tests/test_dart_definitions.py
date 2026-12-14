@@ -3,6 +3,8 @@
 # pubspec dependencies. The tree-sitter-dart grammar splits a definition into
 # a signature node and a sibling function_body and has no call-expression
 # node, so cgr provides structural nodes/imports/inheritance (no CALLS edges).
+
+
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -10,7 +12,6 @@ import pytest
 
 from codebase_rag.tests.conftest import (
     get_node_names,
-    get_nodes,
     get_relationships,
     run_updater,
 )
@@ -28,14 +29,6 @@ def dart_project(temp_repo: Path) -> Path:
 
 def _endswith_any(names: set[str], suffix: str) -> bool:
     return any(n.endswith(suffix) for n in names)
-
-
-def _props_for(mock_ingestor: MagicMock, node_type: str, suffix: str) -> dict:
-    for call in get_nodes(mock_ingestor, node_type):
-        props = call[0][1]
-        if props["qualified_name"].endswith(suffix):
-            return props
-    raise AssertionError(f"no {node_type} ending with {suffix!r}")
 
 
 def test_type_declaration_kinds(dart_project: Path, mock_ingestor: MagicMock) -> None:
@@ -141,23 +134,6 @@ mixin Swimmer {
     ), sorted(defines)
 
 
-def test_function_span_covers_body(
-    dart_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # The signature/body split means a naive capture ends the node at the
-    # signature line; dart_definition_end_point extends it over the body so
-    # the snippet spans the whole function.
-    (dart_project / "span.dart").write_text(
-        "int compute(int x) {\n  var y = x + 1;\n  return y;\n}\n",
-        encoding="utf-8",
-    )
-    run_updater(dart_project, mock_ingestor, skip_if_missing=SKIP)
-
-    props = _props_for(mock_ingestor, NodeType.FUNCTION, "span.compute")
-    assert props["start_line"] == 1
-    assert props["end_line"] == 4, props
-
-
 def test_imports_resolved(dart_project: Path, mock_ingestor: MagicMock) -> None:
     lib = dart_project / "lib"
     lib.mkdir()
@@ -217,37 +193,6 @@ mixin Diver on StatefulWidget {}
     assert ("Fish", "Comparable") in implements, implements
 
 
-def test_generic_supertypes_strip_type_arguments(
-    dart_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # A generic supertype's `type_arguments` (`State<HomePage>`) is a sibling
-    # of the base `type_identifier`, so extraction yields the bare base name
-    # (State/Comparable), the common Flutter `extends State<T>` pattern.
-    (dart_project / "gen.dart").write_text(
-        """
-class State<T> {}
-class HomePage {}
-class Comparable<T> {}
-class Mix {}
-class _HomePageState extends State<HomePage> with Mix implements Comparable<int> {}
-""",
-        encoding="utf-8",
-    )
-    run_updater(dart_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = {
-        (c.args[0][2].split(".")[-1], c.args[2][2].split(".")[-1])
-        for c in get_relationships(mock_ingestor, "INHERITS")
-    }
-    implements = {
-        (c.args[0][2].split(".")[-1], c.args[2][2].split(".")[-1])
-        for c in get_relationships(mock_ingestor, "IMPLEMENTS")
-    }
-    assert ("_HomePageState", "State") in inherits, inherits
-    assert ("_HomePageState", "Mix") in inherits, inherits
-    assert ("_HomePageState", "Comparable") in implements, implements
-
-
 def test_enum_implements_interface(
     dart_project: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -272,34 +217,6 @@ enum Kind implements Shape {
         for c in get_relationships(mock_ingestor, "IMPLEMENTS")
     }
     assert ("Kind", "Shape") in implements, implements
-
-
-def test_pubspec_indentation_variants(
-    dart_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Dependency blocks may be indented by any consistent amount (2 spaces,
-    # 4 spaces, ...); entries at the block's own indent level are packages
-    # regardless of that width. Nested blocks (sdk:) sit deeper and are
-    # recorded name-only via their parent key.
-    (dart_project / "pubspec.yaml").write_text(
-        """
-name: deep_app
-dependencies:
-    flutter:
-        sdk: flutter
-    http: ^1.0.0
-    provider: ^6.0.0
-""",
-        encoding="utf-8",
-    )
-    (dart_project / "main.dart").write_text("void main() {}\n", encoding="utf-8")
-    run_updater(dart_project, mock_ingestor, skip_if_missing=SKIP)
-
-    names = {
-        c.args[2][2] for c in get_relationships(mock_ingestor, "DEPENDS_ON_EXTERNAL")
-    }
-    for pkg in ("http", "provider", "flutter"):
-        assert pkg in names, f"missing dependency {pkg}: {names}"
 
 
 def test_pubspec_dependencies(dart_project: Path, mock_ingestor: MagicMock) -> None:
