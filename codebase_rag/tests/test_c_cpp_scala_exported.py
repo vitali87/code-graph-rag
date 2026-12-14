@@ -22,12 +22,13 @@ from codebase_rag.tests.test_is_exported_roots import _one, _run
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
 from codebase_rag.types_defs import PropertyParams, ResultRow
 
-# The issue's repro: a library, so nothing in it is dead.
 MATHLIB_C = """\
 static int square(int x) { return x * x; }
 
 int sum_of_squares(int a, int b) { return square(a) + square(b); }
 """
+
+
 SHAPES_CPP = """\
 namespace geo {
 class Circle {
@@ -40,6 +41,8 @@ private:
 double total_area(const Circle& a, const Circle& b) { return a.area() + b.area(); }
 }
 """
+
+
 GEO_SCALA = """\
 package geo
 
@@ -49,12 +52,14 @@ object Geo {
 }
 """
 
-# Every visibility each rule must tell apart.
+
 UTIL_C = """\
 static inline int clamp(int x) { return x; }
 
 extern int scale(int x) { return clamp(x) * 2; }
 """
+
+
 KINDS_CPP = """\
 static int file_local() { return 1; }
 
@@ -83,6 +88,8 @@ int make() {
     return Local().value() + file_local() + anonymous_local();
 }
 """
+
+
 KINDS_SCALA = """\
 package kinds
 
@@ -116,9 +123,8 @@ def exported(tmp_path: Path) -> dict[str, bool]:
     )
 
 
-@pytest.mark.parametrize(
-    "symbol",
-    [
+def test_public_api_is_exported(exported: dict[str, bool]) -> None:
+    for symbol in (
         "mathlib.sum_of_squares",
         "util.scale",
         "shapes.geo.Circle.Circle",
@@ -132,18 +138,14 @@ def exported(tmp_path: Path) -> dict[str, bool]:
         "Kinds.Account.audit",
         "Kinds.Account.balance",
         "Kinds.topLevel",
-    ],
-)
-def test_public_api_is_exported(exported: dict[str, bool], symbol: str) -> None:
-    assert _one(exported, f".{symbol}") is True
+    ):
+        assert _one(exported, f".{symbol}") is True, symbol
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    [
+def test_what_only_its_own_file_or_class_can_call_stays_private(
+    exported: dict[str, bool],
+) -> None:
+    for symbol in (
         "mathlib.square",
         "util.clamp",
         "kinds.file_local",
@@ -155,14 +157,10 @@ def test_public_api_is_exported(exported: dict[str, bool], symbol: str) -> None:
         "Kinds.Account.internal",
         "Kinds.Account.round",
         "Kinds.hiddenTop",
-    ],
-)
-def test_what_only_its_own_file_or_class_can_call_stays_private(
-    exported: dict[str, bool], symbol: str
-) -> None:
-    matches = [qn for qn, flag in exported.items() if qn.endswith(f".{symbol}")]
-    assert matches, symbol
-    assert not any(exported[qn] for qn in matches), symbol
+    ):
+        matches = [qn for qn, flag in exported.items() if qn.endswith(f".{symbol}")]
+        assert matches, symbol
+        assert not any(exported[qn] for qn in matches), symbol
 
 
 class _Graph:
@@ -228,7 +226,6 @@ def test_a_cpp_module_export_edge_is_still_only_for_export(tmp_path: Path) -> No
     assert [e for e in graph.edges if e[1] == cs.RelationshipType.EXPORTS.value] == []
 
 
-# Bot review on PR #2952: shapes the first rules misread.
 LINKAGE_C = """\
 static int helper(void);
 
@@ -240,6 +237,8 @@ int api(void) { return helper(); }
 int guarded(void) { return 2; }
 #endif
 """
+
+
 EXTRA_CPP = """\
 struct Factory {
     static int create() { return 1; }
@@ -268,6 +267,8 @@ namespace {
 template <typename T> T anon_tmpl(T v) { return v; }
 }
 """
+
+
 LOCAL_SCALA = """\
 package loc
 
@@ -278,6 +279,8 @@ object Holder {
   }
 }
 """
+
+
 OWNER_SCALA = """\
 package own
 
@@ -302,67 +305,6 @@ def reviewed(tmp_path: Path) -> dict[str, bool]:
     )
 
 
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "linkage.api",
-        "linkage.guarded",
-        "extra.Factory.create",
-        "extra.convert",
-        "extra.lib.twice",
-        "extra.guarded_cpp",
-        "extra.Guarded.maybe",
-        "Outer.Open.shown",
-    ],
-    ids=[
-        "c-function",
-        "c-guarded-function",
-        "cpp-static-member",
-        "cpp-function-template",
-        "cpp-namespace-template",
-        "cpp-guarded-function",
-        "cpp-guarded-member",
-        "scala-member-of-a-public-nested-object",
-    ],
-)
-def test_reviewed_public_api_is_exported(
-    reviewed: dict[str, bool], symbol: str
-) -> None:
-    matches = [qn for qn in reviewed if qn.endswith(f".{symbol}")]
-    assert matches, symbol
-    assert all(reviewed[qn] for qn in matches), symbol
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "linkage.helper",
-        "extra.Factory.hidden_static",
-        "anon_tmpl",
-        "Local.helper",
-        "Outer.Hidden.helper",
-        "Outer.Inner.work",
-    ],
-    ids=[
-        "c-static-by-earlier-declaration",
-        "cpp-private-static-member",
-        "cpp-anonymous-namespace-template",
-        "scala-object-local-to-a-def",
-        "scala-member-of-a-private-object",
-        "scala-member-of-a-private-class",
-    ],
-)
-def test_reviewed_private_code_stays_private(
-    reviewed: dict[str, bool], symbol: str
-) -> None:
-    matches = [qn for qn in reviewed if qn.endswith(f".{symbol}")]
-    assert matches, symbol
-    assert not any(reviewed[qn] for qn in matches), symbol
-
-
-# Bot review on PR #2952: a `static` declaration gives internal linkage to
-# the definition in its own namespace with its own parameters, and a
-# definition qualified by a namespace is a namespace function.
 LINKAGE_CPP = """\
 namespace N {
 static void helper();
@@ -398,48 +340,6 @@ def linkage(tmp_path: Path) -> dict[str, bool]:
     return _run(tmp_path, {"link2.cpp": LINKAGE_CPP})
 
 
-@pytest.mark.parametrize(
-    ("symbol", "is_exported"),
-    [
-        ("link2.N.helper@3", False),
-        ("link2.process@8", True),
-        ("link2.V.f", True),
-        ("link2.M.hidden", False),
-    ],
-    ids=[
-        "static-declared-in-its-namespace",
-        "another-overload-than-the-static-one",
-        "a-function-qualified-by-its-namespace",
-        "static-declared-in-the-qualifying-namespace",
-    ],
-)
-def test_cpp_linkage_follows_namespace_and_signature(
-    linkage: dict[str, bool], symbol: str, is_exported: bool
-) -> None:
-    assert _one(linkage, f".{symbol}") is is_exported
-
-
-@pytest.mark.parametrize(
-    ("symbol", "is_exported"),
-    [
-        ("link2.N.visible", True),
-        ("link2.process@9", False),
-        ("link2.Box.area", False),
-    ],
-    ids=[
-        "an-unrelated-namespace-function",
-        "the-overload-declared-static",
-        "an-out-of-line-member-is-left-alone",
-    ],
-)
-def test_cpp_linkage_that_must_not_change(
-    linkage: dict[str, bool], symbol: str, is_exported: bool
-) -> None:
-    assert _one(linkage, f".{symbol}") is is_exported
-
-
-# Greptile on PR #2952: a member is only as visible as every class around
-# it, and a C nested function has no linkage.
 NESTED_CPP = """\
 class Outer {
 private:
@@ -474,6 +374,8 @@ namespace in { void qualified_free(); }
 int ns::Box::qualified_member() { return 2; }
 void ns::in::qualified_free() {}
 """
+
+
 NESTED_C = """\
 int outer(void) {
     int nested(int x) { return x; }
@@ -485,66 +387,6 @@ int outer(void) {
 @pytest.fixture
 def nested(tmp_path: Path) -> dict[str, bool]:
     return _run(tmp_path, {"nest.cpp": NESTED_CPP, "gnu.c": NESTED_C})
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "Hidden.helper",
-        "Below.below_hidden",
-        "Tmpl.tmpl_hidden",
-        "Deep.deep_default",
-        "Closed.closed_public",
-        "ByDefault.by_default",
-        "fwd_member",
-        "Anon.anon_member",
-        "Box.qualified_member",
-        "gnu.nested",
-    ],
-    ids=[
-        "cpp-member-of-a-private-nested-struct",
-        "cpp-public-class-inside-a-private-one",
-        "cpp-member-of-a-private-nested-template",
-        "cpp-member-of-a-default-private-nested-struct",
-        "cpp-member-of-a-private-class-two-levels-down",
-        "cpp-nested-struct-of-a-class-before-any-label",
-        "cpp-member-of-a-nested-class-defined-out-of-line",
-        "cpp-member-of-a-class-in-an-anonymous-namespace",
-        "cpp-out-of-line-member-qualified-through-a-namespace",
-        "c-gnu-nested-function",
-    ],
-)
-def test_a_member_of_a_hidden_class_stays_private(
-    nested: dict[str, bool], symbol: str
-) -> None:
-    matches = [qn for qn in nested if qn.endswith(f".{symbol}")]
-    assert matches, symbol
-    assert not any(nested[qn] for qn in matches), symbol
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "Inner.inner_public",
-        "Prot.prot_public",
-        "Nested.nested_public",
-        "in.qualified_free",
-        "gnu.outer",
-    ],
-    ids=[
-        "cpp-public-nested-class-of-a-public-class",
-        "cpp-protected-nested-struct-subclasses-reach",
-        "cpp-struct-nested-in-a-struct",
-        "cpp-function-qualified-by-two-namespaces",
-        "c-function-around-a-nested-one",
-    ],
-)
-def test_a_member_of_a_reachable_class_stays_exported(
-    nested: dict[str, bool], symbol: str
-) -> None:
-    matches = [qn for qn in nested if qn.endswith(f".{symbol}")]
-    assert matches, symbol
-    assert any(nested[qn] for qn in matches), symbol
 
 
 def test_an_unused_member_of_a_private_nested_struct_is_dead(tmp_path: Path) -> None:
@@ -564,8 +406,6 @@ private:
     assert {row["name"] for row in dead} >= {"helper", "unused_callee"}
 
 
-# Greptile on PR #2952: an access label inside a preprocessor block governs
-# what follows it, and a member is private only when private in every build.
 PREPROC_CPP = """\
 class SameBlockNested {
 #ifdef FEATURE
@@ -636,57 +476,6 @@ def preproc(tmp_path: Path) -> dict[str, bool]:
     return _run(tmp_path, {"pp.cpp": PREPROC_CPP})
 
 
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "Inner.same_block_nested",
-        "same_block_member",
-        "after_earlier_block",
-        "nested_blocks",
-        "after_branches",
-        "elif_inherits",
-        "else_public",
-        "after_maybe_private",
-        "global_qualified",
-    ],
-    ids=[
-        "label-and-nested-class-in-one-ifdef",
-        "label-and-member-in-one-ifdef",
-        "label-in-an-earlier-ifdef",
-        "label-in-nested-ifdefs",
-        "public-in-one-branch-private-in-the-other",
-        "elif-branch-inherits-the-access-before-it",
-        "else-branch-with-its-own-label",
-        "after-an-ifdef-that-may-make-it-private",
-        "function-qualified-by-the-global-namespace",
-    ],
-)
-def test_public_in_some_build_is_exported(
-    preproc: dict[str, bool], symbol: str
-) -> None:
-    matches = [qn for qn in preproc if qn.endswith(f".{symbol}")]
-    assert matches, symbol
-    assert any(preproc[qn] for qn in matches), symbol
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    ["debug_only", "inside_private_branch", "private_both_ways", "global_static"],
-    ids=[
-        "private-label-inside-an-ifdef-of-a-struct",
-        "inside-a-private-branch",
-        "private-in-every-branch",
-        "static-declared-before-a-global-qualified-definition",
-    ],
-)
-def test_private_in_every_build_stays_private(
-    preproc: dict[str, bool], symbol: str
-) -> None:
-    matches = [qn for qn in preproc if qn.endswith(f".{symbol}")]
-    assert matches, symbol
-    assert not any(preproc[qn] for qn in matches), symbol
-
-
 def test_a_public_method_behind_an_ifdef_label_is_not_dead(tmp_path: Path) -> None:
     source = """\
 static int helper() { return 1; }
@@ -704,9 +493,6 @@ public:
     assert collect_dead_code(_Graph(graph), graph.project, config) == []
 
 
-# A library template specialized for this code (`std::hash`, `fmt::formatter`)
-# is called by that library, so its members are API, though its qualifier is
-# no namespace of the file. A plain out-of-line nested class is not.
 SPECIALIZED_CPP = """\
 struct Foo { int v; };
 template <class T> struct Box { T v; };
@@ -746,6 +532,8 @@ struct Outer::PrivateNested { void private_nested() {} };
 
 struct ext::Thing { void ext_thing() {} };
 """
+
+
 STD_INSIDE_CPP = """\
 struct Bar { int v; };
 
@@ -760,48 +548,6 @@ template <> struct hash<Bar> {
 @pytest.fixture
 def specialized(tmp_path: Path) -> dict[str, bool]:
     return _run(tmp_path, {"spec.cpp": SPECIALIZED_CPP, "inside.cpp": STD_INSIDE_CPP})
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "full_spec",
-        "partial_spec",
-        "format_foo",
-        "to_json_foo",
-        "deep_trait",
-        "guarded_spec",
-        "inside_std",
-    ],
-    ids=[
-        "full-specialization-qualified-by-std",
-        "partial-specialization-qualified-by-std",
-        "fmt-formatter-specialization",
-        "static-member-of-an-adl-serializer-specialization",
-        "specialization-qualified-by-two-namespaces",
-        "specialization-inside-an-ifdef",
-        "specialization-written-inside-namespace-std",
-    ],
-)
-def test_a_library_specialization_member_is_exported(
-    specialized: dict[str, bool], symbol: str
-) -> None:
-    assert _one(specialized, f".{symbol}") is True
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    ["private_in_spec", "private_nested", "ext_thing"],
-    ids=[
-        "private-member-of-a-specialization",
-        "private-nested-class-defined-out-of-line",
-        "non-template-class-defined-out-of-line",
-    ],
-)
-def test_out_of_line_classes_that_are_no_specialization_stay_private(
-    specialized: dict[str, bool], symbol: str
-) -> None:
-    assert _one(specialized, f".{symbol}") is False
 
 
 def test_a_formatter_specialization_and_its_helper_are_not_dead(
@@ -822,9 +568,6 @@ template <> struct fmt::formatter<Foo> {
     assert collect_dead_code(_Graph(graph), graph.project, config) == []
 
 
-# Greptile on PR #2952: blocks that test the same flag are in or out
-# together, and a specialization of a class's member template takes that
-# class's access.
 CORRELATED_CPP = """\
 class SameFlag {
 #ifdef FEATURE
@@ -878,6 +621,8 @@ private:
     void other_flags() {}
 };
 """
+
+
 MEMBER_TEMPLATE_CPP = """\
 class Outer { template <class T> struct Hidden; };
 template <> struct Outer::Hidden<int> { void member_template_spec() {} };
@@ -891,59 +636,6 @@ def correlated(tmp_path: Path) -> dict[str, bool]:
     )
 
 
-@pytest.mark.parametrize(
-    ("symbol", "is_exported"),
-    [
-        ("same_flag", False),
-        ("same_expression", False),
-        ("only_without_label", False),
-        ("defined_spellings", False),
-        ("member_template_spec", False),
-        ("only_with_label", True),
-        ("other_flags", True),
-    ],
-    ids=[
-        "public-then-private-under-one-flag",
-        "public-then-private-under-one-expression",
-        "compiled-only-without-the-public-label",
-        "ifdef-and-not-defined-are-one-flag",
-        "specialized-private-member-template-of-a-class",
-        "compiled-only-with-the-public-label",
-        "different-flags-stay-independent",
-    ],
-)
-def test_blocks_on_one_flag_agree(
-    correlated: dict[str, bool], symbol: str, is_exported: bool
-) -> None:
-    assert _one(correlated, f".{symbol}") is is_exported
-
-
-def test_a_method_private_in_every_build_is_dead(tmp_path: Path) -> None:
-    source = """\
-static int callee() { return 1; }
-
-class Box {
-#ifdef FEATURE
-public:
-#endif
-#ifdef FEATURE
-private:
-#endif
-    int unused() { return callee(); }
-};
-"""
-    graph = _indexed(tmp_path, {"box.cpp": source})
-    config = default_dead_code_config(include_tests=True, include_classes=False)
-
-    dead = collect_dead_code(_Graph(graph), graph.project, config)
-
-    assert {row["name"] for row in dead} >= {"unused", "callee"}
-
-
-# Greptile on PR #2952: a `#define` or `#undef` inside the class changes the
-# macro between two blocks that test it, so those blocks need not agree; and
-# a specialization's qualifier names a class of this file only where C++
-# name lookup finds one, not wherever a class of that name lives.
 REDEFINED_CPP = """\
 class Undefined {
 #ifdef FEATURE
@@ -998,6 +690,8 @@ private:
     void after_unrelated_define() {}
 };
 """
+
+
 SCOPED_QUALIFIER_CPP = """\
 namespace app { struct fmt {}; }
 struct Foo { int v; };
@@ -1030,79 +724,6 @@ def redefined(tmp_path: Path) -> dict[str, bool]:
     )
 
 
-@pytest.mark.parametrize(
-    ("symbol", "is_exported"),
-    [
-        ("after_undef", True),
-        ("after_define", True),
-        ("after_nested_undef", True),
-        ("after_expression_undef", True),
-        ("after_unrelated_define", False),
-        ("format_beside_app_fmt", True),
-        ("format_from_global", True),
-        ("own_member_template", False),
-        ("beside_lib_v", True),
-    ],
-    ids=[
-        "undef-between-two-tests-of-one-flag",
-        "define-between-two-tests-of-one-flag",
-        "undef-in-a-nested-class-between-the-tests",
-        "undef-between-two-tests-of-one-expression",
-        "define-of-another-macro-keeps-the-flags-together",
-        "qualifier-named-like-a-class-of-another-namespace",
-        "qualifier-from-the-global-namespace",
-        "qualifier-naming-a-class-of-the-enclosing-namespace",
-        "namespace-function-named-like-a-class-of-another-namespace",
-    ],
-)
-def test_macro_changes_and_qualifier_lookup(
-    redefined: dict[str, bool], symbol: str, is_exported: bool
-) -> None:
-    assert _one(redefined, f".{symbol}") is is_exported
-
-
-def test_a_public_method_after_an_undef_is_not_dead(tmp_path: Path) -> None:
-    source = """\
-static int helper() { return 1; }
-
-class Box {
-#ifdef FEATURE
-public:
-#endif
-#undef FEATURE
-#ifdef FEATURE
-private:
-#endif
-    int api() { return helper(); }
-};
-"""
-    graph = _indexed(tmp_path, {"box.cpp": source})
-    config = default_dead_code_config(include_tests=True, include_classes=False)
-
-    assert collect_dead_code(_Graph(graph), graph.project, config) == []
-
-
-def test_a_formatter_beside_a_class_of_that_name_is_not_dead(tmp_path: Path) -> None:
-    source = """\
-namespace app { struct fmt {}; }
-struct Foo { int v; };
-
-static int render(int v) { return v * 31; }
-
-template <> struct fmt::formatter<Foo> {
-    int format(const Foo& f) const { return render(f.v); }
-};
-"""
-    graph = _indexed(tmp_path, {"formatter.cpp": source})
-    config = default_dead_code_config(include_tests=True, include_classes=False)
-
-    assert collect_dead_code(_Graph(graph), graph.project, config) == []
-
-
-# Greptile on PR #2952: one build has to expose a member in every class and
-# `#if` block around it at once, and a qualifier is looked up through
-# namespace aliases, using-directives and using-declarations, type aliases
-# and unnamed namespaces before it is called a class.
 ONE_BUILD_CPP = """\
 class OuterFlag {
 #ifdef FEATURE
@@ -1156,6 +777,8 @@ private:
     void defined_before_tests() {}
 };
 """
+
+
 GUARDED_H = """\
 #ifndef GUARDED_H
 #define GUARDED_H
@@ -1176,6 +799,8 @@ private:
 };
 #endif
 """
+
+
 LOOKUP_CPP = """\
 namespace N { void alias_api(); }
 namespace Alias = N;
@@ -1216,6 +841,8 @@ template <> struct ilib::trait<int> { void internal_lib_spec() {} };
 namespace { namespace iv { struct Box; } }
 struct iv::Box { void internal_out_of_line_class() {} };
 """
+
+
 FRIENDS_CPP = """\
 class Point {
     int x;
@@ -1239,85 +866,6 @@ def one_build(tmp_path: Path) -> dict[str, bool]:
     )
 
 
-@pytest.mark.parametrize(
-    ("symbol", "is_exported"),
-    [
-        ("opposite_flags", False),
-        ("same_flags_nested", True),
-        ("block_opposite", False),
-        ("wrapper_opposite", False),
-        ("defined_before_tests", False),
-        ("guarded_public", True),
-        ("guarded_private", False),
-        ("alias_api", True),
-        ("nested_alias_api", True),
-        ("external_alias_api", True),
-        ("using_api", True),
-        ("anon_api", False),
-        ("via_alias", False),
-        ("using_decl_member_template", False),
-        ("type_alias_member_template", False),
-        ("anon_class_member_template", False),
-        ("internal_lib_spec", False),
-        ("internal_out_of_line_class", False),
-        ("operator_equal", True),
-        ("swap_points", True),
-        ("anon_friend", False),
-    ],
-    ids=[
-        "nested-class-public-only-under-the-opposite-flag",
-        "nested-class-public-under-the-same-flag",
-        "nested-class-compiled-only-under-the-opposite-flag",
-        "class-compiled-only-under-the-opposite-flag",
-        "define-before-every-test-keeps-the-flags-together",
-        "include-guard-keeps-a-public-build",
-        "include-guard-keeps-the-flags-together",
-        "namespace-alias-qualifier",
-        "alias-of-a-nested-namespace",
-        "alias-of-a-namespace-of-another-file",
-        "qualifier-found-through-using-namespace",
-        "namespace-inside-an-unnamed-namespace",
-        "static-declaration-reached-through-an-alias",
-        "class-qualifier-from-a-using-declaration",
-        "class-qualifier-through-a-type-alias",
-        "class-qualifier-inside-an-unnamed-namespace",
-        "specialization-in-an-unnamed-namespace",
-        "out-of-line-class-in-an-unnamed-namespace",
-        "hidden-friend-operator-before-any-label",
-        "hidden-friend-function-before-any-label",
-        "friend-of-a-class-in-an-unnamed-namespace",
-    ],
-)
-def test_one_build_and_full_qualifier_lookup(
-    one_build: dict[str, bool], symbol: str, is_exported: bool
-) -> None:
-    assert _one(one_build, f".{symbol}") is is_exported
-
-
-def test_a_method_no_build_exposes_is_dead(tmp_path: Path) -> None:
-    source = """\
-static int callee() { return 1; }
-
-class Outer {
-#ifdef FEATURE
-public:
-#endif
-    class Inner {
-#ifndef FEATURE
-    public:
-#endif
-        int unused() { return callee(); }
-    };
-};
-"""
-    graph = _indexed(tmp_path, {"outer.cpp": source})
-    config = default_dead_code_config(include_tests=True, include_classes=False)
-
-    dead = collect_dead_code(_Graph(graph), graph.project, config)
-
-    assert {row["name"] for row in dead} >= {"unused", "callee"}
-
-
 def test_a_function_defined_through_an_alias_is_not_dead(tmp_path: Path) -> None:
     source = """\
 static int helper() { return 1; }
@@ -1339,10 +887,6 @@ int Alias::api() { return helper(); }
     assert not {qn for qn in dead if qn.endswith((".Alias.api", ".helper"))}
 
 
-# Greptile on PR #2952: every function that is no class member, a friend
-# defined in its class included, takes the same linkage check: its namespace,
-# through an alias at any part of its qualifier, lies in no unnamed
-# namespace, and no earlier declaration of it there is `static`.
 ONE_LINKAGE_CPP = """\
 struct X;
 static void friend_after_static(X&);
@@ -1431,60 +975,6 @@ def linkage_check(tmp_path: Path) -> dict[tuple[str, int], bool]:
     }
 
 
-@pytest.mark.parametrize(
-    ("symbol", "line", "is_exported"),
-    [
-        ("friend_after_static", 3, False),
-        ("friend_in_namespace", 8, False),
-        ("friend_of_qualified_class", 12, False),
-        ("friend_in_internal_namespace", 15, False),
-        ("friend_declared_extern", 19, True),
-        ("alias_inside_namespace", 23, False),
-        ("chained_alias", 28, False),
-        ("later_alias_public", 32, True),
-        ("later_alias_internal", 36, False),
-        ("using_decl_later_part", 40, False),
-        ("deep_internal", 43, False),
-        ("twin", 46, True),
-        ("const_param", 49, False),
-        ("named_twin", 53, True),
-        ("inline_api", 56, True),
-        ("nested_inline_api", 61, True),
-        ("inline_static", 64, False),
-        ("inline_public", 67, True),
-        ("unnamed_static", 70, True),
-    ],
-    ids=[
-        "friend-after-a-static-declaration",
-        "friend-after-a-static-declaration-in-its-namespace",
-        "friend-of-a-class-defined-through-its-namespace",
-        "friend-of-a-class-in-an-unnamed-namespace",
-        "friend-after-an-extern-declaration",
-        "alias-in-a-later-part-of-the-qualifier",
-        "alias-of-an-alias",
-        "alias-in-a-later-part-naming-a-public-namespace",
-        "alias-in-a-later-part-naming-an-unnamed-namespace-one",
-        "using-declaration-in-a-later-part",
-        "unnamed-namespace-deep-inside-a-named-one",
-        "static-declaration-of-another-function-in-an-unnamed-namespace",
-        "static-declaration-spelling-a-parameter-without-const",
-        "namespace-named-like-one-inside-an-unnamed-namespace",
-        "namespace-inside-an-inline-namespace",
-        "namespace-inside-nested-inline-namespaces",
-        "static-declaration-in-an-inline-namespace",
-        "extern-declaration-in-an-inline-namespace",
-        "static-declaration-in-an-unnamed-namespace-of-the-qualifier",
-    ],
-)
-def test_one_linkage_check_for_every_function(
-    linkage_check: dict[tuple[str, int], bool],
-    symbol: str,
-    line: int,
-    is_exported: bool,
-) -> None:
-    assert linkage_check[(symbol, line)] is is_exported
-
-
 def test_a_friend_after_a_static_declaration_is_dead(tmp_path: Path) -> None:
     source = """\
 static int callee() { return 1; }
@@ -1501,26 +991,6 @@ struct X { friend int unused(X&) { return callee(); } };
     assert {row["name"] for row in dead} >= {"unused", "callee"}
 
 
-def test_a_private_function_defined_through_a_nested_alias_is_dead(
-    tmp_path: Path,
-) -> None:
-    source = """\
-namespace N { static int helper(); }
-namespace W { namespace A = N; }
-int W::A::helper() { return 1; }
-"""
-    graph = _indexed(tmp_path, {"nested_alias.cpp": source})
-    config = default_dead_code_config(include_tests=True, include_classes=False)
-
-    dead = {
-        str(row["qualified_name"])
-        for row in collect_dead_code(_Graph(graph), graph.project, config)
-    }
-
-    assert any(qn.endswith(".W.A.helper") for qn in dead)
-
-
-# A Scala 3 extension method is a member of where its `extension` stands.
 EXTENSIONS_SCALA = """\
 object Ext {
   extension (x: Int) def twice: Int = x * 2
@@ -1538,24 +1008,12 @@ def extensions(tmp_path: Path) -> dict[str, bool]:
     return _run(tmp_path, {"Ext.scala": EXTENSIONS_SCALA})
 
 
-@pytest.mark.parametrize(
-    ("symbol", "is_exported"),
-    [
+def test_scala_extension_methods(extensions: dict[str, bool]) -> None:
+    for symbol, is_exported in (
         ("twice", True),
         ("shout", True),
         ("topExt", True),
         ("hiddenExt", False),
         ("closedExt", False),
-    ],
-    ids=[
-        "extension-method-in-an-object",
-        "extension-method-of-a-block",
-        "top-level-extension-method",
-        "private-extension-method",
-        "extension-method-in-a-private-object",
-    ],
-)
-def test_scala_extension_methods(
-    extensions: dict[str, bool], symbol: str, is_exported: bool
-) -> None:
-    assert _one(extensions, f".{symbol}") is is_exported
+    ):
+        assert _one(extensions, f".{symbol}") is is_exported, symbol

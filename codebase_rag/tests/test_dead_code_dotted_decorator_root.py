@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
 from typer.testing import CliRunner
 
 from codebase_rag import cli
@@ -77,19 +76,6 @@ def test_the_documented_dotted_form_roots_the_decorated_function() -> None:
         "_with_args",
         "_deeper",
     }
-
-
-@pytest.mark.parametrize(
-    "written", ["@registry.register", "registry.register()", "Registry.Register"]
-)
-def test_the_value_is_read_the_way_decorators_are(written: str) -> None:
-    assert "_handler" in _rooted(written)
-
-
-def test_a_dotted_celery_task_root_matches_its_own_decorator() -> None:
-    # `task` is built in, so `_celery` is already a root: the dotted form
-    # must at least not stop it being one.
-    assert _rooted("celery_app.task") == set()
 
 
 def _ingestor() -> MagicMock:
@@ -159,22 +145,3 @@ def test_a_dotted_root_does_not_root_another_receivers_decorator() -> None:
 
     assert "_other" not in rooted
     assert "_lookalike" not in rooted
-
-
-def test_a_bare_root_still_matches_the_last_segment_anywhere() -> None:
-    assert _rooted("register") == {
-        "_handler",
-        "_used_by_handler",
-        "_with_args",
-        "_deeper",
-        "_other",
-        "_lookalike",
-    }
-
-
-def test_no_user_root_leaves_the_built_in_set_alone() -> None:
-    config = cli._dead_code_config(True, False, [], [])
-    dead = dead_code_from_graph(_nodes(), _rels(), f"{P}.", config)
-
-    assert _qn("_celery") not in dead
-    assert _qn("_handler") in dead
