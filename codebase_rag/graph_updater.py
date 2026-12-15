@@ -2546,6 +2546,7 @@ class GraphUpdater:
         check_applies: bool = False,
         files: list[Path] | None = None,
         start_log: str | None = None,
+        fail_log: str | None = None,
     ) -> None:
         call_sites.clear()
         external_sites.clear()
@@ -2561,11 +2562,19 @@ class GraphUpdater:
             return
         if start_log is not None:
             logger.info(start_log)
-        facts = (
-            frontend.run(self.repo_path, files)
-            if files is not None
-            else frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
-        )
+        try:
+            facts = (
+                frontend.run(self.repo_path, files)
+                if files is not None
+                else frontend.run(
+                    self.repo_path, (), rescued_files=self._rescued_files()
+                )
+            )
+        except Exception as error:
+            if fail_log is None:
+                raise
+            logger.warning(fail_log, error=error)
+            return
         call_sites.update(facts.resolved_call_sites)
         external_sites.update(facts.external_sites)
         logger.info(
@@ -2574,7 +2583,8 @@ class GraphUpdater:
 
     def _run_java_frontend(self) -> None:
         dp = self.factory.definition_processor
-        self._run_call_sites_frontend(
+        GraphUpdater._run_call_sites_frontend(
+            self,
             cs.SupportedLanguage.JAVA,
             off=settings.JAVA_FRONTEND == cs.JavaFrontend.HEURISTIC,
             call_sites=dp.java_call_sites,
@@ -2589,7 +2599,8 @@ class GraphUpdater:
         files = [
             fp for fp, lang in self._parsed_files if lang == cs.SupportedLanguage.PYTHON
         ]
-        self._run_call_sites_frontend(
+        GraphUpdater._run_call_sites_frontend(
+            self,
             cs.SupportedLanguage.PYTHON,
             off=settings.PYTHON_FRONTEND == cs.PythonFrontend.HEURISTIC,
             call_sites=dp.python_call_sites,
@@ -2598,6 +2609,7 @@ class GraphUpdater:
             facts_label="Jedi",
             files=files,
             start_log="Jedi Python frontend: resolving semantic call facts",
+            fail_log="Jedi Python frontend failed ({error}); using heuristics",
         )
 
     def _reset_go_semantic_facts(self) -> None:
@@ -3872,11 +3884,10 @@ class GraphUpdater:
             self.factory.definition_processor.function_locations,
         )
         if language in cs.JS_TS_LANGUAGES:
-            # A default import resolves through its module's recorded
-            # `export default`, which only Pass 2 records; an unchanged
-            # exporter has its definitions read back from the graph by now.
-            self.factory.definition_processor.record_esm_default_export(
-                entry[0], module_qn
+            dp = self.factory.definition_processor
+            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_commonjs_direct_export(
+                entry[0], module_qn, language, self.queries
             )
         return True
 

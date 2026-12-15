@@ -203,6 +203,42 @@ def test_python_type_checking_guards_on_reexports_and_definitions(
             f"import typing\n\nif not typing.TYPE_CHECKING:\n    {REEXPORT}",
             False,
         ),
+        # Issue #3675: a module's own `TYPE_CHECKING = True` runs the guarded
+        # branch; its own `= False`, and typing's flag under another name, do not.
+        ("own_true", f"TYPE_CHECKING = True\nif TYPE_CHECKING:\n    {REEXPORT}", False),
+        (
+            "own_false",
+            f"TYPE_CHECKING = False\nif TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        ("aliased", f"import typing as t\n\nif t.TYPE_CHECKING:\n    {REEXPORT}", True),
+        # Only the module's own namespace counts (CodeRabbit, PR #4019): a
+        # binding inside `try` does; one local to a def, class or lambda does not.
+        (
+            "own_true_try",
+            "try:\n    TYPE_CHECKING = True\nexcept Exception:\n    pass\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            False,
+        ),
+        (
+            "true_in_def",
+            "from typing import TYPE_CHECKING\n\n\ndef _local():\n"
+            f"    TYPE_CHECKING = True\n\n\nif TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "true_in_class",
+            "from typing import TYPE_CHECKING\n\n\nclass _Local:\n"
+            f"    TYPE_CHECKING = True\n\n\nif TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "true_in_lambda",
+            "from typing import TYPE_CHECKING\n\n"
+            "_local = lambda: (TYPE_CHECKING := True)\n\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
     ]
     for tag, util_src, should_dangle in guard_cases:
         r = tmp_path / tag

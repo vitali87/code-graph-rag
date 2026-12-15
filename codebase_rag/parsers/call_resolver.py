@@ -63,6 +63,7 @@ from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
 from .utils import (
+    follow_reexports,
     module_qn_for_entity,
     safe_decode_text,
     strip_angle_type_arguments,
@@ -7045,6 +7046,25 @@ class CallResolver:
             target, method_name, language
         ):
             return result
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and (
+                followed := follow_reexports(
+                    method_qn,
+                    self.import_processor.import_mapping,
+                    self.function_registry,
+                    python_stars=self.import_processor.python_star_rules,
+                )
+            )
+            != method_qn
+            and followed in self.function_registry
+        ):
+            logger.debug(
+                "Import-resolved static call: {call_name} -> {method_qn}",
+                call_name=call_name,
+                method_qn=followed,
+            )
+            return self.function_registry[followed], followed
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(

@@ -188,10 +188,6 @@ def _child_env(
     the import path: the run starts `scripts.handoff` from a scratch
     directory, so that no `.env` of the caller's applies."""
     env = _index_env(home, seed, index_engine)
-    if seed is None:
-        # The interpreter's own seed, not one left in the shell: that could
-        # be a later run's, and the two runs would hash alike.
-        env.pop(cs.REFERENCE_SEED_ENV, None)
     if go_types:
         env[cs.SETTING_GO_FRONTEND] = cs.GoFrontend.GOTYPES
     paths = [str(PROJECT_ROOT), *filter(None, [env.get(PYTHONPATH_ENV)])]

@@ -42,11 +42,11 @@ def _is_test_dir(segment: str, at_root: bool) -> bool:
 
 def _is_test_file(file_name: str) -> bool:
     # Only the parts between the stem and the extension qualify it
-    # (foo.test.ts); the extension itself never does.
+    # (foo.test.ts); the extension itself never does. With no extension the
+    # only dot part is the qualifier (foo.test), so it must be judged too.
     stem, *suffixes = file_name.split(cs.SEPARATOR_DOT)
-    return _is_test_name(stem) or any(
-        _is_test_qualifier(part) for part in suffixes[:-1]
-    )
+    qualifiers = suffixes if len(suffixes) == 1 else suffixes[:-1]
+    return _is_test_name(stem) or any(_is_test_qualifier(part) for part in qualifiers)
 
 
 def _is_test_qualifier(part: str) -> bool:

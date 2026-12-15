@@ -117,6 +117,10 @@ def test_established_issue_and_case_insensitive_test_layouts() -> None:
         "Test/helpers.js",
         "pkg/Foo_Test.cpp",
         "/spec/models/user_spec.rb",
+        "foo.test",
+        "foo.spec",
+        "src/foo.test",
+        "src/user.spec",
     ):
         assert matches_test_path(path), path
 

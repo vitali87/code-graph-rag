@@ -25,6 +25,7 @@ from .utils import get_js_ts_language_obj
 if TYPE_CHECKING:
     from ...services import IngestorProtocol
     from ...types_defs import (
+        FunctionLocation,
         FunctionLocations,
         FunctionRegistryTrieProtocol,
         LanguageQueries,
@@ -397,6 +398,20 @@ class JsTsModuleSystemMixin:
         # a name collision or refused registration can never point the edge
         # or the alias map at an unrelated namesake.
         pending: list[tuple[ASTNode, bool]] = []
+        for export_function in self._direct_module_export_values(
+            root_node, language_obj
+        ):
+            entry = self._pending_direct_export_entry(
+                export_function, module_qn, language
+            )
+            if entry is not None:
+                pending.append(entry)
+        return pending
+
+    def _direct_module_export_values(
+        self, root_node: ASTNode, language_obj: Language
+    ) -> list[ASTNode]:
+        # The values `module.exports = ...` assigns at module load, in source order.
         try:
             cursor = QueryCursor(
                 get_cached_query(
@@ -407,7 +422,8 @@ class JsTsModuleSystemMixin:
             captures = sorted_captures(cursor, root_node)
         except Exception as e:
             logger.debug(ls.JS_COMMONJS_EXPORTS_QUERY_FAILED, error=e)
-            return pending
+            return []
+        values: list[ASTNode] = []
         for module_obj, exports_prop, export_function in zip(
             captures.get(cs.CAPTURE_MODULE_OBJ, []),
             captures.get(cs.CAPTURE_EXPORTS_PROP, []),
@@ -418,15 +434,9 @@ class JsTsModuleSystemMixin:
             if safe_decode_text(exports_prop) != cs.JS_EXPORTS_KEYWORD:
                 continue
             if self._is_export_inside_function(export_function):
-                # Assigned when the enclosing function runs, not at module
-                # load: neither a load-time call nor the module's export.
                 continue
-            entry = self._pending_direct_export_entry(
-                export_function, module_qn, language
-            )
-            if entry is not None:
-                pending.append(entry)
-        return pending
+            values.append(export_function)
+        return values
 
     def _pending_direct_export_entry(
         self,
@@ -465,6 +475,14 @@ class JsTsModuleSystemMixin:
         )
         return export_function, False
 
+    def _registered_span(
+        self, module_qn: str, node: ASTNode
+    ) -> FunctionLocation | None:
+        loc = self.function_locations.get(function_span_key(module_qn, node))
+        if loc is None or loc.qualified_name not in self.function_registry:
+            return None
+        return loc
+
     def _finalise_direct_module_exports(
         self, module_qn: str, pending: list[tuple[ASTNode, bool]]
     ) -> None:
@@ -472,11 +490,8 @@ class JsTsModuleSystemMixin:
         # minted qn is now in the span registry. An unregistered span means
         # the node was refused everywhere; emit nothing rather than guess.
         for node, invoked in pending:
-            loc = self.function_locations.get(function_span_key(module_qn, node))
-            if loc is None or loc.qualified_name not in self.function_registry:
-                # No claim, or a STALE claim from before a watch-mode removal
-                # purged the registry: writing anything would resurrect a
-                # sparse node for a function that no longer exists.
+            loc = self._registered_span(module_qn, node)
+            if loc is None:
                 continue
             if invoked:
                 self.ingestor.ensure_relationship_batch(
@@ -485,10 +500,6 @@ class JsTsModuleSystemMixin:
                     (loc.label, cs.KEY_QUALIFIED_NAME, loc.qualified_name),
                 )
             else:
-                # The module's one export: aliases calling the whole-module
-                # require resolve to it, and it is exported by definition
-                # (the named form's earlier registration may have recorded
-                # is_exported False; the merge fixes it up).
                 self.ingestor.ensure_node_batch(
                     loc.label,
                     {
@@ -496,6 +507,26 @@ class JsTsModuleSystemMixin:
                         cs.KEY_IS_EXPORTED: True,
                     },
                 )
+                self.import_processor.commonjs_direct_exports[module_qn] = (
+                    loc.qualified_name
+                )
+
+    def record_commonjs_direct_export(
+        self,
+        root_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+    ) -> None:
+        """Remember an unchanged module's `module.exports = function ...` on sync."""
+        language_obj = get_js_ts_language_obj(language, queries)
+        if not language_obj:
+            return
+        for value in self._direct_module_export_values(root_node, language_obj):
+            if value.type == cs.TS_CALL_EXPRESSION:
+                continue
+            loc = self._registered_span(module_qn, value)
+            if loc is not None:
                 self.import_processor.commonjs_direct_exports[module_qn] = (
                     loc.qualified_name
                 )

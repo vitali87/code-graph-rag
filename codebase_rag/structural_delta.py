@@ -52,6 +52,8 @@ from .unresolved_references import (
     _py_literal_str_sequence,
     _py_pattern_capture,
     _py_type_checking_branches,
+    _type_checking_flag,
+    _TypeCheckingFlag,
 )
 from .unresolved_references import (
     unresolved_references as _unresolved_references,
@@ -1637,7 +1639,9 @@ def _dunder_all_write(node: ast.AST) -> tuple[bool, frozenset[str] | None]:
     return False, None
 
 
-def _names_bound_by(node: ast.AST, pending: list[ast.AST]) -> Iterator[str]:
+def _names_bound_by(
+    node: ast.AST, pending: list[ast.AST], flag: _TypeCheckingFlag
+) -> Iterator[str]:
     """The names one top-level statement binds, other than by `from` import.
 
     The statement lists nested in it (an `if` body, a `try` handler) are
@@ -1646,7 +1650,7 @@ def _names_bound_by(node: ast.AST, pending: list[ast.AST]) -> Iterator[str]:
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
         yield from _definition_bindings(node)
         return
-    if (branches := _py_type_checking_branches(node)) is not None:
+    if (branches := _py_type_checking_branches(node, flag)) is not None:
         # One branch runs for type checkers only; the other runs instead.
         pending.extend(branches[1])
         return
@@ -1696,15 +1700,16 @@ def _python_top_level_names(text: str) -> _SourceNames | None:
     inert: set[str] = set()
     live: set[str] = set()
     typing_only: list[tuple[int, int]] = []
+    flag = _type_checking_flag(tree)
     pending: list[ast.AST] = list(tree.body)
     while pending:
         node = pending.pop()
         if isinstance(node, ast.ImportFrom):
             imported.update(alias.asname or alias.name for alias in node.names)
             continue
-        if (span := _typing_only_span(node)) is not None:
+        if (span := _typing_only_span(node, flag)) is not None:
             typing_only.append(span)
-        bound = set(_names_bound_by(node, pending))
+        bound = set(_names_bound_by(node, pending, flag))
         assigned_inert = _inert_targets(node)
         own.update(bound)
         inert.update(assigned_inert)
@@ -1720,9 +1725,9 @@ def _python_top_level_names(text: str) -> _SourceNames | None:
     )
 
 
-def _typing_only_span(node: ast.AST) -> tuple[int, int] | None:
+def _typing_only_span(node: ast.AST, flag: _TypeCheckingFlag) -> tuple[int, int] | None:
     """The (first, last) lines of the branch of a guard that never runs."""
-    branches = _py_type_checking_branches(node)
+    branches = _py_type_checking_branches(node, flag)
     if branches is None or not branches[0]:
         return None
     first, last = branches[0][0], branches[0][-1]

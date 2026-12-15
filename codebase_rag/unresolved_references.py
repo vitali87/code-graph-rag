@@ -817,24 +817,99 @@ def _suggest(name: str, candidates: Iterable[str]) -> str | None:
 # --- Python AST scope & name helpers ------------------------------------------
 
 
-def _py_is_type_checking(test: ast.expr) -> bool:
+_PY_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
+
+
+class _TypeCheckingFlag(NamedTuple):
+    """How a module binds the names a `TYPE_CHECKING` guard reads (issue #3675)."""
+
+    bare_is_typing: bool
+    typing_modules: frozenset[str]
+
+
+def _module_scope_nodes(tree: ast.Module) -> Iterator[ast.AST]:
+    """Yield nodes binding names in module scope (skipping def/class/lambda bodies)."""
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _is_false_literal(value: ast.expr | None) -> bool:
+    return isinstance(value, ast.Constant) and value.value is False
+
+
+def _type_checking_flag(tree: ast.Module) -> _TypeCheckingFlag:
+    """Resolve what a module's `TYPE_CHECKING` guards read (issue #3675)."""
+    bare_is_typing = True
+    typing_modules = set(_PY_TYPING_MODULES)
+    for node in _module_scope_nodes(tree):
+        match node:
+            case ast.Import(names=names):
+                for alias in names:
+                    if alias.name in _PY_TYPING_MODULES and alias.asname:
+                        typing_modules.add(alias.asname)
+                    if alias.asname == cs.PY_TYPE_CHECKING:
+                        bare_is_typing = False
+            case ast.ImportFrom(module=module, names=names):
+                for alias in names:
+                    if (alias.asname or alias.name) != cs.PY_TYPE_CHECKING:
+                        continue
+                    if (
+                        module not in _PY_TYPING_MODULES
+                        or alias.name != cs.PY_TYPE_CHECKING
+                    ):
+                        bare_is_typing = False
+            case ast.Assign(targets=targets, value=value):
+                if any(
+                    isinstance(t, ast.Name) and t.id == cs.PY_TYPE_CHECKING
+                    for t in targets
+                ) and not _is_false_literal(value):
+                    bare_is_typing = False
+            case ast.AnnAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING), value=value):
+                if not _is_false_literal(value):
+                    bare_is_typing = False
+            case (
+                ast.AugAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING))
+                | ast.NamedExpr(target=ast.Name(id=cs.PY_TYPE_CHECKING))
+            ):
+                bare_is_typing = False
+    return _TypeCheckingFlag(bare_is_typing, frozenset(typing_modules))
+
+
+def _py_is_type_checking(test: ast.expr, flag: _TypeCheckingFlag | None = None) -> bool:
+    if flag is None:
+        match test:
+            case (
+                ast.Name(id=cs.PY_TYPE_CHECKING)
+                | ast.Attribute(attr=cs.PY_TYPE_CHECKING)
+            ):
+                return True
+        return False
     match test:
-        case ast.Name(id=cs.PY_TYPE_CHECKING) | ast.Attribute(attr=cs.PY_TYPE_CHECKING):
-            return True
+        case ast.Name(id=cs.PY_TYPE_CHECKING):
+            return flag.bare_is_typing
+        case ast.Attribute(value=ast.Name(id=head), attr=cs.PY_TYPE_CHECKING):
+            return head in flag.typing_modules
     return False
 
 
 def _py_type_checking_branches(
     node: ast.AST,
+    flag: _TypeCheckingFlag | None = None,
 ) -> tuple[list[ast.stmt], list[ast.stmt]] | None:
     """Return `(typing_only_branch, runtime_branch)` of a `TYPE_CHECKING` guard, or None."""
     if not isinstance(node, ast.If):
         return None
-    if _py_is_type_checking(node.test):
+    if _py_is_type_checking(node.test, flag):
         return node.body, node.orelse
     match node.test:
         case ast.UnaryOp(op=ast.Not(), operand=operand) if _py_is_type_checking(
-            operand
+            operand, flag
         ):
             return node.orelse, node.body
     return None
