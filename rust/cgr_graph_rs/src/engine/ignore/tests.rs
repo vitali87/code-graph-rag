@@ -558,3 +558,40 @@ fn git_s_output_is_read_as_python_reads_it() {
         assert_eq!(tracked::python_text(bytes), text, "{bytes:?}");
     }
 }
+
+#[test]
+fn oversized_ignore_files_are_skipped() {
+    let oversized = vec![b'a'; 1024 * 1024 + 16];
+    let root = ignore_root("oversized", &oversized, b"kept/\n");
+
+    let found = load_ignore_patterns(&root);
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(found.exclude, set(&["kept/"]));
+    assert!(found.unreadable.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_ignore_files_are_skipped() {
+    let root = ignore_root("symlink", b"", b"");
+    let outside = root.with_file_name(format!(
+        "{}-outside",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir_all(&outside).unwrap();
+    let secret = outside.join("secret.txt");
+    std::fs::write(&secret, b"leaked/\n").unwrap();
+    let _ = std::fs::remove_file(root.join(CGRIGNORE_FILENAME));
+    let _ = std::fs::remove_file(root.join(GITIGNORE_FILENAME));
+    std::os::unix::fs::symlink(&secret, root.join(CGRIGNORE_FILENAME)).unwrap();
+    std::os::unix::fs::symlink(&secret, root.join(GITIGNORE_FILENAME)).unwrap();
+
+    let found = load_ignore_patterns(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+
+    assert!(found.exclude.is_empty());
+    assert!(found.unignore.is_empty());
+    assert!(found.unreadable.is_empty());
+}

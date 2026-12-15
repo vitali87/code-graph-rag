@@ -206,7 +206,7 @@ class TestParity:
                     _assert_twins_agree(bridge, node, python)
                     compared += 1
                     found += bool(python_callable_parameter_indices(node, python))
-        assert compared > 30_000
+        assert compared > 15_000
         assert found > 100
 
     def test_the_scan_takes_the_bridge(

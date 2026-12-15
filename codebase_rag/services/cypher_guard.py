@@ -30,7 +30,20 @@ _PLAN_OPERATOR = re.compile(cs.CYPHER_PLAN_OPERATOR_PATTERN)
 _PLAN_PROCEDURE = re.compile(cs.CYPHER_PLAN_PROCEDURE_PATTERN)
 
 
-def mask_literals_and_comments(query: str, *, unquote_identifiers: bool = True) -> str:
+def _preserve_span(query: str, start: int, end: int) -> str:
+    width = end - start
+    head = query[start]
+    if head in cs.CYPHER_STRING_QUOTES or head == _BACKTICK:
+        return head + " " * (width - 2) + head
+    return " " * width
+
+
+def mask_literals_and_comments(
+    query: str,
+    *,
+    unquote_identifiers: bool = True,
+    preserve_length: bool = False,
+) -> str:
     """Blank string literals, drop comments and unquote backtick identifiers.
 
     The result is for inspection only, never for execution. A literal
@@ -45,6 +58,9 @@ def mask_literals_and_comments(query: str, *, unquote_identifiers: bool = True) 
     placeholder instead, for a check that reads the query's structure: a
     name holding `]` or `*` would otherwise read as syntax, so
     ``-[`r]x`*]->`` would hide its range and ``-[`*`]->`` invent one.
+
+    With `preserve_length` on, every masked span keeps its exact character
+    length so regex offsets into the masked string map 1-to-1 to `query`.
     """
     out: list[str] = []
     i = 0
@@ -53,6 +69,8 @@ def mask_literals_and_comments(query: str, *, unquote_identifiers: bool = True) 
         if end == -1:
             out.append(query[i:])
             break
+        if preserve_length and end > i + 1:
+            masked = _preserve_span(query, i, end)
         out.append(masked)
         i = end
     return "".join(out)

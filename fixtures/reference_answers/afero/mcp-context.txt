@@ -4,6 +4,8 @@ isError: false
 {
   "target": "afero.ioutil.ReadFile",
   "resolved": "afero.ioutil.ReadFile",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1465,
   "pieces": [
@@ -175,5 +177,7 @@ isError: false
     "afero.sftpfs.sftp.Fs.Open (direct callee: its signature)"
   ],
   "omitted_count": 25,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }

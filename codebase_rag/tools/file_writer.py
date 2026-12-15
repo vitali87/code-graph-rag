@@ -22,14 +22,7 @@ class FileWriter:
         self.project_root = Path(project_root).resolve()
         logger.info(ls.FILE_WRITER_INIT.format(root=self.project_root))
 
-    async def create_file(self, file_path: str, content: str) -> FileCreationResult:
-        logger.info(ls.FILE_WRITER_CREATE.format(path=file_path))
-        return await self._create_validated(file_path, content)
-
-    @validate_project_path(FileCreationResult, path_arg_name="file_path")
-    async def _create_validated(
-        self, file_path: Path, content: str
-    ) -> FileCreationResult:
+    def _write_validated(self, file_path: Path, content: str) -> FileCreationResult:
         if is_git_internal(file_path, self.project_root):
             err_msg = te.GIT_INTERNAL_WRITE_REFUSED.format(path=file_path)
             logger.warning(err_msg)
@@ -45,6 +38,28 @@ class FileWriter:
             err_msg = te.FILE_WRITER_CREATE.format(path=file_path, error=e)
             logger.error(err_msg)
             return FileCreationResult(file_path=str(file_path), error_message=err_msg)
+
+    def create_file_sync(self, file_path: str, content: str) -> FileCreationResult:
+        logger.info(ls.FILE_WRITER_CREATE.format(path=file_path))
+        try:
+            full_path = (self.project_root / file_path).resolve()
+            full_path.relative_to(self.project_root)
+        except (ValueError, RuntimeError):
+            return FileCreationResult(
+                file_path=file_path,
+                error_message=ls.FILE_OUTSIDE_ROOT.format(action="access"),
+            )
+        return self._write_validated(full_path, content)
+
+    async def create_file(self, file_path: str, content: str) -> FileCreationResult:
+        logger.info(ls.FILE_WRITER_CREATE.format(path=file_path))
+        return await self._create_validated(file_path, content)
+
+    @validate_project_path(FileCreationResult, path_arg_name="file_path")
+    async def _create_validated(
+        self, file_path: Path, content: str
+    ) -> FileCreationResult:
+        return self._write_validated(file_path, content)
 
 
 def create_file_writer_tool(

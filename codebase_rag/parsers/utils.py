@@ -68,6 +68,13 @@ def _member_name_start_point(node: Node) -> tuple[int, int]:
     rehydrate both the span key and Go's name-token alias, whose name can
     sit on a later line than the declaration start)."""
     name_node = node.child_by_field_name(cs.FIELD_NAME)
+    if name_node is not None:
+        if name_node.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            name_node = (
+                name_node.child_by_field_name(cs.TS_LUA_FIELD_METHOD) or name_node
+            )
+        elif name_node.type == cs.TS_DOT_INDEX_EXPRESSION:
+            name_node = name_node.child_by_field_name(cs.FIELD_FIELD) or name_node
     anchor = name_node if name_node is not None else node
     return anchor.start_point[0] + 1, anchor.start_point[1]
 
@@ -2059,6 +2066,26 @@ def _language_method_props(
     return {}
 
 
+def _mark_registered_method(
+    function_registry: FunctionRegistryTrieProtocol,
+    method_qn: str,
+    method_node: ASTNode,
+    language: cs.SupportedLanguage,
+    decorators: list[str],
+    modifiers: list[str],
+    is_property: bool,
+) -> None:
+    if is_property:
+        function_registry.mark_property(method_qn)
+    if language in cs.JS_TS_LANGUAGES:
+        if cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
+            function_registry.mark_setter(method_qn)
+        if cs.TS_STATIC in modifiers:
+            function_registry.mark_static(method_qn)
+    if _is_abstract_member(decorators, method_node, language):
+        function_registry.mark_abstract(method_qn)
+
+
 def ingest_method(
     method_node: ASTNode,
     container_qn: str,
@@ -2204,10 +2231,15 @@ def ingest_method(
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
-    if is_property:
-        function_registry.mark_property(method_qn)
-    if _is_abstract_member(decorators, method_node, language):
-        function_registry.mark_abstract(method_qn)
+    _mark_registered_method(
+        function_registry,
+        method_qn,
+        method_node,
+        language,
+        decorators,
+        modifiers,
+        is_property,
+    )
     function_registry.mark_callable_params(
         method_qn, callable_parameter_indices(method_node, language)
     )

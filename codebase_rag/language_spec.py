@@ -1074,6 +1074,15 @@ def get_language_for_extension(file_extension: str) -> cs.SupportedLanguage | No
     return None
 
 
+def get_indexed_language(file_extension: str) -> cs.SupportedLanguage | None:
+    """The language a file of `file_extension` is indexed as: its grammar's,
+    or Python for a notebook, which maps to no grammar but whose cells are
+    parsed as Python (issue #2480) and registered as Python's."""
+    if file_extension == cs.EXT_IPYNB:
+        return cs.SupportedLanguage.PYTHON
+    return get_language_for_extension(file_extension)
+
+
 def language_family(language: cs.SupportedLanguage) -> LanguageFamily:
     """The group of languages `language` shares definitions and modules with."""
     for family in cs.LANGUAGE_FAMILIES:

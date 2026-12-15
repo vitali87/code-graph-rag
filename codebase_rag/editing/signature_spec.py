@@ -139,7 +139,7 @@ class SignatureDialect(NamedTuple):
 
     find_definition: Callable[[Node, str, int, int], Node | None]
     params_of: Callable[[Node, bytes, str], list[ParamSpec]]
-    take_receiver: Callable[[str, object, list[ParamSpec], Node, bytes], str | None]
+    take_receiver: Callable[[str, str, list[ParamSpec], Node, bytes], str | None]
     parse_new_param: Callable[[str, Mapping[str, ParamSpec]], ParamSpec]
     check_literal: Callable[[ParamSpec, str], None]
     refuse_body_conflicts: Callable[
@@ -164,6 +164,12 @@ class SignatureDialect(NamedTuple):
     # Python refuses a required parameter after a defaulted one; JavaScript
     # allows it, and a site that leaves such a parameter out stays unmapped.
     defaults_last: bool = True
+    # Locate the parameter-list node inside a definition when the grammar nests
+    # it under a declarator (C/C++) rather than directly on `parameters`.
+    params_node: Callable[[Node], Node | None] | None = None
+    # Compute the method's post-edit qualified name when the graph encodes
+    # parameter types in the QN (Java, C#); None means the QN is unchanged.
+    new_qn: Callable[[_Header, str], str] | None = None
 
 
 # --- the mapping ------------------------------------------------------------------

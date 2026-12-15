@@ -25,6 +25,11 @@
 //! The scanner keeps a stack of its own rather than recursing, so no
 //! document can exhaust the thread's stack.
 //!
+//! `object_members` reads a state file's top-level members; `document`
+//! decodes a whole document, every container kept, for the Go type
+//! checker's payload (`engine::go::gotypes`), with an int kept as its
+//! digits so `int()` of it is exact.
+//!
 //! **Writing** produces `json.dump`'s text: `ensure_ascii` strings
 //! (`crate::json_text`), `float.__repr__` numbers, and the hash cache's
 //! `indent=2` layout.
@@ -52,6 +57,22 @@ pub enum Value {
     Bool(bool),
     /// `null`, an array or an object.
     Other,
+}
+
+/// A whole document's value, as `json.loads` decodes it (`document`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Node {
+    Null,
+    Bool(bool),
+    /// An int as its token: an optional `-` and digits, at most
+    /// `INT_MAX_STR_DIGITS` of them, so `int()` reads it exactly.
+    Int(String),
+    Float(f64),
+    Str(Text),
+    Array(Vec<Node>),
+    /// The members in document order, duplicates included: a `dict` keeps
+    /// the first place and the last value.
+    Object(Vec<(Text, Node)>),
 }
 
 /// Why a document is refused, and where.
@@ -100,6 +121,52 @@ pub fn object_members(text: &str) -> Result<Option<Vec<(Text, Value)>>, Error> {
         return Err(scanner.error(EXTRA_DATA));
     }
     Ok(members)
+}
+
+/// The value `text` holds, every container kept, as `json.loads(text)`
+/// decodes it; refused where `json.loads` raises.
+pub fn document(text: &str) -> Result<Node, Error> {
+    let mut scanner = Scanner {
+        s: text.as_bytes(),
+        i: 0,
+    };
+    scanner.whitespace();
+    let node = scanner.tree()?;
+    scanner.whitespace();
+    if scanner.i != scanner.s.len() {
+        return Err(scanner.error(EXTRA_DATA));
+    }
+    Ok(node)
+}
+
+/// A container `Scanner::tree` has opened and not yet closed, with what it
+/// holds so far; an object's with the name of the member being read.
+enum Open {
+    Array(Vec<Node>),
+    Object(Vec<(Text, Node)>, Text),
+}
+
+impl Open {
+    fn closer(&self) -> u8 {
+        match self {
+            Open::Array(_) => b']',
+            Open::Object(..) => b'}',
+        }
+    }
+
+    fn push(&mut self, node: Node) {
+        match self {
+            Open::Array(items) => items.push(node),
+            Open::Object(members, name) => members.push((name.take(), node)),
+        }
+    }
+
+    fn into_node(self) -> Node {
+        match self {
+            Open::Array(items) => Node::Array(items),
+            Open::Object(members, _) => Node::Object(members),
+        }
+    }
 }
 
 struct Scanner<'a> {
@@ -239,6 +306,90 @@ impl Scanner<'_> {
         }
     }
 
+    /// The value at `self.i`, every container decoded, nested on a stack of
+    /// its own with `container`'s limit: the outermost container is the
+    /// first level.
+    fn tree(&mut self) -> Result<Node, Error> {
+        let mut open: Vec<Open> = Vec::new();
+        loop {
+            let mut node = match self.peek() {
+                Some(kind @ (b'{' | b'[')) => {
+                    if open.len() >= MAX_NESTING {
+                        return Err(self.error(TOO_DEEP));
+                    }
+                    self.i += 1;
+                    self.whitespace();
+                    if self.peek() == Some(closer(kind)) {
+                        self.i += 1;
+                        if kind == b'{' {
+                            Node::Object(Vec::new())
+                        } else {
+                            Node::Array(Vec::new())
+                        }
+                    } else {
+                        let container = if kind == b'{' {
+                            Open::Object(Vec::new(), self.member_name(true)?)
+                        } else {
+                            Open::Array(Vec::new())
+                        };
+                        open.push(container);
+                        continue;
+                    }
+                }
+                _ => self.scalar_node()?,
+            };
+            loop {
+                let Some(top) = open.last_mut() else {
+                    return Ok(node);
+                };
+                top.push(node);
+                self.whitespace();
+                match self.peek() {
+                    Some(c) if c == top.closer() => {
+                        self.i += 1;
+                        node = open.pop().map_or(Node::Null, Open::into_node);
+                    }
+                    Some(b',') => {
+                        self.i += 1;
+                        self.whitespace();
+                        if let Open::Object(_, name) = top {
+                            *name = self.member_name(true)?;
+                        }
+                        break;
+                    }
+                    _ => return Err(self.error(EXPECTING_COMMA)),
+                }
+            }
+        }
+    }
+
+    /// A scalar as `tree` keeps it: a number by its token, the rest as
+    /// `scalar` reads them.
+    fn scalar_node(&mut self) -> Result<Node, Error> {
+        let number = match self.peek() {
+            Some(b'-') => !self.s[self.i..].starts_with(b"-Infinity"),
+            Some(c) => c.is_ascii_digit(),
+            None => false,
+        };
+        if !number {
+            return Ok(match self.scalar(true)? {
+                Value::Str(text) => Node::Str(text),
+                Value::Bool(value) => Node::Bool(value),
+                Value::Float(value) => Node::Float(value),
+                // `null`; `scalar` reads no number here.
+                Value::Int(_) | Value::Other => Node::Null,
+            });
+        }
+        let (start, end, is_float) = self.number_token()?;
+        // Only ASCII bytes were taken, so this slices whole characters.
+        let token = std::str::from_utf8(&self.s[start..end]).unwrap_or_default();
+        Ok(if is_float {
+            Node::Float(token.parse().unwrap_or(f64::NAN))
+        } else {
+            Node::Int(token.to_owned())
+        })
+    }
+
     fn scalar(&mut self, keep: bool) -> Result<Value, Error> {
         let rest = &self.s[self.i..];
         let literal = |word: &[u8]| rest.starts_with(word);
@@ -260,6 +411,28 @@ impl Scanner<'_> {
     /// leading zero, then a fraction and an exponent, each read only when
     /// complete, so `1.` and `1e` end the number before the `.` or `e`.
     fn number(&mut self) -> Result<Value, Error> {
+        let (start, end, is_float) = self.number_token()?;
+        // Only ASCII bytes were taken, so this slices whole characters.
+        let token = std::str::from_utf8(&self.s[start..end]).unwrap_or_default();
+        if is_float {
+            return Ok(Value::Float(token.parse().unwrap_or(f64::NAN)));
+        }
+        // `float(int(token))`: rounded correctly, `-0` is 0, and a value
+        // no float holds overflows.
+        let as_float: f64 = token.parse().unwrap_or(f64::NAN);
+        Ok(Value::Int(if as_float.is_infinite() {
+            None
+        } else if as_float == 0.0 {
+            Some(0.0)
+        } else {
+            Some(as_float)
+        }))
+    }
+
+    /// Where the number at `self.i` starts and ends, and whether it is a
+    /// float, `self.i` moved past it; an int of more than
+    /// `INT_MAX_STR_DIGITS` digits is refused, as `int()` refuses it.
+    fn number_token(&mut self) -> Result<(usize, usize, bool), Error> {
         let s = self.s;
         let start = self.i;
         let mut i = start;
@@ -301,28 +474,14 @@ impl Scanner<'_> {
             }
         }
         self.i = i;
-        // Only ASCII bytes were taken, so this slices whole characters.
-        let token = std::str::from_utf8(&s[start..i]).unwrap_or_default();
-        if is_float {
-            return Ok(Value::Float(token.parse().unwrap_or(f64::NAN)));
-        }
-        let digits = token.strip_prefix('-').unwrap_or(token);
-        if digits.len() > INT_MAX_STR_DIGITS {
+        let digits = i - start - usize::from(s[start] == b'-');
+        if !is_float && digits > INT_MAX_STR_DIGITS {
             return Err(Error {
                 what: TOO_MANY_DIGITS,
                 at: start,
             });
         }
-        // `float(int(token))`: rounded correctly, `-0` is 0, and a value
-        // no float holds overflows.
-        let as_float: f64 = token.parse().unwrap_or(f64::NAN);
-        Ok(Value::Int(if as_float.is_infinite() {
-            None
-        } else if as_float == 0.0 {
-            Some(0.0)
-        } else {
-            Some(as_float)
-        }))
+        Ok((start, i, is_float))
     }
 
     /// `scanstring_unicode` in strict mode, from the opening quote.

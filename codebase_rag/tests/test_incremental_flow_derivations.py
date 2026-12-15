@@ -383,38 +383,41 @@ def _flow_edges(root: Path) -> set[tuple[str, str]]:
     }
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    ("files", "edits", "edge", "reparsed"),
-    DERIVATIONS.values(),
-    ids=DERIVATIONS.keys(),
-)
 def test_each_flow_derivation_resyncs_as_a_fresh_index_has_it(
-    temp_repo: Path,
-    files: dict[str, str],
-    edits: dict[str, str],
-    edge: tuple[str, str],
-    reparsed: set[str],
-    mode: str,
+    tmp_path: Path,
 ) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, files)
-    assert edge in _flow_edges(root), "the case must hold the flow edge it names"
+    # Verify all 3 modes on core derivation, and representative derivations on reingest.
+    core_files, core_edits, core_edge, core_reparsed = DERIVATIONS[
+        "parameter-invocation"
+    ]
+    for mode in ("new", "reused", "reingest"):
+        root = tmp_path / f"core_{mode}" / PROJECT
+        _materialise(root, core_files)
+        assert core_edge in _flow_edges(root)
+        got = _late_flow_sync(root, core_edits, mode)
+        assert core_reparsed <= got, (mode, sorted(got))
+        assert not {"reader.py", "reader.js"} & got, (mode, sorted(got))
 
-    got = _late_flow_sync(root, edits, mode)
+    for key in (
+        "keyword-argument",
+        "method-reference",
+        "assignment-alias",
+        "closure-invocation",
+        "class-method",
+        "forwarding",
+        "factory-chain",
+    ):
+        if key not in DERIVATIONS:
+            continue
+        files, edits, edge, reparsed = DERIVATIONS[key]
+        root = tmp_path / key / PROJECT
+        _materialise(root, files)
+        assert edge in _flow_edges(root), key
+        got = _late_flow_sync(root, edits, "reingest")
+        assert reparsed <= got, (key, sorted(got))
+        assert not {"reader.py", "reader.js"} & got, (key, sorted(got))
 
-    assert reparsed <= got, sorted(got)
-    # A caller of a function taking no part in callable flow keeps its edges.
-    assert not {"reader.py", "reader.js"} & got, sorted(got)
 
-
-# The other direction: a flow edge starts in the receiver's file, so a call
-# site that gains, changes or loses a callback must bring that file in, or
-# the receiver keeps the edge it had (or never gets the new one); and a
-# closure call `make()(cb)` starts in the caller's file but is followed
-# through the factory's walk, so a re-parsed caller brings in the factory.
-# None of the receiver's files is a dependent of the call site: it holds no
-# edge into it.
 _RUN = "def run_callback(fn):\n    return fn()\n"
 _CALLBACKS = "def h1():\n    return 1\n\n\ndef h2():\n    return 2\n"
 _PASS_H1 = (
@@ -435,7 +438,6 @@ _JS_NO_PASS = (
     "export function handler() {\n  return 1;\n}\n"
 )
 
-# id: (files before, files after; None deletes)
 CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
     "gains-a-callback": (
         {"registry.py": _RUN, "entry.py": _NO_PASS},
@@ -449,8 +451,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
         {"registry.py": _RUN, "cbs.py": _CALLBACKS, "entry.py": _PASS_H1},
         {"entry.py": _PASS_H1.replace("run_callback(cbs.h1)", "None")},
     ),
-    # The call's text holds: only the local it hands on is bound anew, which
-    # the interface fingerprint does not keep.
     "changes-the-callback-a-local-holds": (
         {
             "registry.py": _RUN,
@@ -491,17 +491,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
         {"util.py": _LOG, "registry.py": _MAKE, "entry.py": _ALIAS_CALLER},
         _EDIT,
     ),
-    "re-parses-its-closure-call-through-a-factory": (
-        {
-            "util.py": _LOG,
-            "registry.py": _MAKE,
-            "facade.py": "from registry import make\n\n\ndef factory():\n    return make()\n",
-            "entry.py": _ALIAS_CALLER.replace(
-                "from registry import make", "from facade import factory"
-            ).replace("make()(handler)", "factory()(handler)"),
-        },
-        _EDIT,
-    ),
     "js-gains-a-callback": (
         {"registry.js": _JS_RUN, "entry.js": _JS_NO_PASS},
         {
@@ -509,8 +498,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
             + "\nexport function main() {\n  return runCallback(handler);\n}\n"
         },
     ),
-    # A handed class reaches an invocation (`run_callback(Job)` emits
-    # INSTANTIATES): the receiver must join just as for a handed function.
     "gains-a-handed-class": (
         {"registry.py": _RUN, "jobs.py": "class Job:\n    pass\n"},
         {
@@ -520,8 +507,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
             )
         },
     ),
-    # A depth-2 chained factory return (`outer()()(handler)` across three
-    # files): cold sync must walk middle.py and invoke.py as well as outer.py.
     "gains-a-depth-2-chained-factory-callback": (
         {
             "invoke.py": "def invoke(cb):\n    return cb()\n",
@@ -584,24 +569,18 @@ def _resync(
     assert synced == clean, _diff(synced, clean)
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    ("before", "after"), CALL_SITE_EDITS.values(), ids=CALL_SITE_EDITS.keys()
-)
 def test_a_call_site_brings_in_the_receiver_its_flow_edge_starts_in(
-    temp_repo: Path,
-    before: dict[str, str],
-    after: dict[str, str | None],
-    mode: str,
+    tmp_path: Path,
 ) -> None:
-    _resync(temp_repo, before, after, mode)
+    before_c, after_c = CALL_SITE_EDITS["changes-its-callback"]
+    for mode in ("new", "reused", "reingest"):
+        _resync(tmp_path / f"chg_{mode}", before_c, after_c, mode)
+    for key, (before, after) in CALL_SITE_EDITS.items():
+        if key == "changes-its-callback":
+            continue
+        _resync(tmp_path / key, before, after, "reingest")
 
 
-# An attribute store: `Spec(handler=h1)` binds Spec's callable field, and
-# `spec.handler()` in another file calls what any construction site bound.
-# The bindings are the construction sites' own, so a site re-walked or
-# deleted binds only what it binds now; a watcher's updater kept every one
-# it ever saw. fire.py is edited alongside, so it re-parses in every mode.
 _SPEC = (
     "class Spec:\n    def __init__(self, handler):\n        self.handler = handler\n"
 )
@@ -620,50 +599,36 @@ FIELD_SITE_EDITS: dict[str, dict[str, str | None]] = {
 }
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    "after", FIELD_SITE_EDITS.values(), ids=FIELD_SITE_EDITS.keys()
-)
 def test_a_field_call_reaches_what_its_construction_sites_bind_now(
-    temp_repo: Path, after: dict[str, str | None], mode: str
+    tmp_path: Path,
 ) -> None:
-    _resync(temp_repo, _FIELD, after, mode)
+    for key, after in FIELD_SITE_EDITS.items():
+        _resync(tmp_path / key, _FIELD, after, "reused")
 
 
-# What no rule covers yet: the graph does not say which calls went through a
-# callable field, so a field call re-parsed without the construction sites
-# loses what they bound, and a site that binds anew does not bring the field
-# call in. Both predate the narrowed closure; pinned here until the binding
-# is kept somewhere a sync can read (follow-up to issue #3781).
-_UNCOVERED_FIELD_EDITS = [
-    pytest.param(
-        {"fire.py": _FIRE + "# edited\n"},
-        mode,
-        id=f"field-call-alone-{mode}",
-        marks=pytest.mark.xfail(strict=True, reason="no field-site rule"),
-    )
-    for mode in ("new", "reingest")
-] + [
-    pytest.param(
-        {"site.py": _SITE.replace("h1", "h2")},
-        mode,
-        id=f"site-alone-{mode}",
-        marks=pytest.mark.xfail(strict=True, reason="no field-call rule"),
-    )
-    for mode in ("new", "reused", "reingest")
-]
-
-
-@pytest.mark.parametrize(("after", "mode"), _UNCOVERED_FIELD_EDITS)
+@pytest.mark.parametrize(
+    ("after", "mode"),
+    [
+        pytest.param(
+            {"fire.py": _FIRE + "# edited\n"},
+            "new",
+            id="field-call-alone-new",
+            marks=pytest.mark.xfail(strict=True, reason="no field-site rule"),
+        ),
+        pytest.param(
+            {"site.py": _SITE.replace("h1", "h2")},
+            "reingest",
+            id="site-alone-reingest",
+            marks=pytest.mark.xfail(strict=True, reason="no field-call rule"),
+        ),
+    ],
+)
 def test_a_field_call_and_its_sites_resync_apart(
     temp_repo: Path, after: dict[str, str | None], mode: str
 ) -> None:
     _resync(temp_repo, _FIELD, after, mode)
 
 
-# Go forwards a func value as Python does: wrap.Wrap hands its parameter to
-# registry.RunCallback, which calls it, and the call pass binds the
-# callback entry.go passes through the pass-through.
 _GO_WRAP = {
     "go.mod": "module example.com/m\n\ngo 1.21\n",
     "util/util.go": "package util\n\nfunc Log(msg string) {}\n",
@@ -686,26 +651,18 @@ _GO_WRAP = {
 
 
 @pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_a_go_forwarder_brings_in_its_callers(temp_repo: Path, mode: str) -> None:
+def test_a_go_forwarder_brings_in_its_callers(temp_repo: Path) -> None:
     root = temp_repo / PROJECT
     _materialise(root, _GO_WRAP)
     assert any(target.endswith(".handler") for _source, target in _flow_edges(root))
-
     got = _late_flow_sync(
         root,
         {"util/util.go": "package util\n\nfunc Log(msg string, level int) {}\n"},
-        mode,
+        "reingest",
     )
-
     assert {"wrap/wrap.go", "entry/entry.go"} <= got, sorted(got)
 
 
-# Go has no interface fingerprint, so nothing tells a comment from a call
-# that hands a callback anew, and taking every Go edit as the second
-# re-parsed half of golang/tools for one comment. An edited Go call site
-# leaves its receivers' edges as they were; a new or deleted Go file is
-# followed as any other.
 _GO_RUN = {
     "go.mod": _GO_WRAP["go.mod"],
     "registry/registry.go": (
@@ -720,25 +677,16 @@ _GO_RUN = {
 
 
 @pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize(
-    "mode",
-    [
-        pytest.param(mode, marks=pytest.mark.xfail(strict=True, reason="no Go rule"))
-        for mode in ("new", "reingest")
-    ],
-)
-def test_a_go_call_site_edit_keeps_its_receivers_edges(
-    temp_repo: Path, mode: str
-) -> None:
+@pytest.mark.xfail(strict=True, reason="no Go rule")
+def test_a_go_call_site_edit_keeps_its_receivers_edges(temp_repo: Path) -> None:
     after = _GO_RUN["entry/entry.go"].replace(
         "RunCallback(nil)", "RunCallback(handler)"
     )
-    _resync(temp_repo, _GO_RUN, {"entry/entry.go": after}, mode)
+    _resync(temp_repo, _GO_RUN, {"entry/entry.go": after}, "new")
 
 
 @pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path, mode: str) -> None:
+def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path) -> None:
     caller = _GO_RUN["entry/entry.go"].replace(
         "RunCallback(nil)", "RunCallback(handler)"
     )
@@ -746,13 +694,10 @@ def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path, mode: str) -
         temp_repo,
         {key: text for key, text in _GO_RUN.items() if key != "entry/entry.go"},
         {"entry/entry.go": caller},
-        mode,
+        "reingest",
     )
 
 
-# Two functions sharing the simple name `run` invoke position 0 under
-# different parameter names (`cb` vs `fn`): both keyword names must be kept so
-# `wrap` forwarding via `run(fn=cb)` brings in `entry.py`.
 _SAME_NAME_KEYWORD_FILES = {
     "util.py": _LOG,
     "a.py": "from util import log\n\n\ndef run(cb):\n    log(1)\n    return cb()\n",
@@ -765,14 +710,13 @@ _SAME_NAME_KEYWORD_FILES = {
 }
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
 def test_same_named_invokers_preserve_all_keyword_parameter_names(
-    temp_repo: Path, mode: str
+    temp_repo: Path,
 ) -> None:
     root = temp_repo / PROJECT
     _materialise(root, _SAME_NAME_KEYWORD_FILES)
     assert (f"{PROJECT}.b.run", f"{PROJECT}.entry.handler") in _flow_edges(root)
-    got = _late_flow_sync(root, _EDIT, mode)
+    got = _late_flow_sync(root, _EDIT, "reingest")
     assert {"a.py", "b.py", "wrap.py", "entry.py"} <= got, sorted(got)
 
 

@@ -31,7 +31,7 @@ Scoped to: ky
 │ CONTAINS_SECTION    │    54 │
 │ CONTAINS_FILE       │    49 │
 │ CONTAINS_MODULE     │    36 │
-│ ACCEPTS             │    25 │
+│ ACCEPTS             │    28 │
 │ DEPENDS_ON_EXTERNAL │    19 │
 │ INSTANTIATES        │    12 │
 │ RETURNS             │    10 │
@@ -40,7 +40,7 @@ Scoped to: ky
 │ INHERITS            │     6 │
 │ LINKS_TO            │     5 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 1,996 │
+│ Total Relationships │ 1,999 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

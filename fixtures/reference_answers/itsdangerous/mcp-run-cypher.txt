@@ -1,0 +1,6 @@
+> tools/call run_cypher {"cypher": "MATCH (f:Function) RETURN f.qualified_name AS qn ORDER BY qn", "limit": 5}
+isError: true
+--- text
+{
+  "error": "run_cypher is disabled under --workspace to preserve workspace isolation; use the workspace-scoped tools or query_code_graph"
+}

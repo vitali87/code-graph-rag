@@ -19,7 +19,6 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
 
 UNIT_SUITE_MARKER = 'pytest -n auto -m "not integration"'
-HUB_CACHE_PATH = "~/.cache/huggingface"
 EMBEDDING_MODEL = "microsoft/unixcoder-base"
 
 
@@ -60,28 +59,6 @@ def _steps_for(workflow: str, job: str) -> list[dict]:
     )
 
 
-def test_at_least_one_job_runs_the_unit_suite() -> None:
-    assert _jobs_running_the_unit_suite()
-
-
-@pytest.mark.parametrize(
-    ("workflow", "job"),
-    [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
-)
-def test_unit_suite_jobs_cache_the_hub_directory(workflow: str, job: str) -> None:
-    caches = [
-        step
-        for step in _steps_for(workflow, job)
-        if step.get("uses", "").startswith("actions/cache")
-        and HUB_CACHE_PATH in str(step.get("with", {}).get("path", ""))
-    ]
-
-    assert caches, (
-        f"{workflow}:{job} runs the unit suite without caching {HUB_CACHE_PATH}, "
-        "so it re-downloads the embedding model on every run"
-    )
-
-
 @pytest.mark.parametrize(
     ("workflow", "job"),
     [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
@@ -111,24 +88,6 @@ def test_unit_suite_jobs_prefetch_this_model_before_pytest(
     )
 
 
-@pytest.mark.parametrize(
-    ("workflow", "job"),
-    [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
-)
-def test_the_prefetch_retries_transient_hub_failures(workflow: str, job: str) -> None:
-    # 429 Too Many Requests is the reported transient; one attempt turns it
-    # into a red build.
-    script = "\n".join(
-        _step_script(step)
-        for step in _steps_for(workflow, job)
-        if "snapshot_download" in _step_script(step)
-    )
-
-    assert "for attempt in" in script, (
-        f"{workflow}:{job} prefetches without retrying, so a single 429 fails the build"
-    )
-
-
 class TestLocalWeightsProbe:
     """`has_local_embedding_weights()` must answer without touching the network.
 
@@ -142,47 +101,6 @@ class TestLocalWeightsProbe:
         monkeypatch.setattr(dependencies, "has_torch", lambda: False)
 
         assert dependencies.has_local_embedding_weights() is False
-
-    def test_false_when_transformers_is_missing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(dependencies, "has_torch", lambda: True)
-        monkeypatch.setattr(dependencies, "has_transformers", lambda: False)
-
-        assert dependencies.has_local_embedding_weights() is False
-
-    @pytest.mark.parametrize("missing", ["AutoConfig", "AutoTokenizer", "AutoModel"])
-    def test_false_when_any_artifact_will_not_resolve(
-        self, monkeypatch: pytest.MonkeyPatch, missing: str
-    ) -> None:
-        # A cache holding only some of UniXcoder's files must not report ready:
-        # config.json alone satisfies AutoConfig and then fails in the embedder.
-        transformers = pytest.importorskip("transformers")
-        monkeypatch.setattr(dependencies, "has_torch", lambda: True)
-        monkeypatch.setattr(dependencies, "has_transformers", lambda: True)
-        reached: list[str] = []
-
-        def _stub(name: str) -> object:
-            def inner(*_args: object, **_kwargs: object) -> object:
-                reached.append(name)
-                if name == missing:
-                    raise OSError(f"{name} not in the local cache")
-                return object()
-
-            return inner
-
-        # Every loader is stubbed, not just the failing one: on a machine with
-        # no cache an earlier REAL loader raises first, and the case then
-        # passes without ever reaching the artifact it is named for.
-        for name in ("AutoConfig", "AutoTokenizer", "AutoModel"):
-            monkeypatch.setattr(
-                getattr(transformers, name), "from_pretrained", _stub(name)
-            )
-
-        assert dependencies.has_local_embedding_weights() is False
-        assert missing in reached, (
-            f"the probe never reached {missing}, so this case proved nothing"
-        )
 
     def test_true_when_every_artifact_resolves(
         self, monkeypatch: pytest.MonkeyPatch

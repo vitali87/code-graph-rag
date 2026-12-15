@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import os
 import re
+import tempfile
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,10 +17,19 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from .. import constants as cs
+from .. import logs as ls
+from .. import tool_errors as te
 from ..config import load_ignore_patterns
+from ..editing.transaction import TransactionConflict, TransactionError, repo_write_lock
 from ..language_spec import get_language_for_extension
+from ..sensitive_paths import is_git_internal
 from ..types_defs import StructuralReplaceChange, StructuralSearchMatch
 from ..utils.path_utils import is_regular_file, is_symlink_entry, should_skip_path
+from ..utils.source_encoding import (
+    SourceEncodingError,
+    decode_for_edit,
+    encode_for_edit,
+)
 
 if TYPE_CHECKING:
     from ast_grep_py import SgNode
@@ -66,6 +76,110 @@ def _deepest_cause(error: str) -> str:
         if (match := cs.AST_GREP_CAUSE.match(line))
     ]
     return causes[-1] if causes else chain.strip().split("\n", 1)[0]
+
+
+def format_skipped_files(output: str, skipped: list[str]) -> str:
+    """Append a skipped-undecodable-files note when any file was skipped."""
+    if not skipped:
+        return output
+    notes = "\n".join(f"- {note}" for note in skipped)
+    return f"{output}\n\n{cs.AST_GREP_SKIPPED_HEADER}\n{notes}"
+
+
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
+    """Replace `path` via a unique sibling temp file, preserving permissions."""
+    try:
+        mode = path.stat().st_mode & cs.EDIT_MODE_MASK
+    except OSError:
+        mode = None
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=cs.TMP_EXTENSION,
+    )
+    temp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        if mode is not None:
+            os.chmod(temp_path, mode)
+        os.replace(temp_path, path)
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _verify_planned_unchanged(
+    project_root: Path,
+    planned: list[tuple[Path, str, bytes, bytes]],
+) -> None:
+    for abs_path, rel, raw, _encoded in planned:
+        if is_symlink_entry(abs_path) or not is_regular_file(abs_path):
+            raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
+        resolved = abs_path.resolve()
+        if not resolved.is_relative_to(project_root):
+            raise TransactionError(
+                ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT)
+            )
+        if is_git_internal(resolved, project_root):
+            raise TransactionError(te.GIT_INTERNAL_WRITE_REFUSED.format(path=rel))
+        try:
+            current = abs_path.read_bytes()
+        except OSError as exc:
+            raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel)) from exc
+        if current != raw:
+            raise TransactionConflict(cs.EDIT_CONFLICT.format(path=rel))
+
+
+def _rollback_applied_writes(
+    applied: list[tuple[Path, str, bytes, bytes]],
+) -> list[str]:
+    """Restore each written file only when disk still holds the bytes we wrote."""
+    conflicts: list[str] = []
+    for abs_path, rel, raw, encoded in reversed(applied):
+        try:
+            if is_symlink_entry(abs_path) or not is_regular_file(abs_path):
+                conflicts.append(rel)
+                continue
+            if abs_path.read_bytes() != encoded:
+                conflicts.append(rel)
+                logger.warning(
+                    ls.EDIT_TX_RESTORE_FAILED,
+                    path=rel,
+                    error="concurrent modification detected during rollback",
+                )
+                continue
+            _atomic_write_bytes(abs_path, raw)
+        except OSError as restore_error:
+            conflicts.append(rel)
+            logger.error(ls.EDIT_TX_RESTORE_FAILED, path=rel, error=restore_error)
+    return conflicts
+
+
+def _commit_planned_writes(
+    project_root: Path,
+    planned: list[tuple[Path, str, bytes, bytes]],
+) -> None:
+    """Verify every planned file still matches disk, then replace atomically."""
+    with repo_write_lock(project_root):
+        _verify_planned_unchanged(project_root, planned)
+        applied: list[tuple[Path, str, bytes, bytes]] = []
+        try:
+            for entry in planned:
+                _verify_planned_unchanged(project_root, [entry])
+                abs_path, rel, raw, encoded = entry
+                _atomic_write_bytes(abs_path, encoded)
+                applied.append((abs_path, rel, raw, encoded))
+        except Exception as write_exc:
+            conflicts = _rollback_applied_writes(applied)
+            if conflicts:
+                raise TransactionConflict(
+                    cs.EDIT_ROLLBACK_CONFLICT.format(
+                        paths=cs.SEPARATOR_COMMA_SPACE.join(conflicts),
+                        error=write_exc,
+                    )
+                ) from write_exc
+            raise
 
 
 class AstGrepService:
@@ -160,11 +274,28 @@ class AstGrepService:
         return out
 
     @staticmethod
-    def _read(path: Path) -> str | None:
+    def _read_with_codec(
+        path: Path, rel: str, skipped: list[str] | None = None
+    ) -> tuple[str, str, bytes] | None:
         try:
-            return path.read_text(encoding=cs.ENCODING_UTF8)
-        except (OSError, UnicodeDecodeError):
+            raw = path.read_bytes()
+        except OSError:
             return None
+        try:
+            text, codec, _errors = decode_for_edit(
+                raw, path, allow_surrogateescape=False, display_path=rel
+            )
+            return text, codec, raw
+        except SourceEncodingError as exc:
+            logger.warning(ls.AST_GREP_SKIPPED_UNDECODABLE.format(path=rel, error=exc))
+            if skipped is not None:
+                skipped.append(str(exc))
+            return None
+
+    @staticmethod
+    def _read(path: Path) -> str | None:
+        decoded = AstGrepService._read_with_codec(path, str(path))
+        return decoded[0] if decoded is not None else None
 
     @staticmethod
     def _root(source: str, ast_grep_lang: str) -> SgNode:
@@ -191,12 +322,15 @@ class AstGrepService:
         pattern: str,
         language: str | None = None,
         max_results: int = cs.AST_GREP_MAX_RESULTS,
+        *,
+        skipped: list[str] | None = None,
     ) -> list[StructuralSearchMatch]:
         results: list[StructuralSearchMatch] = []
         for abs_path, rel, ast_grep_lang in self._iter_source_files(language):
-            source = self._read(abs_path)
-            if source is None:
+            decoded = self._read_with_codec(abs_path, rel, skipped)
+            if decoded is None:
                 continue
+            source, _codec, _raw = decoded
             for match in self._find_all(self._root(source, ast_grep_lang), pattern):
                 rng = match.range()
                 results.append(
@@ -235,42 +369,67 @@ class AstGrepService:
 
         return cs.AST_GREP_METAVAR_RE.sub(_sub, rewrite)
 
+    def _plan_file_replace(
+        self,
+        file_entry: tuple[Path, str, str],
+        pattern: str,
+        rewrite: str,
+        dry_run: bool,
+        skipped: list[str] | None,
+    ) -> tuple[bytes, bytes, StructuralReplaceChange] | None:
+        abs_path, rel, ast_grep_lang = file_entry
+        decoded = self._read_with_codec(abs_path, rel, skipped)
+        if decoded is None:
+            return None
+        source, codec, raw = decoded
+        root = self._root(source, ast_grep_lang)
+        matches = self._find_all(root, pattern)
+        if not matches:
+            return None
+        edits = [m.replace(self._interpolate(rewrite, m, source)) for m in matches]
+        new_source = root.commit_edits(edits)
+        if new_source == source:
+            return None
+        encoded = encode_for_edit(new_source, codec, abs_path, display_path=rel)
+        diff = "".join(
+            difflib.unified_diff(
+                source.splitlines(keepends=True),
+                new_source.splitlines(keepends=True),
+                fromfile=rel,
+                tofile=rel,
+            )
+        )
+        return (
+            raw,
+            encoded,
+            StructuralReplaceChange(
+                file=rel,
+                matches=len(matches),
+                diff=diff,
+                applied=not dry_run,
+            ),
+        )
+
     def replace(
         self,
         pattern: str,
         rewrite: str,
         language: str | None = None,
         dry_run: bool = True,
+        *,
+        skipped: list[str] | None = None,
     ) -> list[StructuralReplaceChange]:
         changes: list[StructuralReplaceChange] = []
-        for abs_path, rel, ast_grep_lang in self._iter_source_files(language):
-            source = self._read(abs_path)
-            if source is None:
-                continue
-            root = self._root(source, ast_grep_lang)
-            matches = self._find_all(root, pattern)
-            if not matches:
-                continue
-            edits = [m.replace(self._interpolate(rewrite, m, source)) for m in matches]
-            new_source = root.commit_edits(edits)
-            if new_source == source:
-                continue
-            diff = "".join(
-                difflib.unified_diff(
-                    source.splitlines(keepends=True),
-                    new_source.splitlines(keepends=True),
-                    fromfile=rel,
-                    tofile=rel,
-                )
+        planned: list[tuple[Path, str, bytes, bytes]] = []
+        for file_entry in self._iter_source_files(language):
+            plan = self._plan_file_replace(
+                file_entry, pattern, rewrite, dry_run, skipped
             )
-            if not dry_run:
-                abs_path.write_text(new_source, encoding=cs.ENCODING_UTF8)
-            changes.append(
-                StructuralReplaceChange(
-                    file=rel,
-                    matches=len(matches),
-                    diff=diff,
-                    applied=not dry_run,
-                )
-            )
+            if plan is None:
+                continue
+            raw, encoded, change = plan
+            planned.append((file_entry[0], file_entry[1], raw, encoded))
+            changes.append(change)
+        if not dry_run and planned:
+            _commit_planned_writes(self.project_root, planned)
         return changes

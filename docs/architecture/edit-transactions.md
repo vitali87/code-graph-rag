@@ -98,7 +98,8 @@ created and the undo removed drops out of the graph), the same scoped
 re-ingest `cgr rename` runs on the files it rewrites, so the graph matches
 the working tree when the command returns. A run stopped part way by a
 refused step still re-ingests what the earlier steps restored. The project
-is the one derived from `--repo-path` unless `--project` names another; a
+defaults to the one recorded on the transaction (or the one derived from
+`--repo-path` for older entries) unless `--project` names another; a
 project that is not in the graph is left alone. When the graph cannot be
 updated (Memgraph unreachable, a failed re-ingest) the undo still stands and
 exits 0, and a warning names the command that resyncs the graph:

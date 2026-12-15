@@ -2,18 +2,22 @@
 
 Phase 1 of the Rust rewrite (docs/reports/PHASE1_SEAMS.md, section 1). The
 value is parsed into an `IndexEngineSelection`, refused at start-up when it is
-invalid, and resolved to the engine each language runs on. This build lists
-no language the Rust engine indexes, so every selection resolves to Python
-everywhere, unless a preview names one.
+invalid, and resolved to the engine each language runs on. The engine crate
+lists the languages it indexes (`Engine.languages()`): Go, from phase 3's
+step 10 (docs/reports/PHASE3_GO.md, section 6). A selection asking for Go on
+Rust gets it there; every default is still Python, so nothing changes for a
+user who asks for nothing.
 
 A preview (`PREVIEW`, docs/reports/PHASE3_GO.md, section 10) runs a language
 on the Rust engine while its port is under way, before the build lists it:
 a selection asking for it on Rust then gets it there. It is a module flag,
 not a setting, as `engine_frame.ENABLED` is: the test plugin's
 `--engine-preview` and the scripts' `--preview` set it, in their own process
-only, so nothing a user or a gating cell runs ever reaches it. While the
-engine holds none of a previewed language's analysis, Python's passes still
-index its files, and a preview compares Python with itself.
+only, so nothing a user or a gating cell runs ever reaches it. The engine
+holds what its port has moved so far: for Go, its definitions, which a full
+build under the preview takes in place of Python's, and its interfaces, whose
+join and link run there and write their rows (go_engine.py), while Python's
+passes still write the rest of its rows.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from types import MappingProxyType
 from loguru import logger
 
 from . import constants as cs
+from . import engine_frame
 from . import exceptions as ex
 from . import logs as ls
 from .capture import split_spec
@@ -30,6 +35,7 @@ from .types_defs import IndexEngineSelection
 
 _ENGINES = cs.SEPARATOR_COMMA_SPACE.join(cs.IndexEngine)
 _LANGUAGES = cs.SEPARATOR_COMMA_SPACE.join(cs.SupportedLanguage)
+_LANGUAGE_VALUES = frozenset(language.value for language in cs.SupportedLanguage)
 # The entry of INDEX_ENGINE_DEFAULTS each language falls under: its own, or
 # its family's.
 _UNIT_OF = {language: unit for unit in cs.INDEX_ENGINE_DEFAULTS for language in unit}
@@ -43,13 +49,15 @@ PREVIEW: frozenset[cs.SupportedLanguage] = frozenset()
 
 
 def rust_engine_languages() -> frozenset[cs.SupportedLanguage]:
-    """The languages this build can index on Rust: those a preview names.
-
-    Once a language's port is done this also reads the list the engine crate
-    publishes (docs/reports/PHASE3_GO.md, section 10), which names whole
-    families only.
-    """
-    return PREVIEW
+    """The languages this build can index on Rust: those the engine crate
+    lists (`engine_frame.engine_languages()`, docs/reports/PHASE3_GO.md,
+    section 6), whole families only, and those a preview names."""
+    published = frozenset(
+        cs.SupportedLanguage(name)
+        for name in engine_frame.engine_languages()
+        if name in _LANGUAGE_VALUES
+    )
+    return published | PREVIEW
 
 
 def _engine(name: str) -> cs.IndexEngine:

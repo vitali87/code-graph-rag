@@ -103,7 +103,7 @@ jobs:
       # cache another run could have written. setup-uv's default would still
       # cache a dispatch, which publishes when dispatched on a tag.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
@@ -120,8 +120,7 @@ jobs:
             export OPENSSL_STATIC=1
             uv cache clean cryptography
           fi
-          uv sync --extra treesitter-full --extra memgraph
-          uv add --dev pyinstaller
+          uv sync --locked --extra treesitter-full --extra memgraph
 
       - name: Build binary
         run: uv run python build_binary.py
