@@ -811,7 +811,13 @@ jobs:
   reference-graphs:
     name: Reference Graphs
     runs-on: *linux-runner
-    timeout-minutes: 30
+    # All three engine runs share this budget. A cold worker still needs
+    # time for the final Rust comparison and cache cleanup at 30 minutes.
+    timeout-minutes: >-
+      ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          45 || 30 }}
 
     steps:
       - name: Checkout code

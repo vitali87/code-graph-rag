@@ -56,3 +56,11 @@ def test_go_timeout_follows_runner_selection() -> None:
     gate, separator, _ = go["runs-on"].partition("format('cgr-aci-")
     assert separator
     assert go["timeout-minutes"] == gate + "30 || 15 }}"
+
+
+def test_reference_timeout_follows_runner_selection() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    reference = jobs["reference-graphs"]
+    gate, separator, _ = reference["runs-on"].partition("format('cgr-aci-")
+    assert separator
+    assert reference["timeout-minutes"] == gate + "45 || 30 }}"
