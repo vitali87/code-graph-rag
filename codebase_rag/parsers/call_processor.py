@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache, wraps
@@ -14281,19 +14281,8 @@ class CallProcessor:
                 returned_callables[producer_qn] |= returned
             for producer_qn, called in flow.returned_calls.items():
                 returned_calls[producer_qn] |= called
-        # `return make()` returns what make returns, through any chain of
-        # such returns; each round adds a callable or the loop ends.
-        changed = True
-        while changed:
-            changed = False
-            for producer_qn, called in returned_calls.items():
-                gained = set().union(
-                    *(returned_callables.get(qn, set()) for qn in called)
-                )
-                if not gained <= returned_callables[producer_qn]:
-                    returned_callables[producer_qn] |= gained
-                    changed = True
-        return returned_callables
+        # A factory returning make() inherits all the callables make returns.
+        return self._propagate_flow_bindings(returned_callables, returned_calls)
 
     def _callable_flow_slots(
         self,
@@ -14370,25 +14359,34 @@ class CallProcessor:
             seeds[(closure_qn, keyword_name)].add(callback_qn)
 
     @staticmethod
-    def _propagate_flow_bindings(
-        seeds: defaultdict[tuple[str, str], set[str]],
-        edges: defaultdict[tuple[str, str], set[tuple[str, str]]],
-    ) -> dict[tuple[str, str], set[str]]:
-        bindings: dict[tuple[str, str], set[str]] = {
-            k: set(v) for k, v in seeds.items()
-        }
-        for slot in edges:
+    def _propagate_flow_bindings[Slot](
+        seeds: Mapping[Slot, set[str]],
+        edges: Mapping[Slot, set[Slot]],
+    ) -> dict[Slot, set[str]]:
+        """Propagate concrete callbacks through parameter slots or factories."""
+        bindings = {slot: set(values) for slot, values in seeds.items()}
+        if not edges:
+            return bindings
+
+        followers: defaultdict[Slot, list[Slot]] = defaultdict(list)
+        for slot, sources in edges.items():
             bindings.setdefault(slot, set())
-        changed = True
-        while changed:
-            changed = False
-            for slot, sources in edges.items():
-                for source in sources:
-                    if (reachable := bindings.get(source)) and not reachable.issubset(
-                        bindings[slot]
-                    ):
-                        bindings[slot] |= reachable
-                        changed = True
+            for source in sources:
+                followers[source].append(slot)
+
+        # Only send each newly discovered (slot, callback) once. In a cycle
+        # a callback already present at the destination stops there.
+        pending = deque(
+            (slot, values) for slot, values in seeds.items() if slot in followers
+        )
+        while pending:
+            source, delta = pending.popleft()
+            for slot in followers[source]:
+                fresh = delta - bindings[slot]
+                if fresh:
+                    bindings[slot].update(fresh)
+                    if slot in followers:
+                        pending.append((slot, fresh))
         return bindings
 
     def _emit_callable_param_calls(
