@@ -1,0 +1,38 @@
+"""Keep CI's optional worker pool away from privileged and platform-specific jobs."""
+
+from pathlib import Path
+
+import yaml
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+HOSTED = "ubuntu-latest"
+
+
+def test_only_linux_builds_and_tests_can_use_the_optional_pool() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    pool = jobs["lint"]["runs-on"]
+    assert "vars.CI_LINUX_POOL == 'cgr-aci'" in pool
+    assert "github.actor == github.repository_owner" in pool
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in pool
+    assert "github.run_id, github.run_attempt" in pool
+    assert f"|| '{HOSTED}'" in pool
+    for name, job in jobs.items():
+        if name == "test-unit":
+            continue
+        if job["runs-on"] == pool:
+            assert "permissions" not in job
+            for step in job["steps"]:
+                assert "secrets." not in str(step)
+                assert "docker " not in step.get("run", "")
+        else:
+            assert job["runs-on"] == HOSTED
+
+
+def test_unit_runner_override_applies_only_to_ubuntu() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    unit = jobs["test-unit"]
+    overrides = [
+        item for item in unit["strategy"]["matrix"]["include"] if "runner" in item
+    ]
+    assert overrides == [{"os": HOSTED, "runner": jobs["lint"]["runs-on"]}]
+    assert unit["runs-on"] == "${{ matrix.runner || matrix.os }}"

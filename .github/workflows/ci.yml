@@ -22,7 +22,14 @@ concurrency:
 jobs:
   lint:
     name: Lint & Format
-    runs-on: ubuntu-latest
+    # Keep the hosted default for forks and other contributors. The external
+    # controller also validates the actor and source repository via GitHub's API.
+    # Each one-job runner accepts only the label for this run and attempt.
+    runs-on: &linux-runner >-
+      ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          format('cgr-aci-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
 
     steps:
@@ -112,7 +119,7 @@ jobs:
 
   typecheck:
     name: Type Check
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     timeout-minutes: 10
 
     steps:
@@ -159,7 +166,7 @@ jobs:
 
   test-unit:
     name: Unit Tests (${{ matrix.os }}, py${{ matrix.python-version }}, shard ${{ matrix.shard }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     # The whole -n auto suite outgrew one job: it reached 38-43 min on Windows
     # and 39 min on macOS with coverage, so the 45 min cap cancelled
     # healthy runs at 99% and turned main red with no test failing. Raising
@@ -201,6 +208,9 @@ jobs:
         # cost least, compares the two. While no language runs on Rust, `rust`
         # and `both` run what `python` runs.
         include:
+          # Keep matrix.os stable for check names, coverage and engine selection.
+          - os: ubuntu-latest
+            runner: *linux-runner
           - python-version: "3.12"
             engine-mode: python
           - python-version: "3.13"
@@ -304,7 +314,7 @@ jobs:
 
   test-unit-base:
     name: Unit Tests (base install, shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     # A base install ships only the test extra: no treesitter-full, semantic
     # or milvus. Grammar- and optional-dependency-gated tests must SKIP here,
     # not fail (issues #1371 and #1410); this job keeps that enforced.
@@ -459,7 +469,7 @@ jobs:
 
   binary-smoke:
     name: Binary Smoke Test
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     timeout-minutes: 30
 
     steps:
@@ -607,7 +617,7 @@ jobs:
 
   go-frontend:
     name: Go Frontend
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     timeout-minutes: 15
 
     steps:
@@ -790,7 +800,7 @@ jobs:
   # checks the files the indexer hands from one stage to the next on them.
   reference-graphs:
     name: Reference Graphs
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     timeout-minutes: 30
 
     steps:
@@ -888,7 +898,7 @@ jobs:
 
   rust-graph-core:
     name: Rust Graph Core
-    runs-on: ubuntu-latest
+    runs-on: *linux-runner
     # rust/cgr_graph_rs (published as cgr-graph-rs, a default dependency on
     # the platforms it has wheels for) runs the embedded graph's whole-graph
     # procedures, its Cypher parser, the ingestor's batch writes and result
