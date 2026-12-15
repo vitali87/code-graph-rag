@@ -36,3 +36,15 @@ def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     ]
     assert overrides == [{"os": HOSTED, "runner": jobs["lint"]["runs-on"]}]
     assert unit["runs-on"] == "${{ matrix.runner || matrix.os }}"
+
+
+def test_semantic_jobs_avoid_archiving_large_wheels_on_disposable_workers() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    for name in ("typecheck", "test-unit"):
+        setup = next(
+            step["with"]
+            for step in jobs[name]["steps"]
+            if step.get("uses", "").startswith("astral-sh/setup-uv@")
+        )
+        assert setup["enable-cache"] is True
+        assert setup["save-cache"] == "${{ runner.environment != 'self-hosted' }}"
