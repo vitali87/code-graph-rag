@@ -30,10 +30,10 @@ from .utils import (
     strip_generic_arguments,
 )
 
-_TYPE_IDENTIFIER = re.compile(cs.CSHARP_TYPE_IDENTIFIER_PATTERN)
-_TYPE_SUFFIX = re.compile(cs.CSHARP_TYPE_SUFFIX_PATTERN)
-_TYPE_MODIFIER = re.compile(cs.CSHARP_TYPE_MODIFIER_PATTERN)
-_TUPLE_ELEMENT_NAME = re.compile(cs.CSHARP_TUPLE_ELEMENT_NAME_PATTERN)
+_TYPE_IDENTIFIER = re.compile("(?<![\\w.@!])[A-Za-z_]\\w*")
+_TYPE_SUFFIX = re.compile("(?:\\s*(?:\\[[,\\s]*\\]|\\?|\\*))+$")
+_TYPE_MODIFIER = re.compile("^(?:(?:scoped|ref|readonly|out|in|params)\\s+)+")
+_TUPLE_ELEMENT_NAME = re.compile("\\s+@?[A-Za-z_]\\w*$")
 
 
 class ArgumentType(NamedTuple):
@@ -299,10 +299,7 @@ def type_parameter_token(name: str, declaration: str) -> str:
     the same wherever it is written, so `x` of a `Go<String>(String x)` is
     exactly what `new H<String>()` binds `H`'s T to (Greptile review of PR
     2814)."""
-    return (
-        f"{cs.CSHARP_TYPE_PARAMETER_MARK}{name}"
-        f"{cs.CSHARP_TYPE_PARAMETER_SCOPE_SEPARATOR}{declaration}"
-    )
+    return f"{cs.CSHARP_TYPE_PARAMETER_MARK}{name}{'@'}{declaration}"
 
 
 def is_type_parameter_token(core: str) -> bool:
@@ -809,9 +806,9 @@ def type_arguments(type_text: str) -> tuple[str, ...]:
     start = open_idx + 1
     for index in range(start, len(leaf)):
         char = leaf[index]
-        if char == cs.CHAR_ANGLE_OPEN or char in cs.CSHARP_NESTED_OPEN:
+        if char == cs.CHAR_ANGLE_OPEN or char in "([":
             depth += 1
-        elif char in cs.CSHARP_NESTED_CLOSE:
+        elif char in ")]":
             depth -= 1
         elif char == cs.CHAR_ANGLE_CLOSE:
             if depth == 0:

@@ -37,8 +37,10 @@ _NUMBER = re.compile(rb"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _LITERAL = re.compile(rb"true|false|null")
 _STRUCTURAL = re.compile(rb'["\[\]{}]')
 _NEWLINE = re.compile(r"\r\n|\r|\n")
-_MAGIC_LINE = re.compile(cs.NB_MAGIC_LINE_PATTERN)
-_CELL_MAGIC = re.compile(cs.NB_CELL_MAGIC_PATTERN)
+_MAGIC_LINE = re.compile(
+    "^\\s*(?:%{1,2}[A-Za-z_]|!(?!=)|\\?|[\\w.\\[\\], ]+?=\\s*(?:%[A-Za-z_]|!(?!=)))"
+)
+_CELL_MAGIC = re.compile("^\\s*%%([A-Za-z_]\\w*)")
 _QUOTE, _COLON, _COMMA, _BACKSLASH = ord('"'), ord(":"), ord(","), ord("\\")
 _OPEN_OBJECT, _CLOSE_OBJECT = ord("{"), ord("}")
 _OPEN_ARRAY, _CLOSE_ARRAY = ord("["), ord("]")
@@ -247,14 +249,14 @@ def _read_cells(cursor: _Cursor) -> tuple[list[_CodeCell] | None, str | None]:
     version: bytes | None = None
     for key in cursor.keys():
         match key:
-            case cs.NB_KEY_CELLS:
+            case "cells":
                 cells = []
                 for index, _ in enumerate(cursor.items(), start=1):
                     if (cell := _read_cell(cursor, index)) is not None:
                         cells.append(cell)
-            case cs.NB_KEY_METADATA:
+            case "metadata":
                 language = _read_language(cursor)
-            case cs.NB_KEY_NBFORMAT:
+            case "nbformat":
                 version = cursor.scalar()
             case _:
                 cursor.skip()
@@ -275,10 +277,10 @@ def _read_language(cursor: _Cursor) -> str | None:
         return None
     for key in cursor.keys():
         match key:
-            case cs.NB_KEY_LANGUAGE_INFO:
-                reported = _string_member(cursor, cs.NB_KEY_NAME)
-            case cs.NB_KEY_KERNELSPEC:
-                declared = _string_member(cursor, cs.NB_KEY_LANGUAGE)
+            case "language_info":
+                reported = _string_member(cursor, "name")
+            case "kernelspec":
+                declared = _string_member(cursor, "language")
             case _:
                 cursor.skip()
     return reported or declared
@@ -304,11 +306,11 @@ def _read_cell(cursor: _Cursor, index: int) -> _CodeCell | None:
     cell_type: str | None = None
     fragments: list[_Fragment] = []
     for key in cursor.keys():
-        if key == cs.NB_KEY_CELL_TYPE and cursor.peek() == _QUOTE:
+        if key == "cell_type" and cursor.peek() == _QUOTE:
             cell_type = cursor.string()
         # nbformat writes keys sorted, so the type is usually known before
         # the source: a markdown cell's text is skipped, not decoded.
-        elif key == cs.NB_KEY_SOURCE and cell_type in (None, cs.NB_CELL_TYPE_CODE):
+        elif key == "source" and cell_type in (None, cs.NB_CELL_TYPE_CODE):
             fragments = _read_source(cursor)
         else:
             cursor.skip()
@@ -463,4 +465,4 @@ class _StillOpen:
 
 def _neutralised(line: str) -> str:
     indent = line[: len(line) - len(line.lstrip())]
-    return f"{indent}{cs.NB_NEUTRAL_STATEMENT}"
+    return f"{indent}{'pass'}"

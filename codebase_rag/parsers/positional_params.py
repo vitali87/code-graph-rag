@@ -162,7 +162,7 @@ _RUST_WRAPPING_PATTERNS = frozenset(
 def _rust(node: Node) -> list[str] | None:
     # A closure's `closure_parameters` is not read: its call sites bind
     # through a local, never a definition the delta compares.
-    params = _parameter_list(node, cs.TS_RS_PARAMETERS)
+    params = _parameter_list(node, "parameters")
     if params is None:
         return None
     entries: list[str] = []
@@ -175,7 +175,7 @@ def _rust(node: Node) -> list[str] | None:
                 entries.append(cs.POSITIONAL_RECEIVER_SELF)
             else:
                 entries.append(_source(_rust_binding(pattern)))
-        elif child.type == cs.TS_RS_VARIADIC_PARAMETER:
+        elif child.type == "variadic_parameter":
             # A foreign `fn printf(fmt: *const u8, ...)` takes any count.
             entries.append(cs.POSITIONAL_REST_PREFIX)
         elif child.type != cs.TS_RS_ATTRIBUTE_ITEM:
@@ -201,7 +201,7 @@ _PHP_PLAIN = frozenset(
 
 
 def _php(node: Node) -> list[str] | None:
-    params = _parameter_list(node, cs.TS_PHP_FORMAL_PARAMETERS)
+    params = _parameter_list(node, "formal_parameters")
     if params is None:
         return None
     entries: list[str] = []
@@ -228,7 +228,7 @@ def _php(node: Node) -> list[str] | None:
 
 def _java(node: Node) -> list[str] | None:
     # A lambda's `inferred_parameters` or lone identifier is left unread.
-    params = _parameter_list(node, cs.TS_JAVA_FORMAL_PARAMETERS)
+    params = _parameter_list(node, "formal_parameters")
     if params is None:
         return None
     entries: list[str] = []
@@ -250,7 +250,7 @@ def _java(node: Node) -> list[str] | None:
                 else None
             )
             entries.append(_rest(_source(name)))
-        elif child.type != cs.TS_RECEIVER_PARAMETER:
+        elif child.type != "receiver_parameter":
             raise _Unreadable
     return entries
 

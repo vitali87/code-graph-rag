@@ -309,7 +309,7 @@ _PY_READ_PARENTS = frozenset(
     {
         cs.TS_ARGUMENT_LIST,
         cs.TS_PY_SUBSCRIPT,
-        cs.TS_PY_SLICE,
+        "slice",
         cs.TS_PY_BINARY_OPERATOR,
         cs.TS_PY_BOOLEAN_OPERATOR,
         cs.TS_PY_COMPARISON_OPERATOR,
@@ -326,7 +326,7 @@ _PY_READ_PARENTS = frozenset(
         cs.TS_PY_YIELD,
         cs.TS_PY_DICTIONARY_SPLAT,
         cs.TS_PY_DECORATOR,
-        cs.TS_PY_IF_CLAUSE,
+        "if_clause",
         cs.TS_PY_FORMAT_EXPRESSION,
     }
 )

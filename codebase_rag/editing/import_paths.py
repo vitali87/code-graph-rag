@@ -391,7 +391,7 @@ class ImportReader:
         bindings: dict[str, tuple[ModulePath, ...]] = {}
         wildcards: list[tuple[ModulePath, ...]] = []
         for name, alias in _ITEM.findall(items.strip(" \t\r\n()\\")):
-            if name == cs.RENAME_IMPORT_ALL:
+            if name == "*":
                 wildcards.append((module,))
                 continue
             member = ModulePath((*module.segments, name), module.kind)

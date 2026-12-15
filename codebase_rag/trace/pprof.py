@@ -248,7 +248,7 @@ def _decompress(
     profile_path: Path,
     *,
     bad_template: str = cs.TRACE_ERR_BAD_PPROF,
-    too_large_template: str = cs.TRACE_ERR_PPROF_TOO_LARGE,
+    too_large_template: str = "{path} decompresses to more than {limit} bytes; refusing to load it.",
 ) -> bytes:
     """Gunzip a gzipped profile under a size cap (#2263).
 
@@ -406,7 +406,9 @@ def _require_profile_content(
         # tooling rejects a profile without it: such a payload is corrupt, not
         # a run too short to sample, and "profile longer" would mislead.
         message = (
-            cs.TRACE_ERR_BAD_PPROF if strings[0] else cs.TRACE_ERR_PPROF_NO_SAMPLES
+            cs.TRACE_ERR_BAD_PPROF
+            if strings[0]
+            else "{path} is a valid pprof profile but has no samples: the workload ended before the profiler's first sample, one sampling period in (10 ms at Go's default 100 Hz). Profile a longer run, or raise the sampling rate."
         )
         raise TraceFormatError(message.format(path=profile_path))
     if not functions:

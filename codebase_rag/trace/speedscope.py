@@ -39,7 +39,7 @@ def _scoped_name(name: object, include: Sequence[str]) -> str | None:
     """The frame's assembly-stripped, argument-stripped dotted name, if in scope."""
     if not isinstance(name, str):
         return None
-    _assembly, separator, rest = name.partition(cs.TRACE_DOTNET_ASSEMBLY_SEPARATOR)
+    _assembly, separator, rest = name.partition("!")
     if not separator:
         return None
     args_start = rest.find("(")

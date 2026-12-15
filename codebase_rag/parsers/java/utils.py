@@ -238,7 +238,7 @@ def extract_class_info(class_node: ASTNode) -> JavaClassInfo:
 
     return JavaClassInfo(
         name=name,
-        type=class_node.type.replace(cs.JAVA_DECLARATION_SUFFIX, ""),
+        type=class_node.type.replace("_declaration", ""),
         superclass=_extract_superclass(class_node),
         interfaces=_extract_interfaces(class_node),
         modifiers=_extract_class_modifiers(class_node),
@@ -251,8 +251,8 @@ def _get_method_type(method_node: ASTNode) -> str:
         cs.TS_CONSTRUCTOR_DECLARATION,
         cs.TS_COMPACT_CONSTRUCTOR_DECLARATION,
     ):
-        return cs.JAVA_TYPE_CONSTRUCTOR
-    return cs.JAVA_TYPE_METHOD
+        return "constructor"
+    return "method"
 
 
 def _extract_method_return_type(method_node: ASTNode) -> str | None:
@@ -381,10 +381,9 @@ def _main_candidate_arity(node: ASTNode) -> int | None:
     return_type = node.child_by_field_name(cs.TS_FIELD_TYPE)
     if not (
         node.type == cs.TS_METHOD_DECLARATION
-        and safe_decode_text(node.child_by_field_name(cs.TS_FIELD_NAME))
-        == cs.JAVA_MAIN_METHOD_NAME
+        and safe_decode_text(node.child_by_field_name(cs.TS_FIELD_NAME)) == "main"
         and return_type is not None
-        and return_type.type == cs.TS_VOID_TYPE
+        and return_type.type == "void_type"
         and cs.JAVA_MODIFIER_PRIVATE not in _modifier_types(node)
         and _has_implementation(node)
     ):
@@ -425,7 +424,7 @@ def _has_implementation(method_node: ASTNode) -> bool:
     # the launcher to run; a native one is implemented outside Java.
     return method_node.child_by_field_name(
         cs.TS_FIELD_BODY
-    ) is not None or cs.TS_JAVA_NATIVE in _modifier_types(method_node)
+    ) is not None or "native" in _modifier_types(method_node)
 
 
 def _launcher_can_instantiate(body: ASTNode) -> bool:
@@ -464,11 +463,11 @@ def _is_string_array_param(param: ASTNode) -> bool:
     dimensions = _dimension_count(
         param.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
     )
-    if param_type is not None and param_type.type == cs.TS_JAVA_ARRAY_TYPE:
+    if param_type is not None and param_type.type == "array_type":
         dimensions += _dimension_count(
             param_type.child_by_field_name(cs.TS_JAVA_FIELD_DIMENSIONS)
         )
-        param_type = param_type.child_by_field_name(cs.TS_JAVA_FIELD_ELEMENT)
+        param_type = param_type.child_by_field_name("element")
     return (
         dimensions == 1 and param_type is not None and _is_main_element_type(param_type)
     )
@@ -479,9 +478,7 @@ def _dimension_count(dimensions: ASTNode | None) -> int:
     # (`String @NonNull [] a`).
     if dimensions is None:
         return 0
-    return sum(
-        1 for child in dimensions.children if child.type == cs.TS_JAVA_DIMENSION_OPEN
-    )
+    return sum(1 for child in dimensions.children if child.type == "[")
 
 
 def _is_main_element_type(type_node: ASTNode) -> bool:

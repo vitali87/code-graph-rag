@@ -16,8 +16,6 @@ KEY_FROM_ID = "from_id"
 KEY_TO_ID = "to_id"
 KEY_TYPE = "type"
 KEY_METADATA = "metadata"
-# Shown for a graph file whose informational metadata has no timestamp.
-GRAPH_EXPORTED_AT_UNKNOWN = "unknown"
 KEY_TOTAL_NODES = "total_nodes"
 KEY_TOTAL_RELATIONSHIPS = "total_relationships"
 KEY_NODE_LABELS = "node_labels"
@@ -74,7 +72,6 @@ KEY_START_COL = "start_col"
 # Parameter node properties (issue #1804).
 KEY_INDEX = "index"
 # An enum variant's discriminant as written (issue #1807).
-KEY_VALUE = "value"
 KEY_TYPE_NAME = "type_name"
 KEY_IS_STATIC = "is_static"
 KEY_IS_VARIADIC = "is_variadic"
@@ -269,7 +266,6 @@ KEY_PROPS = "props"
 # The `$id` a per-node query addresses its node by.
 KEY_ID = "id"
 # A shared node's inbound-edge count in the isolated check's snapshot.
-KEY_INBOUND = "inbound"
 KEY_CREATED = "created"
 KEY_FROM_VAL = "from_val"
 KEY_TO_VAL = "to_val"
@@ -344,52 +340,16 @@ ERR_SUBSTR_ALREADY_EXISTS = "already exists"
 # 0.8 s, 1.6 s, then the error stands (issue #2441).
 MG_TRANSIENT_RETRY_ATTEMPTS = 5
 MG_TRANSIENT_RETRY_BASE_DELAY_S = 0.2
-ERR_SUBSTR_CONSTRAINT = "constraint"
 
 PROTOBUF_INDEX_FILE = "index.bin"
 PROTOBUF_PAYLOAD_ONEOF = "payload"
 PROTOBUF_NODES_FILE = "nodes.bin"
 PROTOBUF_RELS_FILE = "relationships.bin"
 
-DIFF_ERR_NO_MANIFEST = (
-    "schema metadata missing: no readable manifest in {path}; "
-    "re-export with a manifest before diffing"
-)
-DIFF_ERR_NO_SCHEMA_HASH = (
-    "schema metadata missing: {manifest} records no codec_schema_sha256 because "
-    "the cgr that wrote it could not find codec/schema.proto; "
-    "upgrade code-graph-rag and re-index before diffing"
-)
 
-ONEOF_PROJECT = "project"
-ONEOF_PACKAGE = "package"
-ONEOF_FOLDER = "folder"
 ONEOF_MODULE = "module"
-ONEOF_CLASS = "class_node"
-ONEOF_FUNCTION = "function"
-ONEOF_METHOD = "method"
-ONEOF_FILE = "file"
-ONEOF_EXTERNAL_PACKAGE = "external_package"
-ONEOF_EXTERNAL_MODULE = "external_module"
-ONEOF_MODULE_IMPLEMENTATION = "module_implementation"
-ONEOF_MODULE_INTERFACE = "module_interface"
-ONEOF_INTERFACE = "interface_node"
-ONEOF_ENUM = "enum_node"
-ONEOF_TYPE = "type_node"
-ONEOF_UNION = "union_node"
 ONEOF_RESOURCE = "resource"
-ONEOF_SECTION = "section"
-# ast-grep findings (issue #413). Without these mappings the three finding
-# labels have no protobuf payload, and ensure_node_batch drops the node
-# entirely rather than storing it untyped (issue #1452).
-ONEOF_PATTERN = "pattern"
-ONEOF_CODE_SMELL = "code_smell"
-ONEOF_SECURITY_ISSUE = "security_issue"
-ONEOF_GLOSS = "gloss"
-ONEOF_PARAMETER = "parameter"
 ONEOF_FIELD = "field"
-ONEOF_ENUM_VARIANT = "enum_variant"
-ONEOF_CONSTANT = "constant"
 
 
 class UniqueKeyType(StrEnum):
@@ -829,7 +789,6 @@ CAPTURE_TOKEN_ALL = "all"
 CAPTURE_TOKEN_NONE = "none"
 CAPTURE_DROP_PREFIX = "-"
 CAPTURE_ADD_PREFIX = "+"
-CAPTURE_TOKEN_SEPARATORS = ",; "
 
 _capture_covered = frozenset().union(*CAPTURE_GROUP_RELS.values())
 _capture_missing = set(RelationshipType) - _capture_covered
@@ -858,31 +817,11 @@ AUDIT_BOOKKEEPING_LABELS = frozenset({"IncompleteRun"})
 # Graph audit violation details (issue #646)
 AUDIT_DETAIL_ORPHAN = "{label} '{key}' has no relationships"
 AUDIT_DETAIL_UNDOCUMENTED_LABEL = "label '{label}' is not documented in NODE_SCHEMAS"
-AUDIT_DETAIL_UNDOCUMENTED_PROPERTY = (
-    "{label} '{key}' has undocumented property '{prop}'"
-)
-AUDIT_DETAIL_MISSING_REQUIRED = "{label} '{key}' is missing required property '{prop}'"
 AUDIT_DETAIL_UNDOCUMENTED_RELATIONSHIP = (
     "({from_label})-[:{rel_type}]->({to_label}) is not documented"
     " in RELATIONSHIP_SCHEMAS"
 )
-AUDIT_DETAIL_DANGLING = (
-    "({from_label} '{from_key}')-[:{rel_type}]->({to_label} '{to_key}')"
-    " references a nonexistent node and would be dropped by the database"
-)
 
-# Live-graph audit details (doctor)
-AUDIT_DETAIL_ORPHAN_COUNT = "{count} {label} node(s) have no relationships"
-AUDIT_DETAIL_UNDOCUMENTED_PROPERTY_LIVE = (
-    "{label} nodes carry undocumented property '{prop}'"
-)
-AUDIT_DETAIL_MISSING_REQUIRED_LIVE = (
-    "{count} {label} node(s) are missing required properties"
-)
-
-# Node schema property-string tokens ("{name: string, extension: string?}")
-SCHEMA_PROPS_BRACES = "{}"
-SCHEMA_OPTIONAL_SUFFIX = "?"
 
 NODE_PROJECT = NodeLabel.PROJECT
 
@@ -1083,19 +1022,6 @@ PAYLOAD_QUALIFIED_NAME = "qualified_name"
 # The project a Qdrant point belongs to. Points written before issue #2447
 # have none and are keyed by Memgraph's internal node id instead.
 PAYLOAD_PROJECT = "project"
-# The UUIDv5 namespace a Qdrant point id is derived in, from the project, the
-# symbol's label and its qualified name. Changing it re-keys every stored point.
-EMBEDDING_POINT_ID_NAMESPACE = "4c6a2f1e-8d3b-5e7a-9f10-2b6c8d4e0a17"
-# A project's Milvus rows are the qualified names in [name + ".", name + "/"):
-# "/" is the character after ".", so the range holds exactly the names under
-# the prefix. LIKE would read the `_` of many project names as a wildcard.
-QN_PREFIX_RANGE_END = "/"
-MILVUS_PREFIX_RANGE_EXPR = "{field} >= {low} and {field} < {high}"
-MILVUS_STALE_ROWS_EXPR = "({scope}) and not ({field} in {ids})"
-MILVUS_EXCLUDE_EXPR = "({scope}) and not ({excluded})"
-MILVUS_IDS_EXPR = "{field} in {ids}"
-# Milvus answers a delete with the deleted keys or with this count.
-MILVUS_DELETE_COUNT_KEY = "delete_count"
 
 # The tail of the module and project deletes: `owned` lists every node the
 # delete removes. A resource-to-resource FLOWS_TO joins two shared Resource
@@ -2095,13 +2021,9 @@ GLOSS_UNATTACHED_STATES = frozenset(
     {GlossAnchorState.AMBIGUOUS.value, GlossAnchorState.LOST.value}
 )
 
-REL_TYPE_CALLS = "CALLS"
 # How many lost rows of one flushed relationship batch the warning names, and
 # the words it names their missing endpoints with (issue #2438).
 FAILED_REL_ROWS_SHOWN = 10
-REL_ENDPOINT_SOURCE = "source"
-REL_ENDPOINT_TARGET = "target"
-REL_ENDPOINT_JOINER = " and "
 
 # Rel types where multiple semantically-distinct edges may exist between the
 # same node pair; these props join the MERGE key so parallel edges are not
@@ -2159,4 +2081,3 @@ LEGACY_NODE_CONSTRAINTS: tuple[tuple[str, str], ...] = (
 )
 
 CYPHER_MEMORY_LIMIT_SUFFIX = " QUERY MEMORY LIMIT {mb} MB"
-CYPHER_MEMORY_LIMIT_TOKEN = "QUERY MEMORY LIMIT"

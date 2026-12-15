@@ -182,8 +182,8 @@ def _is_lua_name(text: str) -> bool:
 def find_ancestor_statement(node: Node) -> Node | None:
     stmt = node.parent
     while stmt and not (
-        stmt.type.endswith(cs.LUA_STATEMENT_SUFFIX)
-        or stmt.type in {cs.TS_LUA_ASSIGNMENT_STATEMENT, cs.TS_LUA_LOCAL_STATEMENT}
+        stmt.type.endswith("statement")
+        or stmt.type in {cs.TS_LUA_ASSIGNMENT_STATEMENT, "local_statement"}
     ):
         stmt = stmt.parent
     return stmt
@@ -223,7 +223,7 @@ def field_key_name(field: Node) -> str | None:
     key = field.child_by_field_name(cs.FIELD_NAME)
     if key is None:
         return None
-    bracketed = bool(field.children) and field.children[0].type == cs.LUA_OPEN_BRACKET
+    bracketed = bool(field.children) and field.children[0].type == "["
     if key.type == cs.TS_LUA_IDENTIFIER:
         return None if bracketed else safe_decode_text(key)
     return _string_literal_content(key)
@@ -459,7 +459,7 @@ def _scope_names(scope: Node) -> set[str]:
         params = scope.child_by_field_name(cs.FIELD_PARAMETERS)
         return _identifiers(params.named_children) if params is not None else set()
     clause = (
-        scope.child_by_field_name(cs.TS_LUA_FIELD_CLAUSE)
+        scope.child_by_field_name("clause")
         if scope.type == cs.TS_LUA_FOR_STATEMENT
         else None
     )

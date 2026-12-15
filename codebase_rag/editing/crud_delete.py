@@ -567,7 +567,7 @@ class SymbolDeleter:
         if unremovable and not force:
             sites = ", ".join(f"{u['path']}:{u['line']}" for u in unremovable)
             raise CrudRefused(
-                cs.CRUD_DELETE_IMPORTER_UNREMOVABLE.format(qn=qn, sites=sites),
+                f"Refusing to delete {qn}: importer(s) could not be cleaned safely ({sites}); pass force to delete anyway",
                 usages=unremovable,
             )
         return sorted(set(cleaned))
@@ -621,7 +621,7 @@ class SymbolDeleter:
         )
         if gap is not None:
             raise CrudRefused(
-                cs.CRUD_DELETE_CAPTURE_INCOMPLETE.format(
+                "Refusing safe delete in {project!r}: index omitted usage relationships ({relationships}; re-index with {groups}) or pass force".format(
                     project=self.project,
                     groups=", ".join(gap["groups"]),
                     relationships=", ".join(gap["relationships"]),
@@ -652,7 +652,7 @@ class SymbolDeleter:
         )
         if usages and not force:
             raise CrudRefused(
-                cs.CRUD_DELETE_HAS_USAGES.format(qn=qn, count=len(usages)),
+                f"Refusing to delete {qn}: {len(usages)} live usage(s) remain; pass force to delete anyway",
                 usages=usages,
             )
         source = patcher.source(path)
@@ -701,7 +701,7 @@ class SymbolDeleter:
             transaction_id="",
             files=files,
             diff=diff,
-            message=cs.CRUD_DELETE_PLANNED.format(qn=qn, path=path),
+            message=f"Delete {qn} from {path}",
         )
 
     def apply(self, qn: str, force: bool = False) -> DeleteSymbolReport:
@@ -736,7 +736,7 @@ class SymbolDeleter:
         )
         if outcome.applied and (reingest := self.reingest) is not None:
             expectation = Expectation(
-                operation=cs.CONTRACT_OP_DELETE_SYMBOL,
+                operation="delete_symbol",
                 removed=(qn,),
                 symbol_count_unchanged=False,
                 caller_count_unchanged=False,
@@ -755,7 +755,7 @@ class SymbolDeleter:
                     project=self.project,
                     repo_root=self.repo_root,
                     reingest=reingest,
-                    failure_template=cs.CRUD_DELETE_CONTRACT_FAILED,
+                    failure_template="Delete symbol rolled back, postcondition failed: {reasons}",
                     strict=True,
                 )
             )

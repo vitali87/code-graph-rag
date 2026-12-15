@@ -87,7 +87,7 @@ def enforce_contract(
     )
     if verdict.ok:
         return report._replace(verdict=verdict)
-    reasons = cs.SEPARATOR_SEMICOLON_SPACE.join(verdict.failures)
+    reasons = "; ".join(verdict.failures)
     try:
         # This change's own transaction, not whatever is newest: a later
         # edit stacked on it refuses the rollback instead.

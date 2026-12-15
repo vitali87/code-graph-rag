@@ -86,7 +86,7 @@ class SymbolAdder:
         if len(matches) > 1:
             candidates = ", ".join(m["qualified_name"] for m in matches[:5])
             raise CrudRefused(
-                cs.CRUD_TARGET_AMBIGUOUS.format(target=target, candidates=candidates)
+                f"Target {target!r} matches multiple definitions ({candidates}); pass a qualified name to disambiguate"
             )
         return None
 
@@ -119,7 +119,7 @@ class SymbolAdder:
         if label == cs.NodeLabel.MODULE.value:
             return _TargetPlan(path, qn, False, None, False)
         raise CrudRefused(
-            cs.CRUD_TARGET_NOT_CONTAINER.format(target=target, label=label)
+            f"{target!r} is a {label}; add_symbol requires a class, interface, enum, module, or file path"
         )
 
     def _resolve_target(self, target: str, patcher: Patcher) -> _TargetPlan:
@@ -149,7 +149,7 @@ class SymbolAdder:
                 rel, module_qn, False, None, True, cross_lang, rekeyed_owners
             )
         raise CrudRefused(
-            cs.CRUD_TARGET_UNKNOWN.format(target=target, project=self.project)
+            f"No module, class, or file matches {target!r} in project {self.project!r}"
         )
 
     @staticmethod
@@ -408,7 +408,7 @@ class SymbolAdder:
         rekeyed_qns: tuple[str, ...] = (),
     ) -> AddSymbolReport:
         expectation = Expectation(
-            operation=cs.CONTRACT_OP_ADD_SYMBOL,
+            operation="add_symbol",
             added=tuple(expected_qns),
             require_added=True,
             symbol_count_unchanged=False,
@@ -430,7 +430,7 @@ class SymbolAdder:
                 project=self.project,
                 repo_root=self.repo_root,
                 reingest=reingest,
-                failure_template=cs.CRUD_ADD_CONTRACT_FAILED,
+                failure_template="Add symbol rolled back, postcondition failed: {reasons}",
                 strict=True,
                 rekeyed_added=tuple((qn, report.path) for qn in rekeyed_qns),
             )

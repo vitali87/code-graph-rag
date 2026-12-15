@@ -202,7 +202,7 @@ class StagedTree:
         return self._materialised
 
     def _materialise(self) -> Path:
-        target = Path(tempfile.mkdtemp(prefix=cs.EDIT_STAGING_PREFIX))
+        target = Path(tempfile.mkdtemp(prefix="cgr-edit-"))
         patterns = load_ignore_patterns(self.repo_root)
         exclude = patterns.exclude
         unignore = patterns.unignore
@@ -311,7 +311,7 @@ class EditTransaction:
             )
         if is_vcs_internal(resolved, self.repo_root):
             raise TransactionError(
-                cs.EDIT_VCS_INTERNAL_REFUSED.format(path=inside.as_posix())
+                f"Refused to write inside VCS metadata directory: {inside.as_posix()}"
             )
         return inside.as_posix()
 
@@ -320,7 +320,7 @@ class EditTransaction:
         if not path.exists():
             return None
         if not path.is_file():
-            raise TransactionError(cs.EDIT_NOT_A_FILE.format(path=rel_path))
+            raise TransactionError(f"Staged path is not a regular file: {rel_path}")
         return path.read_bytes()
 
     def read(self, rel_path: str | Path) -> bytes | None:
@@ -392,7 +392,9 @@ class EditTransaction:
 
     def _check_open(self) -> None:
         if self._finished:
-            raise TransactionError(cs.EDIT_TRANSACTION_FINISHED)
+            raise TransactionError(
+                "This transaction has already been committed or rolled back"
+            )
 
     def _check_unchanged(self) -> None:
         # Verification and application read the tree as it is NOW; a file
@@ -430,7 +432,7 @@ class EditTransaction:
             if not verification.ok:
                 self.rollback()
                 logger.info(
-                    ls.EDIT_TX_REJECTED,
+                    "Edit transaction {tx} rejected by verification: {why}",
                     tx=self.transaction_id,
                     why=verification.message,
                 )
@@ -440,7 +442,7 @@ class EditTransaction:
                     files,
                     diff,
                     verification,
-                    cs.EDIT_VERIFICATION_FAILED.format(reason=verification.message),
+                    f"Verification failed; the working tree is untouched: {verification.message}",
                     self.project,
                 )
             if lock is not None and lock.join_tree_lock():
@@ -449,14 +451,18 @@ class EditTransaction:
                 self._check_unchanged()
             self._apply_all(verification)
         self._finished = True
-        logger.info(ls.EDIT_TX_APPLIED, tx=self.transaction_id, count=len(files))
+        logger.info(
+            "Edit transaction {tx} applied {count} file(s)",
+            tx=self.transaction_id,
+            count=len(files),
+        )
         return TransactionOutcome(
             self.transaction_id,
             True,
             files,
             diff,
             verification,
-            cs.EDIT_APPLIED.format(count=len(files)),
+            f"Applied {len(files)} file(s)",
             self.project,
         )
 
@@ -504,11 +510,11 @@ def _run_verifier(verify: Verifier | None, tree: StagedTree) -> VerificationResu
     try:
         result = verify(tree)
     except Exception as error:
-        return VerificationResult(False, cs.EDIT_VERIFIER_RAISED.format(error=error))
+        return VerificationResult(False, f"verifier raised {error!r}")
     if result is None or result is True:
         return VerificationResult(True)
     if result is False:
-        return VerificationResult(False, cs.EDIT_VERIFIER_FALSE)
+        return VerificationResult(False, "verifier returned False")
     return result
 
 

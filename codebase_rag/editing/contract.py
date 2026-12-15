@@ -111,7 +111,7 @@ def rename_expectation(
     expected_namespaces: Mapping[str, str] | None = None,
 ) -> Expectation:
     return Expectation(
-        operation=cs.CONTRACT_OP_RENAME,
+        operation="rename",
         renames=tuple(sorted(set(pairs))),
         heuristic_allowed=heuristic_allowed,
         authorized_sig_owners=(
@@ -140,7 +140,7 @@ def change_signature_expectation(
 
 def move_expectation(old_qn: str, new_qn: str) -> Expectation:
     return Expectation(
-        operation=cs.CONTRACT_OP_MOVE,
+        operation="move",
         renames=((old_qn, new_qn),),
         # The promise the module docstring has always made for a move, and
         # that nothing checked: the contract asked whether the definition
@@ -517,7 +517,7 @@ def _check_symbols(
     )
     if expectation.no_unexpected_rename and unexpected_renames:
         failures.append(
-            cs.CONTRACT_RENAME_UNEXPECTED.format(
+            "unexpected rename: {pairs}".format(
                 pairs=", ".join(f"{old} -> {new}" for old, new in unexpected_renames)
             )
         )
@@ -527,11 +527,13 @@ def _check_symbols(
         expectation, symbols["added"], verified_added
     ):
         failures.append(
-            cs.CONTRACT_ADDED_MISSING.format(names=", ".join(missing_added))
+            "expected added symbol(s) missing from graph: {names}".format(
+                names=", ".join(missing_added)
+            )
         )
     if expectation.symbol_count_unchanged and (unexpected_added or unexpected_removed):
         failures.append(
-            cs.CONTRACT_SYMBOLS_MOVED.format(
+            "symbol set changed: added {added}; removed {removed}".format(
                 added=", ".join(unexpected_added) or "-",
                 removed=", ".join(unexpected_removed) or "-",
             )
@@ -556,7 +558,7 @@ def _check_callers(expectation: Expectation, delta: StructuralDelta) -> list[str
         )
     if expectation.no_dangling_importers and delta["dangling_importers"]:
         failures.append(
-            cs.CONTRACT_DANGLING_IMPORTERS.format(
+            "dangling importers: {sites}".format(
                 sites=", ".join(_dangling_key(d) for d in delta["dangling_importers"])
             )
         )

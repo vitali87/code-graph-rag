@@ -588,7 +588,7 @@ def _js_side_effect_call(statement: Node) -> tuple[str, Node | None] | None:
     if (
         call is not None
         and call.type == cs.TS_JS_UNARY_EXPRESSION
-        and _js_unary_operator(call) == cs.JS_VOID_OPERATOR
+        and _js_unary_operator(call) == "void"
     ):
         call = call.child_by_field_name(cs.TS_FIELD_ARGUMENT)
     if call is not None and call.type == cs.TS_AWAIT_EXPRESSION:
@@ -662,7 +662,10 @@ def _load_jsonc(path: Path) -> dict | None:
 @lru_cache(maxsize=256)
 def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
     # Once per file version: each config is read for `paths` and `baseUrl`.
-    logger.warning(ls.TSCONFIG_UNPARSEABLE, path=path)
+    logger.warning(
+        "Could not read {path} as JSONC; its `paths` and `baseUrl` are ignored, so its alias imports resolve as packages",
+        path=path,
+    )
 
 
 def _child_dirs(path: Path) -> list[Path]:
@@ -755,7 +758,7 @@ def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     # The in-repo configs `cfg` extends, last (most overriding) first. A
     # package-shipped base (`@tsconfig/node20`) lives in node_modules, which
     # is never indexed, so only relative entries are followed.
-    raw = data.get(cs.TS_EXTENDS_KEY)
+    raw = data.get("extends")
     entries = raw if isinstance(raw, list) else [raw]
     found: list[Path] = []
     for entry in reversed(entries):
@@ -823,7 +826,7 @@ def _tsconfig_custom_conditions(
         return None
     options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
     if isinstance(options, dict) and isinstance(
-        declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
+        declared := options.get("customConditions"), list
     ):
         return frozenset(c for c in declared if isinstance(c, str))
     for parent in _tsconfig_extends(data, cfg, repo_path):
@@ -1210,7 +1213,7 @@ def _rust_member_pattern(pattern: str) -> str:
     while pattern.startswith(cs.RS_CURRENT_DIR_PREFIX):
         pattern = pattern[len(cs.RS_CURRENT_DIR_PREFIX) :]
     pattern = pattern.rstrip(cs.SEPARATOR_SLASH)
-    return "" if pattern == cs.RS_CURRENT_DIR else pattern
+    return "" if pattern == "." else pattern
 
 
 def _rust_norm_manifest_path(path: str) -> str:
@@ -1229,7 +1232,7 @@ def _cpp_include_spec(include_node: Node) -> tuple[str, bool] | None:
     for child in include_node.children:
         if child.type == cs.TS_STRING_LITERAL:
             spec = (safe_decode_with_fallback(child).strip('"'), False)
-        elif child.type == cs.TS_SYSTEM_LIB_STRING:
+        elif child.type == "system_lib_string":
             spec = (safe_decode_with_fallback(child).strip("<>"), True)
     return spec if spec is not None and spec[0] else None
 
@@ -1314,7 +1317,7 @@ def _php_use_group(use_node: Node) -> tuple[str, list[Node]] | None:
         (
             child
             for child in use_node.named_children
-            if child.type == cs.TS_PHP_NAMESPACE_USE_GROUP
+            if child.type == "namespace_use_group"
         ),
         None,
     )
@@ -1525,7 +1528,7 @@ def _rust_manifest_dep_entries(
     # Every dependency entry a manifest declares, of every kind, its
     # `[target.<cfg>]` tables included: a version string or a table.
     tables = [manifest]
-    target = manifest.get(cs.RS_MANIFEST_TARGET_TABLE_KEY)
+    target = manifest.get("target")
     if isinstance(target, dict):
         tables.extend(t for t in target.values() if isinstance(t, dict))
     for table in tables:
@@ -1617,7 +1620,7 @@ def _java_import_shape(import_node: Node) -> tuple[str | None, bool, bool]:
             is_static = True
         elif child.type == cs.TS_SCOPED_IDENTIFIER:
             imported_path = safe_decode_with_fallback(child)
-        elif child.type == cs.TS_ASTERISK:
+        elif child.type == "asterisk":
             is_wildcard = True
     return imported_path, is_static, is_wildcard
 
@@ -1627,7 +1630,7 @@ def _cpp_import_module_name(template_args: Node) -> str | None:
     # reading a type_descriptor's first type identifier.
     module_name = None
     for child in template_args.children:
-        if child.type == cs.TS_TYPE_DESCRIPTOR:
+        if child.type == "type_descriptor":
             inner = next(
                 (c for c in child.children if c.type == cs.TS_TYPE_IDENTIFIER), None
             )
@@ -2077,7 +2080,7 @@ def _python_fresh_list(value: Node) -> bool:
         value.type == cs.TS_PY_CALL
         and func is not None
         and func.type == cs.TS_PY_IDENTIFIER
-        and func.text == cs.PY_BUILTIN_LIST.encode()
+        and func.text == b"list"
         and _python_names_builtin(func)
     )
 
@@ -3401,7 +3404,7 @@ class ImportProcessor:
                     self._parse_generic_imports(captures, lang_config)
 
             logger.debug(
-                ls.IMP_PARSED_COUNT,
+                "Parsed {count} imports in {module}",
                 count=len(self.import_mapping[module_qn]),
                 module=module_qn,
             )
@@ -3409,7 +3412,11 @@ class ImportProcessor:
             if self.ingestor and defer_edges:
                 self._defer_module_import_edges(module_qn, language)
         except Exception as e:
-            logger.warning(ls.IMP_PARSE_FAILED, module=module_qn, error=e)
+            logger.warning(
+                "Failed to parse imports in {module}: {error}",
+                module=module_qn,
+                error=e,
+            )
 
     def _retract_import_sites(self, module_qn: str) -> None:
         # A re-parse must not keep the sub-scope site entries the previous
@@ -4191,7 +4198,7 @@ class ImportProcessor:
             return 0
         self._emit_import_edge(entry, target_label, module_path)
         logger.debug(
-            ls.IMP_CREATED_RELATIONSHIP,
+            "  Created IMPORTS relationship: {from_module} -> {to_module} (from {full_name})",
             from_module=entry.module_qn,
             to_module=module_path,
             full_name=entry.full_name,
@@ -4927,7 +4934,7 @@ class ImportProcessor:
         full_name = self._resolve_import_full_name(module_name, local_name)
         self.import_mapping[module_qn][local_name] = full_name
         self._record_import_site(module_qn, local_name, child.parent)
-        logger.debug(ls.IMP_IMPORT, local=local_name, full=full_name)
+        logger.debug("  Import: {local} -> {full}", local=local_name, full=full_name)
 
     def _handle_aliased_import(self, child: Node, module_qn: str) -> None:
         module_name_node = child.child_by_field_name(cs.FIELD_NAME)
@@ -4944,7 +4951,7 @@ class ImportProcessor:
         full_name = self._resolve_import_full_name(module_name, top_level)
         self.import_mapping[module_qn][alias] = full_name
         self._record_import_site(module_qn, alias, child.parent)
-        logger.debug(ls.IMP_ALIASED_IMPORT, alias=alias, full=full_name)
+        logger.debug("  Aliased import: {alias} -> {full}", alias=alias, full=full_name)
 
     def _resolve_import_full_name(self, module_name: str, top_level: str) -> str:
         if module_name == self.project_name or module_name.startswith(
@@ -5176,13 +5183,13 @@ class ImportProcessor:
         # <kind dir>/<name>.rs, <kind dir>/<name>/main.rs) and errors on an
         # ambiguous pair, so only a single EXISTING candidate resolves here.
         if section == cs.RS_MANIFEST_LIB_SECTION:
-            return cs.RS_DEFAULT_LIB_PATH
+            return "src/lib.rs"
         kind_dir = cs.RS_MANIFEST_KIND_DIRS.get(section)
         name = entry.get(cs.RS_MANIFEST_NAME_KEY)
         if kind_dir is None or not isinstance(name, str) or not name:
             return None
         candidates = []
-        if section == cs.RS_MANIFEST_BIN_SECTION:
+        if section == "bin":
             package = manifest.get(cs.RS_MANIFEST_PACKAGE_KEY)
             pkg_name = (
                 package.get(cs.RS_MANIFEST_NAME_KEY)
@@ -5190,7 +5197,7 @@ class ImportProcessor:
                 else None
             )
             if name == pkg_name:
-                candidates.append(cs.RS_DEFAULT_MAIN_PATH)
+                candidates.append("src/main.rs")
         candidates.append(f"{kind_dir}{cs.SEPARATOR_SLASH}{name}{cs.EXT_RS}")
         candidates.append(
             f"{kind_dir}{cs.SEPARATOR_SLASH}{name}{cs.SEPARATOR_SLASH}{cs.MAIN_RS}"
@@ -5289,7 +5296,7 @@ class ImportProcessor:
             package = {}
         # `[package] build = "..."` overrides the build script location;
         # the named file is a crate root like any explicit target.
-        build_value = package.get(cs.RS_MANIFEST_BUILD_KEY)
+        build_value = package.get("build")
         if isinstance(build_value, str):
             paths.add(_rust_norm_manifest_path(build_value))
         # Unset AND `build = true` both mean auto-detection
@@ -5366,11 +5373,7 @@ class ImportProcessor:
         workspace = self._rust_read_manifest(self.repo_path).get(
             cs.RS_MANIFEST_WORKSPACE_KEY
         )
-        members = (
-            workspace.get(cs.RS_MANIFEST_MEMBERS_KEY)
-            if isinstance(workspace, dict)
-            else None
-        )
+        members = workspace.get("members") if isinstance(workspace, dict) else None
         if not isinstance(members, list):
             return dirs
         for pattern in members:
@@ -5389,7 +5392,9 @@ class ImportProcessor:
                 # One member the manifest spells oddly is one crate left
                 # unmapped, never a failed sync.
                 logger.debug(
-                    ls.RUST_WORKSPACE_MEMBER_UNEXPANDED, pattern=pattern, error=error
+                    "Rust workspace member {pattern!r} could not be expanded, skipped: {error}",
+                    pattern=pattern,
+                    error=error,
                 )
                 continue
             # A folder the walk leaves out for its name holds no crate the
@@ -5642,7 +5647,7 @@ class ImportProcessor:
         # URL as written, or a registry name) that patches `package`: one
         # table may list it at several versions, under its own name and
         # under other keys that name it through `package =`.
-        patch = self._rust_read_manifest(self.repo_path).get(cs.RS_MANIFEST_PATCH_KEY)
+        patch = self._rust_read_manifest(self.repo_path).get("patch")
         entries = patch.get(source) if isinstance(patch, dict) else None
         if not isinstance(entries, dict):
             return []
@@ -6651,14 +6656,16 @@ class ImportProcessor:
             self._record_import_site(
                 module_qn, wildcard_key, import_node, cs.IMPORTED_NAME_WILDCARD
             )
-            logger.debug(ls.IMP_WILDCARD_IMPORT, module=base_module)
+            logger.debug("  Wildcard import: * -> {module}", module=base_module)
             return
 
         for local_name, original_name in imported_items:
             full_name = f"{base_module}{cs.SEPARATOR_DOT}{original_name}"
             self.import_mapping[module_qn][local_name] = full_name
             self._record_import_site(module_qn, local_name, import_node, original_name)
-            logger.debug(ls.IMP_FROM_IMPORT, local=local_name, full=full_name)
+            logger.debug(
+                "  From import: {local} -> {full}", local=local_name, full=full_name
+            )
 
     def _is_package_qn(self, module_qn: str) -> bool:
         prefix = self.project_name + cs.SEPARATOR_DOT
@@ -6683,7 +6690,7 @@ class ImportProcessor:
         module_name = ""
 
         for child in relative_node.children:
-            if child.type == cs.TS_IMPORT_PREFIX:
+            if child.type == "import_prefix":
                 if decoded_text := safe_decode_text(child):
                     dots = len(decoded_text)
             elif child.type == cs.TS_DOTTED_NAME:
@@ -6726,10 +6733,13 @@ class ImportProcessor:
         statements = (
             sorted_captures(
                 get_query_cursor(
-                    get_cached_query(language_obj, cs.JS_CALL_STATEMENT_QUERY)
+                    get_cached_query(
+                        language_obj,
+                        "(expression_statement [(call_expression) (await_expression) (unary_expression)]) @statement",
+                    )
                 ),
                 root_node,
-            ).get(cs.CAPTURE_JS_CALL_STATEMENT, [])
+            ).get("statement", [])
             if language_obj is not None
             else root_node.named_children
         )
@@ -7133,7 +7143,9 @@ class ImportProcessor:
                 )
                 self._note_js_package_import(current_module, imported_name, is_package)
                 logger.debug(
-                    ls.IMP_JS_DEFAULT, name=imported_name, module=source_module
+                    "JS default import: {name} -> {module}.default",
+                    name=imported_name,
+                    module=source_module,
                 )
 
             elif child.type == cs.TS_NAMED_IMPORTS:
@@ -7193,7 +7205,7 @@ class ImportProcessor:
         self._note_js_bare_import(current_module, local_name, is_aliased_scheme)
         self._note_js_package_import(current_module, local_name, is_package)
         logger.debug(
-            ls.IMP_JS_NAMED,
+            "JS named import: {local} -> {module}.{name}",
             local=local_name,
             module=source_module,
             name=imported_name,
@@ -7222,7 +7234,7 @@ class ImportProcessor:
         )
         self._note_js_package_import(current_module, namespace_name, is_package)
         logger.debug(
-            ls.IMP_JS_NAMESPACE,
+            "JS namespace import: {name} -> {module}",
             name=namespace_name,
             module=source_module,
         )
@@ -7324,20 +7336,22 @@ class ImportProcessor:
             return
 
         for child in export_node.children:
-            if child.type == cs.TS_JS_STAR:
+            if child.type == "*":
                 wildcard_key = f"*{source_module}"
                 self.import_mapping[current_module][wildcard_key] = source_module
                 self._record_import_site(
                     current_module, wildcard_key, export_node, cs.IMPORTED_NAME_WILDCARD
                 )
-                logger.debug(ls.IMP_JS_NAMESPACE_REEXPORT, module=source_module)
+                logger.debug(
+                    "JS namespace re-export: * -> {module}", module=source_module
+                )
             elif child.type == cs.TS_EXPORT_CLAUSE:
                 for grandchild in child.children:
                     if grandchild.type == cs.TS_EXPORT_SPECIFIER:
                         self._record_js_reexport_specifier(
                             grandchild, export_node, current_module, source_module
                         )
-            elif child.type == cs.TS_NAMESPACE_EXPORT:
+            elif child.type == "namespace_export":
                 self._record_js_namespace_reexport(
                     child, export_node, current_module, source_module
                 )
@@ -7395,7 +7409,7 @@ class ImportProcessor:
             original_name,
         )
         logger.debug(
-            ls.IMP_JS_REEXPORT,
+            "JS re-export: {exported} -> {module}.{original}",
             exported=exported_name,
             module=source_module,
             original=original_name,
@@ -7542,7 +7556,7 @@ class ImportProcessor:
         if is_static:
             self._record_java_static_import(module_qn, resolved_path, is_wildcard)
         if is_wildcard:
-            logger.debug(ls.IMP_JAVA_WILDCARD, path=resolved_path)
+            logger.debug("Java wildcard import: {path}.*", path=resolved_path)
             self.import_mapping[module_qn][f"*{resolved_path}"] = resolved_path
             self._record_import_site(
                 module_qn,
@@ -7555,7 +7569,9 @@ class ImportProcessor:
         self.import_mapping[module_qn][imported_name] = resolved_path
         self._record_import_site(module_qn, imported_name, import_node, imported_name)
         logger.debug(
-            ls.IMP_JAVA_STATIC if is_static else ls.IMP_JAVA_IMPORT,
+            "Java static import: {name} -> {path}"
+            if is_static
+            else "Java import: {name} -> {path}",
             name=imported_name,
             path=resolved_path,
         )
@@ -7691,7 +7707,9 @@ class ImportProcessor:
                 import_node,
                 imported_path.split(cs.SEPARATOR_DOT)[-1],
             )
-            logger.debug(ls.IMP_CSHARP, name=local_name, path=imported_path)
+            logger.debug(
+                "C# using: {name} -> {path}", name=local_name, path=imported_path
+            )
 
     def reset_java_path_caches(self) -> None:
         # Same contract as reset_rust_path_caches: the filesystem may have
@@ -7736,9 +7754,7 @@ class ImportProcessor:
         for statement in captures.get(cs.CAPTURE_IMPORT, []):
             if statement.type != cs.TS_LEAN_IMPORT:
                 continue
-            path = next(
-                iter(statement.children_by_field_name(cs.LEAN_FIELD_MODULE)), None
-            )
+            path = next(iter(statement.children_by_field_name("module")), None)
             dotted = lean_utils.lean_node_name(path) if path is not None else None
             if not dotted:
                 continue
@@ -8034,7 +8050,9 @@ class ImportProcessor:
                 self.defer_import_edge(
                     module_qn, resolved, cs.SupportedLanguage.RUST, site=site
                 )
-            logger.debug(ls.IMP_RUST, name=imported_name, path=resolved)
+            logger.debug(
+                "Rust import: {name} -> {path}", name=imported_name, path=resolved
+            )
         self._store_rust_use_imports(
             use_node,
             module_qn,
@@ -8381,7 +8399,7 @@ class ImportProcessor:
             if child.type == cs.CHAR_COMMA:
                 self._parse_scala_import_group(group, module_qn, import_node)
                 group = []
-            elif child.type != cs.TS_SCALA_IMPORT_KEYWORD:
+            elif child.type != "import":
                 group.append(child)
         self._parse_scala_import_group(group, module_qn, import_node)
 
@@ -8394,7 +8412,7 @@ class ImportProcessor:
         renamed: Node | None = None
 
         for child in children:
-            if child.type == cs.TS_SCALA_NAMESPACE_SELECTORS:
+            if child.type == "namespace_selectors":
                 selectors = child
             elif child.type == cs.TS_SCALA_NAMESPACE_WILDCARD:
                 wildcard = child
@@ -8469,7 +8487,7 @@ class ImportProcessor:
     ) -> None:
         for child in selectors.children:
             if child.type in (
-                cs.TS_SCALA_ARROW_RENAMED_IDENTIFIER,
+                "arrow_renamed_identifier",
                 cs.TS_SCALA_AS_RENAMED_IDENTIFIER,
             ):
                 # `{Map => MMap}` (Scala 2) and `{Map as MMap}` (Scala 3) are
@@ -8496,7 +8514,7 @@ class ImportProcessor:
         for child in import_node.children:
             if child.type == cs.TS_IMPORT_SPEC:
                 self._parse_go_import_spec(child, module_qn)
-            elif child.type == cs.TS_IMPORT_SPEC_LIST:
+            elif child.type == "import_spec_list":
                 for grandchild in child.children:
                     if grandchild.type == cs.TS_IMPORT_SPEC:
                         self._parse_go_import_spec(grandchild, module_qn)
@@ -8507,11 +8525,11 @@ class ImportProcessor:
         is_dot_import = False
 
         for child in spec_node.children:
-            if child.type == cs.TS_PACKAGE_IDENTIFIER:
+            if child.type == "package_identifier":
                 alias_name = safe_decode_with_fallback(child)
             elif child.type == cs.TS_GO_DOT:
                 is_dot_import = True
-            elif child.type == cs.TS_INTERPRETED_STRING_LITERAL:
+            elif child.type == "interpreted_string_literal":
                 import_path = safe_decode_with_fallback(child).strip('"')
 
         if import_path:
@@ -8536,13 +8554,15 @@ class ImportProcessor:
             else:
                 self.import_mapping[module_qn][package_name] = import_path
                 self._record_import_site(module_qn, package_name, spec_node)
-            logger.debug(ls.IMP_GO, package=package_name, path=import_path)
+            logger.debug(
+                "Go import: {package} -> {path}", package=package_name, path=import_path
+            )
 
     def _parse_cpp_imports(self, captures: dict, module_qn: str) -> None:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type == cs.TS_PREPROC_INCLUDE:
+            if import_node.type == "preproc_include":
                 self._parse_cpp_include(import_node, module_qn)
-            elif import_node.type == cs.TS_TEMPLATE_FUNCTION:
+            elif import_node.type == "template_function":
                 self._parse_cpp_module_import(import_node, module_qn)
             elif import_node.type == cs.TS_DECLARATION:
                 self._parse_cpp_module_declaration(import_node, module_qn)
@@ -8620,7 +8640,7 @@ class ImportProcessor:
         self._cpp_include_targets.add((module_qn, full_name))
         self._record_import_site(module_qn, local_name, include_node, include_path)
         logger.debug(
-            ls.IMP_CPP_INCLUDE,
+            "C++ include: {local} -> {full} (system: {system})",
             local=local_name,
             full=full_name,
             system=is_system_include,
@@ -8654,9 +8674,7 @@ class ImportProcessor:
             # family as already prefixed, so they became ExternalModule
             # `stdio.h` while `<signal.h>` in the same file became
             # `std.signal.h` (issue #1744).
-            if include_path == cs.CPP_STD_PREFIX or include_path.startswith(
-                cs.IMPORT_STD_PREFIX
-            ):
+            if include_path == "std" or include_path.startswith(cs.IMPORT_STD_PREFIX):
                 return include_path
             # A slashed include path is segmented like any other module path:
             # `<sys/types.h>` is the module `types.h` under `sys`, and leaving
@@ -8705,7 +8723,7 @@ class ImportProcessor:
 
         if not (
             identifier_child
-            and safe_decode_text(identifier_child) == cs.IMPORT_IMPORT
+            and safe_decode_text(identifier_child) == "import"
             and template_args_child
         ):
             return
@@ -8714,7 +8732,11 @@ class ImportProcessor:
             full_name = f"{cs.IMPORT_STD_PREFIX}{module_name}"
             self.import_mapping[module_qn][local_name] = full_name
             self._record_import_site(module_qn, local_name, import_node, module_name)
-            logger.debug(ls.IMP_CPP_MODULE, local=local_name, full=full_name)
+            logger.debug(
+                "C++20 module import: {local} -> {full}",
+                local=local_name,
+                full=full_name,
+            )
 
     def _parse_cpp_module_declaration(self, decl_node: Node, module_qn: str) -> None:
         decoded_text = safe_decode_text(decl_node)
@@ -8728,26 +8750,26 @@ class ImportProcessor:
             parts = decl_text.split()
             if len(parts) >= 2:
                 self._register_cpp_module_mapping(
-                    parts, 1, module_qn, ls.IMP_CPP_MODULE_IMPL
+                    parts, 1, module_qn, "C++20 module implementation: {name}"
                 )
         elif decl_text.startswith(cs.CPP_EXPORT_MODULE_PREFIX):
             parts = decl_text.split()
             if len(parts) >= 3:
                 self._register_cpp_module_mapping(
-                    parts, 2, module_qn, ls.IMP_CPP_MODULE_IFACE
+                    parts, 2, module_qn, "C++20 module interface: {name}"
                 )
-        elif cs.CPP_IMPORT_PARTITION_PREFIX in decl_text:
+        elif "import :" in decl_text:
             colon_pos = decl_text.find(cs.CHAR_COLON)
             if colon_pos != -1:
                 if partition_part := decl_text[colon_pos + 1 :].split(";")[0].strip():
-                    partition_name = f"{cs.CPP_PARTITION_PREFIX}{partition_part}"
+                    partition_name = f"{'partition_'}{partition_part}"
                     full_name = f"{self.project_name}{cs.SEPARATOR_DOT}{partition_part}"
                     self.import_mapping[module_qn][partition_name] = full_name
                     # A partition lives inside the same named module; no graph node
                     # models it, so never emit an IMPORTS edge.
                     self._cpp_declaration_mappings.add((module_qn, full_name))
                     logger.debug(
-                        ls.IMP_CPP_PARTITION,
+                        "C++20 module partition import: {partition} -> {full}",
                         partition=partition_name,
                         full=full_name,
                     )
@@ -8895,7 +8917,7 @@ class ImportProcessor:
     def _parse_generic_imports(self, captures: dict, lang_config: LanguageSpec) -> None:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             logger.debug(
-                ls.IMP_GENERIC,
+                "Generic import parsing for {language}: {node_type}",
                 language=lang_config.language,
                 node_type=import_node.type,
             )
@@ -9112,7 +9134,7 @@ class ImportProcessor:
         # using/import statement creates in the current scope.
         for child in stmt_node.children:
             t = child.type
-            if t == cs.TS_JULIA_SELECTED_IMPORT:
+            if t == "selected_import":
                 # `A: b, c as d` — head is the module, the rest are members.
                 named = child.named_children
                 if not named or not named[0].text:
@@ -9161,7 +9183,7 @@ class ImportProcessor:
                 if local:
                     yield local, dotted, relative
             elif t in (
-                cs.TS_JULIA_IMPORT_PATH,
+                "import_path",
                 cs.TS_JULIA_IDENTIFIER,
                 cs.TS_JULIA_SCOPED_IDENTIFIER,
             ):
@@ -9587,7 +9609,7 @@ class ImportProcessor:
         if not (
             first_child
             and first_child.type == cs.TS_IDENTIFIER
-            and safe_decode_text(first_child) == cs.IMPORT_PCALL
+            and safe_decode_text(first_child) == "pcall"
         ):
             return False
 
@@ -9644,9 +9666,7 @@ class ImportProcessor:
         return lua_utils.extract_pcall_second_identifier(call_node)
 
     def _resolve_lua_module_path(self, import_path: str, current_module: str) -> str:
-        if import_path.startswith(cs.PATH_RELATIVE_PREFIX) or import_path.startswith(
-            cs.PATH_PARENT_PREFIX
-        ):
+        if import_path.startswith("./") or import_path.startswith("../"):
             return _lua_relative_module(import_path, current_module)
         dotted = import_path.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 

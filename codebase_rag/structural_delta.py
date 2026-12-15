@@ -1501,8 +1501,8 @@ def _reads_call(
         rest = row.encode(cs.ENCODING_UTF8)[col:].decode(cs.ENCODING_UTF8)
     except UnicodeDecodeError:
         return False
-    pattern = cs.DANGLING_CALL_QUALIFIER_PATTERN + re.escape(name)
-    if re.match(pattern + cs.DANGLING_CALL_NAME_END_PATTERN, rest) is None:
+    pattern = "(?:new\\s+)?(?:[\\w$]+(?:\\.|::|->|\\?\\.|:))*" + re.escape(name)
+    if re.match(pattern + "(?![\\w$])", rest) is None:
         return False
     return not _inside_text(tree.root, line - 1, col)
 
@@ -4015,9 +4015,9 @@ def _convention_moves(old: _Convention, new: _Convention) -> list[str]:
         if old.binds == cs.DELTA_RECEIVER_CLASS:
             moves.append(cs.DELTA_CONVENTION_NO_LONGER_CLASSMETHOD)
         if new.binds == cs.DELTA_RECEIVER_NONE:
-            moves.append(cs.DELTA_CONVENTION_BECAME_STATIC)
+            moves.append("became_static")
         if new.binds == cs.DELTA_RECEIVER_CLASS:
-            moves.append(cs.DELTA_CONVENTION_BECAME_CLASSMETHOD)
+            moves.append("became_classmethod")
     if (
         old.visibility is not None
         and new.visibility is not None
@@ -5287,9 +5287,9 @@ def new_parse_errors(
         node = _first_error(root)
         line, col = node.start_point[0] + 1, node.start_point[1]
         detail = (
-            cs.DELTA_PARSE_MISSING.format(token=node.type)
+            f"missing {node.type!r}"
             if node.is_missing
-            else cs.DELTA_PARSE_UNEXPECTED.format(
+            else "syntax error at {token!r}".format(
                 token=(node.text or b"")
                 .decode(cs.ENCODING_UTF8, errors="replace")
                 .split("\n", 1)[0][: cs.DELTA_PARSE_TOKEN_CHARS]
@@ -5300,9 +5300,7 @@ def new_parse_errors(
                 path=path,
                 line=line,
                 col=col,
-                message=cs.DELTA_PARSE_ERROR.format(
-                    path=path, line=line, col=col, detail=detail
-                ),
+                message=f"{path}:{line}:{col}: {detail}",
                 unreliable=[],
             )
         )

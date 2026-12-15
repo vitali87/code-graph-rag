@@ -88,8 +88,8 @@ def _url_to_path(url: str) -> str:
     # decode so the path matches the real repo prefix.
     parsed = urlparse(url)
     path = unquote(parsed.path)
-    if parsed.netloc and parsed.netloc.lower() != cs.TRACE_JS_LOCAL_FILE_HOST:
-        path = cs.TRACE_JS_UNC_PATH.format(host=parsed.netloc, path=path)
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        path = f"//{parsed.netloc}{path}"
     elif _DRIVE_LETTER.match(path):
         path = path[1:]
     # Normalise to POSIX separators so a Windows drive path (`C:\repo\main.js`)
@@ -129,7 +129,7 @@ def _project_frame(
     stats: Counter[SourceMapOutcome],
 ) -> _ProfileFrame | None:
     url = call_frame.get("url")
-    if not isinstance(url, str) or not url.startswith(cs.TRACE_JS_FILE_URL_PREFIX):
+    if not isinstance(url, str) or not url.startswith("file://"):
         return None
     generated_path = _url_to_path(url)
     # Gate out-of-root, UNC-host, and excluded-dir URLs BEFORE any source-map
@@ -226,16 +226,14 @@ def _report_resolution(stats: Counter[SourceMapOutcome]) -> None:
         return
     resolved = stats[SourceMapOutcome.RESOLVED]
     logger.info(
-        cs.TRACE_MSG_SOURCEMAP_RESOLUTION.format(
+        "source-map resolution: {resolved}/{total} project frames resolved to source ({rate})".format(
             resolved=resolved, total=total, rate=f"{resolved / total:.0%}"
         )
     )
     for outcome in SourceMapOutcome:
         count = stats[outcome]
         if outcome is not SourceMapOutcome.RESOLVED and count:
-            logger.info(
-                cs.TRACE_MSG_SOURCEMAP_DETAIL.format(outcome=outcome.value, count=count)
-            )
+            logger.info(f"  source_map[{outcome.value}]={count}")
 
 
 def convert_cpuprofile(
@@ -312,7 +310,7 @@ def convert_cpuprofile(
         version=cs.TRACE_FORMAT_VERSION,
         language=cs.TRACE_LANGUAGE_JS,
         repo_root=str(repo_root),
-        tracer=cs.TRACE_TOOL_NAME_CPUPROFILE,
+        tracer="cgr-trace-cpuprofile",
         sampled=True,
     )
     write_trace_file(output, header, records)

@@ -14,19 +14,12 @@ from rich.text import Text
 
 from .. import constants as cs
 from .. import exceptions as ex
-from .. import logs as ls
 from ..config import settings
 from ..console_marks import status_mark
 from ..constants import (
-    QUERY_CELL_CONTROL_CHARS,
-    QUERY_CELL_CONTROL_ESCAPE,
     QUERY_NOT_AVAILABLE,
     QUERY_RESULTS_PANEL_TITLE,
-    QUERY_SUMMARY_DB_ERROR,
     QUERY_SUMMARY_SUCCESS,
-    QUERY_SUMMARY_TIMEOUT,
-    QUERY_SUMMARY_TRANSLATION_FAILED,
-    QUERY_SUMMARY_TRUNCATED,
 )
 from ..schemas import QueryGraphData
 from ..services import ReadOnlyQueryProtocol
@@ -88,11 +81,13 @@ _AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(([^
 
 # Plain projection term patterns: every comma-separated term in a scoped
 # RETURN clause must match one of these or a sole aggregate call.
-_IDENT_RE = re.compile(cs.CYPHER_IDENT_PATTERN)
-_PLAIN_PROPERTY_RE = re.compile(cs.CYPHER_PLAIN_PROPERTY_PATTERN)
-_REL_TYPE_CALL_RE = re.compile(cs.CYPHER_REL_TYPE_CALL_PATTERN)
-_NUMERIC_LITERAL_RE = re.compile(cs.CYPHER_NUMERIC_LITERAL_PATTERN)
-_QUOTED_STRING_RE = re.compile(cs.CYPHER_QUOTED_STRING_PATTERN)
+_IDENT_RE = re.compile("[A-Z_][A-Z0-9_]*")
+_PLAIN_PROPERTY_RE = re.compile("[A-Z_][A-Z0-9_]*\\.[A-Z_][A-Z0-9_]*")
+_REL_TYPE_CALL_RE = re.compile("(?:TYPE|LABELS)\\(\\s*[A-Z_][A-Z0-9_]*\\s*\\)")
+_NUMERIC_LITERAL_RE = re.compile("-?[0-9]+(?:\\.[0-9]+)?")
+_QUOTED_STRING_RE = re.compile(
+    "(?:'(?:[^'\\\\]|\\\\.)*'|\\\"(?:[^\\\"\\\\]|\\\\.)*\\\")"
+)
 # 1-to-1 ASCII uppercasing table: guaranteed to preserve exact string length
 # for every Unicode character (unlike `str.upper()`, where `'ß'.upper() == 'SS'`
 # shifts character offsets across the query).
@@ -111,7 +106,7 @@ _LABELS_ENTITY_CI_RE = re.compile(r"\bLABELS\(\s*([A-Z_]\w*)\s*\)", re.IGNORECAS
 _LEADING_DISTINCT_RE = re.compile(rf"^{cs.CYPHER_DISTINCT_KEYWORD}\s+")
 # Match a single whitespace character before `AS` so leading blanked string
 # literals in `projection` are not consumed into the `AS` separator span.
-_ALIAS_SPLIT_RE = re.compile(rf"\s{re.escape(cs.CYPHER_ALIAS_KEYWORD.strip())}\s+")
+_ALIAS_SPLIT_RE = re.compile(rf"\s{re.escape(' AS '.strip())}\s+")
 
 # A term that is NOTHING BUT one aggregate call, alias already stripped. Used
 # to reject an aggregate sharing its term with anything else.
@@ -139,12 +134,16 @@ _POST_RETURN_RE = re.compile(
 # One allowed conjunct, and the AND that joins them. Word-boundary split so
 # tabs and newlines separate as Cypher treats them, and so an identifier
 # containing "and" is not mistaken for the operator.
-_CONJUNCT_RE = re.compile(cs.CYPHER_CONJUNCT_PATTERN)
+_CONJUNCT_RE = re.compile(
+    "^\\s*[A-Z_][A-Z0-9_]*\\.[A-Z_][A-Z0-9_]*\\s*(?:STARTS WITH|ENDS WITH|CONTAINS|=~|<>|=|<|>|<=|>=)\\s*(?:'[^']*'|\\\"[^\\\"]*\\\"|[A-Z0-9_.$]+)\\s*$"
+)
 _LABEL_CONJUNCT_RE = re.compile(cs.CYPHER_LABEL_CONJUNCT_PATTERN)
-_CONJUNCTION_SEPARATOR_RE = re.compile(cs.CYPHER_CONJUNCTION_SEPARATOR)
+_CONJUNCTION_SEPARATOR_RE = re.compile("\\bAND\\b")
 
 # Constructs a scoped query may not use, matched as whole words.
-_UNANALYSABLE_RE = re.compile(cs.CYPHER_UNANALYSABLE_PATTERN)
+_UNANALYSABLE_RE = re.compile(
+    "\\bUNION\\b|\\bCALL\\b|\\bUNWIND\\b|(?<!STARTS )(?<!ENDS )\\bWITH\\b"
+)
 
 # Text that returns nothing: quoted strings (a constant, not a read) and
 # comments (not executed). Blanked before textual analysis so neither is
@@ -521,22 +520,23 @@ def unscopeable_message(evidence: ProjectEvidence, project_name: str) -> str:
     would satisfy it, named for the variables it concerns (issue #2197)."""
     reason = evidence.refusal or cs.ScopeRefusal.NO_QUALIFIED_NAME
     subjects = cs.QUERY_SCOPE_LIST_SEPARATOR.join(
-        cs.QUERY_SCOPE_SUBJECT.format(name=name) for name in evidence.subjects
+        f"`{name}`" for name in evidence.subjects
     )
-    predicates = cs.QUERY_SCOPE_AND_SEPARATOR.join(
-        cs.QUERY_SCOPE_RESTRICTION.format(name=name, project=project_name)
+    predicates = " AND ".join(
+        f"`{name}.qualified_name STARTS WITH '{project_name}.'`"
         for name in evidence.subjects
     )
     qualified_names = cs.QUERY_SCOPE_LIST_SEPARATOR.join(
-        cs.QUERY_SCOPE_QUALIFIED_NAME.format(name=name) for name in evidence.subjects
+        f"`{name}.qualified_name`" for name in evidence.subjects
     )
-    return cs.QUERY_SUMMARY_UNSCOPEABLE_PREFIX.format(
-        project=project_name
-    ) + cs.QUERY_SUMMARY_UNSCOPEABLE_REASONS[reason].format(
-        project=project_name,
-        subjects=subjects,
-        predicates=predicates,
-        qualified_names=qualified_names,
+    return (
+        f"This query cannot be scoped to project {project_name!r}: "
+        + cs.QUERY_SUMMARY_UNSCOPEABLE_REASONS[reason].format(
+            project=project_name,
+            subjects=subjects,
+            predicates=predicates,
+            qualified_names=qualified_names,
+        )
     )
 
 
@@ -1177,7 +1177,7 @@ def _alias_is_restricted(body: str, alias: str, project_upper: str) -> bool:
     operators = "|".join(
         re.escape(op.strip())
         for op in cs.CYPHER_PREFIX_PREDICATES
-        if op.strip() != cs.CYPHER_REGEX_PREDICATE
+        if op.strip() != "=~"
     )
     pattern = re.compile(
         rf"\b{re.escape(alias)}\.{cs.CYPHER_QUALIFIED_NAME_TOKEN}\s*"
@@ -1203,10 +1203,7 @@ def _return_clause_span(
     trim_text = upper if trim_source is None else trim_source
     while start < end and trim_text[start].isspace():
         start += 1
-    while end > start and (
-        trim_text[end - 1].isspace()
-        or trim_text[end - 1] == cs.CYPHER_STATEMENT_TERMINATOR
-    ):
+    while end > start and (trim_text[end - 1].isspace() or trim_text[end - 1] == ";"):
         end -= 1
     return start, end
 
@@ -1445,7 +1442,7 @@ def _names_another_project(
     return True
 
 
-_CONTROL_CHARS = re.compile(QUERY_CELL_CONTROL_CHARS)
+_CONTROL_CHARS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]")
 
 
 def _plain_cell(value: str) -> Text:
@@ -1457,11 +1454,7 @@ def _plain_cell(value: str) -> Text:
     may take effect. `Text` is never parsed as markup; control characters
     are shown as `\\xNN` escapes.
     """
-    return Text(
-        _CONTROL_CHARS.sub(
-            lambda m: QUERY_CELL_CONTROL_ESCAPE.format(code=ord(m.group())), value
-        )
-    )
+    return Text(_CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", value))
 
 
 def _row_cells(row: ResultRow, encoding: str) -> list[Text]:
@@ -1502,12 +1495,7 @@ def _query_summary(
     was_truncated: bool,
 ) -> str:
     if was_truncated or total_count > len(results):
-        return QUERY_SUMMARY_TRUNCATED.format(
-            kept=len(results),
-            total=total_count,
-            tokens=tokens_used,
-            max_tokens=settings.QUERY_RESULT_MAX_TOKENS,
-        )
+        return f"Results truncated: showing {len(results)} of {total_count} items (~{tokens_used} tokens, limit {settings.QUERY_RESULT_MAX_TOKENS}). Refine your query for more specific results."
     return QUERY_SUMMARY_SUCCESS.format(count=len(results))
 
 
@@ -1578,7 +1566,9 @@ async def _run_query(
         if not is_query_rejection(e):
             raise
         rejection = str(e)
-    logger.warning(ls.TOOL_QUERY_REPAIRING.format(error=rejection))
+    logger.warning(
+        f"[Tool:QueryGraph] The database rejected the query ({rejection}); asking for a corrected one"
+    )
     attempt.query = await cypher_gen.repair(question, attempt.query, rejection)
     if refusal := _scope_refusal(attempt.query, project_name):
         return refusal
@@ -1610,7 +1600,7 @@ def create_query_tool(
     async def query_codebase_knowledge_graph(
         natural_language_query: str,
     ) -> QueryGraphData:
-        logger.info(ls.TOOL_QUERY_RECEIVED.format(query=natural_language_query))
+        logger.info(f"[Tool:QueryGraph] Received NL query: '{natural_language_query}'")
         attempt = _QueryAttempt()
         try:
             outcome = await _run_query(
@@ -1659,25 +1649,23 @@ def create_query_tool(
             return QueryGraphData(
                 query_used=QUERY_NOT_AVAILABLE,
                 results=[],
-                summary=QUERY_SUMMARY_TRANSLATION_FAILED.format(error=e),
+                summary=f"I couldn't translate your request into a database query. Error: {e}",
             )
         except TimeoutError:
             logger.warning(
-                ls.TOOL_QUERY_TIMEOUT.format(
-                    timeout=settings.QUERY_TIMEOUT_S, query=attempt.query
-                )
+                f"[Tool:QueryGraph] Query exceeded {settings.QUERY_TIMEOUT_S:.1f}s and was cancelled: {attempt.query}"
             )
             return QueryGraphData(
                 query_used=attempt.query,
                 results=[],
-                summary=QUERY_SUMMARY_TIMEOUT.format(timeout=settings.QUERY_TIMEOUT_S),
+                summary=f"Query exceeded the {settings.QUERY_TIMEOUT_S:.1f}s timeout and was cancelled. Avoid unbounded traversals; add depth bounds or use a graph-algorithm procedure.",
             )
         except Exception as e:
-            logger.exception(ls.TOOL_QUERY_ERROR.format(error=e))
+            logger.exception(f"[Tool:QueryGraph] Error during query execution: {e}")
             return QueryGraphData(
                 query_used=attempt.query,
                 results=[],
-                summary=QUERY_SUMMARY_DB_ERROR.format(error=e),
+                summary=f"There was an error querying the database: {e}",
             )
 
     return Tool(

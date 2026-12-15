@@ -217,7 +217,7 @@ class SymbolReplacer:
             transaction_id="",
             files=(path,),
             diff=diff,
-            message=cs.CRUD_REPLACE_PLANNED.format(qn=qn, path=path),
+            message=f"Replace {qn} in {path}",
         )
 
     def apply(
@@ -229,7 +229,9 @@ class SymbolReplacer:
         strict: bool = False,
     ) -> ReplaceSymbolReport:
         if strict and self.reingest is None:
-            raise CrudRefused(cs.CRUD_STRICT_REQUIRES_REINGEST)
+            raise CrudRefused(
+                "strict=True requires a re-ingest callback to verify postconditions before writing"
+            )
         path, patcher, affected_span, orig_end_line, line_delta = self._plan(
             qn, source, imports
         )
@@ -287,7 +289,7 @@ class SymbolReplacer:
                 project=self.project,
                 repo_root=self.repo_root,
                 reingest=reingest,
-                failure_template=cs.CRUD_REPLACE_CONTRACT_FAILED,
+                failure_template="Replace symbol rolled back, postcondition failed: {reasons}",
                 strict=strict,
             )
         )

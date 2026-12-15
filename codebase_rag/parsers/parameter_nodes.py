@@ -548,7 +548,7 @@ def scala_declared_parameters(func_node: Node) -> list[DeclaredParameter]:
     repeated parameter (`xs: Int*`) is flagged by its type node."""
     slots = _Slots()
     for plist in func_node.named_children:
-        if plist.type != cs.TS_SCALA_PARAMETERS:
+        if plist.type != "parameters":
             continue
         for param in plist.named_children:
             if param.type != cs.TS_SCALA_PARAMETER:
@@ -559,8 +559,7 @@ def scala_declared_parameters(func_node: Node) -> list[DeclaredParameter]:
                 safe_decode_text(type_node) if type_node else None,
                 is_variadic=type_node is not None
                 and type_node.type == cs.TS_SCALA_REPEATED_PARAMETER_TYPE,
-                has_default=param.child_by_field_name(cs.TS_SCALA_FIELD_DEFAULT_VALUE)
-                is not None,
+                has_default=param.child_by_field_name("default_value") is not None,
             )
     return slots.declared
 
@@ -683,8 +682,8 @@ def dart_declared_parameters(func_node: Node) -> list[DeclaredParameter]:
 
 
 _DART_INITIALISING_FORMALS = (
-    cs.TS_DART_CONSTRUCTOR_PARAM,
-    cs.TS_DART_SUPER_FORMAL_PARAMETER,
+    "constructor_param",
+    "super_formal_parameter",
 )
 # `{int b = 1}` and the older, still legal `{int b: 1}`.
 _DART_DEFAULT_SEPARATORS = frozenset({cs.CHAR_EQUALS, cs.CHAR_COLON})
@@ -750,7 +749,7 @@ def lean_declared_parameters(func_node: Node) -> list[DeclaredParameter]:
     for binder in lean_utils.lean_binders(func_node):
         type_node = binder.child_by_field_name(cs.LEAN_FIELD_TYPE)
         type_name = lean_utils.lean_text(type_node)
-        has_default = binder.child_by_field_name(cs.LEAN_FIELD_DEFAULT) is not None
+        has_default = binder.child_by_field_name("default") is not None
         names = lean_utils.lean_binder_names(binder)
         if not names:
             index += 1

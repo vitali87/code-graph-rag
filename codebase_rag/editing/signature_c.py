@@ -348,7 +348,7 @@ def refuse_param_order_dependencies(
                 child, later, _IDENT_TYPES, skip
             ):
                 raise SignatureRefused(
-                    cs.SIGNATURE_C_PARAM_ORDER.format(
+                    "Cannot reorder parameter `{name}` of {qn} before `{dep}`: `{name}` references `{dep}` in its declaration".format(
                         name=name or _text(child, source), dep=later, qn=qn
                     )
                 )

@@ -73,7 +73,9 @@ def _check_supported_function(params: Node, qn: str) -> None:
     decl = unwrap_function_declarator(func)
     ident = declarator_name_node(decl) if decl is not None else None
     if ident is not None and ident.type == "operator_name":
-        raise SignatureRefused(cs.SIGNATURE_DIALECT_OPERATOR.format(qn=qn))
+        raise SignatureRefused(
+            f"Cannot change the signature of {qn}: an operator overload has fixed arity"
+        )
     if func.child_by_field_name(_FIELD_TYPE) is None or (
         ident is not None and ident.type == "destructor_name"
     ):

@@ -39,7 +39,7 @@ _READS = frozenset(
 )
 
 
-_IDENTIFIER_ESCAPE = re.compile(cs.JS_IDENTIFIER_ESCAPE)
+_IDENTIFIER_ESCAPE = re.compile("\\\\u\\{([0-9a-fA-F]+)\\}|\\\\u([0-9a-fA-F]{4})")
 
 
 def _parser() -> Parser:
@@ -150,7 +150,7 @@ def _check_literal(spec: ParamSpec, literal: str) -> None:
         or _text(values[0], probe) != literal.strip()
     ):
         raise SignatureRefused(
-            cs.SIGNATURE_JS_BAD_LITERAL.format(literal=literal, name=spec.name)
+            f"The value `{literal}` mapped to {spec.name} is not one JavaScript expression; written into a call it would not be exactly one argument"
         )
 
 
@@ -222,9 +222,7 @@ def _refuse_body_conflicts(
 ) -> None:
     for old, new_name in renamed:
         raise SignatureRefused(
-            cs.SIGNATURE_JS_RENAME.format(
-                old=old, qn=headers[0].qn, new=new_name, issue=LANGUAGES_ISSUE
-            )
+            f"Cannot rename parameter {old} of {headers[0].qn} to {new_name}: renaming is not supported for JavaScript yet (issue #{LANGUAGES_ISSUE})"
         )
     for header in headers:
         if _uses(header, cs.JS_ARGUMENTS_NAME):
@@ -240,7 +238,7 @@ def _refuse_body_conflicts(
     for header, name in product(headers, dropped):
         if _uses(header, name):
             raise SignatureRefused(
-                cs.SIGNATURE_JS_DROPPED_STILL_READ.format(name=name, qn=header.qn)
+                f"Cannot drop parameter {name} of {header.qn}: its body still uses `{name}`, which would then reach an outer name or throw ReferenceError; remove that use by hand first"
             )
     for header, name in product(headers, added):
         if _uses(header, name):

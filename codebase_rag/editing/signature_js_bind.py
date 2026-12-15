@@ -81,7 +81,9 @@ def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
         else None
     )
     if spec is None:
-        raise SignatureRefused(cs.SIGNATURE_JS_BAD_PARAM.format(text=text))
+        raise SignatureRefused(
+            f"Not one plain parameter: `{text}` (expected `name` or `name = default`)"
+        )
     return spec
 
 
@@ -96,7 +98,7 @@ def _definition_edits(
     params = f"({cs.SEPARATOR_COMMA_SPACE.join(texts)})"
     if (probed := _probe_params(params)) is None:
         raise SignatureRefused(
-            cs.SIGNATURE_JS_INVALID_HEADER.format(qn=header.qn, text=params)
+            f"The new parameter list of {header.qn} is not valid JavaScript: `{params}`"
         )
     _refuse_forward_defaults(header.qn, *probed)
     _refuse_reordered_defaults(header, *probed)

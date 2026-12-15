@@ -727,7 +727,7 @@ def is_stored_abstract_member(
     its owner's label, which the call resolver reads itself.
     """
     return _is_abstract_decorator(decorators) or (
-        language in cs.JS_TS_LANGUAGES and cs.TS_ABSTRACT_MODIFIER in modifiers
+        language in cs.JS_TS_LANGUAGES and "abstract" in modifiers
     )
 
 
@@ -1881,10 +1881,7 @@ def _record_method_overrides(
     # A Dart @override is only an EXTERNAL override if the resolved ancestry
     # says so, which is unknowable until every class is registered: record it
     # for resolve_deferred_inherits to judge.
-    if (
-        annotated_override_sink is not None
-        and cs.DART_OVERRIDE_ANNOTATION in decorators
-    ):
+    if annotated_override_sink is not None and "@override" in decorators:
         annotated_override_sink.setdefault(container_qn, []).append(
             (method_qn, method_name)
         )
@@ -2372,11 +2369,7 @@ def ingest_exported_function(
     )
     function_props[cs.KEY_IS_EXPORTED] = True
 
-    logger.debug(
-        logs.EXPORT_FOUND.format(
-            export_type=export_type, name=function_name, qn=function_qn
-        )
-    )
+    logger.debug(f"  Found {export_type}: {function_name} (qn: {function_qn})")
     ingestor.ensure_node_batch(cs.NodeLabel.FUNCTION, function_props)
     emit_endpoints(
         ingestor,
@@ -2561,7 +2554,7 @@ def _name_span(node: Node, name: str) -> tuple[int, int] | None:
     # ingestion builds `~Greeter` while the source leaf is just `Greeter`, and
     # a leading sigil is the general shape of that. Strip non-identifier
     # prefixes so the span lookup matches what the grammar actually holds.
-    name = name.lstrip(cs.SYNTHETIC_NAME_PREFIXES)
+    name = name.lstrip("~")
     if not name:
         return None
     encoded = name.encode(cs.ENCODING_UTF8)

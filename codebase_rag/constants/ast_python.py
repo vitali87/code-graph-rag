@@ -15,9 +15,6 @@ TS_PY_TUPLE = "tuple"
 TS_PY_PARENTHESIZED_EXPRESSION = "parenthesized_expression"
 TS_PY_EXPRESSION_LIST = "expression_list"
 TS_PY_LIST_COMPREHENSION = "list_comprehension"
-TS_PY_SET_COMPREHENSION = "set_comprehension"
-TS_PY_DICTIONARY_COMPREHENSION = "dictionary_comprehension"
-TS_PY_GENERATOR_EXPRESSION = "generator_expression"
 TS_PY_FOR_STATEMENT = "for_statement"
 TS_PY_FOR_IN_CLAUSE = "for_in_clause"
 TS_PY_ASSIGNMENT = "assignment"
@@ -28,15 +25,11 @@ TS_PY_LIST_PATTERN = "list_pattern"
 PY_UNPACKING_TARGET_TYPES = frozenset(
     {TS_PY_PATTERN_LIST, TS_PY_TUPLE_PATTERN, TS_PY_LIST_PATTERN}
 )
-PY_ASSIGNMENT_QUERY = "(assignment) @assignment"
-PY_RETURN_QUERY = "(return_statement) @return_stmt"
 TS_PY_CLASS_DEFINITION = "class_definition"
 TS_PY_BLOCK = "block"
 TS_PY_FUNCTION_DEFINITION = "function_definition"
 TS_PY_LAMBDA = "lambda"
 TS_PY_RETURN_STATEMENT = "return_statement"
-TS_PY_RETURN = "return"
-TS_PY_KEYWORD = "keyword"
 TS_PY_MODULE = "module"
 TS_PY_IMPORT_STATEMENT = "import_statement"
 TS_PY_IMPORT_FROM_STATEMENT = "import_from_statement"
@@ -52,13 +45,8 @@ PY_DUNDER_AENTER = "__aenter__"
 # ...and what it calls when the block is left, however it is left.
 PY_DUNDER_EXIT = "__exit__"
 PY_DUNDER_AEXIT = "__aexit__"
-# `name` then, on the same line and statement, an `=`: a plain, annotated,
-# chained, unpacking or walrus assignment to it (and some comparisons and
-# keyword arguments, harmlessly). `{name}` is the escaped name.
-PY_ASSIGNED_NAME_PATTERN = r"\b{name}\b[^=\n;]*="
 # The `if TYPE_CHECKING:` guard (bare or `typing.`-qualified): its body is
 # read by type checkers only and binds nothing at runtime.
-PY_TYPE_CHECKING = "TYPE_CHECKING"
 TS_PY_EXPRESSION_STATEMENT = "expression_statement"
 TS_PY_STRING = "string"
 TS_PY_INTERPOLATION = "interpolation"
@@ -71,8 +59,6 @@ PY_PROPERTY_ACCESSOR_ATTRS = frozenset({"getter", "setter", "deleter"})
 # PR #2725).
 PY_PROPERTY_DECORATORS = frozenset({"property", "builtins.property"})
 TS_PY_KEYWORD_ARGUMENT = "keyword_argument"
-TS_PY_LIST_SPLAT = "list_splat"
-TS_PY_DICTIONARY_SPLAT = "dictionary_splat"
 TS_PY_DEFAULT_PARAMETER = "default_parameter"
 TS_PY_LIST_SPLAT_PATTERN = "list_splat_pattern"
 # Where an assignment can write an attribute inside its target: the
@@ -81,10 +67,6 @@ PY_ATTRIBUTE_TARGET_CONTAINERS = PY_UNPACKING_TARGET_TYPES | {
     TS_PY_LIST_SPLAT_PATTERN,
     TS_PY_PARENTHESIZED_EXPRESSION,
 }
-# `from __future__ import annotations` (PEP 563) keeps every annotation in
-# its module as a string that never runs.
-TS_PY_FUTURE_IMPORT_STATEMENT = "future_import_statement"
-PY_FUTURE_ANNOTATIONS = "annotations"
 # The literal sequence values an unpacking assignment pairs its targets with
 # by position (`a, b = x, y`, `(a, b) = (x, y)`, `[a, b] = [x, y]`).
 PY_UNPACKING_VALUE_TYPES = frozenset({"expression_list", "tuple", "list"})
@@ -92,7 +74,6 @@ TS_PY_DICTIONARY_SPLAT_PATTERN = "dictionary_splat_pattern"
 # Early exits an extracted span may not contain (issue #1535).
 TS_PY_BREAK_STATEMENT = "break_statement"
 TS_PY_CONTINUE_STATEMENT = "continue_statement"
-TS_PY_YIELD = "yield"
 TS_PY_POSITIONAL_SEPARATOR = "positional_separator"
 TS_PY_KEYWORD_SEPARATOR = "keyword_separator"
 # A definition's parameter list node, and the splats an argument list can
@@ -100,24 +81,15 @@ TS_PY_KEYWORD_SEPARATOR = "keyword_separator"
 # definition-side spellings.
 TS_PY_PARAMETERS = "parameters"
 TS_PY_LAMBDA_PARAMETERS = "lambda_parameters"
-TS_PY_LIST_SPLAT = "list_splat"
-TS_PY_DICTIONARY_SPLAT = "dictionary_splat"
 # Scopes nested in a function body, where a parameter's name may be re-bound
 # rather than read, and the statements that re-bind a name in place.
-TS_PY_SET_COMPREHENSION = "set_comprehension"
-TS_PY_DICTIONARY_COMPREHENSION = "dictionary_comprehension"
-TS_PY_GENERATOR_EXPRESSION = "generator_expression"
-TS_PY_NONLOCAL_STATEMENT = "nonlocal_statement"
 # `typing` names a literal-versus-annotation check understands.
 PY_TYPING_OPTIONAL = "Optional"
-PY_TYPING_UNION = "Union"
 # `Annotated[T, metadata]` (PEP 593), however it is imported: its type is `T`
 # and the rest is metadata (issue #2873).
 PY_ANNOTATED_NAMES = frozenset(
     {"Annotated", "typing.Annotated", "typing_extensions.Annotated"}
 )
-TS_PY_GENERIC_TYPE = "generic_type"
-TS_PY_TYPE_PARAMETER = "type_parameter"
 # The annotation of an annotated assignment (`v: T = x`), which a function
 # body never evaluates (issue #2873).
 CAPTURE_PY_ANNOTATION = "annotation"
@@ -125,10 +97,6 @@ PY_ANNOTATED_ASSIGNMENT_QUERY = f"(assignment type: (type) @{CAPTURE_PY_ANNOTATI
 # The first parameter of a method that names the instance or class; a
 # signature change keeps it in place and never remaps it.
 PY_RECEIVER_NAMES = frozenset({"self", "cls"})
-# A method reached through the class rather than an instance passes its
-# receiver explicitly: `type(obj).f(obj, a)`, `obj.__class__.f(obj, a)`.
-PY_TYPE_BUILTIN = "type"
-PY_CLASS_ATTRIBUTE = "__class__"
 TS_PY_SUBSCRIPT = "subscript"
 # The `subscript` node's index field (`os.environ["K"]` -> the `"K"` string).
 TS_PY_FIELD_SUBSCRIPT = "subscript"
@@ -153,9 +121,6 @@ TS_PY_MATCH_STATEMENT = "match_statement"
 # The soft keyword opening one, which a body must hold to have one.
 PY_MATCH_KEYWORD = b"match"
 TS_PY_CASE_CLAUSE = "case_clause"
-# Every clause of a compound statement (elif/else/except/finally/case) ends
-# with this, so a class-body scan can reach the blocks under any of them.
-TS_PY_CLAUSE_SUFFIX = "_clause"
 TS_PY_CASE_PATTERN = "case_pattern"
 TS_PY_FIELD_GUARD = "guard"
 FIELD_SUBJECT = "subject"
@@ -169,8 +134,6 @@ TS_PY_UNION_PATTERN = "union_pattern"
 # `Foo(x=<pattern>)`, `*rest` / `**rest` inside a case pattern.
 TS_PY_KEYWORD_PATTERN = "keyword_pattern"
 TS_PY_SPLAT_PATTERN = "splat_pattern"
-# `Foo(...)` in a case pattern: the class whose instances the arm matches.
-TS_PY_CLASS_PATTERN = "class_pattern"
 # `import x as y` / `from m import x as y`; the alias is a local binding.
 TS_PY_ALIASED_IMPORT = "aliased_import"
 TS_PY_WILDCARD_NODE = "_"
@@ -233,18 +196,12 @@ TS_PY_UNARY_OPERATOR = "unary_operator"
 TS_PY_CONCATENATED_STRING = "concatenated_string"
 # Argument values that run no code when evaluated, so `change_signature` may
 # reorder a call site made only of them (issue #1533).
-TS_PY_INTEGER = "integer"
-TS_PY_FLOAT = "float"
 TS_PY_TRUE = "true"
 TS_PY_FALSE = "false"
-TS_PY_NONE = "none"
-# Read positions the binding scan of `python_name_binding_sites` recognises.
-TS_PY_SLICE = "slice"
 TS_PY_ASSERT_STATEMENT = "assert_statement"
 TS_PY_RAISE_STATEMENT = "raise_statement"
 TS_PY_YIELD = "yield"
 TS_PY_WITH_ITEM = "with_item"
-TS_PY_IF_CLAUSE = "if_clause"
 TS_PY_TYPE = "type"
 TS_PY_AWAIT = "await"
 TS_PY_LIST_SPLAT = "list_splat"
@@ -254,12 +211,6 @@ TS_PY_SET_COMPREHENSION = "set_comprehension"
 TS_PY_DICTIONARY_COMPREHENSION = "dictionary_comprehension"
 # The `interpolation` node's value field (`f"{t!r:>8}"` -> `t`).
 TS_PY_FIELD_EXPRESSION = "expression"
-# A dynamic format spec (`f"{t:{fill}>{width}}"`): the interpolation's
-# `format_specifier` field holds a `format_expression` per nested `{...}`,
-# each with its own `expression` field and, nested once more, its own
-# `format_specifier`.
-TS_PY_FIELD_FORMAT_SPECIFIER = "format_specifier"
-TS_PY_FORMAT_SPECIFIER = "format_specifier"
 TS_PY_FORMAT_EXPRESSION = "format_expression"
 
 # The FLOWS_TO walk carries taint through any call it cannot see into, but
@@ -330,7 +281,6 @@ PY_TAINT_CLEARING_METHODS = frozenset(
 )
 # The annotation that makes a parameter or local a string.
 PY_TYPE_STR = "str"
-PY_BUILTINS_MODULE = "builtins"
 # Builtins whose result is always a string, so a name bound to one is a
 # string receiver for the lookups above, as long as nothing the call can see
 # rebinds the name (keyed by import-normalised name).
@@ -344,9 +294,6 @@ PY_STR_RESULT_CALLS = frozenset(
         "builtins.input",
     }
 )
-# `os.getenv(key, default)` / `os.environ.get(key, default)`: the default is
-# returned when the variable is unset.
-PY_ENV_DEFAULT_KEYWORD = "default"
 # str (and bytes) methods that return a str or bytes when their receiver is
 # one: `t.strip().lower()` on a string is still a string.
 PY_STR_RESULT_METHODS = frozenset(
@@ -374,9 +321,6 @@ PY_STR_RESULT_METHODS = frozenset(
     }
 )
 
-# Python operator syntax dispatches to dunder methods at runtime; these names
-# let the call extractor synthesise the implied <operand>.__dunder__ call.
-PY_OP_IN = "in"
 PY_OP_AND = "and"
 # `left <op> right` dispatches to `left.__dunder__`, so the expression's type is
 # whatever that method returns -- which an overloaded operator can make a
@@ -396,22 +340,11 @@ PY_BINARY_OPERATOR_DUNDERS: dict[str, str] = {
     "<<": "__lshift__",
     ">>": "__rshift__",
 }
-PY_BUILTIN_LEN = "len"
 PY_BUILTIN_GETATTR = "getattr"
 TS_PY_STRING_CONTENT = "string_content"
-PY_DUNDER_GETITEM = "__getitem__"
-PY_DUNDER_SETITEM = "__setitem__"
-PY_DUNDER_CONTAINS = "__contains__"
 PY_DUNDER_LEN = "__len__"
-PY_DUNDER_BOOL = "__bool__"
 # `obj(...)` on an instance runs `type(obj).__call__`.
 PY_DUNDER_CALL = "__call__"
-# A `for` calls `__iter__` once, then `__next__` on what it returned each
-# step; `async for` awaits `__aiter__` and `__anext__`.
-PY_DUNDER_ITER = "__iter__"
-PY_DUNDER_NEXT = "__next__"
-PY_DUNDER_AITER = "__aiter__"
-PY_DUNDER_ANEXT = "__anext__"
 # `a < b` calls `a.__lt__(b)`, else the reflection `b.__gt__(a)`.
 PY_COMPARISON_DUNDERS: dict[str, tuple[str, str]] = {
     "<": ("__lt__", "__gt__"),
@@ -426,11 +359,7 @@ PY_UNARY_OPERATOR_DUNDERS: dict[str, str] = {
     "+": "__pos__",
     "~": "__invert__",
 }
-# `a += b` is `+` spelled with this suffix; it tries `__iadd__` first.
-PY_AUGMENTED_OPERATOR_SUFFIX = "="
 PY_DUNDER_MARK = "__"
-PY_REFLECTED_DUNDER_PREFIX = "__r"
-PY_INPLACE_DUNDER_PREFIX = "__i"
 # Operands with these characters are not simple attribute/name chains (calls,
 # nested subscripts, whitespace), so the operator-dispatch synthesiser skips them.
 PY_OPERAND_REJECT_CHARS = "()[]{}\n\t "
@@ -453,12 +382,8 @@ PY_TUPLE_CONTAINERS = frozenset({"tuple", "Tuple"})
 PY_GENERATOR_ARG_LIMITS = {"Generator": 3, "AsyncGenerator": 2}
 PY_ELLIPSIS = "..."
 PY_OPTIONAL_PATTERN = r"^(?:typing\.)?Optional\[(?P<inner>.+)\]$"
-PY_UNION_PATTERN = r"^(?:typing\.)?Union\[(?P<inner>.+)\]$"
 # A forward reference is the annotation as a string literal (`"Repo"`).
 PY_ANNOTATION_QUOTES = "\"'"
-# Opens a subscripted annotation's arguments: `Base[T]` names `Base`.
-PY_ANNOTATION_ARGS_OPEN = "["
-PY_ANNOTATION_ARGS_CLOSE = "]"
 # `type[A]` and `typing.Type[A]` annotate the class `A` itself.
 PY_CLASS_OBJECT_TYPES = frozenset({"type", "Type"})
 PY_LIST_TYPE_PREFIX = "list["
@@ -483,9 +408,6 @@ PY_ENUM_BASE_QNS: frozenset[str] = frozenset(
         "enum.ReprEnum",
     }
 )
-# The class attribute naming what the enum machinery must NOT turn into
-# members: a list of names, or one string of names split on commas/spaces.
-PY_ENUM_IGNORE_ATTR = "_ignore_"
 # Callables whose result is a descriptor or an explicit non-member, so an
 # enum body assignment of their call stays a plain attribute. `member()` is
 # the opposite wrapper and is deliberately absent. Matched by what the callee
@@ -553,13 +475,8 @@ PY_GENERATOR_ANNOTATION_QNS: frozenset[str] = frozenset(
 HIGHER_ORDER_BUILTINS: frozenset[str] = frozenset({"sorted", "min", "max", "reduce"})
 
 PY_SELF_PREFIX = "self."
-PY_CLS_PREFIX = "cls."
 
-PY_VAR_PATTERN_ALL = "all_"
-PY_VAR_SUFFIX_PLURAL = "s"
 PY_CLASS_REPOSITORY = "Repository"
-PY_MODELS_BASE_PATH = ".models.base."
-PY_METHOD_CREATE = "create"
 
 # The bound receiver is the enclosing class, never what its name resembles:
 # `"self".endswith("f")` typed every `self` as an imported `F` (issue #2608).
@@ -569,18 +486,15 @@ PY_RECEIVER_PARAM_NAMES: frozenset[str] = frozenset({PY_KEYWORD_SELF, PY_KEYWORD
 PY_PARAM_NAME_MIN_CLASS_LEN = 3
 
 TYPE_INFERENCE_LIST = "list"
-# The builtin a Python literal evaluates to (issue #2859): a method called on
-# one is the builtin's (`"-".join` is `str.join`), never a first-party method
-# that shares its name. A list comprehension is left out of assignment typing,
-# which types it by its element for loop inference.
-TS_PY_STRING_START = "string_start"
 PY_TYPE_BYTES = "bytes"
 PY_TYPE_DICT = "dict"
 PY_TYPE_SET = "set"
 PY_TYPE_TUPLE = "tuple"
 PY_TYPE_INT = "int"
 PY_TYPE_FLOAT = "float"
-PY_BYTES_PREFIX_CHAR = "b"
+TS_PY_INTEGER = "integer"
+TS_PY_FLOAT = "float"
+TS_PY_NONE = "none"
 PY_LITERAL_BUILTIN_TYPES: dict[str, str] = {
     TS_PY_STRING: PY_TYPE_STR,
     TS_PY_CONCATENATED_STRING: PY_TYPE_STR,
@@ -607,27 +521,14 @@ PY_BUILTIN_TOTAL_OPERATORS: dict[str, frozenset[str]] = {
     PY_TYPE_STR: frozenset({PY_BINARY_OPERATOR_DUNDERS["%"]}),
     PY_TYPE_BYTES: frozenset({PY_BINARY_OPERATOR_DUNDERS["%"]}),
 }
-# Opens a generic annotation's arguments: `dict[str, int]` names `dict`.
-PY_GENERIC_ARGS_OPEN = "["
-# Only these can open a literal receiver's text: a quote, a bracket, a digit,
-# or a string prefix (`b"`, `rf'`). Anything else is never parsed.
-PY_LITERAL_RECEIVER_RE = r"""(?:[rRbBuUfF]{1,2})?["']|[\[{(0-9]"""
-TYPE_INFERENCE_BASE_MODEL = "BaseModel"
 
 ATTR_TYPE_INFERENCE_IN_PROGRESS = "_type_inference_in_progress"
-GUARD_INHERITED_METHOD = "_inherited_method_guard"
-GUARD_NESTED_JAVA_CALL = "_nested_java_call_guard"
 # Java type inference and call resolution recurse once per step of a call
 # chain and once per nesting level of call arguments; generated code reaches
 # hundreds of either. Past this depth a step is left untyped rather than
 # letting a RecursionError discard the whole method's variable types.
 GUARD_JAVA_INFERENCE_DEPTH = "_java_inference_depth_guard"
 JAVA_MAX_INFERENCE_DEPTH = 64
-
-# Inline-function evaluation checks (PR #2058).
-TS_PY_INTEGER = "integer"
-TS_PY_FLOAT = "float"
-TS_PY_NONE = "none"
 # A Python `__all__` assignment (group 1 is the bracketed body) and one string
 # entry in it. Shared by the rename that rewrites the entries, its rollback
 # check, and the structural delta that reports entries naming a removed symbol
@@ -640,21 +541,12 @@ PY_DUNDER_ALL_ENTRY_PATTERN = r"""(['"])(?P<name>[A-Za-z_]\w*)\1"""
 PY_DUNDER_ALL = "__all__"
 PY_LIST_EXTEND = "extend"
 PY_LIST_APPEND = "append"
-PY_BUILTIN_LIST = "list"
 # The list methods that add to a module's declared API, `__all__`, so a name
 # they list is exported (issue #2855).
 PY_DUNDER_ALL_MUTATORS = frozenset({PY_LIST_APPEND, PY_LIST_EXTEND})
 PY_PRIVATE_PREFIX = "_"
 
-# Forward references in an annotation (`n: "Node"`, issue #2837): the quotes
-# that mark one, the `ast.parse` mode that reads the expression it spells, and
-# the two subscripts whose string arguments are values, not types
-# (`Literal["a"]`, the metadata of `Annotated[T, "doc"]`).
-PY_DOUBLE_QUOTE = '"'
-PY_SINGLE_QUOTE = "'"
 PY_AST_EVAL_MODE = "eval"
-PY_TYPING_LITERAL = "Literal"
-PY_TYPING_ANNOTATED = "Annotated"
 
 # The Python scope walks (parsers/py/ast_analyzer.py), which the Rust tree
 # bridge applies too (native_trees.rules).

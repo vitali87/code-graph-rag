@@ -814,7 +814,7 @@ class FunctionIngestMixin:
         # (issue #998).
         simple_name = (
             func_name
-            if func_name.startswith(cs.JS_COMPUTED_NAME_PREFIX)
+            if func_name.startswith("[")
             and func_name.endswith(cs.JS_COMPUTED_NAME_SUFFIX)
             else func_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         )
@@ -1710,7 +1710,9 @@ class FunctionIngestMixin:
         func_name = cpp_utils.extract_function_name(func_node)
         if not func_name:
             if func_node.type == cs.TS_CPP_LAMBDA_EXPRESSION:
-                func_name = f"{cs.PREFIX_LAMBDA}{func_node.start_point[0]}_{func_node.start_point[1]}"
+                func_name = (
+                    f"{'lambda_'}{func_node.start_point[0]}_{func_node.start_point[1]}"
+                )
             else:
                 return None
 
@@ -1817,7 +1819,7 @@ class FunctionIngestMixin:
             # (the is_property pattern).
             func_props[cs.KEY_IS_MACRO] = True
         logger.debug(
-            ls.FUNC_FOUND.format(name=resolution.name, qn=resolution.qualified_name)
+            f"  Found Function: {resolution.name} (qn: {resolution.qualified_name})"
         )
         self.ingestor.ensure_node_batch(cs.NodeLabel.FUNCTION, func_props)
         self._mark_c_internal_linkage(
@@ -2165,7 +2167,7 @@ class FunctionIngestMixin:
                 and grandparent.child_by_field_name(cs.FIELD_FUNCTION) == parent
             ):
                 func_type = (
-                    cs.PREFIX_ARROW
+                    "arrow"
                     if func_node.type == cs.TS_ARROW_FUNCTION
                     else cs.PREFIX_FUNC
                 )

@@ -1317,7 +1317,7 @@ class Mover:
         language = get_language_for_extension(Path(path).suffix)
         parser = self._parsers.get(language) if language is not None else None
         if parser is None:
-            raise MoveRefused(cs.MOVE_NO_GRAMMAR.format(path=path))
+            raise MoveRefused(f"No grammar for {path}; the definition cannot be moved")
         return language, parser.parse(source).root_node
 
     def _target_path(self, target: str, old_path: str) -> str:
@@ -1335,7 +1335,7 @@ class Mover:
         old_path, name, start_line, end_line = self._definition(qn)
         new_path = self._target_path(target, old_path)
         if new_path == old_path:
-            raise MoveRefused(cs.MOVE_SAME_MODULE.format(path=old_path))
+            raise MoveRefused(f"{old_path} already holds the definition")
         old_module = base_module_qn(Path(old_path), self.project)
         new_module = base_module_qn(Path(new_path), self.project)
         patcher = Patcher(self.repo_root)
@@ -1509,7 +1509,7 @@ class Mover:
         if not definition["found"] or not definition["path"]:
             raise MoveRefused(cs.MOVE_UNKNOWN.format(qn=qn))
         if definition["label"] == cs.NodeLabel.METHOD.value:
-            raise MoveRefused(cs.MOVE_METHOD.format(qn=qn))
+            raise MoveRefused(f"{qn} is a method; move its class instead")
         return (
             definition["path"],
             definition["name"] or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1],
@@ -1593,11 +1593,7 @@ class Mover:
         starred, modules = _star_provided(source, moved, name)
         if starred:
             raise MoveRefused(
-                cs.MOVE_STAR_PROVIDED.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(starred),
-                    modules=cs.SEPARATOR_COMMA_SPACE.join(modules),
-                    path=old_path,
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(starred)} reaches {old_path} only through a star import from {cs.SEPARATOR_COMMA_SPACE.join(modules)}; the destination would not bind it, so the moved definition would raise NameError; import it by name in {old_path} first"
             )
         reads = _global_references(moved)
         unbound = sorted(
@@ -1608,18 +1604,14 @@ class Mover:
         split = _split_globals(moved, remainder, name)
         if split:
             raise MoveRefused(
-                cs.MOVE_SPLIT_GLOBAL.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(split), path=old_path
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(split)} is a variable of {old_path} rebound through a global statement; the destination would import it as a separate copy, so the moved definition and {old_path} would stop seeing each other's updates"
             )
         typed = _type_checking_imports(source, old_path, new_path)
         guarded = {n: typed[n] for n in unbound if n in typed}
         unbound = [n for n in unbound if n not in guarded]
         if unbound:
             raise MoveRefused(
-                cs.MOVE_MAYBE_UNBOUND.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(unbound), path=old_path
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(unbound)} may be unbound in {old_path}: it is set under a module-level if, try or loop that does not bind it on every path, so the moved definition cannot import it safely"
             )
         return {**dict.fromkeys(carried, False), **bindings}, guarded
 
@@ -1641,9 +1633,7 @@ class Mover:
         assigned = sorted(_js_assigned(top) & set(from_old))
         if assigned:
             raise MoveRefused(
-                cs.MOVE_ASSIGNS_IMPORT.format(
-                    names=cs.SEPARATOR_COMMA_SPACE.join(assigned), path=old_path
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(assigned)} is a variable of {old_path} that the moved definition assigns; imported into the destination it is a read-only binding, so the assignment would throw"
             )
         # `import { X }` of a name the module never exported is a load
         # error in ESM and a compile error in TypeScript.
@@ -1776,11 +1766,7 @@ class Mover:
             return
         enabled, disabled = (old_path, new_path) if old_has else (new_path, old_path)
         raise MoveRefused(
-            cs.MOVE_FUTURE_ANNOTATIONS.format(
-                enabled=enabled,
-                disabled=disabled,
-                changed=new_path if old_has else name,
-            )
+            f"{enabled} enables from __future__ import annotations and {disabled} does not; the move would change how the annotations in {new_path if old_has else name} evaluate"
         )
 
     @staticmethod
@@ -1852,9 +1838,7 @@ class Mover:
             # destination could spell.
             if level - 1 >= len(Path(old_path).parent.parts):
                 raise MoveRefused(
-                    cs.MOVE_RELATIVE_IMPORT_ESCAPES.format(
-                        statement=_text(current), qn=qn, path=old_path
-                    )
+                    f"{_text(current)} in {qn} climbs above the top-level package of {old_path}, so the move cannot respell it for the destination"
                 )
             rebased = _rebase_py_relative(spelled, old_path, new_path)
             if rebased != spelled:
@@ -2176,11 +2160,7 @@ class Mover:
         )
         if importers:
             raise MoveRefused(
-                cs.MOVE_WILDCARD_IMPORTER.format(
-                    importers=cs.SEPARATOR_COMMA_SPACE.join(importers),
-                    name=name,
-                    path=old_path,
-                )
+                f"{cs.SEPARATOR_COMMA_SPACE.join(importers)} import(s) everything from {old_path} with *, and would no longer get {name} from it; pass keep_alias to keep {old_path} exporting it"
             )
 
     def _refuse_cycles(
@@ -2232,7 +2212,12 @@ class Mover:
         )
         if fresh:
             cycle = fresh[0]
-            raise MoveRefused(cs.MOVE_CYCLE.format(cycle=" -> ".join(cycle)), cycle)
+            raise MoveRefused(
+                "Refusing to move: it would create the import cycle {cycle}".format(
+                    cycle=" -> ".join(cycle)
+                ),
+                cycle,
+            )
 
     def _rewired_importers(
         self,
@@ -2449,7 +2434,7 @@ class Mover:
                 )
             ):
                 raise MoveRefused(
-                    cs.MOVE_IMPORT_COLLISION.format(path=new_path, name=local)
+                    f"{new_path} already binds {local}; the import the moved definition needs would rebind it"
                 )
 
     def _retarget_importers(
@@ -2679,9 +2664,7 @@ class Mover:
         if changed:
             tx.rollback()
             raise MoveRefused(
-                cs.MOVE_SOURCE_CHANGED.format(
-                    files=cs.SEPARATOR_COMMA_SPACE.join(changed)
-                )
+                f"Cannot stage the move: {cs.SEPARATOR_COMMA_SPACE.join(changed)} changed on disk after the move was planned; retry once the tree is settled"
             )
         if broken:
             tx.rollback()
@@ -2770,7 +2753,7 @@ class Mover:
         # The files are restored; the graph may have lost the subtree the
         # re-ingest deleted before failing. Say so, never raise.
         except Exception as error:  # noqa: BLE001
-            message = cs.MOVE_ROLLBACK_UNMEASURED.format(reasons=reasons, error=error)
+            message = f"Move rolled back after its postcondition failed ({reasons}), but the graph could not be re-ingested afterwards ({error}); rebuild the graph before the next graph-backed operation"
             logger.warning(message)
             return report._replace(
                 applied=False, graph_incomplete=True, message=message

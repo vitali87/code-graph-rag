@@ -7,7 +7,6 @@ from loguru import logger
 from tree_sitter import Node
 
 from ... import constants as cs
-from ... import logs
 from ...types_defs import SiteSpan
 from ..cpp import utils as cpp_utils
 from ..csharp import utils as csharp_utils
@@ -355,7 +354,7 @@ def _extend_php_parents(
 ) -> None:
     # PHP `extends` (a class's superclass or an interface's superinterfaces)
     # is a base_clause listing `name` nodes; both are inheritance.
-    if base_clause := find_child_by_type(class_node, cs.TS_PHP_BASE_CLAUSE):
+    if base_clause := find_child_by_type(class_node, "base_clause"):
         _append_php_bases(
             base_clause.children, module_qn, resolve_to_qn, parent_classes
         )
@@ -484,7 +483,7 @@ def _extract_dart_parent_classes_with_sites(
     entries: list[tuple[str, SiteSpan | None]] = []
     if superclass := find_child_by_type(class_node, cs.TS_DART_SUPERCLASS):
         for child in superclass.named_children:
-            if child.type == cs.TS_DART_MIXINS:
+            if child.type == "mixins":
                 entries.extend(_dart_type_identifier_entries(child.named_children))
             else:
                 entries.extend(_dart_type_identifier_entries([child]))
@@ -550,7 +549,7 @@ def extract_cpp_parent_bases_with_sites(
     """Return (written base name, parse-time guess qn, site) per base, in source order."""
     bases: list[tuple[str, str, SiteSpan | None]] = []
     for child in class_node.children:
-        if child.type == cs.TS_BASE_CLASS_CLAUSE:
+        if child.type == "base_class_clause":
             bases.extend(
                 parse_cpp_base_classes_with_sites(child, class_node, module_qn)
             )
@@ -570,7 +569,7 @@ def parse_cpp_base_classes_with_sites(
     for base_child in base_clause_node.children:
         if base_child.type in (
             cs.TS_ACCESS_SPECIFIER,
-            cs.TS_VIRTUAL,
+            "virtual",
             cs.CHAR_COMMA,
             cs.CHAR_COLON,
         ):
@@ -588,7 +587,7 @@ def parse_cpp_base_classes_with_sites(
                 site_node = _cpp_base_site_node(base_child)
                 bases.append((written_name, parent_qn, _node_site(site_node)))
                 logger.debug(
-                    logs.CLASS_CPP_INHERITANCE,
+                    "Found C++ inheritance: {parent_name} -> {parent_qn}",
                     parent_name=parent_name,
                     parent_qn=parent_qn,
                 )
@@ -800,9 +799,7 @@ def _extract_from_extends_clause_with_sites(
 
 def is_preceded_by_extends(child: Node, parent_node: Node) -> bool:
     child_index = parent_node.children.index(child)
-    return (
-        child_index > 0 and parent_node.children[child_index - 1].type == cs.TS_EXTENDS
-    )
+    return child_index > 0 and parent_node.children[child_index - 1].type == "extends"
 
 
 def _extract_interface_parents_with_sites(
@@ -818,7 +815,7 @@ def _extract_interface_parents_with_sites(
         _extract_java_interface_entries(java_extends, parents, module_qn, resolve_to_qn)
         return parents
 
-    extends_clause = find_child_by_type(class_node, cs.TS_EXTENDS_TYPE_CLAUSE)
+    extends_clause = find_child_by_type(class_node, "extends_type_clause")
     if not extends_clause:
         return []
 
@@ -952,7 +949,7 @@ def _extend_ts_implemented_interfaces_with_sites(
     class_heritage = find_child_by_type(class_node, cs.TS_CLASS_HERITAGE)
     if not class_heritage:
         return
-    implements_clause = find_child_by_type(class_heritage, cs.TS_IMPLEMENTS_CLAUSE)
+    implements_clause = find_child_by_type(class_heritage, "implements_clause")
     if not implements_clause:
         return
     for child in implements_clause.named_children:
@@ -969,7 +966,7 @@ def _extend_php_implemented_interfaces_with_sites(
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> None:
-    if php_impl := find_child_by_type(class_node, cs.TS_PHP_CLASS_INTERFACE_CLAUSE):
+    if php_impl := find_child_by_type(class_node, "class_interface_clause"):
         for child in php_impl.children:
             base = _php_base_node(child)
             if base is not None and (name := safe_decode_text(base)):
@@ -984,7 +981,7 @@ def _extend_dart_implemented_interfaces_with_sites(
     module_qn: str,
     resolve_to_qn: Callable[[str, str], str],
 ) -> None:
-    if dart_impl := find_child_by_type(class_node, cs.TS_DART_INTERFACES):
+    if dart_impl := find_child_by_type(class_node, "interfaces"):
         for child in dart_impl.named_children:
             if child.type == cs.TS_DART_TYPE_IDENTIFIER and (
                 name := safe_decode_text(child)

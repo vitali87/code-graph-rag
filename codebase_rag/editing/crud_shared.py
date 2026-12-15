@@ -200,14 +200,16 @@ def validate_repo_path(repo_root: Path, rel_path: str) -> str:
     try:
         inside = candidate.relative_to(resolved_root)
     except (OSError, ValueError) as error:
-        raise CrudRefused(cs.CRUD_TARGET_OUTSIDE_ROOT.format(path=rel_path)) from error
+        raise CrudRefused(
+            f"Target path {rel_path!r} is outside the repository root"
+        ) from error
     posix = inside.as_posix()
     if (
         posix in cs.CGR_STATE_FILENAMES
         or is_git_internal(candidate, resolved_root)
         or is_sensitive_path(candidate)
     ):
-        raise CrudRefused(cs.CRUD_TARGET_RESTRICTED.format(path=posix))
+        raise CrudRefused(f"Refusing to edit restricted or sensitive path {posix!r}")
     return posix
 
 
@@ -440,7 +442,7 @@ def parse_source(
     language = get_language_for_extension(Path(path).suffix)
     parser = parsers.get(language) if language is not None else None
     if language is None or parser is None:
-        raise CrudRefused(cs.CRUD_UNSUPPORTED_EXTENSION.format(path=path))
+        raise CrudRefused(f"No parser grammar for {path!r}; unsupported source file")
     return language, parser.parse(source).root_node
 
 
@@ -990,7 +992,9 @@ def _plan_late_cjs_import(
     if not _js_can_move_late_require(
         root, late_node, anchor, ctx.before_byte, ctx.replace_end
     ):
-        raise CrudRefused(cs.CRUD_LATE_CJS_BINDING.format(binding=line))
+        raise CrudRefused(
+            f"Cannot safely move late CommonJS binding {line!r} before an eager reference without changing module initialization order"
+        )
     return _statement_line_removal_edit(source, late_node)
 
 
@@ -1231,9 +1235,7 @@ def _handle_unmeasured_crud(
         return CrudEnforced(True, unmeasured, verdict, graph_incomplete=True)
     undo_err = _try_undo_crud(ctx.repo_root, ctx.transaction_id)
     if undo_err is not None:
-        msg = cs.CRUD_UNMEASURED_ROLLBACK_REFUSED.format(
-            error=error, rollback_error=undo_err
-        )
+        msg = f"Edit remains on disk because re-ingest failed ({error}) and rollback was refused ({undo_err}); rebuild the graph and check the working tree"
         logger.warning(msg)
         return CrudEnforced(
             True, msg, verdict, graph_incomplete=True, rollback_failed=True

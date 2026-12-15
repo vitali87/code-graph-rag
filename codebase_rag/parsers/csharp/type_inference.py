@@ -191,7 +191,7 @@ def _integer_constant(text: str) -> _Constant | None:
     # the first the value fits (`3000000000` is a uint, `300L` a long). None
     # for one no type holds, or a spelling not read.
     body = text.lower().replace(cs.CSHARP_DIGIT_SEPARATOR, "")
-    digits = body.rstrip(cs.CSHARP_INTEGER_SUFFIX_CHARS)
+    digits = body.rstrip("ul")
     candidates = cs.CSHARP_INTEGER_SUFFIX_CANDIDATES.get(body[len(digits) :], ())
     prefix, base = next(
         (
@@ -367,7 +367,7 @@ def _tokens_in(type_text: str) -> set[str]:
     # The call-site type parameter tokens a type spells.
     return {
         part
-        for part in re.findall(cs.CSHARP_TYPE_PARAMETER_TOKEN_PATTERN, type_text)
+        for part in re.findall("!+[A-Za-z_]\\w*(?:@\\d+)?", type_text)
         if is_type_parameter_token(part)
     }
 
@@ -547,7 +547,7 @@ def _argument_list(node: Node) -> Node | None:
     # The arguments a call writes, or the index an element access writes,
     # which binds an indexer as a call's arguments bind a method.
     return node.child_by_field_name(cs.FIELD_ARGUMENTS) or node.child_by_field_name(
-        cs.TS_CSHARP_FIELD_SUBSCRIPT
+        "subscript"
     )
 
 
@@ -688,8 +688,8 @@ def _form_of(
 
 
 # A stored indexer parameter's name, marked as `indexer_entry` marks it.
-_STORED_PARAMETER_NAME = re.compile(cs.CSHARP_STORED_PARAMETER_NAME_PATTERN)
-_ANNOTATED_NAME = re.compile(cs.CSHARP_ANNOTATED_NAME_PATTERN)
+_STORED_PARAMETER_NAME = re.compile("(?:\\.\\.\\.)?@?[^\\W\\d]\\w*\\??")
+_ANNOTATED_NAME = re.compile("(?<![\\w.])([^\\W\\d]\\w*)\\?")
 # A parameter only an argument passed in its mode binds.
 _BY_REFERENCE = frozenset({cs.CSHARP_MODE_REF, cs.CSHARP_MODE_OUT})
 # The read-only parameter modes an argument passed by reference binds too.
@@ -752,7 +752,7 @@ def _promoted(left: str | None, right: str | None) -> str | None:
         return None
     wide = next((w for w in cs.CSHARP_PROMOTION_ORDER if w in pair), None)
     if wide is None:
-        return cs.CSHARP_INT_KEYWORD
+        return "int"
     other = next(iter(pair - {wide}), wide)
     if other in cs.CSHARP_PROMOTION_CLASHES.get(wide, frozenset()):
         return None
@@ -887,7 +887,7 @@ def _indexer_shape(entry: str) -> tuple[str, CSharpCallShape]:
     names: list[str] = []
     types: list[str] = []
     modes: list[str] = []
-    for parameter in parameter_types(f"{cs.CSHARP_INDEXER_NAME}({written})"):
+    for parameter in parameter_types(f"{'this'}({written})"):
         name, mode, written_type = _stored_parameter(parameter)
         names.append(name)
         modes.append(mode)
@@ -2092,7 +2092,7 @@ class CSharpTypeInferenceEngine:
         # when one exists, otherwise the base is external (object.Equals in
         # Polly's hide-object-members regions) and the call must emit nothing;
         # the trie fallback was self-looping it onto the caller's own override.
-        if receiver.type == cs.TS_CSHARP_BASE_EXPRESSION:
+        if receiver.type == "base":
             return self._resolve_base_call(method_name, arg_count, caller_qn)
 
         # A `foreach`, pattern or lambda variable holds its name only in its
@@ -3022,7 +3022,7 @@ class CSharpTypeInferenceEngine:
         operator = safe_decode_text(value.child_by_field_name(cs.FIELD_OPERATOR))
         if left is None or right is None or operator is None:
             return None
-        if operator == cs.CSHARP_COALESCE_OPERATOR:
+        if operator == "??":
             return self._coalesced(left, right, depth)
         return self._binary_keyword(operator, left, right, depth, module_qn)
 
@@ -3070,7 +3070,7 @@ class CSharpTypeInferenceEngine:
             return user
         if operator in cs.CSHARP_COMPARISON_OPERATORS:
             return cs.CSHARP_BOOL_KEYWORD
-        if operator == cs.CHAR_PLUS and cs.CSHARP_STRING_KEYWORD in operands:
+        if operator == "+" and cs.CSHARP_STRING_KEYWORD in operands:
             return cs.CSHARP_STRING_KEYWORD
         if operator in cs.CSHARP_SHIFT_OPERATORS:
             return _shifted(*operands)
@@ -3176,7 +3176,7 @@ class CSharpTypeInferenceEngine:
         # variable, not a type. None for a cast to any other type.
         cast_to = value.child_by_field_name(cs.FIELD_TYPE)
         operand = value.child_by_field_name(cs.FIELD_VALUE)
-        if cast_to is not None and cast_to.type == cs.TS_CSHARP_PREDEFINED_TYPE:
+        if cast_to is not None and cast_to.type == "predefined_type":
             return predefined_keyword(safe_decode_text(cast_to) or "")
         if (
             cast_to is None
@@ -3533,7 +3533,7 @@ class CSharpTypeInferenceEngine:
         if _predefined_at(written.removesuffix(cs.CHAR_QUESTION_MARK), expr) == (
             cs.CSHARP_STRING_KEYWORD
         ):
-            return cs.CSHARP_CHAR_KEYWORD
+            return "char"
         return self._indexed_type(
             written, _IndexSite(receiver, local_var_types, module_qn, caller_qn)
         )
@@ -5594,7 +5594,7 @@ class CSharpTypeInferenceEngine:
         ):
             return True, False if _known_type(given) else None
         reference = self._is_reference(given)
-        if _framework_name(bound) == cs.CSHARP_VALUE_TYPE_BASE:
+        if _framework_name(bound) == "ValueType":
             return True, None if reference is None else not reference
         if reference is False and cs.CSHARP_NULLABLE_SUFFIX in given_shape:
             return True, False

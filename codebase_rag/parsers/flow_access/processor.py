@@ -273,7 +273,7 @@ def _scala_body_value(func_node: Node) -> Node | None:
     if body is None:
         return None
     # Scala 3 significant indentation spells the same block `indented_block`.
-    if body.type not in (cs.TS_SCALA_BLOCK, cs.TS_SCALA_INDENTED_BLOCK):
+    if body.type not in (cs.TS_SCALA_BLOCK, "indented_block"):
         return body
     children = [c for c in body.named_children if c.type != cs.TS_COMMENT]
     if not children:
@@ -642,9 +642,9 @@ def _py_defers_annotations(node: Node) -> bool:
     for statement in root.named_children:
         if statement.type == cs.TS_COMMENT or _py_is_docstring(statement):
             continue
-        if statement.type != cs.TS_PY_FUTURE_IMPORT_STATEMENT:
+        if statement.type != "future_import_statement":
             return False
-        if cs.PY_FUTURE_ANNOTATIONS in _py_future_features(statement):
+        if "annotations" in _py_future_features(statement):
             return True
     return False
 
@@ -738,11 +738,11 @@ _PY_USES_AFTER_OPERANDS = frozenset(
 )
 # A string and a format spec hold replacement fields (`{t:{w}}`); each
 # field's value and its own format spec reach the text.
-_PY_FORMATTED_TEXT = frozenset({cs.TS_PY_STRING, cs.TS_PY_FORMAT_SPECIFIER})
+_PY_FORMATTED_TEXT = frozenset({cs.TS_PY_STRING, "format_specifier"})
 _PY_REPLACEMENT_FIELDS = frozenset({cs.TS_PY_INTERPOLATION, cs.TS_PY_FORMAT_EXPRESSION})
 _PY_REPLACEMENT_FIELD_PARTS = (
     cs.TS_PY_FIELD_EXPRESSION,
-    cs.TS_PY_FIELD_FORMAT_SPECIFIER,
+    "format_specifier",
 )
 # Registry-shaped, so a taint-clearing call matches through the same import
 # normalisation as the source/sink registry: `from hashlib import sha256`
@@ -888,26 +888,24 @@ _HOISTED_DECL_LANGS = frozenset(
 # follow-up): each grammar spells its conditionals/loops/try with these type
 # names, and the sets are unions across Go/Java/Rust/C++ (a type absent from
 # one grammar simply never appears in its trees).
-_FLAT_IF_TYPES = frozenset({cs.TS_JS_IF_STATEMENT, cs.TS_RS_IF_EXPRESSION})
+_FLAT_IF_TYPES = frozenset({cs.TS_JS_IF_STATEMENT, "if_expression"})
 # What an `else if` sits in with nothing beside it; each walks as a plain
 # node, with no leaf effect of its own.
-_ELSE_WRAPPERS = frozenset(
-    {cs.TS_JS_ELSE_CLAUSE, cs.TS_LUA_ELSE_STATEMENT, cs.TS_LUA_BLOCK}
-)
+_ELSE_WRAPPERS = frozenset({"else_clause", "else_statement", cs.TS_LUA_BLOCK})
 _FLAT_LOOP_TYPES = frozenset(
     {
         cs.TS_JS_FOR_STATEMENT,
         cs.TS_JS_WHILE_STATEMENT,
         cs.TS_ENHANCED_FOR_STATEMENT,
         cs.TS_CPP_FOR_RANGE_LOOP,
-        cs.TS_RS_FOR_EXPRESSION,
-        cs.TS_RS_WHILE_EXPRESSION,
-        cs.TS_PHP_FOREACH_STATEMENT,
+        "for_expression",
+        "while_expression",
+        "foreach_statement",
     }
 )
 # Loops whose body ALWAYS runs at least once (do-while, Rust `loop`): no
 # zero-iteration skip path in the exit merge.
-_FLAT_MANDATORY_LOOP_TYPES = frozenset({cs.TS_DO_STATEMENT, cs.TS_RS_LOOP_EXPRESSION})
+_FLAT_MANDATORY_LOOP_TYPES = frozenset({cs.TS_DO_STATEMENT, "loop_expression"})
 
 
 def _is_lua_do_block(node_type: str, language: cs.SupportedLanguage) -> bool:
@@ -917,9 +915,7 @@ def _is_lua_do_block(node_type: str, language: cs.SupportedLanguage) -> bool:
     return node_type == cs.TS_DO_STATEMENT and language == cs.SupportedLanguage.LUA
 
 
-_FLAT_TRY_TYPES = frozenset(
-    {cs.TS_JS_TRY_STATEMENT, cs.TS_TRY_WITH_RESOURCES_STATEMENT}
-)
+_FLAT_TRY_TYPES = frozenset({cs.TS_JS_TRY_STATEMENT, "try_with_resources_statement"})
 # Switch-family statements routed to the shared branch-and-merge walker.
 # C++'s "switch_statement" string is shared with JS, but the flat walk only
 # ever sees C++ trees (JS routes through its own walk).
@@ -928,7 +924,7 @@ _FLAT_SWITCH_TYPES = frozenset(
         cs.TS_GO_EXPRESSION_SWITCH_STATEMENT,
         cs.TS_GO_TYPE_SWITCH_STATEMENT,
         cs.TS_GO_SELECT_STATEMENT,
-        cs.TS_JAVA_SWITCH_EXPRESSION,
+        "switch_expression",
         cs.TS_CPP_SWITCH_STATEMENT,
     }
 )
@@ -1125,7 +1121,7 @@ def _switch_arm_is_default(arm: Node) -> bool:
         # A group can stack labels (`case 1: default:`), so ANY empty
         # label marks the arm as the default target.
         return any(
-            child.type == cs.TS_JAVA_SWITCH_LABEL and child.named_child_count == 0
+            child.type == "switch_label" and child.named_child_count == 0
             for child in arm.named_children
         )
     return False
@@ -1763,7 +1759,7 @@ class FlowProcessor:
             return self._walk_flat_try(node, state, jc)
         if node_type in _FLAT_SWITCH_TYPES:
             return self._walk_switch(node, state, jc, self._walk_flat_stmt)
-        if node_type == cs.TS_RS_MATCH_EXPRESSION:
+        if node_type == "match_expression":
             return self._walk_flat_match(node, state, jc)
         return None
 
@@ -2095,7 +2091,7 @@ class FlowProcessor:
         # An implicit skip path (condition false, nothing runs) survives unless the
         # chain ends in a TERMINAL else: one plain alternative (else block / nested
         # if) is terminal; a PHP chain ending in `else_if_clause` is not.
-        if not alternatives or alternatives[-1].type == cs.TS_PHP_ELSE_IF_CLAUSE:
+        if not alternatives or alternatives[-1].type == "else_if_clause":
             branch_exits.append(state.copy())
         return state, None
 
@@ -2225,7 +2221,7 @@ class FlowProcessor:
         # A C-style for's `increment` runs AFTER the body each iteration, not in
         # the header, so skip it below and walk it after each body pass instead.
         increment = (
-            node.child_by_field_name(cs.FIELD_INCREMENT)
+            node.child_by_field_name("increment")
             if node.type == cs.TS_JS_FOR_STATEMENT
             else None
         )
@@ -2256,13 +2252,13 @@ class FlowProcessor:
             else state.copy()
         )
         branch_exits: list[_LeanState] = [body_exit]
-        handler = node.child_by_field_name(cs.FIELD_HANDLER)
+        handler = node.child_by_field_name("handler")
         if handler is not None:
             branch_exits.append(
                 self._walk_js_stmt(handler, self._merge_lean([state, body_exit]), jc)
             )
         merged = self._merge_lean(branch_exits)
-        finalizer = node.child_by_field_name(cs.FIELD_FINALIZER)
+        finalizer = node.child_by_field_name("finalizer")
         if finalizer is not None:
             merged = self._walk_js_stmt(finalizer, merged, jc)
         return merged
@@ -2327,7 +2323,7 @@ class FlowProcessor:
         elif node_type in (d.keyword_stdout_write_types or ()):
             self._flow_keyword_write(node, tainted, jc)
         elif (
-            node_type in (cs.TS_RETURN_STATEMENT, cs.TS_RS_RETURN_EXPRESSION)
+            node_type in (cs.TS_RETURN_STATEMENT, "return_expression")
             and not self._inline_callback_depth
         ):
             # Rust names this node return_expression, so matching only
@@ -3114,7 +3110,7 @@ class FlowProcessor:
             inner = [c for c in child.named_children if c.type != cs.TS_COMMENT]
             if (
                 len(inner) == 1
-                and inner[0].type == cs.TS_DART_IDENTIFIER_DOLLAR_ESCAPED
+                and inner[0].type == "identifier_dollar_escaped"
                 and inner[0].text
             ):
                 taint = tainted.get(inner[0].text.decode(cs.ENCODING_UTF8))
@@ -3225,11 +3221,7 @@ class FlowProcessor:
     @staticmethod
     def _dart_lambda_body_statements(fn: Node) -> list[Node]:
         body = next(
-            (
-                c
-                for c in fn.named_children
-                if c.type == cs.TS_DART_FUNCTION_EXPRESSION_BODY
-            ),
+            (c for c in fn.named_children if c.type == "function_expression_body"),
             None,
         )
         if body is None:
@@ -3576,7 +3568,7 @@ class FlowProcessor:
                 continue
             operands = (
                 child.named_children
-                if child.type == cs.TS_PHP_SEQUENCE_EXPRESSION
+                if child.type == "sequence_expression"
                 else (child,)
             )
             for operand in operands:
@@ -4877,7 +4869,7 @@ class FlowProcessor:
             value: Node | None = arg
             if arg.type == cs.TS_PY_KEYWORD_ARGUMENT:
                 keyword = arg.child_by_field_name(cs.FIELD_NAME)
-                if safe_decode_text(keyword) != cs.PY_ENV_DEFAULT_KEYWORD:
+                if safe_decode_text(keyword) != "default":
                     continue
                 value = arg.child_by_field_name(cs.FIELD_VALUE)
             elif index == 0:

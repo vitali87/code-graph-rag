@@ -398,7 +398,7 @@ def _flush_embedding_batch(
         embeddings = embed_code_batch(snippets)
     except Exception as e:
         logger.warning(
-            ls.EMBEDDING_BATCH_COMPUTE_FAILED,
+            "Failed to embed batch of {count}: {error}",
             count=len(pending),
             error=e,
         )
@@ -436,7 +436,9 @@ def _log_embedding_progress(embedded_count: int, total: int) -> None:
         embedded_count > 0
         and embedded_count % settings.EMBEDDING_PROGRESS_INTERVAL == 0
     ):
-        logger.debug(ls.EMBEDDING_PROGRESS, done=embedded_count, total=total)
+        logger.debug(
+            "Generated {done}/{total} embeddings", done=embedded_count, total=total
+        )
 
 
 def _is_gone_error(exc: OSError) -> bool:
@@ -490,7 +492,11 @@ def _hash_file_with_bytes(filepath: Path) -> tuple[str, bytes] | None:
     try:
         data = filepath.read_bytes()
     except OSError as e:
-        logger.warning(ls.FILE_UNREADABLE, path=filepath, error=e)
+        logger.warning(
+            "Skipping unreadable file (removed or not readable): {path} ({error})",
+            path=filepath,
+            error=e,
+        )
         return None
     return hashlib.md5(data, usedforsecurity=False).hexdigest(), data
 
@@ -978,7 +984,9 @@ def _publish_hash_cache(
             # remove; if there is and it cannot go, the stale temporary is
             # inert (no reader looks for `.tmp`) and must not end the run.
             logger.warning(
-                ls.CACHE_STAMP_CLEANUP_FAILED, path=tmp_path, error=cleanup_error
+                "Could not remove the temporary cache file {path} ({error}); it is inert, since nothing reads a .tmp path, but it can be deleted by hand",
+                path=tmp_path,
+                error=cleanup_error,
             )
         return False
 
@@ -1024,7 +1032,11 @@ def _save_parser_fingerprint(stamp_path: Path, fingerprint: str) -> None:
     try:
         stamp_path.write_text(fingerprint, encoding="utf-8")
     except OSError as e:
-        logger.warning(ls.PARSER_FINGERPRINT_SAVE_FAILED, path=stamp_path, error=e)
+        logger.warning(
+            "Failed to save parser fingerprint to {path}: {error}",
+            path=stamp_path,
+            error=e,
+        )
 
 
 def _embeddings_marker(state_dir: Path, project_name: str) -> Path:
@@ -1407,7 +1419,7 @@ def _captured_includers(rows: Iterable[ResultRow]) -> dict[str, set[str]]:
 
 
 # Where a quoted include's path splits into the segments it resolves by.
-_INCLUDE_PATH_SEPARATORS = re.compile(cs.CPP_INCLUDE_PATH_SEPARATORS_PATTERN)
+_INCLUDE_PATH_SEPARATORS = re.compile('["/\\\\]')
 
 
 def _project_root_for_single_file(target: Path) -> Path:
@@ -1658,12 +1670,16 @@ def _log_skipped_symlinks(repo_path: Path, rel_paths: Sequence[str]) -> None:
         target = Path(os.path.realpath(repo_path / rel_path))
         if target.is_relative_to(root):
             inside = target.relative_to(root).as_posix()
-            logger.debug(ls.SYMLINK_SKIPPED_INSIDE.format(path=rel_path, target=inside))
+            logger.debug(
+                f"Skipping symlink {rel_path}: its target {inside} is in the repository and is indexed only under its own path"
+            )
         else:
             logger.debug(
-                ls.SYMLINK_SKIPPED_OUTSIDE.format(path=rel_path, target=target)
+                f"Skipping symlink {rel_path}: its target {target} is outside the repository and is never read"
             )
-    logger.info(ls.SYMLINKS_SKIPPED.format(count=len(rel_paths)))
+    logger.info(
+        f"Skipped {len(rel_paths)} symlink(s): links are not followed, so a target outside the repository is never read and one inside it is indexed only under its own path (each is logged at DEBUG)"
+    )
 
 
 def _log_skipped_entries(template: str, rel_paths: Sequence[str]) -> None:
@@ -2395,7 +2411,9 @@ class GraphUpdater:
                 if not frontend.available() or not frontend.applies(self.repo_path):
                     continue
             except Exception:
-                logger.warning(ls.EMITTING_FRONTEND_PROBE_FAILED.format(lang=language))
+                logger.warning(
+                    f"Emitting frontend for {language} raised while probing availability; skipping it and falling back to tree-sitter for that language."
+                )
                 continue
             result = frontend.emit(
                 FrontendEmitContext(
@@ -2445,13 +2463,17 @@ class GraphUpdater:
             # compile_commands.json on every index of a Python/Go project.
             return
         if not cpp_frontend_available():
-            logger.warning(ls.CPP_FRONTEND_UNAVAILABLE)
+            logger.warning(
+                'C/C++ libclang frontend enabled but libclang is unavailable; using tree-sitter only (no macro Function nodes or #include IMPORTS). Enable it with: pip install "code-graph-rag[cpp]"'
+            )
             return
         compdb_dir = find_compile_commands(self.repo_path)
         if compdb_dir is None:
-            logger.warning(ls.CPP_FRONTEND_NO_COMPDB)
+            logger.warning(
+                "C/C++ libclang frontend enabled but no compile_commands.json found; using tree-sitter only (no macro Function nodes or #include IMPORTS). Generate one with: cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON (or: bear -- make)"
+            )
             return
-        logger.info(ls.CPP_FRONTEND_RUNNING.format(path=compdb_dir))
+        logger.info(f"--- C/C++ libclang frontend: {compdb_dir} ---")
         # Dispatched through the EmittingFrontend registry rather than called
         # directly (issue #1178). The mode-to-phase mapping now lives on the
         # frontend, so the two call sites above stay the single place that
@@ -2486,7 +2508,7 @@ class GraphUpdater:
                 "list[PendingExpansionCall]", result.pending_expansion_calls
             )
             logger.info(
-                ls.CPP_FRONTEND_HYBRID_PENDING.format(
+                "C/C++ hybrid frontend queued {count} macro use(s) for span attribution".format(
                     count=len(self._pending_cpp_macro_calls)
                     + len(self._pending_cpp_expansion_calls)
                 )
@@ -2494,7 +2516,7 @@ class GraphUpdater:
             return
         self._cpp_frontend_covered = result.covered_files
         logger.info(
-            ls.CPP_FRONTEND_COVERED.format(count=len(self._cpp_frontend_covered))
+            f"C/C++ libclang frontend covered {len(self._cpp_frontend_covered)} file(s)"
         )
 
     def _run_csharp_frontend(self) -> None:
@@ -2516,21 +2538,18 @@ class GraphUpdater:
             off=mode == cs.CSharpFrontend.TREESITTER,
             auto=mode == cs.CSharpFrontend.AUTO,
             find_root=find_csharp_project,
-            auto_fallback_log=ls.CSHARP_FRONTEND_AUTO_FALLBACK,
-            unavailable_log=ls.CSHARP_FRONTEND_UNAVAILABLE,
-            running_log=ls.CSHARP_FRONTEND_RUNNING,
+            auto_fallback_log="C# frontend AUTO: dotnet not found; using tree-sitter only",
+            unavailable_log="C# Roslyn frontend enabled but dotnet is unavailable; using tree-sitter",
+            running_log="--- C# Roslyn frontend: {path} ---",
         )
         if facts is None:
             return
         self._apply_semantic_facts(facts)
-        logger.info(ls.CSHARP_FRONTEND_TYPES.format(count=len(facts.base_kinds)))
         logger.info(
-            ls.CSHARP_FRONTEND_FACTS.format(
-                calls=len(facts.resolved_call_sites),
-                partials=len(facts.partial_groups),
-                queries=len(facts.query_calls),
-                externals=len(facts.external_sites),
-            )
+            f"C# Roslyn frontend classified {len(facts.base_kinds)} type base list(s)"
+        )
+        logger.info(
+            f"C# Roslyn frontend facts: {len(facts.resolved_call_sites)} call site(s), {len(facts.partial_groups)} partial group(s), {len(facts.query_calls)} query call(s), {len(facts.external_sites)} external site(s)"
         )
 
     def _run_semantic_frontend(
@@ -2618,9 +2637,9 @@ class GraphUpdater:
             off=mode == cs.GoFrontend.TREESITTER,
             auto=mode == cs.GoFrontend.AUTO,
             find_root=find_go_module,
-            auto_fallback_log=ls.GO_FRONTEND_AUTO_FALLBACK,
-            unavailable_log=ls.GO_FRONTEND_UNAVAILABLE,
-            running_log=ls.GO_FRONTEND_RUNNING,
+            auto_fallback_log="Go frontend AUTO: go not found; using tree-sitter only",
+            unavailable_log="Go frontend enabled but the go toolchain is unavailable; using tree-sitter",
+            running_log="--- Go go/types frontend: {path} ---",
             # Go on Rust reads the facts from the engine's driver.
             on_engine=cs.SupportedLanguage.GO in self.rust_languages,
         )
@@ -2651,16 +2670,15 @@ class GraphUpdater:
         if frontend is None or not frontend.applies(self.repo_path):
             return
         if not frontend.available():
-            logger.warning(ls.JAVA_FRONTEND_UNAVAILABLE)
+            logger.warning(
+                "JAVA_FRONTEND is set to javac but no working JDK was found; using tree-sitter"
+            )
             return
         facts = frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
         dp.java_call_sites.update(facts.resolved_call_sites)
         dp.java_external_sites.update(facts.external_sites)
         logger.info(
-            ls.JAVA_FRONTEND_FACTS.format(
-                calls=len(facts.resolved_call_sites),
-                externals=len(facts.external_sites),
-            )
+            f"javac facts: {len(facts.resolved_call_sites)} resolved call sites, {len(facts.external_sites)} external sites"
         )
 
     def _run_python_frontend(self) -> None:
@@ -2676,22 +2694,21 @@ class GraphUpdater:
             return
         frontend = FRONTENDS.get(cs.SupportedLanguage.PYTHON)
         if frontend is None or not frontend.available():
-            logger.warning(ls.PY_FRONTEND_UNAVAILABLE)
+            logger.warning(
+                "PYTHON_FRONTEND=jedi but jedi is not installed (python-semantics extra); using heuristics"
+            )
             return
         files = [
             fp for fp, lang in self._parsed_files if lang == cs.SupportedLanguage.PYTHON
         ]
         if not files:
             return
-        logger.info(ls.PY_FRONTEND_RUNNING)
+        logger.info("Jedi Python frontend: resolving semantic call facts")
         facts = frontend.run(self.repo_path, files)
         dp.python_call_sites.update(facts.resolved_call_sites)
         dp.python_external_sites.update(facts.external_sites)
         logger.info(
-            ls.PY_FRONTEND_FACTS.format(
-                calls=len(facts.resolved_call_sites),
-                externals=len(facts.external_sites),
-            )
+            f"Jedi facts: {len(facts.resolved_call_sites)} resolved call sites, {len(facts.external_sites)} external sites"
         )
 
     def _reset_go_semantic_facts(self) -> None:
@@ -2845,7 +2862,9 @@ class GraphUpdater:
             for qn in group:
                 dp.csharp_partial_groups[qn] = group
         if groups:
-            logger.info(ls.CSHARP_FRONTEND_PARTIALS_JOINED.format(count=len(groups)))
+            logger.info(
+                f"C# Roslyn frontend merged {len(groups)} partial-type group(s)"
+            )
 
     def _emit_csharp_query_calls(self) -> None:
         # LINQ query syntax has no invocation nodes for tree-sitter to see;
@@ -2882,7 +2901,9 @@ class GraphUpdater:
             )
             emitted += 1
         if emitted:
-            logger.info(ls.CSHARP_FRONTEND_QUERY_EDGES.format(count=emitted))
+            logger.info(
+                f"C# Roslyn frontend emitted {emitted} LINQ query CALLS edge(s)"
+            )
 
     def _tightest_containing_span(
         self, rel_path: str, line: int
@@ -2948,7 +2969,7 @@ class GraphUpdater:
                 },
             )
             emitted += 1
-        logger.info(ls.CPP_FRONTEND_MACRO_CALLS.format(count=emitted))
+        logger.info(f"Resolved {emitted} hybrid macro CALLS edge(s)")
 
     def _resolve_hybrid_expansion_calls(self) -> None:
         # A call whose text lives inside a macro body exists only after
@@ -2984,7 +3005,7 @@ class GraphUpdater:
                 (callee.label, cs.KEY_QUALIFIED_NAME, callee.qualified_name),
             )
             emitted += 1
-        logger.info(ls.CPP_FRONTEND_EXPANSION_CALLS.format(count=emitted))
+        logger.info(f"Resolved {emitted} hybrid expansion CALLS edge(s)")
 
     def _repo_has_c_or_cpp_files(self) -> bool:
         # Early-exit scan: the frontend (and its warnings) only make sense
@@ -3035,7 +3056,10 @@ class GraphUpdater:
             for key in touched_keys
         ):
             return
-        logger.info(ls.DEPENDENCIES_RESYNC, project=self.project_name)
+        logger.info(
+            "A dependency manifest changed; rebuilding the external dependencies of '{project}' from every manifest",
+            project=self.project_name,
+        )
         self.ingestor.execute_write(
             cs.CYPHER_DELETE_PROJECT_DEPENDENCIES,
             {cs.KEY_PROJECT_NAME: self.project_name},
@@ -3245,7 +3269,10 @@ class GraphUpdater:
             self._recover_requeued_type_facts,
         )
         if typed:
-            logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
+            logger.info(
+                "Emitted {count} RETURNS/ACCEPTS edges from type annotations",
+                count=typed,
+            )
 
     def _hand_back_go_index(self) -> None:
         """Take the Rust engine's Go index in place of what pass 2 and the
@@ -3379,7 +3406,7 @@ class GraphUpdater:
         )
         if unmatched or differ:
             logger.warning(
-                ls.GO_ENGINE_ROWS_SOURCE_CHANGED,
+                "The Rust engine could not read {count} Go file(s) as pass 2 parsed them (changed or unreadable in between): every Go file keeps pass 2's definition rows, and the next update reads them again",
                 count=len(unmatched) if unmatched else len(found),
             )
             self._mark_unreadable_for_retry(
@@ -3494,7 +3521,10 @@ class GraphUpdater:
         restored = self._restore_c_includer_imports(module_paths, carried)
         restored += self._restore_import_closure(module_paths)
         if restored:
-            logger.info(ls.IMPORT_STATE_RESTORED, count=restored)
+            logger.info(
+                "Restored the imports of {count} unchanged modules the re-parsed files reach",
+                count=restored,
+            )
 
     def _restore_c_includer_imports(
         self, module_paths: Mapping[str, Path], carried: Sequence[ResultRow]
@@ -3584,7 +3614,9 @@ class GraphUpdater:
             # inbound capture does.
             if not self._is_full_build:
                 raise
-            logger.warning(ls.C_INCLUDERS_UNREAD)
+            logger.warning(
+                "Could not read which files include the re-parsed C/C++ headers; a call in one may miss a static function of a file that includes it."
+            )
             return set()
         return {
             qn for row in rows if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
@@ -4032,7 +4064,9 @@ class GraphUpdater:
         for it under CGR_HOME (issues #1651, #2441).
         """
         if not self.repo_path.is_dir():
-            raise FileNotFoundError(ls.REPO_PATH_MISSING.format(path=self.repo_path))
+            raise FileNotFoundError(
+                f"Repository path {self.repo_path} does not exist as a file or a directory; nothing was indexed"
+            )
 
     @holds_sync_lock(require=_require_repo_dir)
     @engine_frame.one_run
@@ -4118,7 +4152,7 @@ class GraphUpdater:
                 ),
             },
         )
-        logger.info(ls.ENSURING_PROJECT, name=self.project_name)
+        logger.info("Ensuring Project: {name}", name=self.project_name)
 
         # Reset BEFORE the discard below, which is what SETS it: a reset after
         # that call would clear the flag it just raised and make the in-memory
@@ -4181,9 +4215,7 @@ class GraphUpdater:
         self._packages_before_run = None if force else self._package_paths()
         structure = self.factory.structure_processor.identify_structure()
         logger.info(
-            ls.STRUCTURE_IDENTIFIED.format(
-                packages=structure.packages, folders=structure.folders
-            )
+            f"Identified {structure.packages} packages and {structure.folders} folders"
         )
 
         # Cleared here, not only in _run_cpp_frontend: in HYBRID that method
@@ -4276,7 +4308,10 @@ class GraphUpdater:
             self._go_engine_index = None
         self._emit_deferred_type_edges()
 
-        logger.info(ls.FOUND_FUNCTIONS, count=len(self.function_registry))
+        logger.info(
+            "\n--- Found {count} functions/methods in codebase ---",
+            count=len(self.function_registry),
+        )
         # The resolver memoises name -> qn answers and module languages
         # across files; on a reused updater (any caller that holds one across
         # `run()` calls, as the tests do) those answers can name definitions
@@ -4330,7 +4365,7 @@ class GraphUpdater:
         # Once per sync, after every file was seen: files the ast-grep tier
         # would parse but could not, for want of its extra (issue #2634).
         self.ast_grep_tier.warn_unparsed()
-        logger.info(ls.ANALYSIS_COMPLETE)
+        logger.info("\n--- Analysis complete. Flushing all data to database... ---")
         self.ingestor.flush_all()
         # After that flush: the carry reads the static edges Pass 3 just
         # wrote to decide which observations confirm one (issue #2429).
@@ -4399,7 +4434,7 @@ class GraphUpdater:
             )
         except Exception as exc:
             logger.warning(
-                ls.SYNC_TIME_NOT_RECORDED.format(project=self.project_name, error=exc)
+                f"The sync of {self.project_name} completed, but its sync time could not be recorded in the graph: {exc}. The next sync records it."
             )
 
     def _clear_python_inference_caches(self) -> None:
@@ -4414,7 +4449,9 @@ class GraphUpdater:
         clear_scope_facts()
 
     def _finish_in_sync_run(self) -> None:
-        logger.info(ls.GRAPH_ALREADY_IN_SYNC)
+        logger.info(
+            "Knowledge graph already in sync (hash cache matches every file). Skipping passes."
+        )
         self.skipped_because_in_sync = True
         # The re-anchor runs here too: a run whose re-anchor failed still
         # published its cache, so the next unchanged run takes this path,
@@ -4528,7 +4565,10 @@ class GraphUpdater:
             # at the ancestor that owns that cache, so the entries it writes
             # are keyed against the same root every other run uses.
             if self._single_file is not None and not cache_path.is_file():
-                logger.info(ls.HASH_CACHE_SKIPPED_SINGLE_FILE, path=cache_path)
+                logger.info(
+                    "Single-file run: not creating a hash cache at {path}, which would mark that directory as a project root.",
+                    path=cache_path,
+                )
             elif self._exposes_map_kept:
                 # Neither the marker nor a dropped map owes the cleanup, so
                 # the cache does: every file unconfirmed, none left out.
@@ -4552,7 +4592,9 @@ class GraphUpdater:
 
         if self._single_file is None:
             if self._graph_state_unknown:
-                logger.warning(ls.EXCLUSION_STATE_NOT_RECORDED)
+                logger.warning(
+                    "The graph could not be asked for its module paths, so newly excluded files may still be indexed; the exclusion set is not recorded and the next run will reconcile again."
+                )
             else:
                 self._stamp_exclusion_state()
         self._record_sync_time()
@@ -4756,7 +4798,7 @@ class GraphUpdater:
             marker.unlink(missing_ok=True)
         except OSError:
             # A marker left in place only costs the next run a rescan.
-            logger.debug(ls.EXPOSES_CLEANUP_MARKER_NOT_UPDATED)
+            logger.debug("EXPOSES cleanup marker not updated")
 
     def _can_clean_exposes(self) -> bool:
         return self.capture.rel_enabled(cs.RelationshipType.EXPOSES) and isinstance(
@@ -4776,14 +4818,16 @@ class GraphUpdater:
         writes none (`_commit_run_state`).
         """
         self._exposes_cleanup_unrecorded = True
-        logger.warning(ls.EXPOSES_CLEANUP_NOT_RECORDED.format(path=marker, error=error))
+        logger.warning(
+            f"Could not record a skipped EXPOSES cleanup in {marker} ({error}). This run keeps no directory-mtime map instead, so the next run cannot treat the project as in sync and retries the cleanup."
+        )
         snapshot = self.state_dir / cs.DIR_MTIMES_FILENAME
         try:
             snapshot.unlink(missing_ok=True)
         except OSError as e:
             self._exposes_map_kept = True
             logger.warning(
-                ls.EXPOSES_CLEANUP_SNAPSHOT_KEPT.format(path=snapshot, error=e)
+                f"Could not remove {snapshot} ({e}). The hash cache marks every file unconfirmed instead, so the next run re-parses the project and retries the cleanup. If the cache cannot be written either, that run may treat the project as in sync: delete the file by hand, or re-run once the path is writable."
             )
 
     def _emit_route_call_endpoints(self, only: set[str] | None = None) -> None:
@@ -4859,7 +4903,9 @@ class GraphUpdater:
             )
         except Exception:
             # The next rung of the ladder still anchors the endpoint.
-            logger.debug(ls.ROUTE_HANDLER_STARTS_UNREADABLE)
+            logger.debug(
+                "Could not read inline route handler positions from the graph; those routes are exposed by their registering function or module this run."
+            )
             return {}
         out: dict[FunctionSpanKey, tuple[cs.NodeLabel, str]] = {}
         for row in rows:
@@ -5352,9 +5398,7 @@ class GraphUpdater:
         # A write-only sink (the protobuf exporter) has no graph to read, and
         # every caller already handles a failed read with its safe answer.
         if not isinstance(self.ingestor, QueryProtocol):
-            raise TypeError(
-                ex.INGESTOR_NOT_QUERYABLE.format(kind=type(self.ingestor).__name__)
-            )
+            raise TypeError(f"{type(self.ingestor).__name__} has no graph to read.")
         return self.ingestor.fetch_all(query, params)
 
     def _registered_project_names(self) -> list[str]:
@@ -5489,7 +5533,10 @@ class GraphUpdater:
                 restored.append(row)
         self._rehydrate_same_definitions(restored)
         if restored:
-            logger.info(ls.REGISTRY_REHYDRATED, count=len(restored))
+            logger.info(
+                "Rehydrated {count} definitions from the graph for resolution",
+                count=len(restored),
+            )
         # After the loop: whether a method's owner is a trait needs the whole
         # registry, and its rows arrive in no particular order.
         self._rehydrate_rust_return_types(restored)
@@ -6602,7 +6649,9 @@ class GraphUpdater:
                 locations[key] = qn
                 restored += 1
         if restored:
-            logger.info(ls.CSHARP_TYPE_LOCATIONS_REHYDRATED.format(count=restored))
+            logger.info(
+                f"Rehydrated {restored} C# type location(s) from the graph for the partial join"
+            )
 
     def _ungroup_rehydrated_non_partials(self) -> None:
         # The registry rehydration joins every unchanged C# type to the partial
@@ -6684,7 +6733,9 @@ class GraphUpdater:
                 locations[key] = (qn, label)
                 restored += 1
         if restored:
-            logger.info(ls.GO_TYPE_LOCATIONS_REHYDRATED.format(count=restored))
+            logger.info(
+                f"Rehydrated {restored} Go type location(s) from the persisted graph"
+            )
 
     def _rehydrate_function_locations(self) -> None:
         # The C#/Go semantic call + LINQ joins resolve targets against
@@ -6715,7 +6766,9 @@ class GraphUpdater:
                 return
             restored += self._restore_function_rows(rows, locations)
         if restored:
-            logger.info(ls.FUNCTION_LOCATIONS_REHYDRATED.format(count=restored))
+            logger.info(
+                f"Rehydrated {restored} function location(s) from the persisted graph"
+            )
 
     def _restore_function_rows(
         self, rows: list[ResultRow], locations: FunctionLocations
@@ -6820,7 +6873,10 @@ class GraphUpdater:
         candidates = set(self._affected_caller_keys(sorted(settled))) - required
         reparsed = self._callers_holding_unrestorable_edges(settled, candidates)
         if kept := len(candidates) - len(reparsed):
-            logger.info(ls.INCREMENTAL_INTERFACE_KEPT, count=kept)
+            logger.info(
+                "Kept the edges of {count} dependent caller file(s): nothing they resolve against changed",
+                count=kept,
+            )
         return sorted(required | reparsed)
 
     def _settle_stable(
@@ -6866,7 +6922,9 @@ class GraphUpdater:
                 },
             )
         except Exception:
-            logger.warning(ls.INTERFACE_BOUNDARY_UNREAD)
+            logger.warning(
+                "Could not read the edges between re-indexed files and their callers; every dependent caller is re-parsed."
+            )
             return candidates
         return callers_to_reparse(rows, candidates, stable)
 
@@ -6901,7 +6959,9 @@ class GraphUpdater:
                 },
             )
         except Exception:
-            logger.warning(ls.INTERFACE_FINGERPRINTS_UNREAD)
+            logger.warning(
+                "Could not read the stored interface fingerprints; every dependent caller is re-parsed."
+            )
             return {}
         longer_projects = [
             name for name in self._registered_project_names() if name.startswith(prefix)
@@ -6919,7 +6979,9 @@ class GraphUpdater:
                 {cs.CYPHER_PARAM_PATHS: sorted(stable)},
             )
         except Exception:
-            logger.warning(ls.INTERFACE_FLOW_SOURCES_UNREAD)
+            logger.warning(
+                "Could not read which re-indexed files invoke callables other files pass in; every dependent caller is re-parsed."
+            )
             return {}
         return without_flow_sources(stable, rows)
 
@@ -8129,7 +8191,9 @@ class GraphUpdater:
             # the outage aborts the run.
             if not self._is_full_build:
                 raise
-            logger.warning(ls.INBOUND_CAPTURE_FAILED)
+            logger.warning(
+                "Could not read inbound edges from the graph; this full rebuild re-parses every caller, so source-derived edges are re-resolved, and Gloss notes are re-attached to their symbols by recorded name at the end of the run."
+            )
             return []
 
     def _capture_trace_edges(self, keys: Iterable[str]) -> list[CapturedTraceEdge]:
@@ -8311,7 +8375,9 @@ class GraphUpdater:
             return
         restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
         if restored:
-            logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
+            logger.info(
+                "Restored {count} inbound edges from unchanged files", count=restored
+            )
         if self._go_index_unreadable:
             self._mark_unreadable_for_retry(sorted(self._callers_left_out(captured)))
 
@@ -8352,11 +8418,11 @@ class GraphUpdater:
     def remove_file_from_state(
         self, file_path: Path, frontend_current: bool = False
     ) -> None:
-        logger.debug(ls.REMOVING_STATE, path=file_path)
+        logger.debug("Removing in-memory state for: {path}", path=file_path)
 
         if file_path in self.ast_cache:
             del self.ast_cache[file_path]
-            logger.debug(ls.REMOVED_FROM_CACHE)
+            logger.debug("  - Removed from ast_cache")
 
         # The call pass iterates _parsed_files; a removed file must leave it
         # (a re-parse re-registers), or deleted files keep contributing and
@@ -8686,7 +8752,10 @@ class GraphUpdater:
         )
 
         if qns_to_remove:
-            logger.debug(ls.REMOVING_QNS, count=len(qns_to_remove))
+            logger.debug(
+                "  - Removing {count} QNs from function_registry",
+                count=len(qns_to_remove),
+            )
         return qns_to_remove
 
     def _deregister_swept_qns(
@@ -8803,7 +8872,7 @@ class GraphUpdater:
                 # `Info`: a lookup cached for the name would keep answering
                 # with the removed definition on a reused updater.
                 self.function_registry.invalidate_name(simple_name)
-                logger.debug(ls.CLEANED_SIMPLE_NAME, name=simple_name)
+                logger.debug("  - Cleaned simple_name '{name}'", name=simple_name)
 
         # The file no longer owns any module qn: a replacement with the same
         # stem (util.js -> util.ts) must take the bare qn a clean index gives
@@ -9056,7 +9125,11 @@ class GraphUpdater:
         try:
             rows = ingestor.fetch_all(cs.CYPHER_MODULE_RESOURCE_FLOWS, params)
         except Exception as error:
-            logger.debug(ls.PRIOR_FLOWS_UNREAD, path=params[cs.KEY_PATH], error=error)
+            logger.debug(
+                "Could not read the prior resource flows of {path}: {error}",
+                path=params[cs.KEY_PATH],
+                error=error,
+            )
             return
         flows: list[PriorResourceFlow] = []
         for row in rows:
@@ -9135,13 +9208,11 @@ class GraphUpdater:
         except Exception as e:
             # The sync itself succeeded; the next one tries again.
             logger.warning(
-                ls.LEGACY_DOTTED_PROJECT_RETIRE_FAILED.format(legacy=legacy, error=e)
+                f"Could not remove project '{legacy}', this checkout's graph from before project names could not hold '.': {e}. The next sync tries again"
             )
             return
         logger.info(
-            ls.LEGACY_DOTTED_PROJECT_RETIRED.format(
-                legacy=legacy, project=self.project_name
-            )
+            f"Removed project '{legacy}', which this checkout was indexed under before project names could not hold '.'; it is now project '{self.project_name}'"
         )
 
     def _legacy_dotted_project(self) -> str | None:
@@ -9174,7 +9245,7 @@ class GraphUpdater:
         )
         if sharing:
             logger.warning(
-                ls.LEGACY_DOTTED_PROJECT_KEPT.format(
+                "Project '{legacy}' is this checkout's graph from before project names could not hold '.', and it is now project '{project}'. '{legacy}' is kept because its nodes may also belong to project(s) {sharing}; remove it with `cgr delete-project -n {legacy}`, then sync {sharing} again".format(
                     legacy=legacy,
                     project=self.project_name,
                     sharing=", ".join(sharing),
@@ -9236,9 +9307,7 @@ class GraphUpdater:
             and Path(previous_root).resolve() != self.repo_path.resolve()
         ):
             logger.warning(
-                ls.HASH_CACHE_OTHER_ROOT.format(
-                    project=self.project_name, root=previous_root
-                )
+                f"Project '{self.project_name}' in the graph was last indexed from {previous_root}, not this repository; discarding the hash cache and rebuilding fully."
             )
             self._discard_hash_cache(cache_path)
             return
@@ -9297,7 +9366,11 @@ class GraphUpdater:
                 # because the graph is still empty. Ignoring the cache in
                 # memory gives this run the full rebuild the discard intended.
                 self._cache_discarded_in_memory = True
-                logger.warning(ls.HASH_CACHE_DISCARD_FAILED, path=stale, error=e)
+                logger.warning(
+                    "Could not discard the orphaned cache file {path} ({error}); this run ignores it and rebuilds fully, so nothing is lost, but the stale file is still on disk and EVERY later run pays the same full rebuild until it goes. Delete it by hand, or re-run once the path is writable",
+                    path=stale,
+                    error=e,
+                )
 
     def _previous_build_unfinished(self) -> bool:
         """Whether the hash cache is the placeholder of a build that never committed.
@@ -9395,9 +9468,13 @@ class GraphUpdater:
             # a repository never indexed has nothing to re-run "once", and a
             # first-time user was told otherwise (issue #2404).
             if (self.state_dir / cs.HASH_CACHE_FILENAME).is_file():
-                logger.info(ls.EXCLUSION_STATE_MISSING)
+                logger.info(
+                    "No recorded exclusion set for this graph, so it cannot be shown unchanged; re-running once to establish it. Expect this exactly once per existing index."
+                )
             else:
-                logger.debug(ls.EXCLUSION_STATE_FIRST_INDEX)
+                logger.debug(
+                    "First index of this repository; recording its exclusion set"
+                )
         else:
             logger.info(
                 ls.EXCLUSION_SET_CHANGED.format(previous=stored, current=current)
@@ -9486,7 +9563,10 @@ class GraphUpdater:
         # open when a third consumer was added (#1720).
         self.factory.propagate_unignore_paths(resolved)
         if roots:
-            logger.info(ls.GENERATED_SOURCES_REGISTERED, count=len(roots))
+            logger.info(
+                "Indexing {count} annotation-processor generated source root(s)",
+                count=len(roots),
+            )
         # Delombok overlay (issue #1140 tier 1): rebuilt per run so a jar or
         # annotation appearing between watch runs is picked up; empty means
         # raw parsing everywhere, exactly as before. The persisted identity
@@ -9533,8 +9613,14 @@ class GraphUpdater:
             self.repo_path, self.exclude_paths, self.unignore_paths
         )
         _log_skipped_symlinks(self.repo_path, plan.symlinks)
-        _log_skipped_entries(ls.SPECIAL_FILES_SKIPPED, plan.special)
-        _log_skipped_entries(ls.UNDECODABLE_NAMES_SKIPPED, plan.undecodable)
+        _log_skipped_entries(
+            "Skipped {count} special file(s) (named pipes, sockets or devices), which are never opened: {paths}",
+            plan.special,
+        )
+        _log_skipped_entries(
+            "Skipped {count} path(s) whose names are not valid UTF-8, which the graph cannot store: {paths}",
+            plan.undecodable,
+        )
         return [(engine_frame.file_path(file), file.rel_path) for file in plan.files]
 
     def _filter_eligible_to_known_dirs(
@@ -9830,7 +9916,7 @@ class GraphUpdater:
             self._modules_named_by(plan),
             Progress(
                 SpinnerColumn(),
-                TextColumn(ls.PROGRESS_INDEXING_LABEL),
+                TextColumn("[bold blue]Indexing files..."),
                 TextColumn("[progress.description]{task.description}"),
                 transient=True,
                 disable=not sys.stderr.isatty(),
@@ -9869,7 +9955,7 @@ class GraphUpdater:
                 progress.update(
                     task,
                     advance=1,
-                    description=ls.PROGRESS_FILES_PROCESSED.format(count=changed_count),
+                    description=f"{changed_count} processed",
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
@@ -9930,7 +10016,7 @@ class GraphUpdater:
         if reindex_all:
             old_hashes.clear()
         if force:
-            logger.info(ls.INCREMENTAL_FORCE)
+            logger.info("Force mode enabled, bypassing hash cache")
         frame_baseline = engine_frame.require_change_baseline(
             cache_path,
             force=force,
@@ -10121,9 +10207,9 @@ class GraphUpdater:
                     continue
                 scan.new_hashes[key], data = hashed
             if is_new:
-                logger.debug(ls.FILE_HASH_NEW, path=key)
+                logger.debug("New file detected: {path}", path=key)
             else:
-                logger.debug(ls.FILE_HASH_CHANGED, path=key)
+                logger.debug("File changed (hash mismatch): {path}", path=key)
             changed.append((path, key, is_new, data))
         scan.changed_entries = changed
         reconciled_eligible, reverse_drifted = self._reconcile_eligible_snapshot(
@@ -10392,7 +10478,10 @@ class GraphUpdater:
             present.add(caller_key)
             affected += 1
         if affected:
-            logger.info(ls.INCREMENTAL_AFFECTED_CALLERS, count=affected)
+            logger.info(
+                "Re-parsing {count} dependent caller file(s) of re-indexed targets",
+                count=affected,
+            )
             reindexed_keys = _reindexed_keys(scan.changed_entries)
         return reindexed_keys
 
@@ -10948,7 +11037,7 @@ class GraphUpdater:
     def _flush_if_due(self, processed_since_flush: int) -> int:
         """Flush every `FILE_FLUSH_INTERVAL` files; the count since the last."""
         if processed_since_flush >= settings.FILE_FLUSH_INTERVAL:
-            logger.info(ls.PERIODIC_FLUSH.format(count=processed_since_flush))
+            logger.info(f"Periodic flush after {processed_since_flush} files processed")
             self.ingestor.flush_all()
             processed_since_flush = 0
         return processed_since_flush
@@ -10958,7 +11047,9 @@ class GraphUpdater:
     ) -> None:
         """Delete each reconciled file's state, subtree and File node."""
         if deleted_keys:
-            logger.info(ls.INCREMENTAL_DELETED, count=len(deleted_keys))
+            logger.info(
+                "Removed state for {count} deleted files", count=len(deleted_keys)
+            )
             for deleted_key in deleted_keys:
                 deleted_path = self.repo_path / deleted_key
                 # A key cleared before the parse gets neither a second state
@@ -11092,11 +11183,14 @@ class GraphUpdater:
     def _log_process_counts(self, scan: _FileScan, changed_count: int) -> None:
         """Log how many files were skipped, changed and unreadable."""
         if scan.skipped_count > 0:
-            logger.info(ls.INCREMENTAL_SKIPPED, count=scan.skipped_count)
+            logger.info("Skipped {count} unchanged files", count=scan.skipped_count)
         if changed_count > 0:
-            logger.info(ls.INCREMENTAL_CHANGED, count=changed_count)
+            logger.info("Re-indexing {count} changed files", count=changed_count)
         if scan.unreadable_count > 0:
-            logger.info(ls.INCREMENTAL_UNREADABLE, count=scan.unreadable_count)
+            logger.info(
+                "Skipped {count} unreadable files (removed or not readable)",
+                count=scan.unreadable_count,
+            )
 
     def _log_unparsable_manifests(self) -> None:
         """Name the manifests this run could not parse in one WARNING (#2568).
@@ -11112,7 +11206,7 @@ class GraphUpdater:
             return
         first = min(unparsable, key=lambda path: (len(path.parts), path))
         logger.warning(
-            ls.DEP_MANIFESTS_UNPARSABLE,
+            "{count} dependency manifest(s) could not be parsed, so their dependencies are not in the graph (first: {path}: {error})",
             count=len(unparsable),
             path=cached_relative_path(first, self.repo_path).as_posix(),
             error=unparsable[first],
@@ -11423,12 +11517,10 @@ class GraphUpdater:
         if not self._missing_grammar_files:
             return
         logger.warning(
-            ls.GRAMMARS_MISSING_FILES.format(
+            '{count} file(s) ({languages}) were indexed as plain File nodes, with no modules, functions, classes or imports: their tree-sitter grammars are not installed. Install them, e.g. pip install "code-graph-rag[treesitter-full]", then sync again.'.format(
                 count=self._missing_grammar_files.total(),
                 languages=cs.HEALTH_CHECK_GRAMMARS_LIST_SEPARATOR.join(
-                    ls.GRAMMARS_MISSING_LANGUAGE_COUNT.format(
-                        language=language, count=count
-                    )
+                    f"{language}: {count}"
                     for language, count in sorted(self._missing_grammar_files.items())
                 ),
             )
@@ -11454,10 +11546,16 @@ class GraphUpdater:
         if isinstance(notebook, NotebookSkipped):
             if notebook.reason == cs.NotebookSkip.NOT_PYTHON:
                 logger.debug(
-                    ls.NOTEBOOK_NOT_PYTHON, path=rel, language=notebook.language
+                    "{path}: the notebook's kernel language is {language!r}, not Python; its cells are not indexed",
+                    path=rel,
+                    language=notebook.language,
                 )
             else:
-                logger.warning(ls.NOTEBOOK_UNREADABLE, path=rel, reason=notebook.reason)
+                logger.warning(
+                    "{path}: {reason}; its cells are not indexed",
+                    path=rel,
+                    reason=notebook.reason,
+                )
             return
         result = self.factory.definition_processor.process_file(
             filepath,
@@ -11469,7 +11567,11 @@ class GraphUpdater:
         if result:
             self.ast_cache[filepath] = result
             self._parsed_files.append((filepath, cs.SupportedLanguage.PYTHON))
-            logger.debug(ls.NOTEBOOK_INDEXED, path=rel, cells=len(notebook.cells))
+            logger.debug(
+                "Indexed {cells} code cells of notebook {path}",
+                path=rel,
+                cells=len(notebook.cells),
+            )
 
     def _ast_for(self, file_path: Path) -> Node | None:
         """The cached AST root for a file, or None when it is not cached."""
@@ -11951,7 +12053,7 @@ class GraphUpdater:
     def _reingest_file_target(self, raw: Path | str) -> tuple[str, Path]:
         key, path = self._reingest_target(raw)
         if path.is_dir():
-            raise ValueError(cs.REINGEST_IS_DIRECTORY.format(path=raw))
+            raise ValueError(f"Path is a directory, not a file: {raw}")
         return key, path
 
     def _reingest_name_partners(
@@ -12365,7 +12467,9 @@ class GraphUpdater:
             # ancestor and re-create the duplicate identity this path
             # prevents. Abort in the read-only prologue, as the other
             # prologue reads do, rather than act on an unknown.
-            raise ReingestAborted(ls.REINGEST_CONTAINER_KIND_UNKNOWN)
+            raise ReingestAborted(
+                "Re-ingest aborted: a directory's recorded container kind could not be read, so whether it is new or has diverged from disk is unknown"
+            )
         if not recorded:
             return False
         return True if self._kind_diverged(directory, recorded) else None
@@ -12769,7 +12873,11 @@ class GraphUpdater:
                 # holds it. `parsed` is what the report is built from, so
                 # omitting the key is what makes the answer honest; the log
                 # says why the caller sees one fewer file than it named.
-                logger.warning(ls.REINGEST_UNREADABLE, path=str(path), error=str(exc))
+                logger.warning(
+                    "Re-ingest could not read {path} after classifying it from disk ({error}); it is not reported as re-parsed",
+                    path=str(path),
+                    error=str(exc),
+                )
                 continue
             # The delombok overlay stands in for the checked-in bytes exactly
             # as the batch path does (issue #1140).
@@ -12910,12 +13018,15 @@ class GraphUpdater:
         # could record (`_unconfirmed` above): the previous one marks every
         # file confirmed, so the next run could take the in-sync path past
         # it. Fail closed: no cache costs that run a rebuild instead.
-        logger.warning(ls.REINGEST_CACHE_PUBLISH_FAILED, path=cache_path)
+        logger.warning(
+            "Could not publish {path} stamped with the observed instant; removing it so the next run rebuilds rather than trusting a cache that does not record the EXPOSES cleanup this re-ingest owes",
+            path=cache_path,
+        )
         try:
             cache_path.unlink(missing_ok=True)
         except OSError as unlink_error:
             logger.warning(
-                ls.REINGEST_CACHE_PUBLISH_CLEANUP_FAILED,
+                "Could not remove {path} after its publish failed ({error}); it still marks every file confirmed, so the next run may treat the project as in sync and skip the EXPOSES cleanup this re-ingest owes. Delete it by hand, or re-run once the path is writable",
                 path=cache_path,
                 error=unlink_error,
             )
@@ -13036,7 +13147,10 @@ class GraphUpdater:
         self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
-            logger.warning(ls.REINGEST_SKIPPED_IGNORED, paths=sorted(skipped))
+            logger.warning(
+                "Re-ingest skipped path(s) the ignore rules exclude: {paths}",
+                paths=sorted(skipped),
+            )
         if not present and not gone:
             return ReingestReport((), (), (), tuple(sorted(skipped)), 0.0)
 
@@ -13259,7 +13373,7 @@ class GraphUpdater:
         self._warn_missing_grammars()
         self.ast_grep_tier.warn_unparsed()
         logger.info(
-            ls.REINGEST_DONE,
+            "Re-ingested {reparsed} file(s) (+{affected} dependent, -{removed} removed) in {ms} ms",
             reparsed=len(report.reparsed),
             affected=len(report.affected),
             removed=len(report.removed),
@@ -13351,7 +13465,9 @@ class GraphUpdater:
             # is what makes a note about changed code read STALE.
             self.ingestor.execute_write(cq.CYPHER_GRADE_GLOSS_ANCHORS, scope)
         except Exception as error:  # noqa: BLE001 -- see docstring
-            logger.warning(ls.GLOSS_REANCHOR_FAILED.format(error=error))
+            logger.warning(
+                f"Could not re-attach Gloss notes to their symbols after the sync: {error}. Unattached notes are re-attached by the next run."
+            )
 
     def _read_project_source(self, project_name: str, path: str) -> ParsedSource | None:
         """A file of THIS updater's project, parsed, for the gloss quote tier.
@@ -13416,7 +13532,9 @@ class GraphUpdater:
             # premise above is worth re-measuring against a live database
             # before acting on it -- these observations come from the
             # emulated store, which models fewer node kinds than production.
-            logger.info(ls.PRUNE_SKIPPED_SINGLE_FILE)
+            logger.info(
+                "Single-file run: skipping the orphan prune, which can only speak for a full project walk."
+            )
             # The two sweeps below still run. Unlike the path-keyed loop they
             # take no path and no project: each deletes only nodes with zero
             # inbound edges, so a partial walk cannot make them over-delete.
@@ -13428,7 +13546,7 @@ class GraphUpdater:
             prune_unanchored_resources(self.ingestor)
             return
 
-        logger.info(ls.PRUNE_START)
+        logger.info("--- Pruning orphan nodes from graph ---")
         total_pruned = 0
         tally = _PruneTally()
 
@@ -13512,12 +13630,15 @@ class GraphUpdater:
 
         if tally.registry_skipped:
             logger.warning(
-                ls.PRUNE_SKIPPED_REGISTRY_UNREAD, count=tally.registry_skipped
+                "Project registry unreadable; left {count} qualified-name rows unpruned so a project whose name extends this one keeps its nodes. The next healthy run prunes them.",
+                count=tally.registry_skipped,
             )
         if total_pruned:
-            logger.info(ls.PRUNE_COMPLETE, count=total_pruned)
+            logger.info(
+                "Pruning complete. Removed {count} orphan nodes.", count=total_pruned
+            )
         else:
-            logger.info(ls.PRUNE_SKIP)
+            logger.info("No orphan nodes found. Graph is clean.")
 
     def _orphan_rows(
         self,
@@ -13693,7 +13814,11 @@ class GraphUpdater:
     ) -> int:
         """Delete one label's orphans; how many were deleted."""
         if orphans:
-            logger.info(ls.PRUNE_FOUND, count=len(orphans), label=label)
+            logger.info(
+                "Found {count} orphan {label} nodes to remove",
+                count=len(orphans),
+                label=label,
+            )
             for orphan in orphans:
                 logger.debug(ls.PRUNE_DELETING, label=label, path=orphan.path)
                 if delete_query == cs.CYPHER_DELETE_MODULE:
@@ -13798,7 +13923,9 @@ class GraphUpdater:
             self.ingestor.execute_write(cs.CYPHER_DELETE_FILE, {cs.KEY_PATH: abs_path})
             swept += 1
         if swept:
-            logger.info(ls.PRUNE_LEGACY_IDENTITIES, count=swept)
+            logger.info(
+                "Swept {count} legacy target-resolved File record(s)", count=swept
+            )
         return swept
 
     def _file_keys_owned_only_by_this_project(
@@ -13866,16 +13993,16 @@ class GraphUpdater:
             )
         )
         if not source_code:
-            logger.debug(ls.NO_SOURCE_FOR, name=qualified_name)
+            logger.debug("No source code found for {name}", name=qualified_name)
             return None
         return parsed[cs.KEY_NODE_ID], _embedding_symbol(parsed), source_code
 
     def _embeddings_off_reason(self) -> str | None:
         """Why this run is set up to generate no embeddings, or None."""
         if self.skip_embeddings:
-            return ls.EMBEDDINGS_SKIPPED
+            return "Skipping semantic embedding generation (--no-embeddings / CGR_SKIP_EMBEDDINGS)"
         if not has_semantic_dependencies():
-            return ls.SEMANTIC_NOT_AVAILABLE
+            return "Semantic search dependencies not available, skipping embedding generation"
         return None
 
     def _embeddings_owed(self) -> bool:
@@ -13915,7 +14042,9 @@ class GraphUpdater:
         of its own (review of PR #3358).
         """
         if pending:
-            logger.warning(ls.EMBEDDINGS_PENDING.format(project=self.project_name))
+            logger.warning(
+                f"Embeddings of project '{self.project_name}' are incomplete; the next sync retries them even if no file changed"
+            )
         else:
             _save_embeddings_store(
                 _embeddings_store_stamp(self.state_dir, self.project_name)
@@ -13968,7 +14097,9 @@ class GraphUpdater:
             return
 
         if not isinstance(self.ingestor, QueryProtocol):
-            logger.info(ls.INGESTOR_NO_QUERY)
+            logger.info(
+                "Ingestor does not support querying, skipping embedding generation"
+            )
             return
 
         try:
@@ -13996,7 +14127,7 @@ class GraphUpdater:
             stored_ids: set[int] = set()
 
             if not results:
-                logger.info(ls.NO_FUNCTIONS_FOR_EMBEDDING)
+                logger.info("No functions or methods found for embedding generation")
                 # The project's last function may just have gone; its point
                 # must go with it.
                 pruned = self._delete_stale_embeddings(
@@ -14006,7 +14137,10 @@ class GraphUpdater:
                 close_qdrant_client()
                 return
 
-            logger.info(ls.GENERATING_EMBEDDINGS, count=len(results))
+            logger.info(
+                "Generating embeddings for {count} functions/methods",
+                count=len(results),
+            )
 
             embedded_count = 0
             expected: dict[int, EmbeddingSymbol] = {}
@@ -14033,7 +14167,10 @@ class GraphUpdater:
 
             embedded_count += flush()
 
-            logger.info(ls.EMBEDDINGS_COMPLETE, count=embedded_count)
+            logger.info(
+                "Successfully generated {count} semantic embeddings",
+                count=embedded_count,
+            )
 
             # Before the check, so it reads the store as the sync leaves it.
             # The prune still drops the point of a symbol whose replacement
@@ -14052,7 +14189,7 @@ class GraphUpdater:
         except KeyboardInterrupt:
             self._stop_interrupted_embeddings()
         except Exception as e:
-            logger.warning(ls.EMBEDDING_GENERATION_FAILED, error=e)
+            logger.warning("Failed to generate semantic embeddings: {error}", error=e)
             self._record_embeddings_pending(True)
 
     def _current_symbols(self, rows: list[ResultRow]) -> dict[int, EmbeddingSymbol]:
@@ -14086,20 +14223,20 @@ class GraphUpdater:
         """
         nested = self._nested_project_names()
         if self._registry_unread:
-            logger.warning(ls.EMBEDDING_STALE_SKIPPED.format(project=self.project_name))
+            logger.warning(
+                f"Skipped removing stale embeddings for project '{self.project_name}': the project registry could not be read, so a nested project's vectors cannot be told from this one's; the next sync removes them"
+            )
             return False
         try:
             removed = delete_fn(self.project_name, current, stored_ids, nested)
         except Exception as e:
             logger.warning(
-                ls.EMBEDDING_STALE_FAILED.format(project=self.project_name, error=e)
+                f"Failed to remove stale embeddings for project '{self.project_name}': {e}"
             )
             return False
         if removed:
             logger.info(
-                ls.EMBEDDING_STALE_REMOVED.format(
-                    count=removed, project=self.project_name
-                )
+                f"Removed {removed} stale embeddings of project '{self.project_name}' (functions/methods deleted or re-created since they were stored)"
             )
         return True
 
@@ -14119,7 +14256,9 @@ class GraphUpdater:
         from .embedder import get_embedding_cache
         from .vector_store import close_qdrant_client
 
-        logger.warning(ls.EMBEDDINGS_INTERRUPTED)
+        logger.warning(
+            "Semantic embedding generation interrupted; the graph is saved without the remaining embeddings"
+        )
         self._record_embeddings_pending(True)
         get_embedding_cache().save()
         close_qdrant_client()
@@ -14137,20 +14276,18 @@ class GraphUpdater:
         try:
             stored_ids = verify_fn(self.project_name, expected)
         except Exception as e:
-            logger.warning(ls.EMBEDDING_RECONCILE_FAILED.format(error=e))
+            logger.warning(f"Vector store reconciliation check failed: {e}")
             return False
         missing = set(expected) - stored_ids
         if missing:
             sample = sorted(missing)[:10]
             logger.warning(
-                ls.EMBEDDING_RECONCILE_MISSING.format(
-                    missing=len(missing),
-                    expected=len(expected),
-                    sample_ids=sample,
-                )
+                f"Vector store reconciliation: {len(missing)} of {len(expected)} embeddings missing (IDs: {sample})"
             )
             return False
-        logger.info(ls.EMBEDDING_RECONCILE_OK.format(count=len(expected)))
+        logger.info(
+            f"Vector store reconciliation: all {len(expected)} expected embeddings found"
+        )
         return True
 
     def _extract_source_code(

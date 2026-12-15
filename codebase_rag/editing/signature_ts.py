@@ -152,7 +152,9 @@ def _take_receiver(
         if any(child.type in cs.TS_JS_ACCESSOR_KEYWORDS for child in node.children):
             raise SignatureRefused(cs.SIGNATURE_JS_ACCESSOR.format(qn=qn))
     if ident is not None and ident.text and _has_sibling_overload(node, ident.text):
-        raise SignatureRefused(cs.SIGNATURE_TS_OVERLOADED.format(qn=qn))
+        raise SignatureRefused(
+            f"Cannot change the signature of {qn}: it has TypeScript overload declarations whose parameter lists must be updated together"
+        )
     params = node.child_by_field_name(cs.FIELD_PARAMETERS)
     if (
         specs
@@ -348,9 +350,7 @@ def _refuse_dropped_defaults(header: _Header, new: Sequence[ParamSpec]) -> None:
         name = _text(pattern, header.source)
         if name not in kept and value.type not in _INERT:
             raise SignatureRefused(
-                cs.SIGNATURE_TS_DROPPED_EFFECTFUL_DEFAULT.format(
-                    qn=header.qn, name=name, default=_text(value, header.source)
-                )
+                f"Cannot drop parameter {name} of {header.qn}: its default `{_text(value, header.source)}` may run code when callers omit `{name}`; remove that side effect by hand first"
             )
 
 

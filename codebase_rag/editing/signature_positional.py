@@ -115,13 +115,7 @@ def refuse_positional_body_conflicts(
     """Refuse renames, still-used dropped parameters, and colliding new names."""
     for old, new_name in renamed:
         raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_RENAME.format(
-                old=old,
-                qn=headers[0].qn,
-                new=new_name,
-                language=language_label,
-                issue=LANGUAGES_ISSUE,
-            )
+            f"Cannot rename parameter {old} of {headers[0].qn} to {new_name}: renaming is not supported for {language_label} yet (issue #{LANGUAGES_ISSUE})"
         )
     new_names = [spec.name for spec in new]
     dropped = [name for name in old_names if name not in new_names]
@@ -130,7 +124,7 @@ def refuse_positional_body_conflicts(
     for header, name in product(headers, dropped):
         if uses_fn(header, name):
             raise SignatureRefused(
-                cs.SIGNATURE_DIALECT_DROPPED_STILL_READ.format(name=name, qn=header.qn)
+                f"Cannot drop parameter {name} of {header.qn}: its body still uses `{name}`; remove that use by hand first"
             )
     for header, name in product(headers, added):
         if check_added(header, name):

@@ -644,14 +644,7 @@ def _resolve_location(
                 for r in holding
             )
             return TargetRefusal(
-                error=cs.GRAPH_LOCATION_AMBIGUOUS.format(
-                    target=target,
-                    project=project_name,
-                    path=first.path,
-                    line=first.line,
-                    other_path=second.path,
-                    other_line=second.line,
-                )
+                error=f"{target!r} is line {first.line} of {first.path!r} or line {second.line} of {second.path!r}, and project {project_name!r} holds both files. Write '{first.path}:{first.line}' for the first or '{second.path}:{second.line}:1' for the second."
             )
         spelled = {r: spelled[r] for r in holding}
     # The spellings of one reading are of one file: the first that names
@@ -669,9 +662,7 @@ def _resolve_location(
     if held:
         return []
     return TargetRefusal(
-        error=cs.GRAPH_LOCATION_UNKNOWN_FILE.format(
-            path=every_path[0], project=project_name
-        )
+        error=f"No source file {every_path[0]!r} in project {project_name!r}. A path:line target takes the file's path relative to the root the project was indexed from, or an absolute path inside that root."
     )
 
 
@@ -1810,7 +1801,7 @@ def did_you_mean(names: Sequence[str]) -> str:
     """The " Did you mean: ...?" tail of a refusal, or nothing."""
     if not names:
         return ""
-    return cs.GRAPH_DID_YOU_MEAN.format(names=cs.SEPARATOR_COMMA_SPACE.join(names))
+    return f" Did you mean: {cs.SEPARATOR_COMMA_SPACE.join(names)}?"
 
 
 _FIND_PATH_REL_TYPES = frozenset(
@@ -1902,9 +1893,12 @@ def _parse_path_rels(
     requested = {r.upper() for r in rel_types if r}
     invalid = sorted(requested - _FIND_PATH_REL_TYPES)
     if invalid:
-        return None, cs.FIND_PATH_BAD_RELS.format(
-            invalid=", ".join(invalid),
-            allowed=", ".join(sorted(_FIND_PATH_REL_TYPES)),
+        return (
+            None,
+            "Unsupported relationship type(s): {invalid}. Allowed: {allowed}.".format(
+                invalid=", ".join(invalid),
+                allowed=", ".join(sorted(_FIND_PATH_REL_TYPES)),
+            ),
         )
     return (frozenset(requested) if requested else _FIND_PATH_REL_TYPES), None
 
@@ -1975,7 +1969,7 @@ def find_path(
         return _path_error(
             source,
             sink,
-            cs.FIND_PATH_PROJECT_LIST_FAILED.format(project=project_name, error=error),
+            f"Could not verify project ownership for {project_name!r}: {error}",
         )
 
     source_qn, src_err = _resolve_path_endpoint(fetch_all, project_name, source)

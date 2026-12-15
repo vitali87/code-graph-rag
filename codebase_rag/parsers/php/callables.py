@@ -193,13 +193,13 @@ def string_class(node: Node) -> str | None:
 
 def class_const_scope(node: Node) -> Node | None:
     """The scope of `Foo::class` / `self::class`. `Foo::BAR` is not `class`."""
-    if node.type != cs.TS_PHP_CLASS_CONSTANT_ACCESS_EXPRESSION:
+    if node.type != "class_constant_access_expression":
         return None
     named = node.named_children
     if len(named) < 2 or named[-1].type != cs.TS_PHP_NAME:
         return None
     const = safe_decode_text(named[-1])
-    if const is None or _php_fold(const) != cs.PHP_CLASS_CONST:
+    if const is None or _php_fold(const) != "class":
         return None
     return named[0]
 
@@ -222,7 +222,7 @@ def in_value_position(node: Node) -> bool:
     # A ternary's results are values when the ternary itself is stored,
     # returned, or passed. The condition is not. Elvis has no body, so the
     # condition is a result too.
-    if parent.type == cs.TS_PHP_CONDITIONAL_EXPRESSION:
+    if parent.type == "conditional_expression":
         return _conditional_result(parent, climbed) and in_value_position(parent)
     # tree-sitter builds a fresh Node object per lookup, so `is` never
     # matches a field against the node the walk is holding. Equality does.
@@ -336,13 +336,13 @@ def _array_key(node: Node) -> int | str | None:
     # PHP casts the key before it stores the element. A callable reads
     # indexes 0 and 1 after that cast, so the literal's spelling has to
     # become the same integer PHP would store.
-    if node.type == cs.TS_PHP_UNARY_OP_EXPRESSION:
+    if node.type == "unary_op_expression":
         return _unary_int_key(node)
     if node.type == cs.TS_PHP_INTEGER:
         return _integer_literal(safe_decode_text(node))
     if node.type == cs.TS_PHP_FLOAT:
         return _float_key(safe_decode_text(node))
-    if node.type == cs.TS_PHP_BOOLEAN:
+    if node.type == "boolean":
         return _boolean_key(safe_decode_text(node))
     text = php_literal_text(node)
     if text is None:
@@ -427,7 +427,7 @@ def _unwrap_parens(node: Node) -> Node:
 
 
 def _class_types(type_node: Node) -> list[Node] | None:
-    if type_node.type == cs.TS_PHP_OPTIONAL_TYPE:
+    if type_node.type == "optional_type":
         children = type_node.named_children
         if len(children) != 1:
             return None
@@ -436,7 +436,7 @@ def _class_types(type_node: Node) -> list[Node] | None:
         return [type_node]
     if type_node.type == cs.TS_PHP_PRIMITIVE_TYPE:
         return []
-    if type_node.type != cs.TS_PHP_UNION_TYPE:
+    if type_node.type != "union_type":
         return None
     classes: list[Node] = []
     for child in type_node.named_children:

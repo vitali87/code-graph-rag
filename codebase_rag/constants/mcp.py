@@ -310,8 +310,6 @@ MCP_FUNCTION_SOURCE_QN_NOT_FOUND = (
     "Could not find definition '{qualified_name}' in the graph."
 )
 
-# MCP response messages
-MCP_INDEX_SUCCESS = "Successfully indexed repository at {path}. Knowledge graph has been updated (previous data cleared)."
 MCP_INDEX_SUCCESS_PROJECT = "Successfully indexed repository at {path}. Project '{project_name}' has been updated."
 MCP_INDEX_ERROR = "Error indexing repository: {error}"
 MCP_WRITE_SUCCESS = "Successfully wrote file: {path}"
@@ -373,7 +371,6 @@ MCP_CAPTURE_GROUP_MISSING = (
     "update_repository on a server started with CGR_CAPTURE={groups}."
 )
 REINGEST_OUTSIDE_REPO = "Path is outside the repository: {path}"
-REINGEST_IS_DIRECTORY = "Path is a directory, not a file: {path}"
 MCP_GRAPH_QUERY_ERROR = "Error running {tool}: {error}"
 GRAPH_QUERY_MAX_DEPTH = 5
 # Rows a graph tool returns before it truncates (issue #2815). django's
@@ -388,27 +385,6 @@ KEY_MCP_HINT = "hint"
 MCP_GRAPH_TRUNCATED_HINT = (
     "Showing the {shown} nearest of {total} rows. Pass a larger `limit` for "
     "more, or a smaller `depth` / `max_depth` to narrow the walk."
-)
-# A `path:line` target whose file the project does not hold (issue #2611).
-# Answered with `[]`, it read as "no definition spans that line", and an
-# agent holding an absolute path concluded nothing was defined there. A file
-# is held when the project has a Module at its path (source or document);
-# File nodes are shared by projects indexed from one root, so they cannot
-# say whose a file is.
-GRAPH_LOCATION_UNKNOWN_FILE = (
-    "No source file {path!r} in project {project!r}. A path:line target takes "
-    "the file's path relative to the root the project was indexed from, or an "
-    "absolute path inside that root."
-)
-# `x:a:b` when the project holds both `x` and `x:a`: either reading may be
-# the one meant, so neither is answered.
-GRAPH_LOCATION_AMBIGUOUS = (
-    "{target!r} is line {line} of {path!r} or line {other_line} of "
-    "{other_path!r}, and project {project!r} holds both files. Write "
-    "'{path}:{line}' for the first or '{other_path}:{other_line}:1' for the second."
-)
-MCP_SEMANTIC_NOT_AVAILABLE_RESPONSE = (
-    "Semantic search is not available. Install with: uv sync --extra semantic"
 )
 MCP_ASK_AGENT_ERROR = "Error running ask_agent: {error}"
 MCP_ASK_AGENT_APPROVAL_DENIED = (
@@ -457,7 +433,6 @@ MCP_FLOW_SOURCE_ELSEWHERE = (
     "The source {qualified_name!r} belongs to project {owner!r}; flow_verdict "
     "walks the flow edges of {project!r}, this server's project."
 )
-GRAPH_DID_YOU_MEAN = " Did you mean: {names}?"
 # How many close matches a refusal names, and how close a spelling must be
 # (difflib's ratio) to be offered at all.
 GRAPH_SUGGESTION_LIMIT = 5
@@ -512,7 +487,6 @@ MCP_WORKSPACE_DEFAULT_AMBIGUOUS = (
     "Workspace {workspace!r} holds {count} projects and none is rooted at this "
     "server's directory; pass `project` (one of: {known})"
 )
-MCP_GLOSS_TARGET_NOT_FOUND = "No definition matches {target!r} in project {project!r}."
 # A property's getter, setter and deleter share one qualified name; the
 # registry names the later ones `x@<line>`, which shifts with the file. The
 # descriptor names the member stably (issue #1808).
@@ -522,56 +496,16 @@ GLOSS_DESCRIPTORS: dict[str, str] = {
     "setter": ".setter",
     "deleter": ".deleter",
 }
-MCP_GLOSS_DESCRIPTOR_UNKNOWN = (
-    "{descriptor!r} is not a descriptor; use one of {known} after '#'."
-)
-MCP_GLOSS_DESCRIPTOR_NOT_FOUND = (
-    "{target!r} resolved to {qn!r}, but no definition of that name carries the "
-    "{descriptor} decorator."
-)
-MCP_GLOSS_TARGET_AMBIGUOUS = (
-    "{target!r} names {count} definitions; pass one of the qualified names "
-    "listed under 'candidates'."
-)
-MCP_GLOSS_MENTION_REFUSED = "mention {name!r}: {error}"
-MCP_GLOSS_KIND_UNKNOWN = "Unknown gloss kind {kind!r}. Kinds: {kinds}"
-MCP_GLOSS_BODY_EMPTY = "A gloss needs a non-empty body."
-MCP_GLOSS_NOT_WRITTEN = (
-    "The gloss on {target!r} was not written: its subject or a mentioned "
-    "definition left the graph between resolving and writing. Re-index and retry."
-)
-MCP_GLOSS_NOT_FOUND = "No Gloss found with qualified_name {qualified_name!r}"
-MCP_GLOSS_WRONG_PROJECT = (
-    "Gloss {qualified_name!r} does not belong to project {project!r}"
-)
-MCP_GLOSS_NOT_DELETED = "Failed to delete Gloss {qualified_name!r}"
 FIND_PATH_UNKNOWN = "No definition matches {target!r} in project {project!r}."
-FIND_PATH_AMBIGUOUS = (
-    "Target {target!r} is ambiguous ({candidates}); pass a qualified name."
-)
-FIND_PATH_BAD_RELS = "Unsupported relationship type(s): {invalid}. Allowed: {allowed}."
-FIND_PATH_PROJECT_LIST_FAILED = (
-    "Could not verify project ownership for {project!r}: {error}"
-)
 REPO_SEARCH_OUTSIDE_ROOT = "Directory {path!r} is outside the repository root"
-REPO_SEARCH_NOT_DIR = "Directory {path!r} does not exist or is not a directory"
-REPO_SEARCH_EMPTY_PATTERN = "Search pattern must not be empty"
 REPO_SEARCH_LIMIT_INVALID = "Result limit must be at least 1, got {limit}"
 REPO_SEARCH_BAD_REGEX = "Invalid regular expression {pattern!r}: {error}"
-REPO_SEARCH_REGEX_TIMEOUT = (
-    "Regular expression search for {pattern!r} exceeded {seconds:.1f}s timeout; "
-    "simplify the pattern or use literal search (regex=false)"
-)
 MCP_RUN_CYPHER_EMPTY = "Cypher query must not be empty"
 MCP_RUN_CYPHER_LIMIT_INVALID = "limit must be between 1 and 1000, got {limit}"
 MCP_RUN_CYPHER_NESTED_AGGREGATE_REFUSED = (
     "Project {project!r} has nested indexed projects ({nested}); project "
     "qualified_name columns instead of ungrouped aggregates so nested projects "
     "can be excluded"
-)
-MCP_CHECK_WRITE_READ_ONLY_REFUSED = (
-    "check(isolated=false) writes to the shared graph, and this server runs "
-    "read-only (--read-only or MCP_READ_ONLY=true); use isolated=true."
 )
 MCP_RUN_CYPHER_WORKSPACE_DISABLED = (
     "run_cypher is disabled under --workspace to preserve workspace isolation; "
@@ -592,13 +526,7 @@ MCP_WIPE_CANCELLED = "Database wipe cancelled. Set confirm=true to proceed."
 MCP_WIPE_SUCCESS = "Database completely wiped. All projects have been removed."
 MCP_WIPE_ERROR = "Error wiping database: {error}"
 
-# MCP dict keys and values
-MCP_KEY_RESULTS = "results"
 MCP_KEY_ERROR = "error"
 MCP_KEY_FOUND = "found"
 MCP_KEY_ERROR_MESSAGE = "error_message"
-MCP_KEY_QUERY_USED = "query_used"
-MCP_KEY_SUMMARY = "summary"
-MCP_NOT_AVAILABLE = "N/A"
 MCP_REINGEST_UNAVAILABLE = "Scoped re-ingest is unavailable for this project."
-MCP_TOOL_NAME_QUERY = "query"

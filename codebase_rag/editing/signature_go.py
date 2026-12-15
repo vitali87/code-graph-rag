@@ -221,11 +221,11 @@ def _refuse_body_conflicts(
         for name in added:
             if name in receiver_names:
                 raise SignatureRefused(
-                    cs.SIGNATURE_GO_RECEIVER_CONFLICT.format(name=name, qn=header.qn)
+                    f"Cannot add parameter {name} to {header.qn}: its receiver is already named `{name}`"
                 )
             if name in result_names:
                 raise SignatureRefused(
-                    cs.SIGNATURE_GO_RETURN_CONFLICT.format(name=name, qn=header.qn)
+                    f"Cannot add parameter {name} to {header.qn}: a named result is already named `{name}`"
                 )
     refuse_positional_body_conflicts(
         headers,

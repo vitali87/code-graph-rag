@@ -65,9 +65,7 @@ _DECLARATIONS = frozenset(
 )
 # Nodes whose parameters are bound over the rest of them: the type after a
 # parameter can name it as the body can.
-_PARAMETER_HOLDERS = frozenset(
-    {*_DECLARATIONS, cs.TS_LEAN_EXAMPLE, cs.TS_LEAN_WHERE_DECL}
-)
+_PARAMETER_HOLDERS = frozenset({*_DECLARATIONS, "example", cs.TS_LEAN_WHERE_DECL})
 # Where a node binds what one of its fields names, when that is not its
 # body: `try ... catch e => handler` binds `e` in the handler.
 _BOUND_IN: dict[str, tuple[tuple[str, str], ...]] = {
@@ -130,7 +128,7 @@ _SKIPPED_FIELDS = frozenset(
     {
         ("field_assignment", cs.LEAN_FIELD_NAME),
         ("named_argument", cs.LEAN_FIELD_NAME),
-        (cs.TS_LEAN_STRUCTURE_FIELD, cs.LEAN_FIELD_NAME),
+        ("structure_field", cs.LEAN_FIELD_NAME),
         (cs.TS_LEAN_CONSTRUCTOR, cs.LEAN_FIELD_NAME),
         ("reassign", cs.LEAN_FIELD_NAME),
         ("tactic_apply", "tactic"),
@@ -147,7 +145,7 @@ _SKIPPED_FIELDS = frozenset(
 _SKIPPED_NODES = frozenset(
     {
         "quoted_name",
-        cs.TS_LEAN_ATTRIBUTES,
+        "attributes",
         cs.TS_LEAN_NAMESPACE,
         cs.TS_LEAN_SECTION,
         cs.TS_LEAN_END,
@@ -301,7 +299,7 @@ def _applied_to(leaf: Node, name_end: int) -> int | None:
         ):
             # `f a.b c` read as `((f a).b) c`: the projection is of the
             # last argument, and the application goes on around it.
-            field = cs.LEAN_FIELD_TERM
+            field = "term"
         else:
             break
         inner = parent.child_by_field_name(field)
@@ -436,7 +434,7 @@ def _span_at(node: Node, position: int, command: Node) -> tuple[int, int, bool] 
         return _step_span(node, command) or unplaced
     if _in_unplaced_field(node, position):
         return unplaced
-    body = node.child_by_field_name(cs.LEAN_FIELD_BODY)
+    body = node.child_by_field_name("body")
     if _holds(body, position):
         return None
     if node.type in _PARAMETER_HOLDERS:
@@ -791,7 +789,7 @@ def lean_signature_end(declaration: Node) -> int:
     first match arm. Its own name names nothing before that, as the
     declaration does not exist until it is declared."""
     for child in declaration.children:
-        if child.type == cs.TS_LEAN_MATCH_ARM or (
+        if child.type == "match_arm" or (
             not child.is_named and child.type in cs.LEAN_BODY_OPENERS
         ):
             return child.start_byte
@@ -846,7 +844,7 @@ def _opens_for_a_command(node: Node) -> bool:
     # `open Foo in` and the command it opens `Foo` for: what that command
     # uses is read inside the opening, as Lean reads it.
     return node.type == cs.TS_LEAN_OPEN and any(
-        not child.is_named and child.type == cs.LEAN_TOKEN_IN for child in node.children
+        not child.is_named and child.type == "in" for child in node.children
     )
 
 

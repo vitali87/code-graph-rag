@@ -93,7 +93,9 @@ def _validate_repo_file_path(
     try:
         inside = candidate.relative_to(resolved_root)
     except (OSError, ValueError) as error:
-        raise FileOpRefused(cs.FILE_OP_OUTSIDE_ROOT.format(path=rel_path)) from error
+        raise FileOpRefused(
+            f"Path {rel_path!r} is outside the repository root"
+        ) from error
     posix = inside.as_posix()
     if (
         not posix
@@ -102,7 +104,9 @@ def _validate_repo_file_path(
         or is_git_internal(candidate, resolved_root)
         or (not allow_sensitive and is_sensitive_path(candidate))
     ):
-        raise FileOpRefused(cs.FILE_OP_RESTRICTED.format(path=posix or rel_path))
+        raise FileOpRefused(
+            f"Refusing to modify restricted or sensitive path {posix or rel_path!r}"
+        )
     return posix, candidate
 
 
@@ -614,7 +618,7 @@ def _py_relative_rebase_edit(
     rebased = _rebase_py_relative(repo_root, src_rel, dst_rel, spelled)
     if not rebased:
         raise FileOpRefused(
-            cs.FILE_OP_MOVE_UNVERIFIABLE_PY_IMPORT.format(src=src_rel, dst=dst_rel)
+            f"Move aborted: cannot verify Python import path for {src_rel!r} -> {dst_rel!r}; update imports manually or pass rewrite_imports=false"
         )
     if rebased == spelled:
         return None
@@ -687,7 +691,7 @@ def delete_file(
     )
     if usages and not force:
         raise FileOpRefused(
-            cs.FILE_OP_DELETE_HAS_USAGES.format(path=rel, count=len(usages)),
+            f"Refusing to delete {rel!r}: {len(usages)} live usage(s) remain; pass force=true to delete anyway",
             usages=usages,
         )
 
@@ -703,7 +707,7 @@ def delete_file(
             files=(rel,),
             diff=diff,
             usages=tuple(usages),
-            message=cs.FILE_OP_DELETE_PLANNED.format(path=rel),
+            message=f"Delete file {rel!r}",
         )
     outcome = tx.commit()
     return DeleteFileReport(
@@ -727,10 +731,10 @@ def _validate_move_paths(
         ctx.repo_root, dest_path, allow_sensitive=ctx.allow_sensitive
     )
     if src_rel == dst_rel:
-        raise FileOpRefused(cs.FILE_OP_SAME_PATH.format(path=src_rel))
+        raise FileOpRefused(f"Source and destination paths are identical: {src_rel!r}")
     if dst_full.is_relative_to(src_full):
         raise FileOpRefused(
-            cs.FILE_OP_DEST_INSIDE_SOURCE.format(dest=dst_rel, src=src_rel)
+            f"Destination {dst_rel!r} cannot be inside source path {src_rel!r}"
         )
     if src_full.is_dir():
         raise FileOpRefused(cs.FILE_OP_IS_DIR.format(path=src_rel))
@@ -739,7 +743,9 @@ def _validate_move_paths(
     if dst_full.is_dir():
         raise FileOpRefused(cs.FILE_OP_IS_DIR.format(path=dst_rel))
     if dst_full.exists() and not overwrite:
-        raise FileOpRefused(cs.FILE_OP_DEST_EXISTS.format(path=dst_rel))
+        raise FileOpRefused(
+            f"Destination {dst_rel!r} already exists; pass overwrite=true to replace it"
+        )
     return src_rel, src_full, dst_rel
 
 
@@ -775,7 +781,7 @@ def move_file(
             )
             if unrewritable:
                 raise FileOpRefused(
-                    cs.FILE_OP_MOVE_UNREWRITABLE_IMPORTS.format(
+                    "Move aborted: cannot safely retarget import(s) in {sites}; update them manually or pass rewrite_imports=false".format(
                         sites=", ".join(unrewritable)
                     )
                 )
@@ -793,7 +799,9 @@ def move_file(
             transaction_id="",
             files=tuple(sorted([src_rel, dst_rel, *rewritten])),
             diff="",
-            message=cs.FILE_OP_MOVE_PARSE_FAILED.format(files=", ".join(broken)),
+            message="Move aborted: rewriting imports would leave {files} unparsable".format(
+                files=", ".join(broken)
+            ),
         )
     tx.stage(src_rel, None)
     tx.stage(dst_rel, raw, mode=src_mode)
@@ -809,7 +817,7 @@ def move_file(
             transaction_id="",
             files=tuple(sorted([src_rel, dst_rel, *rewritten])),
             diff=diff,
-            message=cs.FILE_OP_MOVE_PLANNED.format(src=src_rel, dst=dst_rel),
+            message=f"Move {src_rel!r} -> {dst_rel!r}",
         )
     outcome = tx.commit()
     return MoveFileReport(

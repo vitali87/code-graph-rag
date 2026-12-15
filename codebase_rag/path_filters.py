@@ -64,7 +64,7 @@ def _is_test_name(name: str) -> bool:
 def _is_camel_test_word(word: str) -> bool:
     if word.endswith(cs.TEST_NAME_CAMEL_SUFFIXES):
         return True
-    prefix = cs.TEST_NAME_CAMEL_PREFIX
+    prefix = "test"
     return (
         word.startswith(prefix)
         and len(word) > len(prefix)

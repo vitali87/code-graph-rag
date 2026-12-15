@@ -16,7 +16,6 @@ from typing import TypedDict
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..types_defs import FunctionRegistryTrieProtocol
 from ..utils.path_utils import is_enterable_dir, is_regular_file
 
@@ -117,7 +116,7 @@ def _collect_import_from_exports(
     exports: _SourceExports,
 ) -> None:
     for alias in node.names:
-        if alias.name == cs.PY_WILDCARD_IMPORT:
+        if alias.name == "*":
             exports.wildcards.append((node.level, node.module))
             continue
         bound = alias.asname or alias.name
@@ -192,11 +191,11 @@ def _stdlib_roots() -> tuple[Path, ...]:
 def _stdlib_dynload_dirs() -> tuple[str, ...]:
     paths = sysconfig.get_paths()
     candidates: list[Path] = []
-    for key in (cs.PY_SYSCONFIG_STDLIB_KEY, cs.PY_SYSCONFIG_PLATSTDLIB_KEY):
+    for key in (cs.PY_SYSCONFIG_STDLIB_KEY, "platstdlib"):
         if val := paths.get(key):
-            candidates.append(Path(val) / cs.PY_LIB_DYNLOAD_DIR)
-    candidates.append(Path(sys.base_prefix) / cs.PY_WINDOWS_DLLS_DIR)
-    if destshared := sysconfig.get_config_var(cs.PY_SYSCONFIG_DESTSHARED_VAR):
+            candidates.append(Path(val) / "lib-dynload")
+    candidates.append(Path(sys.base_prefix) / "DLLs")
+    if destshared := sysconfig.get_config_var("DESTSHARED"):
         candidates.append(Path(destshared))
     return tuple(dict.fromkeys(str(p) for p in candidates if is_enterable_dir(p)))
 
@@ -239,11 +238,7 @@ def _stdlib_c_extension_exports(mod_name: str) -> frozenset[str]:
 
 def _candidate_site_paths() -> list[str]:
     paths = sysconfig.get_paths()
-    raw = [
-        val
-        for key in (cs.PY_SYSCONFIG_PURELIB_KEY, cs.PY_SYSCONFIG_PLATLIB_KEY)
-        if (val := paths.get(key))
-    ]
+    raw = [val for key in ("purelib", "platlib") if (val := paths.get(key))]
     try:
         raw.extend(site.getsitepackages())
     except AttributeError:
@@ -394,7 +389,7 @@ def _collect_stdlib_extra_exports(
         return set()
     extras: set[str] = set()
     for root in roots:
-        ctx_file = root / cs.PY_MULTIPROCESSING_MOD / cs.PY_MULTIPROCESSING_CONTEXT_FILE
+        ctx_file = root / cs.PY_MULTIPROCESSING_MOD / "context.py"
         if not is_regular_file(ctx_file):
             continue
         try:
@@ -601,9 +596,9 @@ def load_persistent_cache() -> None:
                 data = json.load(f)
                 _STDLIB_CACHE.update(data.get(cs.IMPORT_CACHE_KEY, {}))
                 _CACHE_TIMESTAMPS.update(data.get(cs.IMPORT_TIMESTAMPS_KEY, {}))
-            logger.debug(ls.IMP_CACHE_LOADED, path=cache_file)
+            logger.debug("Loaded stdlib cache from {path}", path=cache_file)
     except (json.JSONDecodeError, OSError) as e:
-        logger.debug(ls.IMP_CACHE_LOAD_ERROR, error=e)
+        logger.debug("Could not load stdlib cache: {error}", error=e)
 
 
 def save_persistent_cache() -> None:
@@ -621,9 +616,9 @@ def save_persistent_cache() -> None:
                 f,
                 indent=2,
             )
-        logger.debug(ls.IMP_CACHE_SAVED, path=cache_file)
+        logger.debug("Saved stdlib cache to {path}", path=cache_file)
     except OSError as e:
-        logger.debug(ls.IMP_CACHE_SAVE_ERROR, error=e)
+        logger.debug("Could not save stdlib cache: {error}", error=e)
 
 
 def flush_stdlib_cache() -> None:
@@ -637,9 +632,9 @@ def clear_stdlib_cache() -> None:
         cache_file = Path.home() / cs.IMPORT_CACHE_DIR / cs.IMPORT_CACHE_FILE
         if cache_file.exists():
             cache_file.unlink()
-            logger.debug(ls.IMP_CACHE_CLEARED)
+            logger.debug("Cleared stdlib cache from disk")
     except OSError as e:
-        logger.debug(ls.IMP_CACHE_CLEAR_ERROR, error=e)
+        logger.debug("Could not clear stdlib cache from disk: {error}", error=e)
 
 
 def get_stdlib_cache_stats() -> StdlibCacheStats:
@@ -673,7 +668,7 @@ class StdlibExtractor:
     ) -> str:
         if self.function_registry and full_qualified_name in self.function_registry:
             entity_type = self.function_registry[full_qualified_name]
-            if entity_type in (cs.ENTITY_CLASS, cs.ENTITY_FUNCTION, cs.ENTITY_METHOD):
+            if entity_type in ("Class", cs.ENTITY_FUNCTION, cs.ENTITY_METHOD):
                 parts = full_qualified_name.rsplit(cs.SEPARATOR_DOT, 1)
                 if len(parts) == 2:
                     return parts[0]
@@ -867,8 +862,8 @@ class StdlibExtractor:
                 entity_name = parts[-1]
                 if (
                     entity_name[:1].isupper()
-                    or entity_name.startswith(cs.CPP_PREFIX_IS)
-                    or entity_name.startswith(cs.CPP_PREFIX_HAS)
+                    or entity_name.startswith("is_")
+                    or entity_name.startswith("has_")
                     or entity_name in cs.CPP_STDLIB_ENTITIES
                 ):
                     result = cs.SEPARATOR_DOUBLE_COLON.join(parts[:-1])
@@ -894,10 +889,10 @@ class StdlibExtractor:
             entity_name = parts[-1]
             is_class_entity = (
                 entity_name[:1].isupper()
-                or entity_name.endswith(cs.JAVA_SUFFIX_EXCEPTION)
-                or entity_name.endswith(cs.JAVA_SUFFIX_ERROR)
-                or entity_name.endswith(cs.JAVA_SUFFIX_INTERFACE)
-                or entity_name.endswith(cs.JAVA_SUFFIX_BUILDER)
+                or entity_name.endswith("Exception")
+                or entity_name.endswith("Error")
+                or entity_name.endswith("Interface")
+                or entity_name.endswith("Builder")
                 or entity_name in cs.JAVA_STDLIB_CLASSES
             )
 

@@ -404,15 +404,13 @@ class FrameResolver:
 
 def _runtime_name_parts(qualname: str) -> list[str]:
     """A runtime qualname's scope chain without its ``<locals>`` hops."""
-    return [
-        p for p in qualname.split(cs.SEPARATOR_DOT) if p != cs.TRACE_QUALNAME_LOCALS
-    ]
+    return [p for p in qualname.split(cs.SEPARATOR_DOT) if p != "<locals>"]
 
 
 def _identifier_form(name: str) -> str:
     """`name` as Python compiles it: the index keeps `def 𝐊()` as written,
     the frame records `K`, so both sides compare normalized."""
-    return unicodedata.normalize(cs.TRACE_IDENTIFIER_NORMAL_FORM, name)
+    return unicodedata.normalize("NFKC", name)
 
 
 def _named_by(candidates: list[CallableNode], parts: list[str]) -> list[CallableNode]:
@@ -634,7 +632,7 @@ class PhpFrameResolver:
     ) -> ResolvedFrame | None:
         for separator in (
             cs.TRACE_PHP_INSTANCE_SEPARATOR,
-            cs.TRACE_PHP_STATIC_SEPARATOR,
+            "::",
         ):
             if separator in qualname:
                 owner, _, method = qualname.partition(separator)
@@ -740,7 +738,7 @@ def _demangle_clr_name(name: str) -> str | None:
     # dotnet-trace keeps CLR generic arity markers (``Dictionary`2``,
     # ``Method`1``); the graph stores the source spelling, so strip them.
     name = _DOTNET_ARITY.sub("", name)
-    if name.endswith(cs.TRACE_DOTNET_CCTOR):
+    if name.endswith("..cctor"):
         return None
     constructor = name.endswith(cs.TRACE_DOTNET_CTOR)
     if constructor:
@@ -847,7 +845,7 @@ class JvmFrameResolver:
     ) -> ResolvedFrame | None:
         class_parts, method = self._split_qualname(frame.qualname)
         anonymous = any(part.isdigit() for part in class_parts)
-        if method == cs.TRACE_JVM_STATIC_INITIALIZER or (
+        if method == "<clinit>" or (
             # An anonymous class's constructor sits at the `new` expression
             # line; span resolution would fabricate a self-edge on the
             # enclosing method.
@@ -911,10 +909,7 @@ class JvmFrameResolver:
         span can find them. The same goes for anonymous classes, handled by
         the caller since they are a class-chain property.
         """
-        return not (
-            method.startswith(cs.TRACE_JVM_LAMBDA_PREFIX)
-            or method.startswith(cs.TRACE_JVM_ANONFUN_PREFIX)
-        )
+        return not (method.startswith("lambda$") or method.startswith("$anonfun$"))
 
     def _candidates(self, frame_path: str) -> list[CallableNode]:
         paths = self._paths_by_suffix.get(frame_path)

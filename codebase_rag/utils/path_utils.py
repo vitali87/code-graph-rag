@@ -68,9 +68,7 @@ def project_name_error(name: str) -> str | None:
     """
     if cs.SEPARATOR_DOT not in name:
         return None
-    return cs.ERR_PROJECT_NAME_HAS_SEPARATOR.format(
-        name=name, suggestion=separator_free_project_name(name)
-    )
+    return f"Project name '{name}' contains '.', which separates the parts of a qualified name: its nodes would merge with those of a package at the same path in another project. Use a name without '.', e.g. '{separator_free_project_name(name)}'."
 
 
 def separator_free_project_name(name: str) -> str:
@@ -131,7 +129,7 @@ def _unwritable_output_reason(path: Path) -> str | None:
     entry = _stat_if_present(path)
     if entry is not None:
         if stat.S_ISDIR(entry.st_mode):
-            return cs.CLI_ERR_OUTPUT_IS_DIR.format(path=path)
+            return f"Error: --output is a directory, not a file: {path}"
         if os.access(path, os.W_OK):
             return None
         return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=path)
@@ -140,7 +138,7 @@ def _unwritable_output_reason(path: Path) -> str | None:
         if ancestor_stat is None:
             continue
         if not stat.S_ISDIR(ancestor_stat.st_mode):
-            return cs.CLI_ERR_OUTPUT_PARENT_NOT_DIR.format(parent=ancestor)
+            return f"Error: --output cannot be created, this is not a directory: {ancestor}"
         if not os.access(ancestor, os.W_OK | os.X_OK):
             return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=ancestor)
         return None
@@ -519,12 +517,9 @@ def without_verbatim_prefix(path: str) -> str:
     volume's name after it is no path on a drive.
     """
     if path.startswith(cs.WINDOWS_VERBATIM_UNC_PREFIX):
-        return cs.WINDOWS_UNC_PREFIX + path[len(cs.WINDOWS_VERBATIM_UNC_PREFIX) :]
+        return "\\\\" + path[len(cs.WINDOWS_VERBATIM_UNC_PREFIX) :]
     rest = path[len(cs.WINDOWS_VERBATIM_PREFIX) :]
-    if (
-        path.startswith(cs.WINDOWS_VERBATIM_PREFIX)
-        and rest[1:2] == cs.WINDOWS_DRIVE_SEPARATOR
-    ):
+    if path.startswith(cs.WINDOWS_VERBATIM_PREFIX) and rest[1:2] == ":":
         return rest
     return path
 

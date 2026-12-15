@@ -21,7 +21,7 @@ def _first_attribute_list(node: Node) -> Node | None:
     # First attribute_list in document order anywhere under `node` (pre-order
     # DFS), so an attribute nested in an inner `#if` (a conditional block
     # inside another) is still found, not only an immediate grandchild.
-    if node.type == cs.TS_CSHARP_ATTRIBUTE_LIST:
+    if node.type == "attribute_list":
         return node
     for child in node.children:
         if (found := _first_attribute_list(child)) is not None:
@@ -44,7 +44,7 @@ def definition_start_point(node: Node) -> tuple[int, int]:
     point that is nowhere in the source (issue #1071).
     """
     for child in node.children:
-        if child.type == cs.TS_CSHARP_PREPROC_IF_IN_ATTR_LIST:
+        if child.type == "preproc_if_in_attribute_list":
             if (attr_list := _first_attribute_list(child)) is not None:
                 return attr_list.start_point[0] + 1, attr_list.start_point[1]
             continue
@@ -491,7 +491,7 @@ def type_parameter_constraints(declaration: Node) -> tuple[tuple[str, str], ...]
     "IThing")). `new()`, `class`, `struct` and the like name no type."""
     constraints: list[tuple[str, str]] = []
     for clause in declaration.children:
-        if clause.type != cs.TS_CSHARP_TYPE_PARAMETER_CONSTRAINTS_CLAUSE:
+        if clause.type != "type_parameter_constraints_clause":
             continue
         target = next(
             (c for c in clause.named_children if c.type == cs.TS_CSHARP_IDENTIFIER),
@@ -508,14 +508,14 @@ def _constraint_types(clause: Node) -> list[str]:
     # kind it constrains it to (`struct`, `class`, `unmanaged`).
     types: list[str] = []
     for constraint in clause.named_children:
-        if constraint.type != cs.TS_CSHARP_TYPE_PARAMETER_CONSTRAINT:
+        if constraint.type != "type_parameter_constraint":
             continue
         inner = next(iter(constraint.named_children), None)
         if inner is None:
             if kind := _kind_constraint(constraint):
                 types.append(kind)
             continue
-        if inner.type == cs.TS_CSHARP_CONSTRUCTOR_CONSTRAINT:
+        if inner.type == "constructor_constraint":
             continue
         text = safe_decode_text(inner)
         if text in cs.CSHARP_KIND_CONSTRAINTS:
@@ -564,7 +564,7 @@ def is_value_type_declaration(type_node: Node) -> bool:
     if type_node.type == cs.TS_CSHARP_STRUCT_DECLARATION:
         return True
     return type_node.type == cs.TS_CSHARP_RECORD_DECLARATION and any(
-        child.type == cs.TS_CSHARP_STRUCT_KEYWORD for child in type_node.children
+        child.type == "struct" for child in type_node.children
     )
 
 
@@ -676,7 +676,7 @@ def _implicit_base(type_node: Node, parameters: list[str]) -> str | None:
         if parameters
         else ""
     )
-    return f"{cs.CSHARP_RECORD_EQUATABLE}{cs.CHAR_ANGLE_OPEN}{name}{own}{cs.CHAR_ANGLE_CLOSE}"
+    return f"{'System.IEquatable'}{cs.CHAR_ANGLE_OPEN}{name}{own}{cs.CHAR_ANGLE_CLOSE}"
 
 
 def _written_base(entry: Node) -> str | None:
@@ -1133,7 +1133,7 @@ def implicit_conversion(method_node: Node) -> tuple[str, str] | None:
     """(source, target) as written for `implicit operator Target(Source s)`;
     None for any other member, an `explicit` operator included."""
     if method_node.type != cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION or not any(
-        child.type == cs.TS_CSHARP_IMPLICIT_KEYWORD for child in method_node.children
+        child.type == "implicit" for child in method_node.children
     ):
         return None
     target = safe_decode_text(method_node.child_by_field_name(cs.TS_CSHARP_FIELD_TYPE))
@@ -1158,7 +1158,7 @@ def _operator_name(method_node: Node) -> str | None:
     `operator` field (binary and unary) or the `type` field (conversion).
     """
     if method_node.type == cs.TS_CSHARP_OPERATOR_DECLARATION:
-        field = cs.TS_CSHARP_FIELD_OPERATOR
+        field = "operator"
     elif method_node.type == cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION:
         field = cs.TS_CSHARP_FIELD_TYPE
     else:
@@ -1261,24 +1261,22 @@ _FIELD_DECLARATIONS = frozenset(
 _VALUE_SCOPES = frozenset(
     {
         cs.TS_CSHARP_BLOCK,
-        cs.TS_CSHARP_FOR_STATEMENT,
+        "for_statement",
         cs.TS_CSHARP_FOREACH_STATEMENT,
-        cs.TS_CSHARP_USING_STATEMENT,
-        cs.TS_CSHARP_CATCH_CLAUSE,
-        cs.TS_CSHARP_WHILE_STATEMENT,
-        cs.TS_CSHARP_DO_STATEMENT,
-        cs.TS_CSHARP_FIXED_STATEMENT,
-        cs.TS_CSHARP_SWITCH_BODY,
-        cs.TS_CSHARP_SWITCH_EXPRESSION_ARM,
+        "using_statement",
+        "catch_clause",
+        "while_statement",
+        "do_statement",
+        "fixed_statement",
+        "switch_body",
+        "switch_expression_arm",
         cs.TS_CSHARP_QUERY_EXPRESSION,
         *cs.TS_CSHARP_NESTED_SCOPE_TYPES,
     }
 )
 # Statements whose embedded statement, not being part of a statement list,
 # is a scope of its own (§7.3): `if (c) M(o is string s);` binds `s` there.
-_EMBEDDING_STATEMENTS = frozenset(
-    {cs.TS_CSHARP_IF_STATEMENT, cs.TS_CSHARP_LOCK_STATEMENT}
-)
+_EMBEDDING_STATEMENTS = frozenset({"if_statement", "lock_statement"})
 # The scans hold a few trees' nodes at most: one file is parsed at a time.
 _SCOPE_CACHE_SIZE = 64
 # Query clauses that declare a range variable of their own.
@@ -1369,13 +1367,11 @@ def _child_scope(node: Node, child: Node, inner: Node) -> Node:
         body = node.child_by_field_name(cs.FIELD_BODY)
         return body if body is not None else child
     if node.type in _EMBEDDING_STATEMENTS and (
-        child.type == cs.TS_CSHARP_BLOCK
-        or child.type.endswith(cs.CSHARP_STATEMENT_SUFFIX)
+        child.type == cs.TS_CSHARP_BLOCK or child.type.endswith("_statement")
     ):
         return child
-    if node.type == cs.TS_CSHARP_SWITCH_SECTION and (
-        child.type == cs.TS_CSHARP_WHEN_CLAUSE
-        or child.type.endswith(cs.CSHARP_PATTERN_SUFFIX)
+    if node.type == "switch_section" and (
+        child.type == "when_clause" or child.type.endswith("_pattern")
     ):
         return node
     return inner
@@ -1570,7 +1566,7 @@ def local_binder(site: Node, name: str) -> Node | None:
             and (binder := _member_binder(child, name, site)) is not None
         ):
             return binder
-        top_level = top_level or current.type == cs.TS_CSHARP_GLOBAL_STATEMENT
+        top_level = top_level or current.type == "global_statement"
         child, current = current, current.parent
     # Top-level statements share their outermost locals across the file.
     return _member_binder(child, name, site) if top_level else None

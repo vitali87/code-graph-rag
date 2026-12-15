@@ -111,11 +111,7 @@ def _parse_header(trace_path: Path, line: str) -> TraceHeader:
     version = raw.get(cs.TRACE_KEY_VERSION)
     if version != cs.TRACE_FORMAT_VERSION:
         raise TraceFormatError(
-            cs.TRACE_ERR_VERSION.format(
-                path=trace_path,
-                found=version,
-                expected=cs.TRACE_FORMAT_VERSION,
-            )
+            f"Trace file {trace_path} has format version {version}; this build reads version {cs.TRACE_FORMAT_VERSION}."
         )
     language = raw.get(cs.TRACE_KEY_LANGUAGE)
     repo_root = raw.get(cs.TRACE_KEY_REPO_ROOT)

@@ -545,12 +545,10 @@ def _report(unsymbolised: Counter[str], unmapped_paths: Counter[str]) -> None:
     total_unsymbolised = sum(unsymbolised.values())
     if total_unsymbolised:
         logger.info(
-            cs.TRACE_MSG_EBPF_UNSYMBOLIZED.format(
-                count=total_unsymbolised, mappings=len(unsymbolised)
-            )
+            f"eBPF symbolisation: {total_unsymbolised} unsymbolised locations across {len(unsymbolised)} mappings"
         )
         for name, count in unsymbolised.most_common():
-            logger.info(cs.TRACE_MSG_EBPF_MAPPING_DETAIL.format(name=name, count=count))
+            logger.info(f"  unsymbolised[{name}]={count}")
     total_unmapped = sum(unmapped_paths.values())
     if total_unmapped:
         logger.info(
@@ -585,7 +583,7 @@ def convert_ebpf_pprof(
     interpreted = language in _INTERPRETED_LANGUAGES
     if language not in _SUPPORTED_LANGUAGES:
         raise TraceFormatError(
-            cs.TRACE_ERR_EBPF_LANGUAGE.format(
+            "Unsupported eBPF profile language {language!r}; supported: {supported}.".format(
                 language=language, supported=", ".join(sorted(_SUPPORTED_LANGUAGES))
             )
         )
