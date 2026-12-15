@@ -31,6 +31,10 @@ A file brought in moves names in turn: once `Core/__init__.py`'s nested
 class `Helper` takes the plain name, so does its method, `Helper.M`, which
 `Core/Util/Helper.py` holds. So both rules run again from the files each
 round brings in, to a fixpoint (`GraphUpdater._name_partner_keys`).
+
+The watcher's `reingest` pairs its files the same way, over the files the
+hash cache and the graph know (`GraphUpdater._reingest_name_partners`,
+#3947).
 """
 
 from bisect import bisect_left

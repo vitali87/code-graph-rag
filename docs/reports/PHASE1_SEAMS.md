@@ -246,6 +246,22 @@ fresh index of the files it saw. Whether an incremental sync equals a fresh
 index is the plan's invariant 8; the tests that check it run in every cell,
 the `rust` cells included.
 
+From phase 3's step 8 ([PHASE3_GO.md](PHASE3_GO.md), section 6) the two
+scratch graphs follow the test: the first run on a repository indexes it
+afresh on each side, and each later run of the test is applied to the same
+two graphs, a sync as a sync (forced when the test's is) and a `reingest`,
+the watcher's path, as a re-ingest of the same files, so both engines
+index, apply the edit and sync, and the stored graphs are compared. A sync
+compares its file plan and the graph, not the project index: Python's
+registries then hold what it read back from the graph, the engine's a fresh
+index's. A re-ingest writes no hand-off file, so it compares the graph. The
+graphs are kept until the test, or the shared fixture, ends. Single-file
+targets are still not compared. The scratch runs write their hand-off
+files with the writers `codebase_rag/handoff.py` defines, whatever a test
+has put in their place, and a repository is not compared while the run has
+no grammar for any of its languages on Rust, as neither engine parses those
+files then.
+
 ### What `both` compares
 
 1. **The graph.** Each scratch graph is exported (`export_graph_to_dict`,

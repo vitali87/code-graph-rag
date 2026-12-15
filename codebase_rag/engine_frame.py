@@ -27,10 +27,12 @@ too small to share runs on the calling thread instead. Its `IgnoreRules`
   `structural_elements` map; the structure processor writes them at the
   point it always has.
 - **The merge** (src/engine/merge.rs): folds each parsed file's summary into
-  the project's index in walk order. Until phase 3 switches module naming to
-  Rust, `modules_for_run` keeps comparing the frame's module-name plan with
-  Python's module map under `ENABLED` / `CHECK` (scoped per run by
-  `one_run`).
+  the project's index in walk order. From phase 3's step 12, pass 2 of a
+  run whose selection puts a language on Rust names its modules by the
+  frame's module-name plan (`module_plan_for_run`), with Python's naming
+  beside it (`ModulePlan`); `modules_for_run` compares the two once pass 2
+  is done, and on every other run compares the plan with Python's module
+  map, under `ENABLED` / `CHECK` (scoped per run by `one_run`).
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from functools import cache, wraps
 from pathlib import Path, PurePath, PurePosixPath
@@ -53,9 +55,12 @@ from .embedded_graph.extension import rust_extension
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .types_defs import (
     DescribedNode,
+    GoCallRow,
     GoLinkNode,
     GoLinkRelationship,
     NodeIdentifier,
+    PropertyValue,
+    TreeRules,
 )
 from .utils.path_utils import (
     cached_relative_path,
@@ -290,6 +295,7 @@ type RawGoIndex = tuple[
     list[tuple[str, str]],
     list[tuple[str, RawGoConstraint]],
     list[RawGoInterface],
+    list[str],
     GoIndexHandle,
 ]
 # The Go type checker's facts as the engine hands them back
@@ -309,6 +315,25 @@ type RawGoTypeFacts = tuple[
     list[str],
     list[RawGoPosition],
 ]
+# One Go caller as the I/O group's walks read it, as `Engine.go_calls` hands
+# it back: its node's kind and byte span, its qualified name, label and
+# class context, its local types `(name, type)`, its parameter slots and
+# variadic slot, and each call's callee `((line, col, name), (label, qn) or
+# None, verdict)`.
+type RawGoCaller = tuple[
+    str,
+    int,
+    int,
+    str,
+    str,
+    str | None,
+    list[tuple[str, str]],
+    tuple[list[str | None], int | None],
+    list[tuple[tuple[int, int, str], tuple[str, str] | None, str]],
+]
+# One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
+# fields in order, its callers raw.
+type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str], list[RawGoCaller]]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -321,6 +346,54 @@ type RawGoInterface = tuple[str, list[str], str, str]
 # A position the type checker names a declaration by: its file from the root,
 # its line and column.
 type GoPosition = tuple[str, int, int]
+# A Go file's node rows as its `GoIndexHandle` hands them back: its path from
+# the root, then each row `(label, qualified name, [(key, value), ...])`.
+type RawGoDefinitionRow = tuple[str, str, list[tuple[str, PropertyValue]]]
+type RawGoDefinitionFile = tuple[str, list[RawGoDefinitionRow]]
+# A relationship row as a `GoIndexHandle` hands it back: `(start, rel_type,
+# end, properties)`, each end a `(label, key, value)` node identifier and the
+# properties None or `[(key, value), ...]`, as Python passes them.
+type RawGoDefinitionLink = tuple[
+    RawNodeId, str, RawNodeId, list[tuple[str, PropertyValue]] | None
+]
+# A Go file's rows: its path from the root, its node rows, then its
+# relationship rows.
+type RawGoDefinitionRows = tuple[
+    str, list[RawGoDefinitionRow], list[RawGoDefinitionLink]
+]
+# An annotation's span as a `GoIndexHandle` hands it back: its masked text,
+# its row from 0 and its byte column (`AnnotationSpan`).
+type RawGoSpan = tuple[str, int, int]
+# A type fact: `(label, qn, module qn, path, return type, parameter types,
+# the return's span, each parameter's span)`, as `PendingTypeFact` holds it.
+type RawGoTypeFact = tuple[
+    str,
+    str,
+    str,
+    str,
+    str | None,
+    list[str] | None,
+    RawGoSpan | None,
+    list[RawGoSpan | None] | None,
+]
+# A parameter's or field's declared type: `(qn, module qn, type, path)`.
+type RawGoMemberType = tuple[str, str, str, str]
+# An import's IMPORTS entry: `(module qn, target, (line, col, end_line,
+# end_col), alias or None)`.
+type RawGoImport = tuple[str, str, tuple[int, int, int, int], str | None]
+# A Go file's pending facts: its path from the root, what its pass 2 queues
+# `(type facts, parameter types, field types, imports)`, and what its
+# receiver methods queue at stage 6 `(type facts, parameter types)`.
+type RawGoDefinitionFacts = tuple[
+    str,
+    tuple[
+        list[RawGoTypeFact],
+        list[RawGoMemberType],
+        list[RawGoMemberType],
+        list[RawGoImport],
+    ],
+    tuple[list[RawGoTypeFact], list[RawGoMemberType]],
+]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
     list[GoLinkRelationship],
@@ -337,12 +410,44 @@ type RawGoLink = tuple[
 
 class GoIndexHandle(Protocol):
     """The Go project index `Engine.go_index` read, held for
-    `Engine.go_link` at stage 6."""
+    `Engine.go_link` at stage 6. Read with the tree walks' rules, it hands
+    back each Go file's node rows: what pass 2 writes on the file's Module
+    and on each of its definitions."""
+
+    def go_definition_props(
+        self, paths: Sequence[str]
+    ) -> list[RawGoDefinitionFile]: ...
+
+    # The same files' node rows, and the relationship rows that contain
+    # their Modules and definitions, given the run's structure map
+    # `(folder, package qn or None)`, what other languages hold under a Go
+    # module's name `(qn, label)`, and the case table paths compare by.
+    def go_definition_rows(
+        self,
+        paths: Sequence[str],
+        elements: Sequence[tuple[str, str | None]],
+        others: Sequence[tuple[str, str]],
+        case_table: Sequence[tuple[str, str]] | None = None,
+    ) -> list[RawGoDefinitionRows]: ...
+
+    # The md5 of the bytes each of the same files' rows were read from, as
+    # lowercase hex; None for one read for no rows.
+    def go_read_digests(self, paths: Sequence[str]) -> list[str | None]: ...
+
+    # The same files' type facts, import sites and members' types, as pass 2
+    # queues them for after stage 6, and their receiver methods' as stage 6
+    # does.
+    def go_definition_facts(
+        self, paths: Sequence[str]
+    ) -> list[RawGoDefinitionFacts]: ...
 
 
 class Engine(Protocol):
     @property
     def threads(self) -> int: ...
+
+    @staticmethod
+    def languages() -> list[str]: ...
 
     def md5_files(self, paths: Sequence[Path]) -> list[str | None]: ...
 
@@ -469,8 +574,22 @@ class Engine(Protocol):
 
     # Go's definitions (phase 3, step 4; go_engine.py), which only a run
     # under the preview asks for: the project index of a run's files with
-    # Go's part filled, read on the pool and folded in walk order, and the
-    # handle that holds it for the interface link.
+    # Go's part filled, read on the pool and folded in walk order, the Go
+    # files it could not read, and the handle that holds it for the
+    # interface link. With the tree walks' `rules`, each Go file is also
+    # read for its node rows, which the handle hands back; the graph's names
+    # those rows carry, by their names in `constants`, and the keywords that
+    # are never a modifier are `GO_DEFINITION_NAMES`, and those the
+    # relationship rows carry `GO_DEFINITION_ROW_NAMES`. With `rows_paths`,
+    # only the Go files of those paths are read for their rows, which with
+    # `parameters` and `fields` hold each callable's parameters and each
+    # struct's fields too; the names those and the pending facts carry, and
+    # the node kinds of other languages' annotations no Go tree holds, are
+    # `GO_DEFINITION_FACT_NAMES`.
+    GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
+    GO_DEFINITION_ROW_NAMES: list[tuple[str, str]]
+    GO_DEFINITION_FACT_NAMES: tuple[list[tuple[str, str]], list[str]]
+
     def go_index(
         self,
         root: Path,
@@ -482,6 +601,10 @@ class Engine(Protocol):
         exclude: Iterable[str] | None = None,
         unignore: Iterable[str] | None = None,
         held: Sequence[RawHeldName] | None = None,
+        rules: TreeRules | None = None,
+        rows_paths: Sequence[str] | None = None,
+        parameters: bool = False,
+        fields: bool = False,
     ) -> RawGoIndex: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
@@ -499,6 +622,32 @@ class Engine(Protocol):
         checked: Sequence[str],
         compared: Sequence[GoPosition],
     ) -> RawGoLink: ...
+
+    # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
+    # link ran on, for the run's Go files in walk order, given the type
+    # checker's exact and external call sites and the files it checked;
+    # last, the paths it could not read again. With `io` (step 9), each
+    # file's callers as the I/O group's walks read them.
+    def go_calls(
+        self,
+        index: GoIndexHandle,
+        paths: Sequence[str],
+        calls: Sequence[tuple[str, int, int, str, str, int, int]],
+        externals: Sequence[tuple[str, int, int, str]],
+        checked: Sequence[str],
+        io: bool = False,
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
+
+    # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
+    # files a sync re-parses beside its changed Go files and the method
+    # owners of its re-parsed ones, sorted.
+    @staticmethod
+    def go_package_siblings(
+        changed: Sequence[str],
+        reparsed: Sequence[str],
+        owners: Sequence[tuple[str, str]],
+        walked: Sequence[str],
+    ) -> list[str]: ...
 
     # The Go type checker's driver (phase 3, step 5; go_type_checker.py),
     # which nothing a user runs calls yet: `run_go_frontend` once `go` is
@@ -571,8 +720,9 @@ class PlanCheck(Protocol):
 
 
 # None in production. While a check is in place every run compares the two
-# plans, with the frame on or off, and a run the check compares uses the
-# frame's plan whenever the frame is on, even where the two differ.
+# plans, with the frame on or off, and a run the check compares that names
+# its modules by the frame's plan (`ModulePlan`) keeps the plan's names
+# whenever the frame is on, even where the two differ.
 CHECK: PlanCheck | None = None
 
 
@@ -628,6 +778,16 @@ def new_engine(threads: int = 0) -> Engine | None:
 def engine() -> Engine | None:
     """The process's engine, one thread per core, made on first use."""
     return new_engine()
+
+
+@cache
+def engine_languages() -> frozenset[str]:
+    """The languages the extension's engine indexes (`Engine.languages()`),
+    asked of the class so no engine is started; none for an extension from
+    before the list."""
+    engine_type = getattr(rust_extension(), cs.EG_RUST_ENGINE, None)
+    languages = getattr(engine_type, cs.EG_RUST_ENGINE_LANGUAGES, None)
+    return frozenset() if languages is None else frozenset(languages())
 
 
 def require_engine() -> Engine:
@@ -1196,6 +1356,12 @@ def _case_table() -> list[tuple[str, str]] | None:
     return python_case_table()
 
 
+def path_case_table() -> list[tuple[str, str]] | None:
+    """The table the engine compares paths from the root by, as the frame
+    does (`_case_table`): None where this Python compares them exactly."""
+    return _case_table()
+
+
 def _identifier(raw: RawNodeId) -> NodeIdentifier:
     label, key, value = raw
     return (cs.NodeLabel(label), key, value)
@@ -1477,6 +1643,110 @@ def modules_difference(
     )
 
 
+class ModulePlan:
+    """The frame's module-name plan for one run, which pass 2 names the
+    run's modules by from phase 3's step 12 (docs/reports/PHASE3_GO.md,
+    section 4), with Python's naming beside it.
+
+    `answer` is the frame's plan for `claims`, or what the frame raised
+    making it. The claims are the files the run is about to parse into the
+    module map, and on a run that leaves files alone (a sync) every other
+    file the walk holds that claims a module too, so the plan is a fresh
+    index's; `parsed` then names the files the run parses, the ones whose
+    names it compares. Pass 2 asks `name` for each module it parses, given
+    the name Python's naming gives it, and uses the plan's wherever the two
+    agree. Where they part, the run goes on with Python's names from that
+    module on, as runs went on with Python's answers beside the frame's
+    other parts (docs/reports/PHASE2_FRAME.md, section 4), and
+    `modules_for_run` names the difference once pass 2 is done; a run a
+    check compares keeps the plan's names while the frame is on, as `CHECK`
+    says. Python's own names are kept in `python` for that comparison.
+    """
+
+    __slots__ = (
+        "_keeps_planned",
+        "_names",
+        "_on_python",
+        "_parsed",
+        "answer",
+        "claims",
+        "python",
+    )
+
+    def __init__(
+        self,
+        claims: Sequence[ModuleClaim],
+        answer: tuple[PlannedModule, ...] | BaseException,
+        keeps_planned: bool,
+        parsed: Collection[str] | None = None,
+    ) -> None:
+        self.claims = tuple(claims)
+        self.answer = answer
+        self._names = (
+            {}
+            if isinstance(answer, BaseException)
+            else {path: qn for qn, path, _language in answer}
+        )
+        self._keeps_planned = keeps_planned
+        self._parsed = None if parsed is None else frozenset(parsed)
+        self._on_python = False
+        self.python: dict[str, Path] = {}
+
+    def name(self, rel_path: str, path: Path, python: str) -> str:
+        """The name of the module of the file at `rel_path` (`path` as the
+        walk spells it), which Python's naming calls `python`: the plan's
+        while the two agree, Python's for a file the plan does not hold."""
+        self.python[python] = path
+        planned = self._names.get(rel_path)
+        if planned is None or self._on_python:
+            return python
+        if planned != python and not self._keeps_planned:
+            self._on_python = True
+            return python
+        return planned
+
+    def answered(self) -> tuple[PlannedModule, ...]:
+        """The frame's plan for the files the run parses, raising what the
+        frame raised making it."""
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        if self._parsed is None:
+            return self.answer
+        return tuple(module for module in self.answer if module[1] in self._parsed)
+
+
+def module_plan_for_run(
+    repo_path: Path,
+    project_name: str,
+    claims: Sequence[ModuleClaim],
+    exclude: frozenset[str] | None,
+    unignore: frozenset[str] | None,
+    parsed: Collection[str] | None = None,
+) -> ModulePlan | None:
+    """The frame's module-name plan for a run's claims, for pass 2 to name
+    the modules of the files it parses by (`parsed`, by their paths from the
+    root, when the claims hold more); None on a run `modules_compared` says
+    is not compared, which keeps Python's naming, or when the extension is
+    from before the merge.
+
+    Whatever the frame raises on the way (`_frame_failed`) leaves a plan
+    with no names, so the run keeps Python's, and `modules_for_run` reports
+    it as the difference it is.
+    """
+    if not modules_compared():
+        return None
+    keeps_planned = CHECK is not None and ENABLED
+    try:
+        answer = frame_module_plan(repo_path, project_name, claims, exclude, unignore)
+    except BaseException as error:
+        if not _frame_failed(error):
+            raise
+        return ModulePlan(claims, error, keeps_planned, parsed)
+    if answer is None:
+        return None
+    return ModulePlan(claims, answer, keeps_planned, parsed)
+
+
 def modules_for_run(
     repo_path: Path,
     project_name: str,
@@ -1484,18 +1754,30 @@ def modules_for_run(
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
     python: Mapping[str, Path],
+    planned: ModulePlan | None = None,
 ) -> None:
     """Compare the frame's module-name plan for a run's claims with the
     module map Python's pass 2 filled from the same files.
 
-    For a run `modules_compared` says is compared. Python's map is the one
-    the run goes on with, whatever the comparison finds (docs/reports/
-    PHASE2_FRAME.md, section 3): a difference is told to the check, or, with
-    no check, named in one warning.
+    For a run `modules_compared` says is compared. A run with no plan
+    (`planned`) goes on with Python's map whatever the comparison finds
+    (docs/reports/PHASE2_FRAME.md, section 3); one with a plan compares the
+    plan pass 2 named its modules by, made for `claims`, with `python`, the
+    names Python's naming gave the files the run parsed, and goes on with
+    the names `ModulePlan.name` chose. A difference is told to the check,
+    or, with no check, named in one warning.
     """
     check = CHECK
     compared = _compared(
-        lambda: frame_module_plan(repo_path, project_name, claims, exclude, unignore),
+        (
+            (
+                lambda: frame_module_plan(
+                    repo_path, project_name, claims, exclude, unignore
+                )
+            )
+            if planned is None
+            else planned.answered
+        ),
         lambda frame: modules_difference(repo_path, python, frame),
     )
     if compared is None:

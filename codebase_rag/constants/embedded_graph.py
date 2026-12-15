@@ -487,6 +487,8 @@ EG_RUST_NOT_BORROWED = "NotBorrowed"
 # The indexing engine's frame (engine_frame.py, docs/reports/PHASE2_FRAME.md),
 # which a build from before phase 2 lacks.
 EG_RUST_ENGINE = "Engine"
+# The engine class's list of the languages its build indexes.
+EG_RUST_ENGINE_LANGUAGES = "languages"
 # The frame's ignore rules (engine_frame.py), which a build from before
 # phase 2's step 4 lacks.
 EG_RUST_IGNORE_RULES = "IgnoreRules"
@@ -591,6 +593,25 @@ EG_RUST_GO_INDEX = "go_index"
 # The Go engine's join and interface link (go_engine.py), which an extension
 # from before phase 3's step 6 lacks.
 EG_RUST_GO_LINK = "go_link"
+# The Go engine's call pass (go_engine.py), which an extension from before
+# phase 3's step 7 lacks.
+EG_RUST_GO_CALLS = "go_calls"
+# The Go engine's same-folder rule (go_engine.py), which an extension from
+# before phase 3's step 8 lacks.
+EG_RUST_GO_SIBLINGS = "go_package_siblings"
+# The Go definitions' node properties, which a Go index handle from before
+# phase 3's definition rows lacks (go_engine.py).
+EG_RUST_GO_DEFINITION_PROPS = "go_definition_props"
+# The Go definitions' node and relationship rows, which a Go index handle
+# from before the engine wrote them lacks (go_engine.py).
+EG_RUST_GO_DEFINITION_ROWS = "go_definition_rows"
+# The md5 of the bytes each Go file's rows were read from, which a handle
+# from before a changed file kept pass 2's rows lacks (go_engine.py).
+EG_RUST_GO_READ_DIGESTS = "go_read_digests"
+# What pass 2 queues of Go's files for after stage 6 (type facts, import
+# sites, members' types), which a Go index handle from before the engine
+# supplied them lacks (go_engine.py).
+EG_RUST_GO_DEFINITION_FACTS = "go_definition_facts"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

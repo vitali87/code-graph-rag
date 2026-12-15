@@ -204,9 +204,10 @@ to the same value, the dependents keep their edges and only the edited file is
 re-parsed. A function body whose returned or forwarded values are read through
 a local it binds (`r = A(); return r.run`) is hashed whole, so any edit to it
 re-parses the dependents. A dependent whose edges with the file could not be
-restored by name is still re-parsed, and so is every dependent of a file
-holding a function that invokes a callable another file passes it, since that
-file's parse cannot rebuild the flow edge on its own. The same rule applies to
+restored by name is still re-parsed. When a function invokes a callback,
+its callers supply the callback binding. The updater revisits those callers
+and follows forwarding functions. Callers of unrelated symbols in the same
+module can keep their edges. The same rule applies to
 `cgr start --update-graph`. Python, Java, JavaScript and TypeScript files carry
 the fingerprint; the dependents of any other file are re-parsed as before, as
 they are when a capture group beyond the default ones is enabled or a semantic

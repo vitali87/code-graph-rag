@@ -1229,6 +1229,11 @@ class FunctionIngestMixin:
         is guaranteed to be in the registry.  Returns the number of
         methods that were ingested.
         """
+        # After every file's own pass: what it registers is C++'s (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            return self._resolve_deferred_cpp_methods()
+
+    def _resolve_deferred_cpp_methods(self) -> int:
         deferred = getattr(self, "_deferred_cpp_methods", None)
         if not deferred:
             return 0
@@ -1341,6 +1346,11 @@ class FunctionIngestMixin:
         type recovery destroyed); otherwise it is dropped as a macro
         invocation. Returns the number registered.
         """
+        # After every file's own pass: what it registers is C++'s (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            return self._resolve_deferred_cpp_artifacts()
+
+    def _resolve_deferred_cpp_artifacts(self) -> int:
         deferred = self._deferred_cpp_artifacts
         registered = sum(
             1 for entry in deferred if self._resolve_one_cpp_artifact(entry)
@@ -1358,6 +1368,11 @@ class FunctionIngestMixin:
         dropped so calls and dead-code see one node per function. Returns
         the number registered.
         """
+        # After every file's own pass: what it registers is C++'s (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            return self._resolve_deferred_cpp_prototypes()
+
+    def _resolve_deferred_cpp_prototypes(self) -> int:
         deferred = self._deferred_cpp_prototypes
         registered = 0
         for entry in deferred:
@@ -1597,6 +1612,11 @@ class FunctionIngestMixin:
         to the actual node label (``Class`` for structs, ``Type`` for defined
         types, ``Interface`` for interfaces). Returns the number ingested.
         """
+        # After every file's own pass: what it registers is Go's (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.GO):
+            return self._resolve_deferred_go_methods()
+
+    def _resolve_deferred_go_methods(self) -> int:
         deferred = getattr(self, "_deferred_go_methods", None)
         if not deferred:
             return 0

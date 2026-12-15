@@ -4,7 +4,10 @@
 //! A grammar is compiled in when its language moves to the Rust engine, at
 //! exactly the release, or git commit, that `uv.lock` holds for its Python
 //! package, so the two engines parse with one grammar. Go's is here for
-//! phase 3. C's and C++'s are the patched forks (issues #555 and #2424),
+//! phase 3, and JavaScript's, TypeScript's and TSX's for phase 4
+//! (docs/reports/PHASE4_JSTS.md, section 3): TypeScript's crate holds both
+//! TypeScript's and TSX's grammars, as its Python package does. C's and
+//! C++'s are the patched forks (issues #555 and #2424),
 //! which a checkout already installed from git but a PyPI install could not:
 //! PyPI refuses dependencies fetched from git, so PyPI users parsed C and C++
 //! with the unpatched upstream grammars. `codebase_rag/parser_loader.py` now
@@ -73,7 +76,7 @@ unsafe extern "C" fn lean_language() -> *const () {
 }
 
 /// Every grammar compiled in, by name.
-pub static GRAMMARS: [Grammar; 4] = [
+pub static GRAMMARS: [Grammar; 7] = [
     Grammar {
         name: "c",
         pin: "fa327ad98f847f8173fc46926be4165c7971f960",
@@ -93,6 +96,12 @@ pub static GRAMMARS: [Grammar; 4] = [
         language: tree_sitter_go::LANGUAGE,
     },
     Grammar {
+        name: "javascript",
+        pin: "0.25.0",
+        highlights: tree_sitter_javascript::HIGHLIGHT_QUERY,
+        language: tree_sitter_javascript::LANGUAGE,
+    },
+    Grammar {
         name: "lean",
         pin: "0.3.0",
         // The crate packages no queries, and cgr needs none for Lean: a
@@ -102,6 +111,21 @@ pub static GRAMMARS: [Grammar; 4] = [
         // SAFETY: `lean_language` takes nothing and returns the grammar's
         // static `TSLanguage`, as `LanguageFn` requires.
         language: unsafe { LanguageFn::from_raw(lean_language) },
+    },
+    // TSX is a grammar of its own in TypeScript's crate, at the same release.
+    // Its Python package has one highlights query for both, which cgr reads
+    // under TypeScript's name for TSX too (`_highlights_language`).
+    Grammar {
+        name: "tsx",
+        pin: "0.23.2",
+        highlights: tree_sitter_typescript::HIGHLIGHTS_QUERY,
+        language: tree_sitter_typescript::LANGUAGE_TSX,
+    },
+    Grammar {
+        name: "typescript",
+        pin: "0.23.2",
+        highlights: tree_sitter_typescript::HIGHLIGHTS_QUERY,
+        language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
     },
 ];
 

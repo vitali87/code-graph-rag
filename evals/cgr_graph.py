@@ -2952,8 +2952,11 @@ class _StatefulIngestor:
         that starts a CALLS edge carrying `via_param`."""
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         paths = set(raw_paths) if isinstance(raw_paths, list) else set()
-        found = {
-            path
+        return [
+            {
+                cs.KEY_PATH: path,
+                cs.KEY_QUALIFIED_NAME: _text(props.get(cs.KEY_QUALIFIED_NAME)),
+            }
             for node, props in self.nodes.items()
             if isinstance(path := props.get(cs.KEY_PATH), str)
             and path in paths
@@ -2962,8 +2965,7 @@ class _StatefulIngestor:
                 and self.edge_props.get(edge, {}).get(cs.KEY_VIA_PARAM) is not None
                 for edge in self._out.get(node, ())
             )
-        }
-        return [{cs.KEY_PATH: path} for path in sorted(found)]
+        ]
 
     def _interface_fingerprint_rows(self, params: PropertyDict) -> list[ResultRow]:
         """CYPHER_INTERFACE_FINGERPRINTS: the Modules at `$paths` under the
@@ -3385,8 +3387,9 @@ class _StatefulIngestor:
         project_prefix: str | None,
     ) -> list[ResultRow]:
         # Mirrors CYPHER_MEMBER_OWNER_PATHS: the project's modules elsewhere
-        # whose subtree holds a node declared at one of `paths`.
-        found: set[str] = set()
+        # whose subtree holds a node declared at one of `paths`, each with
+        # the file that declares it.
+        found: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             module_path = _text(props.get(cs.KEY_PATH))
             qn = _text(props.get(cs.KEY_QUALIFIED_NAME))
@@ -3401,12 +3404,14 @@ class _StatefulIngestor:
                 )
             ):
                 continue
-            if any(
-                _text(self.nodes.get(child, {}).get(cs.KEY_PATH)) in paths
-                for child in self._reachable((label, uid), _MODULE_SUBTREE_RELS)
-            ):
-                found.add(module_path)
-        return [{cs.KEY_PATH: path} for path in sorted(found)]
+            for child in self._reachable((label, uid), _MODULE_SUBTREE_RELS):
+                member_path = _text(self.nodes.get(child, {}).get(cs.KEY_PATH))
+                if member_path is not None and member_path in paths:
+                    found.add((member_path, module_path))
+        return [
+            {cs.KEY_MEMBER_PATH: member, cs.KEY_PATH: owner}
+            for member, owner in sorted(found)
+        ]
 
     def _delete_module_subtree(
         self,

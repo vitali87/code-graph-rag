@@ -12,7 +12,15 @@ import stat
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -49,7 +57,6 @@ from .index_engine import default_index_engine, resolve_index_engines
 from .interface_skip import (
     callers_to_reparse,
     stable_interface_modules,
-    without_flow_sources,
 )
 from .language_spec import (
     LANGUAGE_FQN_SPECS,
@@ -57,6 +64,7 @@ from .language_spec import (
     csharp_namespaced_from_graph,
     csharp_partial_key_from_graph,
     decode_node_text,
+    get_indexed_language,
     get_language_for_extension,
     get_language_spec,
     sql_object_reference_name,
@@ -124,6 +132,7 @@ from .parsers.frontends import (
     FrontendPhase,
     SemanticFacts,
 )
+from .parsers.frontends.go import GoFrontend
 from .parsers.frontends.protocol import QueryCall
 from .parsers.go import interfaces as go_ifaces
 from .parsers.go import read_package_clause
@@ -144,10 +153,16 @@ from .parsers.java_lombok import (
 )
 from .parsers.js_ts.reexports import js_ts_module_qn
 from .parsers.lean import utils as lean_utils
-from .parsers.notebook import NotebookSkipped, is_notebook_path, read_notebook
+from .parsers.notebook import (
+    NotebookSkipped,
+    NotebookSource,
+    is_notebook_path,
+    read_notebook,
+)
 from .parsers.parameter_nodes import PendingParameterType
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
+from .parsers.string_call import load_string_call_specs
 from .parsers.structure_processor import StructureProcessor
 from .parsers.type_facts import TypeFacts, recover_type_facts_at_line
 from .parsers.utils import (
@@ -158,7 +173,6 @@ from .parsers.utils import (
 )
 from .path_filters import matches_test_path
 from .services import (
-    FilteringIngestor,
     IngestorProtocol,
     NodeUpdateProtocol,
     QueryingIngestorProtocol,
@@ -176,9 +190,12 @@ from .types_defs import (
     FunctionLocation,
     FunctionLocations,
     FunctionSpanKey,
+    GoCallParts,
+    GoFileProps,
     GoProjectIndex,
     IndexEngineSelection,
     JsonValue,
+    JsProjectIndex,
     LanguageQueries,
     NodeType,
     PendingExpansionCall,
@@ -254,9 +271,10 @@ def _stored_strings(value: object) -> list[str]:
 
 
 def _stored_language(path: object) -> cs.SupportedLanguage | None:
-    # The language of a stored definition, from its file's extension.
+    # The language a stored definition was indexed as, from its file's
+    # extension: a notebook's cells are Python (PR #3956 review).
     return (
-        get_language_for_extension(PurePosixPath(path).suffix)
+        get_indexed_language(PurePosixPath(path).suffix)
         if isinstance(path, str)
         else None
     )
@@ -1551,6 +1569,15 @@ def _read_bytes(path: Path) -> bytes:
         return b""
 
 
+def _read_bytes_or_none(path: Path) -> bytes | None:
+    """`path`'s bytes, or None when it cannot be read: a caller's own read of
+    it then reports that as it does."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
 def _scanned_flow_definitions(
     files: Mapping[str, FileFlowFunctions], names: Collection[str]
 ) -> list[tuple[str, str]]:
@@ -1925,21 +1952,19 @@ def _go_package_siblings(
     )
 
 
-def _relinked_go_edge(row: ResultRow) -> bool:
-    """A captured IMPLEMENTS or OVERRIDES edge out of a Go file."""
-    # Go's are recomputed every run from every method set, read-back ones
-    # included (issue #2483), so a pair that still holds comes back without
+def _relinked_edge(row: ResultRow) -> bool:
+    """A captured edge its source's language links again on every run
+    (`cs.RELINKED_EVERY_RUN`)."""
+    # Go's IMPLEMENTS and OVERRIDES are recomputed every run from every
+    # method set (issue #2483), so a pair that still holds comes back without
     # this edge. Restored, one an edit took away stayed: a method in a file
     # the sync never re-parsed kept its OVERRIDES into an interface that had
     # gained a method its type lacks, and a pair that changed source kept
     # the label it had before.
-    path = row.get(cs.KEY_CALLER_PATH)
-    return (
-        row.get(cs.KEY_REL)
-        in (cs.RelationshipType.IMPLEMENTS.value, cs.RelationshipType.OVERRIDES.value)
-        and isinstance(path, str)
-        and path.endswith(cs.EXT_GO)
-    )
+    language = _stored_language(row.get(cs.KEY_CALLER_PATH))
+    if language is None:
+        return False
+    return row.get(cs.KEY_REL) in cs.RELINKED_EVERY_RUN.get(language, frozenset())
 
 
 def _is_rust_method_edge(row: ResultRow) -> bool:
@@ -2059,9 +2084,16 @@ class GraphUpdater:
         # flushes, and test introspection. `_sink` is a filtering wrapper that
         # drops disabled relationships/nodes at one choke point, so the ~20
         # parser emission sites stay untouched. All emission goes through
-        # `_sink`; everything else uses `ingestor`.
+        # `_sink`; everything else uses `ingestor`. It also holds back what
+        # Python writes for Go's files while the Rust engine writes Go's
+        # definition rows (go_engine.py).
         self.ingestor = ingestor
-        self._sink: IngestorProtocol = FilteringIngestor(ingestor, self.capture)
+        self._go_rows = go_engine.GoRowsGate(ingestor, self.capture)
+        # And holds what pass 2 queues of them for the passes after stage 6
+        # (type facts, members' types, IMPORTS entries) until the engine's
+        # take its place (go_engine.py).
+        self._go_facts = go_engine.GoFactsGate()
+        self._sink: IngestorProtocol = self._go_rows
         self._single_file: Path | None = None
         # True while the current sync re-parses EVERY file (no cache/force):
         # such a run re-resolves all edges itself, so graph reads may degrade
@@ -2099,6 +2131,12 @@ class GraphUpdater:
         # and evicts on large repos, so Pass 3 must iterate this full list (not
         # the cache) and re-parse evicted files, or their calls are dropped.
         self._parsed_files: list[tuple[Path, cs.SupportedLanguage]] = []
+        # What the notebook reader made of each notebook a run's module-name
+        # plan read before pass 2, with the bytes it read, for
+        # `_process_notebook` to take instead of reading them again.
+        self._notebooks_read: dict[
+            Path, tuple[bytes, NotebookSource | NotebookSkipped]
+        ] = {}
         # Per run: files of a supported language whose grammar is not
         # installed, reported once the run has seen every file (#2905).
         self._missing_grammar_files: Counter[cs.SupportedLanguage] = Counter()
@@ -2195,13 +2233,40 @@ class GraphUpdater:
         self._pending_dir_mtimes: tuple[Path, DirMtimesCache] | None = None
         self._pending_cache_observed_at: float | None = None
         # The files of a run, in walk order, that the Rust engine reads Go's
-        # index from when the run hands it back (go_engine.py): a full build
-        # with Go on Rust, which only a preview makes. Set by pass 2, taken
-        # at stage 6.
+        # index from when the run hands it back (go_engine.py): any run or
+        # re-ingest with Go on Rust, which only a preview makes, but a single
+        # file's. Set by pass 2 (by the re-ingest, from the walk), taken at
+        # stage 6.
         self._go_engine_files: list[tuple[Path, str]] | None = None
         # The index the engine read for such a run, held from its hand-back
         # to the interface link, which runs on it in Python's place.
         self._go_engine_index: engine_frame.GoIndexHandle | None = None
+        # The same index once the link has run on it, held for the call
+        # pass, which the engine runs for Go's files in Python's place.
+        self._go_engine_calls: engine_frame.GoIndexHandle | None = None
+        # The files a stage after the re-parse could not read again, this run
+        # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
+        # marks in the hash cache it publishes.
+        self._unreadable_for_retry: set[str] = set()
+        # The Go module roots whose type check did not finish this run or
+        # re-ingest (`_run_go_frontend`): the heuristics answered for them.
+        self._go_types_degraded: tuple[str, ...] = ()
+        # The Go files the engine could not read for this run's index
+        # (`_hand_back_go_index`), whose definitions are not back for a
+        # captured edge to be restored into.
+        self._go_index_unreadable: frozenset[str] = frozenset()
+        # The Go files pass 2 re-parsed while their rows are the engine's, in
+        # the order it did, each with the md5 of the bytes it parsed: the
+        # engine writes their rows at stage 6, in place of those `_go_rows`
+        # held back (go_engine.py). Set per run.
+        self._go_rows_files: list[tuple[Path, str | None]] = []
+        # The definitions whose rows the engine wrote, `(label, qn)`, whose
+        # deferred containment Python resolves at the end of stage 6 and the
+        # engine wrote already.
+        self._go_rows_written: frozenset[tuple[str, str]] = frozenset()
+        # Whether the repository declares string dispatchers, read before the
+        # call processor exists (`_declares_string_calls`).
+        self._string_calls_declared: bool | None = None
         # The parser fingerprint a full build will stamp, also deferred to the
         # commit point (issue #1634): stamped inside `_process_files` it
         # outlived a build that died before its final flush, and the next run
@@ -2477,6 +2542,7 @@ class GraphUpdater:
         auto_fallback_log: str,
         unavailable_log: str,
         running_log: str,
+        on_engine: bool = False,
     ) -> SemanticFacts | None:
         # The facts of a registered LanguageFrontend pre-pass, or None when it
         # is off, has nothing to augment, or cannot run.
@@ -2498,6 +2564,8 @@ class GraphUpdater:
                 logger.warning(unavailable_log)
             return None
         logger.info(running_log.format(path=find_root(self.repo_path)))
+        if on_engine and isinstance(frontend, GoFrontend):
+            return frontend.run_on_engine(self.repo_path, self._rescued_files())
         return frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
 
     def _rescued_files(self) -> frozenset[str]:
@@ -2552,6 +2620,8 @@ class GraphUpdater:
             auto_fallback_log=ls.GO_FRONTEND_AUTO_FALLBACK,
             unavailable_log=ls.GO_FRONTEND_UNAVAILABLE,
             running_log=ls.GO_FRONTEND_RUNNING,
+            # Go on Rust reads the facts from the engine's driver.
+            on_engine=cs.SupportedLanguage.GO in self.rust_languages,
         )
         if facts is None:
             return
@@ -2631,6 +2701,7 @@ class GraphUpdater:
         dp.go_analysed_roots.clear()
         dp.go_checked_files.clear()
         dp.go_compared_types.clear()
+        self._go_types_degraded = ()
 
     def _apply_go_semantic_facts(self, facts: SemanticFacts) -> None:
         dp = self.factory.definition_processor
@@ -2638,6 +2709,7 @@ class GraphUpdater:
         dp.go_external_sites.update(facts.external_sites)
         dp.go_implements.extend(facts.implements_pairs)
         dp.go_analysed_roots.update(facts.analysed_roots)
+        self._go_types_degraded = tuple(sorted(facts.degraded_roots))
         dp.go_checked_files.update(facts.checked_files)
         dp.go_compared_types.update(facts.compared_types)
 
@@ -2689,16 +2761,20 @@ class GraphUpdater:
         held, self._go_engine_index = self._go_engine_index, None
         if held is not None:
             self._link_go_interfaces_on_the_engine(held)
+            self._go_engine_calls = held
             return
-        dp.link_go_interfaces(
-            frozenset(dp.go_analysed_roots),
-            frozenset(dp.go_checked_files),
-            frozenset(
-                located[0]
-                for position in dp.go_compared_types
-                if (located := dp.go_type_locations.get(position)) is not None
-            ),
-        )
+        # A Go type's method overrides through Go's variants of it only, not
+        # another language's namesake under the type's name (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.GO):
+            dp.link_go_interfaces(
+                frozenset(dp.go_analysed_roots),
+                frozenset(dp.go_checked_files),
+                frozenset(
+                    located[0]
+                    for position in dp.go_compared_types
+                    if (located := dp.go_type_locations.get(position)) is not None
+                ),
+            )
 
     def _link_go_interfaces_on_the_engine(
         self, held: engine_frame.GoIndexHandle
@@ -3004,7 +3080,18 @@ class GraphUpdater:
             self._run_cpp_frontend()
         self._run_emitting_frontends(FrontendPhase.AFTER_DEFINITIONS)
 
-        go_methods = self.factory.definition_processor.resolve_deferred_go_methods()
+        # Their rows and facts wait for the engine's, as pass 2's do
+        # (go_engine.py).
+        engine_go = self._go_engine_files is not None
+        with (
+            self._go_rows.holding(engine_go),
+            self._go_facts.holding(
+                self._go_pending,
+                None,
+                engine_go and self._go_facts_on_the_engine(),
+            ),
+        ):
+            go_methods = self.factory.definition_processor.resolve_deferred_go_methods()
         if go_methods:
             logger.info("Resolved {} Go receiver methods", go_methods)
 
@@ -3020,6 +3107,9 @@ class GraphUpdater:
         # After every registration Go's files make in Python and before any
         # stage that reads them, the interface link first.
         self._hand_back_go_index()
+        # Before any stage that writes an edge into a Go definition, the
+        # link's first.
+        self._write_go_definition_rows()
 
         # After rehydration: an incremental run re-parses the `.cpp` holding
         # an out-of-class method while its class stays in an unchanged
@@ -3118,10 +3208,12 @@ class GraphUpdater:
         if module_impls:
             logger.info("Resolved {} C++20 module implementation links", module_impls)
 
-        # Last containment step: every node-registering pass above (deferred
-        # C++ methods, Go receivers, kept forward declarations) must finish
-        # before parent qns are verified against the registry.
-        linked = self.factory.definition_processor.resolve_deferred_parent_links()
+        with self._go_rows.replacing(self._go_rows_written):
+            # Last containment step: every node-registering pass above
+            # (deferred C++ methods, Go receivers, kept forward declarations)
+            # must finish before parent qns are verified against the registry.
+            linked = self.factory.definition_processor.resolve_deferred_parent_links()
+        self._go_rows_written = frozenset()
         if linked:
             logger.info("Resolved {} deferred containment parents", linked)
         self._ungroup_rehydrated_non_partials()
@@ -3163,10 +3255,18 @@ class GraphUpdater:
             return
         # A notebook claims a module only when pass 2 parsed it as Python, as
         # `_compare_module_plan` builds its claims: one of another language
-        # registers none (#3944 review).
+        # registers none (#3944 review). One a sync or a re-ingest leaves
+        # alone keeps the claim its last parse made: the run seeds its module
+        # from the graph (`_seed_module_qns_from_graph`), which holds one only
+        # for a notebook read as Python (PR #3959 review).
         notebooks = {
             path for path, _language in self._parsed_files if is_notebook_path(path)
         }
+        kept = {
+            cached_relative_path(path, self.repo_path).as_posix()
+            for path in self.factory.definition_processor.module_qn_to_file_path.values()
+            if is_notebook_path(path)
+        } - self._reparsed_file_keys
         claims: list[engine_frame.ModuleClaim] = []
         for index, (filepath, key) in enumerate(files):
             match self._route(filepath):
@@ -3174,7 +3274,9 @@ class GraphUpdater:
                     language is not None
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
-                case FileRoute(tier=cs.FileTier.NOTEBOOK) if filepath in notebooks:
+                case FileRoute(tier=cs.FileTier.NOTEBOOK) if (
+                    filepath in notebooks or key in kept
+                ):
                     claims.append(
                         engine_frame.ModuleClaim(
                             index, key, cs.SupportedLanguage.PYTHON
@@ -3182,6 +3284,11 @@ class GraphUpdater:
                     )
         imports = self.factory.import_processor
         into = self._go_registries()
+        # The files whose rows the engine writes in pass 2's place.
+        rows_paths = [
+            cached_relative_path(path, self.repo_path).as_posix()
+            for path, _digest in self._go_rows_files
+        ]
         parts, self._go_engine_index = go_engine.go_index(
             self.repo_path,
             self.project_name,
@@ -3191,8 +3298,150 @@ class GraphUpdater:
             self.exclude_paths,
             self.unignore_paths,
             go_engine.held_names(into),
+            definition_props=bool(rows_paths),
+            rows_paths=rows_paths,
+            parameters=self._go_members(cs.RelationshipType.HAS_PARAMETER),
+            fields=self._go_members(cs.RelationshipType.HAS_FIELD),
         )
         go_engine.hand_back(parts, into)
+        # Parsed by pass 2, out of reach when the engine read the index: its
+        # definitions are not in the index, so its calls and every call into
+        # it from a file the run re-parsed are missing. All of them are read
+        # again by the next run (PR #3959 review), and so are the unchanged
+        # files whose edges into it cannot be restored
+        # (`_restore_inbound_edges`).
+        self._go_index_unreadable = frozenset(parts.unreadable)
+        if parts.unreadable:
+            self._mark_unreadable_for_retry(
+                sorted({*parts.unreadable, *self._reparsed_file_keys})
+            )
+
+    def _write_go_definition_rows(self) -> None:
+        """Write the Rust engine's rows for the Go files pass 2 re-parsed:
+        their Modules, definitions, parameters and fields and what contains
+        or declares each, with what is their files' (go_engine.py); then
+        what Python held back for them but those; and put the engine's type
+        facts, members' types and IMPORTS entries in the run's lists where
+        pass 2 and the receiver methods queued theirs. On a run whose Go
+        index is not the engine's, Python's own.
+
+        When the engine read any of them other than pass 2 parsed it, as it
+        could not read it or it was edited in between, every one keeps pass
+        2's rows and facts, which agree with the rest pass 2 wrote, and the
+        next run reads them again (`_hand_back_go_index`)."""
+        files, self._go_rows_files = self._go_rows_files, []
+        held = self._go_engine_index
+        facts = self._go_facts_on_the_engine()
+        if held is None or not files:
+            self._go_rows.release()
+            self._go_facts.release(self._go_pending())
+            return
+        dp = self.factory.definition_processor
+        parsed: dict[str, str | None] = {}
+        props: dict[str, GoFileProps] = {}
+        for path, digest in files:
+            key = cached_relative_path(path, self.repo_path).as_posix()
+            parsed[key] = digest
+            props[key] = GoFileProps(
+                definition={
+                    cs.KEY_PATH: key,
+                    cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(path),
+                },
+                module=dp.module_file_props(path, cs.SupportedLanguage.GO),
+            )
+        found = go_engine.go_definition_rows(
+            held,
+            list(props),
+            (
+                (folder.as_posix(), qn)
+                for folder, qn in self.factory.structure_processor.structural_elements.items()
+            ),
+            go_engine.other_definitions(self._go_registries()),
+        )
+        unmatched = go_engine.unmatched_reads(found, parsed)
+        # What a file declares places what other files hang off it (a
+        # receiver's type its methods), so one file read apart, or one the run
+        # did not re-parse edited in between, leaves no file's rows the
+        # engine's to trust: the engine's definitions must be those pass 2
+        # wrote, and so must its parameters and fields where it wrote those.
+        held_files = frozenset(props)
+        differ = not unmatched and (
+            go_engine.engine_definitions(found)
+            != self._go_rows.held_definitions(held_files)
+            or (
+                facts
+                and go_engine.engine_members(found)
+                != self._go_rows.held_definitions(
+                    held_files, cs.GO_ENGINE_MEMBER_LABELS
+                )
+            )
+        )
+        if unmatched or differ:
+            logger.warning(
+                ls.GO_ENGINE_ROWS_SOURCE_CHANGED,
+                count=len(unmatched) if unmatched else len(found),
+            )
+            self._mark_unreadable_for_retry(
+                sorted({*unmatched, *self._reparsed_file_keys})
+            )
+            self._go_rows.release()
+            self._go_facts.release(self._go_pending())
+            return
+        files_written = frozenset(props)
+
+        def release_the_rest(written: frozenset[tuple[str, str]]) -> None:
+            # Before the engine's relationship rows: a node Python's rows
+            # still write (a type of a file pass 2 failed on) may start one.
+            self._go_rows.release(files=files_written, written=written, members=facts)
+
+        self._go_rows_written = go_engine.write_definition_rows(
+            found, props, self._sink, then=release_the_rest
+        )
+        # The same files' facts, as their rows: the engine's where it wrote
+        # those.
+        self._go_facts.release(
+            self._go_pending(),
+            {
+                read.path: read
+                for read in go_engine.go_definition_facts(held, list(props))
+            }
+            if facts
+            else None,
+        )
+
+    def _forget_go_rows(self) -> None:
+        """Start a run or a re-ingest with nothing of Go's rows or facts
+        held."""
+        self._go_rows.discard()
+        self._go_facts.discard()
+        self._go_rows_files = []
+        self._go_rows_written = frozenset()
+
+    def _go_facts_on_the_engine(self) -> bool:
+        """Whether a run takes from the Rust engine what pass 2 hands on of
+        Go's files besides their definition rows: their type facts, their
+        IMPORTS entries, and their parameters and fields with their types
+        (go_engine.py). With Go's index the engine's, but not where Python's
+        call pass walks Go too (`_python_walks_go_calls`), whose run keeps
+        Python's own, as it keeps Go's tables (`_go_read_back`)."""
+        return self._go_on_the_engine() and not self._python_walks_go_calls()
+
+    def _go_members(self, rel_type: cs.RelationshipType) -> bool:
+        """Whether the engine reads the Go members whose edges are
+        `rel_type` (HAS_PARAMETER, HAS_FIELD): with the capture group on,
+        where its facts are the run's."""
+        return self.capture.rel_enabled(rel_type) and self._go_facts_on_the_engine()
+
+    def _go_pending(self) -> go_engine.GoPendingFacts:
+        """The run's lists of what the passes after stage 6 read, which hold
+        Go's part from the engine while its rows are the engine's."""
+        dp = self.factory.definition_processor
+        return go_engine.GoPendingFacts(
+            dp.pending_type_facts,
+            dp.pending_parameter_types,
+            dp.pending_field_types,
+            self.factory.import_processor.deferred_import_edges,
+        )
 
     def _go_registries(self) -> go_engine.GoRegistries:
         """The run's registries the Go engine's hand-back writes into, and
@@ -3210,6 +3459,7 @@ class GraphUpdater:
             interfaces=dp.go_interfaces,
             class_owners=dp.class_owner_module,
             locations=dp.function_locations,
+            read_back=dp.rehydrated_definition_paths,
         )
 
     def _restore_reached_import_state(self, carried: Sequence[ResultRow] = ()) -> None:
@@ -3493,9 +3743,7 @@ class GraphUpdater:
         mapping = import_processor.import_mapping
         # Read once: each restored map is re-pointed before the walk reads it.
         siblings = import_processor.stem_sibling_modules(module_paths)
-        go_packages = _go_package_modules(
-            module_paths, self.repo_path, self.project_name
-        )
+        go_packages = self._go_packages_to_restore(module_paths)
         # A header a later include took the local name of (`a/early.h`, then
         # `b/early.h`) is in no map, yet is still compiled into the file, and
         # the resolver follows it on to what it includes (`_include_closure`).
@@ -3507,28 +3755,8 @@ class GraphUpdater:
         restored = 0
         while pending:
             scope = pending.pop()
-            # A copy, not a live view: restoring a Rust module commits its
-            # inline-`mod` uses under their scope keys until its parse is
-            # retracted, and `mod b {}` in `a.rs` keys on the same qn as a
-            # cfg-twin `a/b.rs`, so `scope`'s own dict can change mid-loop.
-            # Its inline `mod`s' uses join it: they stay held back until the
-            # arbitration after this walk, and an import through one
-            # (`use crate::api::inner::Widget`) leads on from there.
-            targets = [
-                *mapping.get(scope, {}).values(),
-                *displaced.get(scope, ()),
-                *import_processor.rust_mod_scope_targets(scope),
-                # A Lean import passes the module's own imports on, and its
-                # map names each module by its path as written.
-                *import_processor.lean_import_targets(scope),
-            ]
-            targets += _js_entry_modules(targets, module_paths)
-            targets += _go_package_files(
-                scope,
-                targets,
-                module_paths,
-                go_packages,
-                (self.repo_path, self.project_name),
+            targets = self._import_closure_targets(
+                scope, displaced, module_paths, go_packages
             )
             for target in targets:
                 holder = _module_holding(target, module_paths)
@@ -3544,6 +3772,54 @@ class GraphUpdater:
                     displaced = import_processor.displaced_include_targets()
                 pending.append(holder)
         return restored
+
+    def _go_packages_to_restore(
+        self, module_paths: Mapping[str, Path]
+    ) -> dict[str, list[str]]:
+        """The Go packages whose files the import walk follows on to, by
+        `_go_package_modules`. Empty for a run whose Go index is the engine's:
+        it takes every walked Go file's map from its fresh read at the
+        hand-back (go_engine.py), which replaces any restored here, so it
+        restores none of Go's."""
+        if self._go_on_the_engine():
+            return {}
+        return _go_package_modules(module_paths, self.repo_path, self.project_name)
+
+    def _import_closure_targets(
+        self,
+        scope: str,
+        displaced: Mapping[str, frozenset[str]],
+        module_paths: Mapping[str, Path],
+        go_packages: Mapping[str, list[str]],
+    ) -> list[str]:
+        """What the import walk follows on to from `scope`
+        (`_restore_import_closure`)."""
+        import_processor = self.factory.import_processor
+        # A copy, not a live view: restoring a Rust module commits its
+        # inline-`mod` uses under their scope keys until its parse is
+        # retracted, and `mod b {}` in `a.rs` keys on the same qn as a
+        # cfg-twin `a/b.rs`, so `scope`'s own dict can change mid-loop.
+        # Its inline `mod`s' uses join it: they stay held back until the
+        # arbitration after this walk, and an import through one
+        # (`use crate::api::inner::Widget`) leads on from there.
+        targets = [
+            *import_processor.import_mapping.get(scope, {}).values(),
+            *displaced.get(scope, ()),
+            *import_processor.rust_mod_scope_targets(scope),
+            # A Lean import passes the module's own imports on, and its
+            # map names each module by its path as written.
+            *import_processor.lean_import_targets(scope),
+        ]
+        targets += _js_entry_modules(targets, module_paths)
+        if go_packages:
+            targets += _go_package_files(
+                scope,
+                targets,
+                module_paths,
+                go_packages,
+                (self.repo_path, self.project_name),
+            )
+        return targets
 
     def _restore_unparsed_rust_impl_self_paths(self) -> None:
         """Re-read the self path of each unparsed Rust impl block away from
@@ -3581,9 +3857,12 @@ class GraphUpdater:
             entry = self.ast_cache.load(path)
             if entry is None:
                 continue
-            for written in dp.restore_rust_impl_self_paths(
-                entry[0], module_qn, lang_queries
-            ):
+            # The block's methods are found among Rust's variants (#3954).
+            with self.function_registry.in_language(cs.SupportedLanguage.RUST):
+                written_paths = dp.restore_rust_impl_self_paths(
+                    entry[0], module_qn, lang_queries
+                )
+            for written in written_paths:
                 self._restore_rust_path_module_imports(written.path, written.module_qn)
 
     def _restore_rust_path_module_imports(self, path: str, module_qn: str) -> None:
@@ -3735,6 +4014,15 @@ class GraphUpdater:
             return []
         return sorted(processor.failed_call_files)
 
+    @property
+    def go_types_degraded(self) -> tuple[str, ...]:
+        """The Go module roots (`.` for the repository's own) whose type
+        check did not finish in the last run, sorted: the heuristics answered
+        for them, and their files are marked for the next run to read again
+        (`_mark_go_types_degraded_for_retry`). The sync summary names them,
+        since the warning scrolls away and the run still reads "done"."""
+        return self._go_types_degraded
+
     def _require_repo_dir(self) -> None:
         """Raise `FileNotFoundError` unless `self.repo_path` is a directory.
 
@@ -3782,6 +4070,12 @@ class GraphUpdater:
         self.committed = False
         self._go_engine_files = None
         self._go_engine_index = None
+        self._go_engine_calls = None
+        self._forget_go_rows()
+        self._unreadable_for_retry.clear()
+        self._go_types_degraded = ()
+        self._go_index_unreadable = frozenset()
+        self._string_calls_declared = None
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -3805,13 +4099,7 @@ class GraphUpdater:
         # Read before the write below replaces it: the root the graph's
         # project was last indexed from decides whether this repo's cache
         # still describes it (#2411).
-        previous_root = (
-            self._stored_project_root()
-            if not force
-            and self._single_file is None
-            and (self.state_dir / cs.HASH_CACHE_FILENAME).is_file()
-            else None
-        )
+        previous_root = self._previous_project_root(force)
         self._embeddings_interrupted = False
         # Per-run as well: an in-sync run walks no calls, and must not report
         # a previous run's failures as its own.
@@ -3923,6 +4211,7 @@ class GraphUpdater:
         logger.info(ls.PASS_2_FILES)
         try:
             self._process_files(force=force)
+            self._mark_run_go_types_degraded_for_retry()
             # Before the partial join on an incremental run: rebuild the type
             # locations for unchanged .cs files so a partial part living in one
             # still joins its group (issue #1229). Pass-2 entries for re-parsed
@@ -3931,10 +4220,12 @@ class GraphUpdater:
             # project-wide query would be wasted work -- skip it.
             if not force and not self._is_full_build:
                 self._rehydrate_csharp_type_locations()
-                # Same posture for the col-keyed indexes (issue #1240): the Go
-                # IMPLEMENTS and semantic-call joins below resolve against
-                # locations Pass 2 filled only for re-parsed files.
-                self._rehydrate_go_type_locations()
+                # The Rust engine holds every walked Go file's (go_engine.py).
+                if self._go_read_back():
+                    # Same posture for the col-keyed indexes (issue #1240): the
+                    # Go IMPLEMENTS and semantic-call joins below resolve
+                    # against locations Pass 2 filled only for re-parsed files.
+                    self._rehydrate_go_type_locations()
                 self._rehydrate_function_locations()
 
             # Partial groups join AFTER Pass 2: the Roslyn declaration
@@ -4068,6 +4359,18 @@ class GraphUpdater:
         if self._embeddings_interrupted:
             raise ex.EmbeddingsInterrupted
         self._retire_legacy_dotted_project()
+
+    def _previous_project_root(self, force: bool) -> str | None:
+        """The root the graph's project was last indexed from, on a run that
+        may keep this repository's hash cache: not a forced or single-file
+        run, nor one with no cache to keep."""
+        if (
+            force
+            or self._single_file is not None
+            or not (self.state_dir / cs.HASH_CACHE_FILENAME).is_file()
+        ):
+            return None
+        return self._stored_project_root()
 
     def _record_sync_time(self) -> None:
         """Stamp the Project with when this sync completed (issue #2444).
@@ -5189,8 +5492,10 @@ class GraphUpdater:
         # After the loop: whether a method's owner is a trait needs the whole
         # registry, and its rows arrive in no particular order.
         self._rehydrate_rust_return_types(restored)
-        self._rehydrate_go_return_types(restored)
-        self._rehydrate_go_method_sets(restored)
+        # The engine re-reads every walked Go file instead (go_engine.py).
+        if self._go_read_back():
+            self._rehydrate_go_return_types(restored)
+            self._rehydrate_go_method_sets(restored)
         # Module qns from unchanged files: deferred import verification and
         # C++20 module-impl resolution must count them as real targets, or
         # an incremental run would drop edges a clean index emits.
@@ -5430,6 +5735,10 @@ class GraphUpdater:
         # left its class-index entry missing (PR #3652 review).
         self._rehydrate_php_class(node_type, qn, row)
         self.function_registry[qn] = node_type
+        # Its file's language, as parsing records it: a re-parsed caller fans
+        # out only over the variants of its own language (issue #3954).
+        if (language := _stored_language(row.get(cs.KEY_PATH))) is not None:
+            self.function_registry.mark_language(qn, language)
         # A `@line` variant rejoins its natural qn's duplicate list: a call
         # into the name fans out to every same-named definition, and one read
         # back as a plain entry left the incremental graph with a single edge
@@ -5821,7 +6130,7 @@ class GraphUpdater:
             self._rehydrated_cpp_spans.setdefault(path, []).append(
                 CppDefinitionSpan(start, end, node_type.value, qn)
             )
-        if path.endswith(cs.EXT_GO):
+        if path.endswith(cs.EXT_GO) and self._go_read_back():
             self._rehydrate_go_package_clause(path)
         if path.endswith(cs.EXT_LEAN):
             # Which file declares it, which a qualified name alone cannot
@@ -6558,15 +6867,21 @@ class GraphUpdater:
         except Exception:
             logger.warning(ls.INTERFACE_BOUNDARY_UNREAD)
             return candidates
-        return callers_to_reparse(rows, candidates, stable)
+        try:
+            sources = self.ingestor.fetch_all(
+                cs.CYPHER_INTERFACE_FLOW_SOURCE_PATHS,
+                {cs.CYPHER_PARAM_PATHS: sorted(stable)},
+            )
+        except Exception:
+            logger.warning(ls.INTERFACE_FLOW_SOURCES_UNREAD)
+            return candidates
+        return callers_to_reparse(rows, candidates, stable, sources)
 
     def _interface_stable_modules(
         self, sources: Iterable[tuple[Path, str, bytes]]
     ) -> dict[str, str]:
         """{file key: module qn} of the re-indexed `sources` whose new bytes
-        keep the interface fingerprint the graph stored for them, those whose
-        callback flow edges other files' parses write among them
-        (`_without_flow_sources` takes those out for the dependents).
+        keep the interface fingerprint the graph stored for them.
 
         Empty on a full build (every file re-parses anyway) and while a
         capture group outside the ones the fingerprint models is enabled.
@@ -6597,21 +6912,6 @@ class GraphUpdater:
             name for name in self._registered_project_names() if name.startswith(prefix)
         ]
         return stable_interface_modules(rows, fresh, longer_projects)
-
-    def _without_flow_sources(self, stable: dict[str, str]) -> dict[str, str]:
-        """`stable` less the files whose callback flow edges other files'
-        parses write; none at all when that cannot be read."""
-        if not stable or not isinstance(self.ingestor, QueryProtocol):
-            return stable
-        try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_INTERFACE_FLOW_SOURCE_PATHS,
-                {cs.CYPHER_PARAM_PATHS: sorted(stable)},
-            )
-        except Exception:
-            logger.warning(ls.INTERFACE_FLOW_SOURCES_UNREAD)
-            return {}
-        return without_flow_sources(stable, rows)
 
     def _source_interface_fingerprint(self, path: Path, data: bytes) -> str | None:
         """The interface fingerprint of `data` parsed as the run will parse
@@ -7385,15 +7685,44 @@ class GraphUpdater:
             if len(present) == joined:
                 return reindexed_keys
 
+    def _go_member_owners(
+        self, keys: Collection[str], eligible_by_key: Mapping[str, Path]
+    ) -> list[str]:
+        """The files declaring the types the re-parsed Go files at `keys`
+        hang methods off, which re-parse with them: by the engine's rule,
+        given the graph's pairs, when Go's index is the engine's
+        (go_engine.py), by `_go_member_owner_keys` otherwise. The two are one
+        rule, read from one query."""
+        if not self._go_on_the_engine():
+            return self._go_member_owner_keys(keys)
+        pairs = [
+            (member, owner)
+            for row in self._go_member_owner_rows(keys)
+            if isinstance(member := row.get(cs.KEY_MEMBER_PATH), str)
+            and isinstance(owner := row.get(cs.KEY_PATH), str)
+        ]
+        return go_engine.go_package_siblings((), eligible_by_key, keys, pairs)
+
     def _go_member_owner_keys(self, keys: Collection[str]) -> list[str]:
         """The files declaring the types the Go files at `keys` attach
         methods to, read from the graph as `_foreign_member_keys` reads the
         other direction."""
+        return sorted(
+            {
+                path
+                for row in self._go_member_owner_rows(keys)
+                if isinstance(path := row.get(cs.KEY_PATH), str) and path
+            }
+        )
+
+    def _go_member_owner_rows(self, keys: Collection[str]) -> list[ResultRow]:
+        """The graph's rows pairing each Go file at `keys` with a file
+        declaring a type it attaches methods to (`cs.CYPHER_MEMBER_OWNER_PATHS`)."""
         go_keys = sorted(key for key in keys if key.endswith(cs.EXT_GO))
         if not go_keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
+            return self.ingestor.fetch_all(
                 cs.CYPHER_MEMBER_OWNER_PATHS,
                 {
                     cs.CYPHER_PARAM_PATHS: go_keys,
@@ -7409,13 +7738,6 @@ class GraphUpdater:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="member owners")
             return []
-        return sorted(
-            {
-                path
-                for row in rows
-                if isinstance(path := row.get(cs.KEY_PATH), str) and path
-            }
-        )
 
     def _read_definition_rows(self) -> list[ResultRow]:
         """Every definition the graph stores for this project, by qualified
@@ -7848,10 +8170,11 @@ class GraphUpdater:
         None for a malformed row, a target the re-index did not recreate (a
         renamed or removed definition is correctly left without its stale
         inbound edge, matching a clean re-index), a label without a key, or
-        a Go type's IMPLEMENTS or OVERRIDES edge, which `_link_go_interfaces`
-        writes again for every pair that still holds.
+        an edge its language's link writes again for every pair that still
+        holds (`cs.RELINKED_EVERY_RUN`), such as a Go type's IMPLEMENTS or
+        OVERRIDES.
         """
-        if _relinked_go_edge(row):
+        if _relinked_edge(row):
             return None
         caller_label = row.get(cs.KEY_CALLER_LABEL)
         caller_qn = row.get(cs.KEY_CALLER_QN)
@@ -7885,14 +8208,28 @@ class GraphUpdater:
     def _restore_pending_inbound_edges(self) -> None:
         captured, self._pending_inbound_edges = self._pending_inbound_edges, []
         try:
-            if captured:
-                # A run stopped before the deferred stages reached the Go receiver
-                # methods registers them here, or every held edge into one is
-                # dropped for good: the next run re-parses the method's file but
-                # not the caller, and the edge is no longer in the graph to
-                # capture. A no-op once those stages ran; a stopped run never
-                # verifies parent links, so they still follow every registration.
-                self.factory.definition_processor.resolve_deferred_go_methods()
+            # A run stopped before the engine wrote Go's rows writes the ones
+            # its pass 2 held back (go_engine.py), so the edges below find
+            # their targets as on Python, and keeps what it queued. A no-op
+            # once stage 6 wrote the engine's. Each step runs whatever the one
+            # before it raised, and the edges into every other target are
+            # restored below in any case.
+            try:
+                self._go_rows.release()
+            finally:
+                try:
+                    self._go_facts.release(self._go_pending())
+                finally:
+                    if captured:
+                        # A run stopped before the deferred stages reached the
+                        # Go receiver methods registers them here, or every
+                        # held edge into one is dropped for good: the next run
+                        # re-parses the method's file but not the caller, and
+                        # the edge is no longer in the graph to capture. A
+                        # no-op once those stages ran; a stopped run never
+                        # verifies parent links, so they still follow every
+                        # registration.
+                        self.factory.definition_processor.resolve_deferred_go_methods()
         finally:
             # Even when that registration raises (a run stopped BY it retries
             # it here): the edges into every other target are placeable, and
@@ -7965,6 +8302,26 @@ class GraphUpdater:
         restored = sum(1 for row in captured if self._restore_single_inbound_edge(row))
         if restored:
             logger.info(ls.INCREMENTAL_REBUILD_INBOUND, count=restored)
+        if self._go_index_unreadable:
+            self._mark_unreadable_for_retry(sorted(self._callers_left_out(captured)))
+
+    def _callers_left_out(self, captured: Sequence[ResultRow]) -> set[str]:
+        """The files of the captured edges whose target the run did not
+        bring back, on a run whose Go index lacks a file it parsed: the
+        target may be one of that file's, back once it can be read, and an
+        edge dropped now is gone for the next run's caller query, so only
+        re-parsing the caller brings it back, as a fresh index would make
+        it (PR #3959 review). An edge its link writes again is not one."""
+        return {
+            path
+            for row in captured
+            if isinstance(path := row.get(cs.KEY_CALLER_PATH), str)
+            and path
+            and not _relinked_edge(row)
+            and isinstance(label := row.get(cs.KEY_TARGET_LABEL), str)
+            and isinstance(qn := row.get(cs.KEY_TARGET_QN), str)
+            and not self._restore_target_exists(label, qn)
+        }
 
     def known_module_paths(self) -> dict[str, str]:
         # Module qns this updater has produced, mapped to file paths;
@@ -8083,7 +8440,9 @@ class GraphUpdater:
             file_path, module_qn_prefixes, owned_qns, foreign_qns
         )
 
-        self._prune_go_return_types(module_qn_prefixes, qns_to_remove, foreign_qns)
+        # The engine's hand-back replaces the whole map (go_engine.py).
+        if self._go_read_back():
+            self._prune_go_return_types(module_qn_prefixes, qns_to_remove, foreign_qns)
         owned_natural = self._prune_method_return_types(
             module_qn_prefixes, qns_to_remove, owned_qns, foreign_qns
         )
@@ -9288,12 +9647,9 @@ class GraphUpdater:
         )
         added_keys = [key for key, _b in added_entries]
         edited_count = len(scan.changed_entries)
-        # The files whose fingerprint held, and those of them whose callers
-        # may keep their edges: a file starting flow edges is not one.
         held = self._interface_stable_modules(
             _interface_sources(scan.changed_entries, {*deleted_before_parse, *siblings})
         )
-        stable = self._without_flow_sources(held)
         waiters = {
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
@@ -9325,7 +9681,7 @@ class GraphUpdater:
                                 *named,
                             }
                         ),
-                        stable,
+                        held,
                         waiters,
                     ),
                     *siblings,
@@ -9343,7 +9699,7 @@ class GraphUpdater:
         # joined above are unchanged, and bring in only the files their
         # members hang in, in the closure below (issue #3781).
         reindexed_keys = self._queue_affected_callers(
-            _go_package_siblings(
+            self._go_siblings(
                 {
                     *(key for _p, key, _n, _b in scan.changed_entries[:edited_count]),
                     *deleted_before_parse,
@@ -9442,9 +9798,10 @@ class GraphUpdater:
             (*reindexed_keys, *deleted_before_parse, *added_keys),
         )
 
-        # The frame's module-name plan is compared on a run whose map starts
-        # empty: one that reloaded Module rows from the graph, or kept an
-        # earlier run's, also holds names no file of this run claimed
+        # Whether the module map starts empty: one that reloaded Module rows
+        # from the graph, or kept an earlier run's, also holds names no file
+        # of this run claimed, so it is compared with the frame's module-name
+        # plan only through the plan pass 2 names by, if the run has one
         # (docs/reports/PHASE2_FRAME.md, section 10).
         modules_fresh = not self.factory.definition_processor.module_qn_to_file_path
         # What the files the run leaves alone keep: a fresh index registers
@@ -9453,13 +9810,19 @@ class GraphUpdater:
         # moves with the run re-parses with it (name_partners.py), and then
         # holds nothing here.
         self.function_registry.hold_unparsed(partners.held(self._reparsed_file_keys))
-        with Progress(
-            SpinnerColumn(),
-            TextColumn(ls.PROGRESS_INDEXING_LABEL),
-            TextColumn("[progress.description]{task.description}"),
-            transient=True,
-            disable=not sys.stderr.isatty(),
-        ) as progress:
+        plan = self._plan_module_names(
+            eligible_files, scan.changed_entries, modules_fresh=modules_fresh
+        )
+        with (
+            self._modules_named_by(plan),
+            Progress(
+                SpinnerColumn(),
+                TextColumn(ls.PROGRESS_INDEXING_LABEL),
+                TextColumn("[progress.description]{task.description}"),
+                transient=True,
+                disable=not sys.stderr.isatty(),
+            ) as progress,
+        ):
             task = progress.add_task("", total=len(eligible_files))
             _advance_past_settled(progress, task, scan)
 
@@ -9497,17 +9860,12 @@ class GraphUpdater:
                 )
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
-        self._go_engine_files = (
-            eligible_files
-            if cs.SupportedLanguage.GO in self.rust_languages
-            and self._is_full_build
-            and self._single_file is None
-            else None
-        )
+        self._go_engine_files = eligible_files if self._go_on_the_engine() else None
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
             scan.changed_entries,
+            plan,
             modules_fresh=modules_fresh,
             completed=first_failure is None,
         )
@@ -9765,56 +10123,181 @@ class GraphUpdater:
         self._pending_cache_observed_at = chosen.stamp
         return reconciled_eligible
 
-    def _compare_module_plan(
+    def _plan_module_names(
         self,
         eligible_files: list[tuple[Path, str]],
         parsed: Sequence[tuple[Path, str, bool, bytes]],
         *,
         modules_fresh: bool,
-        completed: bool,
-    ) -> None:
-        """Compare the frame's module-name plan with the module map pass 2
-        just filled from `parsed` (engine_frame.py), when it is compared.
+    ) -> engine_frame.ModulePlan | None:
+        """The frame's module-name plan pass 2 names this run's modules by,
+        or None for Python's naming alone (docs/reports/PHASE3_GO.md,
+        section 4).
 
-        The frame's summaries are the files the map's names are claimed by:
-        each one `_route` sends to a tree-sitter grammar, and each notebook
-        the notebook reader took as Python, which only reading it tells,
-        each at its place in the order the run parses them: the plan's,
-        after any file outside it, as a single-file run parses the files it
-        queued beside its target first. The map is Python's either way.
-        Only a run whose map started empty (`modules_fresh`) and in which no
-        file failed (`completed`) is compared.
+        A run whose selection puts a language on Rust names every module,
+        of every language, by the plan: Go's are named by Rust's merge then,
+        and a claim crosses languages (a same-stem file of another family
+        makes both keep their extensions, #2586), so one plan for every
+        file leaves no two answers to agree. A run with every language on
+        Python keeps Python's naming throughout, so `go=python` is the whole
+        way back.
+
+        A run whose map starts empty plans the files it parses, as a fresh
+        index does. One whose map holds names already, a sync that seeded
+        it from the graph or a reused updater's run, plans every walked file
+        that claims a module, one it cannot read included, as that file
+        keeps its subtree and its name (#2232), so each file it parses gets
+        a fresh index's name; Python's naming beside it names that file
+        against the names the files it leaves alone hold, and a difference
+        between the two is an incremental run naming a file otherwise than a
+        fresh index would, which `_compare_module_plan` reports. A
+        single-file run walks its target alone, so the Go engine reads no
+        index for it either (`_go_on_the_engine`), and keeps Python's
+        naming, as `reingest` does.
+
+        The plan is made before any file is parsed, so each notebook the
+        run parses is read here to tell whether it claims a module
+        (`_notebook_claims_module`); one it leaves alone claims one when the
+        map holds one for it, which the graph does only for a notebook its
+        last parse read as Python.
         """
-        if not (modules_fresh and completed) or not engine_frame.modules_compared():
-            return
+        if not (self.rust_languages and parsed) or self._single_file is not None:
+            return None
+        read = {key: data for _path, key, _new, data in parsed}
+        files = [(path, key) for path, key, _new, _data in parsed]
+        kept: set[str] = set()
+        if not modules_fresh:
+            walked = {key for _path, key in eligible_files}
+            files = [
+                *((path, key) for path, key in files if key not in walked),
+                *eligible_files,
+            ]
+            kept = {
+                cached_relative_path(path, self.repo_path).as_posix()
+                for path in self.factory.definition_processor.module_qn_to_file_path.values()
+                if is_notebook_path(path)
+            }
+
+        def claims_notebook(path: Path, key: str) -> bool:
+            if key in read:
+                return self._notebook_claims_module(path, read[key])
+            return key in kept
+
+        return engine_frame.module_plan_for_run(
+            self.repo_path,
+            self.project_name,
+            self._module_claims(eligible_files, files, claims_notebook),
+            self.exclude_paths,
+            self.unignore_paths,
+            None if modules_fresh else read.keys(),
+        )
+
+    def _notebook_claims_module(self, filepath: Path, data: bytes) -> bool:
+        """Whether pass 2 will parse the notebook at `filepath`, read as
+        `data`, as Python, and so name a module for it: what the notebook
+        reader makes of it, which `_process_notebook` takes from here rather
+        than reading the notebook again."""
+        if cs.SupportedLanguage.PYTHON not in self.parsers:
+            return False
+        notebook = read_notebook(data)
+        self._notebooks_read[filepath] = (data, notebook)
+        return not isinstance(notebook, NotebookSkipped)
+
+    @contextmanager
+    def _modules_named_by(
+        self, plan: engine_frame.ModulePlan | None
+    ) -> Generator[None]:
+        """Pass 2 inside the block names its modules by `plan`, or by
+        Python's naming alone when it is None, and every later parse by
+        Python's naming again, however the block ends."""
+        definitions = self.factory.definition_processor
+        definitions.module_plan = plan
+        try:
+            yield
+        finally:
+            definitions.module_plan = None
+            self._notebooks_read.clear()
+
+    def _module_claims(
+        self,
+        eligible_files: list[tuple[Path, str]],
+        files: Sequence[tuple[Path, str]],
+        claims_notebook: Callable[[Path, str], bool],
+    ) -> list[engine_frame.ModuleClaim]:
+        """The files of `files` that claim a module name, as the frame's
+        summaries carry them: each one `_route` sends to a tree-sitter
+        grammar, and each notebook the notebook reader takes as Python
+        (`claims_notebook`, given its path and its path from the root),
+        which only reading it tells, each at its place in the order the run
+        parses them: the walk's, after any file outside it, as a single-file
+        run parses the files it queued beside its target first."""
         planned = {key: index for index, (_path, key) in enumerate(eligible_files)}
-        outside = [key for _fp, key, _new, _b in parsed if key not in planned]
+        outside = [key for _path, key in files if key not in planned]
         order = {key: index for index, key in enumerate(outside)}
         order.update((key, len(outside) + index) for key, index in planned.items())
-        notebooks = {
-            path for path, _language in self._parsed_files if is_notebook_path(path)
-        }
         claims: list[engine_frame.ModuleClaim] = []
-        for filepath, key, _new, _bytes in parsed:
+        for filepath, key in files:
             index = order[key]
             match self._route(filepath):
                 case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                     language is not None
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
-                case FileRoute(tier=cs.FileTier.NOTEBOOK) if filepath in notebooks:
+                case FileRoute(tier=cs.FileTier.NOTEBOOK) if claims_notebook(
+                    filepath, key
+                ):
                     claims.append(
                         engine_frame.ModuleClaim(
                             index, key, cs.SupportedLanguage.PYTHON
                         )
                     )
+        return claims
+
+    def _compare_module_plan(
+        self,
+        eligible_files: list[tuple[Path, str]],
+        parsed: Sequence[tuple[Path, str, bool, bytes]],
+        plan: engine_frame.ModulePlan | None,
+        *,
+        modules_fresh: bool,
+        completed: bool,
+    ) -> None:
+        """Compare the frame's module-name plan with the names pass 2 just
+        gave `parsed` (engine_frame.py), when they are compared.
+
+        A run that named its modules by the plan (`plan`) compares the
+        plan's names for the files it parsed with the names Python's naming
+        gave them beside it, a sync's too. A run with no plan compares only
+        when its map started empty (`modules_fresh`): the plan for the files
+        whose names fill the map (`_module_claims`, with the notebooks pass
+        2 took as Python) with the map, which is Python's; a map that held
+        names already holds some no file of the run claimed. A run in which
+        a file failed (`completed`) is not compared.
+        """
+        if not completed:
+            return
+        if plan is not None:
+            claims, python = plan.claims, plan.python
+        elif modules_fresh and engine_frame.modules_compared():
+            notebooks = {
+                path for path, _language in self._parsed_files if is_notebook_path(path)
+            }
+            claims = self._module_claims(
+                eligible_files,
+                [(path, key) for path, key, _new, _data in parsed],
+                lambda path, _key: path in notebooks,
+            )
+            python = self.factory.definition_processor.module_qn_to_file_path
+        else:
+            return
         engine_frame.modules_for_run(
             self.repo_path,
             self.project_name,
             claims,
             self.exclude_paths,
             self.unignore_paths,
-            self.factory.definition_processor.module_qn_to_file_path,
+            python,
+            plan,
         )
 
     def _flux_siblings(
@@ -9969,7 +10452,7 @@ class GraphUpdater:
             # its methods hang off, whose re-parse alone deletes those
             # methods' old nodes; their own other members join below, as
             # every type's do (issues #2483, #3781).
-            owners = self._go_member_owner_keys(present)
+            owners = self._go_member_owners(present, eligible_by_key)
             reindexed_keys = self._queue_affected_callers(
                 owners,
                 present,
@@ -10514,6 +10997,7 @@ class GraphUpdater:
         if self.handoff_dir is None:
             return
         dp = self.factory.definition_processor
+        imports = self._project_index_import_state(known_module_paths)
         write_project_index(
             self.handoff_dir,
             self.repo_path,
@@ -10521,7 +11005,7 @@ class GraphUpdater:
                 modules=dp.module_qn_to_file_path,
                 definitions=self.function_registry.items(),
                 simple_names=self.simple_name_lookup,
-                imports=self._project_index_imports(known_module_paths),
+                imports=imports.import_mapping,
                 parents=dp.class_inheritance,
                 go=GoProjectIndex(
                     packages=dp.go_package_names,
@@ -10533,18 +11017,28 @@ class GraphUpdater:
                     return_types=dp.go_function_return_types,
                     builds=dp.go_builds,
                 ),
+                js=JsProjectIndex(
+                    exports=imports.js_export_bindings,
+                    default_exports=imports.esm_default_exports,
+                    commonjs_exports=imports.commonjs_direct_exports,
+                    packages=imports.js_workspace_packages,
+                    tsconfigs=imports.js_tsconfigs,
+                    overloads=dp.folded_overloads,
+                ),
             ),
         )
 
-    def _project_index_imports(
+    def _project_index_import_state(
         self, known_module_paths: dict[str, str]
-    ) -> Mapping[str, Mapping[str, str]]:
-        """Every module's import map, as a fresh index of the tree holds it.
+    ) -> ImportProcessor:
+        """The import state holding every module's import map and JS/TS
+        export table, as a fresh index of the tree holds them.
 
         A fresh index parses every file's imports. An incremental run parses
         those of the files it re-parses and of the unchanged modules they
         reach, and opens no other file, so a new updater holds no map for the
-        rest (issue #3796). The hand-off parses those the way the run parses a
+        rest (issue #3796), nor what a JS/TS one exports, which the same
+        parse records. The hand-off parses those the way the run parses a
         reached one, into a copy of the import state: the run's own, which
         every later pass resolves through, stays as it is without a hand-off,
         and so does the graph. `known_module_paths` is what the run finished
@@ -10555,7 +11049,7 @@ class GraphUpdater:
         module_paths = self.factory.definition_processor.module_qn_to_file_path
         unheld = [qn for qn in module_paths if qn not in mapping]
         if self._is_full_build or not unheld:
-            return mapping
+            return import_processor
         detached = import_processor.detached_copy()
         siblings = detached.stem_sibling_modules(module_paths)
         for module_qn in unheld:
@@ -10580,7 +11074,7 @@ class GraphUpdater:
         # declaring one is known (#2450).
         detached.finalise_rust_mod_scope_uses(known_module_paths)
         detached.resolve_scala_project_imports(known_module_paths)
-        return detached.import_mapping
+        return detached
 
     def _log_process_counts(self, scan: _FileScan, changed_count: int) -> None:
         """Log how many files were skipped, changed and unreadable."""
@@ -10774,18 +11268,45 @@ class GraphUpdater:
             case FileRoute(tier=cs.FileTier.TREE_SITTER, language=language) if (
                 language is not None
             ):
-                result = self.factory.definition_processor.process_file(
-                    filepath,
-                    language,
-                    self.queries,
-                    self.factory.structure_processor.structural_elements,
-                    source_bytes=file_bytes,
-                    pre_parsed=pre_parsed,
+                # A Go file's rows are the engine's (go_engine.py): what pass 2
+                # writes for it waits until the engine's are written, and what
+                # it queues for after stage 6 gives way to the engine's.
+                engine_rows = (
+                    language == cs.SupportedLanguage.GO and self._go_on_the_engine()
                 )
+                engine_facts = engine_rows and self._go_facts_on_the_engine()
+                key: str | None = None
+                digest: str | None = None
+                if engine_rows:
+                    key = cached_relative_path(filepath, self.repo_path).as_posix()
+                    # The bytes pass 2 parses, whose md5 tells whether the
+                    # engine read the same at stage 6 (`_write_go_definition_rows`).
+                    if file_bytes is None:
+                        file_bytes = _read_bytes_or_none(filepath)
+                    if file_bytes is not None:
+                        digest = hashlib.md5(
+                            file_bytes, usedforsecurity=False
+                        ).hexdigest()
+                with (
+                    self._go_rows.holding(engine_rows, key),
+                    self._go_facts.holding(self._go_pending, key, engine_facts),
+                ):
+                    result = self.factory.definition_processor.process_file(
+                        filepath,
+                        language,
+                        self.queries,
+                        self.factory.structure_processor.structural_elements,
+                        source_bytes=file_bytes,
+                        pre_parsed=pre_parsed,
+                    )
                 if result:
                     root_node, language = result
                     self.ast_cache[filepath] = (root_node, language)
                     self._parsed_files.append((filepath, language))
+                    if engine_rows:
+                        self._go_rows_files.append((filepath, digest))
+                # A file pass 2 failed on keeps what it wrote and queued, as on
+                # Python: the engine writes no rows for it.
             case FileRoute(tier=cs.FileTier.MANIFEST):
                 self.factory.definition_processor.process_dependencies(filepath)
             case FileRoute(tier=cs.FileTier.NOTEBOOK):
@@ -10909,8 +11430,12 @@ class GraphUpdater:
         """
         if cs.SupportedLanguage.PYTHON not in self.parsers:
             return
-        notebook = read_notebook(
-            _read_bytes(filepath) if file_bytes is None else file_bytes
+        data = _read_bytes(filepath) if file_bytes is None else file_bytes
+        # Read already, on a run whose module-name plan had to know whether
+        # it claims a module (`_notebook_claims_module`).
+        read = self._notebooks_read.pop(filepath, None)
+        notebook = (
+            read[1] if read is not None and read[0] == data else read_notebook(data)
         )
         rel = cached_relative_path(filepath, self.repo_path).as_posix()
         if isinstance(notebook, NotebookSkipped):
@@ -11017,16 +11542,19 @@ class GraphUpdater:
             root_node = self._ast_for(file_path)
             if root_node is None:
                 continue
-            self.factory.call_processor.collect_callable_field_bindings(
-                file_path,
-                root_node,
-                language,
-                self.queries,
-                func_class_captures_cache=captures_cache,
-            )
-            self.factory.call_processor.collect_js_symbol_bindings(
-                file_path, root_node, language
-            )
+            # These pre-passes resolve calls too, as their file's language
+            # (issue #3954).
+            with self.function_registry.in_language(language):
+                self.factory.call_processor.collect_callable_field_bindings(
+                    file_path,
+                    root_node,
+                    language,
+                    self.queries,
+                    func_class_captures_cache=captures_cache,
+                )
+                self.factory.call_processor.collect_js_symbol_bindings(
+                    file_path, root_node, language
+                )
         # Bindings are pending until every file's ctor metadata (param order,
         # param->attribute renames) is in: a construction site may be scanned
         # before the file defining its class. Symbol-keyed installations wait
@@ -11034,7 +11562,11 @@ class GraphUpdater:
         # defining kX.
         self.factory.call_processor.finalize_callable_field_bindings()
         self.factory.call_processor.finalize_js_symbol_bindings()
+        go_on_the_engine = self._go_calls_on_the_engine()
         for file_path, language in files:
+            if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
+                go_on_the_engine.append(file_path)
+                continue
             root_node = self._ast_for(file_path)
             if root_node is None:
                 continue
@@ -11070,11 +11602,198 @@ class GraphUpdater:
                 self.queries,
                 func_class_captures_cache=captures_cache,
             )
+        if go_on_the_engine is not None:
+            self._run_go_calls_on_the_engine(go_on_the_engine)
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
 
     # --- Scoped re-ingest (issue #1524) --------------------------------------
+
+    def _go_calls_on_the_engine(self) -> list[Path] | None:
+        """An empty list to gather the run's Go files in when the Rust engine
+        walks their calls (go_engine.py): a run or a re-ingest whose Go index
+        and link were the engine's, where Python's pass does not walk Go's
+        calls (`_python_walks_go_calls`). None on any other."""
+        if self._go_engine_calls is None or self._python_walks_go_calls():
+            return None
+        return []
+
+    def _io_group_on(self) -> bool:
+        """Whether the run captures any relationship of the I/O group."""
+        return bool(
+            self.capture.enabled_rels & cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
+        )
+
+    def _python_walks_go_calls(self) -> bool:
+        """Whether Python's call pass walks Go's calls even where the engine
+        holds Go's index: with a `[[string_calls]]` dispatcher declared,
+        whose edges to the routine a string names only Python's pass emits
+        (CodeRabbit, PR #3950). The I/O group's walks run on the engine's
+        callers instead (step 9 of phase 3, `_walk_go_io_on_the_engine`)."""
+        return self._declares_string_calls()
+
+    def _declares_string_calls(self) -> bool:
+        """Whether the repository declares `[[string_calls]]` dispatchers, as
+        the call processor reads them, without building one: a sync clears a
+        changed file's state before the definition pass and asks this there,
+        and a processor built then snapshots half-built state (C# methods
+        under bare, unnamespaced names). Read once per run or re-ingest."""
+        built = self.factory._call_processor
+        if built is not None:
+            return built.declares_string_calls
+        if self._string_calls_declared is None:
+            self._string_calls_declared = bool(load_string_call_specs(self.repo_path))
+        return self._string_calls_declared
+
+    def _go_on_the_engine(self) -> bool:
+        """Whether a run or a re-ingest reads Go's index from the Rust engine
+        (go_engine.py): Go on Rust, which only a preview makes, on any run
+        but a single file's, whose walk holds its target alone."""
+        return (
+            cs.SupportedLanguage.GO in self.rust_languages and self._single_file is None
+        )
+
+    def _go_read_back(self) -> bool:
+        """Whether an incremental run or a re-ingest reads Go's own tables
+        back from the graph for the files it does not re-parse (their return
+        types, method sets, package clauses and type locations), and prunes
+        a re-parsed file's return types. Not when the Rust engine walks Go's
+        calls: it re-reads every walked Go file on every run, so its index is
+        a fresh one's (docs/reports/PHASE3_GO.md, section 4). Where Python's
+        call pass walks Go (`_python_walks_go_calls`), it reads them."""
+        return not self._go_on_the_engine() or self._python_walks_go_calls()
+
+    def _go_siblings(
+        self, keys: Iterable[str], eligible_by_key: Mapping[str, Path]
+    ) -> list[str]:
+        """The walked Go files beside a Go file at `keys`, which re-parse
+        with it as its dependents: those a sync finds changed, added or
+        deleted, or those a re-ingest re-parses or deletes. By the engine's
+        same-folder rule when Go's index is the engine's (go_engine.py), by
+        `_go_package_siblings` otherwise. The two are one rule."""
+        if self._go_on_the_engine():
+            return go_engine.go_package_siblings(keys, eligible_by_key)
+        return _go_package_siblings(keys, eligible_by_key)
+
+    def _run_go_calls_on_the_engine(self, paths: list[Path]) -> None:
+        """Stage 7 for Go on the Rust engine, its rows written and its
+        unresolved names recorded in place of Python's call pass."""
+        held, self._go_engine_calls = self._go_engine_calls, None
+        if held is None:
+            return
+        dp = self.factory.definition_processor
+        by_key = {
+            cached_relative_path(path, self.repo_path).as_posix(): path
+            for path in paths
+        }
+        io = self._io_group_on()
+        found = go_engine.go_calls(
+            held,
+            list(by_key),
+            go_engine.GoCallFacts(
+                call_sites=dp.go_call_sites,
+                external_sites=dp.go_external_sites,
+                checked_files=dp.go_checked_files,
+            ),
+            io=io,
+        )
+        go_engine.hand_back_calls(
+            found, self.factory.import_processor.unresolved_references, self._sink
+        )
+        self._mark_unreadable_for_retry(found.unreadable)
+        if io:
+            self._walk_go_io_on_the_engine(found, by_key)
+
+    def _walk_go_io_on_the_engine(
+        self, found: GoCallParts, by_key: Mapping[str, Path]
+    ) -> None:
+        """The I/O group's walks over the Go files the Rust engine walked:
+        each caller it listed, in the file's tree as the AST cache holds it,
+        with Go's facts of it read from the engine (engine_io_view.py)."""
+        call_processor = self.factory.call_processor
+        for file in found.files:
+            path = by_key.get(file.path)
+            root_node = None if path is None else self._ast_for(path)
+            if path is None or root_node is None:
+                continue
+            call_processor.walk_engine_callers(
+                path, root_node, file.module_qn, file.callers
+            )
+
+    def _mark_unreadable_for_retry(self, keys: Sequence[str]) -> None:
+        """Mark files a stage after the hash pass could not read in the hash
+        cache the run publishes: their rows are missing, and their unchanged
+        hash would let the next sync skip them for good (CodeRabbit, PR
+        #3950). A file gone at that stage is marked too: back with the same
+        bytes, its hash would say it is unchanged, while gone for good it is
+        still deleted, as the next sync reconciles the cache's names whatever
+        their hashes hold. A re-ingest publishes its cache apart, and marks
+        the files kept here there (`_reingest_update_hashes`, PR #3959
+        review)."""
+        if self._mark_for_retry(keys):
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(keys))
+
+    def _mark_for_retry(self, keys: Sequence[str]) -> bool:
+        """Mark `keys` in the hash cache the run publishes, and for the one a
+        re-ingest publishes (`_reingest_update_hashes`): whether the run's
+        cache now holds them."""
+        if not keys:
+            return False
+        self._unreadable_for_retry.update(keys)
+        if self._pending_hash_cache is None:
+            return False
+        _cache_path, new_hashes = self._pending_hash_cache
+        for key in keys:
+            new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+        return True
+
+    def _mark_run_go_types_degraded_for_retry(self) -> None:
+        """Once pass 2 has stashed the cache the run publishes, which holds
+        every walked file: a module the type check did not finish has its
+        files read again by the next run. A run that stashed no cache (one
+        that found the graph in sync) ran no type check to mark for."""
+        if self._pending_hash_cache is not None:
+            self._mark_go_types_degraded_for_retry(self._pending_hash_cache[1])
+
+    def _mark_go_types_degraded_for_retry(self, keys: Iterable[str]) -> None:
+        """Mark, of `keys`, the Go files of each module whose type check did
+        not finish this run or re-ingest (a timeout, a crash, a helper the
+        kernel killed for memory) for the next run to read again, and warn.
+
+        The heuristics answered for those modules: their IMPLEMENTS and
+        OVERRIDES carry the name-and-arity guess, and the calls of the files
+        the run re-parsed the name trie's. A later run whose type check
+        finishes cannot undo that where it leaves a file alone: a pair it
+        proves only adds to the edge the guess wrote, which keeps its
+        heuristic label, a guess it rejects stays, and so do the calls. The
+        graph stayed so until an edit happened to touch each file."""
+        files = self._go_files_of_degraded_modules(keys)
+        if not files:
+            return
+        logger.warning(
+            ls.GO_FRONTEND_DEGRADED_RETRY.format(
+                modules=", ".join(self._go_types_degraded), count=len(files)
+            )
+        )
+        self._mark_for_retry(files)
+
+    def _go_files_of_degraded_modules(self, keys: Iterable[str]) -> list[str]:
+        """Of `keys`, the Go files whose module (the nearest `go.mod`, as the
+        interface link finds it) is one the type check did not finish."""
+        if not self._go_types_degraded:
+            return []
+        degraded = frozenset(self._go_types_degraded)
+        roots: dict[str, str | None] = {}
+        return sorted(
+            key
+            for key in keys
+            if key.endswith(cs.EXT_GO)
+            and go_utils.module_root(
+                self.repo_path, PurePosixPath(key).parent.as_posix(), roots
+            )
+            in degraded
+        )
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.
@@ -11126,11 +11845,14 @@ class GraphUpdater:
         # Semantic facts are location-keyed against the compiler's view of
         # the whole module, so a change in one file can rebind calls in
         # unchanged files (issue #1229 phase 3): the applicable frontend
-        # re-runs and its joins re-emit before the scoped call pass.
+        # re-runs and its joins re-emit before the scoped call pass. With
+        # Go's index the engine's, its driver runs the type checker and the
+        # engine joins the facts at stages 6 and 7 (go_engine.py).
         if cs.SupportedLanguage.GO in languages:
             self._run_go_frontend()
-            self._rehydrate_go_type_locations()
-            self._rehydrate_function_locations()
+            if self._go_read_back():
+                self._rehydrate_go_type_locations()
+                self._rehydrate_function_locations()
             self._join_go_implements()
         if cs.SupportedLanguage.CSHARP in languages:
             self._run_csharp_frontend()
@@ -11218,6 +11940,51 @@ class GraphUpdater:
         if path.is_dir():
             raise ValueError(cs.REINGEST_IS_DIRECTORY.format(path=raw))
         return key, path
+
+    def _reingest_name_partners(
+        self,
+        present: Mapping[str, Path],
+        gone: Mapping[str, Path],
+        survivors: Mapping[str, Path],
+        known_paths: Collection[str],
+    ) -> dict[str, Path]:
+        """The unchanged files whose names move with this call's files, as
+        a sync finds them (`_name_partner_keys`, name_partners.py).
+
+        A sync walks the project; this call reads the files it knows, the
+        hash cache's and the graph's, that are still on disk and not
+        ignored, in walk order. The registry holds every other file's names
+        already, live or read back, so a re-parsed definition meets them as
+        a fresh index does only when the file walked first is re-parsed
+        too: the partner joins the call (#3947).
+        """
+        eligible = {
+            key: path
+            for key in sorted(
+                {*known_paths, *present} - gone.keys(), key=path_utils.walk_position
+            )
+            if (path := present.get(key) or self._member_file_on_disk(key)) is not None
+        }
+        entries: list[tuple[Path, str, bool, bytes]] = []
+        for key, path in present.items():
+            try:
+                entries.append((path, key, False, path.read_bytes()))
+            except OSError:
+                continue
+        partners = NamePartners(
+            self.project_name,
+            tuple(eligible),
+            self._read_definition_rows(),
+            frozenset({*present, *gone, *survivors}),
+        )
+        return {
+            key: eligible[key]
+            for key in sorted(
+                self._name_partner_keys(partners, entries, eligible),
+                key=path_utils.walk_position,
+            )
+            if key in eligible
+        }
 
     def _reingest_ignored(self, path: Path) -> bool:
         # The caller is an agent naming files it wrote, so the project's
@@ -11328,12 +12095,30 @@ class GraphUpdater:
 
         return flipped, self._flip_sibling_files(flipped, present, gone)
 
-    def _reingest_go_package_files(self, keys: set[str]) -> dict[str, Path]:
+    def _walked_files(self) -> list[tuple[Path, str]]:
+        """Every file the repository's walk yields now, in its order, each by
+        the path it is opened by and its path from the root, as a run's
+        `_collect_eligible_files` lists them."""
+        return [
+            (engine_frame.file_path(engine_frame.WalkedFile(*walked)), walked[2])
+            for walked in walk_eligible_files(
+                self.repo_path, self.exclude_paths, self.unignore_paths
+            )
+        ]
+
+    def _reingest_go_package_files(
+        self, keys: set[str], walked: list[tuple[Path, str]] | None = None
+    ) -> dict[str, Path]:
         """On-disk Go files beside one this call re-parses, for the re-parse.
 
         `run()` takes the same files (`_go_package_siblings`), for the same
-        reason.
+        reason. Given the repository's `walked` files, as a re-ingest whose
+        Go index is the engine's is, the engine's same-folder rule names them
+        from the walk, as a run's does.
         """
+        if walked is not None:
+            by_key = {key: path for path, key in walked}
+            return {key: by_key[key] for key in self._go_siblings(keys, by_key)}
         files: dict[str, Path] = {}
         for rel in _go_package_dirs(keys):
             directory = self.repo_path / rel if rel != "." else self.repo_path
@@ -11830,9 +12615,8 @@ class GraphUpdater:
         hashes: FileHashCache,
         flux_stems: set[str],
         flipped_dirs: set[str],
-    ) -> tuple[dict[str, str], Collection[str]]:
-        """`_interface_stable_modules` for a scoped re-ingest: the files whose
-        callers may keep their edges, and every file whose fingerprint held.
+    ) -> dict[str, str]:
+        """The files whose interface held during a scoped re-ingest.
 
         A created file, a file on a stem in flux and a file under a directory
         whose package-ness flipped are left out, as the batch path leaves out
@@ -11853,9 +12637,8 @@ class GraphUpdater:
             (present[key], key, self._delombok_overlay.get(key, data))
             for key, data in judged.items()
         )
-        stable = self._without_flow_sources(held)
         self._reingest_pinned_sources = {key: judged[key] for key in held}
-        return stable, held.keys()
+        return held
 
     def _reingest_source(self, key: str, path: Path) -> bytes:
         """The bytes to re-parse `key` from: those its interface was judged
@@ -12072,6 +12855,16 @@ class GraphUpdater:
                 hashes[key] = hashlib.md5(data, usedforsecurity=False).hexdigest()
         for key in gone:
             hashes.pop(key, None)
+        # The re-ingest ran the type checker again: a module it did not
+        # finish has its files read again by the next run, as a run's do.
+        self._mark_go_types_degraded_for_retry(hashes)
+        # Re-parsed, then out of reach when a later stage read it again
+        # (`_mark_unreadable_for_retry`): its rows are missing, so the next
+        # run reads it again, as it does a file a sync marks.
+        if retry := sorted(self._unreadable_for_retry & hashes.keys()):
+            for key in retry:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(retry))
         if self._exposes_map_kept:
             # As at the batch commit: the cache owes the skipped cleanup.
             hashes = _unconfirmed(hashes)
@@ -12216,6 +13009,16 @@ class GraphUpdater:
         self._forgotten_flux_claims = {}
         self._pending_flux_sweep = {}
         self.ast_grep_tier.reset_unparsed()
+        # As at the start of run(): a reused updater must not hand this call
+        # an index an earlier one read and did not get to use.
+        self._go_engine_files = None
+        self._go_engine_index = None
+        self._go_engine_calls = None
+        self._forget_go_rows()
+        self._unreadable_for_retry.clear()
+        self._go_types_degraded = ()
+        self._go_index_unreadable = frozenset()
+        self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
             logger.warning(ls.REINGEST_SKIPPED_IGNORED, paths=sorted(skipped))
@@ -12265,16 +13068,25 @@ class GraphUpdater:
             flipped_dirs, flip_siblings = self._reingest_package_flip(present, gone)
             survivors.update(flip_siblings)
 
-            stable, held = self._reingest_interface_stable(
+            held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs
             )
             created = {key for key in present if key not in hashes}
+            # Before the dependents, which they join as targets, as a sync
+            # does: a file whose names move with this call's files re-parses
+            # with them, and its callers with it (#3947).
+            named = self._reingest_name_partners(present, gone, survivors, known_paths)
             affected = self._reingest_dependents(
-                {**present, **survivors}, gone, created=created, stable=stable
+                {**present, **survivors, **named}, gone, created=created, stable=held
             )
+            affected.update(named)
+            # The repository's walk when Go's index is the engine's: it reads
+            # every walked Go file, as a run does, and its same-folder rule
+            # names the files beside the changed ones from it.
+            walked = self._walked_files() if self._go_on_the_engine() else None
             affected.update(
                 self._reingest_go_package_files(
-                    {*present, *gone, *survivors, *affected}
+                    {*present, *gone, *survivors, *affected}, walked
                 )
             )
             affected.update(
@@ -12315,6 +13127,10 @@ class GraphUpdater:
         # (#1705 review, round 7). This flag records what actually happened.
         self.reingest_mutated = True
         self._reparsed_file_keys = set(all_keys)
+        # Go's part of the re-ingest is the engine's, as a run's is: its index
+        # of every walked Go file at stage 6, its link, and its calls of the
+        # re-parsed ones (go_engine.py).
+        self._go_engine_files = walked
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving
         # the structure updates `structural_elements` and emits the container
@@ -12363,18 +13179,26 @@ class GraphUpdater:
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
-        parsed = self._reingest_reparse(reparse, gone)
-        self.factory.structure_processor.file_rows.clear()
-        self._log_unparsable_manifests()
-        # After BOTH seed calls and after the re-parse, so a re-parsed file's
-        # own entry is exempt while its Module node is still unflushed
-        # (issue #1712). The exemption is the paths THIS call re-parsed, not
-        # `_parsed_files`: that field accumulates here on purpose, since
-        # `_hydrate_for_reingest` reads it as a liveness proxy, so the default
-        # would exempt everything the process has ever parsed and the map
-        # would never shrink on the retained updater this fix exists for.
-        self._prune_stale_seeded_module_qns(set(reparse.values()))
-        self._reingest_resolve(reparse, captured)
+        try:
+            parsed = self._reingest_reparse(reparse, gone)
+            self.factory.structure_processor.file_rows.clear()
+            self._log_unparsable_manifests()
+            # After BOTH seed calls and after the re-parse, so a re-parsed
+            # file's own entry is exempt while its Module node is still
+            # unflushed (issue #1712). The exemption is the paths THIS call
+            # re-parsed, not `_parsed_files`: that field accumulates here on
+            # purpose, since `_hydrate_for_reingest` reads it as a liveness
+            # proxy, so the default would exempt everything the process has
+            # ever parsed and the map would never shrink on the retained
+            # updater this fix exists for.
+            self._prune_stale_seeded_module_qns(set(reparse.values()))
+            self._reingest_resolve(reparse, captured)
+        finally:
+            # A call stopped before the engine wrote Go's rows keeps what its
+            # re-parse wrote and queued, as on Python (go_engine.py); a no-op
+            # otherwise.
+            self._go_rows.release()
+            self._go_facts.release(self._go_pending())
         # `_reingest_resolve` ends on a flush, so the static edges the carry
         # may confirm are in the store (issue #2429).
         self._carry_trace_edges(captured_trace, gone.keys())

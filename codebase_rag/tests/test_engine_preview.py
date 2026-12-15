@@ -145,7 +145,9 @@ def test_without_the_option_nothing_is_previewed(
 
     result.assert_outcomes(passed=1)
     assert not any(line.startswith("engine preview") for line in result.outlines)
-    assert _printed(result) == ["preview=[]", "rust=[]", "replicas=[]"]
+    # Nothing previewed; the build lists Go itself since phase 3's step 10, so
+    # `both` still runs it on Rust and compares it with Python.
+    assert _printed(result) == ["preview=[]", "rust=['go']", "replicas=[False, True]"]
 
 
 @pytest.mark.parametrize(

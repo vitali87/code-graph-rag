@@ -3,9 +3,9 @@
 Issue #3766 removed the Python shadow copies for the walk, change detection,
 structure pass and File rows: each run now uses the Rust engine directly, and
 an error or panic from any of those cut-over hooks is the run's error. Only
-the module-name plan remains shadow-compared until Phase 3 turns languages over
-to Rust: a difference or failure there warns once per run and keeps Python's
-module map.
+the module-name plan keeps Python's answer beside it: from phase 3's step 12 a
+run that puts a language on Rust names its modules by the plan, and a
+difference or failure there warns once per run and keeps Python's names.
 """
 
 from __future__ import annotations

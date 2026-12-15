@@ -174,7 +174,12 @@ changes, except that the helper's time now overlaps the extraction.
   discovery keeps, by its own `rglob` walk, not the indexer's), in sorted
   order, each prefixed with its path from the repository root. A failed
   anchor is recorded as degraded and its module falls back to the
-  heuristics; the others keep their facts. An external call site whose
+  heuristics; the others keep their facts. The run marks the degraded
+  module's Go files in the hash cache it publishes, warns, and names the
+  module in the sync summary, so the next run reads them again with the
+  type checker: a later run that leaves them alone cannot take back the
+  guesses, as a pair it proves only adds to the edge the guess labelled
+  heuristic. An external call site whose
   callee's module is one of the repository's own, loaded from that module's
   directory here, is dropped, so it resolves as first-party (#2809).
 - **The overlay.** Every pipe, socket and device under the repository, in
@@ -364,7 +369,12 @@ with its own caches (the plan's target design, step 4):
   pointer receivers, embedded promotion, dispatch through an interface to
   its implementers in the builds that hold each pair, the build-variant
   siblings of a callee, function values as REFERENCES, composite literals as
-  INSTANTIATES.
+  INSTANTIATES. Python's lookups read its one registry, so what another
+  language holds under a Go module's name (a C# class `proj.Core.Util.Helper`
+  of `namespace Util` in `Core.cs`) is found as Go's own is: `Helper()` in
+  `Core/Util.go` names that class. The run hands every such name with its
+  label to the engine at stage 6 (`go_engine.other_definitions`), and the
+  call pass's registry holds those whose label a Go declaration takes.
 - **Edge properties.** `line`, `col`, `end_line`, `end_col`, `arg_count`,
   `kwarg_names`, `spread_args` and `resolution`, as the site recorder writes
   them (#1522).
@@ -377,9 +387,27 @@ with its own caches (the plan's target design, step 4):
 
 Rust builds node and relationship rows; the ingestor writes them through
 the `FilteringIngestor` and the capture selection, as in phase 2. Python
-replays Go's rows at the stage where it wrote them: a file's definition rows
-when stage 4's walk-order loop reaches that file, the join's after stage 4,
-the link's at stage 6, the calls' at stage 7. The last write of a repeated
+replays Go's rows at the stage where it wrote them: the join's after stage 4,
+the link's at stage 6, the calls' at stage 7. A file's definition rows (its
+Module, Function, Method and type nodes and their CONTAINS_MODULE, DEFINES
+and DEFINES_METHOD edges, and with the `parameters` and `fields` groups on
+its Parameter and Field nodes and their HAS_PARAMETER and HAS_FIELD edges)
+are written at stage 6, as soon as the engine's index exists, for the files
+the run re-parsed; while pass 2 still reads Go for Python's own tables, what
+it writes of those rows is held and dropped (`go_engine.GoRowsGate`). What
+pass 2 and stage 6 queue of the same files for the shared passes after
+stage 6 is the engine's too: each function's and method's type facts with
+its annotations' spans (RETURNS, ACCEPTS), each parameter's and field's type
+(OF_TYPE) and each import's IMPORTS entry with its site and alias. The
+engine reads them while it extracts the file, and the run puts them in its
+lists where Python queued its own (`go_engine.GoFactsGate`), so the shared
+resolution, which stays Python's, reads the same entries in the same order.
+Where Python's call pass walks Go (a `[[string_calls]]` dispatcher), the run
+keeps Python's own of these. When the engine could not read one of those
+files, or read other bytes than pass 2 parsed, edited in between, every Go
+file keeps pass 2's rows and facts instead, since a file's declarations
+place what other files hang off them, and the next run reads them again.
+The last write of a repeated
 row still wins in the same order, and tests that read ingestor calls see
 them where they saw them. The stream need not repeat Python's repeated or
 partial emissions (PHASE1_SEAMS.md, section 2): the store is what is
@@ -441,6 +469,20 @@ Python, with "each language's dependents" moving with it.
   family makes both keep their extensions, #2586), so one plan for every
   file leaves no two answers to agree. Python's naming stays beside it as
   the frame's other answers do, and goes with them.
+  Step 12 does it on every run whose selection puts a language on Rust,
+  which from that step is every run but one that asks for `go=python`
+  (`GraphUpdater._plan_module_names`, `engine_frame.ModulePlan`). The plan
+  is made before pass 2: for the files a fresh index parses, and on a sync
+  for every walked file, so each file it re-parses gets a fresh index's
+  name. A notebook claims a module only when it reads as Python, so each
+  one the run parses is read then, once, and one a sync leaves alone claims
+  one when the graph holds one for it. Each module takes the plan's name
+  wherever Python's naming, still run beside it, agrees; on a difference or
+  a failure the run warns once and goes on with Python's names, as runs did
+  beside the frame's other parts in phase 2, and the `rust` cells keep the
+  plan's names and fail the test. A sync compares the names of the files
+  it re-parses, so a difference there is the incremental-against-fresh bug
+  of section 12. A single-file run and a re-ingest keep Python's naming.
 
 ## 5. What the I/O group reads from Go until phase 5
 
@@ -510,7 +552,10 @@ and phase 5 removes it. Each language that moves in phase 4 reuses it.
   files that hold Go, with Go forced on Rust, from the first step that
   emits a Go graph (step 7), and posts the number of differing tests and
   lines; it may only fall. Gating CI holds no list of accepted
-  differences (PHASE1_SEAMS.md, section 6).
+  differences (PHASE1_SEAMS.md, section 6). Step 10 removed it: its
+  schedule never ran on the repository, so step 10's pull request ran
+  the same selection itself and reports the result, and from then the
+  `both` cells compare Go on every pull request.
 
 ### Joining `rust_engine_languages()`
 
@@ -950,7 +995,10 @@ moved earlier or alone.
   from the graph, Rust's is the fresh answer. *Recommendation:* turn it on
   with Go (step 10 in CI, step 12 for users); a difference the incremental
   comparison finds is an incremental-against-fresh bug, fixed in Python
-  first.
+  first. Step 12 compares every sync that names its modules by the plan:
+  on the `rust` mode's run of the 563 test files that index a repository
+  more than once, no re-parsed file was named otherwise than the plan
+  names it.
 - **Windows.** The helper's `.exe`, drive letters in the overlay, `\\?\`
   prefixes. *Recommendation:* the `rust` cells on Windows run the type
   checker on every Go test with a `go.mod`; nothing moves until they pass.

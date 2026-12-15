@@ -39,7 +39,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -129,7 +129,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -233,7 +233,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -344,7 +344,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -369,7 +369,7 @@ jobs:
     # against its own Memgraph: the whole set took 17-24 min against this cap
     # on main and was cancelled at 99% with no test failing, on main (run for
     # 74ffaaec) and on PR #3941.
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -385,6 +385,21 @@ jobs:
 
       - name: Start Memgraph
         run: |
+          # Docker Hub oauth token fetches fail transiently on shared runners;
+          # retry the pull before starting the container (main run #48845985836).
+          pulled=0
+          for attempt in 1 2 3; do
+            if docker pull memgraph/memgraph-platform:latest; then
+              pulled=1
+              break
+            fi
+            echo "docker pull attempt $attempt failed; retrying"
+            sleep $((attempt * 15))
+          done
+          if [ "$pulled" -ne 1 ]; then
+            echo "could not pull memgraph/memgraph-platform:latest after 3 attempts"
+            exit 1
+          fi
           docker run -d --name memgraph -p 7687:7687 memgraph/memgraph-platform:latest
           echo "Waiting for Memgraph to start..."
           for i in {1..30}; do
@@ -404,7 +419,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -422,6 +437,7 @@ jobs:
         env:
           MEMGRAPH_HOST: localhost
           MEMGRAPH_PORT: 7687
+          COVERAGE_CORE: sysmon
         run: |
           uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
@@ -462,7 +478,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -502,7 +518,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -616,7 +632,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -713,7 +729,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -736,6 +752,33 @@ jobs:
             codebase_rag/tests --include='test_*.py' | sort)
           echo "${#files[@]} test files"
           uv run --no-sync pytest -n auto -m "not integration" --tb=short -rs "${files[@]}"
+
+      # The three Go evaluations (docs/reports/PHASE3_GO.md, section 9), on
+      # Python and on the Rust engine under the preview: each scores the
+      # same on both, so no step of the port can lose what they measure.
+      # The build variants at a small case count; the default move runs
+      # them at 400 (gate 5).
+      - name: Run the Go evaluations on Python and on the Rust engine
+        env:
+          GO_EVAL_TARGET: codebase_rag/parsers/go_frontend/gotypes
+        run: |
+          for engine in python rust; do
+            out="$RUNNER_TEMP/go-evals-$engine"
+            mkdir -p "$out"
+            preview=()
+            if [[ "$engine" == rust ]]; then preview=(--preview go); fi
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_l1 \
+              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_retrieval \
+              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_build_variants \
+              --cases 40 --seed 7 --renames 4 "${preview[@]}" > "$out/go_build_variants.json"
+          done
+          for scores in go_scores.csv go_retrieval_scores.csv go_build_variants.json; do
+            echo "== $scores"
+            cat "$RUNNER_TEMP/go-evals-rust/$scores"
+            diff "$RUNNER_TEMP/go-evals-python/$scores" "$RUNNER_TEMP/go-evals-rust/$scores"
+          done
 
   # The graphs of pinned public repositories, one or more per language
   # (fixtures/reference_graphs, issue #3629). A change to what the indexer
@@ -775,7 +818,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -870,7 +913,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock

@@ -202,8 +202,10 @@ impl ProjectIndex {
         let mut names: Vec<String> = Vec::with_capacity(summary.definitions.len());
         let mut naturals: Vec<String> = Vec::with_capacity(summary.definitions.len());
         let mut labels: Vec<Label> = Vec::with_capacity(summary.definitions.len());
+        let mut positions: Vec<(usize, usize)> = Vec::with_capacity(summary.definitions.len());
         for definition in summary.definitions {
             labels.push(definition.label);
+            positions.push((definition.line, definition.column));
             let container = definition
                 .container
                 .and_then(|at| names.get(at))
@@ -246,8 +248,12 @@ impl ProjectIndex {
             }
         }
         if let Some(go) = summary.go {
-            self.go
-                .fold(module_qn, &summary.path, (&names, &naturals), go);
+            self.go.fold(
+                module_qn,
+                &summary.path,
+                (&names, &naturals, &positions),
+                go,
+            );
         }
     }
 }

@@ -11,7 +11,12 @@ install could only get the upstream C and C++ grammars, which drop the
 declaration after a `#define` whose value holds a block comment (#555); and
 the Python engine would parse C differently from the Rust engine, which uses
 the compiled forks. Go's compiled copy is the Rust engine's; the Python
-engine keeps loading Go from its package, pinned to the same release.
+engine keeps loading Go from its package, pinned to the same release, except
+under a preview that indexes Go on the Rust engine (`engine_languages`):
+there Python's trees of Go files, which the I/O group's walks read beside
+the engine's (docs/reports/PHASE3_GO.md, section 5), come from the compiled
+grammar too, so both read the same trees. The package still decides whether
+Go is installed, until phase 5 removes the grammar packages.
 
 `grammar_fingerprint` is the crate's `Grammar.fingerprint` as py-tree-sitter
 reads a grammar, so a compiled grammar can be compared with a Python
@@ -31,6 +36,7 @@ from tree_sitter import Language
 
 from . import constants as cs
 from .embedded_graph.extension import rust_extension
+from .index_engine import rust_engine_languages
 from .types_defs import (
     DescribedNode,
     GrammarFingerprint,
@@ -61,6 +67,17 @@ def crate_grammar(lang_name: str) -> CrateGrammar | None:
         return None
     grammar: CrateGrammar = grammar_type(lang_name)
     return grammar
+
+
+def engine_languages() -> frozenset[cs.SupportedLanguage]:
+    """The languages this process can index on the Rust engine whose grammar
+    the extension compiles in: Python parses them with the compiled grammar
+    where it parses them at all, as the engine does."""
+    return frozenset(
+        language
+        for language in rust_engine_languages()
+        if crate_grammar(language) is not None
+    )
 
 
 def language_loader(lang_name: str) -> LanguageLoader:
