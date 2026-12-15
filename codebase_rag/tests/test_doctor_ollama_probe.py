@@ -88,132 +88,84 @@ def nothing_listening(monkeypatch: pytest.MonkeyPatch) -> str:
     return url
 
 
-def test_no_ollama_server_is_not_ready(nothing_listening: str) -> None:
-    result = _orchestrator()
-
-    assert not result.passed
-    assert "ready" not in result.name.replace("not ", "")
-    assert nothing_listening in (result.error or "")
-    assert "ORCHESTRATOR_PROVIDER" in (result.error or "")
-
-
-def test_a_model_not_pulled_says_how_to_pull_it(
-    monkeypatch: pytest.MonkeyPatch,
+def test_ollama_probe_failures_for_unreachable_unpulled_and_wrong_server(
+    nothing_listening: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    res = _orchestrator()
+    assert not res.passed
+    assert "ready" not in res.name.replace("not ", "")
+    assert nothing_listening in (res.error or "")
+    assert "ORCHESTRATOR_PROVIDER" in (res.error or "")
+
     with _ollama(_tags("qwen2.5:7b")) as (url, _):
         monkeypatch.setattr(settings, "OLLAMA_BASE_URL", url)
-        result = _orchestrator()
+        res_missing = _orchestrator()
+    assert not res_missing.passed
+    assert f"ollama pull {cs.DEFAULT_MODEL}" in (res_missing.error or "")
 
-    assert not result.passed
-    assert f"ollama pull {cs.DEFAULT_MODEL}" in (result.error or "")
-
-
-@pytest.mark.parametrize(
-    ("configured", "pulled"),
-    [
-        (cs.DEFAULT_MODEL, f"{cs.DEFAULT_MODEL}:latest"),
-        (cs.DEFAULT_MODEL, cs.DEFAULT_MODEL),
-        ("llama3.2:3b", "llama3.2:3b"),
-    ],
-)
-def test_a_pulled_model_on_a_running_server_is_ready(
-    monkeypatch: pytest.MonkeyPatch, configured: str, pulled: str
-) -> None:
-    monkeypatch.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.OLLAMA)
-    monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", configured)
-    with _ollama(_tags(pulled)) as (url, requests):
+    with _ollama(b"<html>not ollama</html>") as (url, _):
         monkeypatch.setattr(settings, "OLLAMA_BASE_URL", url)
-        result = _orchestrator()
+        assert not _orchestrator().passed
 
-    assert result.passed, result
-    assert "ready" in result.name
-    assert requests == [cs.OLLAMA_HEALTH_PATH]
-
-
-def test_another_tag_of_the_model_is_not_the_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Negative: `llama3.2:3b` is configured, only `llama3.2:latest` is pulled.
     monkeypatch.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.OLLAMA)
     monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", "llama3.2:3b")
     with _ollama(_tags("llama3.2:latest")) as (url, _):
         monkeypatch.setattr(settings, "OLLAMA_BASE_URL", url)
-        result = _orchestrator()
-
-    assert not result.passed
+        assert not _orchestrator().passed
 
 
-def test_something_else_on_the_port_is_not_ollama(
+def test_ollama_probe_pulled_models_and_path_prefix_parity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with _ollama(b"<html>not ollama</html>") as (url, _):
-        monkeypatch.setattr(settings, "OLLAMA_BASE_URL", url)
-        result = _orchestrator()
+    from codebase_rag.providers.base import OllamaProvider
 
-    assert not result.passed
+    for configured, pulled in (
+        (cs.DEFAULT_MODEL, f"{cs.DEFAULT_MODEL}:latest"),
+        (cs.DEFAULT_MODEL, cs.DEFAULT_MODEL),
+        ("llama3.2:3b", "llama3.2:3b"),
+    ):
+        monkeypatch.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.OLLAMA)
+        monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", configured)
+        patch_active_model(monkeypatch, "_active_orchestrator", None)
+        with _ollama(_tags(pulled)) as (url, requests):
+            monkeypatch.setattr(settings, "OLLAMA_BASE_URL", url)
+            result = _orchestrator()
+        assert result.passed
+        assert "ready" in result.name
+        assert requests == [cs.OLLAMA_HEALTH_PATH]
+
+    monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", cs.DEFAULT_MODEL)
+    patch_active_model(monkeypatch, "_active_orchestrator", None)
+    for prefix in ("/ollama", "/proxy/ollama/"):
+        with _ollama(_tags(cs.DEFAULT_MODEL)) as (url, requests):
+            monkeypatch.setattr(settings, "OLLAMA_BASE_URL", f"{url}{prefix}")
+            _orchestrator()
+        assert requests == [f"{prefix.rstrip('/')}{cs.OLLAMA_HEALTH_PATH}"]
+
+    for prefix in ("/ollama", "/ollama/v1"):
+        with _ollama(_tags(cs.DEFAULT_MODEL)) as (url, requests):
+            OllamaProvider(endpoint=f"{url}{prefix}").validate_config()
+        assert requests == [f"/ollama{cs.OLLAMA_HEALTH_PATH}"]
+
+    for configured in ("", "/"):
+        with _ollama(_tags(cs.DEFAULT_MODEL)) as (url, requests):
+            monkeypatch.setattr(settings, "OLLAMA_BASE_URL", f"{url}{configured}")
+            assert _orchestrator().passed
+        assert requests == [cs.OLLAMA_HEALTH_PATH]
 
 
-def test_a_key_based_provider_reports_credentials_without_a_probe(
+def test_key_based_provider_reports_credentials_without_probing(
     monkeypatch: pytest.MonkeyPatch, nothing_listening: str
 ) -> None:
-    # Negative for the probe: nothing is fetched for a key-based provider,
-    # and its passing state no longer claims "ready".
     monkeypatch.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.OPENAI)
     monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", "gpt-4o")
     monkeypatch.setattr(settings, "ORCHESTRATOR_API_KEY", "sk-test")
-
     result = _orchestrator()
-
-    assert result.passed, result
+    assert result.passed
     assert "credentials" in result.name
     assert "ready" not in result.name
 
-
-def test_a_key_based_provider_without_a_key_still_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Negative.
-    monkeypatch.setattr(settings, "ORCHESTRATOR_PROVIDER", cs.Provider.OPENAI)
-    monkeypatch.setattr(settings, "ORCHESTRATOR_MODEL", "gpt-4o")
+    monkeypatch.setattr(settings, "ORCHESTRATOR_API_KEY", None)
     monkeypatch.delenv(cs.ENV_OPENAI_API_KEY, raising=False)
-
+    patch_active_model(monkeypatch, "_active_orchestrator", None)
     assert not _orchestrator().passed
-
-
-@pytest.mark.parametrize("prefix", ["/ollama", "/proxy/ollama/"])
-def test_an_ollama_behind_a_path_prefix_is_probed_under_it(
-    monkeypatch: pytest.MonkeyPatch, prefix: str
-) -> None:
-    # Review of PR 2502: `urljoin` with the absolute `/api/tags` dropped the
-    # endpoint's own path, so an Ollama served at `https://host/ollama` was
-    # probed at `https://host/api/tags` and reported as not running.
-    with _ollama(_tags(cs.DEFAULT_MODEL)) as (url, requests):
-        monkeypatch.setattr(settings, "OLLAMA_BASE_URL", f"{url}{prefix}")
-        _orchestrator()
-
-    assert requests == [f"{prefix.rstrip('/')}{cs.OLLAMA_HEALTH_PATH}"]
-
-
-@pytest.mark.parametrize("prefix", ["/ollama", "/ollama/v1"])
-def test_the_provider_probes_the_same_url_as_doctor(prefix: str) -> None:
-    # The provider's own start-up check must agree with doctor, or doctor
-    # says ready and `cgr start` then refuses the same endpoint.
-    from codebase_rag.providers.base import OllamaProvider
-
-    with _ollama(_tags(cs.DEFAULT_MODEL)) as (url, requests):
-        OllamaProvider(endpoint=f"{url}{prefix}").validate_config()
-
-    assert requests == [f"/ollama{cs.OLLAMA_HEALTH_PATH}"]
-
-
-@pytest.mark.parametrize("configured", ["", "/"])
-def test_an_endpoint_without_a_path_is_probed_at_the_root(
-    monkeypatch: pytest.MonkeyPatch, configured: str
-) -> None:
-    # Negative: no prefix, and no doubled slash from a trailing one.
-    with _ollama(_tags(cs.DEFAULT_MODEL)) as (url, requests):
-        monkeypatch.setattr(settings, "OLLAMA_BASE_URL", f"{url}{configured}")
-        result = _orchestrator()
-
-    assert result.passed, result
-    assert requests == [cs.OLLAMA_HEALTH_PATH]

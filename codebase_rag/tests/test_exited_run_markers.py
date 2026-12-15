@@ -70,7 +70,7 @@ class Store:
         self.writes.append((query, dict(params or {})))
 
 
-def test_only_a_run_whose_process_exited_here_counts() -> None:
+def test_exited_runs_and_retire_exited_runs() -> None:
     dead = _gone_pid()
     store = Store(
         [
@@ -79,19 +79,13 @@ def test_only_a_run_whose_process_exited_here_counts() -> None:
             _owner("elsewhere", dead, host="another-host"),
         ]
     )
-
     assert exited_runs(store.ingestor, "gone") == [
         StrandedRun("mcp-dead", process_host(), dead)
     ]
 
-
-def test_retiring_deletes_only_while_the_marker_names_that_process() -> None:
-    dead = _gone_pid()
-    store = Store([_owner("cli-sync", dead)])
-
-    retire_exited_runs(store.ingestor, "gone")
-
-    assert store.writes == [
+    retire_store = Store([_owner("cli-sync", dead)])
+    retire_exited_runs(retire_store.ingestor, "gone")
+    assert retire_store.writes == [
         (
             cq.CYPHER_RETIRE_STRANDED_RUN,
             {
@@ -103,74 +97,56 @@ def test_retiring_deletes_only_while_the_marker_names_that_process() -> None:
         )
     ]
 
+    # Unreadable store and failed retire both fail softly.
+    broken = MagicMock()
+    broken.fetch_all.side_effect = RuntimeError("store down")
+    retire_exited_runs(broken, "gone")
+    broken.execute_write.assert_not_called()
 
-def test_an_unreadable_store_retires_nothing_and_does_not_raise() -> None:
-    ingestor = MagicMock()
-    ingestor.fetch_all.side_effect = RuntimeError("store down")
-
-    retire_exited_runs(ingestor, "gone")
-
-    ingestor.execute_write.assert_not_called()
-
-
-def test_a_failed_retire_does_not_raise() -> None:
-    store = Store([_owner("mcp-dead", _gone_pid())])
-    store.ingestor.execute_write.side_effect = RuntimeError("connection reset")
-
-    retire_exited_runs(store.ingestor, "gone")
+    fail_store = Store([_owner("mcp-dead", dead)])
+    fail_store.ingestor.execute_write.side_effect = RuntimeError("connection reset")
+    retire_exited_runs(fail_store.ingestor, "gone")
 
 
-def test_a_marker_that_names_no_process_is_never_exited() -> None:
-    # From before markers named their process: it may still be writing.
-    store = Store(
+def test_writing_runs_and_take_over_runs() -> None:
+    dead = _gone_pid()
+
+    # Legacy marker with no process info is treated as live, never exited.
+    legacy = Store(
         [{cs.KEY_RUN_ID: None, cs.KEY_OWNER_HOST: None, cs.KEY_OWNER_PID: None}]
     )
-
-    assert writing_runs(store.ingestor, "gone", own_run_id="prune-1") == WritingRuns(
+    assert writing_runs(legacy.ingestor, "gone", own_run_id="prune-1") == WritingRuns(
         live=True, exited=[]
     )
-    assert exited_runs(store.ingestor, "gone") == []
+    assert exited_runs(legacy.ingestor, "gone") == []
 
-
-def test_writing_runs_split_live_from_exited_and_skip_the_callers_own() -> None:
-    dead = _gone_pid()
-    store = Store(
+    # Mixed markers split live/exited and ignore caller's own run id.
+    mixed = Store(
         [
             _owner("prune-1", os.getpid()),
             _owner("mcp-dead", dead),
             _owner("elsewhere", dead, host="another-host"),
         ]
     )
-
-    assert writing_runs(store.ingestor, "gone", own_run_id="prune-1") == WritingRuns(
+    assert writing_runs(mixed.ingestor, "gone", own_run_id="prune-1") == WritingRuns(
         live=True, exited=[StrandedRun("mcp-dead", process_host(), dead)]
     )
 
-
-def test_writing_runs_with_only_its_own_marker_finds_no_writer() -> None:
-    store = Store([_owner("prune-1", os.getpid())])
-
-    assert writing_runs(store.ingestor, "gone", own_run_id="prune-1") == WritingRuns(
+    own_only = Store([_owner("prune-1", os.getpid())])
+    assert writing_runs(own_only.ingestor, "gone", own_run_id="prune-1") == WritingRuns(
         live=False, exited=[]
     )
 
-
-def test_cannot_tell_is_not_no() -> None:
-    ingestor = MagicMock()
-    ingestor.fetch_all.side_effect = RuntimeError("store down")
-
+    broken = MagicMock()
+    broken.fetch_all.side_effect = RuntimeError("store down")
     with pytest.raises(RuntimeError):
-        writing_runs(ingestor, "gone", own_run_id="prune-1")
+        writing_runs(broken, "gone", own_run_id="prune-1")
 
-
-def test_taking_over_marks_before_it_retires() -> None:
-    dead = _gone_pid()
-    store = Store([])
+    # take_over_runs marks before retiring, no-ops on empty, stops if mark fails.
+    take_store = Store([])
     run = StrandedRun("mcp-dead", process_host(), dead)
-
-    take_over_runs(store.ingestor, "gone", "prune-1", [run])
-
-    (mark, mark_params), (retire, retire_params) = store.writes
+    take_over_runs(take_store.ingestor, "gone", "prune-1", [run])
+    (mark, mark_params), (retire, retire_params) = take_store.writes
     assert mark == cq.CYPHER_MARK_RUN_INCOMPLETE
     assert mark_params[cs.KEY_RUN_ID] == "prune-1"
     assert mark_params[cs.KEY_WRITING] is True
@@ -178,21 +154,12 @@ def test_taking_over_marks_before_it_retires() -> None:
     assert retire == cq.CYPHER_RETIRE_STRANDED_RUN
     assert retire_params[cs.KEY_RUN_ID] == "mcp-dead"
 
+    empty_store = Store([])
+    take_over_runs(empty_store.ingestor, "gone", "prune-1", [])
+    assert empty_store.writes == []
 
-def test_nothing_to_take_over_writes_nothing() -> None:
-    store = Store([])
-
-    take_over_runs(store.ingestor, "gone", "prune-1", [])
-
-    assert store.writes == []
-
-
-def test_a_failed_mark_retires_nothing() -> None:
-    store = Store([])
-    store.ingestor.execute_write.side_effect = RuntimeError("connection reset")
-    runs = [StrandedRun("mcp-dead", process_host(), _gone_pid())]
-
+    fail_store = Store([])
+    fail_store.ingestor.execute_write.side_effect = RuntimeError("connection reset")
     with pytest.raises(RuntimeError):
-        take_over_runs(store.ingestor, "gone", "prune-1", runs)
-
-    assert store.ingestor.execute_write.call_count == 1
+        take_over_runs(fail_store.ingestor, "gone", "prune-1", [run])
+    assert fail_store.ingestor.execute_write.call_count == 1

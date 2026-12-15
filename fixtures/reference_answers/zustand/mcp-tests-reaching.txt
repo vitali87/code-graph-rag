@@ -1,0 +1,54 @@
+> tools/call tests_reaching {"qualified_name": "zustand.src.vanilla.shallow.shallow"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.shallow.test.Component",
+    "path": "tests/shallow.test.tsx",
+    "depth": 1,
+    "through": "zustand.src.vanilla.shallow.shallow"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.shallow.test.Component@24",
+    "path": "tests/shallow.test.tsx",
+    "depth": 1,
+    "through": "zustand.src.vanilla.shallow.shallow"
+  },
+  {
+    "label": "Module",
+    "qualified_name": "zustand.tests.vanilla.shallow.test",
+    "path": "tests/vanilla/shallow.test.tsx",
+    "depth": 1,
+    "through": "zustand.src.vanilla.shallow.shallow"
+  },
+  {
+    "label": "Module",
+    "qualified_name": "zustand.tests.shallow.test",
+    "path": "tests/shallow.test.tsx",
+    "depth": 2,
+    "through": "zustand.tests.shallow.test.Component"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.shallow.test.TestShallow",
+    "path": "tests/shallow.test.tsx",
+    "depth": 2,
+    "through": "zustand.src.react.shallow.useShallow"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.shallow.test.TestShallowWithState",
+    "path": "tests/shallow.test.tsx",
+    "depth": 2,
+    "through": "zustand.src.react.shallow.useShallow"
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.shallow.test.TestUseShallowSimple",
+    "path": "tests/shallow.test.tsx",
+    "depth": 2,
+    "through": "zustand.src.react.shallow.useShallow"
+  }
+]

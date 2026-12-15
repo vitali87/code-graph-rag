@@ -69,40 +69,27 @@ def _callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "method"),
-    [
+def test_a_type_assertion_receiver_binds_the_asserted_type(
+    graph: RecordedGraph,
+) -> None:
+    for caller, method in (
         ("assertCall", "Dog.Fetch"),
         ("pointerAssert", "Cat.Purr"),
         ("parenAssert", "Dog.Fetch"),
-    ],
-)
-def test_a_type_assertion_receiver_binds_the_asserted_type(
-    graph: RecordedGraph, caller: str, method: str
-) -> None:
-    assert _callees(graph, caller) == {method: "exact"}
+        ("plainCall", "Dog.Fetch"),
+        ("hoisted", "Dog.Fetch"),
+    ):
+        assert _callees(graph, caller) == {method: "exact"}, caller
 
 
-@pytest.mark.parametrize("caller", ["foreignAssert", "foreignPointerAssert"])
 def test_an_asserted_type_of_another_package_binds_that_packages_method(
-    graph: RecordedGraph, caller: str
+    graph: RecordedGraph,
 ) -> None:
-    # `other.Dog` is the imported package's Dog, not zoo's own `Dog`
-    # (Greptile, PR #2961).
     prefix = f"{graph.project}."
-    callees = {
-        dst.removeprefix(prefix): str(props.get("resolution"))
-        for src, rel, dst, props in graph.edges
-        if rel == "CALLS" and src == f"{prefix}zoo.zoo.{caller}"
-    }
-    assert callees == {"other.dog.Dog.Fetch": "exact"}
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize("caller", ["plainCall", "hoisted"])
-def test_a_typed_or_hoisted_receiver_still_binds(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert _callees(graph, caller) == {"Dog.Fetch": "exact"}
+    for caller in ("foreignAssert", "foreignPointerAssert"):
+        callees = {
+            dst.removeprefix(prefix): str(props.get("resolution"))
+            for src, rel, dst, props in graph.edges
+            if rel == "CALLS" and src == f"{prefix}zoo.zoo.{caller}"
+        }
+        assert callees == {"other.dog.Dog.Fetch": "exact"}, caller

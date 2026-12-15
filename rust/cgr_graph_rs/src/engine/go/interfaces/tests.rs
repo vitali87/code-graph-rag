@@ -1,6 +1,7 @@
 //! The method sets and the links between interface methods, case for case
-//! from the pure tests of `codebase_rag/tests/test_go_build_constraints.py`
-//! and `test_go_implicit_interfaces.py`, the long chains and cascades timed.
+//! from the pure tests `test_go_build_constraints.py` held until phase 3's
+//! step 11 moved them here, and from `test_go_implicit_interfaces.py`, the
+//! long chains and cascades timed.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -8,8 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    candidates, compatible, covering, definers, embedded_method_links, full_method_sets,
+    candidates, combined, compatible, covering, definers, embedded_method_links, full_method_sets,
     method_key, Alternatives, BuildSet, Decider, MethodSet, Ordered, Signature, TypeMethods,
+    Varying,
 };
 use crate::engine::go::builds::{all_of, any_of, header_constraint, name_constraint, negate, Expr};
 
@@ -461,5 +463,252 @@ fn a_cascade_of_gathered_declarations_is_joined_in_linear_work() {
             assert_eq!(found.len(), count - 1);
         }
         assert_eq!(joined.len(), count);
+    }
+}
+
+/// A reproducible stream for the random cases (splitmix64). Python's
+/// `random.Random(seed)` draws differently, so the hierarchies are drawn
+/// here by the same rules rather than copied.
+struct Draws(u64);
+
+impl Draws {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// `randint(0, n - 1)`.
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n as u64).unwrap()
+    }
+
+    /// `random() < p`.
+    fn chance(&mut self, p: f64) -> bool {
+        let unit = (self.next() >> 11) as f64 / (1_u64 << 53) as f64;
+        unit < p
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+
+    /// `sample(items, count)`: `count` of them, each once.
+    fn sample<T: Clone>(&mut self, items: &[T], count: usize) -> Vec<T> {
+        let mut left = items.to_vec();
+        (0..count)
+            .map(|_| {
+                let at = self.below(left.len());
+                left.swap_remove(at)
+            })
+            .collect()
+    }
+}
+
+type Embeds = Ordered<String, Option<Vec<Alternatives>>>;
+
+/// A hierarchy's own method sets, embeds and files' constraints.
+struct Hierarchy {
+    own: HashMap<String, MethodSet>,
+    embeds: Embeds,
+    files: HashMap<String, Expr>,
+}
+
+/// What a walk found for one interface.
+#[derive(Debug, PartialEq)]
+enum Found {
+    Sets(Vec<BuildSet>),
+    Unknown,
+    Varying,
+}
+
+/// The walk as it was before its memo (`_walk_without_memo` in the Python
+/// test it replaces): each embed walked again on every path.
+fn walk_without_memo(
+    interface: &str,
+    hierarchy: &Hierarchy,
+    seen: &HashSet<String>,
+    decider: &mut Decider,
+) -> Result<Option<Vec<BuildSet>>, Varying> {
+    let Some(Some(written)) = hierarchy.embeds.get(&interface.to_owned()) else {
+        return Ok(None);
+    };
+    let mut sets = vec![BuildSet {
+        methods: hierarchy.own.get(interface).cloned().unwrap_or_default(),
+        builds: hierarchy.files[interface].clone(),
+    }];
+    let mut below = seen.clone();
+    below.insert(interface.to_owned());
+    let mut resolved = true;
+    for alternatives in written {
+        let mut options = Vec::new();
+        let mut known = true;
+        for (base, builds) in alternatives {
+            if below.contains(base) {
+                continue;
+            }
+            match walk_without_memo(base, hierarchy, &below, decider)? {
+                None => known = false,
+                Some(inherited) => options.extend(inherited.into_iter().map(|found| BuildSet {
+                    methods: found.methods,
+                    builds: all_of([found.builds, builds.clone()]),
+                })),
+            }
+        }
+        if !known {
+            resolved = false;
+        } else if !options.is_empty() {
+            sets = combined(&sets, &options, decider)?;
+        }
+    }
+    Ok(resolved.then_some(sets))
+}
+
+/// Every interface's sets with the memo and without it agree, unknown and
+/// varying ones included.
+fn assert_memo_agrees(hierarchy: &Hierarchy, case: &str) {
+    let own = |qn: &str| hierarchy.own.get(qn).cloned().unwrap_or_default();
+    let full = full_method_sets(
+        &own,
+        &hierarchy.embeds,
+        &hierarchy.files,
+        &mut Decider::default(),
+    );
+    let mut reference = Decider::default();
+    for interface in hierarchy.embeds.keys() {
+        let expected =
+            match walk_without_memo(interface, hierarchy, &HashSet::new(), &mut reference) {
+                Err(Varying) => Found::Varying,
+                Ok(None) => Found::Unknown,
+                Ok(Some(sets)) => Found::Sets(sets),
+            };
+        let found = if full.varying.contains(interface) {
+            Found::Varying
+        } else {
+            match &full.sets[interface] {
+                None => Found::Unknown,
+                Some(sets) => Found::Sets(sets.as_ref().clone()),
+            }
+        };
+        assert_eq!(found, expected, "{case}: {interface}");
+    }
+}
+
+fn drawn_constraints() -> Vec<Expr> {
+    vec![
+        Expr::always(),
+        name_constraint("x_linux.go"),
+        name_constraint("x_windows.go"),
+        header_constraint("//go:build !linux\n", false),
+    ]
+}
+
+/// `_random_hierarchy(seed)`: nine interfaces, each a method of its own,
+/// its file under a drawn constraint, and up to three embeds of earlier
+/// ones with one or two meanings each, one in ten unresolved.
+fn random_hierarchy(seed: u64) -> Hierarchy {
+    let mut draws = Draws(seed);
+    let constraints = drawn_constraints();
+    let names: Vec<String> = (0..9).map(|k| format!("I{k}")).collect();
+    let mut hierarchy = Hierarchy {
+        own: HashMap::new(),
+        embeds: Ordered::default(),
+        files: HashMap::new(),
+    };
+    for (index, name) in names.iter().enumerate() {
+        let result = *draws.pick(&["int", "string"]);
+        let method = format!("M{}", draws.below(6));
+        hierarchy.own.insert(
+            name.clone(),
+            vec![(
+                method_key(&method, "p"),
+                vec![Arc::new(signature(&[], &[result], &[]))],
+            )],
+        );
+        hierarchy
+            .files
+            .insert(name.clone(), draws.pick(&constraints).clone());
+        if index > 0 && draws.chance(0.1) {
+            hierarchy.embeds.set(name.clone(), None);
+            continue;
+        }
+        let lower = &names[..index];
+        let count = if lower.is_empty() {
+            0
+        } else {
+            draws.below(lower.len().min(3) + 1)
+        };
+        let embeds = (0..count)
+            .map(|_| {
+                let meanings = 1 + draws.below(lower.len().min(2));
+                draws
+                    .sample(lower, meanings)
+                    .into_iter()
+                    .map(|base| (base, draws.pick(&constraints).clone()))
+                    .collect()
+            })
+            .collect();
+        hierarchy.embeds.set(name.clone(), Some(embeds));
+    }
+    hierarchy
+}
+
+#[test]
+fn the_memo_gives_what_the_walk_without_it_gives() {
+    // The same method sets, unknown ones and varying ones, interface by
+    // interface, on small hierarchies with per-build embeds and files.
+    for seed in 0..40 {
+        assert_memo_agrees(&random_hierarchy(seed), &format!("seed {seed}"));
+    }
+}
+
+/// `_random_chain(seed, links)`: I0 embeds I1, and so on, each link's
+/// embed under a drawn constraint (one meaning, so the walk without a memo
+/// stays linear), each file under one, a method of its own now and then.
+fn random_chain(seed: u64, links: usize) -> Hierarchy {
+    let mut draws = Draws(seed);
+    let constraints = drawn_constraints();
+    let constraints = [
+        constraints[0].clone(),
+        constraints[1].clone(),
+        constraints[3].clone(),
+    ];
+    let mut hierarchy = Hierarchy {
+        own: HashMap::new(),
+        embeds: Ordered::default(),
+        files: HashMap::new(),
+    };
+    for k in 0..links {
+        let name = format!("I{k}");
+        let own = if draws.chance(0.3) {
+            one(&format!("M{k}"))
+        } else {
+            Vec::new()
+        };
+        hierarchy.own.insert(name.clone(), own);
+        hierarchy
+            .files
+            .insert(name.clone(), draws.pick(&constraints).clone());
+        let embeds = if k == links - 1 {
+            Vec::new()
+        } else {
+            vec![vec![(
+                format!("I{}", k + 1),
+                draws.pick(&constraints).clone(),
+            )]]
+        };
+        hierarchy.embeds.set(name, Some(embeds));
+    }
+    hierarchy
+}
+
+#[test]
+fn the_memo_gives_what_the_walk_without_it_gives_on_a_chain() {
+    // Long enough to need many steps, short enough for the reference's own
+    // recursion.
+    for seed in 0..10 {
+        assert_memo_agrees(&random_chain(seed, 150), &format!("seed {seed}"));
     }
 }
