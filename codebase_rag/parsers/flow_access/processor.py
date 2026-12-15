@@ -2158,12 +2158,11 @@ class FlowProcessor:
         if sink is None or sink.direction == IODirection.READ:
             return False
         arguments = node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-        arg_nodes = self._named_no_comments(arguments) if arguments is not None else []
-        handle_text = (
-            safe_decode_text(arg_nodes[sink.handle_arg])
-            if sink.handle_arg < len(arg_nodes)
-            else None
-        )
+        handle_text: str | None = None
+        if arguments is not None:
+            arg_nodes = self._named_no_comments(arguments)
+            if 0 <= sink.handle_arg < len(arg_nodes):
+                handle_text = safe_decode_text(arg_nodes[sink.handle_arg])
         targets = _arg_handle_targets(handle_text, handles)
         for index, (_via, taint) in enumerate(args):
             is_payload = (
