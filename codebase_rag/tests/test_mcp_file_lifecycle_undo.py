@@ -22,11 +22,6 @@ from codebase_rag.utils.path_utils import derive_project_name
 pytestmark = [pytest.mark.anyio]
 
 
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
 @pytest.fixture(autouse=True)
 def _isolated_sqlite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")

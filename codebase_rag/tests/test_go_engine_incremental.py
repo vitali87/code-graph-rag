@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import engine_frame, go_engine, graph_updater, index_engine
+from codebase_rag import engine_frame, go_engine, graph_updater
 from codebase_rag.canonical_graph import canonical, difference
 from codebase_rag.capture import ALL_ENABLED, CaptureSelection
 from codebase_rag.config import settings
@@ -328,11 +328,6 @@ SYNC_CORNERS: dict[str, Corner] = {
 def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     # The names decide on these; the type checker's own case follows.
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-
-
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
 
 
 def _write(repo: Path, files: Mapping[str, str | None]) -> None:
