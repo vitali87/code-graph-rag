@@ -57,13 +57,15 @@ def c3_linearize(
     max_depth: int | None = None,
 ) -> list[str] | None:
     """Python C3 linearisation; returns None on cycles, depth limit, or inconsistent bases."""
-    memo: dict[str, list[str] | None] = {}
+    memo: dict[tuple[str, int], list[str]] = {}
 
     def linearise(cls: str, active: frozenset[str]) -> list[str] | None:
-        if cls in memo:
-            return memo[cls]
         if cls in active or (max_depth is not None and len(active) > max_depth):
             return None
+        # A shorter path to a shared base must not hide a depth violation.
+        key = (cls, len(active) if max_depth is not None else 0)
+        if key in memo:
+            return memo[key]
         bases = bases_of(cls)
         sequences: list[list[str]] = []
         for base in bases:
@@ -72,7 +74,7 @@ def c3_linearize(
             sequences.append(list(base_order))
         sequences.append(bases)
         if (order := _c3_merge(cls, sequences)) is not None:
-            memo[cls] = order
+            memo[key] = order
         return order
 
     return linearise(class_qn, frozenset())
