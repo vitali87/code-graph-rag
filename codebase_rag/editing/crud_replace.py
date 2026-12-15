@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
 
 from .. import constants as cs
 from .. import graph_query
-from ..graph_query import QueryFn
-from ..parser_loader import load_parsers
-from .contract import Expectation, Reingest
+from .contract import Expectation
 from .crud_shared import (
     EDITABLE_LABELS,
     CrudEnforcementContext,
     ReplaceImportContext,
+    _CrudOpBase,
     defined_names_in_snippet,
     detect_newline,
     enforce_crud,
@@ -28,24 +26,10 @@ from .crud_shared import (
 from .crud_types import CrudRefused, ReplaceSymbolReport
 from .extract_transaction import _commit
 from .patcher import Patcher, SpanEdit
-from .transaction import EditTransaction
 
 
-class SymbolReplacer:
+class SymbolReplacer(_CrudOpBase):
     """Replace an existing symbol definition by qualified name in one transaction."""
-
-    def __init__(
-        self,
-        repo_root: Path,
-        fetch_all: QueryFn,
-        project_name: str,
-        reingest: Reingest | None = None,
-    ) -> None:
-        self.repo_root = repo_root.resolve()
-        self.fetch_all = fetch_all
-        self.project = project_name
-        self.reingest = reingest
-        self._parsers = dict(load_parsers()[0])
 
     @staticmethod
     def _apply_replace_import_edits(
@@ -195,11 +179,7 @@ class SymbolReplacer:
         self, qn: str, source: str, imports: Sequence[str] = ()
     ) -> ReplaceSymbolReport:
         path, patcher, _span, _orig_end, _delta = self._plan(qn, source, imports)
-        tx = EditTransaction(self.repo_root)
-        results = patcher.stage_into(tx)
-        broken = [k for k, r in results.items() if r.parses is False]
-        diff = tx.diff()
-        tx.rollback()
+        diff, _files, broken = self._preview_patcher(patcher)
         if broken:
             return ReplaceSymbolReport(
                 qualified_name=qn,

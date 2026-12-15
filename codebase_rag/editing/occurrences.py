@@ -63,6 +63,7 @@ from .import_paths import (
     unique_match,
 )
 from .patcher import PatcherError, _identifier_at, line_col_to_byte
+from .sites import node_text as _text
 
 _WORD = rb"(?<![\w])%s(?![\w])"
 _CALL_OPEN = re.compile(rb"\s*" + re.escape(cs.CHAR_PAREN_OPEN.encode()))
@@ -1515,10 +1516,6 @@ def _last_name(node: Node) -> str:
     for separator in (*cs.RENAME_MEMBER_ACCESS, cs.SEPARATOR_DOUBLE_COLON):
         text = text.rpartition(separator)[2]
     return text.strip()
-
-
-def _text(node: Node) -> str:
-    return (node.text or b"").decode(cs.ENCODING_UTF8, errors="replace")
 
 
 def _within(node: Node, marker: str) -> bool:

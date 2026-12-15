@@ -32,6 +32,10 @@ if TYPE_CHECKING:
     # an older typer passes click's own Context at runtime (#1409).
     from typer._click import Context as _GroupContext
 
+    from .graph_query import QueryFn
+    from .graph_updater import GraphUpdater
+    from .watch import WriteMarker
+
 from . import _cli_env  # noqa: F401  (must run before settings load)
 from . import cli_help as ch
 from . import constants as cs
@@ -2425,6 +2429,88 @@ def _mark_edit_partial(marker: "WriteMarker", project_name: str) -> str | None:
     return None
 
 
+@contextmanager
+def _cli_edit_session(
+    project: str | None,
+    repo_path: Path,
+    *,
+    wrong_root_msg: str | None = cs.EDIT_CLI_WRONG_ROOT,
+    guarded: bool = True,
+) -> Generator[tuple[Path, str, "QueryFn", EditReingest, "WriteMarker | None"]]:
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+    from .graph_updater import GraphUpdater
+
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    resolved = repo_path.resolve()
+    with ingestor:
+        if (
+            wrong_root_msg is not None
+            and source_root_for(fetch_all, name, repo_path) is None
+        ):
+            typer.echo(wrong_root_msg.format(project=name, root=resolved), err=True)
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=resolved,
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        if not guarded:
+            yield resolved, name, fetch_all, updater.reingest, None
+            return
+        with _guarded_edit_reingest(ingestor, updater, name, resolved) as (
+            reingest,
+            marker,
+        ):
+            yield resolved, name, fetch_all, reingest, marker
+
+
+def _emit_edit_payload(
+    payload: dict[str, object],
+    *,
+    applied: bool,
+    dry_run: bool,
+    marker_error: str | None = None,
+    rollback_failed: bool = False,
+    message: str = "",
+) -> None:
+    typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT, sort_keys=True))
+    if marker_error is not None:
+        typer.echo(marker_error, err=True)
+        raise typer.Exit(code=1)
+    if rollback_failed:
+        typer.echo(message, err=True)
+        raise typer.Exit(code=1)
+    if not applied and not dry_run:
+        raise typer.Exit(code=1)
+
+
+def _emit_edit_report(
+    report: (
+        ExtractReport
+        | InlineReport
+        | AddSymbolReport
+        | ReplaceSymbolReport
+        | DeleteSymbolReport
+    ),
+    dry_run: bool,
+    marker_error: str | None = None,
+) -> None:
+    payload: dict[str, object] = dict(report._asdict())
+    payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
+    _emit_edit_payload(
+        payload,
+        applied=report.applied,
+        dry_run=dry_run,
+        marker_error=marker_error,
+        rollback_failed=getattr(report, "rollback_failed", False),
+        message=report.message,
+    )
+
+
 @app.command(
     name=ch.CLICommandName.RENAME.value,
     help=ch.CMD_RENAME,
@@ -2456,59 +2542,48 @@ def rename_command(
     ),
 ) -> None:
     from .editing.rename import RenameRefused, rename, sites_for
-    from .graph_cli import _project_and_fetch
 
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
-        )
-        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
-            reingest,
-            marker,
-        ):
-            try:
-                report = rename(
-                    repo_path.resolve(),
-                    fetch_all,
-                    name,
-                    qualified_name,
-                    new_name,
-                    allow_heuristic=allow_heuristic,
-                    dry_run=dry_run,
-                    reingest=reingest,
-                    heuristic_opt_in=cs.RENAME_CLI_ALLOW_HEURISTIC,
-                    allow_external_override=allow_external_override,
-                    external_override_opt_in=cs.RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE,
-                )
-            except RenameRefused as refused:
-                typer.echo(str(refused), err=True)
-                for site in sites_for([*refused.ambiguous, *refused.unplanned]):
-                    typer.echo(f"  {site}", err=True)
-                for entry in refused.unlocatable:
-                    typer.echo(f"  {entry}", err=True)
-                raise typer.Exit(code=1) from refused
-            marker_error = (
-                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+    with _cli_edit_session(project, repo_path, wrong_root_msg=None) as (
+        resolved,
+        name,
+        fetch_all,
+        reingest,
+        marker,
+    ):
+        try:
+            report = rename(
+                resolved,
+                fetch_all,
+                name,
+                qualified_name,
+                new_name,
+                allow_heuristic=allow_heuristic,
+                dry_run=dry_run,
+                reingest=reingest,
+                heuristic_opt_in=cs.RENAME_CLI_ALLOW_HEURISTIC,
+                allow_external_override=allow_external_override,
+                external_override_opt_in=cs.RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE,
             )
-    payload = dict(report._asdict())
+        except RenameRefused as refused:
+            typer.echo(str(refused), err=True)
+            for site in sites_for([*refused.ambiguous, *refused.unplanned]):
+                typer.echo(f"  {site}", err=True)
+            for entry in refused.unlocatable:
+                typer.echo(f"  {entry}", err=True)
+            raise typer.Exit(code=1) from refused
+        marker_error = (
+            _mark_edit_partial(marker, name)
+            if report.graph_incomplete and marker is not None
+            else None
+        )
+    payload: dict[str, object] = dict(report._asdict())
     payload[cs.KEY_SITES] = sites_for(report.sites)
     payload[cs.KEY_AMBIGUOUS] = sites_for(report.ambiguous)
     payload[cs.KEY_UNPLANNED] = sites_for(report.unplanned)
     payload["verdict"] = report.verdict._asdict() if report.verdict else None
-    typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT, sort_keys=True))
-    if marker_error is not None:
-        typer.echo(marker_error, err=True)
-        raise typer.Exit(code=1)
-    if not report.applied and not dry_run:
-        raise typer.Exit(code=1)
+    _emit_edit_payload(
+        payload, applied=report.applied, dry_run=dry_run, marker_error=marker_error
+    )
 
 
 @app.command(
@@ -2535,73 +2610,28 @@ def move_command(
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_MOVE_DRY_RUN),
 ) -> None:
     from .editing.move import MoveRefused, move
-    from .graph_cli import _project_and_fetch
-    from .graph_query import source_root_for
 
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        # An explicit --project may name a graph indexed from another
-        # checkout; its repo-relative paths must not be edited under this one.
-        if source_root_for(fetch_all, name, repo_path) is None:
-            typer.echo(
-                cs.MOVE_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
-                err=True,
-            )
-            raise typer.Exit(code=1)
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
-        )
+    with _cli_edit_session(
+        project, repo_path, wrong_root_msg=cs.MOVE_CLI_WRONG_ROOT, guarded=False
+    ) as (resolved, name, fetch_all, reingest, _marker):
         try:
             report = move(
-                repo_path.resolve(),
+                resolved,
                 fetch_all,
                 name,
                 qualified_name,
                 target_module,
                 keep_alias=keep_alias,
                 dry_run=dry_run,
-                reingest=updater.reingest,
+                reingest=reingest,
             )
         except MoveRefused as refused:
             typer.echo(str(refused), err=True)
             raise typer.Exit(code=1) from refused
-    payload = dict(report._asdict())
+    payload: dict[str, object] = dict(report._asdict())
     if report.verdict is not None:
         payload[cs.KEY_VERDICT] = report.verdict._asdict()
-    typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT, sort_keys=True))
-    if not report.applied and not dry_run:
-        raise typer.Exit(code=1)
-
-
-def _emit_edit_report(
-    report: (
-        ExtractReport
-        | InlineReport
-        | AddSymbolReport
-        | ReplaceSymbolReport
-        | DeleteSymbolReport
-    ),
-    dry_run: bool,
-    marker_error: str | None = None,
-) -> None:
-    payload = dict(report._asdict())
-    payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
-    typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT, sort_keys=True))
-    if marker_error is not None:
-        typer.echo(marker_error, err=True)
-        raise typer.Exit(code=1)
-    if getattr(report, "rollback_failed", False):
-        typer.echo(report.message, err=True)
-        raise typer.Exit(code=1)
-    if not report.applied and not dry_run:
-        raise typer.Exit(code=1)
+    _emit_edit_payload(payload, applied=report.applied, dry_run=dry_run)
 
 
 @app.command(
@@ -2627,50 +2657,33 @@ def extract_command(
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
 ) -> None:
     from .editing.extract import ExtractRefused, extract
-    from .graph_cli import _project_and_fetch
-    from .graph_query import source_root_for
 
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        # As for `move`: an explicit --project may name a graph indexed from
-        # another checkout, whose paths must not be edited under this one.
-        if source_root_for(fetch_all, name, repo_path) is None:
-            typer.echo(
-                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
-                err=True,
+    with _cli_edit_session(project, repo_path) as (
+        resolved,
+        name,
+        fetch_all,
+        reingest,
+        marker,
+    ):
+        try:
+            report = extract(
+                resolved,
+                fetch_all,
+                name,
+                qualified_name,
+                (start_line, end_line),
+                new_name,
+                dry_run=dry_run,
+                reingest=reingest,
             )
-            raise typer.Exit(code=1)
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
+        except ExtractRefused as refused:
+            typer.echo(str(refused), err=True)
+            raise typer.Exit(code=1) from refused
+        marker_error = (
+            _mark_edit_partial(marker, name)
+            if report.graph_incomplete and marker is not None
+            else None
         )
-        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
-            reingest,
-            marker,
-        ):
-            try:
-                report = extract(
-                    repo_path.resolve(),
-                    fetch_all,
-                    name,
-                    qualified_name,
-                    (start_line, end_line),
-                    new_name,
-                    dry_run=dry_run,
-                    reingest=reingest,
-                )
-            except ExtractRefused as refused:
-                typer.echo(str(refused), err=True)
-                raise typer.Exit(code=1) from refused
-            marker_error = (
-                _mark_edit_partial(marker, name) if report.graph_incomplete else None
-            )
     _emit_edit_report(report, dry_run, marker_error)
 
 
@@ -2694,48 +2707,31 @@ def inline_command(
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
 ) -> None:
     from .editing.extract import InlineRefused, inline
-    from .graph_cli import _project_and_fetch
-    from .graph_query import source_root_for
 
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        # As for `move`: an explicit --project may name a graph indexed from
-        # another checkout, whose paths must not be edited under this one.
-        if source_root_for(fetch_all, name, repo_path) is None:
-            typer.echo(
-                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
-                err=True,
+    with _cli_edit_session(project, repo_path) as (
+        resolved,
+        name,
+        fetch_all,
+        reingest,
+        marker,
+    ):
+        try:
+            report = inline(
+                resolved,
+                fetch_all,
+                name,
+                qualified_name,
+                dry_run=dry_run,
+                reingest=reingest,
             )
-            raise typer.Exit(code=1)
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
+        except InlineRefused as refused:
+            typer.echo(str(refused), err=True)
+            raise typer.Exit(code=1) from refused
+        marker_error = (
+            _mark_edit_partial(marker, name)
+            if report.graph_incomplete and marker is not None
+            else None
         )
-        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
-            reingest,
-            marker,
-        ):
-            try:
-                report = inline(
-                    repo_path.resolve(),
-                    fetch_all,
-                    name,
-                    qualified_name,
-                    dry_run=dry_run,
-                    reingest=reingest,
-                )
-            except InlineRefused as refused:
-                typer.echo(str(refused), err=True)
-                raise typer.Exit(code=1) from refused
-            marker_error = (
-                _mark_edit_partial(marker, name) if report.graph_incomplete else None
-            )
     _emit_edit_report(report, dry_run, marker_error)
 
 
@@ -2790,50 +2786,35 @@ def add_symbol_command(
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
 ) -> None:
     from .editing.crud import CrudRefused, add_symbol
-    from .graph_cli import _project_and_fetch
-    from .graph_query import source_root_for
 
     code = _read_crud_source(source, source_file)
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        if source_root_for(fetch_all, name, repo_path) is None:
-            typer.echo(
-                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
-                err=True,
+    with _cli_edit_session(project, repo_path) as (
+        resolved,
+        name,
+        fetch_all,
+        reingest,
+        marker,
+    ):
+        try:
+            report = add_symbol(
+                resolved,
+                fetch_all,
+                name,
+                target,
+                code,
+                imports=imports,
+                allow_duplicates=allow_duplicates,
+                dry_run=dry_run,
+                reingest=reingest,
             )
-            raise typer.Exit(code=1)
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
+        except CrudRefused as refused:
+            typer.echo(str(refused), err=True)
+            raise typer.Exit(code=1) from refused
+        marker_error = (
+            _mark_edit_partial(marker, name)
+            if report.graph_incomplete and marker is not None
+            else None
         )
-        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
-            reingest,
-            marker,
-        ):
-            try:
-                report = add_symbol(
-                    repo_path.resolve(),
-                    fetch_all,
-                    name,
-                    target,
-                    code,
-                    imports=imports,
-                    allow_duplicates=allow_duplicates,
-                    dry_run=dry_run,
-                    reingest=reingest,
-                )
-            except CrudRefused as refused:
-                typer.echo(str(refused), err=True)
-                raise typer.Exit(code=1) from refused
-            marker_error = (
-                _mark_edit_partial(marker, name) if report.graph_incomplete else None
-            )
     _emit_edit_report(report, dry_run, marker_error)
 
 
@@ -2869,50 +2850,35 @@ def replace_symbol_command(
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
 ) -> None:
     from .editing.crud import CrudRefused, replace_symbol
-    from .graph_cli import _project_and_fetch
-    from .graph_query import source_root_for
 
     code = _read_crud_source(source, source_file)
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        if source_root_for(fetch_all, name, repo_path) is None:
-            typer.echo(
-                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
-                err=True,
+    with _cli_edit_session(project, repo_path) as (
+        resolved,
+        name,
+        fetch_all,
+        reingest,
+        marker,
+    ):
+        try:
+            report = replace_symbol(
+                resolved,
+                fetch_all,
+                name,
+                qualified_name,
+                code,
+                imports=imports,
+                strict=strict,
+                dry_run=dry_run,
+                reingest=reingest,
             )
-            raise typer.Exit(code=1)
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
+        except CrudRefused as refused:
+            typer.echo(str(refused), err=True)
+            raise typer.Exit(code=1) from refused
+        marker_error = (
+            _mark_edit_partial(marker, name)
+            if report.graph_incomplete and marker is not None
+            else None
         )
-        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
-            reingest,
-            marker,
-        ):
-            try:
-                report = replace_symbol(
-                    repo_path.resolve(),
-                    fetch_all,
-                    name,
-                    qualified_name,
-                    code,
-                    imports=imports,
-                    strict=strict,
-                    dry_run=dry_run,
-                    reingest=reingest,
-                )
-            except CrudRefused as refused:
-                typer.echo(str(refused), err=True)
-                raise typer.Exit(code=1) from refused
-            marker_error = (
-                _mark_edit_partial(marker, name) if report.graph_incomplete else None
-            )
     _emit_edit_report(report, dry_run, marker_error)
 
 
@@ -2937,58 +2903,43 @@ def delete_symbol_command(
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
 ) -> None:
     from .editing.crud import CrudRefused, delete_symbol
-    from .graph_cli import _project_and_fetch
-    from .graph_query import source_root_for
 
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        if source_root_for(fetch_all, name, repo_path) is None:
+    with _cli_edit_session(project, repo_path) as (
+        resolved,
+        name,
+        fetch_all,
+        reingest,
+        marker,
+    ):
+        try:
+            report = delete_symbol(
+                resolved,
+                fetch_all,
+                name,
+                qualified_name,
+                force=force,
+                dry_run=dry_run,
+                reingest=reingest,
+            )
+        except CrudRefused as refused:
+            error_body = (
+                {
+                    cs.DICT_KEY_ERROR: str(refused),
+                    cs.KEY_USAGES: list(refused.usages),
+                }
+                if refused.usages
+                else {cs.DICT_KEY_ERROR: str(refused)}
+            )
             typer.echo(
-                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
-                err=True,
+                json.dumps(error_body, indent=cs.MCP_JSON_INDENT, sort_keys=True)
             )
-            raise typer.Exit(code=1)
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
+            typer.echo(str(refused), err=True)
+            raise typer.Exit(code=1) from refused
+        marker_error = (
+            _mark_edit_partial(marker, name)
+            if report.graph_incomplete and marker is not None
+            else None
         )
-        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
-            reingest,
-            marker,
-        ):
-            try:
-                report = delete_symbol(
-                    repo_path.resolve(),
-                    fetch_all,
-                    name,
-                    qualified_name,
-                    force=force,
-                    dry_run=dry_run,
-                    reingest=reingest,
-                )
-            except CrudRefused as refused:
-                error_body = (
-                    {
-                        cs.DICT_KEY_ERROR: str(refused),
-                        cs.KEY_USAGES: list(refused.usages),
-                    }
-                    if refused.usages
-                    else {cs.DICT_KEY_ERROR: str(refused)}
-                )
-                typer.echo(
-                    json.dumps(error_body, indent=cs.MCP_JSON_INDENT, sort_keys=True)
-                )
-                typer.echo(str(refused), err=True)
-                raise typer.Exit(code=1) from refused
-            marker_error = (
-                _mark_edit_partial(marker, name) if report.graph_incomplete else None
-            )
     _emit_edit_report(report, dry_run, marker_error)
 
 
@@ -3027,67 +2978,44 @@ def change_signature_command(
         sites_for,
         unmapped_for,
     )
-    from .graph_cli import _project_and_fetch
-    from .graph_query import source_root_for
 
     try:
         parsed = parse_mapping(mapping or [])
     except SignatureRefused as refused:
         typer.echo(str(refused), err=True)
         raise typer.Exit(code=1) from refused
-    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
-    with ingestor:
-        # An explicit --project may name a graph indexed from another
-        # checkout; its repo-relative paths must not be edited under this
-        # one. The MCP handler refuses the same mismatch.
-        if source_root_for(fetch_all, name, repo_path) is None:
-            typer.echo(
-                f"Project {name} was not indexed from {repo_path.resolve()}; pass the --repo-path it was indexed from",
-                err=True,
+    with _cli_edit_session(
+        project,
+        repo_path,
+        wrong_root_msg="Project {project} was not indexed from {root}; pass the --repo-path it was indexed from",
+    ) as (resolved, name, fetch_all, reingest, marker):
+        try:
+            report = change_signature(
+                resolved,
+                fetch_all,
+                name,
+                qualified_name,
+                new_params,
+                parsed,
+                allow_heuristic=allow_heuristic,
+                dry_run=dry_run,
+                reingest=reingest,
             )
-            raise typer.Exit(code=1)
-        parsers, queries = load_parsers()
-        from .graph_updater import GraphUpdater
-
-        updater = GraphUpdater(
-            ingestor=ingestor,
-            repo_path=repo_path.resolve(),
-            parsers=parsers,
-            queries=queries,
-            project_name=name,
+        except SignatureRefused as refused:
+            typer.echo(str(refused), err=True)
+            raise typer.Exit(code=1) from refused
+        marker_error = (
+            _mark_edit_partial(marker, name)
+            if report.graph_incomplete and marker is not None
+            else None
         )
-        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
-            reingest,
-            marker,
-        ):
-            try:
-                report = change_signature(
-                    repo_path.resolve(),
-                    fetch_all,
-                    name,
-                    qualified_name,
-                    new_params,
-                    parsed,
-                    allow_heuristic=allow_heuristic,
-                    dry_run=dry_run,
-                    reingest=reingest,
-                )
-            except SignatureRefused as refused:
-                typer.echo(str(refused), err=True)
-                raise typer.Exit(code=1) from refused
-            marker_error = (
-                _mark_edit_partial(marker, name) if report.graph_incomplete else None
-            )
-    payload = dict(report._asdict())
+    payload: dict[str, object] = dict(report._asdict())
     payload[cs.KEY_SITES] = sites_for(report.sites)
     payload[cs.KEY_UNMAPPED] = unmapped_for(report.unmapped)
     payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
-    typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT, sort_keys=True))
-    if marker_error is not None:
-        typer.echo(marker_error, err=True)
-        raise typer.Exit(code=1)
-    if not report.applied and not dry_run:
-        raise typer.Exit(code=1)
+    _emit_edit_payload(
+        payload, applied=report.applied, dry_run=dry_run, marker_error=marker_error
+    )
 
 
 @app.command(

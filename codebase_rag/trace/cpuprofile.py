@@ -20,48 +20,31 @@ import json
 import posixpath
 import re
 from collections import Counter
-from dataclasses import dataclass
 from os.path import normcase
 from pathlib import Path
-from typing import cast
 from urllib.parse import unquote, urlparse
 
 from loguru import logger
 
 from .. import constants as cs
 from .records import (
-    CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
     read_bounded_trace_text,
-    write_trace_file,
+    write_edge_trace,
 )
 from .sourcemap import SourceMapIndex, SourceMapOutcome
 
 
-@dataclass(frozen=True, slots=True)
-class _ProfileFrame:
-    path: str
-    qualname: str
-    line: int
-
-
 def _aggregate_project_edges(
-    frames: dict[int, _ProfileFrame | None],
+    frames: dict[int, FramePoint | None],
     children: dict[int, list[int]],
     subtree: dict[int, int],
     roots: list[int],
-) -> dict[tuple[_ProfileFrame, _ProfileFrame], int]:
-    """Weighted caller/callee pairs between project frames.
-
-    Walks the forest keeping each node's nearest project ancestor, so
-    runtime-internal frames between two project frames are seen through;
-    each project node contributes its subtree's sample weight to the edge
-    from that ancestor.
-    """
-    edges: dict[tuple[_ProfileFrame, _ProfileFrame], int] = {}
-    stack: list[tuple[int, _ProfileFrame | None]] = [(root, None) for root in roots]
+) -> dict[tuple[FramePoint, FramePoint], int]:
+    """Weighted caller/callee pairs between project frames, seeing through non-project glue."""
+    edges: dict[tuple[FramePoint, FramePoint], int] = {}
+    stack: list[tuple[int, FramePoint | None]] = [(root, None) for root in roots]
     while stack:
         node_id, ancestor = stack.pop()
         frame = frames[node_id]
@@ -78,35 +61,24 @@ _DRIVE_LETTER = re.compile(r"^/[A-Za-z]:/")
 
 
 def _url_to_path(url: str) -> str:
-    """A ``file://`` URL as a native filesystem path.
-
-    Windows URLs carry the drive letter after the root slash
-    (``file:///C:/repo``); stripping that slash and normalising separators
-    keeps project frames matchable against the repo prefix on any platform.
-    """
-    # V8 URLs (and Path.as_uri) percent-encode spaces and other characters;
-    # decode so the path matches the real repo prefix.
+    """Convert a ``file://`` URL to a POSIX path (stripping leading slash before Windows drives)."""
     parsed = urlparse(url)
     path = unquote(parsed.path)
     if parsed.netloc and parsed.netloc.lower() != "localhost":
         path = f"//{parsed.netloc}{path}"
     elif _DRIVE_LETTER.match(path):
         path = path[1:]
-    # Normalise to POSIX separators so a Windows drive path (`C:\repo\main.js`)
-    # matches the POSIX `root_prefix`; the graph stores POSIX paths too.
     return Path(path).as_posix()
 
 
-def _is_index(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+def _as_index(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
 
 
 def _is_lexically_in_root(path: str, root_prefix: str) -> bool:
-    """Whether ``path`` stays lexically inside ``root_prefix`` with no escape.
-
-    Also rejects UNC paths when ``root_prefix`` is local (and vice versa) so
-    non-localhost ``file://`` URLs never reach filesystem or SMB calls.
-    """
+    """Whether ``path`` stays lexically inside ``root_prefix`` (rejecting mismatched UNC hosts)."""
     if not path or "\x00" in path:
         return False
     is_unc = path.startswith(cs.TRACE_UNC_PREFIX)
@@ -123,40 +95,30 @@ def _is_lexically_in_root(path: str, root_prefix: str) -> bool:
 
 
 def _project_frame(
-    call_frame: dict[str, object],
+    call_frame: dict[object, object],
     root_prefix: str,
     source_maps: SourceMapIndex,
     stats: Counter[SourceMapOutcome],
-) -> _ProfileFrame | None:
+) -> FramePoint | None:
     url = call_frame.get("url")
     if not isinstance(url, str) or not url.startswith("file://"):
         return None
     generated_path = _url_to_path(url)
-    # Gate out-of-root, UNC-host, and excluded-dir URLs BEFORE any source-map
-    # lookup so untrusted profile URLs cannot trigger out-of-root file reads
-    # or Windows SMB/NTLM coercion.
+    # Gate out-of-root, UNC-host, and excluded-dir URLs before any source-map lookup.
     if not _is_lexically_in_root(generated_path, root_prefix):
         return None
     if not cs.TRACE_EXCLUDED_DIR_NAMES.isdisjoint(Path(normcase(generated_path)).parts):
         return None
-    line = call_frame.get("lineNumber")
-    if not _is_index(line):
+    line = _as_index(call_frame.get("lineNumber"))
+    if line is None:
         return None
-    line = cast("int", line)
     name = call_frame.get("functionName")
     if not isinstance(name, str) or not name:
-        # V8 reports module toplevels as a nameless frame at line 0; other
-        # nameless frames are anonymous functions, resolvable only by span.
-        # The generated line drives this even when a source map relocates it.
+        # V8 reports module toplevels as nameless at line 0; other nameless frames are anonymous.
         name = cs.TRACE_QUALNAME_MODULE if line == 0 else cs.TRACE_QUALNAME_ANONYMOUS
-    # A transpiled file (dist/*.js) with a source map relocates back to its
-    # original TypeScript/JavaScript position, so the frame lands on the source
-    # node the graph indexed; without a map the generated position stands.
-    column = call_frame.get("columnNumber")
-    if _is_index(column):
-        remapped, outcome = source_maps.remap_detailed(
-            generated_path, line, cast("int", column)
-        )
+    column = _as_index(call_frame.get("columnNumber"))
+    if column is not None:
+        remapped, outcome = source_maps.remap_detailed(generated_path, line, column)
     else:
         remapped, outcome = None, SourceMapOutcome.NO_MAP
     if remapped is not None:
@@ -167,17 +129,20 @@ def _project_frame(
         return None
     if not cs.TRACE_EXCLUDED_DIR_NAMES.isdisjoint(Path(normcase(path)).parts):
         return None
-    # Only project frames count toward the resolution rate; the source-map
-    # outcome categorises whether each landed on its source or fell back.
     stats[outcome] += 1
-    return _ProfileFrame(path=path, qualname=name, line=source_line)
+    return FramePoint(path=path, qualname=name, line=source_line)
 
 
-def _int_ids(values: object) -> bool:
-    """Whether ``values`` is a list of plain (non-bool) integers."""
-    return isinstance(values, list) and all(
-        isinstance(v, int) and not isinstance(v, bool) for v in values
-    )
+def _as_int_ids(values: object) -> list[int] | None:
+    """Return a list of plain (non-bool) ints, or None if invalid."""
+    if not isinstance(values, list):
+        return None
+    ids: list[int] = []
+    for item in values:
+        if not isinstance(item, int) or isinstance(item, bool):
+            return None
+        ids.append(item)
+    return ids
 
 
 def _parse_nodes(
@@ -186,9 +151,9 @@ def _parse_nodes(
     profile_path: Path,
     source_maps: SourceMapIndex,
     stats: Counter[SourceMapOutcome],
-) -> tuple[dict[int, _ProfileFrame | None], dict[int, list[int]], dict[int, int]]:
+) -> tuple[dict[int, FramePoint | None], dict[int, list[int]], dict[int, int]]:
     """Validate each profile node and index frames, children, and hit counts."""
-    frames: dict[int, _ProfileFrame | None] = {}
+    frames: dict[int, FramePoint | None] = {}
     children: dict[int, list[int]] = {}
     hits: dict[int, int] = {}
     for raw_node in nodes:
@@ -196,25 +161,22 @@ def _parse_nodes(
             raise TraceFormatError(
                 cs.TRACE_ERR_BAD_CPUPROFILE.format(path=profile_path)
             )
-        node = cast("dict[str, object]", raw_node)
-        node_id = node.get("id")
-        call_frame = node.get("callFrame")
-        raw_children = node.get("children", [])
+        node_id = raw_node.get("id")
+        call_frame = raw_node.get("callFrame")
+        child_ids = _as_int_ids(raw_node.get("children", []))
         if (
             not isinstance(node_id, int)
             or isinstance(node_id, bool)
             or node_id in children
             or not isinstance(call_frame, dict)
-            or not _int_ids(raw_children)
+            or child_ids is None
         ):
             raise TraceFormatError(
                 cs.TRACE_ERR_BAD_CPUPROFILE.format(path=profile_path)
             )
-        frames[node_id] = _project_frame(
-            cast("dict[str, object]", call_frame), root_prefix, source_maps, stats
-        )
-        children[node_id] = list(cast("list[int]", raw_children))
-        hit_count = node.get("hitCount", 0)
+        frames[node_id] = _project_frame(call_frame, root_prefix, source_maps, stats)
+        children[node_id] = child_ids
+        hit_count = raw_node.get("hitCount", 0)
         hits[node_id] = hit_count if isinstance(hit_count, int) else 0
     return frames, children, hits
 
@@ -265,17 +227,14 @@ def convert_cpuprofile(
     )
     _report_resolution(resolution)
 
-    # A well-formed profile is a forest: every child id exists and has
-    # exactly one parent. Anything else (dangling ids, shared children,
-    # cycles) is a malformed profile, not a crash.
+    # Validate forest structure (no shared children or dangling ids).
     all_children = [c for kids in children.values() for c in kids]
     child_ids = set(all_children)
     if len(all_children) != len(child_ids) or not child_ids.issubset(frames):
         raise TraceFormatError(cs.TRACE_ERR_BAD_CPUPROFILE.format(path=profile_path))
     roots = [node_id for node_id in frames if node_id not in child_ids]
 
-    # Total samples in each subtree: children first, then parents, without
-    # recursing (V8 stacks can be deeper than the interpreter allows).
+    # Iterative post-order traversal to compute subtree hits (avoids recursion limit) and reject cycles.
     order: list[int] = []
     stack = list(roots)
     while stack:
@@ -283,35 +242,18 @@ def convert_cpuprofile(
         order.append(node_id)
         stack.extend(children[node_id])
     if len(order) != len(frames):
-        # Nodes unreachable from any root can only mean a cycle.
         raise TraceFormatError(cs.TRACE_ERR_BAD_CPUPROFILE.format(path=profile_path))
     subtree: dict[int, int] = {}
     for node_id in reversed(order):
         subtree[node_id] = hits[node_id] + sum(subtree[c] for c in children[node_id])
 
     edges = _aggregate_project_edges(frames, children, subtree, roots)
-
-    workloads = (workload,) if workload else ()
-    records = [
-        CallRecord(
-            caller=FramePoint(
-                path=caller.path, qualname=caller.qualname, line=caller.line
-            ),
-            callee=FramePoint(
-                path=callee.path, qualname=callee.qualname, line=callee.line
-            ),
-            count=count,
-            workloads=workloads,
-            receiver_types=(),
-        )
-        for (caller, callee), count in edges.items()
-    ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    return write_edge_trace(
+        output,
+        edges,
         language=cs.TRACE_LANGUAGE_JS,
-        repo_root=str(repo_root),
+        repo_root=repo_root,
         tracer="cgr-trace-cpuprofile",
         sampled=True,
+        workload=workload,
     )
-    write_trace_file(output, header, records)
-    return len(records)

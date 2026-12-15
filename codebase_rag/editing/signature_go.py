@@ -2,34 +2,27 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
-from tree_sitter import Node, Parser
+from tree_sitter import Node
 
 from .. import constants as cs
-from ..parser_loader import load_parsers
 from .signature_bind import _text
 from .signature_positional import (
+    PositionalDialectSpec,
     bind_positional_arguments,
-    find_named_definition,
-    format_header_params,
-    has_identifier,
-    refuse_positional_body_conflicts,
-    render_positional_arguments,
+    build_positional_dialect,
+    site_argument_list,
 )
 from .signature_spec import (
     ParamSpec,
-    SignatureDialect,
     SignatureRefused,
     _Binding,
-    _Edit,
     _Header,
-    _Source,
     _Unmapped,
 )
 
 _DEFINITIONS = frozenset({"function_declaration", "method_declaration", "method_elem"})
-_IDENT_TYPES = frozenset({"identifier"})
 _ADDED_IDENT_TYPES = frozenset({"identifier", "type_identifier"})
 _FORBIDDEN_ARGS = frozenset({"variadic_argument", "comment"})
 _INERT = frozenset(
@@ -50,15 +43,6 @@ _FIELD_TYPE = "type"
 _FIELD_RECEIVER = "receiver"
 _FIELD_RESULT = "result"
 _EXPECTED_PARAM = "`name type`"
-
-
-def _parser() -> Parser:
-    parsers, _queries = load_parsers()
-    return parsers[cs.SupportedLanguage.GO]
-
-
-def _find_definition(root: Node, name: str, start: int, end: int) -> Node | None:
-    return find_named_definition(root, name, start, end, _DEFINITIONS)
 
 
 def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
@@ -91,82 +75,19 @@ def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
     return specs
 
 
-def _take_receiver(
-    qn: str, label: object, specs: list[ParamSpec], node: Node, source: bytes
-) -> str | None:
-    # Go writes the receiver outside `parameters` (`func (s *S) Run(...)`), so
-    # nothing is popped from `specs` or prepended inside `parameters`.
-    return None
-
-
-def _probe_params(params: str) -> tuple[Node, bytes] | None:
-    probe = f"package p\nfunc _{params} {{}}\n".encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
-    if root.has_error:
+def _extract_new_param(child: Node, source: bytes) -> ParamSpec | None:
+    if child.type != "parameter_declaration":
         return None
-    funcs = [c for c in root.named_children if c.type == "function_declaration"]
-    if len(funcs) != 1:
-        return None
-    node = funcs[0].child_by_field_name(cs.FIELD_PARAMETERS)
-    return (node, probe) if node is not None else None
-
-
-def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
-    stripped = text.strip()
-    if stripped in old:
-        return old[stripped]
-    probed = _probe_params(f"({stripped})")
-    children = probed[0].named_children if probed is not None else []
-    if (
-        probed is None
-        or len(children) != 1
-        or children[0].type != "parameter_declaration"
-    ):
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_PARAM.format(
-                language="Go", text=stripped, expected=_EXPECTED_PARAM
-            )
-        )
-    names = children[0].children_by_field_name(cs.FIELD_NAME)
-    type_node = children[0].child_by_field_name(_FIELD_TYPE)
+    names = child.children_by_field_name(cs.FIELD_NAME)
+    type_node = child.child_by_field_name(_FIELD_TYPE)
     if len(names) != 1 or type_node is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_PARAM.format(
-                language="Go", text=stripped, expected=_EXPECTED_PARAM
-            )
-        )
-    name = _text(names[0], probed[1])
-    type_text = _text(type_node, probed[1])
-    return ParamSpec(name, _text(children[0], probed[1]), type_text, False)
-
-
-def _check_literal(spec: ParamSpec, literal: str) -> None:
-    probe = f"package p\nfunc _() {{ _({literal}) }}\n".encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
-    call = _first_call(root)
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS) if call is not None else None
-    values = args.named_children if args is not None else []
-    if (
-        root.has_error
-        or len(values) != 1
-        or values[0].type in _FORBIDDEN_ARGS
-        or _text(values[0], probe) != literal.strip()
-    ):
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_LITERAL.format(
-                literal=literal, name=spec.name, language="Go"
-            )
-        )
-
-
-def _first_call(root: Node) -> Node | None:
-    stack: list[Node] = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "call_expression":
-            return node
-        stack.extend(reversed(node.children))
-    return None
+        return None
+    return ParamSpec(
+        _text(names[0], source),
+        _text(child, source),
+        _text(type_node, source),
+        False,
+    )
 
 
 def _decl_param_names(param_list: Node | None, source: bytes) -> set[str]:
@@ -182,33 +103,10 @@ def _decl_param_names(param_list: Node | None, source: bytes) -> set[str]:
     return names
 
 
-def _uses(header: _Header, name: str) -> bool:
-    body = header.function.child_by_field_name(cs.FIELD_BODY)
-    return body is not None and has_identifier(body, name, _IDENT_TYPES)
-
-
-def _uses_type_or_value(header: _Header, name: str) -> bool:
-    """Detect value or type names a newly added Go parameter would shadow."""
-    for field in (cs.FIELD_BODY, _FIELD_RESULT, _FIELD_RECEIVER):
-        part = header.function.child_by_field_name(field)
-        if part is not None and has_identifier(part, name, _ADDED_IDENT_TYPES):
-            return True
-    params = header.function.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is not None:
-        for child in params.named_children:
-            type_node = child.child_by_field_name(_FIELD_TYPE)
-            if type_node is not None and has_identifier(
-                type_node, name, _ADDED_IDENT_TYPES
-            ):
-                return True
-    return False
-
-
-def _refuse_body_conflicts(
+def _refuse_receiver_or_result_collisions(
     headers: Sequence[_Header],
     old_names: Sequence[str],
     new: Sequence[ParamSpec],
-    renamed: Sequence[tuple[str, str]],
 ) -> None:
     added = [spec.name for spec in new if spec.name not in old_names]
     for header in headers:
@@ -227,39 +125,10 @@ def _refuse_body_conflicts(
                 raise SignatureRefused(
                     f"Cannot add parameter {name} to {header.qn}: a named result is already named `{name}`"
                 )
-    refuse_positional_body_conflicts(
-        headers,
-        old_names,
-        new,
-        renamed,
-        language_label="Go",
-        uses_fn=_uses,
-        added_uses_fn=_uses_type_or_value,
-    )
-
-
-def _definition_edits(
-    header: _Header,
-    new: Sequence[ParamSpec],
-    carried: set[str],
-    renamed: Sequence[tuple[str, str]],
-) -> list[_Edit]:
-    params = format_header_params(header, new, carried)
-    if _probe_params(params) is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
-                qn=header.qn, language="Go", text=params
-            )
-        )
-    return [_Edit(header.path, header.span, params)]
 
 
 def _site_arguments(header: _Header, call: Node, source: bytes) -> Node:
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if args is None or args.type != "argument_list":
-        raise _Unmapped(
-            cs.SIGNATURE_SITE_UNREADABLE.format(text=_text(args or call, source))
-        )
+    args = site_argument_list(header, call, source)
     if header.function.type == "method_declaration":
         func = call.child_by_field_name(cs.FIELD_FUNCTION)
         operand = (
@@ -288,24 +157,26 @@ def _bind_arguments(
     )
 
 
-def _render_arguments(
-    new: Sequence[ParamSpec],
-    sources: Sequence[_Source | None],
-    bound: Mapping[int, _Binding],
-) -> str:
-    return render_positional_arguments(new, sources, bound, skipped_token=None)
-
-
-GO = SignatureDialect(
-    find_definition=_find_definition,
-    params_of=_params_of,
-    take_receiver=_take_receiver,
-    parse_new_param=_parse_new_param,
-    check_literal=_check_literal,
-    refuse_body_conflicts=_refuse_body_conflicts,
-    definition_edits=_definition_edits,
-    site_arguments=_site_arguments,
-    bind_arguments=_bind_arguments,
-    render_arguments=_render_arguments,
-    defaults_last=True,
+GO = build_positional_dialect(
+    PositionalDialectSpec(
+        language=cs.SupportedLanguage.GO,
+        language_label="Go",
+        params_of=_params_of,
+        extract_new_param=_extract_new_param,
+        expected_param=_EXPECTED_PARAM,
+        param_probe_template="package p\nfunc _{params} {{}}\n",
+        probe_node_type="function_declaration",
+        probe_unique_top_level=True,
+        call_probe_template="package p\nfunc _() {{ _({args}) }}\n",
+        call_node_type="call_expression",
+        forbidden_args=_FORBIDDEN_ARGS,
+        inert_args=_INERT,
+        definitions=_DEFINITIONS,
+        added_uses_fields=(cs.FIELD_BODY, _FIELD_RESULT, _FIELD_RECEIVER),
+        added_ident_types=_ADDED_IDENT_TYPES,
+        pre_body_check=_refuse_receiver_or_result_collisions,
+        site_arguments=_site_arguments,
+        bind_arguments=_bind_arguments,
+        defaults_last=True,
+    )
 )

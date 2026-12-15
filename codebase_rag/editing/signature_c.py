@@ -2,29 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Sequence
 
-from tree_sitter import Node, Parser
+from tree_sitter import Node
 
 from .. import constants as cs
-from ..parser_loader import load_parsers
 from .signature_bind import _text
 from .signature_positional import (
-    bind_positional_arguments,
+    PositionalDialectSpec,
+    build_positional_dialect,
     collect_typed_params,
-    first_node_of_type,
     format_header_params,
-    no_receiver,
     refuse_positional_body_conflicts,
-    render_plain_positional_arguments,
-    site_argument_list,
+    typed_param_extractor,
 )
 from .signature_spec import (
     ParamSpec,
     SignatureDialect,
     SignatureRefused,
-    _Binding,
-    _Edit,
     _Header,
 )
 
@@ -55,11 +50,6 @@ _WRAPPING_DECLARATORS = frozenset(
 _FIELD_DECLARATOR = "declarator"
 _FIELD_TYPE = "type"
 _EXPECTED_PARAM = "`type name`"
-
-
-def _parser() -> Parser:
-    parsers, _queries = load_parsers()
-    return parsers[cs.SupportedLanguage.C]
 
 
 def unwrap_function_declarator(func_node: Node) -> Node | None:
@@ -165,15 +155,9 @@ def is_void_only_params(params: Node, source: bytes) -> bool:
 _C_PARAM_TYPES = frozenset({"parameter_declaration"})
 
 
-def extract_c_like_params(
-    params: Node,
-    source: bytes,
-    qn: str,
+def _c_like_param_tuple(
     param_types: frozenset[str],
-) -> list[ParamSpec]:
-    if is_void_only_params(params, source):
-        return []
-
+) -> Callable[[Node, bytes], tuple[str, str, bool] | None]:
     def _extract(child: Node, raw: bytes) -> tuple[str, str, bool] | None:
         if child.type not in param_types:
             return None
@@ -187,106 +171,19 @@ def extract_c_like_params(
             child.type == "optional_parameter_declaration",
         )
 
-    return collect_typed_params(params, source, qn, extract=_extract)
+    return _extract
 
 
-def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
-    return extract_c_like_params(params, source, qn, _C_PARAM_TYPES)
-
-
-def probe_c_like_params(parser: Parser, params: str) -> tuple[Node, bytes] | None:
-    probe = f"void _{params} {{}}\n".encode(cs.ENCODING_UTF8)
-    root = parser.parse(probe).root_node
-    if root.has_error:
-        return None
-    funcs = [c for c in root.named_children if c.type == "function_definition"]
-    if len(funcs) != 1:
-        return None
-    node = params_node(funcs[0])
-    return (node, probe) if node is not None else None
-
-
-def parse_c_like_new_param(
-    parser: Parser,
-    text: str,
-    old: Mapping[str, ParamSpec],
-    *,
+def extract_c_like_params(
+    params: Node,
+    source: bytes,
+    qn: str,
     param_types: frozenset[str],
-    language: str,
-    expected: str,
-) -> ParamSpec:
-    stripped = text.strip()
-    if stripped in old:
-        return old[stripped]
-    probed = probe_c_like_params(parser, f"({stripped})")
-    children = probed[0].named_children if probed is not None else []
-    if (
-        probed is None
-        or len(children) != 1
-        or children[0].type not in param_types
-        or is_void_only_params(probed[0], probed[1])
-    ):
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_PARAM.format(
-                language=language, text=stripped, expected=expected
-            )
-        )
-    ident = param_declarator_name(children[0])
-    type_node = children[0].child_by_field_name(_FIELD_TYPE)
-    if ident is None or type_node is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_PARAM.format(
-                language=language, text=stripped, expected=expected
-            )
-        )
-    return ParamSpec(
-        _text(ident, probed[1]),
-        _text(children[0], probed[1]),
-        _text(type_node, probed[1]),
-        children[0].type == "optional_parameter_declaration",
-    )
-
-
-def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
-    return parse_c_like_new_param(
-        _parser(),
-        text,
-        old,
-        param_types=_C_PARAM_TYPES,
-        language="C",
-        expected=_EXPECTED_PARAM,
-    )
-
-
-def check_c_like_literal(
-    parser: Parser,
-    spec: ParamSpec,
-    literal: str,
-    *,
-    forbidden_args: frozenset[str],
-    language: str,
-) -> None:
-    probe = f"void _(void) {{ _({literal}); }}\n".encode(cs.ENCODING_UTF8)
-    root = parser.parse(probe).root_node
-    call = first_node_of_type(root, "call_expression")
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS) if call is not None else None
-    values = args.named_children if args is not None else []
-    if (
-        root.has_error
-        or len(values) != 1
-        or values[0].type in forbidden_args
-        or _text(values[0], probe) != literal.strip()
-    ):
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_LITERAL.format(
-                literal=literal, name=spec.name, language=language
-            )
-        )
-
-
-def _check_literal(spec: ParamSpec, literal: str) -> None:
-    check_c_like_literal(
-        _parser(), spec, literal, forbidden_args=_FORBIDDEN_ARGS, language="C"
+) -> list[ParamSpec]:
+    if is_void_only_params(params, source):
+        return []
+    return collect_typed_params(
+        params, source, qn, extract=_c_like_param_tuple(param_types)
     )
 
 
@@ -378,68 +275,64 @@ def refuse_c_like_body_conflicts(
     )
 
 
-def _refuse_body_conflicts(
-    headers: Sequence[_Header],
-    old_names: Sequence[str],
-    new: Sequence[ParamSpec],
-    renamed: Sequence[tuple[str, str]],
-) -> None:
-    refuse_c_like_body_conflicts(headers, old_names, new, renamed, language="C")
-
-
-def c_like_definition_edits(
-    parser: Parser,
-    header: _Header,
-    new: Sequence[ParamSpec],
-    carried: set[str],
-    *,
-    language: str,
-) -> list[_Edit]:
+def _format_c_like_header(
+    header: _Header, new: Sequence[ParamSpec], carried: set[str]
+) -> str:
     pnode = params_node(header.function)
     if not new and pnode is not None and is_void_only_params(pnode, header.source):
-        params = "(void)"
-    else:
-        params = format_header_params(header, new, carried)
-    probed = probe_c_like_params(parser, params)
-    if probed is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
-                qn=header.qn, language=language, text=params
-            )
+        return "(void)"
+    return format_header_params(header, new, carried)
+
+
+def build_c_like_dialect(
+    *,
+    language: cs.SupportedLanguage,
+    language_label: str,
+    param_types: frozenset[str],
+    expected_param: str,
+    inert_args: frozenset[str],
+    params_of: Callable[[Node, bytes, str], list[ParamSpec]] | None = None,
+) -> SignatureDialect:
+    """Build the C or C++ `SignatureDialect` from shared declarator rules."""
+    resolved_params_of = params_of or (
+        lambda params, source, qn: extract_c_like_params(
+            params, source, qn, param_types
         )
-    refuse_param_order_dependencies(header.qn, probed[0], probed[1])
-    return [_Edit(header.path, header.span, params)]
-
-
-def _definition_edits(
-    header: _Header,
-    new: Sequence[ParamSpec],
-    carried: set[str],
-    renamed: Sequence[tuple[str, str]],
-) -> list[_Edit]:
-    _ = renamed
-    return c_like_definition_edits(_parser(), header, new, carried, language="C")
-
-
-def _bind_arguments(
-    args: Node, source: bytes, old: Sequence[ParamSpec]
-) -> dict[int, _Binding]:
-    return bind_positional_arguments(
-        args, source, old, forbidden_types=_FORBIDDEN_ARGS, inert_types=_INERT
+    )
+    return build_positional_dialect(
+        PositionalDialectSpec(
+            language=language,
+            language_label=language_label,
+            params_of=resolved_params_of,
+            extract_new_param=typed_param_extractor(_c_like_param_tuple(param_types)),
+            expected_param=expected_param,
+            param_probe_template="void _{params} {{}}\n",
+            probe_node_type="function_definition",
+            probe_unique_top_level=True,
+            call_probe_template="void _(void) {{ _({args}); }}\n",
+            call_node_type="call_expression",
+            forbidden_args=_FORBIDDEN_ARGS,
+            inert_args=inert_args,
+            find_definition=find_c_definition,
+            refuse_body_conflicts=lambda headers, old_names, new, renamed: (
+                refuse_c_like_body_conflicts(
+                    headers, old_names, new, renamed, language=language_label
+                )
+            ),
+            format_header=_format_c_like_header,
+            post_probe_header=lambda header, pnode, probe: (
+                refuse_param_order_dependencies(header.qn, pnode, probe)
+            ),
+            defaults_last=True,
+            params_node=params_node,
+        )
     )
 
 
-C = SignatureDialect(
-    find_definition=find_c_definition,
-    params_of=_params_of,
-    take_receiver=no_receiver,
-    parse_new_param=_parse_new_param,
-    check_literal=_check_literal,
-    refuse_body_conflicts=_refuse_body_conflicts,
-    definition_edits=_definition_edits,
-    site_arguments=site_argument_list,
-    bind_arguments=_bind_arguments,
-    render_arguments=render_plain_positional_arguments,
-    defaults_last=True,
-    params_node=params_node,
+C = build_c_like_dialect(
+    language=cs.SupportedLanguage.C,
+    language_label="C",
+    param_types=_C_PARAM_TYPES,
+    expected_param=_EXPECTED_PARAM,
+    inert_args=_INERT,
 )

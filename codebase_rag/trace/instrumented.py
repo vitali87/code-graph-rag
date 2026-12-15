@@ -26,11 +26,9 @@ from loguru import logger
 
 from .. import constants as cs
 from .records import (
-    CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
-    write_trace_file,
+    write_edge_trace,
 )
 
 if TYPE_CHECKING:
@@ -298,23 +296,12 @@ def convert_instrumented(
             f"{len(unresolved)} of {len(addresses)} instrumented addresses did not symbolise to a source position (missing debug info or stripped symbols); their edges were dropped."
         )
 
-    workloads = (workload,) if workload else ()
-    records = [
-        CallRecord(
-            caller=caller,
-            callee=callee,
-            count=count,
-            workloads=workloads,
-            receiver_types=(),
-        )
-        for (caller, callee), count in edges.items()
-    ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    return write_edge_trace(
+        output,
+        edges,
         language=cs.TRACE_LANGUAGE_CPP,
-        repo_root=str(repo_root),
+        repo_root=repo_root,
         tracer="cgr-trace-instrumented",
         sampled=False,
+        workload=workload,
     )
-    write_trace_file(output, header, records)
-    return len(records)

@@ -12,13 +12,12 @@ from tree_sitter import Node
 from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_query
-from ..graph_query import QueryFn
-from ..parser_loader import load_parsers
 from ..types_defs import ResultValue
-from .contract import Expectation, Reingest
+from .contract import Expectation
 from .crud_shared import (
     EDITABLE_LABELS,
     CrudEnforcementContext,
+    _CrudOpBase,
     detect_newline,
     enforce_crud,
     find_definition_node,
@@ -45,7 +44,6 @@ from .inline_operation import (
 )
 from .move import _cut_span
 from .patcher import Patcher, SpanEdit, apply_span_edits, line_col_to_byte
-from .transaction import EditTransaction
 
 _DELETE_REQUIRED_RELS = frozenset(
     {
@@ -258,21 +256,8 @@ class _DeleteTarget(NamedTuple):
     is_module_level: bool
 
 
-class SymbolDeleter:
+class SymbolDeleter(_CrudOpBase):
     """Safely delete a definition from the codebase and graph in one transaction."""
-
-    def __init__(
-        self,
-        repo_root: Path,
-        fetch_all: QueryFn,
-        project_name: str,
-        reingest: Reingest | None = None,
-    ) -> None:
-        self.repo_root = repo_root.resolve()
-        self.fetch_all = fetch_all
-        self.project = project_name
-        self.reingest = reingest
-        self._parsers = dict(load_parsers()[0])
 
     def _descendant_targets(self, qn: str, label: str) -> list[tuple[str, str]]:
         targets = [(qn, label)]
@@ -674,12 +659,7 @@ class SymbolDeleter:
 
     def preview(self, qn: str, force: bool = False) -> DeleteSymbolReport:
         path, usages, removed_imports, patcher = self._plan(qn, force)
-        tx = EditTransaction(self.repo_root)
-        results = patcher.stage_into(tx)
-        broken = [k for k, r in results.items() if r.parses is False]
-        diff = tx.diff()
-        files = tuple(sorted(results))
-        tx.rollback()
+        diff, files, broken = self._preview_patcher(patcher)
         if broken:
             return DeleteSymbolReport(
                 qualified_name=qn,

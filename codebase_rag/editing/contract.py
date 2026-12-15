@@ -17,16 +17,24 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
+
+from loguru import logger
 
 from .. import constants as cs
 from ..graph_query import QueryFn
 from ..structural_delta import StructuralDelta, TestReach, observe
 from ..types_defs import ReingestReport
-from .transaction import entry_files, load_history
+from .transaction import (
+    TransactionConflict,
+    TransactionOutcome,
+    entry_files,
+    load_history,
+    undo_transaction,
+)
 
 Reingest = Callable[[list[str]], ReingestReport]
 
@@ -879,3 +887,314 @@ def measure_transaction(
             declared_renames=declared,
             reshaped_renames=reshaped,
         )
+
+
+class MeasureFn(Protocol):
+    def __call__(
+        self,
+        fetch_all: QueryFn,
+        project_name: str,
+        repo_root: Path,
+        files: Iterable[str],
+        reingest: Reingest,
+        declared_renames: Iterable[tuple[str, str]] = (),
+        reshaped_renames: Iterable[tuple[str, str]] = (),
+    ) -> StructuralDelta: ...
+
+
+class VerifyFn(Protocol):
+    def __call__(
+        self,
+        expectation: Expectation,
+        delta: StructuralDelta,
+        rewritten: Iterable[tuple[str, str | None]] = (),
+        parse_failures: Iterable[str] = (),
+        *,
+        verified_added: Iterable[str] = (),
+    ) -> Verdict: ...
+
+
+class PostconditionOutcome(NamedTuple):
+    """Decision from measuring, verifying, and optionally rolling back an edit."""
+
+    applied: bool
+    message: str
+    verdict: Verdict | None
+    graph_incomplete: bool = False
+    undone: bool | None = None
+    rollback_failed: bool = False
+    verified_added: tuple[str, ...] = ()
+
+
+class PostconditionMessages(NamedTuple):
+    """Message templates for the outcomes of `enforce_postcondition`."""
+
+    contract_failed: str
+    contract_unmeasured: str
+    rollback_unmeasured: str
+    rollback_refused: str = cs.EDIT_ROLLBACK_REFUSED
+    rollback_failed: str | None = None
+
+
+class PreparedMeasurement(NamedTuple):
+    """Expectation and rename hints computed inside the measurement guard."""
+
+    expectation: Expectation
+    declared_renames: Iterable[tuple[str, str]] = ()
+    reshaped_renames: Iterable[tuple[str, str]] = ()
+
+
+class PostconditionHooks(NamedTuple):
+    """Optional operation-specific callbacks and test seams for enforcement."""
+
+    prepare: Callable[[], PreparedMeasurement] | None = None
+    after_measure: Callable[[], tuple[str, ...]] | None = None
+    on_unmeasured: Callable[[Exception, bool], PostconditionOutcome] | None = None
+    on_rollback_refused: (
+        Callable[[str, str, bool, Verdict], PostconditionOutcome] | None
+    ) = None
+    measure_fn: MeasureFn | None = None
+    verify_fn: VerifyFn | None = None
+    undo_fn: Callable[[Path, str], TransactionOutcome | None] | None = None
+
+
+class PostconditionContext(NamedTuple):
+    """Inputs for measuring, verifying, and rolling back a committed edit."""
+
+    files: tuple[str, ...]
+    transaction_id: str
+    message: str
+    fetch_all: QueryFn
+    project: str
+    repo_root: Path
+    reingest: Reingest
+    messages: PostconditionMessages
+    expectation: Expectation | None = None
+    rewritten: Iterable[tuple[str, str | None]] = ()
+    declared_renames: Iterable[tuple[str, str]] = ()
+    reshaped_renames: Iterable[tuple[str, str]] = ()
+    strict: bool = True
+    use_transaction_baseline: bool = True
+    rollback_refused_applied: bool = False
+    rollback_refused_marks_failed: bool = False
+    rollback_reingest: Reingest | None = None
+
+
+def reingest_after_rollback(
+    reingest: Reingest,
+    files: tuple[str, ...],
+    reasons: str,
+    verdict: Verdict | None,
+    *,
+    success_message: str,
+    unmeasured_template: str,
+) -> PostconditionOutcome:
+    """Re-ingest restored files after undo, reporting partial-graph errors."""
+    try:
+        reingest(list(files))
+    # The files are restored; the graph may have lost the subtree the
+    # re-ingest deleted before failing. Say so, never raise.
+    except Exception as error:  # noqa: BLE001
+        message = unmeasured_template.format(reasons=reasons, error=error)
+        logger.warning(message)
+        return PostconditionOutcome(
+            applied=False,
+            message=message,
+            verdict=verdict,
+            graph_incomplete=True,
+            undone=True,
+        )
+    return PostconditionOutcome(
+        applied=False,
+        message=success_message,
+        verdict=verdict,
+        undone=True,
+    )
+
+
+def _run_measure(
+    ctx: PostconditionContext,
+    declared: Iterable[tuple[str, str]],
+    reshaped: Iterable[tuple[str, str]],
+    measure_fn: MeasureFn,
+) -> StructuralDelta:
+    declared_tuple = tuple(declared)
+    reshaped_tuple = tuple(reshaped)
+    baseline = (
+        measuring_transaction(ctx.transaction_id)
+        if ctx.use_transaction_baseline
+        else nullcontext()
+    )
+    with baseline:
+        if reshaped_tuple:
+            return measure_fn(
+                ctx.fetch_all,
+                ctx.project,
+                ctx.repo_root,
+                ctx.files,
+                ctx.reingest,
+                declared_renames=declared_tuple,
+                reshaped_renames=reshaped_tuple,
+            )
+        if declared_tuple:
+            return measure_fn(
+                ctx.fetch_all,
+                ctx.project,
+                ctx.repo_root,
+                ctx.files,
+                ctx.reingest,
+                declared_renames=declared_tuple,
+            )
+        return measure_fn(
+            ctx.fetch_all, ctx.project, ctx.repo_root, ctx.files, ctx.reingest
+        )
+
+
+def _run_verify(
+    verify_fn: VerifyFn,
+    expectation: Expectation,
+    delta: StructuralDelta,
+    rewritten: Iterable[tuple[str, str | None]],
+    verified_added: tuple[str, ...],
+) -> Verdict:
+    if verified_added:
+        return verify_fn(
+            expectation, delta, rewritten=rewritten, verified_added=verified_added
+        )
+    rewritten_list = list(rewritten)
+    if rewritten_list:
+        return verify_fn(expectation, delta, rewritten=rewritten_list)
+    return verify_fn(expectation, delta)
+
+
+def _unmeasured_outcome(
+    ctx: PostconditionContext,
+    hooks: PostconditionHooks,
+    error: Exception,
+    *,
+    post_write: bool = False,
+) -> PostconditionOutcome:
+    if hooks.on_unmeasured is not None:
+        return hooks.on_unmeasured(error, post_write)
+    # Lazy import keeps `codebase_rag.graph_updater` (and `parsers`) out of CLI startup.
+    from ..graph_updater import ReingestAborted
+
+    message = ctx.messages.contract_unmeasured.format(error=error)
+    logger.warning(message)
+    # `reingest` rejects bad paths with `ValueError` and converts every
+    # prologue failure to `ReingestAborted` before writing, so those two
+    # mean the graph was never touched.
+    return PostconditionOutcome(
+        applied=True,
+        message=message,
+        verdict=None,
+        graph_incomplete=not isinstance(error, ValueError | ReingestAborted),
+    )
+
+
+def _rollback_refused_outcome(
+    ctx: PostconditionContext,
+    hooks: PostconditionHooks,
+    reasons: str,
+    error_text: str,
+    *,
+    is_conflict: bool,
+    verdict: Verdict,
+) -> PostconditionOutcome:
+    if hooks.on_rollback_refused is not None:
+        return hooks.on_rollback_refused(reasons, error_text, is_conflict, verdict)
+    return PostconditionOutcome(
+        applied=ctx.rollback_refused_applied,
+        message=ctx.messages.rollback_refused.format(reasons=reasons, error=error_text),
+        verdict=verdict,
+        undone=False,
+        rollback_failed=ctx.rollback_refused_marks_failed,
+    )
+
+
+def _rollback_after_failure(
+    ctx: PostconditionContext,
+    hooks: PostconditionHooks,
+    verdict: Verdict,
+) -> PostconditionOutcome:
+    reasons = "; ".join(verdict.failures)
+    undo_fn = hooks.undo_fn or undo_transaction
+    try:
+        # This operation's own transaction, never whatever is newest: a later
+        # edit stacked on it refuses the rollback instead.
+        outcome = undo_fn(ctx.repo_root, ctx.transaction_id)
+    except TransactionConflict as conflict:
+        logger.warning(str(conflict))
+        return _rollback_refused_outcome(
+            ctx, hooks, reasons, str(conflict), is_conflict=True, verdict=verdict
+        )
+    except Exception as error:  # noqa: BLE001
+        if ctx.messages.rollback_failed is None:
+            raise
+        message = ctx.messages.rollback_failed.format(reasons=reasons, error=error)
+        logger.warning(message)
+        return PostconditionOutcome(
+            applied=True,
+            message=message,
+            verdict=verdict,
+            graph_incomplete=True,
+            undone=False,
+        )
+    if outcome is not None and not outcome.applied:
+        return _rollback_refused_outcome(
+            ctx,
+            hooks,
+            reasons,
+            outcome.message,
+            is_conflict=False,
+            verdict=verdict,
+        )
+    return reingest_after_rollback(
+        ctx.rollback_reingest or ctx.reingest,
+        ctx.files,
+        reasons,
+        verdict,
+        success_message=ctx.messages.contract_failed.format(reasons=reasons),
+        unmeasured_template=ctx.messages.rollback_unmeasured,
+    )
+
+
+def enforce_postcondition(
+    ctx: PostconditionContext,
+    hooks: PostconditionHooks | None = None,
+) -> PostconditionOutcome:
+    """Measure a committed edit, verify its contract, and undo on failure."""
+    active_hooks = hooks or PostconditionHooks()
+    measure_fn = active_hooks.measure_fn or measure
+    verify_fn = active_hooks.verify_fn or verify
+    try:
+        if active_hooks.prepare is not None:
+            prepared = active_hooks.prepare()
+            expectation = prepared.expectation
+            declared = prepared.declared_renames
+            reshaped = prepared.reshaped_renames
+        else:
+            assert ctx.expectation is not None
+            expectation = ctx.expectation
+            declared = ctx.declared_renames
+            reshaped = ctx.reshaped_renames
+        delta = _run_measure(ctx, declared, reshaped, measure_fn)
+    # The edit has landed; a graph that cannot be measured is reported, never
+    # raised past the committed edit.
+    except Exception as error:  # noqa: BLE001
+        return _unmeasured_outcome(ctx, active_hooks, error, post_write=False)
+    verified_added: tuple[str, ...] = ()
+    if active_hooks.after_measure is not None:
+        try:
+            verified_added = active_hooks.after_measure()
+        except Exception as error:  # noqa: BLE001
+            return _unmeasured_outcome(ctx, active_hooks, error, post_write=True)
+    verdict = _run_verify(verify_fn, expectation, delta, ctx.rewritten, verified_added)
+    if verdict.ok or not ctx.strict:
+        return PostconditionOutcome(
+            applied=True,
+            message=ctx.message,
+            verdict=verdict,
+            verified_added=verified_added,
+        )
+    return _rollback_after_failure(ctx, active_hooks, verdict)

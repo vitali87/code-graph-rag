@@ -8,21 +8,34 @@ parameter syntax, receiver rules and body checks in its own module.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from itertools import product
+from typing import NamedTuple
 
-from tree_sitter import Node
+from tree_sitter import Node, Parser
 
 from .. import constants as cs
+from ..parser_loader import load_parsers
 from .signature_bind import _order_matters, _text, _value_at_site
 from .signature_spec import (
     LANGUAGES_ISSUE,
     ParamSpec,
+    SignatureDialect,
     SignatureRefused,
     _Binding,
+    _Edit,
     _Header,
     _Source,
     _Unmapped,
 )
+
+_DEFAULT_IDENT_TYPES = frozenset({"identifier"})
+
+
+def parser_for(language: cs.SupportedLanguage) -> Parser:
+    """Return the cached tree-sitter parser for `language`."""
+    parsers, _queries = load_parsers()
+    return parsers[language]
 
 
 def find_named_definition(
@@ -46,6 +59,22 @@ def find_named_definition(
     return None
 
 
+def find_definition_with_constructors(
+    root: Node,
+    name: str,
+    start: int,
+    end: int,
+    definitions: frozenset[str],
+    constructors: frozenset[str] = frozenset(),
+) -> Node | None:
+    """Find a constructor in `constructors` first, else a definition in `definitions`."""
+    if constructors and (
+        ctor := find_named_definition(root, name, start, end, constructors)
+    ):
+        return ctor
+    return find_named_definition(root, name, start, end, definitions)
+
+
 def first_node_of_type(root: Node, node_type: str) -> Node | None:
     """First descendant (including `root`) with `node.type == node_type`."""
     stack: list[Node] = [root]
@@ -55,6 +84,16 @@ def first_node_of_type(root: Node, node_type: str) -> Node | None:
             return node
         stack.extend(reversed(node.children))
     return None
+
+
+def uses_in_body(
+    header: _Header,
+    name: str,
+    ident_types: frozenset[str] = _DEFAULT_IDENT_TYPES,
+) -> bool:
+    """Whether `header.function`'s body mentions `name`."""
+    body = header.function.child_by_field_name(cs.FIELD_BODY)
+    return body is not None and has_identifier(body, name, ident_types)
 
 
 def uses_in_signature_or_body(
@@ -111,6 +150,7 @@ def refuse_positional_body_conflicts(
     language_label: str,
     uses_fn: Callable[[_Header, str], bool],
     added_uses_fn: Callable[[_Header, str], bool] | None = None,
+    dropped_note: str = "",
 ) -> None:
     """Refuse renames, still-used dropped parameters, and colliding new names."""
     for old, new_name in renamed:
@@ -124,7 +164,7 @@ def refuse_positional_body_conflicts(
     for header, name in product(headers, dropped):
         if uses_fn(header, name):
             raise SignatureRefused(
-                f"Cannot drop parameter {name} of {header.qn}: its body still uses `{name}`; remove that use by hand first"
+                f"Cannot drop parameter {name} of {header.qn}: its body still uses `{name}`{dropped_note}; remove that use by hand first"
             )
     for header, name in product(headers, added):
         if check_added(header, name):
@@ -173,6 +213,68 @@ def no_receiver(
     return None
 
 
+def pop_leading_receiver(
+    specs: list[ParamSpec],
+    node: Node,
+    receiver_predicate: Callable[[Node], bool],
+) -> str | None:
+    """Pop and return the leading receiver parameter text when `receiver_predicate` matches."""
+    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
+    if (
+        specs
+        and params is not None
+        and params.named_children
+        and receiver_predicate(params.named_children[0])
+    ):
+        return specs.pop(0).text
+    return None
+
+
+def typed_param_extractor(
+    extract: Callable[[Node, bytes], tuple[str, str, bool] | None],
+) -> Callable[[Node, bytes], ParamSpec | None]:
+    """Adapt a `(name, annotation, has_default)` extractor into a `ParamSpec` extractor."""
+
+    def _extract_spec(child: Node, source: bytes) -> ParamSpec | None:
+        parsed = extract(child, source)
+        if parsed is None:
+            return None
+        name, annotation, has_default = parsed
+        return ParamSpec(name, _text(child, source), annotation, has_default)
+
+    return _extract_spec
+
+
+def collect_param_specs(
+    params: Node,
+    source: bytes,
+    qn: str,
+    *,
+    extract_spec: Callable[[Node, bytes], ParamSpec | None],
+    receiver_predicate: Callable[[Node], bool] | None = None,
+    receiver_name: str = "",
+) -> list[ParamSpec]:
+    """Collect `ParamSpec` entries from `params`, with optional index-0 receiver."""
+    specs: list[ParamSpec] = []
+    for index, child in enumerate(params.named_children):
+        if index == 0 and receiver_predicate is not None and receiver_predicate(child):
+            specs.append(ParamSpec(receiver_name, _text(child, source), None, False))
+            continue
+        spec = extract_spec(child, source)
+        if spec is None:
+            raise SignatureRefused(
+                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
+                    qn=qn, text=_text(child, source)
+                )
+            )
+        if any(seen.name == spec.name for seen in specs):
+            raise SignatureRefused(
+                cs.SIGNATURE_JS_DUPLICATE_PARAM.format(qn=qn, name=spec.name)
+            )
+        specs.append(spec)
+    return specs
+
+
 def collect_typed_params(
     params: Node,
     source: bytes,
@@ -181,22 +283,143 @@ def collect_typed_params(
     extract: Callable[[Node, bytes], tuple[str, str, bool] | None],
 ) -> list[ParamSpec]:
     """Parse typed parameter children with duplicate-name and unsupported guards."""
-    specs: list[ParamSpec] = []
-    for child in params.named_children:
-        parsed = extract(child, source)
-        if parsed is None:
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
-                    qn=qn, text=_text(child, source)
-                )
+    return collect_param_specs(
+        params, source, qn, extract_spec=typed_param_extractor(extract)
+    )
+
+
+def probe_node(
+    parser: Parser,
+    code: str,
+    node_type: str | None = None,
+    *,
+    single_root_child: bool = False,
+    unique_top_level: bool = False,
+) -> tuple[Node, bytes] | None:
+    """Parse synthetic `code` cleanly and return `(target_node, probe_bytes)`."""
+    probe = code.encode(cs.ENCODING_UTF8)
+    root = parser.parse(probe).root_node
+    if root.has_error or (single_root_child and root.named_child_count != 1):
+        return None
+    if node_type is None:
+        target = root.named_children[0] if root.named_child_count == 1 else None
+    elif unique_top_level:
+        matches = [c for c in root.named_children if c.type == node_type]
+        target = matches[0] if len(matches) == 1 else None
+    else:
+        target = first_node_of_type(root, node_type)
+    return (target, probe) if target is not None else None
+
+
+def probe_params(
+    parser: Parser,
+    code: str,
+    *,
+    node_type: str | None = None,
+    single_root_child: bool = False,
+    unique_top_level: bool = False,
+    params_extractor: Callable[[Node], Node | None] | None = None,
+) -> tuple[Node, bytes] | None:
+    """Parse synthetic `code` and return `(parameters_node, probe_bytes)` or None."""
+    probed = probe_node(
+        parser,
+        code,
+        node_type,
+        single_root_child=single_root_child,
+        unique_top_level=unique_top_level,
+    )
+    if probed is None:
+        return None
+    target, probe = probed
+    pnode = (
+        params_extractor(target)
+        if params_extractor is not None
+        else target.child_by_field_name(cs.FIELD_PARAMETERS)
+    )
+    return (pnode, probe) if pnode is not None else None
+
+
+def parse_probed_new_param(
+    text: str,
+    old: Mapping[str, ParamSpec],
+    *,
+    probe_fn: Callable[[str], tuple[Node, bytes] | None],
+    extract_param: Callable[[Node, bytes], ParamSpec | None],
+    language_label: str,
+    expected_param: str,
+    error_template: str = cs.SIGNATURE_DIALECT_BAD_PARAM,
+) -> ParamSpec:
+    """Carry an existing parameter by name, or probe and parse one new parameter."""
+    stripped = text.strip()
+    if stripped in old:
+        return old[stripped]
+    probed = probe_fn(f"({stripped})")
+    children = probed[0].named_children if probed is not None else []
+    spec = (
+        extract_param(children[0], probed[1])
+        if probed is not None and len(children) == 1
+        else None
+    )
+    if spec is None:
+        raise SignatureRefused(
+            error_template.format(
+                language=language_label, text=stripped, expected=expected_param
             )
-        name, annotation, has_default = parsed
-        if any(seen.name == name for seen in specs):
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_DUPLICATE_PARAM.format(qn=qn, name=name)
+        )
+    return spec
+
+
+def _probe_single_call_arg(
+    root: Node, call_node_type: str, single_statement: bool
+) -> Node | None:
+    if single_statement:
+        if root.named_child_count != 1:
+            return None
+        stmt = root.named_children[0]
+        call = stmt.named_children[0] if stmt.named_children else None
+        if call is None or call.type != call_node_type:
+            return None
+    else:
+        call = first_node_of_type(root, call_node_type)
+    args = call.child_by_field_name(cs.FIELD_ARGUMENTS) if call is not None else None
+    if args is None or len(args.named_children) != 1:
+        return None
+    return args.named_children[0]
+
+
+def check_positional_literal(
+    parser: Parser,
+    spec: ParamSpec,
+    literal: str,
+    *,
+    call_probe_template: str,
+    call_node_type: str,
+    language_label: str,
+    forbidden_args: frozenset[str] = frozenset(),
+    single_statement: bool = False,
+    validate_arg: Callable[[Node], bool] | None = None,
+    error_template: str = cs.SIGNATURE_DIALECT_BAD_LITERAL,
+) -> None:
+    """Probe `literal` as a single call argument and refuse if invalid."""
+    probe = call_probe_template.format(args=literal).encode(cs.ENCODING_UTF8)
+    root = parser.parse(probe).root_node
+    arg = (
+        None
+        if root.has_error
+        else _probe_single_call_arg(root, call_node_type, single_statement)
+    )
+    valid = (
+        arg is not None
+        and arg.type not in forbidden_args
+        and (validate_arg is None or validate_arg(arg))
+        and _text(arg, probe) == literal.strip()
+    )
+    if not valid:
+        raise SignatureRefused(
+            error_template.format(
+                literal=literal, name=spec.name, language=language_label
             )
-        specs.append(ParamSpec(name, _text(child, source), annotation, has_default))
-    return specs
+        )
 
 
 def site_argument_list(header: _Header, call: Node, source: bytes) -> Node:
@@ -261,3 +484,219 @@ def render_plain_positional_arguments(
 ) -> str:
     """Render a positional call argument list without skipped-argument tokens."""
     return render_positional_arguments(new, sources, bound, skipped_token=None)
+
+
+class PositionalDialectSpec(NamedTuple):
+    """Declarative specification for a positional-argument `SignatureDialect`."""
+
+    language: cs.SupportedLanguage
+    language_label: str
+    params_of: Callable[[Node, bytes, str], list[ParamSpec]]
+    extract_new_param: Callable[[Node, bytes], ParamSpec | None]
+    expected_param: str
+    param_probe_template: str
+    call_probe_template: str
+    call_node_type: str
+    forbidden_args: frozenset[str] = frozenset()
+    inert_args: frozenset[str] = frozenset()
+    definitions: frozenset[str] = frozenset()
+    constructors: frozenset[str] = frozenset()
+    find_definition: Callable[[Node, str, int, int], Node | None] | None = None
+    probe_node_type: str | None = None
+    probe_single_root_child: bool = False
+    probe_unique_top_level: bool = False
+    probe_header_fn: Callable[[_Header, str], tuple[Node, bytes] | None] | None = None
+    call_single_statement: bool = False
+    validate_literal_arg: Callable[[Node], bool] | None = None
+    bad_param_template: str = cs.SIGNATURE_DIALECT_BAD_PARAM
+    bad_literal_template: str = cs.SIGNATURE_DIALECT_BAD_LITERAL
+    invalid_header_template: str = cs.SIGNATURE_DIALECT_INVALID_HEADER
+    uses_fn: Callable[[_Header, str], bool] | None = None
+    added_uses_fn: Callable[[_Header, str], bool] | None = None
+    added_uses_fields: tuple[str, ...] = ()
+    added_ident_types: frozenset[str] = _DEFAULT_IDENT_TYPES
+    dropped_note: str = ""
+    pre_body_check: (
+        Callable[[Sequence[_Header], Sequence[str], Sequence[ParamSpec]], None] | None
+    ) = None
+    refuse_body_conflicts: (
+        Callable[
+            [
+                Sequence[_Header],
+                Sequence[str],
+                Sequence[ParamSpec],
+                Sequence[tuple[str, str]],
+            ],
+            None,
+        ]
+        | None
+    ) = None
+    format_header: Callable[[_Header, Sequence[ParamSpec], set[str]], str] | None = None
+    pre_header_check: Callable[[_Header, Sequence[ParamSpec]], None] | None = None
+    post_probe_header: Callable[[_Header, Node, bytes], None] | None = None
+    take_receiver: Callable[[str, str, list[ParamSpec], Node, bytes], str | None] = (
+        no_receiver
+    )
+    site_arguments: Callable[[_Header, Node, bytes], Node] = site_argument_list
+    bind_arguments: (
+        Callable[[Node, bytes, Sequence[ParamSpec]], dict[int, _Binding]] | None
+    ) = None
+    render_arguments: (
+        Callable[
+            [Sequence[ParamSpec], Sequence[_Source | None], Mapping[int, _Binding]], str
+        ]
+        | None
+    ) = None
+    skipped_argument_token: str | None = None
+    defaults_last: bool = True
+    params_node: Callable[[Node], Node | None] | None = None
+    new_qn: Callable[[_Header, str], str] | None = None
+
+
+def _dialect_probe(
+    spec: PositionalDialectSpec, params: str
+) -> tuple[Node, bytes] | None:
+    return probe_params(
+        parser_for(spec.language),
+        spec.param_probe_template.format(params=params),
+        node_type=spec.probe_node_type,
+        single_root_child=spec.probe_single_root_child,
+        unique_top_level=spec.probe_unique_top_level,
+        params_extractor=spec.params_node,
+    )
+
+
+def _resolve_added_uses(
+    spec: PositionalDialectSpec,
+) -> Callable[[_Header, str], bool] | None:
+    if spec.added_uses_fn is not None:
+        return spec.added_uses_fn
+    if not spec.added_uses_fields:
+        return None
+
+    def _uses_added(header: _Header, name: str) -> bool:
+        return uses_in_signature_or_body(
+            header, name, spec.added_uses_fields, spec.added_ident_types
+        )
+
+    return _uses_added
+
+
+def _dialect_refuse_body_conflicts(
+    spec: PositionalDialectSpec,
+    headers: Sequence[_Header],
+    old_names: Sequence[str],
+    new: Sequence[ParamSpec],
+    renamed: Sequence[tuple[str, str]],
+) -> None:
+    if spec.refuse_body_conflicts is not None:
+        spec.refuse_body_conflicts(headers, old_names, new, renamed)
+        return
+    if spec.pre_body_check is not None:
+        spec.pre_body_check(headers, old_names, new)
+    refuse_positional_body_conflicts(
+        headers,
+        old_names,
+        new,
+        renamed,
+        language_label=spec.language_label,
+        uses_fn=spec.uses_fn or uses_in_body,
+        added_uses_fn=_resolve_added_uses(spec),
+        dropped_note=spec.dropped_note,
+    )
+
+
+def _dialect_definition_edits(
+    spec: PositionalDialectSpec,
+    header: _Header,
+    new: Sequence[ParamSpec],
+    carried: set[str],
+    renamed: Sequence[tuple[str, str]],
+) -> list[_Edit]:
+    _ = renamed
+    if spec.pre_header_check is not None:
+        spec.pre_header_check(header, new)
+    params = (
+        spec.format_header(header, new, carried)
+        if spec.format_header is not None
+        else format_header_params(header, new, carried)
+    )
+    probed = (
+        spec.probe_header_fn(header, params)
+        if spec.probe_header_fn is not None
+        else _dialect_probe(spec, params)
+    )
+    if probed is None:
+        raise SignatureRefused(
+            spec.invalid_header_template.format(
+                qn=header.qn, language=spec.language_label, text=params
+            )
+        )
+    if spec.post_probe_header is not None:
+        spec.post_probe_header(header, probed[0], probed[1])
+    return [_Edit(header.path, header.span, params)]
+
+
+def _dialect_parse_new_param(
+    spec: PositionalDialectSpec, text: str, old: Mapping[str, ParamSpec]
+) -> ParamSpec:
+    return parse_probed_new_param(
+        text,
+        old,
+        probe_fn=partial(_dialect_probe, spec),
+        extract_param=spec.extract_new_param,
+        language_label=spec.language_label,
+        expected_param=spec.expected_param,
+        error_template=spec.bad_param_template,
+    )
+
+
+def _dialect_check_literal(
+    spec: PositionalDialectSpec, param_spec: ParamSpec, literal: str
+) -> None:
+    check_positional_literal(
+        parser_for(spec.language),
+        param_spec,
+        literal,
+        call_probe_template=spec.call_probe_template,
+        call_node_type=spec.call_node_type,
+        language_label=spec.language_label,
+        forbidden_args=spec.forbidden_args,
+        single_statement=spec.call_single_statement,
+        validate_arg=spec.validate_literal_arg,
+        error_template=spec.bad_literal_template,
+    )
+
+
+def build_positional_dialect(spec: PositionalDialectSpec) -> SignatureDialect:
+    """Build a `SignatureDialect` from a declarative `PositionalDialectSpec`."""
+    render_args = spec.render_arguments or (
+        partial(render_positional_arguments, skipped_token=spec.skipped_argument_token)
+        if spec.skipped_argument_token is not None
+        else render_plain_positional_arguments
+    )
+    return SignatureDialect(
+        find_definition=spec.find_definition
+        or partial(
+            find_definition_with_constructors,
+            definitions=spec.definitions,
+            constructors=spec.constructors,
+        ),
+        params_of=spec.params_of,
+        take_receiver=spec.take_receiver,
+        parse_new_param=partial(_dialect_parse_new_param, spec),
+        check_literal=partial(_dialect_check_literal, spec),
+        refuse_body_conflicts=partial(_dialect_refuse_body_conflicts, spec),
+        definition_edits=partial(_dialect_definition_edits, spec),
+        site_arguments=spec.site_arguments,
+        bind_arguments=spec.bind_arguments
+        or partial(
+            bind_positional_arguments,
+            forbidden_types=spec.forbidden_args,
+            inert_types=spec.inert_args,
+        ),
+        render_arguments=render_args,
+        defaults_last=spec.defaults_last,
+        params_node=spec.params_node,
+        new_qn=spec.new_qn,
+    )

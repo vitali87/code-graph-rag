@@ -7,20 +7,20 @@ must pass. Writing the new header and the call sites is in
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
-from itertools import product
+from collections.abc import Callable, Iterator, Sequence
 
 from tree_sitter import Node, Parser
 
 from .. import constants as cs
-from ..parser_loader import load_parsers
 from .signature_bind import _text
-from .signature_spec import (
-    LANGUAGES_ISSUE,
-    ParamSpec,
-    SignatureRefused,
-    _Header,
+from .signature_positional import (
+    check_positional_literal,
+    collect_param_specs,
+    find_named_definition,
+    parser_for,
+    refuse_positional_body_conflicts,
 )
+from .signature_spec import ParamSpec, SignatureRefused, _Header
 
 _DEFINITIONS = frozenset(
     {
@@ -29,6 +29,7 @@ _DEFINITIONS = frozenset(
         cs.TS_METHOD_DEFINITION,
     }
 )
+_FORBIDDEN_ARGS = frozenset({cs.TS_SPREAD_ELEMENT, cs.TS_COMMENT})
 # `{ a }` in an object literal reads `a` as well, and `({ a } = o)` assigns it.
 _READS = frozenset(
     {
@@ -43,23 +44,12 @@ _IDENTIFIER_ESCAPE = re.compile("\\\\u\\{([0-9a-fA-F]+)\\}|\\\\u([0-9a-fA-F]{4})
 
 
 def _parser() -> Parser:
-    parsers, _queries = load_parsers()
-    return parsers[cs.SupportedLanguage.JS]
+    return parser_for(cs.SupportedLanguage.JS)
 
 
 def _find_definition(root: Node, name: str, start: int, end: int) -> Node | None:
     """The function or method named `name` starting within lines start..end."""
-    wanted = name.encode(cs.ENCODING_UTF8)
-    stack: list[Node] = [root]
-    while stack:
-        node = stack.pop()
-        if node.type in _DEFINITIONS and start <= node.start_point[0] + 1 <= end:
-            ident = node.child_by_field_name(cs.FIELD_NAME)
-            if ident is not None and ident.text == wanted:
-                return node
-        if node.start_point[0] < end and node.end_point[0] >= start - 1:
-            stack.extend(reversed(node.children))
-    return None
+    return find_named_definition(root, name, start, end, _DEFINITIONS)
 
 
 def _param_spec(node: Node, source: bytes) -> ParamSpec | None:
@@ -82,28 +72,22 @@ def _param_spec(node: Node, source: bytes) -> ParamSpec | None:
 
 
 def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
-    specs: list[ParamSpec] = []
-    for child in params.named_children:
-        spec = _param_spec(child, source)
-        if spec is None:
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
-                    qn=qn, text=_text(child, source)
-                )
-            )
-        # Sloppy mode allows `(a, a)`, and the body sees the last one: the
-        # mapping finds a name by its first position, so it would bind the
-        # wrong value.
-        if any(seen.name == spec.name for seen in specs):
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_DUPLICATE_PARAM.format(qn=qn, name=spec.name)
-            )
-        specs.append(spec)
-    return specs
+    return collect_param_specs(params, source, qn, extract_spec=_param_spec)
+
+
+def refuse_js_non_callable_method(qn: str, node: Node, source: bytes) -> None:
+    """Refuse JS/TS constructors and getters/setters that have no call sites."""
+    if node.type != cs.TS_METHOD_DEFINITION:
+        return
+    name = node.child_by_field_name(cs.FIELD_NAME)
+    if name is not None and _text(name, source) == cs.KEYWORD_CONSTRUCTOR:
+        raise SignatureRefused(cs.SIGNATURE_JS_CONSTRUCTOR.format(qn=qn))
+    if any(child.type in cs.TS_JS_ACCESSOR_KEYWORDS for child in node.children):
+        raise SignatureRefused(cs.SIGNATURE_JS_ACCESSOR.format(qn=qn))
 
 
 def _take_receiver(
-    qn: str, label: object, specs: list[ParamSpec], node: Node, source: bytes
+    qn: str, label: str, specs: list[ParamSpec], node: Node, source: bytes
 ) -> str | None:
     """JavaScript declares no receiver; refuse methods that are not called.
 
@@ -115,13 +99,8 @@ def _take_receiver(
     takes `self` or `cls` out of them; JavaScript has no receiver to take, so
     label and specs go unused here.
     """
-    if node.type != cs.TS_METHOD_DEFINITION:
-        return None
-    name = node.child_by_field_name(cs.FIELD_NAME)
-    if name is not None and _text(name, source) == cs.KEYWORD_CONSTRUCTOR:
-        raise SignatureRefused(cs.SIGNATURE_JS_CONSTRUCTOR.format(qn=qn))
-    if any(child.type in cs.TS_JS_ACCESSOR_KEYWORDS for child in node.children):
-        raise SignatureRefused(cs.SIGNATURE_JS_ACCESSOR.format(qn=qn))
+    _ = label, specs
+    refuse_js_non_callable_method(qn, node, source)
     return None
 
 
@@ -133,25 +112,16 @@ def _check_literal(spec: ParamSpec, literal: str) -> None:
     every value after it. The value is probed as the only argument of a call
     and must come back as that whole argument.
     """
-    probe = cs.SIGNATURE_JS_CALL_PROBE.format(args=literal).encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
-    statement = root.named_children[0] if root.named_child_count == 1 else None
-    call = statement.named_children[0] if statement is not None else None
-    args = (
-        call.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if call is not None and call.type == cs.TS_CALL_EXPRESSION
-        else None
+    check_positional_literal(
+        _parser(),
+        spec,
+        literal,
+        call_probe_template=cs.SIGNATURE_JS_CALL_PROBE,
+        call_node_type=cs.TS_CALL_EXPRESSION,
+        language_label="JavaScript",
+        forbidden_args=_FORBIDDEN_ARGS,
+        single_statement=True,
     )
-    values = args.named_children if args is not None else []
-    if (
-        root.has_error
-        or len(values) != 1
-        or values[0].type in (cs.TS_SPREAD_ELEMENT, cs.TS_COMMENT)
-        or _text(values[0], probe) != literal.strip()
-    ):
-        raise SignatureRefused(
-            f"The value `{literal}` mapped to {spec.name} is not one JavaScript expression; written into a call it would not be exactly one argument"
-        )
 
 
 def _unescape(match: re.Match[str]) -> str:
@@ -192,7 +162,14 @@ def _uses(header: _Header, name: str) -> bool:
     return any(next(_reads(part, name), None) is not None for part in parts)
 
 
-def _refuse_forward_defaults(qn: str, params: Node, source: bytes) -> None:
+def refuse_js_forward_defaults(
+    qn: str,
+    params: Node,
+    source: bytes,
+    *,
+    value_field: str,
+    params_of_fn: Callable[[Node, bytes, str], list[ParamSpec]],
+) -> None:
     """Refuse a default that reads its own parameter or a later one.
 
     Parameters are bound left to right, so such a default throws
@@ -200,9 +177,9 @@ def _refuse_forward_defaults(qn: str, params: Node, source: bytes) -> None:
     out of a valid header, `(a = 1, b = a)` becoming `(b = a, a = 1)`, so
     the writer runs this on every parameter list it is about to write.
     """
-    names = [spec.name for spec in _params_of(params, source, qn)]
+    names = [spec.name for spec in params_of_fn(params, source, qn)]
     for index, child in enumerate(params.named_children):
-        value = child.child_by_field_name(cs.FIELD_RIGHT)
+        value = child.child_by_field_name(value_field)
         if value is None:
             continue
         for later in names[index:]:
@@ -214,34 +191,43 @@ def _refuse_forward_defaults(qn: str, params: Node, source: bytes) -> None:
                 )
 
 
+def _refuse_forward_defaults(qn: str, params: Node, source: bytes) -> None:
+    refuse_js_forward_defaults(
+        qn, params, source, value_field=cs.FIELD_RIGHT, params_of_fn=_params_of
+    )
+
+
+def refuse_js_dynamic_uses(
+    headers: Sequence[_Header],
+    old_names: Sequence[str],
+    new: Sequence[ParamSpec],
+    uses_fn: Callable[[_Header, str], bool],
+) -> None:
+    """Refuse `arguments` reads and `eval` calls when parameters are added/dropped."""
+    for header in headers:
+        if uses_fn(header, cs.JS_ARGUMENTS_NAME):
+            raise SignatureRefused(cs.SIGNATURE_JS_READS_ARGUMENTS.format(qn=header.qn))
+    changed_names = set(old_names) != {spec.name for spec in new}
+    # A direct `eval('a')` reads `a` by a name no identifier spells, so no
+    # name check below can see it; a reorder keeps every name and is safe.
+    for header in headers:
+        if changed_names and uses_fn(header, cs.JS_EVAL_NAME):
+            raise SignatureRefused(cs.SIGNATURE_JS_CALLS_EVAL.format(qn=header.qn))
+
+
 def _refuse_body_conflicts(
     headers: Sequence[_Header],
     old_names: Sequence[str],
     new: Sequence[ParamSpec],
     renamed: Sequence[tuple[str, str]],
 ) -> None:
-    for old, new_name in renamed:
-        raise SignatureRefused(
-            f"Cannot rename parameter {old} of {headers[0].qn} to {new_name}: renaming is not supported for JavaScript yet (issue #{LANGUAGES_ISSUE})"
-        )
-    for header in headers:
-        if _uses(header, cs.JS_ARGUMENTS_NAME):
-            raise SignatureRefused(cs.SIGNATURE_JS_READS_ARGUMENTS.format(qn=header.qn))
-    new_names = [spec.name for spec in new]
-    dropped = [name for name in old_names if name not in new_names]
-    added = [name for name in new_names if name not in old_names]
-    # A direct `eval('a')` reads `a` by a name no identifier spells, so no
-    # name check below can see it; a reorder keeps every name and is safe.
-    for header in headers:
-        if (dropped or added) and _uses(header, cs.JS_EVAL_NAME):
-            raise SignatureRefused(cs.SIGNATURE_JS_CALLS_EVAL.format(qn=header.qn))
-    for header, name in product(headers, dropped):
-        if _uses(header, name):
-            raise SignatureRefused(
-                f"Cannot drop parameter {name} of {header.qn}: its body still uses `{name}`, which would then reach an outer name or throw ReferenceError; remove that use by hand first"
-            )
-    for header, name in product(headers, added):
-        if _uses(header, name):
-            raise SignatureRefused(
-                cs.SIGNATURE_NEW_NAME_TAKEN.format(name=name, qn=header.qn)
-            )
+    refuse_js_dynamic_uses(headers, old_names, new, _uses)
+    refuse_positional_body_conflicts(
+        headers,
+        old_names,
+        new,
+        renamed,
+        language_label="JavaScript",
+        uses_fn=_uses,
+        dropped_note=", which would then reach an outer name or throw ReferenceError",
+    )

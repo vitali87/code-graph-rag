@@ -10,13 +10,13 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from .. import graph_query
-from ..graph_query import DefinitionRow, QueryFn
+from ..graph_query import DefinitionRow
 from ..language_spec import get_language_for_extension
-from ..parser_loader import load_parsers
 from .contract import Expectation, Reingest
 from .crud_shared import (
     CLASS_CONTAINER_LABELS,
     CrudEnforcementContext,
+    _CrudOpBase,
     class_insertion_edit,
     defined_names_in_scope,
     defined_names_in_snippet,
@@ -46,21 +46,8 @@ class _TargetPlan(NamedTuple):
     rekeyed_owners: frozenset[str] = frozenset()
 
 
-class SymbolAdder:
+class SymbolAdder(_CrudOpBase):
     """Plan and apply transactional insertion of a new symbol into a module or class."""
-
-    def __init__(
-        self,
-        repo_root: Path,
-        fetch_all: QueryFn,
-        project_name: str,
-        reingest: Reingest | None = None,
-    ) -> None:
-        self.repo_root = repo_root.resolve()
-        self.fetch_all = fetch_all
-        self.project = project_name
-        self.reingest = reingest
-        self._parsers = dict(load_parsers()[0])
 
     def _resolve_exact_graph_target(
         self, target: str
@@ -350,11 +337,7 @@ class SymbolAdder:
     ) -> tuple[AddSymbolReport | None, list[str], tuple[str, ...], str, str, str]:
         expected_qns = self._plan_existing(plan, source, imports, patcher)
         if dry_run:
-            tx = EditTransaction(self.repo_root, project=self.project)
-            results = patcher.stage_into(tx)
-            broken = [k for k, r in results.items() if r.parses is False]
-            diff = tx.diff()
-            tx.rollback()
+            diff, _files, broken = self._preview_patcher(patcher)
             msg = (
                 cs.CRUD_ADD_PARSE_FAILED.format(files=", ".join(broken))
                 if broken

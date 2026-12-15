@@ -35,7 +35,6 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from loguru import logger
 from tree_sitter import Node
 
 from .. import constants as cs
@@ -43,7 +42,6 @@ from .. import cypher_queries as cq
 from .. import graph_query
 from ..config import load_ignore_patterns
 from ..function_registry import TYPE_SPACE_KINDS
-from ..graph_updater import ReingestAborted
 from ..language_spec import (
     LANGUAGE_SPECS,
     csharp_namespaced_from_graph,
@@ -70,11 +68,16 @@ from ..utils.path_utils import (
 )
 from ..utils.source_encoding import python_source_view
 from .contract import (
+    PostconditionContext,
+    PostconditionHooks,
+    PostconditionMessages,
+    PostconditionOutcome,
+    PreparedMeasurement,
     Reingest,
     Verdict,
+    enforce_postcondition,
     has_signature_qn,
     measure,
-    measuring_transaction,
     rename_expectation,
     rewrite_signature_qn,
     rewrite_signature_qn_from_params,
@@ -108,7 +111,6 @@ from .sites import AMBIGUOUS, Hierarchy, call_node_at, calls_starting_at, hierar
 from .transaction import (
     EditTransaction,
     StagedTree,
-    TransactionConflict,
     VerificationResult,
     load_history,
     undo_transaction,
@@ -3692,10 +3694,7 @@ class Renamer:
                 message=cs.RENAME_PARSE_FAILED.format(files=", ".join(broken)),
             )
 
-        def verify(tree: StagedTree) -> VerificationResult | bool | None:
-            return self.verify(tree) if self.verify is not None else True
-
-        outcome = tx.commit(verify)
+        outcome = tx.commit(self.verify)
         report = report._replace(
             applied=outcome.applied,
             transaction_id=outcome.transaction_id,
@@ -4163,124 +4162,104 @@ class Renamer:
         pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
         return pairs, sig_pairs, sig_owners, expected_namespaces
 
+    def _rename_rollback_refused(
+        self,
+        report: RenameReport,
+        reasons: str,
+        error: str,
+        is_conflict: bool,
+        verdict: Verdict,
+    ) -> PostconditionOutcome:
+        if (
+            not is_conflict
+            or self._undo_state(report.transaction_id) == cs.RENAME_UNDO_STACKED
+        ):
+            return PostconditionOutcome(
+                applied=False,
+                message=cs.RENAME_ROLLBACK_REFUSED.format(reasons=reasons, error=error),
+                verdict=verdict,
+                undone=False,
+            )
+        # The entry is absent, which proves nothing on its own -- a bounded
+        # history evicts entries whose rename is still on disk. So ask the
+        # TREE, which is the thing `undone` describes, rather than reasoning
+        # about history bookkeeping (Greptile, PR #1547).
+        if self._old_name_is_back(report):
+            return PostconditionOutcome(
+                applied=False,
+                message=(
+                    f"Rename rolled back: its postcondition failed ({reasons}) "
+                    "and its transaction had already been reversed by another actor, "
+                    "so the files were restored without this rollback doing it"
+                ),
+                verdict=verdict,
+                undone=True,
+            )
+        return PostconditionOutcome(
+            applied=False,
+            message=cs.RENAME_ROLLBACK_UNKNOWN.format(reasons=reasons),
+            verdict=verdict,
+            undone=False,
+        )
+
     def _enforce_contract(
         self, report: RenameReport, new_name: str, allow_heuristic: bool
     ) -> RenameReport:
         assert self.reingest is not None
-        try:
+
+        def prepare() -> PreparedMeasurement:
             pairs, sig_pairs, sig_owners, expected_namespaces = self._declared_renames(
                 report, new_name
             )
-            with measuring_transaction(report.transaction_id):
-                delta = measure(
-                    self.fetch_all,
-                    self.project,
-                    self.repo_root,
-                    report.files,
-                    self.reingest,
-                    declared_renames=[*pairs, *sig_pairs],
-                )
-        # The transaction has landed; a graph that cannot be measured is
-        # reported, never raised past the committed edit.
-        except Exception as error:  # noqa: BLE001
-            # The files are renamed and recorded; a graph that cannot be
-            # measured is reported, never raised past the committed edit.
-            logger.warning(cs.RENAME_CONTRACT_UNMEASURED.format(error=error))
-            return report._replace(
-                verdict=None,
-                # Only when the re-ingest may have WRITTEN. The ROLLBACK path
-                # already reported this; the initial path did not, and it is
-                # the one the caller reaches while `applied` is still True --
-                # so `_run_rename` saw a clean report and re-marked nothing,
-                # leaving no record that the graph might be partial.
-                # `verdict=None` says "could not measure", which is not the
-                # same claim as "the graph may be damaged" (found by a peer
-                # review session, PR #1547).
-                #
-                # Classified, not unconditional. `reingest` converts every
-                # prologue failure to `ReingestAborted` and rejects bad paths
-                # with `ValueError` before touching anything, so those two
-                # mean nothing was written -- the same rule `_reingest_sync`
-                # and the guarded callback apply. Setting the flag for them
-                # made the caller re-mark a graph the failure never touched,
-                # and every later scoped re-ingest was refused until a full
-                # update (Greptile, PR #1547). Matching the callback matters:
-                # it CLEARS its marker on that path, so an unconditional flag
-                # here re-created the marker it had just correctly removed.
-                graph_incomplete=not isinstance(error, ValueError | ReingestAborted),
-                message=cs.RENAME_CONTRACT_UNMEASURED.format(error=error),
+            return PreparedMeasurement(
+                expectation=rename_expectation(
+                    pairs,
+                    allow_heuristic,
+                    authorized_sig_owners=sig_owners,
+                    expected_namespaces=expected_namespaces,
+                ),
+                declared_renames=[*pairs, *sig_pairs],
             )
-        verdict = verify(
-            rename_expectation(
-                pairs,
-                allow_heuristic,
-                authorized_sig_owners=sig_owners,
-                expected_namespaces=expected_namespaces,
+
+        outcome = enforce_postcondition(
+            PostconditionContext(
+                files=report.files,
+                transaction_id=report.transaction_id,
+                message=report.message,
+                fetch_all=self.fetch_all,
+                project=self.project,
+                repo_root=self.repo_root,
+                reingest=self.reingest,
+                messages=PostconditionMessages(
+                    contract_failed="Rename rolled back, postcondition failed: {reasons}",
+                    contract_unmeasured=cs.RENAME_CONTRACT_UNMEASURED,
+                    rollback_unmeasured=cs.RENAME_ROLLBACK_UNMEASURED,
+                    rollback_refused=cs.RENAME_ROLLBACK_REFUSED,
+                ),
+                rewritten=[
+                    (f"{site.path}:{site.line}", site.resolution)
+                    for site in report.sites
+                    if site.kind != "unlocatable"
+                ],
             ),
-            delta,
-            rewritten=[
-                (f"{site.path}:{site.line}", site.resolution)
-                for site in report.sites
-                if site.kind != "unlocatable"
-            ],
+            PostconditionHooks(
+                prepare=prepare,
+                on_rollback_refused=lambda reasons, error, is_conflict, verdict: (
+                    self._rename_rollback_refused(
+                        report, reasons, error, is_conflict, verdict
+                    )
+                ),
+                measure_fn=measure,
+                verify_fn=verify,
+                undo_fn=undo_transaction,
+            ),
         )
-        if verdict.ok:
-            return report._replace(verdict=verdict)
-        reasons = "; ".join(verdict.failures)
-        report = report._replace(applied=False, verdict=verdict, undone=False)
-        try:
-            # This rename's own transaction, not whatever is newest: a
-            # later edit stacked on it refuses the rollback instead.
-            outcome = undo_transaction(self.repo_root, report.transaction_id)
-        except TransactionConflict as conflict:
-            logger.warning(str(conflict))
-            # The conflict covers two opposite situations needing opposite
-            # answers: a NEWER edit stacked on top (still applied) versus
-            # another actor having already reversed this one (restored).
-            if self._undo_state(report.transaction_id) == cs.RENAME_UNDO_STACKED:
-                return report._replace(
-                    message=cs.RENAME_ROLLBACK_REFUSED.format(
-                        reasons=reasons, error=conflict
-                    ),
-                )
-            # The entry is absent, which proves nothing on its own -- a
-            # bounded history evicts entries whose rename is still on disk.
-            # So ask the TREE, which is the thing `undone` describes, rather
-            # than reasoning about history bookkeeping (Greptile, PR #1547).
-            if self._old_name_is_back(report):
-                return report._replace(
-                    undone=True,
-                    message=f"Rename rolled back: its postcondition failed ({reasons}) and its transaction had already been reversed by another actor, so the files were restored without this rollback doing it",
-                )
-            return report._replace(
-                message=cs.RENAME_ROLLBACK_UNKNOWN.format(reasons=reasons),
-            )
-        if not outcome.applied:
-            return report._replace(
-                message=cs.RENAME_ROLLBACK_REFUSED.format(
-                    reasons=reasons, error=outcome.message
-                ),
-            )
-        try:
-            self.reingest(list(report.files))
-        # The files are restored; the graph may have lost the subtree the
-        # re-ingest deleted before failing. Say so, never raise.
-        except Exception as error:  # noqa: BLE001
-            # The tree is back; the graph may have lost the subtree the
-            # re-ingest deleted before failing. Say so, never raise.
-            logger.warning(
-                cs.RENAME_ROLLBACK_UNMEASURED.format(reasons=reasons, error=error)
-            )
-            return report._replace(
-                undone=True,
-                graph_incomplete=True,
-                message=cs.RENAME_ROLLBACK_UNMEASURED.format(
-                    reasons=reasons, error=error
-                ),
-            )
         return report._replace(
-            undone=True,
-            message=f"Rename rolled back, postcondition failed: {reasons}",
+            applied=outcome.applied,
+            verdict=outcome.verdict,
+            undone=outcome.undone,
+            graph_incomplete=outcome.graph_incomplete,
+            message=outcome.message,
         )
 
 

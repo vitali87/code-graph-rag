@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from .. import constants as cs
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 
 class TraceFormatError(ValueError):
@@ -99,6 +99,60 @@ def write_trace_file(
                 cs.TRACE_KEY_RECEIVER_TYPES: list(record.receiver_types),
             }
             fh.write(json.dumps(row) + "\n")
+
+
+def write_trace_records(
+    output: Path,
+    records: Sequence[CallRecord],
+    *,
+    language: str,
+    repo_root: str | Path,
+    tracer: str,
+    sampled: bool,
+) -> int:
+    """Write a versioned header and call records to ``output``; return count."""
+    header = TraceHeader(
+        version=cs.TRACE_FORMAT_VERSION,
+        language=language,
+        repo_root=str(repo_root),
+        tracer=tracer,
+        sampled=sampled,
+    )
+    write_trace_file(output, header, records)
+    return len(records)
+
+
+def write_edge_trace(
+    output: Path,
+    edges: Mapping[tuple[FramePoint, FramePoint], int],
+    *,
+    language: str,
+    repo_root: str | Path,
+    tracer: str,
+    sampled: bool,
+    workload: str | None = None,
+    receiver_types_fn: Callable[[FramePoint], tuple[str, ...]] | None = None,
+) -> int:
+    """Build CallRecords from ``(caller, callee) -> count`` edges and write them."""
+    workloads = (workload,) if workload else ()
+    records = [
+        CallRecord(
+            caller=caller,
+            callee=callee,
+            count=count,
+            workloads=workloads,
+            receiver_types=receiver_types_fn(callee) if receiver_types_fn else (),
+        )
+        for (caller, callee), count in edges.items()
+    ]
+    return write_trace_records(
+        output,
+        records,
+        language=language,
+        repo_root=repo_root,
+        tracer=tracer,
+        sampled=sampled,
+    )
 
 
 def _parse_header(trace_path: Path, line: str) -> TraceHeader:

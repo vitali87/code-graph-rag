@@ -26,23 +26,19 @@ from __future__ import annotations
 
 import re
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .. import constants as cs
 from .records import (
-    CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
-    write_trace_file,
+    write_edge_trace,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
     from pathlib import Path
-
-_Sample = tuple[list[int], int]
 
 _WIRE_VARINT = 0
 _WIRE_FIXED64 = 1
@@ -58,19 +54,27 @@ def _fields(data: bytes) -> Iterator[tuple[int, int, bytes | int]]:
     length = len(data)
     while position < length:
         tag, position = _varint(data, position)
-        field, wire = tag >> 3, tag & 0x7
+        field_num, wire = tag >> 3, tag & 0x7
         if wire == _WIRE_VARINT:
             value, position = _varint(data, position)
-            yield field, wire, value
+            yield field_num, wire, value
         elif wire == _WIRE_LEN:
             size, position = _varint(data, position)
-            yield field, wire, data[position : position + size]
+            yield field_num, wire, data[position : position + size]
             position += size
         elif wire == _WIRE_FIXED64:
-            yield field, wire, int.from_bytes(data[position : position + 8], "little")
+            yield (
+                field_num,
+                wire,
+                int.from_bytes(data[position : position + 8], "little"),
+            )
             position += 8
         elif wire == _WIRE_FIXED32:
-            yield field, wire, int.from_bytes(data[position : position + 4], "little")
+            yield (
+                field_num,
+                wire,
+                int.from_bytes(data[position : position + 4], "little"),
+            )
             position += 4
         else:
             raise TraceFormatError(str(wire))
@@ -104,6 +108,10 @@ def _repeated_uint(wire: int, value: bytes | int) -> list[int]:
     return []
 
 
+def _string_at(strings: list[str], index: int) -> str:
+    return strings[index] if 0 <= index < len(strings) else ""
+
+
 @dataclass(slots=True)
 class _Function:
     name_index: int = 0
@@ -111,58 +119,133 @@ class _Function:
     start_line: int = 0
 
 
+@dataclass(slots=True)
+class _Mapping:
+    filename_index: int = 0
+    build_id_index: int = 0
+
+
+@dataclass(slots=True)
+class _Location:
+    mapping_id: int = 0
+    function_ids: list[int] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Sample:
+    location_ids: list[int]
+    weight: int
+    labels: dict[str, str]
+
+
+@dataclass(slots=True)
+class _Profile:
+    strings: list[str]
+    functions: dict[int, _Function]
+    locations: dict[int, _Location]
+    mappings: dict[int, _Mapping]
+    samples: list[_Sample]
+
+
 def _parse_function(payload: bytes) -> tuple[int, _Function]:
     function_id = 0
     function = _Function()
-    for field, _wire, value in _fields(payload):
-        if field == 1 and isinstance(value, int):
-            function_id = value
-        elif field == 2 and isinstance(value, int):
-            function.name_index = value
-        elif field == 4 and isinstance(value, int):
-            function.filename_index = value
-        elif field == 5 and isinstance(value, int):
-            function.start_line = value
+    for field_num, _wire, value in _fields(payload):
+        if not isinstance(value, int):
+            continue
+        match field_num:
+            case 1:
+                function_id = value
+            case 2:
+                function.name_index = value
+            case 4:
+                function.filename_index = value
+            case 5:
+                function.start_line = value
     return function_id, function
+
+
+def _parse_mapping(payload: bytes) -> tuple[int, _Mapping]:
+    """A mapping's id, filename string index, and build-id string index."""
+    mapping_id = 0
+    mapping = _Mapping()
+    for field_num, _wire, value in _fields(payload):
+        if not isinstance(value, int):
+            continue
+        match field_num:
+            case 1:
+                mapping_id = value
+            case 5:
+                mapping.filename_index = value
+            case 6:
+                mapping.build_id_index = value
+    return mapping_id, mapping
 
 
 def _parse_line(payload: bytes) -> tuple[int, int]:
     """One `Line` record's function id and source line (0 when unknown)."""
     function_id = line = 0
-    for field, _wire, value in _fields(payload):
-        if field == 1 and isinstance(value, int):
+    for field_num, _wire, value in _fields(payload):
+        if not isinstance(value, int):
+            continue
+        if field_num == 1:
             function_id = value
-        elif field == 2 and isinstance(value, int):
+        elif field_num == 2:
             line = value
     return function_id, line
 
 
-def _parse_location(payload: bytes) -> tuple[int, list[tuple[int, int]]]:
-    """A location's (function id, line) records, innermost inline frame first."""
+def _parse_location(payload: bytes) -> tuple[int, int, list[tuple[int, int]]]:
+    """A location's id, mapping id, and (function id, line) records (innermost first)."""
     location_id = 0
+    mapping_id = 0
     lines: list[tuple[int, int]] = []
-    for field, _wire, value in _fields(payload):
-        if field == 1 and isinstance(value, int):
+    for field_num, _wire, value in _fields(payload):
+        if field_num == 1 and isinstance(value, int):
             location_id = value
-        elif field == 4 and isinstance(value, bytes):
+        elif field_num == 2 and isinstance(value, int):
+            mapping_id = value
+        elif field_num == 4 and isinstance(value, bytes):
             function_id, line = _parse_line(value)
             if function_id:
                 lines.append((function_id, line))
-    return location_id, lines
+    return location_id, mapping_id, lines
+
+
+def _add_sample_label(
+    payload: bytes, strings: list[str], labels: dict[str, str]
+) -> None:
+    key_index = str_index = 0
+    for field_num, _wire, value in _fields(payload):
+        if not isinstance(value, int):
+            continue
+        if field_num == 1:
+            key_index = value
+        elif field_num == 2:
+            str_index = value
+    if key := _string_at(strings, key_index):
+        labels[key] = _string_at(strings, str_index)
+
+
+def _parse_sample(payload: bytes, strings: list[str] | None = None) -> _Sample:
+    location_ids: list[int] = []
+    weight = 0
+    labels: dict[str, str] = {}
+    for field_num, wire, value in _fields(payload):
+        if field_num == 1:
+            location_ids.extend(_repeated_uint(wire, value))
+        elif field_num == 2 and not weight:
+            values = _repeated_uint(wire, value)
+            weight = values[0] if values else 0
+        elif strings is not None and field_num == 3 and isinstance(value, bytes):
+            _add_sample_label(value, strings, labels)
+    return _Sample(location_ids, max(weight, 1), labels)
 
 
 def _backfill_start_lines(
     functions: Mapping[int, _Function], sampled_lines: Mapping[int, int]
 ) -> None:
-    """Give a function without a start_line the first line it was sampled on.
-
-    pprof-rs writes no `Function.start_line`, only each location's
-    `Line.line`, so every Rust frame had line 0: same-named functions of one
-    file merged into one frame and resolved to whichever name match sorted
-    first (issue #2877). Any line inside the body resolves by span
-    containment; the smallest keeps one frame per function. A start_line
-    the producer wrote (Go's runtime/pprof) is kept.
-    """
+    """Fill missing `Function.start_line` from each function's smallest sampled line (#2877)."""
     for function_id, line in sampled_lines.items():
         function = functions.get(function_id)
         if function is not None and function.start_line <= 0:
@@ -180,18 +263,6 @@ def _first_lines(
     return lines
 
 
-def _parse_sample(payload: bytes) -> tuple[list[int], int]:
-    location_ids: list[int] = []
-    weight = 0
-    for field, wire, value in _fields(payload):
-        if field == 1:
-            location_ids.extend(_repeated_uint(wire, value))
-        elif field == 2 and not weight:
-            values = _repeated_uint(wire, value)
-            weight = values[0] if values else 0
-    return location_ids, max(weight, 1)
-
-
 def _matching_bracket(text: str, start: int) -> int:
     """Index of the ``]`` closing the ``[`` at ``start``, or -1 if unbalanced."""
     depth = 0
@@ -206,12 +277,7 @@ def _matching_bracket(text: str, start: int) -> int:
 
 
 def _strip_generics(tail: str) -> str:
-    """Drop ``[...]`` generic instantiations, keeping what follows them.
-
-    `(*Cache[go.shape.string]).Get` must keep `.Get`. Brackets nest in
-    shape types, so remove balanced groups rather than up to the first `]`;
-    an unbalanced group truncates the remainder.
-    """
+    """Drop balanced ``[...]`` generic instantiations, keeping what follows them."""
     while True:
         start = tail.find("[")
         if start < 0:
@@ -223,18 +289,12 @@ def _strip_generics(tail: str) -> str:
 
 
 def _bare_name(symbol: str) -> str:
-    """``example.com/pkg.(*Dog).Sound`` as the member name ``Sound``.
-
-    Span resolution against declaration lines carries identity; the name is
-    a tiebreak, so package paths, receivers, and generic instantiations
-    drop. Compiler-generated closure segments mark the frame anonymous.
-    """
+    """``example.com/pkg.(*Dog).Sound`` as the member name ``Sound`` (closures -> `<anonymous>`)."""
     tail = _strip_generics(symbol.rsplit("/", 1)[-1])
     segments = [s for s in tail.split(".") if s and not s.startswith("(")]
     if not segments:
         return cs.TRACE_QUALNAME_ANONYMOUS
-    # A nested closure surfaces as `main.runAll.func1.1`; its final segment is
-    # a bare number, so test every trailing run of segments, not just the leaf.
+    # A nested closure surfaces as `main.runAll.func1.1`; check every trailing run.
     if any(
         _GO_CLOSURE_SEGMENT.fullmatch(".".join(segments[index:]))
         for index in range(len(segments))
@@ -250,13 +310,7 @@ def _decompress(
     bad_template: str = cs.TRACE_ERR_BAD_PPROF,
     too_large_template: str = "{path} decompresses to more than {limit} bytes; refusing to load it.",
 ) -> bytes:
-    """Gunzip a gzipped profile under a size cap (#2263).
-
-    Malformed input, and output past ``TRACE_MAX_DECOMPRESSED_BYTES``, become a
-    TraceFormatError worded by the two templates. Inflating in chunks keeps a
-    decompression bomb from ever being held whole; every gzip member is read,
-    as ``gzip.decompress`` does.
-    """
+    """Gunzip a gzipped profile under ``TRACE_MAX_DECOMPRESSED_BYTES`` (#2263)."""
     if raw[:2] != cs.TRACE_GZIP_MAGIC:
         return raw
     bad = TraceFormatError(bad_template.format(path=profile_path))
@@ -267,8 +321,7 @@ def _decompress(
     try:
         while position < len(raw):
             if raw[position] == 0:
-                # Trailing NUL padding after the last member is accepted, as
-                # gzip does; checked once, since it ends the loop either way.
+                # Trailing NUL padding after the last member is valid in gzip.
                 if raw.count(0, position) != len(raw) - position:
                     raise bad
                 break
@@ -291,11 +344,7 @@ def _inflate_member(
     too_large_template: str,
     profile_path: Path,
 ) -> int:
-    """Inflate the gzip member at `position` into `out`; return where it ends.
-
-    Input goes in bounded slices, so each member costs the slices it spans
-    rather than a copy of everything after it.
-    """
+    """Inflate the gzip member at `position` into `out`; return where it ends."""
     limit = cs.TRACE_MAX_DECOMPRESSED_BYTES
     inflater = zlib.decompressobj(cs.TRACE_GZIP_WBITS)
     while not inflater.eof:
@@ -307,39 +356,59 @@ def _inflate_member(
             raise TraceFormatError(
                 too_large_template.format(path=profile_path, limit=limit)
             )
-        # Below the cap the output limit never bound, so the slice was
-        # consumed up to the member's end; what follows it is unused.
         position += (
             len(chunk) - len(inflater.unconsumed_tail) - len(inflater.unused_data)
         )
     return position
 
 
-def _decode_profile(
-    raw: bytes,
-) -> tuple[list[str], dict[int, _Function], dict[int, list[int]], list[_Sample]]:
-    """The pprof message's string, function, location, and sample tables."""
+def _decode_profile(raw: bytes, *, with_metadata: bool = False) -> _Profile:
+    """Decode pprof tables, optionally preserving mappings and sample labels."""
     strings: list[str] = []
     functions: dict[int, _Function] = {}
-    locations: dict[int, list[int]] = {}
+    locations: dict[int, _Location] = {}
+    mappings: dict[int, _Mapping] = {}
     sampled_lines: dict[int, int] = {}
-    samples: list[_Sample] = []
-    for field, _wire, value in _fields(raw):
+    sample_payloads: list[bytes] = []
+    for field_num, _wire, value in _fields(raw):
         if not isinstance(value, bytes):
             continue
-        if field == 2:
-            samples.append(_parse_sample(value))
-        elif field == 4:
-            location_id, lines = _parse_location(value)
-            locations[location_id] = [function_id for function_id, _line in lines]
-            _first_lines(lines, into=sampled_lines)
-        elif field == 5:
-            function_id, function = _parse_function(value)
-            functions[function_id] = function
-        elif field == 6:
-            strings.append(value.decode("utf-8", errors="replace"))
+        match field_num:
+            case 2:
+                # Defer sample decoding until the string table is complete (labels index into it).
+                sample_payloads.append(value)
+            case 3 if with_metadata:
+                mapping_id, mapping = _parse_mapping(value)
+                mappings[mapping_id] = mapping
+            case 4:
+                location_id, mapping_id, lines = _parse_location(value)
+                locations[location_id] = _Location(
+                    mapping_id=mapping_id,
+                    function_ids=[function_id for function_id, _line in lines],
+                )
+                _first_lines(lines, into=sampled_lines)
+            case 5:
+                function_id, function = _parse_function(value)
+                functions[function_id] = function
+            case 6:
+                strings.append(value.decode("utf-8", errors="replace"))
+    label_strings = strings if with_metadata else None
+    samples = [_parse_sample(payload, label_strings) for payload in sample_payloads]
     _backfill_start_lines(functions, sampled_lines)
-    return strings, functions, locations, samples
+    return _Profile(strings, functions, locations, mappings, samples)
+
+
+def _load_profile(profile_path: Path, *, with_metadata: bool = False) -> _Profile:
+    """Read, decompress, decode, and validate a non-empty pprof profile."""
+    raw = _decompress(profile_path.read_bytes(), profile_path)
+    try:
+        profile = _decode_profile(raw, with_metadata=with_metadata)
+    except TraceFormatError as e:
+        raise TraceFormatError(cs.TRACE_ERR_BAD_PPROF.format(path=profile_path)) from e
+    _require_profile_content(
+        profile_path, profile.strings, profile.functions, profile.samples
+    )
+    return profile
 
 
 def _build_frame(
@@ -365,46 +434,43 @@ def _build_frame(
     )
 
 
+def _sample_function_ids(
+    sample: _Sample, locations: dict[int, _Location]
+) -> Iterator[int]:
+    for location_id in reversed(sample.location_ids):
+        location = locations.get(location_id)
+        if location is not None:
+            yield from reversed(location.function_ids)
+
+
 def _accumulate_edges(
     samples: list[_Sample],
-    locations: dict[int, list[int]],
+    locations: dict[int, _Location],
     resolve: Callable[[int], FramePoint | None],
 ) -> dict[tuple[FramePoint, FramePoint], int]:
-    """Adjacent in-project frames across each leaf-first sampled stack.
-
-    Samples are leaf-first; walk root-first, expanding inline frames
-    outermost-first within each location.
-    """
+    """Adjacent in-project frames across each leaf-first sampled stack (walked root-first)."""
     edges: dict[tuple[FramePoint, FramePoint], int] = {}
-    for location_ids, weight in samples:
+    for sample in samples:
         ancestor: FramePoint | None = None
-        for location_id in reversed(location_ids):
-            for function_id in reversed(locations.get(location_id, [])):
-                frame = resolve(function_id)
-                if frame is None:
-                    continue
-                if ancestor is not None:
-                    key = (ancestor, frame)
-                    edges[key] = edges.get(key, 0) + weight
-                ancestor = frame
+        for function_id in _sample_function_ids(sample, locations):
+            frame = resolve(function_id)
+            if frame is None:
+                continue
+            if ancestor is not None:
+                key = (ancestor, frame)
+                edges[key] = edges.get(key, 0) + sample.weight
+            ancestor = frame
     return edges
 
 
 def _require_profile_content(
     profile_path: Path, strings: Sequence[str], functions: Sized, samples: Sized
 ) -> None:
-    """Refuse a profile with nothing to convert, saying why.
-
-    Every profile pprof writes has a string table; one that decoded without
-    one is not a profile. A decoded profile with no samples is a valid one
-    from a run too short to be sampled (issue #2887).
-    """
+    """Refuse a profile with nothing to convert, distinguishing short runs from corruption (#2887)."""
     if not strings:
         raise TraceFormatError(cs.TRACE_ERR_BAD_PPROF.format(path=profile_path))
     if not samples:
-        # pprof requires the table's first string to be empty, and its own
-        # tooling rejects a profile without it: such a payload is corrupt, not
-        # a run too short to sample, and "profile longer" would mislead.
+        # Valid pprof tables always start with ""; a non-empty entry 0 indicates corruption.
         message = (
             cs.TRACE_ERR_BAD_PPROF
             if strings[0]
@@ -426,55 +492,32 @@ def convert_pprof_profile(
     language: str,
     tracer: str,
 ) -> int:
-    """Decode a pprof profile and write its project call edges to ``output``.
-
-    Shared by the Go and Rust converters, which differ only in ``bare_name``
-    (symbol demangling), the out-of-scope ``excluded_dir`` and the header tags.
-    pprof profiles are sampled, so the header is always flagged ``sampled``.
-    """
-    raw = _decompress(profile_path.read_bytes(), profile_path)
-    try:
-        strings, functions, locations, samples = _decode_profile(raw)
-    except TraceFormatError as e:
-        raise TraceFormatError(cs.TRACE_ERR_BAD_PPROF.format(path=profile_path)) from e
-    _require_profile_content(profile_path, strings, functions, samples)
-
+    """Decode a pprof profile and write its project call edges to ``output`` (shared by Go/Rust)."""
+    profile = _load_profile(profile_path)
     root_prefix = repo_root.resolve().as_posix() + "/"
     frames: dict[int, FramePoint | None] = {}
 
     def _frame(function_id: int) -> FramePoint | None:
         if function_id not in frames:
             frames[function_id] = _build_frame(
-                functions.get(function_id),
-                strings,
+                profile.functions.get(function_id),
+                profile.strings,
                 root_prefix,
                 excluded_dir,
                 bare_name,
             )
         return frames[function_id]
 
-    edges = _accumulate_edges(samples, locations, _frame)
-
-    workloads = (workload,) if workload else ()
-    records = [
-        CallRecord(
-            caller=caller,
-            callee=callee,
-            count=count,
-            workloads=workloads,
-            receiver_types=(),
-        )
-        for (caller, callee), count in edges.items()
-    ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    edges = _accumulate_edges(profile.samples, profile.locations, _frame)
+    return write_edge_trace(
+        output,
+        edges,
         language=language,
-        repo_root=str(repo_root),
+        repo_root=repo_root,
         tracer=tracer,
         sampled=True,
+        workload=workload,
     )
-    write_trace_file(output, header, records)
-    return len(records)
 
 
 def convert_pprof(

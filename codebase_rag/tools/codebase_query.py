@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from loguru import logger
@@ -30,67 +30,41 @@ from ..utils.terminal_console import terminal_aware_console
 from ..utils.token_utils import truncate_results_by_tokens
 from . import tool_descriptions as td
 
-# A PROJECTED PROPERTY: `n.qualified_name`, with nothing appended. The
-# trailing boundary is what rejects `AS qualified_name_of_thing`, and the
-# required `<identifier>.` prefix is what rejects a bare string literal.
+_IDENT = r"[A-Z_][A-Z0-9_]*"
+_MAGNITUDE_FNS = r"COUNT|SUM|AVG|MIN|MAX"
+_AGGREGATE_FNS = rf"{_MAGNITUDE_FNS}|COLLECT"
+
+# Projected `<ident>.qualified_name` (rejects bare literals and `AS qualified_name_*`).
 _PROJECTED_QUALIFIED_NAME_RE = re.compile(
-    rf"[A-Z_][A-Z0-9_]*\.{cs.CYPHER_QUALIFIED_NAME_TOKEN}(?![A-Z0-9_])"
+    rf"{_IDENT}\.{cs.CYPHER_QUALIFIED_NAME_TOKEN}(?![A-Z0-9_])"
 )
-
-# A Cypher property read, `<entity>.<property>`. Grouping a projection by
-# the entity half says which entities a row exposes, so an entity that
-# contributes properties without its qualified name can be spotted.
-_PROPERTY_READ_RE = re.compile(r"\b([A-Z_][A-Z0-9_]*)\.([A-Z_][A-Z0-9_]*)")
-
-# A bare entity inside an aggregate, `count(b)`. Such an entity is
-# MEASURED without any property being read, so it needs attributing too.
-# `count(b.name)` is caught by the property-read pattern instead.
+_PROPERTY_READ_RE = re.compile(rf"\b({_IDENT})\.({_IDENT})\b", re.IGNORECASE | re.ASCII)
 _AGGREGATED_ENTITY_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
+    rf"\b(?:{_AGGREGATE_FNS})\s*\(\s*(?:DISTINCT\s+)?({_IDENT})\s*\)",
+    re.IGNORECASE | re.ASCII,
 )
-
-# Any entity MEASURED by an aggregate, in either spelling: `count(b)` and
-# `count(b.qualified_name)` both report on `b`. The property suffix is an
-# optional tail on one pattern rather than a second alternative, so the two
-# forms cannot drift apart and the captured group is the entity either way.
 _AGGREGATED_READ_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
-    r"([A-Z_][A-Z0-9_]*)(?:\.[A-Z_][A-Z0-9_]*)?\s*\)"
+    rf"\b(?:{_AGGREGATE_FNS})\s*\(\s*(?:DISTINCT\s+)?({_IDENT})(?:\.{_IDENT})?\s*\)",
+    re.IGNORECASE | re.ASCII,
 )
-
-# An entity aggregated into a MAGNITUDE -- a number that names nobody.
-# `COLLECT` is deliberately absent: it returns the matched entities
-# themselves, so the restriction that bounds a count does not make a
-# collect safe to exempt (issue #1843).
+# Magnitude-only aggregates; excludes COLLECT, which returns entities themselves (#1843).
 _MAGNITUDE_AGGREGATED_ENTITY_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(\s*(?:DISTINCT\s+)?([A-Z_][A-Z0-9_]*)\s*\)"
+    rf"\b(?:{_MAGNITUDE_FNS})\s*\(\s*(?:DISTINCT\s+)?({_IDENT})\s*\)",
+    re.IGNORECASE | re.ASCII,
 )
+# DISTINCT is stripped in Python instead of matched beside `[^)]*` to avoid
+# super-linear backtracking on overlapping whitespace quantifiers (python:S8786).
+_AGGREGATE_OPERAND_RE = re.compile(rf"\b(?:{_AGGREGATE_FNS})\s*\(([^)]*)\)")
+_AGGREGATE_CALL_RE = re.compile(rf"\b(?:{_AGGREGATE_FNS})\s*\(", re.IGNORECASE)
+_SOLE_AGGREGATE_RE = re.compile(rf"\s*(?:{_AGGREGATE_FNS})\s*\([^)]*\)\s*")
 
-# Every aggregate and whatever it is applied to, so the operand can be
-# judged rather than pattern-matched against known-bad spellings. Listing the
-# constant forms was the wrong shape: it caught `*` and digits and missed a
-# QUOTED string, which binds no alias just as thoroughly (issue #1494).
-# `DISTINCT` is stripped from the captured text rather than matched here.
-# Writing it as `\(\s*(?:DISTINCT\s+)?([^)]*)\)` put `\s*` beside `[^)]*`,
-# and both consume whitespace -- overlapping quantifiers whose failure path
-# backtracks super-linearly (python:S8786). The capture already contains any
-# DISTINCT, so removing the prefix removes the ambiguity rather than tuning
-# around it. The sibling patterns do not share the defect: their captures are
-# `[A-Z_][A-Z0-9_]*`, which cannot match whitespace, so nothing overlaps.
-_AGGREGATE_OPERAND_RE = re.compile(r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(([^)]*)\)")
-
-# Plain projection term patterns: every comma-separated term in a scoped
-# RETURN clause must match one of these or a sole aggregate call.
-_IDENT_RE = re.compile("[A-Z_][A-Z0-9_]*")
-_PLAIN_PROPERTY_RE = re.compile("[A-Z_][A-Z0-9_]*\\.[A-Z_][A-Z0-9_]*")
-_REL_TYPE_CALL_RE = re.compile("(?:TYPE|LABELS)\\(\\s*[A-Z_][A-Z0-9_]*\\s*\\)")
-_NUMERIC_LITERAL_RE = re.compile("-?[0-9]+(?:\\.[0-9]+)?")
-_QUOTED_STRING_RE = re.compile(
-    "(?:'(?:[^'\\\\]|\\\\.)*'|\\\"(?:[^\\\"\\\\]|\\\\.)*\\\")"
-)
-# 1-to-1 ASCII uppercasing table: guaranteed to preserve exact string length
-# for every Unicode character (unlike `str.upper()`, where `'ß'.upper() == 'SS'`
-# shifts character offsets across the query).
+# Plain projection term patterns allowed in a scoped RETURN clause.
+_IDENT_RE = re.compile(_IDENT)
+_PLAIN_PROPERTY_RE = re.compile(rf"{_IDENT}\.{_IDENT}")
+_REL_TYPE_CALL_RE = re.compile(rf"(?:TYPE|LABELS)\(\s*{_IDENT}\s*\)")
+_NUMERIC_LITERAL_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+_QUOTED_STRING_RE = re.compile(r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
+# 1-to-1 ASCII uppercasing preserves character offsets for non-ASCII chars like `ß`.
 _ASCII_UPPER_TABLE = str.maketrans(
     "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 )
@@ -100,54 +74,31 @@ def _ascii_upper(text: str) -> str:
     return text.translate(_ASCII_UPPER_TABLE)
 
 
-# Entity aliases inspected by `labels(n)` so `RETURN a.qualified_name, labels(b)`
-# still requires `b.qualified_name` attribution.
-_LABELS_ENTITY_CI_RE = re.compile(r"\bLABELS\(\s*([A-Z_]\w*)\s*\)", re.IGNORECASE)
+_LABELS_ENTITY_RE = re.compile(
+    rf"\bLABELS\(\s*({_IDENT})\s*\)", re.IGNORECASE | re.ASCII
+)
 _LEADING_DISTINCT_RE = re.compile(rf"^{cs.CYPHER_DISTINCT_KEYWORD}\s+")
-# Match a single whitespace character before `AS` so leading blanked string
-# literals in `projection` are not consumed into the `AS` separator span.
-_ALIAS_SPLIT_RE = re.compile(rf"\s{re.escape(' AS '.strip())}\s+")
+# Single leading whitespace keeps blanked string literals out of the `AS` span.
+_ALIAS_SPLIT_RE = re.compile(r"\sAS\s+")
+_BINDABLE_OPERAND_RE = re.compile(rf"^{_IDENT}(?:\.{_IDENT})?$")
 
-# A term that is NOTHING BUT one aggregate call, alias already stripped. Used
-# to reject an aggregate sharing its term with anything else.
-_SOLE_AGGREGATE_RE = re.compile(r"\s*(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\([^)]*\)\s*")
-
-# What an operand must BE for its contributors to be checkable: an alias this
-# analysis can bind, optionally with one property. Cypher's boolean and null
-# literals uppercase into that same shape, so they are excluded by name --
-# sound because the language defines exactly three of them.
-_BINDABLE_OPERAND_RE = re.compile(r"^[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_]*)?$")
-
-# The trailing clauses that end a projection, matched on ANY whitespace.
-# Built from the same constants rather than spelled again, so the two cannot
-# drift. Matching them as literal single-spaced strings meant a NEWLINE
-# before `ORDER BY` defeated the cut and left the sort key inside the parsed
-# projection, where its `n.qualified_name` read as projected evidence for a
-# query returning only `n.name` (issue #1494).
+# Trailing clauses that end a RETURN projection, matching any whitespace (#1494).
 _POST_RETURN_RE = re.compile(
     "|".join(
         r"\s+".join(re.escape(word) for word in keyword.split())
         for keyword in cs.CYPHER_POST_RETURN_KEYWORDS
     ).join((r"\s(?:", r")")),
 )
-
-# One allowed conjunct, and the AND that joins them. Word-boundary split so
-# tabs and newlines separate as Cypher treats them, and so an identifier
-# containing "and" is not mistaken for the operator.
 _CONJUNCT_RE = re.compile(
-    "^\\s*[A-Z_][A-Z0-9_]*\\.[A-Z_][A-Z0-9_]*\\s*(?:STARTS WITH|ENDS WITH|CONTAINS|=~|<>|=|<|>|<=|>=)\\s*(?:'[^']*'|\\\"[^\\\"]*\\\"|[A-Z0-9_.$]+)\\s*$"
+    rf"^\s*{_IDENT}\.{_IDENT}\s*(?:STARTS WITH|ENDS WITH|CONTAINS|=~|<>|=|<|>|<=|>=)"
+    r"""\s*(?:'[^']*'|"[^"]*"|[A-Z0-9_.$]+)\s*$"""
 )
 _LABEL_CONJUNCT_RE = re.compile(cs.CYPHER_LABEL_CONJUNCT_PATTERN)
-_CONJUNCTION_SEPARATOR_RE = re.compile("\\bAND\\b")
-
-# Constructs a scoped query may not use, matched as whole words.
+_CONJUNCTION_SEPARATOR_RE = re.compile(r"\bAND\b")
 _UNANALYSABLE_RE = re.compile(
-    "\\bUNION\\b|\\bCALL\\b|\\bUNWIND\\b|(?<!STARTS )(?<!ENDS )\\bWITH\\b"
+    r"\bUNION\b|\bCALL\b|\bUNWIND\b|(?<!STARTS )(?<!ENDS )\bWITH\b"
 )
-
-# Text that returns nothing: quoted strings (a constant, not a read) and
-# comments (not executed). Blanked before textual analysis so neither is
-# mistaken for a property read.
+# Strings are alternated before comments so `"http://x"` is never read as a line comment.
 _INERT_TEXT_RE = re.compile(
     r"'(?:[^'\\]|\\.)*'"
     r'|"(?:[^"\\]|\\.)*"'
@@ -155,58 +106,28 @@ _INERT_TEXT_RE = re.compile(
     r"|/\*.*?\*/",
     re.DOTALL,
 )
-
-# A project name appearing as a LITERAL in the query text, uppercased by the
-# caller. Used to check that an aggregate's restriction names the requested
-# project rather than some other one.
 _PROJECT_LITERAL_RE = re.compile(
     rf"[A-Z0-9_-]+{cs.PROJECT_NAME_DIGEST_MARKER}[0-9A-F]{{{cs.PROJECT_NAME_DIGEST_LEN}}}\.?"
 )
-
-# `derive_project_name` builds "<base>__<8 hex digits>". Requiring the whole
-# shape, not just the "__" marker, is what stops `__init__` being read as a
-# project-qualified name.
+# Full `<base>__<8 hex>` shape prevents `__init__` from matching as a project name.
 _PROJECT_NAME_RE = re.compile(
     rf".+{cs.PROJECT_NAME_DIGEST_MARKER}[0-9a-f]{{{cs.PROJECT_NAME_DIGEST_LEN}}}"
 )
-
-_NODE_ALIAS_RE = re.compile(r"^\s*([A-Za-z_]\w*)\b", re.ASCII)
+_NODE_ALIAS_RE = re.compile(rf"^\s*({_IDENT})\b", re.IGNORECASE | re.ASCII)
 _MATCH_CLAUSE_SPLIT_RE = re.compile(
     r"\b(OPTIONAL\s+MATCH|MATCH|WHERE)\b", re.IGNORECASE
 )
-_AGGREGATE_CALL_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(", re.IGNORECASE
+_PAGINATION_RE = re.compile(r"\b(?:SKIP|LIMIT)\b", re.IGNORECASE)
+_PLAIN_RETURN_TERM_RE = re.compile(
+    rf"^\s*({_IDENT})\.({_IDENT})(?:\s+AS\s+({_IDENT}))?\s*$",
+    re.IGNORECASE | re.ASCII,
 )
-_AGGREGATED_READ_CI_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
-    r"([A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*\)",
-    re.IGNORECASE,
-)
-_AGGREGATED_ENTITY_CI_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX|COLLECT)\s*\(\s*(?:DISTINCT\s+)?"
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*\)",
-    re.IGNORECASE,
-)
-_MAGNITUDE_AGGREGATED_ENTITY_CI_RE = re.compile(
-    r"\b(?:COUNT|SUM|AVG|MIN|MAX)\s*\(\s*(?:DISTINCT\s+)?"
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*\)",
-    re.IGNORECASE,
-)
+_TARGET_QN_TOKEN = "TARGET_QN"
 
 
 def has_aggregate_call(text: str) -> bool:
     """Whether `text` contains a Cypher aggregate call, allowing whitespace before `(`."""
     return _AGGREGATE_CALL_RE.search(text) is not None
-
-
-_PROPERTY_READ_CI_RE = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b", re.ASCII)
-_PAGINATION_RE = re.compile(r"\b(?:SKIP|LIMIT)\b", re.IGNORECASE)
-_POST_RETURN_CI_RE = re.compile(_POST_RETURN_RE.pattern, re.IGNORECASE)
-_PLAIN_RETURN_TERM_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)"
-    r"(?:\s+[Aa][Ss]\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$"
-)
-_TARGET_QN_TOKEN = "TARGET_QN"
 
 
 @dataclass(frozen=True)
@@ -268,6 +189,38 @@ def _row_has_required_project_evidence(
     return True
 
 
+def _keep_scoped_row(
+    row: ResultRow,
+    prefix: str,
+    project_name: str,
+    longest_projects: tuple[str, ...],
+    *,
+    require_positive: bool,
+    entity_columns: Sequence[EntityAttribution] | None,
+    required_qn_keys: tuple[str, ...],
+) -> bool:
+    if _row_is_outside(row, prefix, project_name, longest_projects):
+        return False
+    if entity_columns:
+        if not _row_attributes_entities(
+            row,
+            entity_columns,
+            prefix,
+            project_name,
+            longest_projects,
+            require_positive=require_positive,
+        ):
+            return False
+    elif require_positive and (
+        not _row_names_project(row, prefix, project_name, longest_projects)
+        or _contains_gloss_id(row)
+    ):
+        return False
+    return _row_has_required_project_evidence(
+        row, project_name, prefix, required_qn_keys
+    )
+
+
 def scope_rows_to_project(
     rows: list[ResultRow],
     project_name: str | None,
@@ -277,76 +230,40 @@ def scope_rows_to_project(
     entity_columns: Sequence[EntityAttribution] | None = None,
     required_qn_keys: tuple[str, ...] = (),
 ) -> list[ResultRow]:
-    """`rows` restricted to one project, or unchanged when none is given.
+    """Filter `rows` to `project_name`, or return unchanged when none is given.
 
-    Enforced HERE rather than in the generated Cypher, because the model
-    writes that query and may omit the filter -- which is precisely what
-    made the reported cross-project bleed intermittent (issue #1494). A
-    code-level filter is always-or-never.
-
-    Every string in the row is inspected -- values, list and tuple and set
-    members, and dict KEYS as well as dict values, at any depth. Not a
-    fixed list of column names: the repo's own queries return
-    `from_qn`/`to_qn`, and a generated query may label a column anything,
-    so keying on known names failed open for exactly the shapes that leak.
-
-    Enumerated rather than asserted. An earlier version of this sentence
-    said "every string VALUE", written while describing the recursion, and
-    dict keys were genuinely unreachable by it.
-
-    When `required_qn_keys` is supplied (from `requires_project_evidence`),
-    every named `qualified_name` column must ALSO positively belong to
-    `project_name` (non-null string matching `project_name` or starting with
-    `f"{project_name}."`), closing leaks from `File`/`Folder`/`Project` nodes
-    whose `qualified_name` is `None` and from custom non-derived project names.
-
-    A row naming no project at all is kept when `required_qn_keys` is empty:
-    `RETURN count(n)` identifies nobody, and discarding it would turn scoping
-    into silent data loss.
+    Inspects every string recursively across values, sequence/set items, and
+    dict keys (regardless of column name) so generated queries cannot bypass
+    scoping (#1494). When `required_qn_keys` is supplied, every named column
+    must positively belong to `project_name`; rows naming no project at all
+    (e.g. `RETURN count(n)`) are kept when `required_qn_keys` is empty.
     """
     if not project_name:
         return rows
-    # The separator makes this a COMPONENT-boundary match, so one project
-    # cannot swallow another whose name extends it. Reachable: a directory
-    # named after an existing project's derived name derives again, giving
-    # `alpha__11912daa` and `alpha__11912daa_extra__f71503af` -- a genuine
-    # strict prefix, both in the generator's own shape.
+    # Dot-terminated prefix prevents a project name from matching a longer
+    # derived name sharing the same prefix.
     prefix = f"{project_name}{cs.SEPARATOR_DOT}"
     longest_projects = tuple(
         sorted(set(known_projects or ()) | {project_name}, key=len, reverse=True)
     )
-    kept: list[ResultRow] = []
-    for row in rows:
-        if _row_is_outside(row, prefix, project_name, longest_projects):
-            continue
-        if entity_columns:
-            if not _row_attributes_entities(
-                row,
-                entity_columns,
-                prefix,
-                project_name,
-                longest_projects,
-                require_positive=require_positive,
-            ):
-                continue
-        elif require_positive and (
-            not _row_names_project(row, prefix, project_name, longest_projects)
-            or _contains_gloss_id(row)
-        ):
-            continue
-        if not _row_has_required_project_evidence(
-            row, project_name, prefix, required_qn_keys
-        ):
-            continue
-        kept.append(row)
-    return kept
+    return [
+        row
+        for row in rows
+        if _keep_scoped_row(
+            row,
+            prefix,
+            project_name,
+            longest_projects,
+            require_positive=require_positive,
+            entity_columns=entity_columns,
+            required_qn_keys=required_qn_keys,
+        )
+    ]
 
 
 @dataclass(frozen=True)
 class ProjectEvidence:
-    """What `requires_project_evidence` found: truthy when the query can be
-    scoped, otherwise the check that refused it and the variables or
-    constructs it refused."""
+    """Result of `requires_project_evidence`: truthy if scopable, else refusal details."""
 
     refusal: cs.ScopeRefusal | None = None
     subjects: tuple[str, ...] = ()
@@ -377,81 +294,29 @@ def _extract_scoped_projection(
 def requires_project_evidence(
     cypher_query: str, project_name: str | None = None
 ) -> ProjectEvidence:
-    """Whether `cypher_query` returns something a project filter can judge.
+    """Check whether `cypher_query` yields results a project filter can scope (#2197).
 
-    The result is truthy when it does. When it does not, it names the check
-    that refused the query and the variables or constructs concerned, so the
-    refusal can say what would satisfy it (issue #2197).
-
-    `scope_rows_to_project` decides per row, from the values it is given. A
-    query like `RETURN n.name, n.path` hands it rows with no project
-    evidence at all, so it cannot tell one project's rows from another's --
-    and it keeps them, since it cannot prove them foreign either.
-
-    That gap is closed here rather than there: a SCOPED request whose query
-    projects no qualified name is refused, so the caller learns the scope
-    could not be honoured instead of silently receiving every project.
-
-    Evidence means a projected PROPERTY (`n.qualified_name`), not the token
-    appearing somewhere: an alias like `AS qualified_name_of_thing` returns
-    no qualified name at all.
-
-    An aggregate counts only when the query ITSELF restricts by qualified
-    name. `RETURN count(n)` exposes no names but does expose a MAGNITUDE
-    spanning every indexed project, so a scoped caller would learn the size
-    of projects they never asked about. Restricting the match keeps
-    counting usable without that leak.
+    Returns a truthy `ProjectEvidence` when every returned entity projects its
+    `<alias>.qualified_name` or every aggregated entity is restricted to
+    `project_name` in the query itself; otherwise names the failing check.
     """
     executable = _without_inert_text(cypher_query)
-    # The restriction check needs comments gone but quoted strings kept: a
-    # predicate inside a comment restricts nothing, while the project literal
-    # it looks for lives inside quotes (issue #1494).
+    # Strip comments only so quoted project literals stay visible to restriction checks.
     restrictable = _without_comments(cypher_query)
-    # DEFAULT-DENY ON STRUCTURE. Four review rounds found four ways to
-    # satisfy a textual evidence check while returning unattributable data,
-    # and two more used UNION so only the final branch was inspected.
-    # Enumerating bypasses is endless -- every construct not yet considered
-    # is a candidate -- so a scoped query must have the shape the prompt
-    # already mandates ("MATCH, WHERE, RETURN, LIMIT" with plain aliased
-    # property reads) and anything else is refused rather than analysed.
+    # Default-deny constructs (`UNION`, `CALL`, `UNWIND`, `WITH`) that bypass plain-RETURN analysis.
     if constructs := sorted(
         {match.group(0) for match in _UNANALYSABLE_RE.finditer(executable.upper())}
     ):
         return ProjectEvidence(cs.ScopeRefusal.UNANALYSABLE, tuple(constructs))
-    # Locate the RETURN projection on `executable` (both comments and quoted
-    # literals blanked, same offsets) so strings like `'return value'` or
-    # `'a LIMIT clause'` are never misread as clause boundaries, while trimming
-    # outer whitespace against `restrictable` so leading/trailing string
-    # literals are preserved.
+    # Locate RETURN on `executable` (strings/comments blanked) while trimming against `restrictable`.
     extracted = _extract_scoped_projection(executable, restrictable)
     if extracted is None:
         return ProjectEvidence(cs.ScopeRefusal.NO_RETURN)
     projection, raw_projection = extracted
-    # A projection term must be a bare property read, a sole aggregate, or a
-    # plain constant literal. Map projections (`b { .name }`), subscripts
-    # (`b['name']`), backtick properties, bare entities, and function calls
-    # cannot be attributed by the row filter.
     if not _every_term_is_plain(projection, raw_projection):
         return ProjectEvidence(cs.ScopeRefusal.TRANSFORMED_TERM)
-    # EVERY AGGREGATED ENTITY MUST BE RESTRICTED, checked BEFORE the
-    # attributability branch below, which returns early and would make this
-    # unreachable for exactly the queries that need it.
-    #
-    # Attributability and restriction answer different questions, and only the
-    # second is the right one for an aggregate. Attributability asks "does this
-    # row say who it is about"; restriction asks "is this entity confined to my
-    # project". For a projection of NAMES those coincide. An aggregate returns
-    # no names, so `count(b.qualified_name)` satisfies attributability
-    # trivially -- `b` does project its own qualified name -- while the
-    # MAGNITUDE still counts every `b` in every indexed project. `collect` is
-    # worse again: it returns the other projects' names themselves.
-    # A WILDCARD aggregate binds no alias, so its contributors cannot be
-    # enumerated and none of them can be shown restricted. Grouping does not
-    # rescue it: `MATCH (a)-[:CALLS]->(b) WHERE a…alpha RETURN
-    # a.qualified_name, count(*)` returns an ALPHA-labelled row whose total
-    # counts beta callees, so the label passes the row filter and carries a
-    # foreign magnitude past it. Refused wherever it appears in a scoped
-    # projection, not only in an all-aggregate one (issue #1494).
+    # Enforce bindability and project restriction on aggregates before the
+    # qualified-name branch returns early: grouping does not confine an aggregate's matches (#1494).
     if not _every_aggregate_operand_is_bindable(projection):
         return ProjectEvidence(cs.ScopeRefusal.UNBOUND_AGGREGATE)
     aggregated_only = _entities_only_ever_aggregated(projection)
@@ -461,21 +326,9 @@ def requires_project_evidence(
         )
     ) is not None:
         return aggregate_refusal
-    # A PROJECTED PROPERTY (`x.qualified_name`), not the bare token: an
-    # ALIAS containing it -- `RETURN n.name AS qualified_name_of_thing` --
-    # returns no qualified name at all, yet satisfied a substring match.
-    #
-    # And EVERY entity whose properties are returned must carry its own,
-    # not just one of them: `RETURN a.qualified_name, b.name, b.path`
-    # yields a row that is partly in-project, where `b`'s name and path
-    # belong to an entity nothing attributes. One entity's qualified name
-    # does not vouch for another's properties.
     if _PROJECTED_QUALIFIED_NAME_RE.search(projection):
-        # `aggregated_only` reaches here only when `_restricts_to_project`
-        # above returned True for it, so these aliases are proven confined.
-        # Check exact-case aliases against the raw RETURN clause so distinct
-        # variables differing only in case (`a` vs `A`) each require their own
-        # qualified_name attribution.
+        # Match exact-case aliases against the raw RETURN clause so `a` and `A`
+        # each require their own qualified_name; `aggregated_only` is already proven confined.
         if unattributed := _unattributed_entities(
             _raw_return_clause(executable), aggregated_only
         ):
@@ -485,26 +338,10 @@ def requires_project_evidence(
             )
         required_keys = _projected_qualified_name_keys(projection, raw_projection)
         return ProjectEvidence(required_qn_keys=required_keys)
-    # An aggregate exposes no NAMES but does expose a MAGNITUDE: a scoped
-    # caller receiving `count(n)` over every indexed project learns the
-    # size of projects they did not ask about. So it counts as evidence
-    # only when the QUERY ITSELF restricts by qualified name -- then the
-    # number is attributable and counting stays usable when scoped.
     terms = [term.strip() for term in projection.split(cs.CHAR_COMMA)]
-    all_aggregates = bool(terms) and all(has_aggregate_call(term) for term in terms)
-    if not all_aggregates:
+    if not (terms and all(has_aggregate_call(term) for term in terms)):
         return ProjectEvidence(cs.ScopeRefusal.NO_QUALIFIED_NAME)
-    # The restriction must constrain the alias being COUNTED, not merely
-    # exist. `MATCH (a),(b) WHERE a.qualified_name STARTS WITH "alpha."
-    # RETURN count(b)` restricts `a` and counts `b`, which nothing bounds.
     counted = set(_AGGREGATED_ENTITY_RE.findall(projection))
-    # `count(*)` binds no alias, so `counted` is EMPTY and the per-alias
-    # check below is vacuously true -- an all-aggregate projection then
-    # passed while measuring every node in every project. An aggregate this
-    # analysis cannot bind to an entity cannot be shown restricted, so it is
-    # refused (issue #1494). `RETURN n.qualified_name, count(*)` is a
-    # different shape and is unaffected: it is not all-aggregates, and its
-    # count is grouped by a column the row filter can judge.
     if not counted:
         return ProjectEvidence(cs.ScopeRefusal.UNBOUND_AGGREGATE)
     if unrestricted := _unrestricted_aliases(restrictable, project_name, counted):
@@ -516,8 +353,7 @@ def requires_project_evidence(
 
 
 def unscopeable_message(evidence: ProjectEvidence, project_name: str) -> str:
-    """The refusal a scoped caller receives: the check that fired, and what
-    would satisfy it, named for the variables it concerns (issue #2197)."""
+    """Format the refusal reason and suggested fix for a scoped caller (#2197)."""
     reason = evidence.refusal or cs.ScopeRefusal.NO_QUALIFIED_NAME
     subjects = cs.QUERY_SCOPE_LIST_SEPARATOR.join(
         f"`{name}`" for name in evidence.subjects
@@ -543,8 +379,7 @@ def unscopeable_message(evidence: ProjectEvidence, project_name: str) -> str:
 def _unrestricted_aliases(
     cypher_query: str, project_name: str | None, aliases: set[str]
 ) -> list[str]:
-    """The `aliases` `_restricts_to_project` does not find confined to the
-    project, each judged alone so the refusal can name them."""
+    """Return `aliases` not individually proven confined to `project_name`."""
     return sorted(
         alias
         for alias in aliases
@@ -553,7 +388,7 @@ def _unrestricted_aliases(
 
 
 def _as_written(cypher_query: str, names: list[str]) -> tuple[str, ...]:
-    """`names`, found uppercased by the analysis, spelled as in the query."""
+    """Restore original query casing for uppercased identifier `names`."""
     spelled: list[str] = []
     for name in names:
         match = re.search(rf"\b{re.escape(name)}\b", cypher_query, re.IGNORECASE)
@@ -561,51 +396,26 @@ def _as_written(cypher_query: str, names: list[str]) -> tuple[str, ...]:
     return tuple(spelled)
 
 
-def _without_comments(cypher_query: str) -> str:
-    """`cypher_query` with COMMENTS blanked and quoted strings kept.
-
-    What the restriction check needs, and distinct from
-    `_without_inert_text`. A comment is not executed, so a project predicate
-    written inside one restricts nothing -- but a quoted string IS the
-    project literal the check looks for, so it has to survive.
-
-    Reuses `_INERT_TEXT_RE` rather than adding a second pattern: it already
-    alternates quoted strings BEFORE comments, so a string is consumed as a
-    string and `"http://x"` is never read as a line comment. Only the
-    decision differs, so it belongs in the callback, not in a new regex.
-    """
-
+def _blank_inert(cypher_query: str, *, keep_strings: bool) -> str:
+    # Preserves offsets and newlines; keeps backticks verbatim and blanks quotes
+    # wholly when `keep_strings=False` (unlike `cypher_guard.mask_literals_and_comments`).
     def _blank(match: re.Match[str]) -> str:
         text = match.group(0)
-        if text[:1] in ("'", '"'):
+        if keep_strings and text[:1] in ("'", '"'):
             return text
         return "".join("\n" if ch == "\n" else " " for ch in text)
 
     return _INERT_TEXT_RE.sub(_blank, cypher_query)
 
 
+def _without_comments(cypher_query: str) -> str:
+    """Blank comments while keeping quoted literals for project-prefix checks."""
+    return _blank_inert(cypher_query, keep_strings=True)
+
+
 def _without_inert_text(cypher_query: str) -> str:
-    """`cypher_query` with quoted spans and comments blanked, same length.
-
-    Neither returns anything. A property read inside quotes is a CONSTANT
-    (`RETURN "n.qualified_name" AS lit` projects a string), and one inside
-    a comment is not executed at all -- but textual matching saw both as
-    reads. A trailing `// n.qualified_name` was the sharper case, since the
-    projection is taken from the text after the last RETURN and the comment
-    sits inside it.
-
-    Blanking rather than deleting keeps offsets stable, so the RETURN
-    marker still falls where it does in the original. Newlines are
-    preserved so a `//` comment does not swallow the line after it.
-
-    Deliberately NOT applied when looking for a literal PROJECT NAME,
-    which legitimately lives inside quotes.
-    """
-
-    def _blank(match: re.Match[str]) -> str:
-        return "".join("\n" if ch == "\n" else " " for ch in match.group(0))
-
-    return _INERT_TEXT_RE.sub(_blank, cypher_query)
+    """Blank quoted literals and comments while preserving character offsets and newlines."""
+    return _blank_inert(cypher_query, keep_strings=False)
 
 
 def _projection_term_spans(projection: str) -> list[tuple[int, int]]:
@@ -684,18 +494,7 @@ def _every_term_is_plain(projection: str, raw_projection: str | None = None) -> 
 
 
 def _every_aggregate_operand_is_bindable(projection: str) -> bool:
-    """Whether every aggregate applies to an alias this analysis can check.
-
-    `count(*)`, `count(1)`, `count('x')` and `count(true)` all bind nothing,
-    so their contributors cannot be enumerated and none of them can be shown
-    restricted. Grouping does not rescue them: the grouping key bounds which
-    ROWS survive the filter, while the aggregate ranges over MATCHES, so an
-    in-project label can carry a foreign magnitude past the row filter.
-
-    Asked as "is the operand an alias" rather than "is it one of the constant
-    forms I thought of". The first version listed `*` and digits and missed a
-    quoted string (issue #1494).
-    """
+    """Whether every aggregate targets a bindable alias (rejects `*`, literals, expressions; #1494)."""
     for operand in _AGGREGATE_OPERAND_RE.findall(projection):
         candidate = operand.strip()
         if candidate.startswith(cs.CYPHER_DISTINCT_KEYWORD):
@@ -725,7 +524,7 @@ def _plain_qn_aliases_exact(raw_projection: str) -> set[str]:
     for term in raw_projection.split(cs.CHAR_COMMA):
         if has_aggregate_call(term):
             continue
-        for entity, prop in _PROPERTY_READ_CI_RE.findall(term):
+        for entity, prop in _PROPERTY_READ_RE.findall(term):
             if prop.upper() == cs.CYPHER_QUALIFIED_NAME_TOKEN:
                 plain.add(entity)
     return plain
@@ -850,6 +649,13 @@ def _match_node_aliases(executable: str) -> tuple[set[str], bool]:
     return mandatory | optional, has_anonymous
 
 
+def _matched_aliases_or_none(executable: str) -> set[str] | None:
+    matched, has_anon = _match_node_aliases(executable)
+    if has_anon or not matched or _has_case_colliding_aliases(matched):
+        return None
+    return matched
+
+
 def has_cypher_pagination(cypher_query: str) -> bool:
     """Whether `cypher_query` uses Cypher `SKIP` or `LIMIT`."""
     return _PAGINATION_RE.search(_without_inert_text(cypher_query)) is not None
@@ -858,17 +664,16 @@ def has_cypher_pagination(cypher_query: str) -> bool:
 def aggregate_is_grouped_by_all_matches(cypher_query: str) -> bool:
     """Whether every matched node in an aggregate query is a plain qn grouping key."""
     executable = _without_inert_text(cypher_query)
-    matched, has_anon = _match_node_aliases(executable)
-    if has_anon or not matched or _has_case_colliding_aliases(matched):
+    matched = _matched_aliases_or_none(executable)
+    if matched is None:
         return False
     return matched.issubset(_plain_qn_aliases_exact(_raw_return_clause(executable)))
 
 
 def every_matched_entity_restricted(cypher_query: str, project_name: str) -> bool:
     """Whether every matched node pattern is proven restricted to `project_name`."""
-    executable = _without_inert_text(cypher_query)
-    matched, has_anon = _match_node_aliases(executable)
-    if has_anon or not matched or _has_case_colliding_aliases(matched):
+    matched = _matched_aliases_or_none(_without_inert_text(cypher_query))
+    if matched is None:
         return False
     restrictable = _without_comments(cypher_query)
     return not _unrestricted_aliases(
@@ -896,7 +701,7 @@ def _extract_term_alias(term: str) -> str | None:
 def _record_aggregate_columns(term: str, other_cols: dict[str, list[str]]) -> None:
     alias = _extract_term_alias(term)
     col = alias if alias is not None else term.strip()
-    for ent in _AGGREGATED_READ_CI_RE.findall(term):
+    for ent in _AGGREGATED_READ_RE.findall(term):
         other_cols.setdefault(ent, []).append(col)
 
 
@@ -967,20 +772,7 @@ def projected_entity_attribution(
 
 
 def _entities_only_ever_aggregated(projection: str) -> set[str]:
-    """Entities the projection MEASURES but never returns a plain value for.
-
-    The distinction decides whether the row filter can do its job. An entity
-    also projected as a plain property (`RETURN a.qualified_name, count(a)`)
-    groups the aggregate by a value the filter judges per row, so a foreign
-    group is dropped whole. An entity appearing ONLY inside aggregates
-    contributes no such column, so its magnitude is computed across every
-    indexed project and arrives as a number nothing can attribute.
-
-    Both aggregate spellings count as measuring: `count(b)` and
-    `count(b.qualified_name)` report on `b` alike. That the second one also
-    mentions a qualified name is what made it look attributable -- the value
-    is consumed by the aggregate, not returned.
-    """
+    """Entities measured by an aggregate without a plain `<entity>.qualified_name` column (#1494)."""
     plain: set[str] = set()
     aggregated: set[str] = set()
     for term in projection.split(cs.CHAR_COMMA):
@@ -988,12 +780,7 @@ def _entities_only_ever_aggregated(projection: str) -> set[str]:
             aggregated.update(_AGGREGATED_READ_RE.findall(term))
             continue
         for entity, prop in _PROPERTY_READ_RE.findall(term):
-            # Only the QUALIFIED NAME excuses an aggregate. Any other plain
-            # property is a grouping column the row filter cannot judge:
-            # `RETURN n.name, count(n.qualified_name)` returns a name and a
-            # number, neither attributable, while the count still spans every
-            # project. An earlier version of this accepted any plain read
-            # (issue #1494).
+            # Only a plain `qualified_name` column lets the row filter judge groups.
             if prop == cs.CYPHER_QUALIFIED_NAME_TOKEN:
                 plain.add(entity)
     return aggregated - plain
@@ -1003,56 +790,20 @@ def _unattributed_entities(
     projection: str,
     restricted: set[str] | None = None,
 ) -> list[str]:
-    """The entities read in `projection` that do not also project their qn.
+    """Entities exposed in `projection` without projecting their own `qualified_name`.
 
-    Cypher property reads are `<entity>.<property>`, so grouping the
-    projection by entity identifier says which entities the row exposes.
-    An entity contributing properties WITHOUT its qualified name cannot be
-    attributed to a project, and the row filter -- which judges a row as a
-    whole -- will keep the row on the strength of some other entity's
-    qualified name.
-
-    Entities reading only their qualified name are fine, and so are
-    literals, which name no entity at all.
-
-    An AGGREGATED entity counts too. `RETURN a.qualified_name, count(b)`
-    was accepted because `b` appears as a bare identifier inside the
-    aggregate and never as a property read -- so it never entered this
-    map, while the count reported how many `b` exist across every project.
-    An aggregate names nobody but it still MEASURES someone.
-
-    `restricted` names the aggregated-only aliases the CALLER has already
-    proven confined to this project via `_restricts_to_project`. They are
-    exempt, and only they. Attributability asks "does this row say who it
-    is about"; the leak it defends against is a MAGNITUDE spanning projects
-    the caller never asked for. Once restriction has established that an
-    alias cannot range outside the requested project, that magnitude is
-    bounded, and refusing anyway costs `RETURN f.qualified_name,
-    count(c)` -- "how many callers does this function have" -- for no leak
-    prevented (issue #1843).
-
-    The exemption is narrow on purpose. It covers only aliases the caller
-    passes in, which are only ever `_entities_only_ever_aggregated` that
-    `_restricts_to_project` returned True for; an alias whose properties
-    are READ still needs its own qualified name, because that row names an
-    entity and the row filter must be able to judge it.
+    Aliases in `restricted` (already proven confined to the project) are exempt
+    only when they read no properties and appear solely in magnitude aggregates
+    (`count`/`sum`/`avg`/`min`/`max`, never `collect`, which returns nodes; #1843).
     """
     reads: dict[str, set[str]] = {}
-    for entity, prop in _PROPERTY_READ_CI_RE.findall(projection):
+    for entity, prop in _PROPERTY_READ_RE.findall(projection):
         reads.setdefault(entity, set()).add(prop.upper())
-    for entity in _AGGREGATED_ENTITY_CI_RE.findall(projection):
+    for entity in _AGGREGATED_ENTITY_RE.findall(projection):
         reads.setdefault(entity, set())
-    for entity in _LABELS_ENTITY_CI_RE.findall(projection):
+    for entity in _LABELS_ENTITY_RE.findall(projection):
         reads.setdefault(entity, set())
-    # Only an alias that reads NO properties may be exempted: one appearing
-    # both as `c.name` and inside `count(c)` exposes a name that still has to
-    # be attributable, so restriction alone does not settle it.
-    # Only an alias aggregated into a MAGNITUDE may be exempted. `collect(c)`
-    # returns the entities themselves, so restriction does not make it
-    # attributable -- and the row filter, which cannot inspect a driver Node,
-    # drops the whole row, turning a valid query into an empty result rather
-    # than a refusal (issue #1843).
-    measured = set(_MAGNITUDE_AGGREGATED_ENTITY_CI_RE.findall(projection))
+    measured = set(_MAGNITUDE_AGGREGATED_ENTITY_RE.findall(projection))
     restricted_upper = {alias.upper() for alias in restricted or ()}
     vouched = {
         entity
@@ -1069,20 +820,7 @@ def _unattributed_entities(
 
 
 def _where_is_a_plain_conjunction(body: str) -> bool:
-    """Whether `body`'s WHERE clause is only ANDed plain comparisons.
-
-    A WHITELIST, because the alternative cannot work. Blacklisting the
-    operators known to widen or invert a predicate answers "does this
-    contain a known-bad spelling", while the contract is "does the
-    restriction bind" -- and Cypher can break the binding without any of
-    those spellings, via `CASE`, `coalesce`, or any function returning a
-    boolean.
-
-    Everything the system prompt actually mandates is a conjunction of
-    `<entity>.<property> <op> <value>`, so refusing anything else costs
-    nothing the model should be emitting and closes the class rather than
-    enumerating members of it.
-    """
+    """Whitelist: `body`'s WHERE must consist solely of ANDed plain comparisons or label checks."""
     marker = body.find(cs.CYPHER_WHERE_KEYWORD)
     if marker < 0:
         return False
@@ -1097,31 +835,10 @@ def _where_is_a_plain_conjunction(body: str) -> bool:
 def _restricts_to_project(
     cypher_query: str, project_name: str | None, counted: set[str] | None = None
 ) -> bool:
-    """Whether the query narrows `counted`'s rows to `project_name`.
-
-    Restricting by *a* qualified name is not restricting to *yours*: a query
-    filtering on another project's prefix would otherwise pass and return
-    that project's count to a scoped caller -- the magnitude leak again, one
-    level deeper.
-
-    So the LITERAL project name is required. A parameter's value is
-    invisible here, so treating "no literal" as "safely parameterised"
-    accepted a restriction to ANY project -- and, for
-    `n.qualified_name = m.qualified_name`, to another matched entity.
-
-    Nothing useful is lost: the caller knows their own project name and
-    the prompt already instructs the model to emit it, so the one shape
-    this can verify is also the one it should get. Interpolation is not
-    a concern here because the name is validated against `list_projects`
-    before it reaches the query.
-    """
+    """Whether `cypher_query` confines every alias in `counted` to `project_name` via literals."""
     upper = cypher_query.upper()
     marker = upper.rfind(cs.CYPHER_RETURN_KEYWORD)
     body = upper if marker < 0 else upper[:marker]
-    # A RESTRICTIVE predicate, not merely a mention. `WHERE
-    # n.qualified_name IS NOT NULL` matches every indexed node in every
-    # project, so a count over it spans them all -- yet it satisfied a
-    # check that only looked for the property appearing before RETURN.
     if (
         not any(op in body for op in cs.CYPHER_PREFIX_PREDICATES)
         or _PROJECTED_QUALIFIED_NAME_RE.search(body) is None
@@ -1129,18 +846,10 @@ def _restricts_to_project(
         return False
     if not project_name:
         return False
-    # The WHERE clause must BE a conjunction of plain comparisons, not
-    # merely lack known-bad operators. Every other check here SEARCHES the
-    # text for a predicate, which cannot tell "the restriction binds" from
-    # "the restriction appears": `OR TRUE` makes it optional, `NOT (...)`
-    # inverts it, and `CASE WHEN <pred> THEN true ELSE true END` contains
-    # neither token while evaluating true for every row (issue #1494).
+    # Whitelist AND-only comparisons so OR/NOT/CASE cannot make the filter vacuous (#1494).
     if not _where_is_a_plain_conjunction(body):
         return False
-    # The LITERAL project name is required. "No literal" was read as
-    # "safely parameterised", but a parameter's VALUE is invisible here,
-    # so that accepted a restriction to any project at all -- and, for
-    # `n.qualified_name = m.qualified_name`, to another matched entity.
+    # Require literal project names (parameter values cannot be verified statically).
     literals = _PROJECT_LITERAL_RE.findall(body)
     if not literals:
         return False
@@ -1148,9 +857,6 @@ def _restricts_to_project(
         literal.rstrip(cs.SEPARATOR_DOT) == project_name.upper() for literal in literals
     ):
         return False
-    # Every COUNTED alias must itself be restricted. A restriction on `a`
-    # says nothing about `count(b)`, and the two differ whenever the query
-    # matches more than one entity.
     return all(
         _alias_is_restricted(body, alias, project_name.upper())
         for alias in counted or ()
@@ -1158,22 +864,8 @@ def _restricts_to_project(
 
 
 def _alias_is_restricted(body: str, alias: str, project_upper: str) -> bool:
-    """Whether `body` binds `alias`'s qualified name to THIS project's prefix.
-
-    The operand is required, not just the operator. Checking only that
-    `<alias>.qualified_name` was followed by a prefix predicate accepted a
-    VACUOUS one -- `STARTS WITH ''` -- and the separate literal check was
-    satisfied by the project name appearing anywhere, including in a
-    tautology like `'proj' = 'proj'`. Together those two half-checks passed
-    a query whose aggregate spanned every project (issue #1494).
-    """
-    # A REGEX cannot authorise a scoped aggregate. The operand check requires
-    # the value to begin with the project name, which is sound for a literal
-    # but not for a pattern: `=~ "alpha__aaaa1111|.*"` starts with the project
-    # and matches every foreign qualified name, satisfying the same textual
-    # test. Deciding whether an arbitrary pattern is prefix-limited is a
-    # language question this module cannot answer, so the whole operator is
-    # refused here rather than inspected (issue #1494).
+    """Whether `body` binds `<alias>.qualified_name` to `project_upper` without regex (`=~`)."""
+    # Exclude `=~`: a pattern like `"alpha__aaaa1111|.*"` starts with the project yet matches all (#1494).
     operators = "|".join(
         re.escape(op.strip())
         for op in cs.CYPHER_PREFIX_PREDICATES
@@ -1218,17 +910,7 @@ def _return_clause(cypher_query: str) -> str:
 
 
 def _looks_like_a_qualified_name(value: str) -> bool:
-    """Whether `value` is a project-qualified name rather than free text.
-
-    `derive_project_name` produces `<base>__<8 hex digits>`, and the FULL
-    shape is required -- not merely the `__` marker. `__init__` contains
-    that marker, so a marker-only test discarded every row carrying
-    Python's most common method name: the too-aggressive direction, which
-    fails as badly as leaking.
-
-    Matching on dots alone would be worse still, since a docstring or a
-    path may contain them.
-    """
+    """Whether `value`'s leading segment has `<base>__<8 hex>` shape (excludes `__init__`)."""
     head = value.split(cs.SEPARATOR_DOT, 1)[0]
     return _PROJECT_NAME_RE.fullmatch(head) is not None
 
@@ -1244,31 +926,33 @@ def _foreign_known_project(
     return False
 
 
+def _any_nested_string(value: object, predicate: Callable[[str], bool]) -> bool:
+    if isinstance(value, str):
+        return predicate(value)
+    if isinstance(value, dict):
+        return any(
+            _any_nested_string(item, predicate)
+            for pair in value.items()
+            for item in pair
+        )
+    if isinstance(value, list | tuple | set | frozenset):
+        return any(_any_nested_string(item, predicate) for item in value)
+    return False
+
+
 def _value_names_project(
     value: object,
     prefix: str,
     project_name: str,
     longest_projects: tuple[str, ...],
 ) -> bool:
-    if isinstance(value, str):
-        if not value.startswith(prefix):
-            return False
-        return not (
+    def _matches(text: str) -> bool:
+        return text.startswith(prefix) and not (
             longest_projects
-            and _foreign_known_project(value, project_name, longest_projects)
+            and _foreign_known_project(text, project_name, longest_projects)
         )
-    if isinstance(value, dict):
-        return any(
-            _value_names_project(item, prefix, project_name, longest_projects)
-            for pair in value.items()
-            for item in pair
-        )
-    if isinstance(value, list | tuple | set | frozenset):
-        return any(
-            _value_names_project(item, prefix, project_name, longest_projects)
-            for item in value
-        )
-    return False
+
+    return _any_nested_string(value, _matches)
 
 
 def _lookup_row_column(row: ResultRow, column: str) -> tuple[bool, object]:
@@ -1282,13 +966,7 @@ def _lookup_row_column(row: ResultRow, column: str) -> tuple[bool, object]:
 
 
 def _contains_gloss_id(value: object) -> bool:
-    if isinstance(value, str):
-        return value.startswith(cs.GLOSS_ID_PREFIX)
-    if isinstance(value, dict):
-        return any(_contains_gloss_id(item) for pair in value.items() for item in pair)
-    if isinstance(value, list | tuple | set | frozenset):
-        return any(_contains_gloss_id(item) for item in value)
-    return False
+    return _any_nested_string(value, lambda text: text.startswith(cs.GLOSS_ID_PREFIX))
 
 
 def _is_empty_optional_value(value: object) -> bool:
@@ -1381,16 +1059,7 @@ def _row_is_outside(
     project_name: str = "",
     longest_projects: tuple[str, ...] = (),
 ) -> bool:
-    """Whether `row` names any project other than the one `prefix` selects.
-
-    Every string VALUE is inspected, not a fixed list of key names. The
-    repo's own queries return `from_qn`/`to_qn`/`caller_qualified_name`,
-    and a generated query may label a column anything at all, so keying on
-    known names would fail open for precisely the shapes that leak.
-
-    A row naming no project at all -- `RETURN count(n)` -- is kept, since
-    it identifies nothing belonging to anyone else.
-    """
+    """Whether any value in `row` names a project outside `prefix` (rows naming none are kept)."""
     return any(
         _names_another_project(value, prefix, project_name, longest_projects)
         for value in row.values()
@@ -1403,12 +1072,7 @@ def _names_another_project(
     project_name: str = "",
     longest_projects: tuple[str, ...] = (),
 ) -> bool:
-    """Whether `value`, at any depth, carries a foreign qualified name.
-
-    Cypher returns lists and maps -- `collect(m.qualified_name)`, a map
-    projection -- so inspecting only top-level strings let a whole list of
-    another project's names ride through untouched.
-    """
+    """Whether `value` recursively carries a foreign qualified name (fails closed on unknown objects)."""
     if isinstance(value, str):
         if longest_projects and _foreign_known_project(
             value, project_name, longest_projects
@@ -1416,8 +1080,7 @@ def _names_another_project(
             return True
         return _looks_like_a_qualified_name(value) and not value.startswith(prefix)
     if isinstance(value, dict):
-        # KEYS as well as values: a map projection keyed BY qualified name
-        # carries foreign names in a position `.values()` never reaches.
+        # Inspect keys as well as values for qualified-name-keyed map projections.
         return any(
             _names_another_project(item, prefix, project_name, longest_projects)
             for pair in value.items()
@@ -1428,32 +1091,17 @@ def _names_another_project(
             _names_another_project(item, prefix, project_name, longest_projects)
             for item in value
         )
-    # Scalars carry no name and are safe to keep -- `RETURN count(n)` must
-    # survive scoping, and a number identifies nobody.
     if value is None or isinstance(value, bool | int | float):
         return False
-    # ANYTHING ELSE FAILS CLOSED. A graph driver's Node, Relationship or Path
-    # is neither a string nor a built-in container, so it fell through to a
-    # permissive `return False` and rode through the filter -- then rendered
-    # with `str()`, printing another project's properties under an active
-    # scope. Unreadable means unattributable, which is the same rule this
-    # module applies to unanalysable QUERIES; applying it to values too keeps
-    # the two halves consistent (issue #1494).
+    # Fail closed on unreadable driver objects (Node, Relationship, Path; #1494).
     return True
 
 
-_CONTROL_CHARS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _plain_cell(value: str) -> Text:
-    """A result cell that prints exactly what the graph holds (#2260).
-
-    Values come from the indexed code and from MCP `annotate` glosses, so
-    neither Rich markup (`list[int]` lost its subscript, `[/]` raised, a
-    `[link=...]` became a live hyperlink) nor terminal control sequences
-    may take effect. `Text` is never parsed as markup; control characters
-    are shown as `\\xNN` escapes.
-    """
+    """Render graph text verbatim without Rich markup interpretation or control escapes (#2260)."""
     return Text(_CONTROL_CHARS.sub(lambda m: f"\\x{ord(m.group()):02x}", value))
 
 
@@ -1499,38 +1147,22 @@ def _query_summary(
     return QUERY_SUMMARY_SUCCESS.format(count=len(results))
 
 
+def _error_result(query: str, message: str) -> QueryGraphData:
+    # Populate both `error` and `summary` so MCP callers distinguish refusals from empty results.
+    return QueryGraphData(query_used=query, results=[], summary=message, error=message)
+
+
 def _scope_refusal(
     cypher_query: str, project_name: str | None
 ) -> QueryGraphData | None:
-    # BEFORE execution. A query returning no qualified name yields rows the
-    # filter cannot attribute, so it keeps them, and answering a SCOPED
-    # request with those would ignore the scope silently. The guard reads
-    # only the generated Cypher, so nothing required it to wait for results
-    # -- and running first meant an unscopable request still performed a
-    # cross-project read against the shared graph. The rows never reached
-    # the caller, but the database served them, which is the part a caller
-    # can neither see nor undo.
+    # Check before execution so unscopable queries never read across projects.
     if project_name is None:
         return None
     if has_duplicate_return_columns(cypher_query):
-        message = cs.MCP_RUN_CYPHER_DUPLICATE_COLUMN
-        return QueryGraphData(
-            query_used=cypher_query,
-            results=[],
-            summary=message,
-            error=message,
-        )
+        return _error_result(cypher_query, cs.MCP_RUN_CYPHER_DUPLICATE_COLUMN)
     if evidence := requires_project_evidence(cypher_query, project_name):
         return None
-    message = unscopeable_message(evidence, project_name)
-    # `error` as well as `summary`: MCP callers distinguish a refusal from a
-    # genuine empty result by the error key.
-    return QueryGraphData(
-        query_used=cypher_query,
-        results=[],
-        summary=message,
-        error=message,
-    )
+    return _error_result(cypher_query, unscopeable_message(evidence, project_name))
 
 
 async def _fetch(ingestor: ReadOnlyQueryProtocol, cypher_query: str) -> list[ResultRow]:
@@ -1560,9 +1192,7 @@ async def _run_query(
     try:
         return await _fetch(ingestor, attempt.query)
     except Exception as e:
-        # One regeneration, fed the engine's own error, for a query the
-        # engine refused (issue #2361). Anything else, such as a timeout or
-        # a lost connection, is not the query's fault.
+        # Retry once with the engine's rejection message; let transport/timeout errors propagate (#2361).
         if not is_query_rejection(e):
             raise
         rejection = str(e)
@@ -1610,9 +1240,7 @@ def create_query_tool(
                 return outcome
             cypher_query = attempt.query
 
-            # Before the row cap and the token truncation, so a scoped query
-            # spends its budget on rows the caller can actually use rather
-            # than on another project's rows that are about to be dropped.
+            # Scope before row-capping and token truncation so foreign rows never consume budget.
             results = _scope_query_results(outcome, cypher_query, project_name)
 
             total_count = len(results)
@@ -1635,16 +1263,7 @@ def create_query_tool(
                 query_used=cypher_query, results=results, summary=summary
             )
         except ex.CypherModelUnavailableError as e:
-            # Not a translation that went wrong: the request could not be
-            # served at all, which a caller must be able to tell from an
-            # empty answer, so it carries `error` like a scope refusal.
-            message = str(e)
-            return QueryGraphData(
-                query_used=QUERY_NOT_AVAILABLE,
-                results=[],
-                summary=message,
-                error=message,
-            )
+            return _error_result(QUERY_NOT_AVAILABLE, str(e))
         except ex.LLMGenerationError as e:
             return QueryGraphData(
                 query_used=QUERY_NOT_AVAILABLE,

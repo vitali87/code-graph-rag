@@ -18,6 +18,13 @@ from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
 from ..sensitive_paths import is_git_internal, is_sensitive_path
 from ..utils.path_utils import base_module_qn
+from .crud_shared import indexed_module_qn as _indexed_module_qn
+from .import_paths import (
+    py_source_root_prefix as _py_source_root_prefix,
+)
+from .import_paths import (
+    rebase_py_relative_verified as _rebase_py_relative,
+)
 from .imports import (
     _JS_SPEC,
     _PY_IMPORT,
@@ -110,29 +117,6 @@ def _validate_repo_file_path(
     return posix, candidate
 
 
-def _indexed_module_qn(fetch_all: QueryFn, project_name: str, rel_path: str) -> str:
-    """Look up the recorded Module qualified name for `rel_path` in the graph.
-
-    Files that share a stem across languages (for example `util.py` and
-    `util.js`) receive an extension-qualified Module node such as
-    `project.util.py` rather than `project.util`, so graph lookups must key
-    on the indexed path instead of reconstructing the base stem.
-    """
-    rows = fetch_all(
-        cq.CYPHER_MODULE_QN_BY_PATH,
-        {
-            cs.KEY_PATH: rel_path,
-            cs.KEY_PROJECT_NAME: project_name,
-            cs.KEY_PROJECT_PREFIX: f"{project_name}{cs.SEPARATOR_DOT}",
-        },
-    )
-    if rows:
-        qn = rows[0].get(cs.KEY_QUALIFIED_NAME)
-        if isinstance(qn, str) and qn:
-            return qn
-    return base_module_qn(Path(rel_path), project_name)
-
-
 def _collect_file_usages(
     fetch_all: QueryFn, project_name: str, rel_path: str
 ) -> list[FileUsage]:
@@ -197,23 +181,6 @@ def _dotted_module(rel_path: str, project_name: str) -> str:
     return full.removeprefix(prefix) if full.startswith(prefix) else full
 
 
-def _py_source_root_prefix(repo_root: Path, rel_path: str) -> tuple[str, ...] | None:
-    """Return the non-package source-root prefix above `rel_path`'s top package.
-
-    Returns `()` for flat-layout packages (`pkg/__init__.py` at repo root),
-    `('src',)` for `src/pkg/__init__.py`, or `None` when no enclosing directory
-    has `__init__.py`.
-    """
-    parts = Path(rel_path).parent.parts
-    top_pkg_idx: int | None = None
-    for i in range(len(parts), 0, -1):
-        if (repo_root / Path(*parts[:i]) / cs.INIT_PY).is_file():
-            top_pkg_idx = i - 1
-        elif top_pkg_idx is not None:
-            break
-    return parts[:top_pkg_idx] if top_pkg_idx is not None else None
-
-
 def _py_dotted_module(
     repo_root: Path, rel_path: str, project_name: str
 ) -> tuple[str, tuple[str, ...] | None]:
@@ -248,42 +215,6 @@ def _resolve_py_relative(
     if rest:
         base.extend(rest.split("."))
     return ".".join(base)
-
-
-def _rebase_py_relative(
-    repo_root: Path, src_rel: str, dst_rel: str, spelled: str
-) -> str | None:
-    """Rebase a relative Python import from `src_rel` to `dst_rel`.
-
-    Uses the verified package source root when `__init__.py` identifies one
-    (so `src/pkg/old.py` -> `src/pkg/sub/old.py` rewrites `.dep` to `pkg.dep`,
-    never `src.pkg.dep`), or computes a relative import when both files stay
-    inside the same namespace tree. Returns `None` when neither can be verified.
-    """
-    dots = len(spelled) - len(spelled.lstrip("."))
-    src_pkg = list(Path(src_rel).parent.parts)
-    if dots == 0 or dots - 1 > len(src_pkg):
-        return None
-    anchor = src_pkg[: len(src_pkg) - (dots - 1)]
-    rest = spelled[dots:].split(".") if spelled[dots:] else []
-    src_root = _py_source_root_prefix(repo_root, src_rel)
-    if src_root is not None:
-        if len(anchor) <= len(src_root) or tuple(anchor[: len(src_root)]) != src_root:
-            return None
-        target = anchor[len(src_root) :] + rest
-        return ".".join(target) if target else None
-    dst_pkg = list(Path(dst_rel).parent.parts)
-    common = 0
-    while (
-        common < len(dst_pkg)
-        and common < len(anchor)
-        and dst_pkg[common] == anchor[common]
-    ):
-        common += 1
-    if common == 0:
-        return None
-    up = len(dst_pkg) - common + 1
-    return "." * up + ".".join(anchor[common:] + rest)
 
 
 def _rewrite_py_from_parent(

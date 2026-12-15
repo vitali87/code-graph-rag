@@ -269,8 +269,8 @@ def _natural_qualified_name(qualified_name: str) -> str:
     return qn_markers.strip_dup_marker(qualified_name)
 
 
-class FrameResolver:
-    """Maps runtime frame identities of one project to graph nodes."""
+class _PathIndexedResolver:
+    """Base for resolvers that index project nodes by repo-relative path."""
 
     def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
         self._root_posix = _repo_root_posix(repo_root)
@@ -281,6 +281,22 @@ class FrameResolver:
                 self._modules_by_path[node.path] = node
             else:
                 self._callables_by_path.setdefault(node.path, []).append(node)
+
+    def _resolve_module_path(
+        self, rel_path: str, stats: ResolutionStats
+    ) -> ResolvedFrame | None:
+        module = self._modules_by_path.get(rel_path)
+        if module is None:
+            stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
+            return None
+        return ResolvedFrame(label=module.label, qualified_name=module.qualified_name)
+
+
+class FrameResolver(_PathIndexedResolver):
+    """Maps runtime frame identities of one project to graph nodes."""
+
+    def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
+        super().__init__(repo_root, nodes)
         self.path_spellings = path_spellings(node.path for node in nodes)
 
     def resolve(
@@ -293,13 +309,7 @@ class FrameResolver:
 
         parts = _runtime_name_parts(frame.qualname)
         if parts == [cs.TRACE_QUALNAME_MODULE]:
-            module = self._modules_by_path.get(rel_path)
-            if module is None:
-                stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
-                return None
-            return ResolvedFrame(
-                label=module.label, qualified_name=module.qualified_name
-            )
+            return self._resolve_module_path(rel_path, stats)
         if any(p.startswith(cs.TRACE_SYNTHETIC_PREFIX) for p in parts):
             stats.record(cs.TraceUnresolvedReason.SYNTHETIC)
             return None
@@ -310,14 +320,9 @@ class FrameResolver:
             return None
 
         by_name = _named_by(candidates, parts)
-        # Prefer a name match whose span contains the runtime line; among name
-        # matches without span data, take the first by qualified name so
-        # resolution stays deterministic. The line never decides alone: every
-        # definition the index holds answers to its co_qualname (synthetic
-        # bodies were turned away above), so a name the file lacks is a trace
-        # recorded against other code, and binding it by line wrote a dynamic
-        # edge to whatever function now sits there (issue #2843).
-        chosen = self._innermost_span_containing_line(by_name, frame.line) or (
+        # Prefer a name match containing the line, else deterministic first name match;
+        # never fall back to line-only so stale traces do not bind to unrelated functions (#2843).
+        chosen = _innermost_span_containing_line(by_name, frame.line) or (
             min(by_name, key=lambda n: n.qualified_name) if by_name else None
         )
         if chosen is None:
@@ -328,12 +333,6 @@ class FrameResolver:
             qualified_name=chosen.qualified_name,
             folded=not by_name and parts[-1:] != [_node_leaf(chosen)],
         )
-
-    @staticmethod
-    def _innermost_span_containing_line(
-        candidates: list[CallableNode], line: int
-    ) -> CallableNode | None:
-        return _innermost_span_containing_line(candidates, line)
 
     def infer_recorded_root(self, frames: Iterable[FramePoint]) -> str | None:
         """The root another checkout recorded these frames under, or None.
@@ -458,27 +457,24 @@ def _signatureless(qualified_name: str) -> str:
     return head if sep else qualified_name
 
 
-class JsFrameResolver:
+def _pick_by_name_or_span(
+    candidates: list[CallableNode], by_name: list[CallableNode], line: int
+) -> CallableNode | None:
+    return (
+        _innermost_span_containing_line(by_name, line)
+        or (min(by_name, key=lambda n: n.qualified_name) if by_name else None)
+        or _innermost_span_containing_line(candidates, line)
+    )
+
+
+class JsFrameResolver(_PathIndexedResolver):
     """Maps V8 profile frames of one project to graph nodes.
 
-    V8 reports bare function names, never dotted scope chains, so the
-    suffix-matching the Python resolver uses cannot work. Resolution anchors
-    on the repo-relative path, narrows to nodes whose final qualified-name
-    part equals the frame's name, and picks the innermost span containing
-    the declaration line (the converter already made V8's 0-based lines
-    1-based, aligning them with node start lines). Anonymous frames resolve
-    by span alone; module toplevels map to the file's Module node.
+    V8 reports bare function names, never dotted scope chains, so resolution
+    anchors on repo-relative path, narrows by leaf name, and picks the
+    innermost span containing the 1-based declaration line. Anonymous frames
+    resolve by span alone; module toplevels map to the file's Module node.
     """
-
-    def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
-        self._root_posix = _repo_root_posix(repo_root)
-        self._callables_by_path: dict[str, list[CallableNode]] = {}
-        self._modules_by_path: dict[str, CallableNode] = {}
-        for node in nodes:
-            if node.label == cs.NodeLabel.MODULE:
-                self._modules_by_path[node.path] = node
-            else:
-                self._callables_by_path.setdefault(node.path, []).append(node)
 
     def resolve(
         self, frame: FramePoint, stats: ResolutionStats
@@ -489,13 +485,7 @@ class JsFrameResolver:
             return None
 
         if frame.qualname == cs.TRACE_QUALNAME_MODULE:
-            module = self._modules_by_path.get(rel_path)
-            if module is None:
-                stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
-                return None
-            return ResolvedFrame(
-                label=module.label, qualified_name=module.qualified_name
-            )
+            return self._resolve_module_path(rel_path, stats)
 
         candidates = self._callables_by_path.get(rel_path)
         if not candidates:
@@ -512,18 +502,11 @@ class JsFrameResolver:
                 )[-1]
                 == frame.qualname
             ]
-        chosen = (
-            _innermost_span_containing_line(by_name, frame.line)
-            or (min(by_name, key=lambda n: n.qualified_name) if by_name else None)
-            or _innermost_span_containing_line(candidates, frame.line)
-        )
+        chosen = _pick_by_name_or_span(candidates, by_name, frame.line)
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
             return None
-        # Only a nameless frame folds into the function holding it. A named one
-        # that matches no leaf (V8's inferred `exports.walk`) still lands on its
-        # own node by span, so its recursion is real (#2709 review). Start lines
-        # cannot tell the two apart: pprof frames may carry sampled lines.
+        # Only a nameless frame folds into its host; named frames landing by span keep real recursion (#2709).
         return ResolvedFrame(
             label=chosen.label,
             qualified_name=chosen.qualified_name,
@@ -535,27 +518,8 @@ _DOTNET_ARITY = re.compile(r"`\d+")
 _PHP_CLOSURE = re.compile(r"^\{closure:(?P<path>.+):(?P<start>\d+)-\d+\}$")
 
 
-class PhpFrameResolver:
-    """Maps Xdebug frames of one project to graph nodes.
-
-    PHP qualified names are path-derived (the namespace declaration is
-    ignored), so resolution is span-first: frames carrying a file position
-    (call sites, recovered defining positions, closure names embedding
-    their file and lines) resolve to the innermost containing node. Leaf
-    callees whose defining file could not be recovered fall back to the
-    runtime name's ``Class.method`` tail, which drops the namespace exactly
-    as the graph does.
-    """
-
-    def __init__(self, repo_root: Path, nodes: list[CallableNode]) -> None:
-        self._root_posix = _repo_root_posix(repo_root)
-        self._callables_by_path: dict[str, list[CallableNode]] = {}
-        self._modules_by_path: dict[str, CallableNode] = {}
-        for node in nodes:
-            if node.label == cs.NodeLabel.MODULE:
-                self._modules_by_path[node.path] = node
-            else:
-                self._callables_by_path.setdefault(node.path, []).append(node)
+class PhpFrameResolver(_PathIndexedResolver):
+    """Maps Xdebug frames of one project to graph nodes (span-first, then `Class.method` tail)."""
 
     def resolve(
         self, frame: FramePoint, stats: ResolutionStats
@@ -581,11 +545,7 @@ class PhpFrameResolver:
         if rel_path is None:
             stats.record(cs.TraceUnresolvedReason.OUTSIDE_REPO)
             return None
-        module = self._modules_by_path.get(rel_path)
-        if module is None:
-            stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
-            return None
-        return ResolvedFrame(label=module.label, qualified_name=module.qualified_name)
+        return self._resolve_module_path(rel_path, stats)
 
     def _resolve_closure(
         self, path: str, start: int, stats: ResolutionStats
@@ -871,18 +831,11 @@ class JvmFrameResolver:
                     suffix
                 )
             ]
-        chosen = (
-            _innermost_span_containing_line(by_name, frame.line)
-            or (min(by_name, key=lambda n: n.qualified_name) if by_name else None)
-            or _innermost_span_containing_line(candidates, frame.line)
-        )
+        chosen = _pick_by_name_or_span(candidates, by_name, frame.line)
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
             return None
-        # Span-resolved onto a node of the frame's own name (an anonymous
-        # class's `run`, indexed under the method declaring the class) is the
-        # frame's own node, not a fold into its host, so `run -> run` is real
-        # recursion (#2709 review).
+        # Span-resolved onto a node matching the frame's own leaf keeps real recursion (#2709).
         return ResolvedFrame(
             label=chosen.label,
             qualified_name=chosen.qualified_name,

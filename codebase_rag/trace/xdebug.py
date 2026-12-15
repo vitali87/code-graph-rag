@@ -35,11 +35,9 @@ from typing import TYPE_CHECKING
 from .. import constants as cs
 from .pprof import _decompress
 from .records import (
-    CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
-    write_trace_file,
+    write_edge_trace,
 )
 
 if TYPE_CHECKING:
@@ -188,23 +186,13 @@ def convert_xdebug_trace(
         key = (caller, callee)
         edges[key] = edges.get(key, 0) + 1
 
-    workloads = (workload,) if workload else ()
-    records = [
-        CallRecord(
-            caller=caller,
-            callee=callee,
-            count=count,
-            workloads=workloads,
-            receiver_types=_receiver_types(callee.qualname),
-        )
-        for (caller, callee), count in edges.items()
-    ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    return write_edge_trace(
+        output,
+        edges,
         language=cs.TRACE_LANGUAGE_PHP,
         repo_root="",
         tracer=cs.TRACE_TOOL_NAME_XDEBUG,
         sampled=False,
+        workload=workload,
+        receiver_types_fn=lambda callee: _receiver_types(callee.qualname),
     )
-    write_trace_file(output, header, records)
-    return len(records)
