@@ -2256,6 +2256,9 @@ class GraphUpdater:
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
         self._unreadable_for_retry: set[str] = set()
+        # The Go module roots whose type check did not finish this run or
+        # re-ingest (`_run_go_frontend`): the heuristics answered for them.
+        self._go_types_degraded: tuple[str, ...] = ()
         # The Go files the engine could not read for this run's index
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
@@ -2706,6 +2709,7 @@ class GraphUpdater:
         dp.go_analysed_roots.clear()
         dp.go_checked_files.clear()
         dp.go_compared_types.clear()
+        self._go_types_degraded = ()
 
     def _apply_go_semantic_facts(self, facts: SemanticFacts) -> None:
         dp = self.factory.definition_processor
@@ -2713,6 +2717,7 @@ class GraphUpdater:
         dp.go_external_sites.update(facts.external_sites)
         dp.go_implements.extend(facts.implements_pairs)
         dp.go_analysed_roots.update(facts.analysed_roots)
+        self._go_types_degraded = tuple(sorted(facts.degraded_roots))
         dp.go_checked_files.update(facts.checked_files)
         dp.go_compared_types.update(facts.compared_types)
 
@@ -4050,6 +4055,15 @@ class GraphUpdater:
             return []
         return sorted(processor.failed_call_files)
 
+    @property
+    def go_types_degraded(self) -> tuple[str, ...]:
+        """The Go module roots (`.` for the repository's own) whose type
+        check did not finish in the last run, sorted: the heuristics answered
+        for them, and their files are marked for the next run to read again
+        (`_mark_go_types_degraded_for_retry`). The sync summary names them,
+        since the warning scrolls away and the run still reads "done"."""
+        return self._go_types_degraded
+
     def _require_repo_dir(self) -> None:
         """Raise `FileNotFoundError` unless `self.repo_path` is a directory.
 
@@ -4100,6 +4114,7 @@ class GraphUpdater:
         self._go_engine_calls = None
         self._forget_go_rows()
         self._unreadable_for_retry.clear()
+        self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._string_calls_declared = None
         if self.handoff_dir is not None:
@@ -4237,6 +4252,7 @@ class GraphUpdater:
         logger.info(ls.PASS_2_FILES)
         try:
             self._process_files(force=force)
+            self._mark_run_go_types_degraded_for_retry()
             # Before the partial join on an incremental run: rebuild the type
             # locations for unchanged .cs files so a partial part living in one
             # still joins its group (issue #1229). Pass-2 entries for re-parsed
@@ -11768,15 +11784,69 @@ class GraphUpdater:
         their hashes hold. A re-ingest publishes its cache apart, and marks
         the files kept here there (`_reingest_update_hashes`, PR #3959
         review)."""
+        if self._mark_for_retry(keys):
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(keys))
+
+    def _mark_for_retry(self, keys: Sequence[str]) -> bool:
+        """Mark `keys` in the hash cache the run publishes, and for the one a
+        re-ingest publishes (`_reingest_update_hashes`): whether the run's
+        cache now holds them."""
         if not keys:
-            return
+            return False
         self._unreadable_for_retry.update(keys)
         if self._pending_hash_cache is None:
-            return
+            return False
         _cache_path, new_hashes = self._pending_hash_cache
         for key in keys:
             new_hashes[key] = cs.HASH_CACHE_UNREADABLE
-        logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(keys))
+        return True
+
+    def _mark_run_go_types_degraded_for_retry(self) -> None:
+        """Once pass 2 has stashed the cache the run publishes, which holds
+        every walked file: a module the type check did not finish has its
+        files read again by the next run. A run that stashed no cache (one
+        that found the graph in sync) ran no type check to mark for."""
+        if self._pending_hash_cache is not None:
+            self._mark_go_types_degraded_for_retry(self._pending_hash_cache[1])
+
+    def _mark_go_types_degraded_for_retry(self, keys: Iterable[str]) -> None:
+        """Mark, of `keys`, the Go files of each module whose type check did
+        not finish this run or re-ingest (a timeout, a crash, a helper the
+        kernel killed for memory) for the next run to read again, and warn.
+
+        The heuristics answered for those modules: their IMPLEMENTS and
+        OVERRIDES carry the name-and-arity guess, and the calls of the files
+        the run re-parsed the name trie's. A later run whose type check
+        finishes cannot undo that where it leaves a file alone: a pair it
+        proves only adds to the edge the guess wrote, which keeps its
+        heuristic label, a guess it rejects stays, and so do the calls. The
+        graph stayed so until an edit happened to touch each file."""
+        files = self._go_files_of_degraded_modules(keys)
+        if not files:
+            return
+        logger.warning(
+            ls.GO_FRONTEND_DEGRADED_RETRY.format(
+                modules=", ".join(self._go_types_degraded), count=len(files)
+            )
+        )
+        self._mark_for_retry(files)
+
+    def _go_files_of_degraded_modules(self, keys: Iterable[str]) -> list[str]:
+        """Of `keys`, the Go files whose module (the nearest `go.mod`, as the
+        interface link finds it) is one the type check did not finish."""
+        if not self._go_types_degraded:
+            return []
+        degraded = frozenset(self._go_types_degraded)
+        roots: dict[str, str | None] = {}
+        return sorted(
+            key
+            for key in keys
+            if key.endswith(cs.EXT_GO)
+            and go_utils.module_root(
+                self.repo_path, PurePosixPath(key).parent.as_posix(), roots
+            )
+            in degraded
+        )
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.
@@ -12840,6 +12910,9 @@ class GraphUpdater:
                 hashes[key] = hashlib.md5(data, usedforsecurity=False).hexdigest()
         for key in gone:
             hashes.pop(key, None)
+        # The re-ingest ran the type checker again: a module it did not
+        # finish has its files read again by the next run, as a run's do.
+        self._mark_go_types_degraded_for_retry(hashes)
         # Re-parsed, then out of reach when a later stage read it again
         # (`_mark_unreadable_for_retry`): its rows are missing, so the next
         # run reads it again, as it does a file a sync marks.
@@ -12998,6 +13071,7 @@ class GraphUpdater:
         self._go_engine_calls = None
         self._forget_go_rows()
         self._unreadable_for_retry.clear()
+        self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)

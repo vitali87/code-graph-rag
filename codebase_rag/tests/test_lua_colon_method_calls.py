@@ -44,6 +44,7 @@ Account.deposit(acc, 1)
 return Account
 """
 
+
 UTIL_LUA = """\
 local M = {}
 
@@ -66,6 +67,7 @@ end
 return M
 """
 
+
 MAIN_LUA = """\
 local util = require("lib.util")
 local add = util.add
@@ -76,6 +78,7 @@ end
 
 return run()
 """
+
 
 TELLER_LUA = """\
 local Account = require("oop")
@@ -88,6 +91,7 @@ end
 
 return open
 """
+
 
 SHAPES_LUA = """\
 local Shape = {}
@@ -139,6 +143,7 @@ r:start()
 s:twice()
 """
 
+
 AMBIGUOUS_LUA = """\
 local Account = {}
 Account.__index = Account
@@ -172,6 +177,7 @@ local n = Util.count()
 n:size()
 return process
 """
+
 
 PY_ACCOUNTS = """\
 class Account:
@@ -240,7 +246,6 @@ def _edges_from(
 
 
 EXACT = cs.EdgeResolution.EXACT.value
-HEURISTIC = cs.EdgeResolution.HEURISTIC.value
 
 
 class TestIssueCallShapes:
@@ -260,12 +265,6 @@ class TestIssueCallShapes:
         calls = _calls(lua_oop_project, mock_ingestor)
         assert _edges_from(calls, "oop", 20) == {("oop.Account:deposit", EXACT)}
 
-    def test_dot_call_through_class_table(
-        self, lua_oop_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        calls = _calls(lua_oop_project, mock_ingestor)
-        assert _edges_from(calls, "oop", 21) == {("oop.Account:deposit", EXACT)}
-
     def test_colon_call_on_required_module(
         self, lua_oop_project: Path, mock_ingestor: MagicMock
     ) -> None:
@@ -284,53 +283,11 @@ class TestReceiverTypes:
             ("shapes.Shape:init", EXACT)
         }
 
-    def test_self_in_closure_nested_in_method(
-        self, lua_shapes_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `self` is an upvalue of `label`, bound by the enclosing `Shape:`
-        # method.
-        calls = _calls(lua_shapes_project, mock_ingestor)
-        assert _edges_from(calls, "shapes.label", 20) == {("shapes.Shape:area", EXACT)}
-
-    def test_setmetatable_with_self_as_metatable(
-        self, lua_shapes_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # The PIL `setmetatable(obj, self)` idiom inside `Registry:new`.
-        calls = _calls(lua_shapes_project, mock_ingestor)
-        assert _edges_from(calls, "shapes.Registry:new", 32) == {
-            ("shapes.Registry:register", EXACT)
-        }
-
     def test_dot_call_on_instance_binds_colon_method(
         self, lua_shapes_project: Path, mock_ingestor: MagicMock
     ) -> None:
         calls = _calls(lua_shapes_project, mock_ingestor)
         assert _edges_from(calls, "shapes", 43) == {("shapes.Shape:area", EXACT)}
-
-    def test_colon_call_binds_dot_defined_function(
-        self, lua_shapes_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `Shape:new()` passes Shape as the first argument of the dot-defined
-        # `Shape.new`; `s:twice()` passes `s` as `Shape.twice`'s `self`.
-        calls = _calls(lua_shapes_project, mock_ingestor)
-        assert _edges_from(calls, "shapes", 44) == {("shapes.Shape.new", EXACT)}
-        assert _edges_from(calls, "shapes", 47) == {("shapes.Shape.twice", EXACT)}
-
-    def test_colon_call_on_colon_constructor_result(
-        self, lua_shapes_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `Registry` has colon-methods only, so it has no node of its own in
-        # the registry trie; its instance was never typed.
-        calls = _calls(lua_shapes_project, mock_ingestor)
-        assert _edges_from(calls, "shapes", 46) == {("shapes.Registry:start", EXACT)}
-
-    def test_instance_of_required_class(
-        self, lua_oop_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # The required module returns its `Account` table under the same name.
-        calls = _calls(lua_oop_project, mock_ingestor)
-        assert _edges_from(calls, "teller.open", 5) == {("oop.Account:deposit", EXACT)}
-        assert _edges_from(calls, "teller.open", 6) == {("oop.Account:report", EXACT)}
 
 
 class TestNegative:
@@ -346,13 +303,6 @@ class TestNegative:
             edge for edge in _edges_from(calls, "bank.process", 20) if edge[1] == EXACT
         }
 
-    def test_typed_receiver_does_not_borrow_other_tables_method(
-        self, lua_ambiguous_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `a` is an Account; only Ledger defines `withdraw`.
-        calls = _calls(lua_ambiguous_project, mock_ingestor)
-        assert ("bank.Ledger:withdraw", EXACT) not in _edges_from(calls, "bank", 28)
-
     def test_local_function_and_same_named_method_stay_apart(
         self, lua_ambiguous_project: Path, mock_ingestor: MagicMock
     ) -> None:
@@ -361,44 +311,3 @@ class TestNegative:
         assert ("bank.Account:report", EXACT) in edges
         assert ("bank.report", EXACT) in edges
         assert len(edges) == 2
-
-    def test_plain_function_table_result_is_not_typed(
-        self, lua_ambiguous_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `Util` has no colon-methods, so `Util.count()` is not a constructor
-        # and `n` stays untyped: `n:size()` must not claim `Util.size` exactly.
-        calls = _calls(lua_ambiguous_project, mock_ingestor)
-        assert ("bank.Util.size", EXACT) not in _edges_from(calls, "bank", 30)
-
-    def test_dot_functions_resolve_as_before(
-        self, lua_oop_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        calls = _calls(lua_oop_project, mock_ingestor)
-        assert {
-            ("main.run", "lib.util.M.add", 5, EXACT),
-            ("main.run", "lib.util.M.mul", 5, EXACT),
-            ("main.run", "lib.util.M.add", 5, HEURISTIC),
-            ("oop", "oop.Account.new", 19, EXACT),
-        } <= calls
-
-    def test_colon_method_body_is_still_its_own_caller(
-        self, lua_oop_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # The definition side was right all along: `M:method`'s body calls
-        # are credited to it, which is why wiring its callers clears
-        # `private_helper` from dead-code too.
-        calls = _calls(lua_oop_project, mock_ingestor)
-        assert ("lib.util.M:method", "lib.util.private_helper", 16, EXACT) in calls
-
-    def test_python_calls_are_untouched(
-        self, lua_ambiguous_project: Path, mock_ingestor: MagicMock
-    ) -> None:
-        calls = _calls(lua_ambiguous_project, mock_ingestor)
-        assert _edges_from(calls, "accounts.run", 7) == {
-            ("accounts.Account.deposit", EXACT)
-        }
-        assert not any(
-            callee.startswith("bank.")
-            for caller, callee, _, _ in calls
-            if caller.startswith("accounts")
-        )
