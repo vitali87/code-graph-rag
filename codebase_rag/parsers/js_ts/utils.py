@@ -977,13 +977,17 @@ def js_ts_own_scope_names(func_node: Node) -> frozenset[str]:
         if (params := func_node.child_by_field_name(field)) is not None:
             names |= js_ts_pattern_names(params)
     body = func_node.child_by_field_name(cs.FIELD_BODY)
-    stack: list[Node] = list(body.children) if body is not None else []
+    stack: list[Node] = (
+        [c for c in body.named_children if c.named_child_count > 0]
+        if body is not None
+        else []
+    )
     while stack:
         node = stack.pop()
         names |= _js_ts_names_bound_by(node)
         # A nested function binds its own name here, the rest in its scope.
         if node.type not in cs.JS_TS_FUNCTION_NODES:
-            stack.extend(node.children)
+            stack.extend(c for c in node.named_children if c.named_child_count > 0)
     return frozenset(names)
 
 
@@ -992,7 +996,11 @@ def js_ts_assigned_names(func_node: Node) -> frozenset[str]:
     nested functions not entered (Greptile on #3331)."""
     names: set[str] = set()
     body = func_node.child_by_field_name(cs.FIELD_BODY)
-    stack: list[Node] = list(body.children) if body is not None else []
+    stack: list[Node] = (
+        [c for c in body.named_children if c.named_child_count > 0]
+        if body is not None
+        else []
+    )
     while stack:
         node = stack.pop()
         if node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
@@ -1004,7 +1012,7 @@ def js_ts_assigned_names(func_node: Node) -> frozenset[str]:
             ):
                 names.add(name)
         if node.type not in cs.JS_TS_FUNCTION_NODES:
-            stack.extend(node.children)
+            stack.extend(c for c in node.named_children if c.named_child_count > 0)
     return frozenset(names)
 
 

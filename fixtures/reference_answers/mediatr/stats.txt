@@ -28,10 +28,10 @@ Scoped to: mediatr
 │ IMPORTS             │   563 │
 │ CALLS               │   532 │
 │ DEFINES             │   347 │
-│ ACCEPTS             │   312 │
+│ ACCEPTS             │   320 │
 │ INSTANTIATES        │   239 │
 │ REFERENCES          │   221 │
-│ IMPLEMENTS          │   213 │
+│ IMPLEMENTS          │   214 │
 │ OVERRIDES           │   172 │
 │ CONTAINS_FILE       │   150 │
 │ CONTAINS_MODULE     │   115 │
@@ -41,7 +41,7 @@ Scoped to: mediatr
 │ DEPENDS_ON_EXTERNAL │    25 │
 │ CONTAINS_SECTION    │     4 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 3,769 │
+│ Total Relationships │ 3,778 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

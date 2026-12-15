@@ -2,6 +2,8 @@
 
 from enum import StrEnum
 
+from .languages import SupportedLanguage
+
 KEY_NODES = "nodes"
 KEY_RELATIONSHIPS = "relationships"
 KEY_NODE_ID = "node_id"
@@ -552,6 +554,18 @@ class RelationshipType(StrEnum):
     # DEFINES / DEFINES_METHOD, because a module DEFINES its constants;
     # HAS_FIELD reads from the owner's side because a field is part of it.
     DEFINES_CONSTANT = "DEFINES_CONSTANT"
+
+
+# The relationships out of a language's files that its link writes again on
+# every run, from every file's declarations, unchanged ones included, so an
+# incremental run restores none it captured: restored, one an edit took away
+# stayed beside the link's (docs/reports/PHASE3_GO.md, section 4). Go's
+# implicit interfaces and the overrides they join (issue #2483).
+RELINKED_EVERY_RUN: dict[SupportedLanguage, frozenset[RelationshipType]] = {
+    SupportedLanguage.GO: frozenset(
+        {RelationshipType.IMPLEMENTS, RelationshipType.OVERRIDES}
+    ),
+}
 
 
 class CaptureGroup(StrEnum):
@@ -1371,9 +1385,13 @@ CYPHER_PROJECT_TYPE_EDGE_TARGETS = (
     "t.qualified_name AS target_qn"
 )
 
+# Every label a definition the function registry holds is written under.
+_REGISTERED_DEFINITION = (
+    "(n:Function OR n:Method OR n:Class OR n:Interface OR n:Enum OR n:Type OR n:Union) "
+)
+
 CYPHER_ALL_DEFINITION_QNS = (
-    "MATCH (n) WHERE (n:Function OR n:Method OR n:Class OR n:Interface "
-    "OR n:Enum OR n:Type OR n:Union) "
+    f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN n.qualified_name AS qualified_name, head(labels(n)) AS label, "
     "n.name AS name, "
@@ -1509,13 +1527,23 @@ CYPHER_FOREIGN_MEMBER_PATHS = (
 # $paths, such as the type a Go method in methods.go hangs off in types.go.
 # The re-parse delete of methods.go cannot reach those nodes, so its stale
 # methods and their edges go only with their owner's re-parse (issue #3781).
+# Each row names the file at $paths too, as the Go engine's rule takes a pair
+# per member file (go_engine.py).
 CYPHER_MEMBER_OWNER_PATHS = (
     "MATCH (c) WHERE c.path IN $paths "
     f"MATCH (m:Module)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
     "WHERE m.path IS NOT NULL AND NOT m.path IN $paths "
     "AND (m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
-    "RETURN DISTINCT m.path AS path"
+    "RETURN DISTINCT c.path AS member_path, m.path AS path"
+)
+# Every definition's qualified name and file: the names a sync's re-parsed
+# files must meet as a fresh index meets them, and the files whose names
+# move with them (issue #3946, name_partners.py).
+CYPHER_PROJECT_DEFINITION_QNS = (
+    f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN n.qualified_name AS qualified_name, n.path AS path"
 )
 CYPHER_AFFECTED_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
@@ -1930,6 +1958,7 @@ CYPHER_PARAM_PATHS = "paths"
 CYPHER_PARAM_MODULE_NAMES = "module_names"
 CYPHER_PARAM_TARGET_PREFIXES = "target_prefixes"
 KEY_CALLER_PATH = "caller_path"
+KEY_MEMBER_PATH = "member_path"
 KEY_CALLER_LABEL = "caller_label"
 KEY_CALLER_QN = "caller_qn"
 KEY_REL = "rel"
@@ -2093,6 +2122,14 @@ MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     # One edge per Markdown link (issue #2458): a README linking one file
     # twice says two things, each with its own words and anchor.
     RelationshipType.LINKS_TO.value: (KEY_LINE, KEY_COL),
+    # One edge per written base/interface/annotation token (issue #2651):
+    # `def f(a: Store, b: Store) -> tuple[Store, Store]` holds distinct sites
+    # so `rename` rewrites every occurrence; site-less rows still land on the
+    # pair's site-less edge (#2879).
+    RelationshipType.INHERITS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.IMPLEMENTS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.ACCEPTS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.RETURNS.value: (KEY_LINE, KEY_COL),
 }
 
 NODE_UNIQUE_CONSTRAINTS: dict[str, str] = {

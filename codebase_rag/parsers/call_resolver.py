@@ -11,8 +11,13 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from .. import logs as ls
-from ..language_spec import get_language_for_extension
-from ..types_defs import CppOperatorSignature, FunctionRegistryTrieProtocol, NodeType
+from ..language_spec import get_indexed_language, get_language_for_extension
+from ..types_defs import (
+    CppOperatorSignature,
+    FunctionRegistryTrieProtocol,
+    GoCallee,
+    NodeType,
+)
 from ..utils import qn_markers
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
@@ -25,6 +30,8 @@ from .csharp.overloads import (
     unshadowed,
     written_bindings,
 )
+from .engine_io_view import site_key as engine_site_key
+from .frontends.protocol import CallSiteKey
 from .go import interfaces as go_ifaces
 from .go import utils as go_utils
 from .go.builds import ALWAYS, Expr, all_of, holds_wherever, possible
@@ -360,14 +367,6 @@ def _binds_identifier(target: Node, name: str) -> bool:
     return False
 
 
-def _file_language(suffix: str) -> cs.SupportedLanguage | None:
-    # `.ipynb` maps to no grammar, but the only notebooks that become modules
-    # are Python ones, whose cells are parsed as Python (issue #2480).
-    if suffix == cs.EXT_IPYNB:
-        return cs.SupportedLanguage.PYTHON
-    return get_language_for_extension(suffix)
-
-
 class CallResolver:
     __slots__ = (
         "_py_rel_to_module",
@@ -401,6 +400,7 @@ class CallResolver:
         "_simple_resolution_cache",
         "last_resolution",
         "last_bound_member",
+        "go_engine_callees",
         "_resolution_labels",
         "_wildcard_cache",
         "_protocol_impl_cache",
@@ -551,6 +551,10 @@ class CallResolver:
         # (`a.go()` -> a's `go`, issue #2763): that one member, not the
         # same-key members of other objects that share its `@line` group.
         self.last_bound_member: str | None = None
+        # The callees of the Go caller the I/O group's walks are on, while
+        # the Rust engine walks Go's calls (engine_io_view.py): a Go call is
+        # answered from them, not from Go's analysis here.
+        self.go_engine_callees: Mapping[CallSiteKey, GoCallee] | None = None
         self._resolution_labels: dict[_ResolutionKey, str] = {}
         self._wildcard_cache: dict[int, list[tuple[str, str]]] = {}
         self._protocol_impl_cache: dict[str, str] | None = None
@@ -697,12 +701,18 @@ class CallResolver:
         self._field_bindings.setdefault((class_qn, field), set()).add(func_qn)
         self._field_to_classes.setdefault(field, set()).add(class_qn)
 
-    def callable_field_targets(
+    def callable_field_targets_with_provenance(
         self, field: str, recv_type: str | None = None
-    ) -> set[str]:
+    ) -> tuple[set[str], bool]:
+        """Return `(targets, used_fallback)` for a callable struct field.
+
+        `used_fallback` is True when `recv_type` did not match a single
+        declaring class and resolution fell back to the sole class declaring
+        `field` by name alone.
+        """
         classes = self._field_to_classes.get(field)
         if not classes:
-            return set()
+            return set(), False
         if recv_type:
             simple = recv_type.rsplit(cs.SEPARATOR_DOT, 1)[-1]
             matched = [
@@ -711,12 +721,17 @@ class CallResolver:
                 if qn == recv_type or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == simple
             ]
             if len(matched) == 1:
-                return self._field_bindings.get((matched[0], field), set())
+                return self._field_bindings.get((matched[0], field), set()), False
         # Receiver type unknown or ambiguous: only resolve when exactly one
         # class declares this callable field, so the targets are unambiguous.
         if len(classes) == 1:
-            return self._field_bindings.get((next(iter(classes)), field), set())
-        return set()
+            return self._field_bindings.get((next(iter(classes)), field), set()), True
+        return set(), False
+
+    def callable_field_targets(
+        self, field: str, recv_type: str | None = None
+    ) -> set[str]:
+        return self.callable_field_targets_with_provenance(field, recv_type)[0]
 
     def _resolve_class_qn_from_type(
         self, var_type: str, import_map: dict[str, str], module_qn: str
@@ -864,6 +879,7 @@ class CallResolver:
         call_point: int | None = None,
         constructing: bool = False,
         receiver: cs.CallReceiver = cs.CallReceiver.OTHER,
+        call_node: Node | None = None,
     ) -> tuple[str, str] | None:
         """`constructing`: the call is a Java/C# `new X(...)`, so `call_name`
         names a TYPE and the simple-name fallback must not offer a method or
@@ -873,9 +889,16 @@ class CallResolver:
         another class; one on the caller's own object (`this->label()`,
         `$this->label()`) may reach a method its class inherits, as a C++
         call with none may. For a chain (`make()->label()`) it says the same
-        of the chain's first call."""
+        of the chain's first call. `call_node`: the call itself, by which a
+        Go call is answered from the Rust engine's callees while they are
+        held (`go_engine_callees`)."""
         self.last_resolution = cs.EdgeResolution.EXACT
         self.last_bound_member = None
+        if (
+            language == cs.SupportedLanguage.GO
+            and (held := self.go_engine_callees) is not None
+        ):
+            return self._go_engine_callee(held, call_node, module_qn)
         result = self._reject_class_via_value_receiver(
             self._redirect_protocol_method(
                 self._resolve_function_call(
@@ -913,6 +936,28 @@ class CallResolver:
             # (`payload` -> `Payload`): a guess, never an exact binding (#2608).
             self.last_resolution = cs.EdgeResolution.HEURISTIC
         return result
+
+    def _go_engine_callee(
+        self,
+        held: Mapping[CallSiteKey, GoCallee],
+        call_node: Node | None,
+        module_qn: str,
+    ) -> tuple[str, str] | None:
+        # The engine lists a callee for every call the flow walk can reach;
+        # one it does not list binds nothing.
+        ti = self.type_inference
+        key = (
+            None
+            if call_node is None
+            else engine_site_key(
+                call_node, module_qn, ti.module_qn_to_file_path, ti.repo_path
+            )
+        )
+        found = None if key is None else held.get(key)
+        if found is None:
+            return None
+        callee, self.last_resolution = found
+        return callee
 
     def _receiver_typed_by_name(self, call_name: str, caller_qn: str | None) -> bool:
         if not caller_qn or cs.SEPARATOR_DOT not in call_name:
@@ -6258,10 +6303,10 @@ class CallResolver:
         if (
             rehydrated := self.rehydrated_definition_paths.get(definition_qn)
         ) is not None:
-            return _file_language(PurePath(rehydrated).suffix)
+            return get_indexed_language(PurePath(rehydrated).suffix)
         modules = self.type_inference.module_qn_to_file_path
         if (path := modules.get(module_qn)) is not None:
-            return _file_language(path.suffix)
+            return get_indexed_language(path.suffix)
         return self._module_language(module_qn)
 
     def _module_language(self, qualified_name: str) -> cs.SupportedLanguage | None:
@@ -6276,13 +6321,13 @@ class CallResolver:
         language: cs.SupportedLanguage | None = None
         while probe:
             if (path := modules.get(probe)) is not None:
-                language = _file_language(path.suffix)
+                language = get_indexed_language(path.suffix)
                 break
             # An incremental run only re-parses changed files, so an
             # unchanged module is absent above; its definitions carry the
             # file path recorded on their graph nodes instead.
             if (rehydrated := self.rehydrated_definition_paths.get(probe)) is not None:
-                language = _file_language(PurePath(rehydrated).suffix)
+                language = get_indexed_language(PurePath(rehydrated).suffix)
                 break
             if cs.SEPARATOR_DOT not in probe:
                 break
@@ -6397,6 +6442,7 @@ class CallResolver:
                 qn
                 for qn in matches
                 if self.function_registry[qn] != cs.NodeLabel.METHOD.value
+                and cs.LUA_METHOD_SEPARATOR not in qn
             ]
         elif caller_language == cs.SupportedLanguage.PYTHON:
             # A bare Python name is looked up in local, enclosing, global and
@@ -7090,14 +7136,14 @@ class CallResolver:
         ):
             return None
         member_depth = package_qn.count(cs.SEPARATOR_DOT) + 2
-        members = self.function_registry.find_with_prefix(package_qn)
-        candidates = [
-            qn
-            for qn, _ in members
-            if qn.count(cs.SEPARATOR_DOT) == member_depth
-            and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == member_name
-        ]
         if language == cs.SupportedLanguage.LUA:
+            members = self.function_registry.find_with_prefix(package_qn)
+            candidates = [
+                qn
+                for qn, _ in members
+                if qn.count(cs.SEPARATOR_DOT) == member_depth
+                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == member_name
+            ]
             # A Lua module's returned table holds `M.add` one segment below
             # the file, like a Go file's function, but its colon-method
             # `M:method` is that one segment itself (issue #2481).
@@ -7109,6 +7155,15 @@ class CallResolver:
                     cs.LUA_METHOD_SEPARATOR
                 )[2]
                 == member_name
+            ]
+        else:
+            candidates = [
+                qn
+                for qn in self.function_registry.find_with_prefix_and_suffix(
+                    package_qn, member_name
+                )
+                if qn.count(cs.SEPARATOR_DOT) == member_depth
+                and qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] == member_name
             ]
         if not candidates:
             return None
@@ -8271,7 +8326,7 @@ class CallResolver:
         modules = self.type_inference.module_qn_to_file_path
         return any(
             (path := modules.get(self._parent_qn(qn))) is not None
-            and _file_language(path.suffix) == cs.SupportedLanguage.DART
+            and get_indexed_language(path.suffix) == cs.SupportedLanguage.DART
             for qn in self.function_registry.find_ending_with(name)
         )
 

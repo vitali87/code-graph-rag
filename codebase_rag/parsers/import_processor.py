@@ -39,6 +39,7 @@ from ..types_defs import (
     ScalaPackageIndex,
     ScalaPackageScan,
     StemSiblingModules,
+    TsconfigRules,
 )
 from ..utils.json_io import loads_json, strip_jsonc
 from ..utils.path_utils import (
@@ -788,7 +789,9 @@ def _tsconfig_base_url(
     return None
 
 
-def _load_ts_base_urls(repo_path: Path) -> tuple[tuple[str, str | None], ...]:
+def _ts_base_urls(
+    rules: Iterable[TsconfigRules],
+) -> tuple[tuple[str, str | None], ...]:
     # (config directory as a dotted module prefix, its effective `baseUrl` as a
     # repo-relative path prefix or None), deepest directory first. With a
     # `baseUrl`, TypeScript resolves a bare specifier against it before
@@ -797,14 +800,16 @@ def _load_ts_base_urls(repo_path: Path) -> tuple[tuple[str, str | None], ...]:
     # directory, the nearest config winning, so a sibling app's `baseUrl`
     # never reaches this app's imports. The first config file found in a
     # directory governs it (tsconfig.json before jsconfig.json).
-    governing: dict[str, str | None] = {}
-    for cfg in _find_tsconfig_files(repo_path):
-        dotted = _tsconfig_dir_prefix(cfg, repo_path).replace(
-            cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT
-        )
-        if dotted not in governing:
-            governing[dotted] = _tsconfig_base_url(cfg, repo_path)
-    return tuple(sorted(governing.items(), key=lambda item: -len(item[0])))
+    governing = [
+        (_dotted_dir(rule.directory), rule.base_url)
+        for rule in rules
+        if rule.governs_base_url
+    ]
+    return tuple(sorted(governing, key=lambda item: -len(item[0])))
+
+
+def _dotted_dir(directory: str) -> str:
+    return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 
 
 def _tsconfig_custom_conditions(
@@ -828,8 +833,8 @@ def _tsconfig_custom_conditions(
     return None
 
 
-def _load_ts_custom_conditions(
-    repo_path: Path,
+def _ts_custom_conditions(
+    rules: Iterable[TsconfigRules],
 ) -> tuple[tuple[str, frozenset[str]], ...]:
     # (config directory as a repo-relative path prefix, its effective
     # `customConditions`), deepest directory first, governed like `baseUrl`
@@ -837,14 +842,61 @@ def _load_ts_custom_conditions(
     # conditions that file's imports select (issue #2935). The prefix keeps
     # its slashes so it matches whole segments: joined with dots,
     # `packages/mylib/` would also claim the sibling `packages/mylib.extra/`.
-    governing: dict[str, frozenset[str]] = {}
+    governing = [
+        (rule.directory, rule.custom_conditions)
+        for rule in rules
+        if rule.governs_conditions
+    ]
+    return tuple(sorted(governing, key=lambda item: -len(item[0])))
+
+
+def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
+    # Every config `_find_tsconfig_files` finds, in its order, with what
+    # resolution reads of it: the `paths` aliases of each, and the `baseUrl`
+    # and `customConditions` of the first in each directory, the file that
+    # governs it. The import processor draws its alias list and its two
+    # governing tables from these, and the project index hand-off writes
+    # them as they are, so it names the rules resolution used
+    # (docs/reports/PHASE4_JSTS.md, section 7).
+    base_url_dirs: set[str] = set()
+    condition_dirs: set[str] = set()
+    rules: list[TsconfigRules] = []
     for cfg in _find_tsconfig_files(repo_path):
         directory = _tsconfig_dir_prefix(cfg, repo_path)
-        if directory not in governing:
-            governing[directory] = _tsconfig_custom_conditions(cfg, repo_path) or (
-                frozenset()
+        dotted = _dotted_dir(directory)
+        rules.append(
+            _tsconfig_rules(
+                cfg,
+                repo_path,
+                governs_base_url=dotted not in base_url_dirs,
+                governs_conditions=directory not in condition_dirs,
             )
-    return tuple(sorted(governing.items(), key=lambda item: -len(item[0])))
+        )
+        base_url_dirs.add(dotted)
+        condition_dirs.add(directory)
+    return tuple(rules)
+
+
+def _tsconfig_rules(
+    cfg: Path, repo_path: Path, governs_base_url: bool, governs_conditions: bool
+) -> TsconfigRules:
+    # A file that governs no directory has its `extends` chain left unread,
+    # as the separate loaders left it: only its own aliases count.
+    directory = _tsconfig_dir_prefix(cfg, repo_path)
+    data = _load_jsonc(cfg)
+    base_url = _tsconfig_base_url(cfg, repo_path) if governs_base_url else None
+    conditions = (
+        _tsconfig_custom_conditions(cfg, repo_path) if governs_conditions else None
+    )
+    return TsconfigRules(
+        path=cfg.relative_to(repo_path).as_posix(),
+        directory=directory,
+        aliases=tuple(_parse_tsconfig_aliases(data, directory)) if data else (),
+        governs_base_url=governs_base_url,
+        base_url=base_url,
+        governs_conditions=governs_conditions,
+        custom_conditions=conditions or frozenset(),
+    )
 
 
 def _load_ts_path_aliases(repo_path: Path) -> list[tuple[str, str, bool]]:
@@ -2240,9 +2292,11 @@ class ImportProcessor:
         "php_class_module",
         "js_ts_bare_imports",
         "js_ts_package_imports",
+        "js_tsconfigs",
         "js_path_aliases",
         "js_base_urls",
         "js_custom_conditions",
+        "js_workspace_packages",
         "stdlib_extractor",
         "_is_local_module_cached",
         "_is_local_java_import_cached",
@@ -2251,6 +2305,7 @@ class ImportProcessor:
         "_project_named_package",
         "_map_py_source_root",
         "_map_go_import_path",
+        "go_module_paths",
         "_map_js_workspace_import",
         "_cpp_module_qn_map",
         "_cpp_qn_to_rel",
@@ -2755,17 +2810,20 @@ class ImportProcessor:
         # JsImportTarget.is_package), keyed by module: what they name lives in
         # node_modules, so a member of one never binds a first-party symbol.
         self.js_ts_package_imports: dict[str, set[str]] = {}
+        # Every tsconfig and jsconfig found, with the rules resolution reads
+        # of each, which the project index hand-off writes.
+        self.js_tsconfigs = _load_tsconfig_rules(repo_path)
         # tsconfig `paths` aliases (match_prefix, target_prefix, is_wildcard), parsed
         # once from the repo-root tsconfig so `@/util` imports resolve to the real
         # first-party module instead of being dropped as external.
-        self.js_path_aliases: list[tuple[str, str, bool]] = _load_ts_path_aliases(
-            repo_path
-        )
-        self.js_base_urls: tuple[tuple[str, str | None], ...] = _load_ts_base_urls(
-            repo_path
+        self.js_path_aliases: list[tuple[str, str, bool]] = [
+            alias for rules in self.js_tsconfigs for alias in rules.aliases
+        ]
+        self.js_base_urls: tuple[tuple[str, str | None], ...] = _ts_base_urls(
+            self.js_tsconfigs
         )
         self.js_custom_conditions: tuple[tuple[str, frozenset[str]], ...] = (
-            _load_ts_custom_conditions(repo_path)
+            _ts_custom_conditions(self.js_tsconfigs)
         )
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
@@ -2801,7 +2859,10 @@ class ImportProcessor:
         # assumption. Map each go.mod module directive to its directory once so local
         # imports rewrite to project-prefixed qns and unmapped (external) paths stay
         # recognisably slash-separated.
-        go_module_paths = discover_go_module_paths(repo_path)
+        # Kept for the Rust engine, which maps Go's imports by the same
+        # modules (go_engine.py).
+        self.go_module_paths = discover_go_module_paths(repo_path)
+        go_module_paths = self.go_module_paths
 
         @lru_cache(maxsize=4096)
         def _map_go_import_path_cached(import_path: str) -> str | None:
@@ -2813,7 +2874,9 @@ class ImportProcessor:
         # (`@acme/sdk/admin`), which no relative-path arithmetic resolves, so
         # map every first-party package.json name to its directory once, the
         # same way go.mod module directives are mapped above (issue #945).
-        js_workspace_packages = discover_js_workspace_packages(repo_path)
+        # Kept for the project index hand-off, which writes them.
+        self.js_workspace_packages = discover_js_workspace_packages(repo_path)
+        js_workspace_packages = self.js_workspace_packages
 
         @lru_cache(maxsize=4096)
         def _map_js_workspace_import_cached(
@@ -3406,6 +3469,13 @@ class ImportProcessor:
         self._import_sites.setdefault(scope_qn, {})[local_name] = site
         return site
 
+    @property
+    def deferred_import_edges(self) -> list[DeferredImportEdge]:
+        """The IMPORTS edges held for the flush, the list itself, which the
+        Go engine's gate puts Go's entries into in place of what pass 2
+        queued (go_engine.GoFactsGate). The flush starts a new one."""
+        return self._deferred_import_edges
+
     def defer_import_edge(
         self,
         module_qn: str,
@@ -3816,6 +3886,7 @@ class ImportProcessor:
         self._deferred_import_edges = []
         known_module_qns = set(known_module_paths)
         module_aliases = self._module_alias_map(known_module_qns)
+        suffix_index = self._build_module_suffix_index(known_module_qns, module_aliases)
         siblings = self.stem_sibling_modules(known_module_paths)
         # namespace -> the indexed modules DECLARING it, from the per-file
         # scan done at parse time: C# namespaces need not mirror directory
@@ -3840,6 +3911,7 @@ class ImportProcessor:
                     module_aliases,
                     entry.language,
                     siblings,
+                    suffix_index,
                 )
             ):
                 self._emit_import_edge(entry, cs.NodeLabel.MODULE, full_target)
@@ -3847,7 +3919,7 @@ class ImportProcessor:
                 continue
             if self._is_rust_project_import(entry):
                 emitted += self._flush_rust_project_import(
-                    entry, known_module_paths, module_aliases, siblings
+                    entry, known_module_paths, module_aliases, siblings, suffix_index
                 )
                 continue
             if entry.language == cs.SupportedLanguage.JULIA and (
@@ -3865,7 +3937,11 @@ class ImportProcessor:
                 target = None
                 while True:
                     target = self._verify_internal_import_target(
-                        candidate, known_module_paths, module_aliases, entry.language
+                        candidate,
+                        known_module_paths,
+                        module_aliases,
+                        entry.language,
+                        suffix_index=suffix_index,
                     )
                     target_pkg = (
                         self._julia_nested_pkg_root(known_module_paths.get(target, ""))
@@ -3911,7 +3987,7 @@ class ImportProcessor:
                 emitted += self._flush_scala_project_import(entry, known_module_qns)
                 continue
             emitted += self._flush_resolved_import(
-                entry, known_module_paths, module_aliases, siblings
+                entry, known_module_paths, module_aliases, siblings, suffix_index
             )
         return emitted
 
@@ -3996,6 +4072,10 @@ class ImportProcessor:
         known_module_paths: dict[str, str],
         module_aliases: dict[str, list[str]],
         siblings: StemSiblingModules,
+        suffix_index: tuple[
+            dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]
+        ]
+        | None = None,
     ) -> int:
         # A crate::/super::/self:: use path was rewritten to a project
         # qn at parse time. The module target is the longest prefix
@@ -4008,7 +4088,12 @@ class ImportProcessor:
         target = None
         while True:
             target = self._verify_internal_import_target(
-                candidate, known_module_paths, module_aliases, entry.language, siblings
+                candidate,
+                known_module_paths,
+                module_aliases,
+                entry.language,
+                siblings,
+                suffix_index,
             )
             if target is not None:
                 break
@@ -4037,6 +4122,10 @@ class ImportProcessor:
         known_module_paths: dict[str, str],
         module_aliases: dict[str, list[str]],
         siblings: StemSiblingModules,
+        suffix_index: tuple[
+            dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]
+        ]
+        | None = None,
     ) -> int:
         if self._flush_js_whole_package_import(entry):
             return 1
@@ -4056,6 +4145,7 @@ class ImportProcessor:
                 module_aliases,
                 entry.language,
                 siblings,
+                suffix_index,
             )
             if verified is None and entry.language == cs.SupportedLanguage.PYTHON:
                 # A package-anchored guess that names no sibling module is an
@@ -4092,6 +4182,7 @@ class ImportProcessor:
                     module_aliases,
                     entry.language,
                     siblings,
+                    suffix_index,
                 )
                 or module_path
             )
@@ -4635,6 +4726,23 @@ class ImportProcessor:
             return None
         return absolute
 
+    @staticmethod
+    def _build_module_suffix_index(
+        known_module_qns: set[str], module_aliases: dict[str, list[str]]
+    ) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]]:
+        # Group modules and aliases by last dot-segment so suffix verification
+        # checks only matching tails instead of scanning every module per import
+        # (issue #3823).
+        known_by_tail: dict[str, list[str]] = {}
+        for qn in known_module_qns:
+            known_by_tail.setdefault(qn.rsplit(cs.SEPARATOR_DOT, 1)[-1], []).append(qn)
+        aliases_by_tail: dict[str, list[tuple[str, list[str]]]] = {}
+        for base, aliases in module_aliases.items():
+            aliases_by_tail.setdefault(base.rsplit(cs.SEPARATOR_DOT, 1)[-1], []).append(
+                (base, aliases)
+            )
+        return known_by_tail, aliases_by_tail
+
     def _verify_internal_import_target(
         self,
         module_path: str,
@@ -4642,6 +4750,10 @@ class ImportProcessor:
         module_aliases: dict[str, list[str]],
         language: cs.SupportedLanguage,
         siblings: StemSiblingModules | None = None,
+        suffix_index: tuple[
+            dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]
+        ]
+        | None = None,
     ) -> str | None:
         family = language_family(language)
 
@@ -4665,12 +4777,21 @@ class ImportProcessor:
         if not tail:
             return None
         suffix = f"{cs.SEPARATOR_DOT}{tail}"
+        if suffix_index is not None:
+            last_seg = tail.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+            known_candidates: Iterable[str] = suffix_index[0].get(last_seg, ())
+            alias_candidates: Iterable[tuple[str, list[str]]] = suffix_index[1].get(
+                last_seg, ()
+            )
+        else:
+            known_candidates = known_module_paths
+            alias_candidates = module_aliases.items()
         matches = {
-            qn for qn in known_module_paths if qn.endswith(suffix) and reachable(qn)
+            qn for qn in known_candidates if qn.endswith(suffix) and reachable(qn)
         }
         matches.update(
             real
-            for base, aliases in module_aliases.items()
+            for base, aliases in alias_candidates
             if base.endswith(suffix)
             for real in aliases
             if reachable(real)

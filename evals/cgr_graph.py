@@ -468,6 +468,7 @@ class _StatefulIngestor:
         cs.KEY_IS_EXPORTED,
         cs.KEY_RUST_CFG_TEST_MODS,
         cs.KEY_RUST_UNGATED_MODS,
+        cs.KEY_NAMESPACE,
     )
     _DELTA_SITE_RELS = frozenset(
         {
@@ -718,6 +719,9 @@ class _StatefulIngestor:
                             cs.KEY_FROM_QN: _result(fv),
                             cs.KEY_FROM_PATH: _result(props.get(cs.KEY_PATH)),
                             cs.KEY_TO_QN: _result(tv),
+                            cs.KEY_TO_PATH: _result(
+                                self.nodes.get((tl, tv), {}).get(cs.KEY_PATH)
+                            ),
                             cs.KEY_IMPORTED_NAME: _result(
                                 self.props_for(edge).get(cs.KEY_IMPORTED_NAME)
                             ),
@@ -875,13 +879,13 @@ class _StatefulIngestor:
     ) -> ResultRow:
         label, uid = node
         props = self.nodes.get(node, {})
+        edge_props = self.edge_props.get(edge, {})
         row: ResultRow = {
             cs.KEY_LABEL: label,
             cs.KEY_QUALIFIED_NAME: _result(uid),
-            cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+            cs.KEY_PATH: _result(edge_props.get(cs.KEY_PATH) or props.get(cs.KEY_PATH)),
             cs.KEY_REL_TYPE: edge[2],
         }
-        edge_props = self.edge_props.get(edge, {})
         for key in keys:
             row[key] = _result(edge_props.get(key))
         return row
@@ -1271,6 +1275,7 @@ class _StatefulIngestor:
                 },
                 cq.CYPHER_GRAPH_TYPE_EDGES: {
                     cs.RelationshipType.INHERITS.value,
+                    cs.RelationshipType.IMPLEMENTS.value,
                     cs.RelationshipType.ACCEPTS.value,
                     cs.RelationshipType.RETURNS.value,
                 },
@@ -1396,6 +1401,22 @@ class _StatefulIngestor:
                             cs.KEY_END_LINE: _result(props.get(cs.KEY_END_LINE)),
                         }
                     )
+            return rows
+        if query == cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES:
+            for (label, node_qn), props in self.nodes.items():
+                if label not in _DEFINITION_LABELS:
+                    continue
+                if not _str(node_qn).startswith(prefix):
+                    continue
+                rows.append(
+                    {
+                        cs.KEY_LABEL: label,
+                        cs.KEY_QUALIFIED_NAME: _result(node_qn),
+                        cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
+                        cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                        cs.KEY_DOCSTRING: _result(props.get(cs.KEY_DOCSTRING)),
+                    }
+                )
             return rows
         absolute = _str(params.get(cs.KEY_ABSOLUTE_PATH))
         module = cs.NodeLabel.MODULE.value
@@ -1622,6 +1643,7 @@ class _StatefulIngestor:
                 cq.CYPHER_CONTEXT_HOTNESS
                 | cq.CYPHER_CONTEXT_TYPES
                 | cq.CYPHER_CONTEXT_DOC_SECTIONS
+                | cq.CYPHER_CONTEXT_LEXICAL_CANDIDATES
             ):
                 return self._context_rows(query, params or {})
             case cs.CYPHER_ALL_FOLDER_PATHS:
@@ -1793,6 +1815,10 @@ class _StatefulIngestor:
                     set(raw_paths) if isinstance(raw_paths, list) else set(),
                     _text(params.get(cs.KEY_PROJECT_NAME)) if params else None,
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
+                )
+            case cs.CYPHER_PROJECT_DEFINITION_QNS:
+                return self._project_definition_qns(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
             case cs.CYPHER_ALL_DEFINITION_QNS:
                 prefix = _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
@@ -3313,6 +3339,21 @@ class _StatefulIngestor:
             if node_label == label and props.get(key) == path
         }
 
+    def _project_definition_qns(self, project_prefix: str) -> list[ResultRow]:
+        # Mirrors CYPHER_PROJECT_DEFINITION_QNS: each registered definition
+        # of the project, by its qualified name and file.
+        rows: list[ResultRow] = []
+        for (label, uid), props in self.nodes.items():
+            qn = _str(props.get(cs.KEY_QUALIFIED_NAME, uid))
+            if label in _DEFINITION_LABELS and qn.startswith(project_prefix):
+                rows.append(
+                    {
+                        cs.KEY_PATH: _text(props.get(cs.KEY_PATH)),
+                        cs.KEY_QUALIFIED_NAME: qn,
+                    }
+                )
+        return rows
+
     def _foreign_member_rows(
         self,
         paths: set[str],
@@ -3344,8 +3385,9 @@ class _StatefulIngestor:
         project_prefix: str | None,
     ) -> list[ResultRow]:
         # Mirrors CYPHER_MEMBER_OWNER_PATHS: the project's modules elsewhere
-        # whose subtree holds a node declared at one of `paths`.
-        found: set[str] = set()
+        # whose subtree holds a node declared at one of `paths`, each with
+        # the file that declares it.
+        found: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             module_path = _text(props.get(cs.KEY_PATH))
             qn = _text(props.get(cs.KEY_QUALIFIED_NAME))
@@ -3360,12 +3402,14 @@ class _StatefulIngestor:
                 )
             ):
                 continue
-            if any(
-                _text(self.nodes.get(child, {}).get(cs.KEY_PATH)) in paths
-                for child in self._reachable((label, uid), _MODULE_SUBTREE_RELS)
-            ):
-                found.add(module_path)
-        return [{cs.KEY_PATH: path} for path in sorted(found)]
+            for child in self._reachable((label, uid), _MODULE_SUBTREE_RELS):
+                member_path = _text(self.nodes.get(child, {}).get(cs.KEY_PATH))
+                if member_path is not None and member_path in paths:
+                    found.add((member_path, module_path))
+        return [
+            {cs.KEY_MEMBER_PATH: member, cs.KEY_PATH: owner}
+            for member, owner in sorted(found)
+        ]
 
     def _delete_module_subtree(
         self,

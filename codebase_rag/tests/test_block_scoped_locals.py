@@ -297,6 +297,115 @@ def test_an_enhanced_for_variable_does_not_retype_a_local_of_its_name(
     assert edges[14] == _exact("Square.area()")
 
 
+def test_java_enhanced_for_header_reads_class_field_outside_loop_body(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Issue #3646: the loop variable `Item s` is scoped to the loop body only,
+    # so `s.items()` in the loop header resolves against the field `Source s`.
+    source = (
+        "package app;\n"
+        "class Source { java.util.List<Item> items() { return null; } }\n"
+        "class Item { java.util.List<Item> items() { return null; } }\n"
+        "class Walker {\n"
+        "  Source s = new Source();\n"
+        "  void walk() {\n"
+        "    for (Item s : s.items()) {\n"
+        "      s.items();\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    edges = _index(temp_repo, {_JAVA_MAIN_PATH: source}, mock_ingestor)
+
+    assert edges[7] == _exact("Source.items()")
+    assert edges[8] == _exact("Item.items()")
+
+
+def test_java_field_is_hidden_only_inside_shadowing_local_or_param_span(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Issue #3646: calls before or after a block-local / later local read the
+    # class field `Source s`; a parameter hides the field for the whole method
+    # while `this.s` still reaches the field.
+    source = (
+        "package app;\n"
+        "class Source { int read() { return 1; } }\n"
+        "class Item { int read() { return 2; } }\n"
+        "class Holder {\n"
+        "  Source s = new Source();\n"
+        "  int later() {\n"
+        "    int a = s.read();\n"
+        "    Item s = new Item();\n"
+        "    return a + s.read();\n"
+        "  }\n"
+        "  int block(boolean flag) {\n"
+        "    int a = s.read();\n"
+        "    if (flag) {\n"
+        "      Item s = new Item();\n"
+        "      a += s.read();\n"
+        "    }\n"
+        "    return a + s.read();\n"
+        "  }\n"
+        "  int param(Item s) {\n"
+        "    int a = s.read();\n"
+        "    return a + this.s.read();\n"
+        "  }\n"
+        "}\n"
+    )
+    edges = _index(temp_repo, {_JAVA_MAIN_PATH: source}, mock_ingestor)
+
+    assert edges[7] == _exact("Source.read()")
+    assert edges[9] == _exact("Item.read()")
+    assert edges[12] == _exact("Source.read()")
+    assert edges[15] == _exact("Item.read()")
+    assert edges[17] == _exact("Source.read()")
+    assert edges[20] == _exact("Item.read()")
+    assert edges[21] == _exact("Source.read()")
+
+
+def test_java_anonymous_class_shadowing_prefers_capture_and_own_field_over_outer_field(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Issue #3646: inside an anonymous class method, an outer-method capture
+    # or the anonymous class's own field shadows the outer class's field when
+    # a for-each loop binds the same name.
+    source = (
+        "package app;\n"
+        "class OuterSource { java.util.List<Item> items() { return null; } }\n"
+        "class CaptureSource { java.util.List<Item> items() { return null; } }\n"
+        "class AnonSource { java.util.List<Item> items() { return null; } }\n"
+        "class Item { java.util.List<Item> items() { return null; } }\n"
+        "class Outer {\n"
+        "  OuterSource s = new OuterSource();\n"
+        "  void fromCapture(final CaptureSource s) {\n"
+        "    new Runnable() {\n"
+        "      public void run() {\n"
+        "        for (Item s : s.items()) {\n"
+        "          s.items();\n"
+        "        }\n"
+        "      }\n"
+        "    };\n"
+        "  }\n"
+        "  void fromAnonField() {\n"
+        "    new Runnable() {\n"
+        "      AnonSource s = new AnonSource();\n"
+        "      public void run() {\n"
+        "        for (Item s : s.items()) {\n"
+        "          s.items();\n"
+        "        }\n"
+        "      }\n"
+        "    };\n"
+        "  }\n"
+        "}\n"
+    )
+    edges = _index(temp_repo, {_JAVA_MAIN_PATH: source}, mock_ingestor)
+
+    assert edges[11] == _exact("CaptureSource.items()")
+    assert edges[12] == _exact("Item.items()")
+    assert edges[21] == _exact("AnonSource.items()")
+    assert edges[22] == _exact("Item.items()")
+
+
 JS_VAR = """\
 class Edit { applyTo(s) { return s + 1; } }
 class Select { applyTo(s) { return s + 2; } }
@@ -945,8 +1054,13 @@ def test_an_enhanced_for_variable_is_not_in_scope_in_its_iterable(
     spans = engine.collect_scoped_declarations(method, updater.project_name, {})
 
     assert {name for _start, _end, name, _type in spans} == {"s"}
-    assert not any(start <= iterable < end for start, end, _name, _type in spans)
-    assert _by_line(_call_rows(mock_ingestor))[15] == _exact("Item.size()")
+    covering = [
+        bound_type for start, end, _name, bound_type in spans if start <= iterable < end
+    ]
+    assert covering == [f"{updater.project_name}.src.main.java.app.Main.Source"]
+    edges = _by_line(_call_rows(mock_ingestor))
+    assert edges[14] == _exact("Source.items()")
+    assert edges[15] == _exact("Item.size()")
 
 
 def _descendants(node: Node) -> list[Node]:
@@ -1038,3 +1152,77 @@ def test_an_untyped_redeclaration_keeps_the_one_type_the_name_has(
     edges = _index(temp_repo, {"errs.go": source}, mock_ingestor)
 
     assert 13 not in edges
+
+
+def test_a_java_shadowing_var_keeps_its_initializer_type_before_later_reassignment(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # With a `Source s` field, `var s = x; x = new Other(); s.read()` must
+    # keep `s` typed as `Item` from its declaration position instead of
+    # retyping `s` from the later reassignment of `x`.
+    source = (
+        "package app;\n"
+        "\n"
+        "class Source { int read() { return 0; } }\n"
+        "class Item { int read() { return 1; } }\n"
+        "class Other extends Item { int read() { return 2; } }\n"
+        "\n"
+        "public class Holder {\n"
+        "  Source s;\n"
+        "  int run() {\n"
+        "    int before = s.read();\n"
+        "    var x = new Item();\n"
+        "    var s = x;\n"
+        "    x = new Other();\n"
+        "    int fromS = s.read();\n"
+        "    int fromX = x.read();\n"
+        "    return before + fromS + fromX;\n"
+        "  }\n"
+        "}\n"
+    )
+
+    edges = _index(temp_repo, {"Holder.java": source}, mock_ingestor)
+
+    assert edges[10] == _exact("Source.read()")
+    assert edges[14] == _exact("Item.read()")
+    assert edges[15] == _exact("Other.read()")
+
+
+def test_a_java_shadowing_var_reads_a_shadowing_loop_variable_over_a_capture(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # With an outer `Source s` field and captured `Other x` parameter, an
+    # anonymous class method running `for (Item x : items) { var s = x;
+    # s.read(); }` must resolve `s.read()` to `Item.read()`, not the captured
+    # `Other.read()`, while keeping `s.read()` outside the loop on `Source`.
+    source = (
+        "package app;\n"
+        "\n"
+        "import java.util.List;\n"
+        "\n"
+        "class Source { int read() { return 0; } }\n"
+        "class Item { int read() { return 1; } }\n"
+        "class Other { int read() { return 2; } }\n"
+        "\n"
+        "public class Holder {\n"
+        "  Source s;\n"
+        "  Runnable make(Other x, List<Item> items) {\n"
+        "    return new Runnable() {\n"
+        "      public void run() {\n"
+        "        int before = s.read();\n"
+        "        int outerX = x.read();\n"
+        "        for (Item x : items) {\n"
+        "          var s = x;\n"
+        "          int inside = s.read();\n"
+        "        }\n"
+        "      }\n"
+        "    };\n"
+        "  }\n"
+        "}\n"
+    )
+
+    edges = _index(temp_repo, {"Holder.java": source}, mock_ingestor)
+
+    assert edges[14] == _exact("Source.read()")
+    assert edges[15] == _exact("Other.read()")
+    assert edges[18] == _exact("Item.read()")

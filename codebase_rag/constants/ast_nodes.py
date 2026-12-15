@@ -82,6 +82,7 @@ JS_TS_LANGUAGES = frozenset(
 BARE_CALL_NO_METHOD_LANGUAGES = JS_TS_LANGUAGES | {
     SupportedLanguage.GO,
     SupportedLanguage.RUST,
+    SupportedLanguage.LUA,
 }
 
 

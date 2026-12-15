@@ -402,3 +402,116 @@ def test_scoped_reingest_keeps_a_colliding_modules_facts(tmp_path: Path) -> None
         "the unchanged colliding file's OF_TYPE was not rebuilt"
     )
     assert {t for _s, t in of_type_for("use")} == {"proj.models.Gadget"}
+
+
+def test_a_requeued_parameter_resolves_through_its_files_imports(
+    tmp_path: Path,
+) -> None:
+    """An unchanged file's imports are not parsed on an incremental run, so a
+    requeued parameter annotated with an aliased import must load its file's
+    imports instead of linking to another file's same-named class (issue #3654).
+    Drops `types` (RETURNS/ACCEPTS) so parameter OF_TYPE resolution cannot ride
+    on ACCEPTS having already restored the file's imports."""
+    repo = tmp_path / "proj"
+    repo.mkdir(parents=True)
+    (repo / "models.py").write_text("class Match:\n    pass\n")
+    (repo / "other.py").write_text("class Bar:\n    pass\n")
+    (repo / "api.py").write_text(
+        "from models import Match as Bar\n\ndef check(x: Bar):\n    return 0\n"
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    capture = resolve_capture(["-types", "+parameters", "+OF_TYPE"])
+    GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    ).run(force=True)
+    expected = {("proj.api.check.0", "proj.models.Match")}
+    assert {
+        e
+        for e in _edges(store, cs.RelationshipType.OF_TYPE.value)
+        if e[0] == "proj.api.check.0"
+    } == expected
+
+    (repo / "caller.py").write_text("def caller():\n    return 1\n")
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    )
+    updater.run()
+
+    assert "api.py" not in updater._reparsed_file_keys
+    assert {
+        e
+        for e in _edges(store, cs.RelationshipType.OF_TYPE.value)
+        if e[0] == "proj.api.check.0"
+    } == expected
+
+    (repo / "models.py").write_text("class Match:\n    pass\n# touched\n")
+    GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    ).reingest([repo / "models.py"])
+
+    assert {
+        e
+        for e in _edges(store, cs.RelationshipType.OF_TYPE.value)
+        if e[0] == "proj.api.check.0"
+    } == expected
+
+
+def test_emit_type_edges_loads_imports_for_requeued_parameter_without_type_facts(
+    tmp_path: Path,
+) -> None:
+    """Even when `pending_type_facts` is empty (so `_emit_accepts` does not
+    pre-populate the module's imports), a requeued Parameter still loads its
+    file's imports instead of falling back to another file's same-named type
+    (issue #3654)."""
+    repo = tmp_path / "proj"
+    repo.mkdir(parents=True)
+    (repo / "models.py").write_text("class Match:\n    pass\n")
+    (repo / "other.py").write_text("class Bar:\n    pass\n")
+    (repo / "api.py").write_text(
+        "from models import Match as Bar\n\ndef check(x: Bar):\n    return 0\n"
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    capture = resolve_capture(["+parameters"])
+    GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    ).run(force=True)
+
+    # Rehydrate on a fresh updater, drop pending_type_facts so only the
+    # requeued Parameter runs, and emit: without loading api.py's imports,
+    # this would add a bogus OF_TYPE edge to `proj.other.Bar`.
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        capture=capture,
+    )
+    updater._rehydrate_registry_from_graph()
+    dp = updater.factory.definition_processor
+    dp.module_qn_to_file_path["proj.api"] = repo / "api.py"
+    dp.pending_type_facts.clear()
+    dp.emit_type_edges(updater._restore_requeued_imports)
+
+    assert {
+        e
+        for e in _edges(store, cs.RelationshipType.OF_TYPE.value)
+        if e[0] == "proj.api.check.0"
+    } == {("proj.api.check.0", "proj.models.Match")}

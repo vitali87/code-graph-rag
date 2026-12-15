@@ -68,6 +68,13 @@ def _member_name_start_point(node: Node) -> tuple[int, int]:
     rehydrate both the span key and Go's name-token alias, whose name can
     sit on a later line than the declaration start)."""
     name_node = node.child_by_field_name(cs.FIELD_NAME)
+    if name_node is not None:
+        if name_node.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            name_node = (
+                name_node.child_by_field_name(cs.TS_LUA_FIELD_METHOD) or name_node
+            )
+        elif name_node.type == cs.TS_DOT_INDEX_EXPRESSION:
+            name_node = name_node.child_by_field_name(cs.FIELD_FIELD) or name_node
     anchor = name_node if name_node is not None else node
     return anchor.start_point[0] + 1, anchor.start_point[1]
 
@@ -924,6 +931,39 @@ def _js_ts_parameter_name(param: Node) -> str | None:
     return None
 
 
+def _all_invoked(
+    candidates: set[str], invoked: set[str], sites: dict[str, list[Node]] | None
+) -> bool:
+    return sites is None and candidates <= invoked
+
+
+def _scan_invoked_child(
+    child: Node,
+    candidates: set[str],
+    invoked: set[str],
+    config: _CallableScanConfig,
+    bound_names: Callable[[Node], set[str]],
+    sites: dict[str, list[Node]] | None,
+    stack: list[Node],
+) -> bool:
+    # Inspect one non-leaf named child; return True when every candidate has
+    # been found and callers need no call sites.
+    child_type = child.type
+    if child_type == config.call_type:
+        _record_invocation(child, candidates, invoked, config, sites)
+        if _all_invoked(candidates, invoked, sites):
+            return True
+    if child_type in config.closure_types:
+        inner = candidates - bound_names(child)
+        if inner and not _all_invoked(inner, invoked, sites):
+            _scan_invoked_parameters(child, inner, invoked, config, bound_names, sites)
+            if _all_invoked(candidates, invoked, sites):
+                return True
+    elif child_type not in config.opaque_types:
+        stack.append(child)
+    return False
+
+
 def _scan_invoked_parameters(
     scope_node: Node,
     candidates: set[str],
@@ -939,20 +979,18 @@ def _scan_invoked_parameters(
     # bound names are removed first so a shadowing local cannot masquerade as the
     # captured outer parameter. Class-like scopes are skipped entirely. `sites`,
     # when given, also collects every invoking call node per parameter.
-    if not candidates:
+    if not candidates or _all_invoked(candidates, invoked, sites):
         return
     stack: list[Node] = [scope_node]
     while stack:
         node = stack.pop()
-        for child in node.children:
-            _record_invocation(child, candidates, invoked, config, sites)
-            if child.type in config.closure_types:
-                inner = candidates - bound_names(child)
-                _scan_invoked_parameters(
-                    child, inner, invoked, config, bound_names, sites
-                )
-            elif child.type not in config.opaque_types:
-                stack.append(child)
+        for child in node.named_children:
+            if child.named_child_count == 0:
+                continue
+            if _scan_invoked_child(
+                child, candidates, invoked, config, bound_names, sites, stack
+            ):
+                return
 
 
 def _record_invocation(
@@ -2028,6 +2066,26 @@ def _language_method_props(
     return {}
 
 
+def _mark_registered_method(
+    function_registry: FunctionRegistryTrieProtocol,
+    method_qn: str,
+    method_node: ASTNode,
+    language: cs.SupportedLanguage,
+    decorators: list[str],
+    modifiers: list[str],
+    is_property: bool,
+) -> None:
+    if is_property:
+        function_registry.mark_property(method_qn)
+    if language in cs.JS_TS_LANGUAGES:
+        if cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
+            function_registry.mark_setter(method_qn)
+        if cs.TS_STATIC in modifiers:
+            function_registry.mark_static(method_qn)
+    if _is_abstract_member(decorators, method_node, language):
+        function_registry.mark_abstract(method_qn)
+
+
 def ingest_method(
     method_node: ASTNode,
     container_qn: str,
@@ -2173,10 +2231,15 @@ def ingest_method(
         module_qn,
     )
     function_registry[method_qn] = NodeType.METHOD
-    if is_property:
-        function_registry.mark_property(method_qn)
-    if _is_abstract_member(decorators, method_node, language):
-        function_registry.mark_abstract(method_qn)
+    _mark_registered_method(
+        function_registry,
+        method_qn,
+        method_node,
+        language,
+        decorators,
+        modifiers,
+        is_property,
+    )
     function_registry.mark_callable_params(
         method_qn, callable_parameter_indices(method_node, language)
     )

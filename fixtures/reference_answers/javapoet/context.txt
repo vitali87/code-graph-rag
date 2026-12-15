@@ -4,6 +4,8 @@ status: 0
 {
   "target": "javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(Class<?>)",
   "resolved": "javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(Class<?>)",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1463,
   "pieces": [
@@ -153,6 +155,8 @@ status: 0
     "javapoet.src.main.java.com.squareup.javapoet.TypeName (direct caller: the call line)"
   ],
   "omitted_count": 105,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

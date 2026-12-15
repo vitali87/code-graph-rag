@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Generator
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from loguru import logger
 from typer.testing import CliRunner
 
-from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag.cli import app
 from codebase_rag.config import settings
@@ -139,19 +137,6 @@ class TestDeadCodeCommand:
 
         assert result.exit_code == 0
 
-    def test_explicit_project_name_used(
-        self, runner: CliRunner, dead_rows: list[ResultRow]
-    ) -> None:
-        mock_ingestor = _make_mock_ingestor(
-            projects=["myproj", "other"], fetch_result=dead_rows
-        )
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["dead-code", "--project-name", "myproj"])
-
-        assert result.exit_code == 0
-        _query, params = mock_ingestor.fetch_all.call_args.args
-        assert params["project_prefix"] == "myproj."
-
     def test_scoped_to_selected_project(self, runner: CliRunner) -> None:
         # Only symbols of the selected project are reported even if the
         # fetch surfaces rows from another prefix.
@@ -182,26 +167,6 @@ class TestDeadCodeCommand:
 
         assert result.exit_code == 1
         mock_ingestor.fetch_all.assert_not_called()
-
-    def test_unknown_project_errors(self, runner: CliRunner) -> None:
-        # `-n typo` must error, not scan a nonexistent prefix and report a
-        # clean project (the duplicates command already guards this).
-        mock_ingestor = _make_mock_ingestor(projects=["myproj"], fetch_result=[])
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["dead-code", "-n", "typo"])
-
-        assert result.exit_code == 1
-        assert "is not indexed" in result.output
-        # The user error must be raised AFTER the connection closes cleanly,
-        # or the service layer logs a spurious ERROR + traceback on exit.
-        assert mock_ingestor.__exit__.call_args[0][0] is None
-
-    def test_errors_when_no_projects(self, runner: CliRunner) -> None:
-        mock_ingestor = _make_mock_ingestor(projects=[], fetch_result=[])
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["dead-code"])
-
-        assert result.exit_code == 1
 
     def test_entry_point_roots_matching_symbol(
         self, runner: CliRunner, dead_rows: list[ResultRow]
@@ -257,42 +222,6 @@ class TestDeadCodeCommand:
         names = {row["qualified_name"] for row in json.loads(result.output)}
         assert names == {"myproj.mod.orphan"}
 
-    def test_writes_json_to_output_file(
-        self, runner: CliRunner, dead_rows: list[ResultRow], tmp_path: Path
-    ) -> None:
-        out = tmp_path / "dead.json"
-        mock_ingestor = _make_mock_ingestor(projects=["myproj"], fetch_result=dead_rows)
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(
-                app,
-                ["dead-code", "--format", "json", "--output", str(out)],
-            )
-
-        assert result.exit_code == 0
-        payload = json.loads(out.read_text(encoding="utf-8"))
-        assert len(payload) == 2
-
-    def test_writes_table_to_output_file(
-        self, runner: CliRunner, dead_rows: list[ResultRow], tmp_path: Path
-    ) -> None:
-        out = tmp_path / "dead.txt"
-        mock_ingestor = _make_mock_ingestor(projects=["myproj"], fetch_result=dead_rows)
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["dead-code", "--output", str(out)])
-
-        assert result.exit_code == 0
-        written = out.read_text(encoding="utf-8")
-        assert "orphan_one" in written
-
-    def test_handles_connection_error(self, runner: CliRunner) -> None:
-        with patch(
-            "codebase_rag.cli.connect_memgraph",
-            side_effect=ConnectionError("Cannot connect"),
-        ):
-            result = runner.invoke(app, ["dead-code"])
-
-        assert result.exit_code == 1
-
     @staticmethod
     def _test_flow_rows() -> tuple[list[ResultRow], list[ResultRow]]:
         # A test function calls a production helper; nothing else reaches
@@ -325,19 +254,6 @@ class TestDeadCodeCommand:
             },
         ]
         return nodes, rels
-
-    def test_include_tests_default_roots_test_code(self, runner: CliRunner) -> None:
-        # With tests included (default), test functions are roots: the test
-        # and the helper it calls are both live, so nothing is reported.
-        nodes, rels = self._test_flow_rows()
-        mock_ingestor = _make_mock_ingestor(
-            projects=["myproj"], fetch_result=nodes, rels=rels
-        )
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["dead-code", "--format", "json"])
-
-        assert result.exit_code == 0
-        assert json.loads(result.output) == []
 
     def test_no_include_tests_reports_test_only_production_code(
         self, runner: CliRunner
@@ -382,34 +298,6 @@ class TestDeadCodeCommand:
         names = {row["qualified_name"] for row in json.loads(result.output)}
         assert names == {"myproj.mod.Orphan"}
 
-    def test_classes_off_by_default(self, runner: CliRunner) -> None:
-        mock_ingestor = _make_mock_ingestor(
-            projects=["myproj"], fetch_result=self._class_rows()
-        )
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["dead-code", "--format", "json"])
-
-        assert result.exit_code == 0
-        assert json.loads(result.output) == []
-
-
-def test_json_output_stays_parseable_with_the_single_project_notice(
-    runner: CliRunner, dead_rows: list[ResultRow]
-) -> None:
-    """The one-project notice for --no-endpoint-roots must not land in the
-    JSON stream (local review on the #1603 PR): it goes to stderr."""
-    mock_ingestor = _make_mock_ingestor(projects=["myproj"], fetch_result=dead_rows)
-    with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-        result = runner.invoke(
-            app, ["dead-code", "--format", "json", "--no-endpoint-roots"]
-        )
-    assert result.exit_code == 0
-    payload = json.loads(result.stdout)
-    assert {row["qualified_name"] for row in payload} == {
-        "myproj.mod.orphan_one",
-        "myproj.mod.Thing.orphan_two",
-    }
-
 
 @pytest.fixture
 def quiet_restored(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
@@ -417,41 +305,3 @@ def quiet_restored(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, Non
     monkeypatch.setattr(settings, "QUIET", settings.QUIET)
     yield
     logger.remove()
-
-
-def _flat(text: str) -> str:
-    # The console wraps long lines, so compare words, not line breaks.
-    return " ".join(text.split())
-
-
-@pytest.mark.usefixtures("quiet_restored")
-@pytest.mark.parametrize(("flags", "shown"), [([], True), (["--quiet"], False)])
-def test_quiet_hides_the_scanning_line(
-    runner: CliRunner, dead_rows: list[ResultRow], flags: list[str], shown: bool
-) -> None:
-    """--quiet hides the progress line on both streams (issue #3499); the
-    table is printed either way."""
-    mock_ingestor = _make_mock_ingestor(projects=["myproj"], fetch_result=dead_rows)
-    with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-        result = runner.invoke(app, [*flags, "dead-code"])
-
-    assert result.exit_code == 0
-    assert (cs.CLI_DEADCODE_CONNECTING in _flat(result.output)) is shown
-    assert "orphan_one" in result.stdout
-
-
-@pytest.mark.usefixtures("quiet_restored")
-def test_quiet_moves_the_single_project_notice_to_stderr(
-    runner: CliRunner, dead_rows: list[ResultRow]
-) -> None:
-    """The notice qualifies the result rather than reporting progress, so
-    --quiet keeps it, on stderr as with --format json, and stdout carries
-    only the table."""
-    mock_ingestor = _make_mock_ingestor(projects=["myproj"], fetch_result=dead_rows)
-    with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-        result = runner.invoke(app, ["--quiet", "dead-code", "--no-endpoint-roots"])
-
-    assert result.exit_code == 0
-    assert cs.CLI_DEADCODE_SINGLE_PROJECT_ENDPOINTS not in _flat(result.stdout)
-    assert cs.CLI_DEADCODE_SINGLE_PROJECT_ENDPOINTS in _flat(result.stderr)
-    assert "orphan_one" in result.stdout

@@ -6,8 +6,8 @@ the build lists, the engine runs only where a preview names Go. The preview
 is a module flag, not a setting: the test plugin's `--engine-preview` and the
 scripts' `--preview` set it in their own process. Without one, every run is
 today's; with one, a selection asking for a previewed language on Rust puts
-it there, and while the engine holds none of its analysis Python's passes
-still index its files, so the graph is the same.
+it there. Go's definitions are then the engine's (go_engine.py), and while
+Python's passes still write its rows the graph is the same.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import _MockIngestor
 from codebase_rag.tests.test_graph_updater_index_engine import (
     LANGUAGE_FIXTURES,
+    _call_counts,
     _calls,
     _write,
 )
@@ -78,6 +79,10 @@ def warnings(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     logger.remove(sink)
 
 
+# On a build that lists no language, as every build before phase 3's step 10
+# did: since then the engine lists Go itself, and the preview is for the
+# languages that follow it.
+@pytest.mark.usefixtures("engine_lists_nothing")
 class TestThePreview:
     def test_none_unless_asked(self) -> None:
         # In a process of its own: a session with `--engine-preview` has set
@@ -93,7 +98,8 @@ class TestThePreview:
         )
 
         assert result.returncode == 0, result.stderr[-4000:]
-        assert result.stdout.split() == ["0", "0"]
+        # No preview; the build lists Go.
+        assert result.stdout.split() == ["0", "1"]
 
     @pytest.mark.usefixtures("no_engine_preview")
     def test_without_one_the_build_lists_nothing(self) -> None:
@@ -202,7 +208,7 @@ def _index(repo: Path, state: Path, spec: str) -> tuple[GraphUpdater, list]:
     return updater, _calls(ingestor)
 
 
-@pytest.mark.usefixtures("no_engine_preview")
+@pytest.mark.usefixtures("no_engine_preview", "engine_lists_nothing")
 class TestAnIndexOnThePreview:
     def test_go_is_on_rust_and_indexed_as_python_indexes_it(
         self,
@@ -221,9 +227,11 @@ class TestAnIndexOnThePreview:
 
         assert python.rust_languages == frozenset()
         assert previewed.rust_languages == frozenset({L.GO})
-        # The engine holds none of Go's analysis yet: Python's passes wrote
-        # the same graph, call for call.
-        assert previewed_calls == python_calls
+        # The engine's index of Go's definitions is what the run's later
+        # passes read, and the engine writes Go's definition rows at stage 6,
+        # where pass 2 wrote them file by file: the same calls, in another
+        # order, so the same graph.
+        assert _call_counts(previewed_calls) == _call_counts(python_calls)
 
     def test_an_updater_resolves_its_selection_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -41,10 +41,16 @@ from .dead_code import (
 )
 from .duplicates import _jaccard
 from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
-from .language_spec import get_language_for_extension
+from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
 from .types_defs import PropertyDict, ReingestReport, ResultRow
-from .utils.source_encoding import grammar_bytes
+from .unresolved_references import (
+    UnresolvedReference,
+)
+from .unresolved_references import (
+    unresolved_references as _unresolved_references,
+)
+from .utils.source_encoding import grammar_bytes, source_codec
 
 _METHOD_LABELS = frozenset({cs.NodeLabel.METHOD.value})
 
@@ -320,6 +326,9 @@ class StructuralDelta(TypedDict):
     # Filled by `observe` when the caller can read the base version of each
     # file; empty otherwise.
     parse_errors: list[ParseError]
+    # First-party imports, module attributes and bare calls introduced by the
+    # edit that resolve to nothing (issue #3250).
+    unresolved_references: list[UnresolvedReference]
     reingest_ms: float
     delta_ms: float
 
@@ -620,6 +629,8 @@ def _module_imports(fetch_all: QueryFn, params: PropertyDict) -> _ModuleImports:
             eager.setdefault(source, set()).add(target)
             eager.setdefault(target, set())
         module_paths[source] = _text(row.get(cs.KEY_FROM_PATH))
+        if to_path := _text(row.get(cs.KEY_TO_PATH)):
+            module_paths.setdefault(target, to_path)
     return _ModuleImports(
         imports={qn: frozenset(targets) for qn, targets in imports.items()},
         eager={qn: frozenset(targets) for qn, targets in eager.items()},
@@ -915,47 +926,375 @@ def _held(sites: Iterable[CallSite]) -> dict[str, set[_Position]]:
     return held
 
 
-def _named_only_as_itself(
-    site: CallSite, callee: Definition, held: dict[str, set[_Position]]
-) -> bool:
-    """Whether the call can only have been written as the callee's own name.
+def _reexport_modules(
+    callee_mod: str, imports: Mapping[str, frozenset[str]]
+) -> frozenset[str]:
+    """Every module that transitively imports `callee_mod` (potential barrels)."""
+    importers_of: dict[str, list[str]] = {}
+    for importer, targets in imports.items():
+        for target in targets:
+            importers_of.setdefault(target, []).append(importer)
+    seen: set[str] = set()
+    stack = list(importers_of.get(callee_mod, ()))
+    while stack:
+        mod = stack.pop()
+        if mod == callee_mod or mod in seen:
+            continue
+        seen.add(mod)
+        stack.extend(importers_of.get(mod, ()))
+    return frozenset(seen)
 
-    An import binds a function under any name (`from lib import helper as
-    h`, a default import, `const serialize = require('./ser')`), so only one
-    of the caller's own file qualifies. A method runs under names it does
-    not carry (`Widget(1)` calls `Widget.__init__`). A function taken as a
-    value anywhere but this site can be called through what holds it
-    (`h = helper; h(x)`).
+
+def _caller_module(caller_path: str, snap: Snapshot) -> str | None:
+    for mod, path in snap.module_paths.items():
+        if path == caller_path:
+            return mod
+    return None
+
+
+def _caller_imports_whole_barrel(
+    caller_path: str, reexporters: frozenset[str], snap: Snapshot
+) -> bool:
+    caller_mod = _caller_module(caller_path, snap)
+    if caller_mod is None:
+        return False
+    imported_barrels = snap.imports.get(caller_mod, frozenset()) & reexporters
+    return any((caller_mod, mod, "") in snap.imported for mod in imported_barrels)
+
+
+def _collect_barrel_names(
+    caller_path: str,
+    callee_name: str,
+    callee_mod: str,
+    snap: Snapshot,
+    names: set[str],
+) -> bool:
+    """Add local bindings `caller_path` imports from potential re-export barrels
+    of `callee_mod` (including renamed re-exports like `export { add as plus }`).
+
+    Returns False when a wildcard, default, or whole-module barrel import makes
+    the spelling set incomplete.
     """
+    reexporters = _reexport_modules(callee_mod, snap.imports)
+    if _caller_imports_whole_barrel(caller_path, reexporters, snap):
+        return False
+    for b in snap.bindings:
+        if b.importer_path != caller_path or b.module == callee_mod:
+            continue
+        if b.imported_name == cs.IMPORTED_NAME_WILDCARD:
+            return False
+        if b.module not in reexporters and b.imported_name != callee_name:
+            continue
+        if not b.bound or b.imported_name == cs.TS_EXPORT_DEFAULT:
+            return False
+        names.add(b.bound)
+    return True
+
+
+def _collect_direct_import_names(
+    caller_path: str,
+    callee_name: str,
+    callee_mod: str,
+    snap: Snapshot,
+    names: set[str],
+) -> tuple[bool, bool]:
+    """Inspect `caller_path`'s direct imports of `callee_mod` in `snap`.
+
+    Returns `(ok, saw_binding)`. `ok` is False when an untracked alias form
+    (wildcard, JS default, or non-Python whole-module import) is present.
+    """
+    is_python = Path(caller_path).suffix in cs.PY_EXTENSIONS
+    saw_binding = False
+    for b in snap.module_bindings:
+        if b.importer_path != caller_path or b.module != callee_mod:
+            continue
+        if b.imported_name == callee_name:
+            if not b.bound:
+                return False, False
+            names.add(b.bound)
+            saw_binding = True
+        elif b.imported_name == "" and is_python:
+            saw_binding = True
+        elif b.imported_name in {"", cs.IMPORTED_NAME_WILDCARD, cs.TS_EXPORT_DEFAULT}:
+            return False, False
+    return True, saw_binding
+
+
+_IMPORT_STMT_TYPES = frozenset(
+    {
+        "import_statement",
+        "import_from_statement",
+        "future_import_statement",
+        "import_declaration",
+        "use_declaration",
+        "using_directive",
+        "namespace_use_declaration",
+        "preproc_include",
+    }
+)
+_IDENT_NODE_TYPES = frozenset(
+    {
+        "identifier",
+        "property_identifier",
+        "shorthand_property_identifier",
+        "field_identifier",
+    }
+)
+
+
+def _node_str(node: Node | None) -> str:
+    if node is None or node.text is None:
+        return ""
+    return node.text.decode(cs.ENCODING_UTF8, errors="replace")
+
+
+def _record_import_node_alias(cur: Node, names: set[str]) -> bool:
+    """Record an alias introduced by `cur` into `names`, or False if untracked."""
+    kind = cur.type
+    if kind in ("wildcard_import", "namespace_import", "import_require_clause"):
+        return False
+    if kind == "import_clause" and any(
+        child.type == "identifier" for child in cur.named_children
+    ):
+        return False
+    if kind in ("aliased_import", "import_specifier"):
+        imported = _node_str(cur.child_by_field_name(cs.FIELD_NAME))
+        alias = _node_str(cur.child_by_field_name(cs.FIELD_ALIAS))
+        if imported in names and alias:
+            names.add(alias)
+    elif kind == "use_as_clause" and len(cur.named_children) >= 2:
+        path_leaf = _node_str(cur.named_children[0]).rsplit("::", 1)[-1]
+        alias = _node_str(cur.named_children[1])
+        if path_leaf in names and alias:
+            names.add(alias)
+    return True
+
+
+def _collect_import_stmt_aliases(stmt: Node, names: set[str]) -> bool:
+    """Inspect a parsed import statement for aliases of `names` or untracked forms.
+
+    Returns False when a wildcard, namespace, or JS default import is present.
+    """
+    stack = [stmt]
+    while stack:
+        cur = stack.pop()
+        if not _record_import_node_alias(cur, names):
+            return False
+        stack.extend(cur.named_children)
+    return True
+
+
+def _is_cjs_require_call(node: Node | None) -> bool:
+    if node is None or node.type != cs.TS_CALL_EXPRESSION:
+        return False
+    fn = node.child_by_field_name(cs.FIELD_FUNCTION)
     return (
-        callee.label == cs.NodeLabel.FUNCTION
-        and callee.path == site.caller_path
-        and held.get(site.callee, set()) <= {(site.line, site.col)}
+        fn is not None
+        and fn.type == cs.TS_IDENTIFIER
+        and _node_str(fn) == cs.JS_REQUIRE_KEYWORD
     )
+
+
+def _is_dynamic_import_call(node: Node | None) -> bool:
+    if node is None or node.type != cs.TS_CALL_EXPRESSION:
+        return False
+    fn = node.child_by_field_name(cs.FIELD_FUNCTION)
+    return fn is not None and fn.type == "import"
+
+
+def _record_cjs_destructured_aliases(pattern: Node, names: set[str]) -> bool:
+    """Record aliases from `const { a: b } = require(...)`, or False if untracked."""
+    for child in pattern.named_children:
+        if child.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN:
+            continue
+        if child.type != cs.TS_PAIR_PATTERN:
+            return False
+        key = _node_str(child.child_by_field_name(cs.FIELD_KEY))
+        if key not in names:
+            continue
+        val = child.child_by_field_name(cs.FIELD_VALUE)
+        alias = _node_str(val)
+        if val is None or val.type != cs.TS_IDENTIFIER or not alias:
+            return False
+        names.add(alias)
+    return True
+
+
+def _collect_cjs_declarator_aliases(declarator: Node, names: set[str]) -> bool:
+    name_node = declarator.child_by_field_name(cs.FIELD_NAME)
+    if name_node is None or name_node.type != cs.TS_OBJECT_PATTERN:
+        return False
+    return _record_cjs_destructured_aliases(name_node, names)
+
+
+def _inspect_deleted_module_node(cur: Node, names: set[str]) -> bool | None:
+    """Check `cur` for deleted-module import/require aliases.
+
+    Returns True when handled (do not descend), False when an untracked alias
+    form is present, or None to keep walking children.
+    """
+    if cur.type in _IMPORT_STMT_TYPES:
+        return _collect_import_stmt_aliases(cur, names)
+    if cur.type == cs.TS_VARIABLE_DECLARATOR and _is_cjs_require_call(
+        cur.child_by_field_name(cs.FIELD_VALUE)
+    ):
+        return _collect_cjs_declarator_aliases(cur, names)
+    if _is_cjs_require_call(cur) or _is_dynamic_import_call(cur):
+        return False
+    return None
+
+
+def _collect_deleted_module_import_aliases(root: Node, names: set[str]) -> bool:
+    """Fallback import scan when `callee_mod` was deleted from the after graph."""
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        handled = _inspect_deleted_module_node(cur, names)
+        if handled is False:
+            return False
+        if handled is None:
+            stack.extend(cur.named_children)
+    return True
+
+
+def _strictly_encloses(node: Node, c_start: int, c_end: int) -> bool:
+    n_start = node.start_point[0] + 1
+    n_end = node.end_point[0] + 1
+    return (
+        n_start <= c_start and n_end >= c_end and (n_start < c_start or n_end > c_end)
+    )
+
+
+def _has_enclosing_scope_ref(
+    root: Node,
+    caller: Definition,
+    names: frozenset[str],
+    func_types: frozenset[str],
+) -> bool:
+    """Whether `caller`'s file holds a non-import reference to `names` outside
+    `caller`'s body in an enclosing or module scope (e.g. a post-edit value
+    alias `h = lib.helper` or `const h = calc`). Sibling functions are skipped.
+    """
+    c_start, c_end = caller.start_line, caller.end_line or caller.start_line
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        kind = cur.type
+        if kind in _IMPORT_STMT_TYPES or kind == "comment":
+            continue
+        if kind in func_types and not _strictly_encloses(cur, c_start, c_end):
+            continue
+        if kind in _IDENT_NODE_TYPES:
+            line = cur.start_point[0] + 1
+            if not (c_start <= line <= c_end) and _node_str(cur) in names:
+                return True
+            continue
+        stack.extend(cur.named_children)
+    return False
+
+
+def _imported_names_for_callee(
+    caller_path: str,
+    callee: Definition,
+    callee_mod: str,
+    before: Snapshot,
+    after: Snapshot,
+    tree: _WorkingTree | None,
+) -> frozenset[str] | None:
+    """Every identifier `caller_path` could spell `callee` by through imports
+    before or after the edit, or None when an untracked alias may exist.
+    """
+    names: set[str] = {callee.name}
+    ok_before, saw_before = _collect_direct_import_names(
+        caller_path, callee.name, callee_mod, before, names
+    )
+    if not ok_before or not saw_before:
+        return None
+    if not _collect_barrel_names(caller_path, callee.name, callee_mod, before, names):
+        return None
+    ok_after, _saw_after = _collect_direct_import_names(
+        caller_path, callee.name, callee_mod, after, names
+    )
+    if not ok_after:
+        return None
+    if not _collect_barrel_names(caller_path, callee.name, callee_mod, after, names):
+        return None
+    callee_exists = callee_mod in after.imports or any(
+        mod == callee_mod for mod, _p in after.modules
+    )
+    if not callee_exists:
+        if tree is None or tree.root is None:
+            return None
+        if not _collect_deleted_module_import_aliases(tree.root, names):
+            return None
+    return frozenset(names)
+
+
+def _callable_names_in_caller(
+    site: CallSite,
+    callee: Definition,
+    held: dict[str, set[_Position]],
+    before: Snapshot,
+    after: Snapshot,
+    tree: _WorkingTree | None,
+) -> frozenset[str] | None:
+    """Every identifier `site.caller` could have spelled a call to `callee` by,
+    or None when the call could have gone through an untracked alias.
+
+    A method runs under names it does not carry (`Widget(1)` calls
+    `Widget.__init__`). A function taken as a value anywhere but this site can
+    be called through what holds it (`h = helper; h(x)`). Across files, only
+    explicitly bound imports (or Python module imports, which always spell the
+    attribute name) have a complete spelling set; CJS whole-module `require()`,
+    default imports, wildcard imports, and post-edit enclosing value aliases
+    return None so their callers stay conservatively reported (#3246, #3889).
+    """
+    if callee.label != cs.NodeLabel.FUNCTION:
+        return None
+    if not (held.get(site.callee, set()) <= {(site.line, site.col)}):
+        return None
+    if callee.path == site.caller_path:
+        return frozenset({callee.name})
+    callee_mod = _module_of(site.callee)
+    if not callee_mod:
+        return None
+    names = _imported_names_for_callee(
+        site.caller_path, callee, callee_mod, before, after, tree
+    )
+    if names is None:
+        return None
+    caller = after.definitions.get(site.caller)
+    if caller is None or caller.start_line < 1 or tree is None or tree.root is None:
+        return None
+    language = get_language_for_extension(Path(site.caller_path).suffix)
+    spec = LANGUAGE_SPECS.get(language) if language else None
+    func_types = frozenset(spec.function_node_types) if spec else frozenset()
+    if _has_enclosing_scope_ref(tree.root, caller, names, func_types):
+        return None
+    return names
 
 
 def _still_names(
-    site: CallSite, callee: Definition, after: Snapshot, repo_root: Path | None
+    site: CallSite,
+    names: frozenset[str],
+    after: Snapshot,
+    tree: _WorkingTree | None,
 ) -> bool:
-    """Whether a re-parsed caller's new body still names `callee`.
+    """Whether a re-parsed caller's new body still names any spelling in `names`.
 
     A callback replaced by a loop, a named function expression swapped for
-    an arrow, a nested helper inlined: the edit removed the callee and the
-    caller's call to it together (issue #3246). An anonymous callee is never
-    named, so it went with the expression that held it. Where the body
-    cannot be read, the call is assumed to stand.
+    an arrow, a nested or cross-file helper inlined: the edit removed the
+    callee and the caller's call to it together (issues #3246, #3889). Where
+    the body cannot be read, the call is assumed to stand.
     """
     caller = after.definitions.get(site.caller)
-    if repo_root is None or caller is None or caller.start_line < 1:
+    if tree is None or caller is None or caller.start_line < 1:
         return True
-    try:
-        lines = (repo_root / caller.path).read_text(encoding=cs.ENCODING_UTF8)
-    except (OSError, UnicodeDecodeError):
-        return True
-    body = "\n".join(
-        lines.splitlines()[caller.start_line - 1 : caller.end_line or None]
+    body = "\n".join(tree.rows[caller.start_line - 1 : caller.end_line or None])
+    return any(
+        re.search(_NAMED.format(name=re.escape(name)), body) is not None
+        for name in names
     )
-    return re.search(_NAMED.format(name=re.escape(callee.name)), body) is not None
 
 
 # A name as a whole identifier: `$` is part of one in JavaScript.
@@ -988,6 +1327,29 @@ def _gone_for_callers(
     return fails
 
 
+def _caller_dropped_call(
+    site: CallSite,
+    callee: Definition,
+    held: dict[str, set[_Position]],
+    before: Snapshot,
+    after: Snapshot,
+    tree: _WorkingTree | None,
+) -> bool:
+    names = _callable_names_in_caller(site, callee, held, before, after, tree)
+    return names is not None and not _still_names(site, names, after, tree)
+
+
+def _caller_rebound_or_removed(
+    site: CallSite,
+    new_name: str | None,
+    after: Snapshot,
+    after_pairs: set[tuple[str, str]],
+) -> bool:
+    return (new_name is not None and (site.caller, new_name) in after_pairs) or (
+        site.caller not in after.definitions
+    )
+
+
 def _dangling(
     before: Snapshot,
     after: Snapshot,
@@ -1007,20 +1369,13 @@ def _dangling(
     for site in before.sites:
         if not dangles(site.callee):
             continue
-        callee = before.definitions[site.callee]
-        # Only a caller the edit touched is in the after-snapshot to read.
-        if _named_only_as_itself(site, callee, held) and not _still_names(
-            site, callee, after, repo_root
-        ):
-            continue
         new_name = renamed_to.get(site.callee)
-        # A caller re-parsed in this pass that now binds to the renamed
-        # symbol was updated; every other caller still names what is gone.
-        if site.caller_path in after.paths and (
-            (new_name is not None and (site.caller, new_name) in after_pairs)
-            or site.caller not in after.definitions
-        ):
-            continue
+        if site.caller_path in after.paths:
+            tree = _working_tree(trees, repo_root, site.caller_path)
+            if _caller_dropped_call(
+                site, before.definitions[site.callee], held, before, after, tree
+            ) or _caller_rebound_or_removed(site, new_name, after, after_pairs):
+                continue
         key = (site.caller, site.callee, site.line, site.col)
         if key in seen:
             continue
@@ -2280,8 +2635,9 @@ def _python_source(repo_root: Path, path: str) -> str | None:
 
 
 def _read_source(repo_root: Path, path: str) -> str | None:
+    target = repo_root / path
     try:
-        return (repo_root / path).read_text(encoding=cs.ENCODING_UTF8)
+        return target.read_text(encoding=source_codec(target))
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -4635,6 +4991,7 @@ def structural_delta(
     *,
     longer_project_prefixes: tuple[str, ...] | None = None,
     reshaped_renames: frozenset[tuple[str, str]] = frozenset(),
+    base_source: Callable[[str], bytes | None] | None = None,
 ) -> StructuralDelta:
     """Diff two snapshots of the same paths, then look up what they touch.
 
@@ -4672,6 +5029,12 @@ def structural_delta(
             cs.KEY_LONGER_PROJECT_PREFIXES: list(longer_prefixes),
         },
     )
+    after_bindings = _AfterBindings(
+        after,
+        set(symbols["removed"]) | {r["old"] for r in symbols["renamed"]},
+        load,
+        repo_root,
+    )
     dangling = _dangling(
         before,
         after,
@@ -4679,12 +5042,7 @@ def structural_delta(
         repo_root,
         # What the project's modules still bind after the edit, read
         # lazily, as the importer check reads it.
-        _AfterBindings(
-            after,
-            set(symbols["removed"]) | {r["old"] for r in symbols["renamed"]},
-            load,
-            repo_root,
-        ),
+        after_bindings,
     )
     gone_callers = {
         d["caller"]: _GoneCaller(target=d["target"], path=d["path"]) for d in dangling
@@ -4711,6 +5069,15 @@ def structural_delta(
         if touched or gone_callers
         else [],
         parse_errors=[],
+        unresolved_references=_unresolved_references(
+            before,
+            after,
+            symbols,
+            after_bindings,
+            repo_root,
+            base_source,
+            skipped=frozenset(report.skipped) if report else frozenset(),
+        ),
         call_sites=SiteCounts(
             before=_inbound_calls(before), after=_inbound_calls(after)
         ),
@@ -4853,11 +5220,12 @@ def observe(
         declared_renames=declared_renames,
         longer_project_prefixes=longer_prefixes,
         reshaped_renames=reshaped_renames,
+        base_source=base_source,
     )
     if base_source is not None and repo_root is not None:
         # A path the re-ingest skipped under the project's exclusions is not
         # in the graph, so its syntax is nothing the check measures.
-        skipped = set(report.skipped)
+        skipped = set(report.skipped) if report is not None else set()
         indexed = [path for path in path_list if path not in skipped]
         _report_parse_errors(
             delta,
@@ -4995,6 +5363,10 @@ def _report_parse_errors(
     ]
     delta["dangling_importers"] = [
         i for i in delta["dangling_importers"] if i["target"] not in lost
+    ]
+    broken_paths = {error["path"] for error in errors}
+    delta["unresolved_references"] = [
+        ref for ref in delta["unresolved_references"] if ref["path"] not in broken_paths
     ]
     delta["parse_errors"] = errors
 
@@ -5181,4 +5553,5 @@ def has_findings(delta: StructuralDelta) -> bool:
         or delta["arity_findings"]
         or delta["new_duplicates"]
         or delta["new_import_cycles"]
+        or any(ref["finding"] for ref in delta.get("unresolved_references", ()))
     )

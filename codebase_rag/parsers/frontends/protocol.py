@@ -93,6 +93,11 @@ class SemanticFacts:
     # hold (Go #2483); a root missing here was never analysed, or its run
     # failed. Not counted by `is_empty`: a run can analyse and find nothing.
     analysed_roots: tuple[str, ...] = ()
+    # The module roots, spelled as `analysed_roots` is, whose analysis did not
+    # finish this run (a timeout, a crash, a process the kernel killed for
+    # memory): the fallback answered for them, so the run marks their files
+    # for the next one to read again (Go #1462).
+    degraded_roots: tuple[str, ...] = ()
     # The repo-relative files those analyses type-checked: a build reads only
     # the files its GOOS and tags select, so a pair resting on any other file
     # was never compared, and the fallback keeps it (PR #3360 review).

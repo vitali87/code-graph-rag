@@ -29,15 +29,16 @@ the same path.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, _Call
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
+from codebase_rag.go_type_checker import engine_go_run
 from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
+from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 
 pytestmark = pytest.mark.usefixtures(
     "one_go_helper_per_session", "fingerprint_inputs_once_per_session"
@@ -182,6 +183,7 @@ SHADOW_QN = "proj.shadow.shadow"
 HELPER = f"{SHADOW_QN}.helper"
 
 Edges = dict[tuple[str, str, str], set[str]]
+Indexed = tuple[gu.GraphUpdater, Edges, MagicMock]
 
 
 def _write(root: Path) -> None:
@@ -191,20 +193,19 @@ def _write(root: Path) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+def _properties(c: _Call) -> dict:
+    return c.kwargs.get("properties") or (c.args[3] if len(c.args) > 3 else {})
+
+
 def _set_frontend(
     root: Path, monkeypatch: pytest.MonkeyPatch, frontend: cs.GoFrontend
 ) -> None:
     monkeypatch.setattr(gu.settings, "GO_FRONTEND", frontend)
     if frontend != cs.GoFrontend.GOTYPES:
         return
-    from codebase_rag.parsers.go_frontend import (
-        go_frontend_available,
-        run_go_frontend,
-    )
-
-    if shutil.which("go") is None or not go_frontend_available():
-        pytest.skip("go toolchain not available")
-    if not run_go_frontend(root).call_sites:
+    needs_go_type_checker()
+    facts, _events = engine_go_run(root)
+    if not facts.call_sites:
         pytest.skip("gotypes frontend could not build in this environment")
 
 
@@ -213,9 +214,9 @@ def indexed(
     request: pytest.FixtureRequest,
     temp_repo: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> tuple[gu.GraphUpdater, Edges]:
-    """The run, and {(relationship, caller qn, callee qn): resolutions} for
-    every CALLS and REFERENCES edge it wrote."""
+) -> Indexed:
+    """The run, {(relationship, caller qn, callee qn): resolutions} for
+    every CALLS and REFERENCES edge it wrote, and the ingestor it wrote to."""
     root = temp_repo / "proj"
     _write(root)
     _set_frontend(root, monkeypatch, request.param)
@@ -224,14 +225,13 @@ def indexed(
     edges: Edges = {}
     for rel in (cs.RelationshipType.CALLS, cs.RelationshipType.REFERENCES):
         for c in get_relationships(ingestor, rel):
-            props = c.kwargs.get("properties") or (c.args[3] if len(c.args) > 3 else {})
             key = (str(rel), str(c.args[0][2]), str(c.args[2][2]))
-            edges.setdefault(key, set()).add(str(props.get(cs.KEY_RESOLUTION)))
-    return updater, edges
+            edges.setdefault(key, set()).add(str(_properties(c).get(cs.KEY_RESOLUTION)))
+    return updater, edges, ingestor
 
 
 @pytest.fixture
-def edges(indexed: tuple[gu.GraphUpdater, Edges]) -> Edges:
+def edges(indexed: Indexed) -> Edges:
     return indexed[1]
 
 
@@ -240,54 +240,45 @@ REFERENCES = str(cs.RelationshipType.REFERENCES)
 
 
 def test_a_passed_local_named_like_its_function_is_a_guess(edges: Edges) -> None:
-    # `len(authors)` and `kept := names` pass the parameter. The name trie
-    # still finds the function, but only as a guess, as the call path labels
-    # a call through a local (#2571).
+    # `len(authors)` and `kept := names` pass the parameter (heuristic);
+    # unshadowed `Use` stays exact; table entry shadowed by param is heuristic
+    # while unshadowed table entry stays exact.
     assert edges[(CALLS, AUTHORS, AUTHORS)] == {cs.EdgeResolution.HEURISTIC}, edges
     assert edges[(REFERENCES, NAMES, NAMES)] == {cs.EdgeResolution.HEURISTIC}, edges
-
-
-def test_the_function_itself_is_still_called_exactly(edges: Edges) -> None:
-    # The negative of the rule: from `Use`, where no local hides them.
     use = "proj.local.local.Use"
     assert edges[(CALLS, use, AUTHORS)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(CALLS, use, NAMES)] == {cs.EdgeResolution.EXACT}, edges
+    table_param = "proj.sorted.sorted.TableParam"
+    table_pkg = "proj.sorted.sorted.TablePkg"
+    assert edges[(CALLS, table_param, HANDLER_QN)] == {cs.EdgeResolution.HEURISTIC}, (
+        edges
+    )
+    assert edges[(CALLS, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
 
 
 def test_a_passed_function_of_a_sibling_file_is_exact(edges: Edges) -> None:
-    # `sort.Slice(xs, handler)` and `less := handler` name the package's
-    # `handler` in handler.go, not other's, as the call `handler(1, 2)` does.
+    # Sibling-file function passed by name or assigned, plus direct call after
+    # the pass, all bind exact and never hit the decoy package.
     use, keep = "proj.sorted.sorted.Use", "proj.sorted.sorted.Keep"
+    direct = "proj.sorted.sorted.Direct"
     assert edges[(CALLS, use, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(REFERENCES, keep, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
+    assert edges[(CALLS, direct, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
     assert not any(callee == DECOY_QN for _, _, callee in edges), edges
 
 
-def test_a_call_after_the_pass_keeps_its_own_verdict(edges: Edges) -> None:
-    # `handler(1, 2)` in the file that passed `handler` above it: the
-    # resolver's cache must not hand the call the pass's answer.
-    direct = "proj.sorted.sorted.Direct"
-    assert edges[(CALLS, direct, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
-
-
 def test_a_passed_bare_name_in_a_method_is_not_the_method(edges: Edges) -> None:
-    # `fmt.Println(format)` and `shown := format` inside `T.Printf` pass its
-    # parameter: no edge to the method `T.format` (#3783).
+    # Bare `format` inside `T.Printf` passes its parameter (no edge to
+    # `T.format`), whereas `t.format` reaches the method via selector.
     printf = "proj.printer.printer.T.Printf"
-    assert not any(caller == printf for _, caller, _ in edges), edges
-
-
-def test_a_passed_method_value_is_reached_through_its_selector(
-    edges: Edges,
-) -> None:
-    # The negative of the rule: `t.format` names the method.
     bound = "proj.printer.printer.T.Bound"
+    assert not any(caller == printf for _, caller, _ in edges), edges
     assert edges[(CALLS, bound, FORMAT)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(REFERENCES, bound, FORMAT)] == {cs.EdgeResolution.EXACT}, edges
 
 
 def test_the_cache_keeps_answers_with_and_without_a_language_apart(
-    indexed: tuple[gu.GraphUpdater, Edges],
+    indexed: Indexed,
 ) -> None:
     # A resolve that names no language skips Go's rules and guesses; the
     # same name resolved for a Go caller afterwards must not get that guess
@@ -307,56 +298,37 @@ def test_the_cache_keeps_answers_with_and_without_a_language_apart(
     assert resolver.last_resolution == cs.EdgeResolution.EXACT
 
 
-@pytest.mark.parametrize("caller", ["Before", "After"])
 def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
-    edges: Edges, caller: str
+    indexed: Indexed,
 ) -> None:
-    # `sort.Slice(xs, helper)` and `kept := helper` before an inner block's
-    # `helper := 1`, or after it closes: no local `helper` is in scope there,
-    # so each names the package's `helper`, as a call there would. Resolved
-    # with no position, the site counted as inside the block.
-    caller_qn = f"{SHADOW_QN}.{caller}"
-    assert edges[(CALLS, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, edges
-    assert edges[(REFERENCES, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, edges
-
-
-def test_a_name_passed_to_a_first_party_callee_after_the_block_is_exact(
-    edges: Edges,
-) -> None:
-    # `run(helper)` after the block: the edge from `run`, which invokes its
-    # parameter, carries the pass's verdict.
-    run = f"{SHADOW_QN}.run"
-    assert edges[(CALLS, run, HELPER)] == {cs.EdgeResolution.EXACT}, edges
-
-
-def test_a_passed_name_inside_the_block_of_its_local_is_a_guess(
-    edges: Edges,
-) -> None:
-    # The negative: inside the block, `sort.Slice(xs, helper)` passes the
-    # local closure, so the package function is only the name trie's guess.
-    inside = f"{SHADOW_QN}.Inside"
-    assert edges[(CALLS, inside, HELPER)] == {cs.EdgeResolution.HEURISTIC}, edges
-
-
-def test_a_factory_bound_after_the_block_of_its_local_keeps_its_call(
-    indexed: tuple[gu.GraphUpdater, Edges],
-) -> None:
-    # `f := factory(); f(1, 2)` after an inner block's `factory := 1` binds
-    # the package's `factory` exactly, so the call through `f` is kept for
-    # the finalize and resolves to the returned `helper` (issue #3834).
-    updater, edges = indexed
+    # Passed name before/after a shadowing inner block (including first-party
+    # callee `run(helper)`, factory call `f := factory(); f(1, 2)`, and table
+    # entries) stays exact outside shadowing scopes and heuristic inside them.
+    _, edges, ingestor = indexed
+    for caller in ("Before", "After"):
+        caller_qn = f"{SHADOW_QN}.{caller}"
+        assert edges[(CALLS, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, (
+            caller,
+            edges,
+        )
+        assert edges[(REFERENCES, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, (
+            caller,
+            edges,
+        )
+    assert edges[(CALLS, f"{SHADOW_QN}.run", HELPER)] == {cs.EdgeResolution.EXACT}, (
+        edges
+    )
+    assert edges[(CALLS, f"{SHADOW_QN}.Inside", HELPER)] == {
+        cs.EdgeResolution.HEURISTIC
+    }, edges
     alias, factory = f"{SHADOW_QN}.Alias", f"{SHADOW_QN}.factory"
     assert edges[(CALLS, alias, factory)] == {cs.EdgeResolution.EXACT}, edges
-    assert (CALLS, alias, HELPER) in edges, edges
-    flows = updater.factory.call_processor._callable_flow.values()
-    recorded = {(c.scope_qn, c.factory_qn) for f in flows for c in f.factory_calls}
-    assert (alias, factory) in recorded, recorded
-
-
-def test_a_go_table_entry_shadowed_by_a_local_is_a_guess(edges: Edges) -> None:
-    # `[]func(int, int) bool{handler}` inside `TableParam` stores its parameter,
-    # so the sibling-file package function is only a heuristic guess; in
-    # `TablePkg`, with no shadowing local, it stays exact.
+    kept = [
+        _properties(c)
+        for c in get_relationships(ingestor, cs.RelationshipType.CALLS)
+        if (str(c.args[0][2]), str(c.args[2][2])) == (alias, HELPER)
+    ]
+    assert kept == [{cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT}], kept
     table_param = "proj.sorted.sorted.TableParam"
     table_pkg = "proj.sorted.sorted.TablePkg"
     assert edges[(CALLS, table_param, HANDLER_QN)] == {cs.EdgeResolution.HEURISTIC}, (

@@ -4,11 +4,23 @@
 # property/object-member/abstract markers, callable params.
 
 import sys
-from collections.abc import Callable, ItemsView, Iterable, KeysView
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    ItemsView,
+    Iterable,
+    KeysView,
+)
+from contextlib import contextmanager
 
 from . import constants as cs
+from .language_spec import language_family
 from .types_defs import (
+    EngineDefinition,
     FunctionRegistry,
+    HeldName,
+    LanguageFamily,
     NodeType,
     OverloadSignature,
     QualifiedName,
@@ -49,6 +61,9 @@ class FunctionRegistryTrie:
         "_type_twins",
         "_properties",
         "_property_names",
+        "_setters",
+        "_setter_names",
+        "_statics",
         "_member_aliases",
         "_aliases_by_target",
         "_alias_holders",
@@ -63,8 +78,13 @@ class FunctionRegistryTrie:
         "_body_scoped_names",
         "_callable_params",
         "_reserved",
+        "_unparsed",
+        "_held_taken",
         "_internal_linkage",
         "_same_definition",
+        "_languages",
+        "_language",
+        "_family",
     )
 
     def __init__(self, simple_name_lookup: SimpleNameLookup | None = None) -> None:
@@ -90,6 +110,9 @@ class FunctionRegistryTrie:
         self._type_twins: dict[QualifiedName, NodeType] = {}
         self._properties: set[QualifiedName] = set()
         self._property_names: set[str] = set()
+        self._setters: set[QualifiedName] = set()
+        self._setter_names: set[str] = set()
+        self._statics: set[QualifiedName] = set()
         # `Class.run` -> the methods a class body bound `run` to (issue
         # #2620); the alias is no node, so it never enters the trie.
         self._member_aliases: dict[QualifiedName, list[QualifiedName]] = {}
@@ -122,6 +145,8 @@ class FunctionRegistryTrie:
         self._body_scoped_names: set[QualifiedName] = set()
         self._callable_params: dict[QualifiedName, dict[str, int]] = {}
         self._reserved: dict[QualifiedName, tuple[int, int]] = {}
+        self._unparsed: frozenset[QualifiedName] = frozenset()
+        self._held_taken: set[QualifiedName] = set()
         # C/C++ functions with internal linkage (`static` at file scope),
         # by the module of the file defining them: callable only from their
         # own translation unit (issue #3154).
@@ -130,6 +155,49 @@ class FunctionRegistryTrie:
         # `View.prototype.lookup = function lookup()` is `View.lookup` and
         # module-flat `view.lookup`), each mapped to the other.
         self._same_definition: dict[QualifiedName, set[QualifiedName]] = {}
+        # The language of each definition whose file said (`in_language`,
+        # `mark_language`). One natural name can be held in several
+        # languages: a Python method under a Go module's name takes `@line`
+        # beside Go's function, but it is no duplicate of it (issue #3954).
+        self._languages: dict[QualifiedName, cs.SupportedLanguage] = {}
+        # The language whose definitions are being registered and whose
+        # calls resolved, with its family, while `in_language` holds.
+        self._language: cs.SupportedLanguage | None = None
+        self._family: LanguageFamily | None = None
+
+    @contextmanager
+    def in_language(self, language: cs.SupportedLanguage) -> Generator[None]:
+        """Register and resolve for a file of `language` within the block.
+
+        A definition registered meanwhile is recorded as `language`'s, and
+        `variants` answers only the definitions of its family: a call from Go
+        never reaches a Python method that took `@line` beside Go's function
+        under the same name, nor a Python call Go's function (issue #3954).
+        """
+        held = self._language, self._family
+        self._language, self._family = language, language_family(language)
+        try:
+            yield
+        finally:
+            self._language, self._family = held
+
+    @contextmanager
+    def in_language_of(self, qualified_name: QualifiedName) -> Generator[None]:
+        """`in_language` for the language `qualified_name` was registered
+        in, for a pass that resolves on behalf of a definition rather than a
+        file; nothing for a definition of unknown language."""
+        if (language := self._languages.get(qualified_name)) is None:
+            yield
+            return
+        with self.in_language(language):
+            yield
+
+    def mark_language(
+        self, qualified_name: QualifiedName, language: cs.SupportedLanguage
+    ) -> None:
+        """Record the language of a definition registered outside
+        `in_language`: one read back from the graph, or another engine's."""
+        self._languages[qualified_name] = language
 
     def mark_callable_params(
         self, qualified_name: QualifiedName, params: dict[str, int]
@@ -153,15 +221,55 @@ class FunctionRegistryTrie:
         """
         self._reserved = reservations
 
+    def hold_unparsed(self, qualified_names: frozenset[QualifiedName]) -> None:
+        """Keep the names the files a sync does not re-parse hold from the
+        definitions it does, until the graph is read back into the registry.
+
+        A fresh index meets every file's names as it registers; a sync reads
+        the unchanged files' back only after its definition pass, so a
+        re-parsed definition found a name an unchanged file holds free and
+        kept it where a fresh index gives the `@line` variant (issue #3946).
+        Each call replaces the last; an empty set lifts them.
+        """
+        self._unparsed = qualified_names
+        self._held_taken = set()
+
+    def held_taken(self) -> frozenset[QualifiedName]:
+        """The held names a registration since the hold met and so took
+        the `@line` variant of."""
+        return frozenset(self._held_taken)
+
+    @staticmethod
+    def _natural_leaf(qualified_name: QualifiedName) -> str:
+        return qn_markers.strip_dup_marker(qualified_name).rsplit(cs.SEPARATOR_DOT, 1)[
+            -1
+        ]
+
     def mark_property(self, qualified_name: QualifiedName) -> None:
         self._properties.add(qualified_name)
-        self._property_names.add(qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+        self._property_names.add(self._natural_leaf(qualified_name))
 
     def is_property(self, qualified_name: QualifiedName) -> bool:
         return qualified_name in self._properties
 
     def property_names(self) -> set[str]:
         return self._property_names
+
+    def mark_setter(self, qualified_name: QualifiedName) -> None:
+        self._setters.add(qualified_name)
+        self._setter_names.add(self._natural_leaf(qualified_name))
+
+    def is_setter(self, qualified_name: QualifiedName) -> bool:
+        return qualified_name in self._setters
+
+    def setter_names(self) -> set[str]:
+        return self._setter_names
+
+    def mark_static(self, qualified_name: QualifiedName) -> None:
+        self._statics.add(qualified_name)
+
+    def is_static(self, qualified_name: QualifiedName) -> bool:
+        return qualified_name in self._statics
 
     def mark_object_member(self, qualified_name: QualifiedName) -> None:
         self._object_members.add(qualified_name)
@@ -274,7 +382,10 @@ class FunctionRegistryTrie:
         # A definition written above this one but registered by a later pass
         # is still owed the plain name (issue #2621, see `reserve_qns`).
         held = self._reserved.get(natural_qn, (start_line, start_col))
-        if natural_qn not in self._entries and held >= (start_line, start_col):
+        free = natural_qn not in self._entries
+        if free and natural_qn in self._unparsed:
+            self._held_taken.add(natural_qn)
+        elif free and held >= (start_line, start_col):
             return natural_qn
         if kind is not None and self.claim_other_space(natural_qn, kind):
             return natural_qn
@@ -309,6 +420,119 @@ class FunctionRegistryTrie:
                 f"{cs.DUP_QN_COLUMN_MARKER}{start_col + _ORIGIN_SLOT * slot}"
             )
         return variant
+
+    def held_name(self, qualified_name: QualifiedName) -> HeldName:
+        """`qualified_name` as another engine takes it into its naming: its
+        natural name and, for a variant, the line it names, the column that
+        line is claimed at and the file it carried. The claims are the
+        registry's final ones, so the engine can hold the name before any
+        registration of its own whatever order Python registered them in."""
+        natural = qn_markers.natural_qn(qualified_name)
+        line = qn_markers.marker_line(qualified_name)
+        if qualified_name == natural or line is None:
+            return HeldName(qualified_name, natural, 0, 0, None)
+        claim = f"{natural}{cs.DUP_QN_MARKER}{line}"
+        return HeldName(
+            qualified_name,
+            natural,
+            line,
+            self._variant_columns.get(claim, 0),
+            self._variant_origins.get(qualified_name),
+        )
+
+    def replace_definitions(
+        self,
+        dropped: Collection[QualifiedName],
+        adopted: Iterable[EngineDefinition],
+        held: Iterable[HeldName] = (),
+    ) -> None:
+        """Hold another engine's definitions in place of `dropped`.
+
+        The Rust engine registers a language's definitions itself, with
+        `register_unique_qn`'s rules, and hands them back in the order it
+        made them (docs/reports/PHASE3_GO.md, section 3). What `dropped`
+        registered leaves every name it was found by; a name the engine took
+        as well keeps its place in the registry. The duplicate buckets and
+        the lines and files each variant claimed are rebuilt from the
+        engine's order, as registering them here would have built them, so a
+        later registration of one of these names is numbered as it would be
+        on a registry that had registered them itself.
+
+        `held` are the names other languages' definitions hold, which the
+        engine named around (`held_name`): they stay as they are, and their
+        variants' claims and places in their buckets are made again first.
+        """
+        adopted = list(adopted)
+        taken = {entry.qualified_name for entry in adopted}
+        naturals = {qn_markers.natural_qn(qn) for qn in dropped}
+        naturals.update(entry.natural for entry in adopted)
+        self._forget_definitions(dropped, taken)
+        self._forget_variants(naturals)
+        for name in held:
+            if name.natural in naturals:
+                self._claim_variant(
+                    name.qualified_name,
+                    name.natural,
+                    name.line,
+                    name.column,
+                    name.origin,
+                )
+        for entry in adopted:
+            self._adopt_definition(entry)
+
+    def _forget_definitions(
+        self,
+        dropped: Collection[QualifiedName],
+        taken: Collection[QualifiedName],
+    ) -> None:
+        # What `dropped` registered leaves the registry and every simple name
+        # it was found by; a name the engine took as well keeps its place.
+        for qualified_name in dropped:
+            if qualified_name not in taken:
+                del self[qualified_name]
+        if self._simple_name_lookup is None:
+            return
+        for name, qualified_names in self._simple_name_lookup.items():
+            if not qualified_names.isdisjoint(dropped):
+                qualified_names.difference_update(dropped)
+                self._invalidate_ending_with_cache(name)
+
+    def _forget_variants(self, naturals: Collection[QualifiedName]) -> None:
+        # The buckets and claims are rebuilt from the engine's order.
+        for natural in naturals:
+            self._duplicates.pop(natural, None)
+        for claims in (self._variant_columns, self._variant_origins):
+            for variant in [v for v in claims if qn_markers.natural_qn(v) in naturals]:
+                del claims[variant]
+
+    def _adopt_definition(self, entry: EngineDefinition) -> None:
+        self.insert(entry.qualified_name, entry.label)
+        if self._simple_name_lookup is not None:
+            self._simple_name_lookup[entry.name].add(entry.qualified_name)
+        self._invalidate_ending_with_cache(entry.name)
+        self._claim_variant(
+            entry.qualified_name, entry.natural, entry.line, entry.column, entry.origin
+        )
+
+    def _claim_variant(
+        self,
+        qualified_name: QualifiedName,
+        natural: QualifiedName,
+        line: int,
+        column: int,
+        origin: str | None,
+    ) -> None:
+        # A variant's place in its bucket and its claims, as registering it
+        # would have made them.
+        if qualified_name == natural:
+            return
+        bucket = self._duplicates.setdefault(natural, [natural])
+        if qualified_name not in bucket:
+            bucket.append(qualified_name)
+        line_variant = f"{natural}{cs.DUP_QN_MARKER}{line}"
+        self._variant_columns.setdefault(line_variant, column)
+        if origin is not None:
+            self._variant_origins.setdefault(qualified_name, origin)
 
     def restore_variant(self, qualified_name: QualifiedName) -> None:
         """Rejoin a `@line` variant read back from the graph to its natural qn.
@@ -368,7 +592,28 @@ class FunctionRegistryTrie:
         return twin if twin is not None else self._entries.get(qualified_name)
 
     def variants(self, qualified_name: QualifiedName) -> list[QualifiedName]:
-        return self._duplicates.get(qualified_name, [qualified_name])
+        """Every definition sharing `qualified_name`'s natural name, the
+        natural first, in the family `in_language` resolves for.
+
+        A bucket holds every language's `@line` variants, but only those of
+        one family are duplicates of each other (build variants, overloads,
+        redefinitions); another language's namesake is a different entity.
+        A definition of unknown language stays, and a bucket with nothing in
+        the family is answered whole, as before the languages were told
+        apart.
+        """
+        bucket = self._duplicates.get(qualified_name)
+        if bucket is None:
+            return [qualified_name]
+        if (family := self._family) is None:
+            return bucket
+        languages = self._languages
+        own = [
+            qn
+            for qn in bucket
+            if (language := languages.get(qn)) is None or language in family
+        ]
+        return own or bucket
 
     def register_overload_qn(
         self,
@@ -483,6 +728,8 @@ class FunctionRegistryTrie:
             # value keeps the entry, and the trie already holds the name.
             return
         self._entries[qualified_name] = func_type
+        if self._language is not None:
+            self._languages[qualified_name] = self._language
 
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         if self._simple_name_lookup is not None:
@@ -541,6 +788,19 @@ class FunctionRegistryTrie:
     def __setitem__(self, qualified_name: QualifiedName, func_type: NodeType) -> None:
         self.insert(qualified_name, func_type)
 
+    def _drop_indexed_mark(
+        self,
+        qualified_name: QualifiedName,
+        natural_simple: str,
+        marks: set[QualifiedName],
+        names: set[str],
+    ) -> None:
+        if qualified_name not in marks:
+            return
+        marks.discard(qualified_name)
+        if not any(self._natural_leaf(m) == natural_simple for m in marks):
+            names.discard(natural_simple)
+
     def __delitem__(self, qualified_name: QualifiedName) -> None:
         if qualified_name not in self._entries:
             return
@@ -563,13 +823,14 @@ class FunctionRegistryTrie:
                     self._duplicates.pop(natural, None)
         simple_name = qualified_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
 
-        if qualified_name in self._properties:
-            self._properties.discard(qualified_name)
-            if not any(
-                p.rsplit(cs.SEPARATOR_DOT, 1)[-1] == simple_name
-                for p in self._properties
-            ):
-                self._property_names.discard(simple_name)
+        natural_simple = self._natural_leaf(qualified_name)
+        self._drop_indexed_mark(
+            qualified_name, natural_simple, self._properties, self._property_names
+        )
+        self._statics.discard(qualified_name)
+        self._drop_indexed_mark(
+            qualified_name, natural_simple, self._setters, self._setter_names
+        )
         self._object_members.discard(qualified_name)
         self._forget_object_binding(qualified_name)
         self._abstracts.discard(qualified_name)
@@ -578,6 +839,7 @@ class FunctionRegistryTrie:
         self._body_scoped_names.discard(qualified_name)
         self._internal_linkage.pop(qualified_name, None)
         self._callable_params.pop(qualified_name, None)
+        self._languages.pop(qualified_name, None)
         self._forget_same_definition(qualified_name)
 
         self._invalidate_ending_with_cache(simple_name)
@@ -674,13 +936,40 @@ class FunctionRegistryTrie:
     def __len__(self) -> int:
         return len(self._entries)
 
+    def _find_with_prefix_and_suffix_indexed(
+        self, prefix: str, suffix: str, suffix_pattern: str
+    ) -> list[QualifiedName]:
+        assert self._simple_name_lookup is not None
+        tail = suffix.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        bucket = self._simple_name_lookup.get(tail)
+        if not bucket:
+            return []
+        if not prefix:
+            return sorted(
+                qn
+                for qn in bucket
+                if qn in self._entries and qn.endswith(suffix_pattern)
+            )
+        prefix_dot = f"{prefix}{cs.SEPARATOR_DOT}"
+        return sorted(
+            qn
+            for qn in bucket
+            if qn in self._entries
+            and qn.endswith(suffix_pattern)
+            and (qn == prefix or qn.startswith(prefix_dot))
+        )
+
     def find_with_prefix_and_suffix(
         self, prefix: str, suffix: str
     ) -> list[QualifiedName]:
+        suffix_pattern = f"{cs.SEPARATOR_DOT}{suffix}"
+        if self._simple_name_lookup is not None:
+            return self._find_with_prefix_and_suffix_indexed(
+                prefix, suffix, suffix_pattern
+            )
         node = self._navigate_to_prefix(prefix)
         if node is None:
             return []
-        suffix_pattern = f".{suffix}"
         matches = self._collect_from_subtree(
             node, lambda qn: qn.endswith(suffix_pattern)
         )
@@ -706,11 +995,16 @@ class FunctionRegistryTrie:
             if suffix in self._simple_name_lookup:
                 result = sorted(self._simple_name_lookup[suffix])
             elif cs.SEPARATOR_DOT in suffix:
-                # #513: the index only holds last segments, so a dotted
-                # suffix ("Class.method") always misses it; fall back to
-                # the linear scan instead of dropping the match.
+                # #513 / #3823: a dotted suffix ("Class.method") shares its last
+                # dot-segment with every matching qn, which insert() indexes in
+                # _simple_name_lookup; filter that bucket instead of scanning all
+                # entries.
+                tail = suffix.rsplit(cs.SEPARATOR_DOT, 1)[1]
+                suffix_pattern = f"{cs.SEPARATOR_DOT}{suffix}"
                 result = sorted(
-                    qn for qn in self._entries.keys() if qn.endswith(f".{suffix}")
+                    qn
+                    for qn in self._simple_name_lookup.get(tail, ())
+                    if qn in self._entries and qn.endswith(suffix_pattern)
                 )
             else:
                 # dot-free miss is authoritative: insert() indexes every

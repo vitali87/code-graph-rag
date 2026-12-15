@@ -1,0 +1,10 @@
+> tools/call dead_code {}
+isError: false
+--- text
+{
+  "project": "itsdangerous",
+  "candidates": [],
+  "total": 0,
+  "truncated": false,
+  "structural_tier_skipped": 0
+}

@@ -4,6 +4,8 @@ status: 0
 {
   "target": "itsdangerous.src.itsdangerous.signer.Signer.sign",
   "resolved": "itsdangerous.src.itsdangerous.signer.Signer.sign",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1157,
   "pieces": [
@@ -109,6 +111,8 @@ status: 0
   ],
   "omitted": [],
   "omitted_count": 0,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 
@@ -36,17 +36,8 @@ _CLASS_FIELDS_CACHE_SIZE = 16
 
 
 @lru_cache(maxsize=_CLASS_FIELDS_CACHE_SIZE)
-def _declared_fields(class_node: ASTNode) -> tuple[tuple[str, str], ...]:
-    """(name, declared type) of each field the class body declares, in order.
-
-    Every method's variable-type map reads its class's fields, and walking
-    the class body for them once per method made a class of N methods cost
-    O(N^2) (issue #2453). Read once per class instead, keyed on the class
-    node, which tree-sitter compares by tree, so a re-parsed file reads its
-    own.
-    """
-    if not (body_node := class_node.child_by_field_name(cs.FIELD_BODY)):
-        return ()
+def _body_declared_fields(body_node: ASTNode) -> tuple[tuple[str, str], ...]:
+    """(name, declared type) of each field declared directly in a class body."""
     fields: list[tuple[str, str]] = []
     for child in body_node.children:
         if child.type != cs.TS_FIELD_DECLARATION:
@@ -57,6 +48,97 @@ def _declared_fields(class_node: ASTNode) -> tuple[tuple[str, str], ...]:
         if field_name and field_type:
             fields.append((str(field_name), str(field_type)))
     return tuple(fields)
+
+
+def _declared_fields(class_node: ASTNode) -> tuple[tuple[str, str], ...]:
+    """(name, declared type) of each field the class body declares, in order.
+
+    Every method's variable-type map reads its class's fields, and walking
+    the class body for them once per method made a class of N methods cost
+    O(N^2) (issue #2453). Read once per class instead, keyed on the body
+    node, which tree-sitter compares by tree, so a re-parsed file reads its
+    own.
+    """
+    if not (body_node := class_node.child_by_field_name(cs.FIELD_BODY)):
+        return ()
+    return _body_declared_fields(body_node)
+
+
+def _is_anonymous_class_body(node: ASTNode) -> bool:
+    return (
+        node.type == cs.TS_CLASS_BODY
+        and node.parent is not None
+        and node.parent.type == cs.TS_OBJECT_CREATION_EXPRESSION
+    )
+
+
+class _ScopedEvent(NamedTuple):
+    start_byte: int
+    is_assignment: bool
+    name: str
+    span_start: int
+    span_end: int
+    node: ASTNode
+
+
+class _ScopedCollection(NamedTuple):
+    found: dict[str, list[tuple[int, int, ASTNode]]]
+    assigned: dict[str, list[tuple[ASTNode, int]]]
+    enclosing: dict[str, tuple[int, int, str]]
+
+
+def _narrowest_span_type(
+    spans: Sequence[tuple[int, int, str | None]], offset: int
+) -> tuple[bool, str | None]:
+    covering = [
+        (start, end, type_name)
+        for start, end, type_name in spans
+        if start <= offset < end
+    ]
+    if not covering:
+        return False, None
+    _start, _end, chosen = min(covering, key=lambda span: (span[1] - span[0], -span[0]))
+    return True, chosen
+
+
+def _active_types_at(
+    spans_by_name: Mapping[str, Sequence[tuple[int, int, str | None]]],
+    offset: int,
+    exclude: str,
+    fallback: Mapping[str, str],
+) -> dict[str, str]:
+    scratch = {key: value for key, value in fallback.items() if key != exclude}
+    for other, spans in spans_by_name.items():
+        if other == exclude:
+            continue
+        matched, chosen = _narrowest_span_type(spans, offset)
+        if not matched:
+            continue
+        if chosen is not None:
+            scratch[other] = chosen
+        else:
+            scratch.pop(other, None)
+    return scratch
+
+
+def _record_assignment_span(
+    active_spans: dict[str, list[tuple[int, int, str | None]]],
+    decl_spans: Mapping[str, Sequence[tuple[int, int, str | None]]],
+    name: str,
+    site_limit: tuple[int, int],
+    inferred: str | None,
+) -> None:
+    if inferred is None:
+        return
+    site, limit = site_limit
+    owners = [
+        (start, end)
+        for start, end, _type in decl_spans.get(name, ())
+        if start <= site < end
+    ]
+    if owners:
+        _start, end = min(owners, key=lambda span: span[1] - span[0])
+        active_spans.setdefault(name, []).append((site, min(end, limit), inferred))
 
 
 def _java_literal_type(expr_node: ASTNode) -> str | None:
@@ -190,6 +272,11 @@ class JavaVariableAnalyzerMixin:
     def _find_containing_java_class(self, node: ASTNode) -> ASTNode | None: ...
 
     @abstractmethod
+    def _seed_captures(
+        self, scope_node: ASTNode, types: dict[str, str], module_qn: str
+    ) -> bool: ...
+
+    @abstractmethod
     def build_variable_type_map(
         self, scope_node: ASTNode, module_qn: str
     ) -> dict[str, str]: ...
@@ -210,22 +297,25 @@ class JavaVariableAnalyzerMixin:
     def collect_scoped_declarations(
         self, scope_node: ASTNode, module_qn: str, local_var_types: Mapping[str, str]
     ) -> list[SpanBinding]:
-        """Each declaration of a name the method declares more than once, as
-        a binding over the part of the body where the name reads it (issue
-        #3332).
+        """Each declaration of a name the method declares more than once, or
+        that shadows a class field, as a binding over the part of the body
+        where the name reads it (issues #3332, #3646).
 
         The flat map keeps one type per name, so `Circle s` in an `if` and
         `Square s` in its `else` typed both `s.area()` calls as Square, and
         an enhanced-for variable, collected after the locals, retyped a
-        same-named local in another block. Java forbids a local hiding
-        another, so these spans never nest: a parameter holds over the
+        same-named local in another block or a field read in its own header
+        (`for (Item s : s.items())`). Java forbids a local hiding another, so
+        local spans never nest, and any class field of the same name spans the
+        enclosing class so every local span is strictly narrower and shadows
+        it only where the local is in scope: a parameter holds over the
         method, a local from its declarator to the end of its block, a loop,
         catch or resource variable over its statement. Each is typed by the
         pass that types it in the flat map, and an assignment the flat map
         reads (`s = new Square()`) retypes its variable from there on, within
         the anonymous class or lambda it is written in, if any; a name
-        declared once, or always with one type, keeps the flat map's type
-        everywhere.
+        declared once with no shadowing field, or always with one type, keeps
+        the flat map's type everywhere.
         """
         found: dict[str, list[tuple[int, int, ASTNode]]] = {}
         assigned: dict[str, list[tuple[ASTNode, int]]] = {}
@@ -250,34 +340,153 @@ class JavaVariableAnalyzerMixin:
             ):
                 limit = current.end_byte
             pending.extend((child, limit) for child in reversed(current.children))
-        return [
-            binding
+        enclosing_bindings = self._scoped_enclosing_bindings(
+            scope_node, found.keys() | assigned.keys(), module_qn
+        )
+        conflicting = [
+            name
             for name, declarations in found.items()
-            if len(declarations) > 1
-            for binding in conflicting_declaration_spans(
-                name,
-                [
-                    (
-                        start,
-                        end,
-                        self._scoped_declaration_type(
-                            node, name, module_qn, local_var_types
-                        ),
-                    )
-                    for start, end, node in declarations
-                ],
-                [
-                    (
-                        assignment.end_byte,
-                        limit,
-                        self._scoped_declaration_type(
-                            assignment, name, module_qn, local_var_types
-                        ),
-                    )
-                    for assignment, limit in assigned.get(name, ())
-                ],
-            )
+            if len(declarations) > 1 or name in enclosing_bindings
         ]
+        if not conflicting:
+            return []
+        collected = _ScopedCollection(found, assigned, enclosing_bindings)
+        return self._resolve_scoped_bindings(
+            collected, conflicting, module_qn, local_var_types
+        )
+
+    def _scoped_enclosing_bindings(
+        self,
+        scope_node: ASTNode,
+        names: Collection[str],
+        module_qn: str,
+    ) -> dict[str, tuple[int, int, str]]:
+        # An enclosing binding (the class's own field, or a variable captured
+        # by an anonymous/local class) spans the enclosing body, strictly wider
+        # than every parameter, local or loop span inside the method, so a
+        # shadowing local wins inside its own span and the enclosing binding
+        # wins outside (issue #3646).
+        enclosing = scope_node.parent
+        if not names or enclosing is None:
+            return {}
+        span = (enclosing.start_byte, enclosing.end_byte)
+        bindings: dict[str, tuple[int, int, str]] = {}
+        is_anon = _is_anonymous_class_body(enclosing)
+        containing = self._find_containing_java_class(scope_node)
+        if is_anon:
+            own_fields = _body_declared_fields(enclosing)
+        elif containing:
+            own_fields = _declared_fields(containing)
+        else:
+            own_fields = ()
+        self._add_declared_field_spans(own_fields, names, span, module_qn, bindings)
+        if len(bindings) == len(names):
+            return bindings
+        captures: dict[str, str] = {}
+        if self._seed_captures(scope_node, captures, module_qn):
+            self._add_captured_spans(captures, names, span, bindings)
+            return bindings
+        if is_anon and containing:
+            self._add_declared_field_spans(
+                _declared_fields(containing), names, span, module_qn, bindings
+            )
+        return bindings
+
+    def _add_declared_field_spans(
+        self,
+        fields: tuple[tuple[str, str], ...],
+        names: Collection[str],
+        span: tuple[int, int],
+        module_qn: str,
+        bindings: dict[str, tuple[int, int, str]],
+    ) -> None:
+        start, end = span
+        for field_name, field_type in fields:
+            if field_name in names and field_name not in bindings:
+                bindings[field_name] = (
+                    start,
+                    end,
+                    self._resolve_java_type_name(field_type, module_qn),
+                )
+
+    @staticmethod
+    def _add_captured_spans(
+        captures: Mapping[str, str],
+        names: Collection[str],
+        span: tuple[int, int],
+        bindings: dict[str, tuple[int, int, str]],
+    ) -> None:
+        start, end = span
+        for name in names:
+            if name not in bindings and (captured := captures.get(name)):
+                bindings[name] = (start, end, captured)
+
+    def _resolve_scoped_bindings(
+        self,
+        collected: _ScopedCollection,
+        conflicting: Sequence[str],
+        module_qn: str,
+        local_var_types: Mapping[str, str],
+    ) -> list[SpanBinding]:
+        # Type all declarations and assignments in source order against the
+        # narrowest active binding of every other name at each node's position:
+        # a shadowing `var s = x` sees `x`'s loop/local type in scope there,
+        # not a captured outer `x` or a later `x = new Other()` reassignment.
+        decl_spans: dict[str, list[tuple[int, int, str | None]]] = {
+            name: [span] for name, span in collected.enclosing.items()
+        }
+        active_spans: dict[str, list[tuple[int, int, str | None]]] = {
+            name: [span] for name, span in collected.enclosing.items()
+        }
+        assign_spans: dict[str, list[tuple[int, int, str | None]]] = {}
+        events: list[_ScopedEvent] = [
+            _ScopedEvent(node.start_byte, False, name, start, end, node)
+            for name, declarations in collected.found.items()
+            for start, end, node in declarations
+        ]
+        events.extend(
+            _ScopedEvent(
+                assignment.start_byte,
+                True,
+                name,
+                assignment.end_byte,
+                limit,
+                assignment,
+            )
+            for name, assignments in collected.assigned.items()
+            for assignment, limit in assignments
+        )
+        events.sort(key=lambda ev: (ev.start_byte, ev.is_assignment))
+        for ev in events:
+            scratch = _active_types_at(
+                active_spans, ev.start_byte, ev.name, local_var_types
+            )
+            inferred = self._scoped_declaration_type(
+                ev.node, ev.name, module_qn, scratch
+            )
+            if ev.is_assignment:
+                assign_spans.setdefault(ev.name, []).append(
+                    (ev.span_start, ev.span_end, inferred)
+                )
+                _record_assignment_span(
+                    active_spans,
+                    decl_spans,
+                    ev.name,
+                    (ev.span_start, ev.span_end),
+                    inferred,
+                )
+            else:
+                span = (ev.span_start, ev.span_end, inferred)
+                decl_spans.setdefault(ev.name, []).append(span)
+                active_spans.setdefault(ev.name, []).append(span)
+        bindings: list[SpanBinding] = []
+        for name in conflicting:
+            bindings.extend(
+                conflicting_declaration_spans(
+                    name, decl_spans.get(name, ()), assign_spans.get(name, ())
+                )
+            )
+        return bindings
 
     def _scoped_parameters(
         self,
@@ -372,12 +581,11 @@ class JavaVariableAnalyzerMixin:
         node: ASTNode,
         name: str,
         module_qn: str,
-        local_var_types: Mapping[str, str],
+        scratch: dict[str, str],
     ) -> str | None:
         # The declaration or assignment typed alone, by the pass that types
-        # it in the flat map, against the rest of the map: nothing another
-        # write of the name can answer for it.
-        scratch = {key: value for key, value in local_var_types.items() if key != name}
+        # it in the flat map, against the active types in scope at its site
+        # (with `name` excluded so no other write of `name` answers for it).
         match node.type:
             case cs.TS_FORMAL_PARAMETER:
                 self._process_formal_parameter(node, scratch, module_qn)

@@ -69,10 +69,12 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from ..engine_frame import ModulePlan
     from ..services import IngestorProtocol
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
     from .import_processor import ImportProcessor
+    from .type_facts import TypeFacts
 from .io_access import FLOW_REGISTERED_LANGUAGES
 
 
@@ -125,6 +127,10 @@ class DefinitionProcessor(
         self.simple_name_lookup = simple_name_lookup
         self.import_processor = import_processor
         self.module_qn_to_file_path = module_qn_to_file_path
+        # The frame's module-name plan pass 2 names each module by on a run
+        # that has one (`GraphUpdater._plan_module_names`), set for that
+        # pass alone; None, Python's naming alone.
+        self.module_plan: ModulePlan | None = None
         self.flow_capture_enabled = flow_capture_enabled
         # The indexer's eligibility policy, needed by the declaration
         # tie-break: a declaration must yield only to an implementation that
@@ -488,6 +494,8 @@ class DefinitionProcessor(
         self.pending_constant_types: list[PendingConstantType] = []
         # The queued Constants read back from the graph rather than parsed:
         # their annotations resolve through their file's restored imports.
+        self.requeued_parameter_qns: set[str] = set()
+        self.requeued_field_qns: set[str] = set()
         self.requeued_constant_qns: set[str] = set()
         # Registered qns that are macro definitions (Rust macro_rules!):
         # macros register as Function nodes but live in a separate namespace,
@@ -532,6 +540,17 @@ class DefinitionProcessor(
         self.rust_impl_owner_module.clear()
         self.go_proven_pairs.clear()
         self.go_guessed_pairs.clear()
+
+    def _module_qn(self, relative_path: Path, file_path: Path) -> str:
+        # Python's naming always runs: on a run with the frame's plan it is
+        # what the plan's name is checked against, module by module, and
+        # what the run falls back to (engine_frame.ModulePlan).
+        python = self._disambiguate_module_qn(
+            base_module_qn(relative_path, self.project_name), file_path
+        )
+        if self.module_plan is None:
+            return python
+        return self.module_plan.name(relative_path.as_posix(), file_path, python)
 
     def _disambiguate_module_qn(self, module_qn: str, file_path: Path) -> str:
         # A notebook always carries its extension (`proj.analysis.ipynb`). No
@@ -599,7 +618,9 @@ class DefinitionProcessor(
         )
 
     def emit_type_edges(
-        self, restore_imports: Callable[[str], None] | None = None
+        self,
+        restore_imports: Callable[[str], None] | None = None,
+        recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
     ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 
@@ -626,6 +647,9 @@ class DefinitionProcessor(
             or self.pending_field_types
             or self.pending_constant_types
         ):
+            self.requeued_parameter_qns.clear()
+            self.requeued_field_qns.clear()
+            self.requeued_constant_qns.clear()
             return 0
         resolver = TypeReferenceResolver(
             self.function_registry,
@@ -634,7 +658,12 @@ class DefinitionProcessor(
             self.csharp_class_generic_arity,
         )
         resolver.join_partial_groups(self.csharp_partial_groups)
-        resolver.join_unparsed(self.rehydrated_definition_paths, restore_imports)
+        resolver.join_csharp_namespaces(
+            self.csharp_namespaced_qns, self.csharp_class_namespaced
+        )
+        resolver.join_unparsed(
+            self.rehydrated_definition_paths, restore_imports, recover_facts
+        )
         emitted = emit_type_edges(self.pending_type_facts, resolver, self.ingestor)
         # Parameter OF_TYPE edges resolve in the same pass, for the same
         # reason: the annotation may name a type from a later file.
@@ -643,9 +672,14 @@ class DefinitionProcessor(
             self.pending_parameter_types,
             resolver,
             self.ingestor,
+            self.requeued_parameter_qns,
         )
         emitted += emit_of_type_edges(
-            cs.NodeLabel.FIELD, self.pending_field_types, resolver, self.ingestor
+            cs.NodeLabel.FIELD,
+            self.pending_field_types,
+            resolver,
+            self.ingestor,
+            self.requeued_field_qns,
         )
         emitted += emit_of_type_edges(
             cs.NodeLabel.CONSTANT,
@@ -654,6 +688,8 @@ class DefinitionProcessor(
             self.ingestor,
             self.requeued_constant_qns,
         )
+        self.requeued_parameter_qns.clear()
+        self.requeued_field_qns.clear()
         self.requeued_constant_qns.clear()
         return emitted
 
@@ -665,6 +701,28 @@ class DefinitionProcessor(
         structural_elements: dict[Path, str | None],
         source_bytes: bytes | None = None,
         pre_parsed: tuple[ASTNode, dict[str, list] | None] | None = None,
+    ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
+        # Every definition the file registers is recorded as its language's,
+        # which is what keeps a call from fanning out to another language's
+        # namesake (issue #3954).
+        with self.function_registry.in_language(language):
+            return self._process_file(
+                file_path,
+                language,
+                queries,
+                structural_elements,
+                source_bytes,
+                pre_parsed,
+            )
+
+    def _process_file(
+        self,
+        file_path: Path,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        structural_elements: dict[Path, str | None],
+        source_bytes: bytes | None,
+        pre_parsed: tuple[ASTNode, dict[str, list] | None] | None,
     ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
         if isinstance(file_path, str):
             file_path = Path(file_path)
@@ -700,8 +758,7 @@ class DefinitionProcessor(
                     file_path, relative_path_str, root_node, source_bytes
                 )
 
-            module_qn = base_module_qn(relative_path, self.project_name)
-            module_qn = self._disambiguate_module_qn(module_qn, file_path)
+            module_qn = self._module_qn(relative_path, file_path)
             self.module_qn_to_file_path[module_qn] = file_path
             if language == cs.SupportedLanguage.GO and (
                 package_name := go_utils.extract_package_name(root_node)
@@ -934,6 +991,37 @@ class DefinitionProcessor(
                 ls.LEAN_DECLARATIONS_UNPARSED, path=relative_path, count=count
             )
 
+    def module_file_props(
+        self, file_path: Path, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        """What a Module node holds of its file and the run rather than of
+        its source, which the Rust engine's Go rows leave to the run
+        (go_engine.py): its paths, whether the flow pass covers its
+        language, and the generator a generated file names."""
+        relative_path_str = cached_relative_path(file_path, self.repo_path).as_posix()
+        return {
+            **self._module_location_props(file_path, relative_path_str, language),
+            **self._generator_props(relative_path_str),
+        }
+
+    def _module_location_props(
+        self, file_path: Path, relative_path_str: str, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        return {
+            cs.KEY_PATH: relative_path_str,
+            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
+            cs.KEY_FLOW_COVERED: (
+                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
+            ),
+        }
+
+    def _generator_props(self, relative_path_str: str) -> PropertyDict:
+        if self.generated_source_prefixes and (
+            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
+        ):
+            return {cs.KEY_GENERATED: True, cs.KEY_GENERATOR: hint}
+        return {}
+
     def _ingest_module_node(
         self,
         file_path: Path,
@@ -947,11 +1035,7 @@ class DefinitionProcessor(
         module_props: PropertyDict = {
             cs.KEY_QUALIFIED_NAME: module_qn,
             cs.KEY_NAME: file_path.name,
-            cs.KEY_PATH: relative_path_str,
-            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
-            cs.KEY_FLOW_COVERED: (
-                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
-            ),
+            **self._module_location_props(file_path, relative_path_str, language),
         }
         if docstring := self._get_module_docstring(root_node, language):
             module_props[cs.KEY_DOCSTRING] = docstring
@@ -963,11 +1047,7 @@ class DefinitionProcessor(
             namespace := declared_namespace(root_node)
         ):
             module_props[cs.KEY_PHP_NAMESPACE] = namespace
-        if self.generated_source_prefixes and (
-            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
-        ):
-            module_props[cs.KEY_GENERATED] = True
-            module_props[cs.KEY_GENERATOR] = hint
+        module_props.update(self._generator_props(relative_path_str))
         self.ingestor.ensure_node_batch(cs.NodeLabel.MODULE, module_props)
 
         parent_rel_path = relative_path.parent
