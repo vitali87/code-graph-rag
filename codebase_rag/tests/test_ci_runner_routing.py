@@ -48,3 +48,11 @@ def test_semantic_jobs_avoid_archiving_large_wheels_on_disposable_workers() -> N
         )
         assert setup["enable-cache"] is True
         assert setup["save-cache"] == "${{ runner.environment != 'self-hosted' }}"
+
+
+def test_go_timeout_follows_runner_selection() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    go = jobs["go-frontend"]
+    gate, separator, _ = go["runs-on"].partition("format('cgr-aci-")
+    assert separator
+    assert go["timeout-minutes"] == gate + "30 || 15 }}"

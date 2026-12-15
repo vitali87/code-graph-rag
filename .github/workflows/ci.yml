@@ -622,7 +622,13 @@ jobs:
   go-frontend:
     name: Go Frontend
     runs-on: *linux-runner
-    timeout-minutes: 15
+    # A cold worker can spend six minutes installing Go and the Python
+    # dependencies before the parity tests start. Keep the hosted budget.
+    timeout-minutes: >-
+      ${{ vars.CI_LINUX_POOL == 'cgr-aci' && github.actor == github.repository_owner &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          30 || 15 }}
 
     steps:
       - name: Checkout code
