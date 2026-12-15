@@ -4781,6 +4781,10 @@ class ImportProcessor:
         if order != tuple(mapping):
             self.python_binding_order[module_qn] = order
 
+    def python_named_import_start(self, module_qn: str, name: str) -> tuple[int, int]:
+        """One-based line and zero-based column of a recorded named import."""
+        return _site_start(self._import_sites.get(module_qn, {}).get(name))
+
     @property
     def python_star_rules(self) -> PythonStarRules:
         return PythonStarRules(self.python_module_all, self.python_binding_order)

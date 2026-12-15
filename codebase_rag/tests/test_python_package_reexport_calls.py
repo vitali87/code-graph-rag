@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
@@ -184,3 +188,53 @@ class TestPythonPackageReexportCalls:
                 cs.EdgeResolution.EXACT,
             ),
         ]
+
+
+@pytest.mark.parametrize("frontend", tuple(cs.PythonFrontend))
+@pytest.mark.parametrize("import_last", (True, False))
+@pytest.mark.parametrize("via_package", (True, False))
+def test_package_member_obeys_python_definition_and_import_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frontend: cs.PythonFrontend,
+    import_last: bool,
+    via_package: bool,
+) -> None:
+    from codebase_rag import graph_updater
+
+    monkeypatch.setattr(graph_updater.settings, "PYTHON_FRONTEND", frontend)
+    definition = "def helper(value):\n    return value\n"
+    rebound = "from .elsewhere import helper\n"
+    files = {
+        "net/__init__.py": "from .inner import helper\n",
+        "net/inner.py": (definition + rebound if import_last else rebound + definition),
+        "net/elsewhere.py": definition,
+        "use.py": (
+            (
+                "import net as subject\n"
+                if via_package
+                else "import net.inner as subject\n"
+            )
+            + "\ndef run():\n    return subject.helper(2)\n"
+        ),
+    }
+    edges = _index_edges(tmp_path, files)
+    runtime_module = subprocess.check_output(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "from use import subject; print(subject.helper.__module__)",
+        ],
+        cwd=tmp_path,
+        text=True,
+    ).strip()
+    assert runtime_module == ("net.elsewhere" if import_last else "net.inner")
+    assert edges == [
+        (
+            "proj.use.run",
+            cs.RelationshipType.CALLS,
+            f"proj.{runtime_module}.helper",
+            cs.EdgeResolution.EXACT,
+        )
+    ]

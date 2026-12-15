@@ -7014,6 +7014,18 @@ class CallResolver:
         )
         method_qn = f"{class_qn}{registry_separator}{method_name}"
 
+        if language == cs.SupportedLanguage.PYTHON:
+            # A package member can be re-exported through several modules.
+            # Consult unconditional Python rebindings before stopping at a
+            # registered declaration, even when that declaration is the first hop.
+            method_qn = follow_reexports(
+                method_qn,
+                self.import_processor.import_mapping,
+                self.function_registry,
+                python_stars=self.import_processor.python_star_rules,
+                prefer_import=self._python_member_rebound_by_import,
+            )
+
         if method_qn in self.function_registry:
             logger.debug(
                 ls.CALL_IMPORT_STATIC, call_name=call_name, method_qn=method_qn
@@ -7023,26 +7035,48 @@ class CallResolver:
             target, method_name, language
         ):
             return result
-        if (
-            language == cs.SupportedLanguage.PYTHON
-            and (
-                followed := follow_reexports(
-                    method_qn,
-                    self.import_processor.import_mapping,
-                    self.function_registry,
-                    python_stars=self.import_processor.python_star_rules,
-                )
-            )
-            != method_qn
-            and followed in self.function_registry
-        ):
-            # Python package `__init__.py` re-exports can target definitions two
-            # or more modules down or chain through subpackages; `_try_resolve_package_member`
-            # only scans one module deep (written for Go), so unfollowed calls
-            # fell through to the heuristic trie (issue #3930).
-            logger.debug(ls.CALL_IMPORT_STATIC, call_name=call_name, method_qn=followed)
-            return self.function_registry[followed], followed
         return self._try_resolve_package_member(class_qn, method_name)
+
+    def _python_member_rebound_by_import(self, qualified_name: str) -> bool:
+        module_qn, _, name = qualified_name.rpartition(cs.SEPARATOR_DOT)
+        if name not in self.import_processor.import_mapping.get(module_qn, {}):
+            return False
+        line, column = self.import_processor.python_named_import_start(module_qn, name)
+        if not line:
+            return False
+        file_path = self.type_inference.module_qn_to_file_path.get(module_qn)
+        entry = self.type_inference.ast_cache.load(file_path) if file_path else None
+        if entry is None:
+            return False
+        root, language = entry
+        if language != cs.SupportedLanguage.PYTHON:
+            return False
+        # Only a definite, module-level named import can displace the
+        # declaration here. A nested or conditional import is not evidence.
+        import_point = (line - 1, column)
+        is_top_level_import = False
+        last_definition = None
+        for statement in root.named_children:
+            if statement.start_point == import_point:
+                is_top_level_import = statement.type == cs.TS_PY_IMPORT_FROM_STATEMENT
+            definition = (
+                statement.child_by_field_name(cs.FIELD_DEFINITION)
+                if statement.type == cs.TS_PY_DECORATED_DEFINITION
+                else statement
+            )
+            if (
+                definition is not None
+                and definition.type
+                in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION)
+                and safe_decode_text(definition.child_by_field_name(cs.FIELD_NAME))
+                == name
+            ):
+                last_definition = statement.start_point
+        return (
+            is_top_level_import
+            and last_definition is not None
+            and last_definition < import_point
+        )
 
     def _try_resolve_js_namespace_member(
         self, module_qn: str, member: str, language: cs.SupportedLanguage | None
