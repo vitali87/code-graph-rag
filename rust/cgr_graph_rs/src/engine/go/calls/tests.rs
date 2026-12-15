@@ -1185,3 +1185,49 @@ fn a_files_type_declarations_are_walked_once() {
         .count();
     assert_eq!(walks, 1);
 }
+
+#[test]
+fn a_short_heavy_call_batch_uses_the_pool_in_walk_order() {
+    let engine = Engine::new(4).unwrap();
+    let counts = [40, 30, 36, 26];
+    let actual = engine.map_init_weighted(
+        &counts,
+        |count| *count,
+        || (),
+        |_, count| (*count, rayon::current_thread_index().is_some()),
+    );
+    assert_eq!(actual, [(40, true), (30, true), (36, true), (26, true)]);
+    for tiny in [&[300][..], &[2, 5, 1], &[]] {
+        let workers = engine.map_init_weighted(
+            tiny,
+            |count| *count,
+            || (),
+            |_, _| rayon::current_thread_index(),
+        );
+        assert!(workers.iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn weighted_go_calls_keep_the_same_rows_and_flow_order_on_four_threads() {
+    let generated: Vec<_> = (0..4)
+        .map(|file| {
+            let mut source = "package sample\n".to_owned();
+            for f in 0..40 {
+                source.push_str(&format!(
+                    "func F{file}_{f}() {{ F{}_{f}() }}\n",
+                    (file + 1) % 4
+                ));
+            }
+            (format!("unit{file}.go"), source)
+        })
+        .collect();
+    let files: Vec<_> = generated
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let run = |threads| calls_on(threads, "weighted", &files, &SiteFacts::default());
+    let serial = run(1);
+    assert_eq!(rows(&serial).len(), 160);
+    assert_eq!(serial, run(4));
+}
