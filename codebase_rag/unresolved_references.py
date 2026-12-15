@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import ast
 import builtins
-import posixpath
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from difflib import SequenceMatcher, get_close_matches
@@ -28,9 +27,8 @@ from tree_sitter import Node
 
 from . import constants as cs
 from .language_spec import get_language_for_extension
-from .parser_loader import load_parsers
-from .types_defs import JsonValue
-from .utils.json_io import loads_json, strip_jsonc
+from .utils import js_ts_ast as jt
+from .utils import tsconfig as tc
 from .utils.source_encoding import decode_source
 
 if TYPE_CHECKING:
@@ -106,7 +104,6 @@ _PY_DYNAMIC_CALLS: frozenset[str] = frozenset(
     {"exec", "eval", "globals", "locals", "vars"}
 )
 _PY_MODULE_GETATTR = "__getattr__"
-_PY_DUNDER_ALL = "__all__"
 
 _JS_GLOBALS: frozenset[str] = (
     cs.JS_GLOBAL_VALUE_NAMES
@@ -196,15 +193,6 @@ class _JsExportStatus(Enum):
     NOT_FOUND = "not_found"
     AMBIGUOUS = "ambiguous"
     DYNAMIC = "dynamic"
-
-
-class _TsPathRule(NamedTuple):
-    """One `compilerOptions.paths` entry with its resolving base directories."""
-
-    prefix: str
-    suffix: str
-    wildcard: bool
-    targets: tuple[tuple[Path, str], ...]
 
 
 class _JsModuleSurface(NamedTuple):
@@ -320,7 +308,7 @@ class _AnalyzerContext:
             str, tuple[dict[str, tuple[str, str]], frozenset[str], bool]
         ] = {}
         self._py_pkg_visiting: set[str] = set()
-        self._ts_rules_by_dir: dict[tuple[str, ...], tuple[_TsPathRule, ...]] = {}
+        self._ts_rules_by_dir: dict[tuple[str, ...], tuple[tc.TsPathRule, ...]] = {}
         by_path: dict[str, list[ImportBinding]] = {}
         for binding in snapshot.bindings:
             by_path.setdefault(binding.importer_path, []).append(binding)
@@ -458,19 +446,21 @@ class _AnalyzerContext:
         if self.repo_root is None or not spec.startswith("."):
             return None
         base = (self.repo_root / importer_path).parent / spec
-        for candidate in _js_relative_candidates(base):
+        for candidate in jt.js_relative_candidates(base):
             if (rel := self._rel_if_exists(candidate)) is not None:
                 return rel
         return None
 
-    def _ts_rules_for(self, importer_path: str) -> tuple[_TsPathRule, ...]:
+    def _ts_rules_for(self, importer_path: str) -> tuple[tc.TsPathRule, ...]:
         if self.repo_root is None:
             return ()
         dir_parts = Path(importer_path).parent.parts
         dir_key = () if dir_parts == (".",) else dir_parts
         if dir_key in self._ts_rules_by_dir:
             return self._ts_rules_by_dir[dir_key]
-        rules = _load_governing_ts_path_rules(self, dir_key)
+        rules = tc.load_governing_ts_path_rules(
+            self.repo_root, dir_key, self.read_text, self.file_exists
+        )
         self._ts_rules_by_dir[dir_key] = rules
         return rules
 
@@ -485,7 +475,7 @@ class _AnalyzerContext:
         if self.repo_root is None or spec.startswith("."):
             return "unmatched", None
         rules = self._ts_rules_for(importer_path)
-        matched = _best_ts_path_match(rules, spec)
+        matched = tc.best_ts_path_match(rules, spec)
         if matched is None:
             return "unmatched", None
         rule, star_text = matched
@@ -496,10 +486,10 @@ class _AnalyzerContext:
                 target_pat.replace("*", star_text, 1) if rule.wildcard else target_pat
             )
             candidate_base = base_dir / mapped
-            if not _is_in_repo_first_party(candidate_base, repo_resolved):
+            if not tc.is_in_repo_first_party(candidate_base, repo_resolved):
                 saw_external = True
                 continue
-            for candidate in _js_relative_candidates(candidate_base):
+            for candidate in jt.js_relative_candidates(candidate_base):
                 if (rel := self._rel_if_exists(candidate)) is not None:
                     return "resolved", rel
         if saw_external or _js_spec_allows_package_fallback(
@@ -545,12 +535,10 @@ class _AnalyzerContext:
         all_names = set(own) | set(imported)
         # Include any direct submodules of this package so suggestions help.
         all_names.update(self._py_package_submodules(module_qn, path))
-        has_unfollowed_star = bool(star_targets := stars)
-        _ = star_targets
         surface = _PyModuleSurface(
             frozenset(all_names),
             has_getattr,
-            has_unfollowed_star,
+            bool(stars),
             dunder_all=dunder_all,
             dunder_all_dynamic=dunder_all_dynamic,
         )
@@ -744,7 +732,8 @@ def _js_package_name(spec: str) -> str:
 
 
 def _pkg_json_declares_dep(ctx: _AnalyzerContext, pkg_rel: str, pkg_name: str) -> bool:
-    data = _read_jsonc_object(ctx, pkg_rel)
+    text = ctx.read_text(pkg_rel)
+    data = tc.parse_jsonc_object(text) if text is not None else None
     if data is None:
         return False
     for field in _PKG_DEP_FIELDS:
@@ -765,7 +754,7 @@ def _dir_has_js_package(
 
 
 def _js_spec_allows_package_fallback(
-    ctx: _AnalyzerContext, importer_path: str, spec: str, rule: _TsPathRule
+    ctx: _AnalyzerContext, importer_path: str, spec: str, rule: tc.TsPathRule
 ) -> bool:
     """True when TS can fall back to an external/installed package for `spec`."""
     if (rule.wildcard and not rule.prefix and not rule.suffix) or ":" in spec:
@@ -780,177 +769,6 @@ def _js_spec_allows_package_fallback(
             return True
         if not cur:
             return False
-        cur = cur[:-1]
-
-
-def _is_in_repo_first_party(candidate: Path, repo_resolved: Path) -> bool:
-    try:
-        rel = candidate.resolve().relative_to(repo_resolved)
-    except ValueError:
-        return False
-    return "node_modules" not in rel.parts
-
-
-def _match_ts_wildcard_rule(
-    rule: _TsPathRule, spec: str
-) -> tuple[tuple[int, int], str] | None:
-    if (
-        not spec.startswith(rule.prefix)
-        or not spec.endswith(rule.suffix)
-        or len(spec) < len(rule.prefix) + len(rule.suffix)
-    ):
-        return None
-    end = len(spec) - len(rule.suffix) if rule.suffix else len(spec)
-    return (len(rule.prefix), len(rule.suffix)), spec[len(rule.prefix) : end]
-
-
-def _best_ts_path_match(
-    rules: tuple[_TsPathRule, ...], spec: str
-) -> tuple[_TsPathRule, str] | None:
-    best: tuple[_TsPathRule, str] | None = None
-    best_score = (-1, -1)
-    for rule in rules:
-        if not rule.wildcard:
-            if spec == rule.prefix:
-                return rule, ""
-            continue
-        matched = _match_ts_wildcard_rule(rule, spec)
-        if matched is not None and matched[0] > best_score:
-            best_score, best = matched[0], (rule, matched[1])
-    return best
-
-
-def _read_jsonc_object(
-    ctx: _AnalyzerContext, rel_path: str
-) -> dict[str, JsonValue] | None:
-    text = ctx.read_text(rel_path)
-    if text is None:
-        return None
-    try:
-        raw = loads_json(strip_jsonc(text))
-    except ValueError:
-        return None
-    return raw if isinstance(raw, dict) else None
-
-
-def _ts_extends_entries(extends_val: JsonValue) -> list[str]:
-    if isinstance(extends_val, str):
-        return [extends_val]
-    if isinstance(extends_val, list):
-        return [e for e in extends_val if isinstance(e, str)]
-    return []
-
-
-def _resolve_ts_extends_paths(
-    ctx: _AnalyzerContext, cfg_rel: str, extends_val: JsonValue
-) -> list[str]:
-    if ctx.repo_root is None:
-        return []
-    entries = _ts_extends_entries(extends_val)
-    repo_resolved = ctx.repo_root.resolve()
-    cfg_dir = (ctx.repo_root / cfg_rel).parent
-    out: list[str] = []
-    for entry in reversed(entries):
-        if not entry.startswith("."):
-            continue
-        cand = cfg_dir / entry
-        if cand.suffix != ".json":
-            cand = Path(f"{cand}.json")
-        try:
-            rel = cand.resolve().relative_to(repo_resolved).as_posix()
-        except ValueError:
-            continue
-        if ctx.file_exists(rel):
-            out.append(rel)
-    return out
-
-
-def _inherit_ts_config_rules(
-    ctx: _AnalyzerContext,
-    cfg_rel: str,
-    extends_val: JsonValue,
-    next_seen: frozenset[str],
-) -> tuple[list[_TsPathRule] | None, Path | None]:
-    inherited_rules: list[_TsPathRule] | None = None
-    inherited_base: Path | None = None
-    for parent_rel in _resolve_ts_extends_paths(ctx, cfg_rel, extends_val):
-        p_rules, p_base = _extract_ts_rules_from_config(ctx, parent_rel, next_seen)
-        if inherited_rules is None and p_rules is not None:
-            inherited_rules = p_rules
-        if inherited_base is None and p_base is not None:
-            inherited_base = p_base
-    return inherited_rules, inherited_base
-
-
-def _extract_ts_rules_from_config(
-    ctx: _AnalyzerContext,
-    cfg_rel: str,
-    seen: frozenset[str],
-) -> tuple[list[_TsPathRule] | None, Path | None]:
-    if ctx.repo_root is None or cfg_rel in seen:
-        return None, None
-    data = _read_jsonc_object(ctx, cfg_rel)
-    if data is None:
-        return None, None
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    opts = options if isinstance(options, dict) else {}
-    cfg_dir = (ctx.repo_root / cfg_rel).parent
-    own_base_raw = opts.get(cs.TS_BASE_URL_KEY)
-    own_base = (cfg_dir / own_base_raw) if isinstance(own_base_raw, str) else None
-    inherited_rules, inherited_base = _inherit_ts_config_rules(
-        ctx, cfg_rel, data.get("extends"), seen | {cfg_rel}
-    )
-    effective_base = own_base or inherited_base
-    paths_raw = opts.get(cs.TS_PATHS_KEY)
-    if isinstance(paths_raw, dict):
-        paths_base = effective_base if effective_base is not None else cfg_dir
-        return _parse_ts_path_rules(paths_raw, paths_base), effective_base
-    return inherited_rules, effective_base
-
-
-def _parse_ts_path_rules(paths_raw: JsonValue, base_dir: Path) -> list[_TsPathRule]:
-    if not isinstance(paths_raw, dict):
-        return []
-    rules: list[_TsPathRule] = []
-    for pattern, targets_raw in paths_raw.items():
-        if not isinstance(pattern, str) or not isinstance(targets_raw, list):
-            continue
-        targets = tuple(
-            (base_dir, posixpath.normpath(t) if t else ".")
-            for t in targets_raw
-            if isinstance(t, str) and t
-        )
-        if not targets:
-            continue
-        if "*" in pattern:
-            prefix, _, suffix = pattern.partition("*")
-            rules.append(_TsPathRule(prefix, suffix, True, targets))
-        else:
-            rules.append(_TsPathRule(pattern, "", False, targets))
-    return rules
-
-
-def _load_governing_ts_path_rules(
-    ctx: _AnalyzerContext, dir_parts: tuple[str, ...]
-) -> tuple[_TsPathRule, ...]:
-    if ctx.repo_root is None:
-        return ()
-    cur = dir_parts
-    while True:
-        prefix = "/".join(cur)
-        found_cfgs = [
-            f"{prefix}/{name}" if prefix else name
-            for name in cs.TSCONFIG_FILENAMES
-            if ctx.file_exists(f"{prefix}/{name}" if prefix else name)
-        ]
-        if found_cfgs:
-            rules: list[_TsPathRule] = []
-            for cfg_rel in found_cfgs:
-                cfg_rules, _ = _extract_ts_rules_from_config(ctx, cfg_rel, frozenset())
-                rules.extend(cfg_rules or [])
-            return tuple(rules)
-        if not cur:
-            return ()
         cur = cur[:-1]
 
 
@@ -1000,21 +818,32 @@ def _suggest(name: str, candidates: Iterable[str]) -> str | None:
 
 
 def _py_is_type_checking(test: ast.expr) -> bool:
-    if isinstance(test, ast.Name):
-        return test.id == "TYPE_CHECKING"
-    if isinstance(test, ast.Attribute):
-        return test.attr == "TYPE_CHECKING"
+    match test:
+        case ast.Name(id=cs.PY_TYPE_CHECKING) | ast.Attribute(attr=cs.PY_TYPE_CHECKING):
+            return True
     return False
+
+
+def _py_type_checking_branches(
+    node: ast.AST,
+) -> tuple[list[ast.stmt], list[ast.stmt]] | None:
+    """Return `(typing_only_branch, runtime_branch)` of a `TYPE_CHECKING` guard, or None."""
+    if not isinstance(node, ast.If):
+        return None
+    if _py_is_type_checking(node.test):
+        return node.body, node.orelse
+    match node.test:
+        case ast.UnaryOp(op=ast.Not(), operand=operand) if _py_is_type_checking(
+            operand
+        ):
+            return node.orelse, node.body
+    return None
 
 
 def _py_type_checking_runtime_branch(stmt: ast.If) -> list[ast.stmt] | None:
     """Return the runtime-executed branch of a `TYPE_CHECKING` guard, or None."""
-    if _py_is_type_checking(stmt.test):
-        return stmt.orelse
-    if isinstance(stmt.test, ast.UnaryOp) and isinstance(stmt.test.op, ast.Not):
-        if _py_is_type_checking(stmt.test.operand):
-            return stmt.body
-    return None
+    branches = _py_type_checking_branches(stmt)
+    return None if branches is None else branches[1]
 
 
 def _py_target_names(node: ast.AST) -> Iterator[str]:
@@ -1025,19 +854,19 @@ def _py_target_names(node: ast.AST) -> Iterator[str]:
             yield from _py_target_names(child)
 
 
+def _py_pattern_capture(node: ast.AST) -> str | None:
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+        return node.name
+    return node.rest if isinstance(node, ast.MatchMapping) else None
+
+
 def _py_pattern_names(pattern: ast.pattern) -> Iterator[str]:
+    if name := _py_pattern_capture(pattern):
+        yield name
     if isinstance(pattern, ast.MatchAs):
-        if pattern.name:
-            yield pattern.name
         if pattern.pattern is not None:
             yield from _py_pattern_names(pattern.pattern)
         return
-    if isinstance(pattern, ast.MatchStar):
-        if pattern.name:
-            yield pattern.name
-        return
-    if isinstance(pattern, ast.MatchMapping) and pattern.rest:
-        yield pattern.rest
     for sub in _py_sub_patterns(pattern):
         yield from _py_pattern_names(sub)
 
@@ -1052,23 +881,28 @@ def _py_sub_patterns(pattern: ast.pattern) -> Iterable[ast.pattern]:
     return ()
 
 
-def _py_def_header_walrus(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, own: set[str]
-) -> None:
-    """Collect `:=` bindings evaluated in the enclosing scope of a def/class."""
+def _py_def_header_exprs(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> list[ast.expr]:
+    """Expressions evaluated in the enclosing scope when defining a function or class."""
     if isinstance(node, ast.ClassDef):
-        evaluated: list[ast.expr] = [
+        return [
             *node.decorator_list,
             *node.bases,
             *(kw.value for kw in node.keywords),
         ]
-    else:
-        evaluated = [
-            *node.decorator_list,
-            *node.args.defaults,
-            *(d for d in node.args.kw_defaults if d is not None),
-        ]
-    for expr in evaluated:
+    return [
+        *node.decorator_list,
+        *node.args.defaults,
+        *(d for d in node.args.kw_defaults if d is not None),
+    ]
+
+
+def _py_def_header_walrus(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, own: set[str]
+) -> None:
+    """Collect `:=` bindings evaluated in the enclosing scope of a def/class."""
+    for expr in _py_def_header_exprs(node):
         _py_collect_walrus(expr, own)
 
 
@@ -1215,7 +1049,8 @@ def _py_module_names(
     return frozenset(own), frozenset(imported), stars
 
 
-def _py_literal_str_sequence(expr: ast.expr) -> list[str] | None:
+def _py_literal_str_sequence(expr: ast.AST | None) -> list[str] | None:
+    """Return string literals of a list/tuple display, or None if non-literal."""
     if not isinstance(expr, (ast.List, ast.Tuple)):
         return None
     items: list[str] = []
@@ -1227,12 +1062,35 @@ def _py_literal_str_sequence(expr: ast.expr) -> list[str] | None:
     return items
 
 
+def _py_dunder_all_call_strings(
+    call: ast.Call,
+) -> tuple[str | None, list[str] | None]:
+    """For `__all__.<method>(...)`, return `(method, literal_items)` else `(None, None)`."""
+    if not (
+        isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == cs.PY_DUNDER_ALL
+    ):
+        return None, None
+    method = call.func.attr
+    if len(call.args) != 1:
+        return method, None
+    if method == cs.PY_LIST_APPEND:
+        arg = call.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            return method, [arg.value]
+        return method, None
+    if method == cs.PY_LIST_EXTEND:
+        return method, _py_literal_str_sequence(call.args[0])
+    return method, None
+
+
 def _py_dunder_all_assigned_value(stmt: ast.stmt) -> ast.expr | None:
     if isinstance(stmt, ast.Assign) and any(
-        _PY_DUNDER_ALL in _py_target_names(t) for t in stmt.targets
+        cs.PY_DUNDER_ALL in _py_target_names(t) for t in stmt.targets
     ):
         return stmt.value
-    if isinstance(stmt, ast.AnnAssign) and _PY_DUNDER_ALL in _py_target_names(
+    if isinstance(stmt, ast.AnnAssign) and cs.PY_DUNDER_ALL in _py_target_names(
         stmt.target
     ):
         return stmt.value
@@ -1242,7 +1100,7 @@ def _py_dunder_all_assigned_value(stmt: ast.stmt) -> ast.expr | None:
 def _py_apply_dunder_all_aug_assign(
     stmt: ast.AugAssign, exports: list[str] | None
 ) -> tuple[list[str] | None, bool]:
-    if _PY_DUNDER_ALL not in _py_target_names(stmt.target):
+    if cs.PY_DUNDER_ALL not in _py_target_names(stmt.target):
         return exports, False
     seq = _py_literal_str_sequence(stmt.value)
     if exports is not None and seq is not None and isinstance(stmt.op, ast.Add):
@@ -1267,33 +1125,17 @@ def _py_apply_dunder_all_stmt(
 def _py_apply_dunder_all_call(
     call: ast.Call, exports: list[str] | None
 ) -> tuple[list[str] | None, bool]:
-    if not (
-        isinstance(call.func, ast.Attribute)
-        and isinstance(call.func.value, ast.Name)
-        and call.func.value.id == _PY_DUNDER_ALL
-    ):
+    method, items = _py_dunder_all_call_strings(call)
+    if method is None:
         return exports, False
-    if (
-        call.func.attr == "append"
-        and len(call.args) == 1
-        and isinstance(call.args[0], ast.Constant)
-        and isinstance(call.args[0].value, str)
-        and exports is not None
-    ):
-        return [*exports, call.args[0].value], False
-    if (
-        call.func.attr == "extend"
-        and len(call.args) == 1
-        and (seq := _py_literal_str_sequence(call.args[0])) is not None
-        and exports is not None
-    ):
-        return [*exports, *seq], False
+    if items is not None and exports is not None:
+        return [*exports, *items], False
     return None, True
 
 
 def _py_stmt_references_dunder_all(stmt: ast.stmt) -> bool:
     for node in ast.walk(stmt):
-        if isinstance(node, ast.Name) and node.id == _PY_DUNDER_ALL:
+        if isinstance(node, ast.Name) and node.id == cs.PY_DUNDER_ALL:
             return True
     return False
 
@@ -2950,152 +2792,17 @@ def _resolve_py_stars(
 # --- JS / TS export & scope helpers -------------------------------------------
 
 
-def _node_text(node: Node | None) -> str:
-    if node is None or node.text is None:
-        return ""
-    return node.text.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
-
-
-def _js_parse(text: str, language: cs.SupportedLanguage) -> Node | None:
-    parser = load_parsers()[0].get(language)
-    if parser is None:
-        return None
-    root = parser.parse(text.encode(cs.ENCODING_UTF8)).root_node
-    return None if root.has_error else root
-
-
-def _js_pattern_names(node: Node | None) -> Iterator[str]:
-    if node is None:
-        return
-    if node.type in (
-        cs.TS_IDENTIFIER,
-        "shorthand_property_identifier_pattern",
-        "shorthand_property_identifier",
-    ):
-        if name := _node_text(node):
-            yield name
-        return
-    if node.type == "pair_pattern":
-        yield from _js_pattern_names(node.child_by_field_name(cs.FIELD_VALUE))
-        return
-    if node.type in ("assignment_pattern", "required_parameter", "optional_parameter"):
-        pattern = node.child_by_field_name("pattern") or node.child_by_field_name(
-            cs.FIELD_LEFT
-        )
-        yield from _js_pattern_names(pattern)
-        return
-    if node.type in ("object_pattern", "array_pattern", "rest_pattern"):
-        for child in node.named_children:
-            yield from _js_pattern_names(child)
-
-
-def _js_decl_names(node: Node) -> Iterator[str]:
-    if node.type in (
-        cs.TS_FUNCTION_DECLARATION,
-        "generator_function_declaration",
-        cs.TS_CLASS_DECLARATION,
-        cs.TS_ABSTRACT_CLASS_DECLARATION,
-        "interface_declaration",
-        "type_alias_declaration",
-        "enum_declaration",
-        "internal_module",
-        "module",
-    ):
-        if name := _node_text(node.child_by_field_name(cs.FIELD_NAME)):
-            yield name
-        return
-    if node.type in ("lexical_declaration", "variable_declaration"):
-        for child in node.named_children:
-            if child.type == "variable_declarator":
-                yield from _js_pattern_names(child.child_by_field_name(cs.FIELD_NAME))
-        return
-    if node.type == "ambient_declaration":
-        for child in node.named_children:
-            yield from _js_decl_names(child)
-
-
-def _js_import_clause_names(clause: Node) -> Iterator[str]:
-    for part in clause.named_children:
-        if part.type == cs.TS_IDENTIFIER:
-            if name := _node_text(part):
-                yield name
-        elif part.type == "namespace_import":
-            yield from (
-                name
-                for sub in part.named_children
-                if sub.type == cs.TS_IDENTIFIER and (name := _node_text(sub))
-            )
-        elif part.type == cs.TS_NAMED_IMPORTS:
-            yield from _js_named_import_bounds(part)
-
-
-def _js_named_import_bounds(named_imports: Node) -> Iterator[str]:
-    for spec in named_imports.named_children:
-        alias = _node_text(spec.child_by_field_name(cs.FIELD_ALIAS))
-        orig = _node_text(spec.child_by_field_name(cs.FIELD_NAME))
-        if bound := alias or orig:
-            yield bound
-
-
-def _js_import_local_names(statement: Node) -> Iterator[str]:
-    for child in statement.named_children:
-        if child.type == cs.TS_IMPORT_CLAUSE:
-            yield from _js_import_clause_names(child)
-
-
-_JS_RESOLVE_EXTS: tuple[str, ...] = (
-    ".ts",
-    ".tsx",
-    ".d.ts",
-    ".mts",
-    ".d.mts",
-    ".cts",
-    ".d.cts",
-    ".js",
-    ".jsx",
-    ".mjs",
-    ".cjs",
-    ".json",
-)
-
-
-_JS_EXPLICIT_FILE_EXTS: frozenset[str] = frozenset(_JS_RESOLVE_EXTS)
-
-
-def _js_relative_candidates(base: Path) -> list[Path]:
-    candidates: list[Path] = []
-    explicit_file = base.suffix in _JS_EXPLICIT_FILE_EXTS
-    if base.suffix:
-        candidates.append(base)
-        # TypeScript ESM lets `.ts` files import siblings as `./foo.js`.
-        if base.suffix in (".js", ".mjs", ".cjs"):
-            ts_ext = base.suffix.replace("j", "t")
-            candidates.append(base.with_suffix(ts_ext))
-            candidates.append(base.with_suffix(f".d{ts_ext}"))
-            if base.suffix == ".js":
-                candidates.append(base.with_suffix(".tsx"))
-    if explicit_file:
-        return candidates
-    # Extensionless or non-JS dotted basenames like `./app.config`: try
-    # appending extensions and directory index files.
-    base_str = str(base)
-    candidates.extend(Path(f"{base_str}{ext}") for ext in _JS_RESOLVE_EXTS)
-    candidates.extend(base / f"index{ext}" for ext in _JS_RESOLVE_EXTS)
-    return candidates
-
-
 def _collect_js_clause_local_imports(
     clause: Node, target_path: str, found: list[tuple[str, str, str]]
 ) -> None:
     for part in clause.named_children:
-        if part.type == cs.TS_IDENTIFIER and (local := _node_text(part)):
+        if part.type == cs.TS_IDENTIFIER and (local := jt.node_text(part)):
             found.append((local, cs.JS_DEFAULT_EXPORT_NAME, target_path))
         elif part.type == cs.TS_NAMED_IMPORTS:
-            for spec_node in part.named_children:
-                orig = _node_text(spec_node.child_by_field_name(cs.FIELD_NAME))
-                alias = _node_text(spec_node.child_by_field_name(cs.FIELD_ALIAS))
-                if orig:
-                    found.append((alias or orig, orig, target_path))
+            found.extend(
+                (bound, orig, target_path)
+                for orig, bound in jt.clause_specifier_pairs(part)
+            )
 
 
 def _collect_js_local_imports(
@@ -3109,7 +2816,7 @@ def _collect_js_local_imports(
     if target is not None:
         target_path = target[1]
     else:
-        spec = _node_text(stmt.child_by_field_name(cs.FIELD_SOURCE)).strip("\"'`")
+        spec = jt.source_specifier(stmt)
         if not spec:
             return []
         target_path = f"{_EXT_ORIGIN_PREFIX}{spec}"
@@ -3128,30 +2835,12 @@ class _JsExportDraft(NamedTuple):
     external_reexports: list[tuple[str, str, str]]
 
 
-_JS_NAMED_DEFAULT_DECL_TYPES = frozenset(
-    {
-        cs.TS_FUNCTION_DECLARATION,
-        "generator_function_declaration",
-        cs.TS_CLASS_DECLARATION,
-        cs.TS_ABSTRACT_CLASS_DECLARATION,
-    }
-)
-
-
-def _js_default_decl_local_name(stmt: Node) -> str | None:
-    decl = stmt.child_by_field_name(cs.FIELD_DECLARATION)
-    if decl is None or decl.type not in _JS_NAMED_DEFAULT_DECL_TYPES:
-        return None
-    name = _node_text(decl.child_by_field_name(cs.FIELD_NAME))
-    return name or None
-
-
 def _record_js_export_decl(stmt: Node, draft: _JsExportDraft) -> str | None:
-    if any(c.type == cs.JS_DEFAULT_EXPORT_NAME for c in stmt.children):
+    if jt.is_default_export(stmt):
         draft.names.add(cs.JS_DEFAULT_EXPORT_NAME)
-        return _js_default_decl_local_name(stmt)
+        return jt.js_default_decl_local_name(stmt)
     if decl := stmt.child_by_field_name(cs.FIELD_DECLARATION):
-        draft.names.update(_js_decl_names(decl))
+        draft.names.update(jt.js_decl_names(decl))
     return None
 
 
@@ -3163,7 +2852,7 @@ def _parse_js_direct_exports(
 ) -> _JsDirectExports:
     from .parsers.js_ts.commonjs_exports import is_commonjs_module
 
-    root = _js_parse(text, language)
+    root = jt.parse_js_ts(text, language)
     if root is None or is_commonjs_module(root):
         return _JsDirectExports(frozenset(), True, (), opaque=True)
     draft = _JsExportDraft(set(), [], [], [], [])
@@ -3208,9 +2897,7 @@ def _collect_js_namespace_export_clause(
     draft: _JsExportDraft,
 ) -> bool:
     dynamic = False
-    for sub in child.named_children:
-        if sub.type != cs.TS_IDENTIFIER or not (exported := _node_text(sub)):
-            continue
+    for exported in jt.namespace_identifier_names(child):
         if reexport_target is not None:
             draft.namespace_exports.append((exported, reexport_target[1]))
         elif ext_spec:
@@ -3234,16 +2921,22 @@ def _collect_js_export_clause(
     draft: _JsExportDraft,
 ) -> bool:
     if reexport_target is not None:
-        _collect_js_named_reexports(child, reexport_target[1], draft.named_reexports)
+        draft.named_reexports.extend(
+            (bound, orig, reexport_target[1])
+            for orig, bound in jt.clause_specifier_pairs(child)
+        )
         return False
     if has_source and ext_spec:
-        _collect_js_external_reexport_names(
-            child, f"{_EXT_ORIGIN_PREFIX}{ext_spec}", draft.external_reexports
+        origin = f"{_EXT_ORIGIN_PREFIX}{ext_spec}"
+        draft.external_reexports.extend(
+            (bound, orig, origin) for orig, bound in jt.clause_specifier_pairs(child)
         )
         return False
     if has_source:
         return True
-    _collect_js_local_export_specifiers(child, draft.local_exports)
+    draft.local_exports.extend(
+        (bound, orig) for orig, bound in jt.clause_specifier_pairs(child)
+    )
     return False
 
 
@@ -3254,9 +2947,8 @@ def _collect_js_direct_clauses(
     reexports: Mapping[tuple[int | None, int | None], tuple[str, str]],
     draft: _JsExportDraft,
 ) -> tuple[bool, tuple[str, str] | None]:
-    source = stmt.child_by_field_name(cs.FIELD_SOURCE)
-    has_source = source is not None
-    ext_spec = _node_text(source).strip("\"'`") if has_source else ""
+    has_source = stmt.child_by_field_name(cs.FIELD_SOURCE) is not None
+    ext_spec = jt.source_specifier(stmt) if has_source else ""
     reexport_target = (
         _resolve_js_star_target(ctx, path, stmt, reexports) if has_source else None
     )
@@ -3270,46 +2962,10 @@ def _collect_js_direct_clauses(
             clause_dynamic = clause_dynamic or _collect_js_namespace_export_clause(
                 child, reexport_target, ext_spec, draft
             )
-    if not _is_js_star_reexport(stmt):
+    if not jt.is_star_reexport(stmt):
         return clause_dynamic, None
     return (
         (True, None) if reexport_target is None else (clause_dynamic, reexport_target)
-    )
-
-
-def _collect_js_external_reexport_names(
-    clause: Node, ext_origin: str, out: list[tuple[str, str, str]]
-) -> None:
-    for spec in clause.named_children:
-        alias = _node_text(spec.child_by_field_name(cs.FIELD_ALIAS))
-        orig = _node_text(spec.child_by_field_name(cs.FIELD_NAME))
-        if orig:
-            out.append((alias or orig, orig, ext_origin))
-
-
-def _collect_js_named_reexports(
-    clause: Node, target_path: str, out: list[tuple[str, str, str]]
-) -> None:
-    for spec in clause.named_children:
-        alias = _node_text(spec.child_by_field_name(cs.FIELD_ALIAS))
-        orig = _node_text(spec.child_by_field_name(cs.FIELD_NAME))
-        if orig:
-            out.append((alias or orig, orig, target_path))
-
-
-def _collect_js_local_export_specifiers(
-    clause: Node, out: list[tuple[str, str]]
-) -> None:
-    for spec in clause.named_children:
-        alias = _node_text(spec.child_by_field_name(cs.FIELD_ALIAS))
-        orig = _node_text(spec.child_by_field_name(cs.FIELD_NAME))
-        if orig:
-            out.append((alias or orig, orig))
-
-
-def _is_js_star_reexport(stmt: Node) -> bool:
-    return any(c.type == "*" for c in stmt.children) and not any(
-        c.type == "namespace_export" for c in stmt.named_children
     )
 
 
@@ -3322,8 +2978,7 @@ def _resolve_js_star_target(
     target = reexports.get((stmt.start_point[0] + 1, stmt.start_point[1]))
     if target is not None and (ctx.repo_root is None or ctx.file_exists(target[1])):
         return target
-    source = stmt.child_by_field_name(cs.FIELD_SOURCE)
-    spec = _node_text(source).strip("\"'`")
+    spec = jt.source_specifier(stmt)
     if not spec:
         return None
     rel_path = ctx.resolve_js_import_path(path, spec)
@@ -3332,31 +2987,16 @@ def _resolve_js_star_target(
     return ctx.path_to_module.get(rel_path, ""), rel_path
 
 
-_JS_FUNCTION_TYPES = frozenset(
-    {
-        cs.TS_FUNCTION_DECLARATION,
-        "function_expression",
-        "arrow_function",
-        "method_definition",
-        "generator_function",
-        "generator_function_declaration",
-    }
-)
-_JS_CLASS_TYPES = frozenset(
-    {cs.TS_CLASS_DECLARATION, cs.TS_ABSTRACT_CLASS_DECLARATION, "class"}
-)
-
-
 def _js_scope_bindings(container: Node) -> set[str]:
     names: set[str] = set()
     for child in container.named_children:
         if child.type == cs.TS_EXPORT_STATEMENT:
             if decl := child.child_by_field_name(cs.FIELD_DECLARATION):
-                names.update(_js_decl_names(decl))
+                names.update(jt.js_decl_names(decl))
         elif child.type == cs.TS_IMPORT_STATEMENT:
-            names.update(_js_import_local_names(child))
+            names.update(jt.import_clause_local_names(child))
         else:
-            names.update(_js_decl_names(child))
+            names.update(jt.js_decl_names(child))
     return names
 
 
@@ -3366,15 +3006,15 @@ def _js_hoisted_var_names(container: Node) -> set[str]:
     stack: list[Node] = list(container.named_children)
     while stack:
         node = stack.pop()
-        if node.type in _JS_FUNCTION_TYPES or node.type in _JS_CLASS_TYPES:
+        if node.type in jt.JS_FUNCTION_TYPES or node.type in jt.JS_CLASS_TYPES:
             continue
-        if node.type == "variable_declaration":
-            names.update(_js_decl_names(node))
+        if node.type == cs.TS_VARIABLE_DECLARATION:
+            names.update(jt.js_decl_names(node))
             continue
         if node.type == "for_in_statement" and any(
             c.type == "var" for c in node.children
         ):
-            names.update(_js_pattern_names(node.child_by_field_name(cs.FIELD_LEFT)))
+            names.update(jt.js_pattern_names(node.child_by_field_name(cs.FIELD_LEFT)))
         stack.extend(node.named_children)
     return names
 
@@ -3384,14 +3024,14 @@ def _js_scope_has_direct_eval(container: Node) -> bool:
     stack: list[Node] = list(container.named_children)
     while stack:
         node = stack.pop()
-        if node.type in _JS_FUNCTION_TYPES:
+        if node.type in jt.JS_FUNCTION_TYPES:
             continue
         if node.type == cs.TS_CALL_EXPRESSION:
             func = node.child_by_field_name(cs.FIELD_FUNCTION)
             if (
                 func is not None
                 and func.type == cs.TS_IDENTIFIER
-                and _node_text(func) == "eval"
+                and jt.node_text(func) == "eval"
             ):
                 return True
         stack.extend(node.named_children)
@@ -3399,8 +3039,8 @@ def _js_scope_has_direct_eval(container: Node) -> bool:
 
 
 def _js_function_own_name(func_node: Node) -> str:
-    if func_node.type in ("function_expression", "generator_function"):
-        return _node_text(func_node.child_by_field_name(cs.FIELD_NAME))
+    if func_node.type in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
+        return jt.field_text(func_node, cs.FIELD_NAME)
     return ""
 
 
@@ -3412,19 +3052,13 @@ def _js_param_nodes(func_node: Node) -> list[Node]:
     return [single] if single is not None else []
 
 
-def _js_namespace_part_names(part: Node) -> Iterator[str]:
-    for sub in part.named_children:
-        if sub.type == cs.TS_IDENTIFIER and (alias := _node_text(sub)):
-            yield alias
-
-
 def _js_namespace_import_names(stmt: Node) -> Iterator[str]:
     for child in stmt.named_children:
         if child.type != cs.TS_IMPORT_CLAUSE:
             continue
         for part in child.named_children:
-            if part.type == "namespace_import":
-                yield from _js_namespace_part_names(part)
+            if part.type == cs.TS_NAMESPACE_IMPORT:
+                yield from jt.namespace_identifier_names(part)
 
 
 def _js_ast_namespace_aliases(
@@ -3442,8 +3076,7 @@ def _js_ast_namespace_aliases(
     for stmt in root.named_children:
         if stmt.type != cs.TS_IMPORT_STATEMENT:
             continue
-        source = stmt.child_by_field_name(cs.FIELD_SOURCE)
-        spec = _node_text(source).strip("\"'`")
+        spec = jt.source_specifier(stmt)
         if not spec:
             continue
         rel_path = ctx.resolve_js_import_path(path, spec)
@@ -3466,7 +3099,7 @@ def _js_missing_resolved_specifiers(
     if surface.dynamic:
         return []
     found: list[_ScopedRef] = []
-    for name, node in _js_imported_specifier_names(stmt):
+    for name, node in jt.imported_specifier_nodes(stmt):
         if name not in surface.names:
             found.append(
                 _ScopedRef(
@@ -3520,10 +3153,9 @@ def _js_unresolved_relative_imports(
     for stmt in root.named_children:
         if stmt.type not in (cs.TS_IMPORT_STATEMENT, cs.TS_EXPORT_STATEMENT):
             continue
-        source = stmt.child_by_field_name(cs.FIELD_SOURCE)
-        if source is None:
+        if stmt.child_by_field_name(cs.FIELD_SOURCE) is None:
             continue
-        spec = _node_text(source).strip("\"'`")
+        spec = jt.source_specifier(stmt)
         if (
             not spec
             or (stmt.start_point[0] + 1, stmt.start_point[1]) in resolved_positions
@@ -3534,7 +3166,7 @@ def _js_unresolved_relative_imports(
 
 
 def _js_missing_module_refs(stmt: Node, path: str, spec: str) -> list[_ScopedRef]:
-    names = list(_js_imported_specifier_names(stmt))
+    names = list(jt.imported_specifier_nodes(stmt))
     if not names:
         return [
             _ScopedRef(
@@ -3569,23 +3201,6 @@ def _js_missing_module_refs(stmt: Node, path: str, spec: str) -> list[_ScopedRef
     ]
 
 
-def _js_specifier_nodes(container: Node) -> Iterator[tuple[str, Node]]:
-    for spec in container.named_children:
-        name_node = spec.child_by_field_name(cs.FIELD_NAME)
-        if name_node is not None and (name := _node_text(name_node)):
-            yield name, name_node
-
-
-def _js_imported_specifier_names(stmt: Node) -> Iterator[tuple[str, Node]]:
-    for child in stmt.named_children:
-        if child.type == cs.TS_IMPORT_CLAUSE:
-            for part in child.named_children:
-                if part.type == cs.TS_NAMED_IMPORTS:
-                    yield from _js_specifier_nodes(part)
-        elif child.type == cs.TS_EXPORT_CLAUSE:
-            yield from _js_specifier_nodes(child)
-
-
 class _JsFileWalker:
     """Walks one JS/TS tree-sitter AST checking module-attribute and bare calls."""
 
@@ -3612,7 +3227,7 @@ class _JsFileWalker:
     ) -> None:
         if node.type == "with_statement":
             dynamic = True
-        elif node.type in _JS_FUNCTION_TYPES:
+        elif node.type in jt.JS_FUNCTION_TYPES:
             self._walk_function(node, visible, local_shadow, dynamic, scope)
             return
         elif node.type == "statement_block":
@@ -3620,7 +3235,7 @@ class _JsFileWalker:
             visible = visible | added
             local_shadow = local_shadow | added
         elif node.type == "catch_clause":
-            added = set(_js_pattern_names(node.child_by_field_name("parameter")))
+            added = set(jt.js_pattern_names(node.child_by_field_name("parameter")))
             visible = visible | added
             local_shadow = local_shadow | added
         elif node.type in ("for_statement", "for_in_statement"):
@@ -3640,7 +3255,7 @@ class _JsFileWalker:
         dynamic: bool,
         scope: str,
     ) -> None:
-        fn_label = _node_text(node.child_by_field_name(cs.FIELD_NAME))
+        fn_label = jt.field_text(node, cs.FIELD_NAME)
         child_scope = (
             f"{scope}.{fn_label}" if (scope and fn_label) else (fn_label or scope)
         )
@@ -3660,7 +3275,7 @@ class _JsFileWalker:
                 fn_dynamic,
                 child_scope,
             )
-            seen_params.update(_js_pattern_names(param))
+            seen_params.update(jt.js_pattern_names(param))
         if body is None:
             return
         body_names = _js_scope_bindings(body) | _js_hoisted_var_names(body)
@@ -3684,10 +3299,10 @@ class _JsFileWalker:
     def _for_bindings(node: Node) -> set[str]:
         names: set[str] = set()
         if init := node.child_by_field_name("initializer"):
-            names.update(_js_decl_names(init))
+            names.update(jt.js_decl_names(init))
         if left := node.child_by_field_name(cs.FIELD_LEFT):
-            names.update(_js_pattern_names(left))
-            names.update(_js_decl_names(left))
+            names.update(jt.js_pattern_names(left))
+            names.update(jt.js_decl_names(left))
         return names
 
     def _check_call(
@@ -3702,7 +3317,7 @@ class _JsFileWalker:
         if func is None:
             return
         if func.type == cs.TS_IDENTIFIER:
-            name = _node_text(func)
+            name = jt.node_text(func)
             if (
                 name
                 and name != "eval"
@@ -3739,8 +3354,8 @@ class _JsFileWalker:
         prop = func.child_by_field_name("property")
         if obj is None or prop is None or obj.type != cs.TS_IDENTIFIER:
             return
-        alias = _node_text(obj)
-        attr = _node_text(prop)
+        alias = jt.node_text(obj)
+        attr = jt.node_text(prop)
         if (
             not alias
             or not attr
@@ -3772,7 +3387,7 @@ class _JsFileWalker:
 def _analyze_js_ts_source(
     path: str, text: str, language: cs.SupportedLanguage, ctx: _AnalyzerContext
 ) -> list[_ScopedRef]:
-    root = _js_parse(text, language)
+    root = jt.parse_js_ts(text, language)
     if root is None:
         return []
     ns_aliases = _js_ast_namespace_aliases(root, path, ctx)
@@ -3986,35 +3601,13 @@ def _extract_py_base_imports(
     return found
 
 
-def _js_clause_specifier_names(clause: Node) -> list[str]:
-    return [
-        orig
-        for spec in clause.named_children
-        if (orig := _node_text(spec.child_by_field_name(cs.FIELD_NAME)))
-    ]
-
-
-def _js_stmt_imported_names(stmt: Node) -> list[str]:
-    names: list[str] = []
-    for child in stmt.named_children:
-        if child.type == cs.TS_IMPORT_CLAUSE:
-            for part in child.named_children:
-                if part.type == cs.TS_IDENTIFIER:
-                    names.append(cs.JS_DEFAULT_EXPORT_NAME)
-                elif part.type == cs.TS_NAMED_IMPORTS:
-                    names.extend(_js_clause_specifier_names(part))
-        elif child.type == cs.TS_EXPORT_CLAUSE:
-            names.extend(_js_clause_specifier_names(child))
-    return names
-
-
 def _extract_js_base_imports(
     path: str,
     old_text: str,
     language: cs.SupportedLanguage,
     before_ctx: _AnalyzerContext,
 ) -> list[_BaseImport]:
-    root = _js_parse(old_text, language)
+    root = jt.parse_js_ts(old_text, language)
     if root is None:
         return []
     importer_qn = before_ctx.path_to_module.get(path, "")
@@ -4027,14 +3620,13 @@ def _extract_js_base_imports(
     for stmt in root.named_children:
         if stmt.type not in (cs.TS_IMPORT_STATEMENT, cs.TS_EXPORT_STATEMENT):
             continue
-        source = stmt.child_by_field_name(cs.FIELD_SOURCE)
-        if source is None:
+        if stmt.child_by_field_name(cs.FIELD_SOURCE) is None:
             continue
-        spec = _node_text(source).strip("\"'`")
+        spec = jt.source_specifier(stmt)
         line = stmt.start_point[0] + 1
         col = stmt.start_point[1]
         rel_target = before_ctx.resolve_js_import_path(path, spec)
-        for imported_name in _js_stmt_imported_names(stmt):
+        for imported_name in jt.statement_imported_names(stmt):
             if rel_target is not None:
                 mod_qn = before_ctx.path_to_module.get(rel_target, "")
                 mod_path = rel_target
@@ -4343,37 +3935,21 @@ def _missing_import_refs(
     )
 
 
-_JS_TOP_LEVEL_NODE_TYPES = frozenset(
-    {
-        "function_declaration",
-        "generator_function_declaration",
-        "class_declaration",
-        "abstract_class_declaration",
-        "interface_declaration",
-        "type_alias_declaration",
-        "enum_declaration",
-    }
-)
-
-
 def _js_defines_top_level_node(
     text: str, language: cs.SupportedLanguage, name: str
 ) -> bool:
-    parsers, _queries = load_parsers()
-    parser = parsers.get(language)
-    if parser is None:
+    root = jt.parse_js_ts(text, language, allow_errors=True)
+    if root is None:
         return False
-    root = parser.parse(text.encode(cs.ENCODING_UTF8)).root_node
     for child in root.named_children:
         target = (
-            child.child_by_field_name("declaration")
-            if child.type == "export_statement"
+            child.child_by_field_name(cs.FIELD_DECLARATION)
+            if child.type == cs.TS_EXPORT_STATEMENT
             else child
         )
-        if target is None or target.type not in _JS_TOP_LEVEL_NODE_TYPES:
+        if target is None or target.type not in jt.JS_TOP_LEVEL_NODE_TYPES:
             continue
-        ident = target.child_by_field_name(cs.FIELD_NAME)
-        if ident is not None and _node_text(ident) == name:
+        if jt.field_text(target, cs.FIELD_NAME) == name:
             return True
     return False
 

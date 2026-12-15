@@ -14,7 +14,8 @@ from ...types_defs import (
     CSharpGenericShape,
     PropertyDict,
 )
-from ..utils import safe_decode_text
+from ..param_slots import csharp_param_slots
+from ..utils import safe_decode_text, strip_angle_type_arguments
 
 
 def _first_attribute_list(node: Node) -> Node | None:
@@ -58,16 +59,7 @@ def _normalize_type_name(text: str) -> str:
     # binds), and whitespace, so a parameter signature is stable and matches
     # the registered, generic-free type names. Array brackets are kept (they
     # distinguish overloads).
-    normalized: list[str] = []
-    generic_depth = 0
-    for char in text:
-        if char == cs.CHAR_ANGLE_OPEN:
-            generic_depth += 1
-        elif char == cs.CHAR_ANGLE_CLOSE and generic_depth:
-            generic_depth -= 1
-        elif generic_depth == 0:
-            normalized.append(char)
-    return "".join(normalized).strip().rstrip(cs.CHAR_QUESTION_MARK)
+    return strip_angle_type_arguments(text).strip().rstrip(cs.CHAR_QUESTION_MARK)
 
 
 def strip_generic_arguments(text: str) -> str:
@@ -76,16 +68,7 @@ def strip_generic_arguments(text: str) -> str:
     `Lib.Util<int>.Helper<T>` -> `Lib.Util.Helper`: unlike a cut at the
     first `<`, a generic NON-LEAF segment keeps the segments after it.
     """
-    out: list[str] = []
-    depth = 0
-    for ch in text:
-        if ch == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif ch == cs.CHAR_ANGLE_CLOSE:
-            depth = max(depth - 1, 0)
-        elif depth == 0:
-            out.append(ch)
-    return "".join(out).replace(" ", "")
+    return strip_angle_type_arguments(text).replace(" ", "")
 
 
 def leaf_type_segment(text: str) -> str:
@@ -316,24 +299,19 @@ def _drops_signature_space(out: list[str], following: str, depth: int) -> bool:
 
 def extract_parameter_type_names(method_node: Node) -> list[str]:
     # The declared type of each parameter, in order, for the method-qn
-    # signature that keeps C# overloads distinct. A `params object[]` tail is
-    # not wrapped in a `parameter` node (grammar quirk); its `array_type`
-    # sits directly under the parameter_list, so capture that too.
-    param_list = method_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if param_list is None:
+    # signature that keeps C# overloads distinct.
+    slots = csharp_param_slots(method_node)
+    if not slots:
         return []
     lifts = lifts_in_scope(method_node)
-    types: list[str] = []
-    for child in param_list.children:
-        type_node: Node | None = None
-        if child.type == cs.TS_CSHARP_PARAMETER:
-            type_node = child.child_by_field_name(cs.FIELD_TYPE)
-        elif child.type == cs.TS_CSHARP_ARRAY_TYPE:
-            type_node = child
-        if type_node is not None and type_node.text:
-            if name := safe_decode_text(type_node):
-                types.append(signature_type_name(name, lifts))
-    return types
+    return [
+        signature_type_name(name, lifts)
+        for slot in slots
+        if not slot.is_unreadable
+        and slot.type_node is not None
+        and slot.type_node.text
+        and (name := safe_decode_text(slot.type_node))
+    ]
 
 
 def nullable_lifts(

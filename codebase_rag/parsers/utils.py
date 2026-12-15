@@ -30,6 +30,7 @@ from ..types_defs import (
 )
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
 from . import native_trees
+from . import param_slots as ps
 from .anchor_hash import anchor_hash_props
 from .ast_fingerprint import fingerprint_props
 from .endpoints import emit_endpoints, queue_endpoints
@@ -673,6 +674,26 @@ def unparenthesized(node: Node | None) -> Node | None:
     return node
 
 
+def strip_angle_type_arguments(text: str, *, strip_whitespace: bool = False) -> str:
+    """Drop every balanced `<...>` generic-argument span from `text`.
+
+    `Outer<int>.Inner<Map<K, V>>` -> `Outer.Inner`: unlike cutting at the
+    first `<`, segments after a generic outer stay intact. When
+    `strip_whitespace` is True, whitespace outside angle brackets is dropped
+    as well.
+    """
+    kept: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == cs.CHAR_ANGLE_OPEN:
+            depth += 1
+        elif ch == cs.CHAR_ANGLE_CLOSE:
+            depth = max(depth - 1, 0)
+        elif depth == 0 and (not strip_whitespace or not ch.isspace()):
+            kept.append(ch)
+    return "".join(kept)
+
+
 def _decorator_tail_names(decorators: list[str]) -> set[str]:
     return {
         decorator.lstrip("@#[]() ")
@@ -797,16 +818,6 @@ _CPP_PARAMETER_DECLARATIONS = frozenset(
     }
 )
 
-# Rust parameter patterns that wrap the bound identifier (`&c`, `&mut a`, `ref b`,
-# `mut b`); unwrap past them (and any mutable_specifier) to the name.
-_RUST_REF_PATTERNS = frozenset(
-    {
-        cs.TS_RS_REFERENCE_PATTERN,
-        cs.TS_RS_REF_PATTERN,
-        cs.TS_RS_MUT_PATTERN,
-    }
-)
-
 
 def _invoked_parameter_names(
     body_node: Node,
@@ -836,33 +847,19 @@ def _cpp_scope_bound_names(scope_node: Node) -> set[str]:
 def cpp_declarator_name(declarator: Node | None) -> str | None:
     # Unwrap pointer/reference/parenthesized/function declarators down to the
     # bound identifier (`int (*cb)()` -> cb, `T& x` -> x, `Fn cb` -> cb).
-    current = declarator
-    while current is not None:
-        if current.type in (
-            cs.CppNodeType.IDENTIFIER,
-            cs.CppNodeType.FIELD_IDENTIFIER,
-        ):
-            return safe_decode_text(current)
-        if (inner := current.child_by_field_name(cs.FIELD_DECLARATOR)) is not None:
-            current = inner
-            continue
-        current = next(
-            (
-                child
-                for child in current.children
-                if child.is_named and cs.CPP_DECLARATOR_SUFFIX in child.type
-            ),
-            None,
-        )
-    return None
+    name_node = ps.c_family_declarator_name_node(
+        declarator, include_bare_ident_child=False
+    )
+    return safe_decode_text(name_node) if name_node is not None else None
 
 
 def cpp_parameter_names(func_node: Node) -> list[str]:
     # Ordered parameter names from the function declarator's parameter_list,
     # unwrapping each parameter's declarator to its bound identifier.
-    declarator = func_node.child_by_field_name(cs.FIELD_DECLARATOR)
-    func_declarator = _find_descendant(declarator, cs.CppNodeType.FUNCTION_DECLARATOR)
-    return _cpp_declarator_param_names(func_declarator)
+    params = ps.c_family_parameter_list(
+        func_node, unwrap_template=False, allow_abstract=False
+    )
+    return _cpp_param_list_names(params)
 
 
 def _cpp_declarator_param_names(declarator: Node | None) -> list[str]:
@@ -870,7 +867,10 @@ def _cpp_declarator_param_names(declarator: Node | None) -> list[str]:
     # `parameters` list, unwrapping each parameter's declarator to its identifier.
     if declarator is None:
         return []
-    params = declarator.child_by_field_name(cs.KEY_PARAMETERS)
+    return _cpp_param_list_names(declarator.child_by_field_name(cs.KEY_PARAMETERS))
+
+
+def _cpp_param_list_names(params: Node | None) -> list[str]:
     if params is None:
         return []
     names: list[str] = []
@@ -881,18 +881,6 @@ def _cpp_declarator_param_names(declarator: Node | None) -> list[str]:
         if (name := cpp_declarator_name(param_declarator)) is not None:
             names.append(name)
     return names
-
-
-def _find_descendant(node: Node | None, node_type: str) -> Node | None:
-    if node is None:
-        return None
-    stack: list[Node] = [node]
-    while stack:
-        current = stack.pop()
-        if current.type == node_type:
-            return current
-        stack.extend(current.children)
-    return None
 
 
 def _js_ts_scope_bound_names(scope_node: Node) -> set[str]:
@@ -1334,333 +1322,146 @@ def go_parameter_names(func_node: Node) -> list[str]:
 # argument at or after it to that parameter. Keeping indices aligned is what
 # prevents arg:<index> from binding to the wrong parameter (false source-to-sink
 # edges), the failure the compacting helpers would cause here.
-def go_positional_parameter_slots(
-    func_node: Node,
+def _slots_to_names(
+    slots: Sequence[ps.ParamSlot] | None,
+    *,
+    skip_receivers: bool = True,
+    track_variadic: bool = True,
+    include_unreadable: bool = False,
 ) -> tuple[list[str | None], int | None]:
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
+    if slots is None:
         return [], None
     names: list[str | None] = []
     variadic_index: int | None = None
-    for declaration in params.named_children:
-        if declaration.type == cs.TS_GO_PARAMETER_DECLARATION:
-            names.extend(_go_declaration_slots(declaration))
-        elif declaration.type == cs.TS_GO_VARIADIC_PARAMETER_DECLARATION:
-            if variadic_index is None:
-                variadic_index = len(names)
-            names.append(_go_variadic_slot_name(declaration))
+    for slot in slots:
+        if (not include_unreadable and slot.is_unreadable) or (
+            skip_receivers and slot.is_receiver
+        ):
+            continue
+        if track_variadic and slot.is_variadic and variadic_index is None:
+            variadic_index = len(names)
+        names.append(
+            safe_decode_text(slot.name_node) if slot.name_node is not None else None
+        )
     return names, variadic_index
 
 
-def _go_declaration_slots(declaration: Node) -> list[str | None]:
-    # Go groups names sharing a type (`a, b int`) into one declaration
-    # with several identifiers; each identifier is its own slot. A
-    # type-only declaration (`func f(int)`) has no identifier child and
-    # is a single unnamed slot.
-    idents = [
-        safe_decode_text(child)
-        for child in declaration.children
-        if child.type == cs.TS_IDENTIFIER
-    ]
-    if idents:
-        return idents
-    return [None]
-
-
-def _go_variadic_slot_name(declaration: Node) -> str | None:
-    ident = next(
-        (c for c in declaration.children if c.type == cs.TS_IDENTIFIER),
-        None,
-    )
-    return safe_decode_text(ident) if ident is not None else None
-
-
-def _js_ts_parameter_slot(child: Node) -> tuple[str | None, bool] | None:
-    # A single formal parameter -> (name_or_None, is_variadic), or None when the
-    # node occupies NO runtime positional slot (a TypeScript `this` parameter).
-    # A TS typed parameter (required_parameter / optional_parameter) wraps the
-    # real pattern -- an identifier, a `this`, a rest_pattern, or a destructuring
-    # pattern -- so it is unwrapped recursively; that is what makes a typed rest
-    # (`...args: string[]`) mark variadic and a typed `this` drop its slot.
-    node_type = child.type
-    if node_type == cs.TS_THIS_PARAMETER:
-        return None
-    if node_type == cs.TS_IDENTIFIER:
-        return safe_decode_text(child), False
-    if node_type in cs.JS_TS_TYPED_PARAMETER_TYPES:
-        pattern = child.child_by_field_name(cs.TS_FIELD_PATTERN)
-        if pattern is None:
-            return None, False
-        return _js_ts_parameter_slot(pattern)
-    if node_type == cs.TS_ASSIGNMENT_PATTERN:
-        return _js_ts_assignment_slot_name(child), False
-    if node_type == cs.TS_REST_PATTERN:
-        return _js_ts_rest_slot_name(child), True
-    return None, False
-
-
-def _js_ts_assignment_slot_name(child: Node) -> str | None:
-    left = child.child_by_field_name(cs.TS_FIELD_LEFT)
-    if left is not None and left.type == cs.TS_IDENTIFIER:
-        return safe_decode_text(left)
-    return None
-
-
-def _js_ts_rest_slot_name(child: Node) -> str | None:
-    ident = next((c for c in child.named_children if c.type == cs.TS_IDENTIFIER), None)
-    return safe_decode_text(ident) if ident is not None else None
+def go_positional_parameter_slots(
+    func_node: Node,
+) -> tuple[list[str | None], int | None]:
+    return _slots_to_names(ps.go_param_slots(func_node))
 
 
 def js_ts_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
+    return _slots_to_names(
+        ps.js_ts_param_slots(func_node, include_comments=True),
+        include_unreadable=True,
+    )
+
+
+def _c_family_positional_parameter_slots(
+    func_node: Node, *, track_variadic: bool
+) -> tuple[list[str | None], int | None]:
+    slots = ps.c_cpp_param_slots(
+        func_node,
+        unwrap_template=False,
+        allow_abstract=False,
+        include_bare_ident_child=False,
+    )
+    if slots is None:
+        return [], None
     names: list[str | None] = []
     variadic_index: int | None = None
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is not None:
-        for child in params.named_children:
-            slot = _js_ts_parameter_slot(child)
-            if slot is None:
-                # A TypeScript `this` parameter is not a runtime argument, so it
-                # takes no slot and must not shift the parameters after it.
+    for slot in slots:
+        if slot.raw_node.type == cs.CppNodeType.VARIADIC_PARAMETER:
+            if not track_variadic:
                 continue
-            name, is_variadic = slot
-            if is_variadic and variadic_index is None:
+            if variadic_index is None:
                 variadic_index = len(names)
-            names.append(name)
-        return names, variadic_index
-    single = func_node.child_by_field_name(cs.TS_FIELD_PARAMETER)
-    if single is not None and single.type == cs.TS_IDENTIFIER:
-        names.append(safe_decode_text(single))
+            names.append(None)
+            continue
+        if slot.raw_node.type not in _CPP_PARAMETER_DECLARATIONS:
+            continue
+        names.append(
+            safe_decode_text(slot.name_node) if slot.name_node is not None else None
+        )
     return names, variadic_index
 
 
 def cpp_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    declarator = func_node.child_by_field_name(cs.FIELD_DECLARATOR)
-    func_declarator = _find_descendant(declarator, cs.CppNodeType.FUNCTION_DECLARATOR)
-    if func_declarator is None:
-        return [], None
-    params = func_declarator.child_by_field_name(cs.KEY_PARAMETERS)
-    if params is None:
-        return [], None
-    names: list[str | None] = []
-    for declaration in params.named_children:
-        if declaration.type not in _CPP_PARAMETER_DECLARATIONS:
-            continue
-        param_declarator = declaration.child_by_field_name(cs.FIELD_DECLARATOR)
-        names.append(cpp_declarator_name(param_declarator))
-    return names, None
+    return _c_family_positional_parameter_slots(func_node, track_variadic=False)
 
 
 def java_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # Java `formal_parameters` -> `formal_parameter` (name field) plus a trailing
-    # `spread_parameter` for varargs (`String... xs`), whose name lives in a nested
-    # variable_declarator rather than a `name` field. A `receiver_parameter`
-    # (`A this`) occupies no runtime slot and is dropped by handling only the two
-    # real shapes.
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return [], None
-    names: list[str | None] = []
-    variadic_index: int | None = None
-    for param in params.named_children:
-        if param.type == cs.TS_FORMAL_PARAMETER:
-            name = param.child_by_field_name(cs.FIELD_NAME)
-            names.append(safe_decode_text(name) if name is not None else None)
-        elif param.type == cs.TS_SPREAD_PARAMETER:
-            if variadic_index is None:
-                variadic_index = len(names)
-            names.append(_java_spread_parameter_name(param))
-    return names, variadic_index
-
-
-def _java_spread_parameter_name(param: Node) -> str | None:
-    declarator = next(
-        (c for c in param.named_children if c.type == cs.TS_VARIABLE_DECLARATOR),
-        None,
-    )
-    name = (
-        declarator.child_by_field_name(cs.FIELD_NAME)
-        if declarator is not None
-        else None
-    )
-    return safe_decode_text(name) if name is not None else None
+    # Java `formal_parameters` -> `formal_parameter` plus a trailing
+    # `spread_parameter` (`String... xs`); `receiver_parameter` (`A this`)
+    # occupies no runtime slot.
+    return _slots_to_names(ps.java_param_slots(func_node))
 
 
 def csharp_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # C# `parameter_list` -> `parameter` (its `name` field survives this/ref/out
-    # modifiers). A `params T[] tail` is NOT wrapped in a `parameter`: the hidden
-    # _parameter_array rule inlines it as a bare `array_type` followed by a bare
-    # `identifier` sibling (grammar quirk, mirrored in csharp/utils). A bare
-    # array_type therefore opens the single trailing variadic slot and the next
-    # identifier carries its name; a normal `int[] arr` stays a `parameter`.
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return [], None
-    names: list[str | None] = []
-    variadic_index: int | None = None
-    pending_variadic = False
-    for param in params.named_children:
-        if param.type == cs.TS_CSHARP_PARAMETER:
-            name = param.child_by_field_name(cs.FIELD_NAME)
-            names.append(safe_decode_text(name) if name is not None else None)
-            pending_variadic = False
-        elif param.type == cs.TS_CSHARP_ARRAY_TYPE:
-            if variadic_index is None:
-                variadic_index = len(names)
-            names.append(None)
-            pending_variadic = True
-        elif param.type == cs.TS_IDENTIFIER and pending_variadic:
-            names[-1] = safe_decode_text(param)
-            pending_variadic = False
-    return names, variadic_index
-
-
-def _rust_parameter_name(pattern: Node | None) -> str | None:
-    # A Rust parameter's `pattern` is usually an identifier but may be wrapped in a
-    # reference/ref/mut pattern (`&c`, `&mut a`, `ref b`); unwrap past any
-    # mutable_specifier to the bound identifier. A destructuring pattern
-    # (tuple/struct/slice) or `_` binds no single positional name -> None slot.
-    if pattern is None:
-        return None
-    if pattern.type == cs.TS_IDENTIFIER:
-        return safe_decode_text(pattern)
-    if pattern.type in _RUST_REF_PATTERNS:
-        inner = next(
-            (c for c in pattern.named_children if c.type != cs.TS_RS_MUTABLE_SPECIFIER),
-            None,
-        )
-        return _rust_parameter_name(inner)
-    return None
+    # C# extension `this` parameter stays caller-supplied; `params T[] tail`
+    # is the trailing variadic slot.
+    return _slots_to_names(ps.csharp_param_slots(func_node), skip_receivers=False)
 
 
 def lua_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # Lua `parameters` holds bare `identifier` children plus a trailing `...`
-    # spelled `vararg_expression`, which takes the variadic slot and binds no
-    # name. A `function obj:method(a)` receiver is implicit (never a parameter
-    # node), and a `:` call passes it implicitly too, so the explicit arguments
-    # still line up with these slots and nothing has to be dropped.
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return [], None
-    names: list[str | None] = []
-    variadic_index: int | None = None
-    for param in params.named_children:
-        if param.type == cs.TS_LUA_VARARG_EXPRESSION:
-            if variadic_index is None:
-                variadic_index = len(names)
-            names.append(None)
-            continue
-        if param.type == cs.TS_LUA_IDENTIFIER:
-            names.append(safe_decode_text(param))
-    return names, variadic_index
+    return _slots_to_names(ps.lua_param_slots(func_node))
 
 
 def scala_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # Scala `parameters` -> `parameter` (name field). A repeated parameter
-    # (`xs: String*`) carries a `repeated_parameter_type` as its TYPE, which is
-    # the only marker distinguishing it from a normal one. Curried definitions
-    # (`def f(a: Int)(b: Int)`) have SEVERAL sibling `parameters` lists; the
-    # field yields the first, and only that one maps to arg:<index> at a call
-    # site, so the later lists are deliberately left alone.
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return [], None
-    names: list[str | None] = []
-    variadic_index: int | None = None
-    for param in params.named_children:
-        if param.type != cs.TS_SCALA_PARAMETER:
-            continue
-        type_node = param.child_by_field_name(cs.FIELD_TYPE)
-        if (
-            type_node is not None
-            and type_node.type == cs.TS_SCALA_REPEATED_PARAMETER_TYPE
-            and variadic_index is None
-        ):
-            variadic_index = len(names)
-        name = param.child_by_field_name(cs.FIELD_NAME)
-        names.append(safe_decode_text(name) if name is not None else None)
-    return names, variadic_index
+    # Curried definitions (`def f(a: Int)(b: Int)`) have several sibling
+    # `parameters` lists; only the first maps to arg:<index> at a call site.
+    return _slots_to_names(ps.scala_param_slots(func_node, all_lists=False))
 
 
 def rust_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # Rust `parameters` -> `parameter` (pattern field). A `self_parameter` is the
-    # receiver, occupies no positional slot, and is dropped (like a TS `this`).
-    # Normal Rust fns have no varargs, so variadic_index stays None (extern `...`
-    # is out of scope).
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
+    # A `self_parameter` is the receiver and takes no positional slot; normal
+    # Rust fns have no varargs so variadic_index stays None.
+    raw = ps.rust_param_slots(func_node)
+    if raw is None:
         return [], None
-    names: list[str | None] = []
-    for param in params.named_children:
-        if param.type == cs.TS_RS_SELF_PARAMETER:
-            continue
-        if param.type == cs.TS_RS_PARAMETER:
-            names.append(
-                _rust_parameter_name(param.child_by_field_name(cs.TS_FIELD_PATTERN))
-            )
-    return names, None
+    slots = [slot for slot in raw if slot.raw_node.type == cs.TS_RS_PARAMETER]
+    return _slots_to_names(slots, skip_receivers=False, track_variadic=False)
 
 
 def c_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # C shares C++'s declarator grammar, so the C++ helpers apply unchanged: descend
-    # declarator -> function_declarator -> parameters, unwrapping each
-    # parameter_declaration's declarator to its identifier (None for an abstract
-    # prototype declarator). Unlike C++, a trailing `...` is a well-formed
-    # `variadic_parameter`, recorded as the variadic slot (printf-style sinks).
-    declarator = func_node.child_by_field_name(cs.FIELD_DECLARATOR)
-    func_declarator = _find_descendant(declarator, cs.CppNodeType.FUNCTION_DECLARATOR)
-    if func_declarator is None:
-        return [], None
-    params = func_declarator.child_by_field_name(cs.KEY_PARAMETERS)
-    if params is None:
-        return [], None
-    names: list[str | None] = []
-    variadic_index: int | None = None
-    for declaration in params.named_children:
-        if declaration.type == cs.CppNodeType.VARIADIC_PARAMETER:
-            if variadic_index is None:
-                variadic_index = len(names)
-            names.append(None)
-            continue
-        if declaration.type not in _CPP_PARAMETER_DECLARATIONS:
-            continue
-        param_declarator = declaration.child_by_field_name(cs.FIELD_DECLARATOR)
-        names.append(cpp_declarator_name(param_declarator))
-    return names, variadic_index
+    # Unlike C++, a trailing `...` is a well-formed `variadic_parameter`,
+    # recorded as the variadic slot (printf-style sinks).
+    return _c_family_positional_parameter_slots(func_node, track_variadic=True)
 
 
 def php_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # PHP formal parameters: each `simple_parameter` binds a `name` field whose
-    # `variable_name` text carries the `$` prefix (`$m`), matching how the callee
-    # body references the parameter -- so a seeded parameter pseudo-origin and its
-    # in-body uses key identically. Variadic (`...$args`) and constructor
-    # property-promotion parameters are a follow-up (issue #1174).
-    params = func_node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
+    # PHP formal parameters: `simple_parameter` keeps the `$`-prefixed
+    # `variable_name` (`$m`) so it matches in-body references. Variadic and
+    # constructor property-promotion parameters map to None (issue #1174).
+    slots = ps.php_param_slots(func_node, include_comments=True)
+    if slots is None:
         return [], None
     names: list[str | None] = []
-    for param in params.named_children:
-        if param.type != cs.TS_PHP_SIMPLE_PARAMETER:
+    for slot in slots:
+        if slot.raw_node.type != cs.TS_PHP_SIMPLE_PARAMETER:
             names.append(None)
             continue
-        name_node = param.child_by_field_name(cs.TS_FIELD_NAME)
+        name_node = slot.pattern_node
         names.append(
             name_node.text.decode(cs.ENCODING_UTF8)
             if name_node is not None and name_node.text is not None
@@ -1672,42 +1473,17 @@ def php_positional_parameter_slots(
 def dart_positional_parameter_slots(
     func_node: Node,
 ) -> tuple[list[str | None], int | None]:
-    # Dart parameters live in a `formal_parameter_list` child of the signature (not
-    # a field); each `formal_parameter` binds a `name` identifier. Optional-positional
-    # `[a, b]` and named `{a, b}` params wrap their formal_parameters in an
-    # `optional_formal_parameters` node, which is flattened. Dart requires those to
-    # come LAST, so appending them keeps every positional index correct while still
-    # seeding named params for `kw:<name>` composition. No variadic slot (#1173).
-    params = next(
-        (
-            c
-            for c in func_node.named_children
-            if c.type == cs.TS_DART_FORMAL_PARAMETER_LIST
-        ),
-        None,
-    )
-    if params is None:
+    # Flattens optional-positional `[a, b]` and named `{a, b}` parameters,
+    # keeping only direct `name`-field identifiers. No variadic slot (#1173).
+    slots = ps.dart_param_slots(func_node)
+    if slots is None:
         return [], None
-    names: list[str | None] = []
-    for param in params.named_children:
-        if param.type == cs.TS_DART_FORMAL_PARAMETER:
-            names.append(_dart_parameter_name(param))
-        elif param.type == cs.TS_DART_OPTIONAL_FORMAL_PARAMETERS:
-            names.extend(
-                _dart_parameter_name(inner)
-                for inner in param.named_children
-                if inner.type == cs.TS_DART_FORMAL_PARAMETER
-            )
-    return names, None
-
-
-def _dart_parameter_name(param: Node) -> str | None:
-    name_node = param.child_by_field_name(cs.TS_FIELD_NAME)
-    return (
-        name_node.text.decode(cs.ENCODING_UTF8)
-        if name_node is not None and name_node.text is not None
+    return [
+        slot.pattern_node.text.decode(cs.ENCODING_UTF8)
+        if slot.pattern_node is not None and slot.pattern_node.text is not None
         else None
-    )
+        for slot in slots
+    ], None
 
 
 def _js_ts_field_member_name(

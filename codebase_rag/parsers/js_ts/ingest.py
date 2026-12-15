@@ -397,8 +397,8 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         lang_config,
     ) -> str:
         if lang_config:
-            method_qn = self._build_object_method_qualified_name(
-                method_name_node, method_func_node, module_qn, method_name, lang_config
+            method_qn = self._build_object_member_qualified_name(
+                method_name_node, module_qn, method_name, lang_config
             )
             if method_qn is not None:
                 return method_qn
@@ -577,18 +577,18 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         lang_config,
     ) -> str:
         if lang_config:
-            function_qn = self._build_object_arrow_qualified_name(
+            function_qn = self._build_object_member_qualified_name(
                 method_name_node, module_qn, function_name, lang_config
             )
             if function_qn is not None:
                 return function_qn
         return f"{module_qn}{cs.SEPARATOR_DOT}{function_name}"
 
-    def _build_object_arrow_qualified_name(
+    def _build_object_member_qualified_name(
         self,
         method_name_node: ASTNode,
         module_qn: str,
-        function_name: str,
+        member_name: str,
         lang_config: LanguageSpec,
     ) -> str | None:
         skip_types = (
@@ -601,7 +601,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         path_parts = self._js_collect_ancestor_path_parts(
             method_name_node.parent, lang_config, skip_types
         )
-        return self._js_format_qualified_name(module_qn, path_parts, function_name)
+        return self._js_format_qualified_name(module_qn, path_parts, member_name)
 
     def _process_member_expr_functions(
         self,
@@ -759,26 +759,6 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
                     return str(safe_decode_text(left_child))
             current = current.parent
         return None
-
-    def _build_object_method_qualified_name(
-        self,
-        method_name_node: ASTNode,
-        _method_func_node: ASTNode,
-        module_qn: str,
-        method_name: str,
-        lang_config: LanguageSpec,
-    ) -> str | None:
-        skip_types = (
-            cs.TS_OBJECT,
-            cs.TS_VARIABLE_DECLARATOR,
-            cs.TS_LEXICAL_DECLARATION,
-            cs.TS_ASSIGNMENT_EXPRESSION,
-            cs.TS_PAIR,
-        )
-        path_parts = self._js_collect_ancestor_path_parts(
-            method_name_node.parent, lang_config, skip_types
-        )
-        return self._js_format_qualified_name(module_qn, path_parts, method_name)
 
     def _build_assignment_arrow_function_qualified_name(
         self,

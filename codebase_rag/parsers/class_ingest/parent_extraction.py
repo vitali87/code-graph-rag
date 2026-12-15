@@ -12,7 +12,7 @@ from ..cpp import utils as cpp_utils
 from ..csharp import utils as csharp_utils
 from ..lean import utils as lean_utils
 from ..lean.names import lean_candidates
-from ..utils import safe_decode_text
+from ..utils import safe_decode_text, strip_angle_type_arguments
 from .utils import find_child_by_type
 
 if TYPE_CHECKING:
@@ -102,22 +102,7 @@ def _csharp_qualified_base_name(node: Node) -> str | None:
     if not node.text:
         return None
     text = safe_decode_text(node)
-    return _strip_type_arguments(text) if text else None
-
-
-def _strip_type_arguments(text: str) -> str:
-    """`Outer<int>.Inner<Map<K, V>>` -> `Outer.Inner`: drop every balanced
-    angle-bracket span, however deep."""
-    kept: list[str] = []
-    depth = 0
-    for char in text:
-        if char == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif char == cs.CHAR_ANGLE_CLOSE:
-            depth = max(depth - 1, 0)
-        elif depth == 0:
-            kept.append(char)
-    return "".join(kept)
+    return strip_angle_type_arguments(text) if text else None
 
 
 def _csharp_looks_like_interface(simple_name: str) -> bool:

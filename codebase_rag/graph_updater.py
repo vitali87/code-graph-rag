@@ -134,7 +134,7 @@ from .parsers.frontends import (
     SemanticFacts,
 )
 from .parsers.frontends.go import GoFrontend
-from .parsers.frontends.protocol import QueryCall
+from .parsers.frontends.protocol import CallSiteKey, QueryCall, ResolvedCallSite
 from .parsers.go import interfaces as go_ifaces
 from .parsers.go import read_package_clause
 from .parsers.go import utils as go_utils
@@ -802,141 +802,47 @@ def _stamp_by_path(tmp_path: Path, observed_at: float) -> None:
         )
 
 
+def _log_hash_cache_save_failed(cache_path: Path, error: OSError) -> None:
+    logger.warning(
+        ls.HASH_CACHE_SAVE_FAILED,
+        path=cache_path,
+        error=error,
+        errno=getattr(error, "errno", None),
+        strerror=getattr(error, "strerror", None),
+        failing_path=getattr(error, "filename", None),
+    )
+
+
 def _publish_hash_cache(
     cache_path: Path, hashes: FileHashCache, observed_at: float | None
 ) -> bool:
-    """Write the hash cache and its timestamp as one visible step.
+    """Atomically write, timestamp, sync, and publish the hash cache.
 
-    Returns True when the cache is published, False when it is not. The
-    caller needs that answer: the directory-mtime map must not advance past
-    a hash cache that failed to publish, or the pair on disk becomes the
-    fresh-map/stale-cache combination that hides an addition entirely.
-
-    `_is_already_in_sync` skips any file whose mtime is at or below this
-    file's, so a cache carrying its own write time hides every edit made
-    while the run was hashing. Writing then stamping leaves that exact state
-    on disk between the two calls, and a run that stops there hands it to its
-    successor. Building the whole thing on a temporary path and renaming it
-    into place closes that window: `os.replace` is atomic within a
-    filesystem, so a successor sees either the previous cache or a fully
-    stamped new one, never an unstamped new one.
-
-    On any failure the temporary file is removed and the PREVIOUS cache is
-    left untouched, which is the safe direction: a cache that is one run out
-    of date costs a rescan, while a mis-stamped one loses an edit.
+    Returns False on any OSError so callers do not advance dir mtimes past an
+    unpublished cache; the previous cache file stays intact on failure.
     """
-    # The temporary name is unpredictable and the file is created with
-    # O_EXCL|O_NOFOLLOW, so a local process that can write to the repository
-    # directory cannot pre-place a symlink here and have this truncate the
-    # link's target with cache JSON. A PID-derived name opened with
-    # `Path.open("w")` did exactly that: the name was guessable and the open
-    # followed the link (issue #1700). O_EXCL also means an existing path is
-    # a publish FAILURE rather than something to unlink and retry -- removing
-    # it would be the same race one step later.
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = _open_exclusive_temp(cache_path)
         tmp_path = Path(tmp_name)
     except OSError as e:
-        logger.warning(
-            ls.HASH_CACHE_SAVE_FAILED,
-            path=cache_path,
-            error=e,
-            errno=getattr(e, "errno", None),
-            strerror=getattr(e, "strerror", None),
-            failing_path=getattr(e, "filename", None),
-        )
+        _log_hash_cache_save_failed(cache_path, e)
         return False
     try:
-        # Everything below acts on the DESCRIPTOR, never the pathname. The
-        # exclusive no-follow open protects only creation: a local writer can
-        # unlink the temporary between then and here and drop a symlink in its
-        # place, after which a path-based `os.utime` rewrites the link
-        # target's timestamp and `os.replace` publishes the link itself as the
-        # cache -- with this function still reporting success. Verified
-        # exploitable before this change (#1701 review).
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(hashes, f, indent=2)
             f.flush()
-            # Stamping through the DESCRIPTOR where the platform allows it,
-            # because a path-based utime can follow a symlink swapped in after
-            # creation. Windows does not: `os.utime` is absent from
-            # `os.supports_fd` there, so passing a descriptor raises
-            # "TypeError: utime: path should be string, bytes or os.PathLike,
-            # not int" and every hash-cache publish fails with it. This host is
-            # POSIX, so the fd branch is the only one exercised locally and the
-            # break was invisible until CI's Windows job ran (#1701 review).
+            # Stamp via fd where supported (POSIX) to avoid post-create symlink swaps.
             stamp_by_fd = os.utime in os.supports_fd
             if observed_at is not None and stamp_by_fd:
                 os.utime(f.fileno(), (observed_at, observed_at))
-            # `flush` only pushes the bytes to the OS. Without the fsync a
-            # power loss after `os.replace` can expose a cache file whose
-            # contents were never written -- and a truncated or empty cache is
-            # worse than none, because `_is_already_in_sync` trusts whatever
-            # is there. Sync after the utime so the timestamp is durable too,
-            # then take the inode: write, sync, then publish (#1701 review).
-            # `fstat` BEFORE `fsync`, not after. On Windows the fsync path
-            # goes through `_commit()`, which can leave the descriptor
-            # unusable, and the following `fstat` then raised
-            # "[Errno 9] Bad file descriptor" -- every hash-cache publish
-            # failed with it and 39 tests went red on that platform while
-            # ubuntu and macOS stayed green (#1701 review, measured in CI).
-            #
-            # Order is safe either way: the inode identifies the same file
-            # before and after the sync, and nothing between them can change
-            # which file this descriptor refers to.
+            # fstat before fsync/close: Windows _commit() can invalidate the fd.
             created = os.fstat(f.fileno())
-        # `fsync` AFTER the writer is closed, not inside it. On Windows the
-        # sync goes through `_commit()` on a descriptor owned by the buffered
-        # text wrapper, and it raised "[Errno 9] Bad file descriptor" there --
-        # 39 tests red on Windows while ubuntu and macOS stayed green, twice
-        # in a row, because reordering fstat and fsync inside the block was
-        # not enough (#1701 review, measured in CI both times). The reopen
-        # is no-follow, so a link swapped in between the close and here
-        # cannot redirect the sync; the inode check below still refuses a
-        # swapped path before anything is published.
         _fsync_no_follow(tmp_path)
-        # A cheap refusal, not the security boundary. The boundary is the
-        # threat model, and it is worth stating because "there is still a
-        # window between this check and the rename" is true and does not
-        # matter (#1701 review):
-        #
-        # The temporary is always a SIBLING of the cache (`with_name`), and
-        # `rename(2)` moves directory ENTRIES without following symlinks on
-        # either name -- measured: renaming a symlink over a file leaves the
-        # link's target untouched. So once `O_EXCL|O_NOFOLLOW` closes the
-        # open-time follow, which was the only path that could write OUTSIDE
-        # this directory, a post-creation swap can at worst leave the cache
-        # entry pointing at a link the attacker chose.
-        #
-        # Doing that needs WRITE on the directory, and anyone with directory
-        # write can unlink the cache and replace it outright without racing
-        # anything. The window grants no capability its own precondition does
-        # not already grant. The one directory shape writable by others is
-        # world-writable-plus-sticky, and the sticky bit forbids renaming or
-        # unlinking another user's entries, so the swap fails there too.
-        #
-        # The check stays because it costs one lstat and turns a swap into a
-        # refusal rather than a silent publish.
         current = os.lstat(tmp_path)
-        # A link at the temporary's name is a swap, full stop, on every
-        # platform -- including the one below where the inode comparison
-        # cannot be made. `lstat` never follows, so this reads the entry
-        # itself (#1701 local review).
         if stat.S_ISLNK(current.st_mode):
             raise OSError(f"temporary cache path {tmp_path} was replaced by a symlink")
-        # Skipped where the identity comparison is not meaningful. On Windows
-        # `st_ino` is a file INDEX rather than an inode: it can be 0 on some
-        # filesystems, and `fstat` and `lstat` are not guaranteed to agree, so
-        # comparing them there would refuse every publish rather than detect a
-        # swap (#1701 review, decision (a)).
-        #
-        # The premise that makes this acceptable on that platform is the one
-        # already argued for the fallback stamp: creating a symlink on Windows
-        # requires privilege in the default configuration, and an attacker who
-        # can write to the cache directory can rewrite the cache outright
-        # without any race. The O_EXCL creation and the fsync stay on every
-        # platform; only this comparison is conditional.
+        # Windows st_ino is not guaranteed comparable across fstat/lstat.
         identity_is_meaningful = (
             not _WINDOWS and created.st_ino != 0 and current.st_ino != 0
         )
@@ -947,42 +853,17 @@ def _publish_hash_cache(
                 f"temporary cache path {tmp_path} was replaced after creation"
             )
         if observed_at is not None and not stamp_by_fd:
-            # The path branch, for platforms whose `os.utime` takes no
-            # descriptor (Windows). It has to run AFTER the inode check: a
-            # stamp before it would follow a symlink swapped in after
-            # creation and rewrite the link target's timestamp, which is
-            # measured and was the whole point of the descriptor-based stamp.
-            # `_stamp_by_path` carries the per-platform argument.
-            #
-            # Durability is then restored by re-opening and syncing, rather
-            # than by moving the stamp earlier: a crash between the utime and
-            # the replace would otherwise publish a cache carrying its write
-            # time instead of `observed_at`, and `_is_already_in_sync` trusts
-            # that mtime, so it would skip edits made during the run (#1701
-            # review).
+            # Windows path-based stamp runs after the symlink check, then re-syncs.
             _stamp_by_path(tmp_path, observed_at)
             _fsync_no_follow(tmp_path)
         os.replace(tmp_path, cache_path)
         logger.info(ls.HASH_CACHE_SAVED, count=len(hashes), path=cache_path)
         return True
     except OSError as e:
-        logger.warning(
-            ls.HASH_CACHE_SAVE_FAILED,
-            path=cache_path,
-            error=e,
-            errno=getattr(e, "errno", None),
-            strerror=getattr(e, "strerror", None),
-            failing_path=getattr(e, "filename", None),
-        )
+        _log_hash_cache_save_failed(cache_path, e)
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError as cleanup_error:
-            # Bound separately: `e` is why the PUBLISH failed, and reporting
-            # that here would name a reason unrelated to the removal.
-            # A filesystem too read-only to write the cache is too read-only
-            # to have created the temporary, so there is normally nothing to
-            # remove; if there is and it cannot go, the stale temporary is
-            # inert (no reader looks for `.tmp`) and must not end the run.
             logger.warning(
                 "Could not remove the temporary cache file {path} ({error}); it is inert, since nothing reads a .tmp path, but it can be deleted by hand",
                 path=tmp_path,
@@ -2653,62 +2534,70 @@ class GraphUpdater:
             )
         )
 
-    def _run_java_frontend(self) -> None:
-        # The javac frontend (issue #1181) runs AFTER Pass 2, like the Jedi one:
-        # its call facts join against the function_locations Pass 2 just filled,
-        # including the name-token alias the Java method registration adds.
-        # Reset first so a reused updater (watch mode) that previously ran the
-        # frontend does not keep applying stale facts on a later run with it
-        # off; the maps are mutated in place because the type-inference engine
-        # holds a reference.
-        dp = self.factory.definition_processor
-        dp.java_call_sites.clear()
-        dp.java_external_sites.clear()
-        if settings.JAVA_FRONTEND == cs.JavaFrontend.HEURISTIC:
+    def _run_call_sites_frontend(
+        self,
+        language: cs.SupportedLanguage,
+        *,
+        off: bool,
+        call_sites: dict[CallSiteKey, ResolvedCallSite],
+        external_sites: set[CallSiteKey],
+        unavailable_log: str,
+        facts_label: str,
+        check_applies: bool = False,
+        files: list[Path] | None = None,
+        start_log: str | None = None,
+    ) -> None:
+        call_sites.clear()
+        external_sites.clear()
+        if off:
             return
-        frontend = FRONTENDS.get(cs.SupportedLanguage.JAVA)
-        if frontend is None or not frontend.applies(self.repo_path):
+        frontend = FRONTENDS.get(language)
+        if frontend is None or (check_applies and not frontend.applies(self.repo_path)):
             return
         if not frontend.available():
-            logger.warning(
-                "JAVA_FRONTEND is set to javac but no working JDK was found; using tree-sitter"
-            )
+            logger.warning(unavailable_log)
             return
-        facts = frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
-        dp.java_call_sites.update(facts.resolved_call_sites)
-        dp.java_external_sites.update(facts.external_sites)
+        if files is not None and not files:
+            return
+        if start_log is not None:
+            logger.info(start_log)
+        facts = (
+            frontend.run(self.repo_path, files)
+            if files is not None
+            else frontend.run(self.repo_path, (), rescued_files=self._rescued_files())
+        )
+        call_sites.update(facts.resolved_call_sites)
+        external_sites.update(facts.external_sites)
         logger.info(
-            f"javac facts: {len(facts.resolved_call_sites)} resolved call sites, {len(facts.external_sites)} external sites"
+            f"{facts_label} facts: {len(facts.resolved_call_sites)} resolved call sites, {len(facts.external_sites)} external sites"
+        )
+
+    def _run_java_frontend(self) -> None:
+        dp = self.factory.definition_processor
+        self._run_call_sites_frontend(
+            cs.SupportedLanguage.JAVA,
+            off=settings.JAVA_FRONTEND == cs.JavaFrontend.HEURISTIC,
+            call_sites=dp.java_call_sites,
+            external_sites=dp.java_external_sites,
+            unavailable_log="JAVA_FRONTEND is set to javac but no working JDK was found; using tree-sitter",
+            facts_label="javac",
+            check_applies=True,
         )
 
     def _run_python_frontend(self) -> None:
-        # In-process Jedi facts (issue #1183): exact first-party callees
-        # through re-exports/decorators and external proofs for calls leaving
-        # the repo. Off (HEURISTIC) or unavailable degrades to the tree-sitter
-        # heuristics; reset first so a reused updater does not keep stale
-        # facts when the setting flips between runs.
         dp = self.factory.definition_processor
-        dp.python_call_sites.clear()
-        dp.python_external_sites.clear()
-        if settings.PYTHON_FRONTEND == cs.PythonFrontend.HEURISTIC:
-            return
-        frontend = FRONTENDS.get(cs.SupportedLanguage.PYTHON)
-        if frontend is None or not frontend.available():
-            logger.warning(
-                "PYTHON_FRONTEND=jedi but jedi is not installed (python-semantics extra); using heuristics"
-            )
-            return
         files = [
             fp for fp, lang in self._parsed_files if lang == cs.SupportedLanguage.PYTHON
         ]
-        if not files:
-            return
-        logger.info("Jedi Python frontend: resolving semantic call facts")
-        facts = frontend.run(self.repo_path, files)
-        dp.python_call_sites.update(facts.resolved_call_sites)
-        dp.python_external_sites.update(facts.external_sites)
-        logger.info(
-            f"Jedi facts: {len(facts.resolved_call_sites)} resolved call sites, {len(facts.external_sites)} external sites"
+        self._run_call_sites_frontend(
+            cs.SupportedLanguage.PYTHON,
+            off=settings.PYTHON_FRONTEND == cs.PythonFrontend.HEURISTIC,
+            call_sites=dp.python_call_sites,
+            external_sites=dp.python_external_sites,
+            unavailable_log="PYTHON_FRONTEND=jedi but jedi is not installed (python-semantics extra); using heuristics",
+            facts_label="Jedi",
+            files=files,
+            start_log="Jedi Python frontend: resolving semantic call facts",
         )
 
     def _reset_go_semantic_facts(self) -> None:
@@ -4068,6 +3957,26 @@ class GraphUpdater:
                 f"Repository path {self.repo_path} does not exist as a file or a directory; nothing was indexed"
             )
 
+    def _reset_common_run_state(self) -> None:
+        """Reset per-run transient caches and flags shared by run() and reingest()."""
+        self._go_engine_files = None
+        self._go_engine_index = None
+        self._go_engine_calls = None
+        self._forget_go_rows()
+        self._unreadable_for_retry.clear()
+        self._go_types_degraded = ()
+        self._go_index_unreadable = frozenset()
+        self._string_calls_declared = None
+        self._clear_python_inference_caches()
+        self._missing_grammar_files.clear()
+        self.ast_grep_tier.reset_unparsed()
+        self._registered_projects = None
+        self._registry_unread = False
+        self._exposes_cleanup_skipped = False
+        self._exposes_cleanup_unrecorded = False
+        self._exposes_map_kept = False
+        self._prune_settled = False
+
     @holds_sync_lock(require=_require_repo_dir)
     @engine_frame.one_run
     def run(self, force: bool = False) -> None:
@@ -4103,23 +4012,12 @@ class GraphUpdater:
         # First, so an interrupt anywhere below reads this run's answer, not
         # a reused updater's previous one.
         self.committed = False
-        self._go_engine_files = None
-        self._go_engine_index = None
-        self._go_engine_calls = None
-        self._forget_go_rows()
-        self._unreadable_for_retry.clear()
-        self._go_types_degraded = ()
-        self._go_index_unreadable = frozenset()
-        self._string_calls_declared = None
+        self._reset_common_run_state()
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
-        self._clear_python_inference_caches()
         # Reset per-run parse tracking so a reused updater does not reprocess
         # a previous run's files in Pass 3.
         self._parsed_files.clear()
-        # Per-run for the same reason: the warnings name THIS run's files.
-        self._missing_grammar_files.clear()
-        self.ast_grep_tier.reset_unparsed()
         # Per-run for the same reason: the set records what THIS run parsed,
         # so a reused updater must not treat a previous run's interfaces as
         # unflushed writes that rehydration has to preserve.
@@ -4154,17 +4052,9 @@ class GraphUpdater:
         )
         logger.info("Ensuring Project: {name}", name=self.project_name)
 
-        # Reset BEFORE the discard below, which is what SETS it: a reset after
-        # that call would clear the flag it just raised and make the in-memory
-        # discard dead code (issue #1647).
+        # Reset BEFORE the discard below, which is what SETS it (issue #1647).
         self._cache_discarded_in_memory = False
         self._parser_changed = False
-        self._registered_projects = None
-        self._registry_unread = False
-        self._exposes_cleanup_skipped = False
-        self._exposes_cleanup_unrecorded = False
-        self._exposes_map_kept = False
-        self._prune_settled = False
         if not force and self._single_file is None:
             self._drop_cache_if_graph_lost(previous_root)
             self._reparse_all_if_parser_changed()
@@ -5300,37 +5190,36 @@ class GraphUpdater:
                     rel, set()
                 ).add(target)
 
-    def _requeue_member_types[P: (PendingParameterType, PendingFieldType)](
+    def _requeue_member_types[
+        P: (PendingParameterType, PendingFieldType, PendingConstantType)
+    ](
         self,
         query: str,
         project_params: PropertyParams,
         pending: list[P],
         requeued: set[str],
         make: Callable[[str, str, str, str], P],
+        *,
+        owner_of: Callable[[str, str], str] | None = None,
+        require_registry_read: bool = False,
     ) -> None:
-        # OF_TYPE for the Parameter and Field nodes of files this run does not
-        # re-parse: their owners never re-emit them, so the pending list is
-        # rebuilt from the graph exactly as _requeue_type_facts rebuilds
-        # RETURNS/ACCEPTS (issue #1527). Without this, re-parsing only the
-        # TYPE's file detaches every OF_TYPE into it and nothing puts them
-        # back. The key is the FILE: a member whose file is being re-parsed
-        # this run is re-emitted by ingest and queues its own (a requeue here
-        # would carry the OLD annotation); one whose file is not needs
-        # rebuilding. Neither registry membership nor "what the rehydration
-        # loop restored" can tell the two apart -- a reused updater already
-        # holds every unchanged definition, a fresh one holds none -- and both
-        # were tried first.
+        # OF_TYPE for Parameter, Field, and Constant nodes of unchanged files
+        # (issues #1527, #1806): keyed on the file so re-parsed files re-emit
+        # their own annotations and unchanged files rebuild theirs from the graph.
         if (
             self._is_full_build
             or not self.capture.rel_enabled(cs.RelationshipType.OF_TYPE)
             or not isinstance(self.ingestor, QueryProtocol)
         ):
-            # A full build re-parses every file: ingest queues everything.
             return
         rows = self._owned_rows(
             self.ingestor.fetch_all(query, project_params),
             cs.KEY_QUALIFIED_NAME,
         )
+        # When project list was unread, `_owns` degrades to the prefix rule and
+        # could let sibling-project rows write permanent cross-project OF_TYPE.
+        if require_registry_read and self._registry_unread:
+            return
         for row in rows:
             qn = row.get(cs.KEY_QUALIFIED_NAME)
             type_name = row.get(cs.KEY_TYPE_NAME)
@@ -5343,56 +5232,35 @@ class GraphUpdater:
                 continue
             if path in self._reparsed_file_keys:
                 continue
-            pending.append(make(qn, self._recorded_module_qn(path), type_name, path))
+            owner = (
+                owner_of(qn, path)
+                if owner_of is not None
+                else self._recorded_module_qn(path)
+            )
+            pending.append(make(qn, owner, type_name, path))
             requeued.add(qn)
 
-    def _requeue_constant_types(self, project_params: PropertyParams) -> None:
-        # The Constant counterpart of _requeue_member_types (issue #1806),
-        # keyed on the FILE for the same reason: a Constant whose file is being
-        # re-parsed this run is re-emitted by ingest and queues its own type;
-        # one whose file is not needs rebuilding from the graph. A full build
-        # re-parses every file, so there is nothing to rebuild.
-        if (
-            self._is_full_build
-            or not self.capture.rel_enabled(cs.RelationshipType.OF_TYPE)
-            or not isinstance(self.ingestor, QueryProtocol)
-        ):
-            return
-        # `svc.` selects `svc.v2`'s rows too; requeued, a sibling's fact would
-        # resolve against THIS project's registry and write a cross-project
-        # OF_TYPE no later run deletes (issue #1970).
-        rows = self._owned_rows(
-            self.ingestor.fetch_all(cs.CYPHER_PROJECT_CONSTANT_TYPES, project_params),
-            cs.KEY_QUALIFIED_NAME,
-        )
-        # With the project list unread, `_owns` degrades to the prefix rule
-        # and lets those sibling rows through, so queue nothing: a missing
-        # OF_TYPE comes back on the next healthy run, a cross-project one
-        # never goes (CodeRabbit, PR #2135).
-        if self._registry_unread:
-            return
-        dp = self.factory.definition_processor
-        pending = dp.pending_constant_types
-        for row in rows:
-            qn = row.get(cs.KEY_QUALIFIED_NAME)
-            type_name = row.get(cs.KEY_TYPE_NAME)
-            path = row.get(cs.KEY_PATH)
-            if not (
-                isinstance(qn, str)
-                and isinstance(type_name, str)
-                and isinstance(path, str)
-            ):
-                continue
-            if path in self._reparsed_file_keys:
-                continue
-            # The owner is the qn minus the constant's name: emit builds it as
-            # `{module_qn}.{name}` from the DISAMBIGUATED module qn, which
-            # `base_module_qn` cannot reproduce (`settings.py` beside
-            # `settings.c` owns `proj.settings.py`), and the bare name
-            # resolves the annotation through the other file's scope.
-            owner = qn.rpartition(cs.SEPARATOR_DOT)[0]
-            pending.append(PendingConstantType(qn, owner, type_name, path))
-            dp.requeued_constant_qns.add(qn)
+    def _fetch_rehydrate_rows(
+        self,
+        query: str,
+        params: PropertyParams,
+        owner_key: str,
+        *,
+        registered_only: bool = False,
+    ) -> list[ResultRow] | None:
+        """Fetch project-owned rows for rehydration; degrade to None on full build."""
+        if not isinstance(self.ingestor, QueryProtocol):
+            return None
+        try:
+            rows = self._owned_rows(self.ingestor.fetch_all(query, params), owner_key)
+            if registered_only:
+                rows = self._registered_rows(rows)
+        except Exception:
+            if not self._is_full_build:
+                raise
+            logger.warning(ls.REHYDRATE_QUERY_FAILED)
+            return None
+        return rows
 
     def _graph_rows(self, query: str, params: PropertyParams | None) -> list[ResultRow]:
         # A write-only sink (the protobuf exporter) has no graph to read, and
@@ -5504,29 +5372,15 @@ class GraphUpdater:
         # since the last one, and the requeues below all consult this.
         self._module_qns_by_path = None
         project_params = {cs.KEY_PROJECT_PREFIX: self.project_name + "."}
-        try:
-            # Not an ast-grep script's definitions, which parsing never
-            # registers: read back, as a full build does too once part of the
-            # graph is written, they bound cJSON's Python `self.report` to a
-            # Ruby `report` (issue #3790).
-            rows = self._registered_rows(
-                self._owned_rows(
-                    self.ingestor.fetch_all(
-                        cs.CYPHER_ALL_DEFINITION_QNS, project_params
-                    ),
-                    cs.KEY_QUALIFIED_NAME,
-                )
-            )
-            self._read_resolved_type_targets(project_params)
-        except Exception:
-            # Rehydration completes cross-file resolution for files this run
-            # did not re-parse: a FULL build parsed them all, so it degrades
-            # to the freshly parsed registry; an incremental run would drop
-            # cross-file edges, so the outage aborts it.
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.REHYDRATE_QUERY_FAILED)
+        rows = self._fetch_rehydrate_rows(
+            cs.CYPHER_ALL_DEFINITION_QNS,
+            project_params,
+            cs.KEY_QUALIFIED_NAME,
+            registered_only=True,
+        )
+        if rows is None:
             return
+        self._read_resolved_type_targets(project_params)
         restored: list[ResultRow] = []
         for row in rows:
             if self._rehydrate_definition_row(row):
@@ -5547,19 +5401,13 @@ class GraphUpdater:
         # Module qns from unchanged files: deferred import verification and
         # C++20 module-impl resolution must count them as real targets, or
         # an incremental run would drop edges a clean index emits.
-        try:
-            # Nor a Markdown file's or a script's module, which a fresh run
-            # never offers deferred resolution (issue #3790).
-            module_rows = self._registered_rows(
-                self._owned_rows(
-                    self.ingestor.fetch_all(cs.CYPHER_ALL_MODULE_QNS, project_params),
-                    cs.KEY_QUALIFIED_NAME,
-                )
-            )
-        except Exception:
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.REHYDRATE_QUERY_FAILED)
+        module_rows = self._fetch_rehydrate_rows(
+            cs.CYPHER_ALL_MODULE_QNS,
+            project_params,
+            cs.KEY_QUALIFIED_NAME,
+            registered_only=True,
+        )
+        if module_rows is None:
             return
         self._rehydrate_module_qns(module_rows)
         self._rehydrate_class_inheritance_from_graph()
@@ -5586,7 +5434,15 @@ class GraphUpdater:
             dp.requeued_field_qns,
             PendingFieldType,
         )
-        self._requeue_constant_types(project_params)
+        self._requeue_member_types(
+            cs.CYPHER_PROJECT_CONSTANT_TYPES,
+            project_params,
+            dp.pending_constant_types,
+            dp.requeued_constant_qns,
+            PendingConstantType,
+            owner_of=lambda qn, _path: qn.rpartition(cs.SEPARATOR_DOT)[0],
+            require_registry_read=True,
+        )
 
     def _rehydrate_interface_implementers(
         self, project_params: PropertyParams, carried: Iterable[ResultRow] = ()
@@ -5597,27 +5453,22 @@ class GraphUpdater:
         # saw no implementer and dropped the edge a clean index emits: gson's
         # getFieldNames into FieldNamingPolicy, serde_json's
         # u64::error_halfscale() (issue #2403).
-        if not isinstance(self.ingestor, QueryProtocol):
+        implements = self._fetch_rehydrate_rows(
+            cs.CYPHER_ALL_IMPLEMENTS, project_params, cs.KEY_CHILD_QN
+        )
+        if implements is None:
             return
-        try:
-            implements = self._owned_rows(
-                self.ingestor.fetch_all(cs.CYPHER_ALL_IMPLEMENTS, project_params),
-                cs.KEY_CHILD_QN,
-            )
-            rust_overrides = self._owned_rows(
-                self.ingestor.fetch_all(cs.CYPHER_ALL_RUST_OVERRIDES, project_params),
-                cs.KEY_FROM_QN,
-            )
-            required = self._owned_rows(
-                self.ingestor.fetch_all(
-                    cs.CYPHER_RUST_TRAITS_WITH_REQUIRED_METHODS, project_params
-                ),
-                cs.KEY_QUALIFIED_NAME,
-            )
-        except Exception:
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.REHYDRATE_QUERY_FAILED)
+        rust_overrides = self._fetch_rehydrate_rows(
+            cs.CYPHER_ALL_RUST_OVERRIDES, project_params, cs.KEY_FROM_QN
+        )
+        if rust_overrides is None:
+            return
+        required = self._fetch_rehydrate_rows(
+            cs.CYPHER_RUST_TRAITS_WITH_REQUIRED_METHODS,
+            project_params,
+            cs.KEY_QUALIFIED_NAME,
+        )
+        if required is None:
             return
         carried_implements, carried_overrides = _carried_pair_rows(carried)
         implements += self._owned_rows(carried_implements, cs.KEY_CHILD_QN)
@@ -6544,31 +6395,16 @@ class GraphUpdater:
                 del module_map[qn]
 
     def _rehydrate_class_inheritance_from_graph(self) -> None:
-        # Incremental runs rebuild class_inheritance only from re-parsed files.
-        # Restore the child->bases map for classes defined in files that were
-        # not re-parsed, so protocol dispatch and inherited-method resolution
-        # work in Pass 3 (issue #532 residual). Only fill entries missing
-        # locally: a re-parsed class already has its fresh, correctly ordered
-        # bases, so we must not overwrite or duplicate them. CYPHER_ALL_INHERITS
-        # is ordered by base_index, so a rehydrated class's bases keep their
-        # original source order (multiple inheritance resolves the same base a
-        # clean index would).
-        if not isinstance(self.ingestor, QueryProtocol):
+        # Restore child->bases map for unchanged files so Pass 3 protocol
+        # dispatch and inherited-method resolution match a clean index (#532).
+        rows = self._fetch_rehydrate_rows(
+            cs.CYPHER_ALL_INHERITS,
+            {cs.KEY_PROJECT_PREFIX: self.project_name + "."},
+            cs.KEY_CHILD_QN,
+        )
+        if rows is None:
             return
         class_inheritance = self.factory.definition_processor.class_inheritance
-        try:
-            rows = self._owned_rows(
-                self.ingestor.fetch_all(
-                    cs.CYPHER_ALL_INHERITS,
-                    {cs.KEY_PROJECT_PREFIX: self.project_name + "."},
-                ),
-                cs.KEY_CHILD_QN,
-            )
-        except Exception:
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.REHYDRATE_QUERY_FAILED)
-            return
         for child, bases in self._rehydrated_bases_by_child(
             rows, class_inheritance
         ).items():
@@ -6607,42 +6443,24 @@ class GraphUpdater:
         return result
 
     def _rehydrate_csharp_type_locations(self) -> None:
-        # Incremental runs fill csharp_type_locations only from re-parsed files,
-        # but _join_csharp_partials resolves every partial-declaration location
-        # against it. Restore the (path, start_line) -> qn entries for types in
-        # UNCHANGED .cs files from the persisted graph so a partial part in an
-        # unchanged file still joins its group (issue #1229). A re-parsed file's
-        # fresh Pass-2 entry is kept (not overwritten); a stale rehydrated
-        # position for a type that moved is simply never queried by the join.
-        if not isinstance(self.ingestor, QueryProtocol):
+        # Restore (path, start_line) -> qn for unchanged .cs files so partial
+        # joins find unchanged parts (#1229). Fresh Pass-2 entries win.
+        rows = self._fetch_rehydrate_rows(
+            cs.CYPHER_ALL_CSHARP_TYPE_LOCATIONS,
+            {cs.KEY_PROJECT_PREFIX: self.project_name + "."},
+            cs.KEY_QUALIFIED_NAME,
+        )
+        if rows is None:
             return
         locations = self.factory.definition_processor.csharp_type_locations
-        try:
-            rows = self._owned_rows(
-                self.ingestor.fetch_all(
-                    cs.CYPHER_ALL_CSHARP_TYPE_LOCATIONS,
-                    {cs.KEY_PROJECT_PREFIX: self.project_name + "."},
-                ),
-                cs.KEY_QUALIFIED_NAME,
-            )
-        except Exception:
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.REHYDRATE_QUERY_FAILED)
-            return
         restored = 0
         for row in rows:
             path = row.get(cs.KEY_PATH)
-            start_line = row.get(cs.KEY_START_LINE)
+            start_line = _persisted_int(row.get(cs.KEY_START_LINE))
             qn = row.get(cs.KEY_QUALIFIED_NAME)
             if not (
-                isinstance(path, str)
-                and isinstance(start_line, int)
-                and not isinstance(start_line, bool)
-                and isinstance(qn, str)
+                isinstance(path, str) and start_line is not None and isinstance(qn, str)
             ):
-                # bool is an int subclass; a stray True would key as line 1 and
-                # shadow a real line-1 type, so reject it explicitly.
                 continue
             key = (path, start_line)
             if key not in locations:
@@ -6690,28 +6508,16 @@ class GraphUpdater:
                 group[:] = [part for part in group if part != qn]
 
     def _rehydrate_go_type_locations(self) -> None:
-        # Incremental runs fill go_type_locations only from re-parsed files,
-        # but _join_go_implements resolves BOTH ends of each pair against it.
-        # Restore (path, line, col) -> (qn, label) for types in unchanged .go
-        # files from the persisted graph (issue #1240). A pre-#1240 graph has
-        # no start_col: those rows are skipped and behavior degrades to
-        # today's until a re-index.
-        if not isinstance(self.ingestor, QueryProtocol):
+        # Restore (path, line, col) -> (qn, label) for unchanged .go files so
+        # _join_go_implements resolves both ends (#1240).
+        rows = self._fetch_rehydrate_rows(
+            cs.CYPHER_ALL_GO_TYPE_LOCATIONS,
+            {cs.KEY_PROJECT_PREFIX: self.project_name + "."},
+            cs.KEY_QUALIFIED_NAME,
+        )
+        if rows is None:
             return
         locations = self.factory.definition_processor.go_type_locations
-        try:
-            rows = self._owned_rows(
-                self.ingestor.fetch_all(
-                    cs.CYPHER_ALL_GO_TYPE_LOCATIONS,
-                    {cs.KEY_PROJECT_PREFIX: self.project_name + "."},
-                ),
-                cs.KEY_QUALIFIED_NAME,
-            )
-        except Exception:
-            if not self._is_full_build:
-                raise
-            logger.warning(ls.REHYDRATE_QUERY_FAILED)
-            return
         restored = 0
         for row in rows:
             path = row.get(cs.KEY_PATH)
@@ -6738,16 +6544,8 @@ class GraphUpdater:
             )
 
     def _rehydrate_function_locations(self) -> None:
-        # The C#/Go semantic call + LINQ joins resolve targets against
-        # function_locations, keyed (module_qn, line, col) at the definition
-        # START; Go's join additionally keys at the NAME token, whose column
-        # is persisted separately (issue #1240). Fresh Pass-2 entries win;
-        # rehydrated records serve the joins only (Pass 3 touches re-parsed
-        # files exclusively), so a METHOD's container comes from the query
-        # and is_named stays True (generated qns never persist under Module
-        # DEFINES).
-        if not isinstance(self.ingestor, QueryProtocol):
-            return
+        # Restore function_locations for C#/Go semantic call and LINQ joins
+        # (#1240). Fresh Pass-2 entries win.
         locations = self.factory.definition_processor.function_locations
         params = {cs.KEY_PROJECT_PREFIX: self.project_name + "."}
         restored = 0
@@ -6755,14 +6553,8 @@ class GraphUpdater:
             cs.CYPHER_ALL_FUNCTION_LOCATIONS,
             cs.CYPHER_ALL_METHOD_LOCATIONS,
         ):
-            try:
-                rows = self._owned_rows(
-                    self.ingestor.fetch_all(query, params), cs.KEY_QUALIFIED_NAME
-                )
-            except Exception:
-                if not self._is_full_build:
-                    raise
-                logger.warning(ls.REHYDRATE_QUERY_FAILED)
+            rows = self._fetch_rehydrate_rows(query, params, cs.KEY_QUALIFIED_NAME)
+            if rows is None:
                 return
             restored += self._restore_function_rows(rows, locations)
         if restored:
@@ -12795,26 +12587,31 @@ class GraphUpdater:
                 else fact.module_qn not in stale_modules
             )
         ]
-        # The same for parameter annotations: the scoped prologue rehydrates
-        # them from the graph before this delete, so a changed annotation
-        # would otherwise emit OF_TYPE to both the old and the new type.
+        # Prune requeued parameter/field/constant OF_TYPE facts for stale files
+        # so changed annotations do not emit edges to both old and new types.
         dp = self.factory.definition_processor
-        dp.pending_parameter_types[:] = [
-            fact for fact in dp.pending_parameter_types if fact.path not in stale_keys
-        ]
-        dp.requeued_parameter_qns &= {
-            f.parameter_qn for f in dp.pending_parameter_types
-        }
-        # Fields the same, keyed on the file for the same reason.
-        dp.pending_field_types[:] = [
-            fact for fact in dp.pending_field_types if fact.path not in stale_keys
-        ]
-        dp.requeued_field_qns &= {f.field_qn for f in dp.pending_field_types}
-        # Constants the same, keyed on the file for the same reason.
-        dp.pending_constant_types[:] = [
-            fact for fact in dp.pending_constant_types if fact.path not in stale_keys
-        ]
-        dp.requeued_constant_qns &= {f.constant_qn for f in dp.pending_constant_types}
+
+        def _prune_pending[
+            P: (PendingParameterType, PendingFieldType, PendingConstantType)
+        ](
+            pending_list: list[P], requeued_set: set[str], qn_of: Callable[[P], str]
+        ) -> None:
+            pending_list[:] = [
+                fact for fact in pending_list if fact.path not in stale_keys
+            ]
+            requeued_set &= {qn_of(fact) for fact in pending_list}
+
+        _prune_pending(
+            dp.pending_parameter_types,
+            dp.requeued_parameter_qns,
+            lambda f: f.parameter_qn,
+        )
+        _prune_pending(
+            dp.pending_field_types, dp.requeued_field_qns, lambda f: f.field_qn
+        )
+        _prune_pending(
+            dp.pending_constant_types, dp.requeued_constant_qns, lambda f: f.constant_qn
+        )
         for key, path in reparse.items():
             self.remove_file_from_state(path)
             self._delete_module_entities(key)
@@ -12898,16 +12695,8 @@ class GraphUpdater:
         known_module_paths = self._resolve_deferred_definitions(
             rehydrate=False, carried=captured
         )
-        # A fresh updater read the implementer pairs back BEFORE the delete,
-        # so a class the edit stopped implementing still counted as the sole
-        # implementer and the re-parsed caller kept its edge (#2403 review).
-        # Read back again now that the re-parse registered the traits, as
-        # run() does. The inbound edges are not restored yet, and an
-        # unchanged impl of a re-parsed trait that no edge makes a dependent
-        # (`impl crate::Trait for u64`) is recorded only by its OVERRIDES
-        # edge, so the captured ones count as read. The parsed pairs stay:
-        # the re-parse records the deleted files' pairs, and the unchanged
-        # files' include impls the graph cannot show.
+        # Re-read implementer pairs now that the re-parse registered traits
+        # (#2403 review), counting captured OVERRIDES rows as read.
         self._rehydrate_interface_implementers(
             {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
             carried=captured,
@@ -12915,11 +12704,10 @@ class GraphUpdater:
         # The re-parsed files' own CALLS edges went with their Module
         # subtrees; a moved use must not serve last pass's cached answer.
         self.factory.call_processor.reset_resolution_caches()
-        self.factory.import_processor.recover_unparsed_csharp_state(known_module_paths)
-        self._process_function_calls(only=set(reparse.values()))
-        # Editing a PROVIDER recreated its Module node and severed the
-        # unchanged C# importers' edges (issue #1347).
         import_processor = self.factory.import_processor
+        import_processor.recover_unparsed_csharp_state(known_module_paths)
+        reparsed_paths = set(reparse.values())
+        self._process_function_calls(only=reparsed_paths)
         import_processor.requeue_csharp_import_edges()
         import_processor.flush_deferred_import_edges(known_module_paths)
         self._emit_csharp_query_calls()
@@ -12927,10 +12715,6 @@ class GraphUpdater:
         self.factory.definition_processor.process_all_method_overrides(
             self._csharp_type_scopes, self.known_module_paths()
         )
-        # Endpoints and route registrations, scoped to the re-parsed modules:
-        # the project-wide passes would load every route-capable module's
-        # AST, which on a fresh updater means re-parsing most of the repo.
-        reparsed_paths = set(reparse.values())
         touched_modules = {
             qn
             for qn, module_path in self.factory.definition_processor.module_qn_to_file_path.items()
@@ -12938,8 +12722,6 @@ class GraphUpdater:
         }
         self._emit_pending_endpoints(only=touched_modules)
         self._emit_route_call_endpoints(only=touched_modules)
-        # A scoped pass covers only the touched modules, so it can owe a
-        # cleanup but never settle one owed from elsewhere.
         self._record_exposes_cleanup(cleared_by_this_run=False)
         self._restore_inbound_edges(captured)
         self._emit_deferred_type_edges()
@@ -13109,42 +12891,17 @@ class GraphUpdater:
         taken by `holds_sync_lock` (issue #2441).
         """
         started = time.perf_counter()
-        # The Python engine memoises per pass, as run() knows: on the
-        # long-lived updater the MCP server, the watcher and rename hold, an
-        # edited function's old return type would re-resolve its dependents,
-        # and the Node-keyed entries would pin every re-parsed tree (#2927).
-        self._clear_python_inference_caches()
+        self._reset_common_run_state()
         # A scoped re-ingest is never a full build, whatever the previous
-        # run() was: the flag decides whether a failed inbound-edge capture
-        # aborts (it must, or the run drops cross-file edges under a
-        # success log) and whether unchanged handlers rehydrate.
+        # run() was: failed inbound-edge capture must abort, not drop edges.
         self._is_full_build = False
-        # A project registered since the last run must not read as owned.
-        self._registered_projects = None
-        self._registry_unread = False
-        self._exposes_cleanup_skipped = False
-        self._exposes_cleanup_unrecorded = False
-        self._exposes_map_kept = False
-        self._prune_settled = False
         # Per call: a caller holding this updater across many events must see
         # THIS call's answer, not the last one's.
         self.reingest_mutated = False
         self.reingest_scope = ()
-        self._missing_grammar_files.clear()
         self._reingest_pinned_sources = {}
         self._forgotten_flux_claims = {}
         self._pending_flux_sweep = {}
-        self.ast_grep_tier.reset_unparsed()
-        # As at the start of run(): a reused updater must not hand this call
-        # an index an earlier one read and did not get to use.
-        self._go_engine_files = None
-        self._go_engine_index = None
-        self._go_engine_calls = None
-        self._forget_go_rows()
-        self._unreadable_for_retry.clear()
-        self._go_types_degraded = ()
-        self._go_index_unreadable = frozenset()
-        self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
             logger.warning(

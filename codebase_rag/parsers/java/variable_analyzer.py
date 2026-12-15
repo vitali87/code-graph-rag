@@ -277,14 +277,23 @@ class JavaVariableAnalyzerMixin:
         self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
         self._analyze_java_parameters(scope_node, local_var_types, module_qn)
-        self._analyze_java_local_variables(scope_node, local_var_types, module_qn)
-        self._analyze_java_class_fields(scope_node, local_var_types, module_qn)
-        self._analyze_java_constructor_assignments(
-            scope_node, local_var_types, module_qn
+        self._traverse_for(
+            scope_node,
+            cs.TS_LOCAL_VARIABLE_DECLARATION,
+            self._process_java_variable_declaration,
+            local_var_types,
+            module_qn,
         )
-        self._analyze_java_enhanced_for_loops(scope_node, local_var_types, module_qn)
-        self._analyze_java_try_resources(scope_node, local_var_types, module_qn)
-        self._analyze_java_catch_parameters(scope_node, local_var_types, module_qn)
+        self._analyze_java_class_fields(scope_node, local_var_types, module_qn)
+        for node_type, process in (
+            (cs.TS_ASSIGNMENT_EXPRESSION, self._process_java_assignment),
+            (cs.TS_ENHANCED_FOR_STATEMENT, self._process_enhanced_for_statement),
+            (cs.TS_JAVA_RESOURCE, self._process_java_resource),
+            (cs.TS_CATCH_FORMAL_PARAMETER, self._process_catch_formal_parameter),
+        ):
+            self._traverse_for(
+                scope_node, node_type, process, local_var_types, module_qn
+            )
 
     def collect_scoped_declarations(
         self, scope_node: ASTNode, module_qn: str, local_var_types: Mapping[str, str]
@@ -679,17 +688,6 @@ class JavaVariableAnalyzerMixin:
                 process(current, local_var_types, module_qn)
             pending.extend(reversed(current.children))
 
-    def _analyze_java_local_variables(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_LOCAL_VARIABLE_DECLARATION,
-            self._process_java_variable_declaration,
-            local_var_types,
-            module_qn,
-        )
-
     def _process_java_variable_declaration(
         self, decl_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
@@ -776,17 +774,6 @@ class JavaVariableAnalyzerMixin:
                 "Class field: {name} -> {type}", name=field_name, type=resolved_type
             )
 
-    def _analyze_java_constructor_assignments(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_ASSIGNMENT_EXPRESSION,
-            self._process_java_assignment,
-            local_var_types,
-            module_qn,
-        )
-
     def _process_java_assignment(
         self, assignment_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
@@ -824,17 +811,6 @@ class JavaVariableAnalyzerMixin:
                         return f"{object_name}{cs.SEPARATOR_DOT}{field_name}"
 
         return None
-
-    def _analyze_java_enhanced_for_loops(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_ENHANCED_FOR_STATEMENT,
-            self._process_enhanced_for_statement,
-            local_var_types,
-            module_qn,
-        )
 
     def _process_enhanced_for_statement(
         self, for_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -894,17 +870,6 @@ class JavaVariableAnalyzerMixin:
                     type=resolved_type,
                 )
 
-    def _analyze_java_try_resources(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_JAVA_RESOURCE,
-            self._process_java_resource,
-            local_var_types,
-            module_qn,
-        )
-
     def _process_java_resource(
         self, resource_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
@@ -920,17 +885,6 @@ class JavaVariableAnalyzerMixin:
             return
         self._process_variable_declarator(
             resource_node, declared_type, local_var_types, module_qn
-        )
-
-    def _analyze_java_catch_parameters(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_CATCH_FORMAL_PARAMETER,
-            self._process_catch_formal_parameter,
-            local_var_types,
-            module_qn,
         )
 
     def _process_catch_formal_parameter(

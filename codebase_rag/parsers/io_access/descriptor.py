@@ -171,52 +171,34 @@ class LanguageDescriptor:
     # How a request URL built from module constants and `+` folds into a
     # linkable identity (issue #2521). None where the fold is not wired.
     url_grammar: UrlGrammar | None = None
-    # Container nodes that wrap a binding's targets and values when they are NOT
-    # direct `left`/`right` or `name`/`value` fields on the binding node. Lua's
-    # `assignment_statement` holds its LHS names under a `variable_list` (each a
-    # `name` field) and its RHS values under an `expression_list` (each a `value`
-    # field), so the binding walk descends through these containers. None for the
-    # grammars whose binding node exposes targets/values directly.
+    # Optional binding target/value wrapper containers (Lua `variable_list` /
+    # `expression_list`) when not direct fields on the binding node.
     binding_target_container_type: str | None = None
     binding_value_container_type: str | None = None
 
-    # Definition-time header expressions of a NESTED-scope node that execute in the
-    # ENCLOSING scope, mirroring Python's definition_header_nodes. A TS parameter
-    # decorator (`m(@inject(t) x)`): the `@inject(t)` call runs when the class is
-    # defined, in the enclosing scope, so its taint belongs to that scope -- unlike
-    # the default parameter VALUE `x = f()`, a sibling of the decorator, which runs
-    # at call time in the callee and stays skipped. On hitting a nested-scope node
-    # the lean walk collects header-typed children (pruned at block_scope_type) and
-    # walks them in the current state. Class/method/field decorators and heritage
-    # calls need no entry: their owning nodes are not nested scopes, so the walk
-    # already descends into them. Empty = today's whole-node skip (Go/C/Rust/Java/C#).
+    # Definition-time header children of nested-scope nodes that execute in the
+    # enclosing scope (e.g. TS parameter decorators, pruned at block_scope_type;
+    # excludes call-time default values).
     nested_header_types: frozenset[str] = frozenset()
 
-    # Method names a tainted value passes through unchanged: Rust Result
-    # unwrapping (`.unwrap()`/`.expect()`) and value-preserving conversions
-    # (`s.as_bytes()`, `.clone()`, ...). The flow walk recurses a method-call
-    # receiver ONLY through these, so a terminal method returning an unrelated
-    # value (`.len()`) never propagates the receiver's taint. Empty for languages
-    # that need no such unwrapping (Go's `[]byte(s)` is syntax, handled
-    # separately). Issue #1204.
+    # Value-preserving method names whose return carries the receiver's taint
+    # (e.g. Rust `.unwrap()`/`.expect()`/`.clone()`, unlike terminal `.len()`).
     taint_transparent_methods: frozenset[str] = frozenset()
 
-    # Statement/expression node types that write their operand(s) to STDOUT with no
-    # callee name (PHP `echo $x, $y;` / `print $x`), handled like a keyword sink:
-    # every operand's taint (a `sequence_expression` unwrapped to its elements) flows
-    # to STDOUT. Empty for languages whose output is call- or macro-shaped. Issue #1174.
+    # Keyword stdout-write statements with no callee name (PHP `echo`/`print`);
+    # all operands flow to STDOUT.
     keyword_stdout_write_types: frozenset[str] = frozenset()
 
-    # Field on an `if` node holding the then-branch. Most grammars use `consequence`;
-    # PHP's `if_statement` uses `body` and emits the whole elseif/else chain as
-    # MULTIPLE sibling `alternative` children (issue #1174). The flat if-walker reads
-    # the consequence via this field and gathers every `alternative`.
+    # Field on `if` holding the then-branch (`consequence` in most grammars;
+    # `body` in PHP, where elseif/else appear as sibling `alternative` children).
     if_consequence_field: str = cs.TS_FIELD_CONSEQUENCE
 
-    # True when the language's FUNCTION names are case-insensitive (PHP: `GETENV`
-    # == `getenv`). The registry keys are lowercase, so the callee is lowercased
-    # before sink/handle matching. Variable names and superglobals stay
-    # case-sensitive -- they are matched elsewhere, not through this path. Issue #1174.
+    # Field holding a C-style `for` loop's post-iteration update expression
+    # (`increment` in JS/TS, `update` in Java/C++/Go).
+    loop_update_field: str = cs.FIELD_UPDATE
+
+    # True when function names are case-insensitive (PHP: `GETENV` == `getenv`);
+    # registry keys are lowercase. Variable/superglobal names remain case-sensitive.
     case_insensitive_call_names: bool = False
 
 
@@ -262,6 +244,7 @@ _JS_TS_DESCRIPTOR = LanguageDescriptor(
     assignment_type=cs.TS_JS_ASSIGNMENT_EXPRESSION,
     augmented_assignment_type=cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
     update_expression_type=cs.TS_JS_UPDATE_EXPRESSION,
+    loop_update_field="increment",
 )
 
 _GO_DESCRIPTOR = LanguageDescriptor(

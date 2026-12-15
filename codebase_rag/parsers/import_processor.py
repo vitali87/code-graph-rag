@@ -39,9 +39,9 @@ from ..types_defs import (
     ScalaPackageIndex,
     ScalaPackageScan,
     StemSiblingModules,
-    TsconfigRules,
 )
-from ..utils.json_io import loads_json, strip_jsonc
+from ..utils import js_ts_ast as jt
+from ..utils import tsconfig as tc
 from ..utils.path_utils import (
     base_module_qn,
     cached_relative_path,
@@ -499,33 +499,22 @@ def _js_default_export_local(statement: Node) -> str | None:
 
 
 def _js_export_specifiers(statement: Node) -> Iterator[tuple[str, str]]:
-    # The (local, exported) names of each `export { local as exported }`
-    # specifier; a comment inside the braces is no specifier.
+    # The (local, exported) names of each `export { local as exported }` specifier.
     for clause in statement.named_children:
-        if clause.type != cs.TS_EXPORT_CLAUSE:
-            continue
-        for specifier in clause.named_children:
-            local = safe_decode_text(specifier.child_by_field_name(cs.FIELD_NAME))
-            name = (
-                safe_decode_text(specifier.child_by_field_name(cs.FIELD_ALIAS)) or local
-            )
-            if local and name:
-                yield local, name
+        if clause.type == cs.TS_EXPORT_CLAUSE:
+            yield from jt.clause_specifier_pairs(clause)
 
 
 def _js_namespace_export_name(namespace_export: Node) -> str | None:
     # The `ns` of `export * as ns from "./x"`.
-    identifier = next(
-        (c for c in namespace_export.children if c.type == cs.TS_IDENTIFIER), None
-    )
-    return safe_decode_text(identifier) if identifier is not None else None
+    return next(jt.namespace_identifier_names(namespace_export), None)
 
 
 def _js_declared_export_names(statement: Node) -> Iterator[str]:
     # The names `export function f`, `export class C`, `export const f = ...`
     # (and TypeScript's `export declare function f`) declare and export.
     # `export default function f` exports `default`, recorded on its own.
-    if any(child.type == cs.TS_EXPORT_DEFAULT for child in statement.children):
+    if jt.is_default_export(statement):
         return
     declaration = statement.child_by_field_name(cs.FIELD_DECLARATION)
     pending = [declaration] if declaration is not None else []
@@ -635,299 +624,21 @@ def _is_js_whole_module_import(entry: DeferredImportEdge) -> bool:
     )
 
 
-def _load_jsonc(path: Path) -> dict | None:
-    # tsconfig.json is JSONC (comments, trailing commas, a BOM), read the way
-    # TypeScript reads it. A config that still is not JSON, or that cannot be
-    # read or decoded, loses its `paths` and `baseUrl`, so every alias import
-    # turns external: say which file.
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    try:
-        text = path.read_text(encoding=cs.ENCODING_UTF8_SIG)
-    except (OSError, UnicodeDecodeError):
-        _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
-        return None
-    for source in (text, strip_jsonc(text)):
-        try:
-            parsed = loads_json(source)
-        except ValueError:
-            continue
-        return parsed if isinstance(parsed, dict) else None
-    _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
-    return None
-
-
-@lru_cache(maxsize=256)
-def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
-    # Once per file version: each config is read for `paths` and `baseUrl`.
-    logger.warning(
-        "Could not read {path} as JSONC; its `paths` and `baseUrl` are ignored, so its alias imports resolve as packages",
-        path=path,
-    )
-
-
-def _child_dirs(path: Path) -> list[Path]:
-    # Immediate subdirectories worth searching, pruning dependency/build/VCS trees
-    # at traversal time so we never stat into node_modules (thousands of package
-    # tsconfigs) or hidden dirs. A folder the walk leaves out for its name goes
-    # too: an alias into it would carry that name into the import map (#3722).
-    try:
-        return sorted(
-            child
-            for child in path.iterdir()
-            if child.is_dir()
-            and child.name not in cs.TS_ALIAS_SKIP_DIRS
-            and not child.name.startswith(cs.PATH_CURRENT_DIR)
-            and is_utf8_name(child.name)
-        )
-    except OSError:
-        return []
-
-
-def _find_tsconfig_files(repo_path: Path) -> list[Path]:
-    # tsconfig can live at the repo root OR in a subdirectory (a monorepo's
-    # `frontend/`, `packages/*`), so search the root and up to two levels down; root
-    # first so its aliases win prefix-length ties.
-    level_one = _child_dirs(repo_path)
-    search_dirs = [repo_path, *level_one]
-    for child in level_one:
-        search_dirs.extend(_child_dirs(child))
-    found: list[Path] = []
-    for directory in search_dirs:
-        for name in cs.TSCONFIG_FILENAMES:
-            candidate = directory / name
-            # `is_regular_file` never raises: `Path.is_file` did on Python
-            # 3.12 and 3.13 inside a folder cgr may not enter, which ended
-            # the run before the walk began (#3748).
-            if is_regular_file(candidate):
-                found.append(candidate)
-    return found
-
-
-def _parse_tsconfig_aliases(data: dict, dir_prefix: str) -> list[tuple[str, str, bool]]:
-    # Parse one tsconfig's `compilerOptions.paths` into (match_prefix,
-    # target_prefix, is_wildcard) tuples, folding baseUrl and the tsconfig's own
-    # directory into the target so targets are repo-root-relative. A `@/*`->`src/*`
-    # entry in `frontend/tsconfig.json` yields ("@/", "frontend/src/", True); an
-    # exact `~lib`->`src/lib/index.ts` yields ("~lib", ".../src/lib/index.ts",
-    # False). `extends` chains are not followed.
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if not isinstance(options, dict):
-        return []
-    paths = options.get(cs.TS_PATHS_KEY)
-    if not isinstance(paths, dict):
-        return []
-    base_prefix = _tsconfig_base_prefix(options)
-    aliases: list[tuple[str, str, bool]] = []
-    for pattern, targets in paths.items():
-        if not isinstance(targets, list) or not targets:
-            continue
-        target = targets[0]
-        if not isinstance(pattern, str) or not isinstance(target, str):
-            continue
-        if pattern.endswith(cs.GLOB_ALL) and cs.GLOB_ALL in target:
-            aliases.append(
-                (
-                    pattern[: -len(cs.GLOB_ALL)],
-                    dir_prefix + base_prefix + target[: target.index(cs.GLOB_ALL)],
-                    True,
-                )
-            )
-        elif cs.GLOB_ALL not in pattern:
-            aliases.append((pattern, dir_prefix + base_prefix + target, False))
-    return aliases
-
-
-def _tsconfig_base_prefix(options: dict) -> str:
-    # `baseUrl` as a path prefix relative to the tsconfig's own directory.
-    base = options.get(cs.TS_BASE_URL_KEY) or cs.PATH_CURRENT_DIR
-    base = str(base).strip(cs.SEPARATOR_SLASH)
-    return "" if base in ("", cs.PATH_CURRENT_DIR) else base + cs.SEPARATOR_SLASH
-
-
-def _tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
-    parent = cfg.parent
-    if parent == repo_path:
-        return ""
-    return parent.relative_to(repo_path).as_posix() + cs.SEPARATOR_SLASH
-
-
-def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
-    # The in-repo configs `cfg` extends, last (most overriding) first. A
-    # package-shipped base (`@tsconfig/node20`) lives in node_modules, which
-    # is never indexed, so only relative entries are followed.
-    raw = data.get("extends")
-    entries = raw if isinstance(raw, list) else [raw]
-    found: list[Path] = []
-    for entry in reversed(entries):
-        if not isinstance(entry, str) or not entry.startswith(cs.PATH_CURRENT_DIR):
-            continue
-        target = Path(os.path.normpath(cfg.parent / entry))
-        # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
-        # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
-        if not is_regular_file(target):
-            target = target.with_name(f"{target.name}{cs.TSCONFIG_EXTENSION}")
-        if is_regular_file(target) and target.is_relative_to(repo_path):
-            found.append(target)
-    return found
-
-
-def _tsconfig_base_url(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> str | None:
-    # The repo-relative prefix `cfg`'s effective `baseUrl` names: its own, or
-    # one inherited through `extends`, which TypeScript resolves against the
-    # config that declares it (an app extending the root `tsconfig.base.json`).
-    data = _load_jsonc(cfg) if cfg not in seen else None
-    if not data:
-        return None
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
-        return _tsconfig_dir_prefix(cfg, repo_path) + _tsconfig_base_prefix(options)
-    for parent in _tsconfig_extends(data, cfg, repo_path):
-        if (base := _tsconfig_base_url(parent, repo_path, seen | {cfg})) is not None:
-            return base
-    return None
-
-
-def _ts_base_urls(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, str | None], ...]:
-    # (config directory as a dotted module prefix, its effective `baseUrl` as a
-    # repo-relative path prefix or None), deepest directory first. With a
-    # `baseUrl`, TypeScript resolves a bare specifier against it before
-    # node_modules, so `widgets` names `<baseUrl>/widgets.tsx` with no `paths`
-    # entry at all; but only for files that config governs: those under its
-    # directory, the nearest config winning, so a sibling app's `baseUrl`
-    # never reaches this app's imports. The first config file found in a
-    # directory governs it (tsconfig.json before jsconfig.json).
-    governing = [
-        (_dotted_dir(rule.directory), rule.base_url)
-        for rule in rules
-        if rule.governs_base_url
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def _dotted_dir(directory: str) -> str:
-    return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-
-
-def _tsconfig_custom_conditions(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> frozenset[str] | None:
-    # `cfg`'s effective `customConditions`: its own list, or one inherited
-    # through `extends`. An array option is replaced, not merged, by the
-    # config that sets it. None when no config in the chain declares one.
-    data = _load_jsonc(cfg) if cfg not in seen else None
-    if not data:
-        return None
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and isinstance(
-        declared := options.get("customConditions"), list
-    ):
-        return frozenset(c for c in declared if isinstance(c, str))
-    for parent in _tsconfig_extends(data, cfg, repo_path):
-        inherited = _tsconfig_custom_conditions(parent, repo_path, seen | {cfg})
-        if inherited is not None:
-            return inherited
-    return None
-
-
-def _ts_custom_conditions(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, frozenset[str]], ...]:
-    # (config directory as a repo-relative path prefix, its effective
-    # `customConditions`), deepest directory first, governed like `baseUrl`
-    # above: the nearest config holding a file decides which `exports`
-    # conditions that file's imports select (issue #2935). The prefix keeps
-    # its slashes so it matches whole segments: joined with dots,
-    # `packages/mylib/` would also claim the sibling `packages/mylib.extra/`.
-    governing = [
-        (rule.directory, rule.custom_conditions)
-        for rule in rules
-        if rule.governs_conditions
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
-    # Every config `_find_tsconfig_files` finds, in its order, with what
-    # resolution reads of it: the `paths` aliases of each, and the `baseUrl`
-    # and `customConditions` of the first in each directory, the file that
-    # governs it. The import processor draws its alias list and its two
-    # governing tables from these, and the project index hand-off writes
-    # them as they are, so it names the rules resolution used
-    # (docs/reports/PHASE4_JSTS.md, section 7).
-    base_url_dirs: set[str] = set()
-    condition_dirs: set[str] = set()
-    rules: list[TsconfigRules] = []
-    for cfg in _find_tsconfig_files(repo_path):
-        directory = _tsconfig_dir_prefix(cfg, repo_path)
-        dotted = _dotted_dir(directory)
-        rules.append(
-            _tsconfig_rules(
-                cfg,
-                repo_path,
-                governs_base_url=dotted not in base_url_dirs,
-                governs_conditions=directory not in condition_dirs,
-            )
-        )
-        base_url_dirs.add(dotted)
-        condition_dirs.add(directory)
-    return tuple(rules)
-
-
-def _tsconfig_rules(
-    cfg: Path, repo_path: Path, governs_base_url: bool, governs_conditions: bool
-) -> TsconfigRules:
-    # A file that governs no directory has its `extends` chain left unread,
-    # as the separate loaders left it: only its own aliases count.
-    directory = _tsconfig_dir_prefix(cfg, repo_path)
-    data = _load_jsonc(cfg)
-    base_url = _tsconfig_base_url(cfg, repo_path) if governs_base_url else None
-    conditions = (
-        _tsconfig_custom_conditions(cfg, repo_path) if governs_conditions else None
-    )
-    return TsconfigRules(
-        path=cfg.relative_to(repo_path).as_posix(),
-        directory=directory,
-        aliases=tuple(_parse_tsconfig_aliases(data, directory)) if data else (),
-        governs_base_url=governs_base_url,
-        base_url=base_url,
-        governs_conditions=governs_conditions,
-        custom_conditions=conditions or frozenset(),
-    )
-
-
-def _load_ts_path_aliases(repo_path: Path) -> list[tuple[str, str, bool]]:
-    # Aggregate `paths` aliases from every tsconfig at or below the repo root, each
-    # target prefixed by the tsconfig's own directory so `@/util` resolves against
-    # the config that defines it (a subdir `frontend/tsconfig.json` maps `@/` to
-    # `frontend/src/`). _ts_alias_module_qn keeps only aliases whose target exists
-    # on disk, so same-prefix aliases from sibling packages do not collide.
-    aliases: list[tuple[str, str, bool]] = []
-    for cfg in _find_tsconfig_files(repo_path):
-        data = _load_jsonc(cfg)
-        if not data:
-            continue
-        aliases.extend(
-            _parse_tsconfig_aliases(data, _tsconfig_dir_prefix(cfg, repo_path))
-        )
-    return aliases
+# Re-exported for callers/tests (e.g., editing/import_paths.py) that import
+# tsconfig helpers from import_processor.
+_find_tsconfig_files = tc.find_tsconfig_files
+_load_jsonc = tc.load_jsonc
+_load_ts_path_aliases = tc.load_ts_path_aliases
+_parse_tsconfig_aliases = tc.parse_tsconfig_aliases
+_ts_alias_candidates = tc.ts_alias_candidates
+_ts_alias_target = tc.ts_alias_target
+_tsconfig_extends = tc.tsconfig_extends
 
 
 def _has_aliased_scheme(specifier: str) -> bool:
-    # True for a JS/TS specifier with a non-standard scheme (`ext:deno_node/x`),
-    # which names first-party code under a non-file-path alias. Standard external
-    # schemes (node:/npm:/jsr:/http(s):) and bare/scoped package names (`lodash`,
-    # `@scope/pkg`) are NOT aliased, so they stay externally suppressed. A tsconfig
-    # `paths` alias (`@/util`) has no scheme and is not exempted here (it would be
-    # indistinguishable from a scoped package `@scope/pkg`); it is instead resolved
-    # PRECISELY to its real module upstream by _resolve_js_module_path via
-    # _load_ts_path_aliases, so no trie fallback is needed for it.
+    # Non-standard URI schemes (`ext:deno_node/x`) alias first-party code;
+    # standard schemes (node:/npm:/jsr:/http(s):) and bare/scoped packages stay
+    # external (tsconfig `paths` aliases are resolved precisely upstream).
     match = _JS_SCHEME_RE.match(specifier)
     return bool(match) and match.group(1).lower() not in cs.JS_EXTERNAL_IMPORT_SCHEMES
 
@@ -936,11 +647,8 @@ class JsImportTarget(NamedTuple):
     """The module qn a JS/TS specifier resolves to, and whether it is a package."""
 
     module_qn: str
-    # A bare or scoped specifier no tsconfig alias or workspace package maps
-    # to a project file. Its qn is the specifier itself, which can spell the
-    # project's own name (`react` in a repo named react) or a local module's
-    # path (`react` beside a repo-root `react.tsx`) without naming either, so
-    # only this flag, recorded while resolution still knows, marks it external.
+    # Recorded at resolution time because an external package name can collide
+    # with the project name or a repo-root module stem.
     is_package: bool
 
 
@@ -1397,37 +1105,6 @@ def _php_use_clauses(use_node: Node) -> tuple[str, list[Node]]:
         for child in use_node.named_children
         if child.type == cs.TS_PHP_NAMESPACE_USE_CLAUSE
     ]
-
-
-def _ts_alias_candidates(
-    import_path: str, aliases: Sequence[tuple[str, str, bool]]
-) -> list[tuple[int, str]]:
-    # (prefix length, raw target) for every tsconfig alias matching the path.
-    candidates: list[tuple[int, str]] = []
-    for prefix, target_prefix, is_wildcard in aliases:
-        if is_wildcard and import_path.startswith(prefix):
-            candidates.append((len(prefix), target_prefix + import_path[len(prefix) :]))
-        elif not is_wildcard and import_path == prefix:
-            candidates.append((len(prefix), target_prefix))
-    return candidates
-
-
-def _ts_alias_target(raw_path: str) -> str | None:
-    # The alias target without its module extension, normalised; None when it
-    # is empty or escapes the project root.
-    path = raw_path
-    for ext in cs.JS_TS_MODULE_EXTENSIONS:
-        if path.endswith(ext):
-            path = path[: -len(ext)]
-            break
-    # normpath collapses `.`/`..` so the qn is clean and an escaping alias
-    # (`../x`) is rejected here.
-    normalized = posixpath.normpath(path)
-    if normalized in (cs.PATH_CURRENT_DIR, "") or normalized.startswith(
-        cs.PATH_PARENT_DIR
-    ):
-        return None
-    return normalized
 
 
 def _js_binds_whole_module(site: PropertyDict | None) -> bool:
@@ -2396,303 +2073,120 @@ class ImportProcessor:
         self.project_name = project_name
         self.ingestor = ingestor
         self.function_registry = function_registry
-        # The same sets the indexer walks with, so the redirect sweep sees
-        # exactly the files the graph holds (issue #1088).
+        # Walk filters mirrored from the indexer so redirect sweeps see the same file set (#1088).
         self.exclude_paths = exclude_paths
         self.unignore_paths = unignore_paths
-        # The factory's shared module -> file map, filled before a file's
-        # imports are parsed. A JS/TS relative specifier resolves against the
-        # importer's DIRECTORY, which only the file path spells reliably: a
-        # dotted stem (`url.test.ts`) keeps its dots in the qn (issue #2565).
+        # Shared module -> file map; needed because dotted stems (`url.test.ts`) lose dir boundaries in qns (#2565).
         self.module_qn_to_file_path: dict[str, Path] = (
             module_qn_to_file_path if module_qn_to_file_path is not None else {}
         )
         self.import_mapping: dict[str, dict[str, str]] = {}
-        # `using static N.T;` brings T's MEMBERS into bare-call scope, which
-        # import_mapping cannot express: it maps the TYPE name (T -> N.T), so a
-        # bare `Member()` has no entry to resolve through. Module qn -> the set
-        # of (enclosing namespace, statically imported type path), probed as an
-        # extra bare-call scope (issue #2005). The namespace is "" for a
-        # file-level directive; one inside `namespace N { ... }` scopes only N.
+        # C# `using static N.T;` per module: {(enclosing_ns, type_path)}, "" for file-level (#2005).
         self.csharp_static_imports: dict[str, set[tuple[str, str]]] = {}
-        # `global using static N.T;` is in scope in EVERY file of the
-        # compilation. Keyed by the DECLARING module, so a re-parse or a
-        # removal of that file drops exactly its own directives.
+        # C# `global using [static]` keyed by declaring module so re-parse/removal drops only its own.
         self.csharp_global_static_imports: dict[str, set[str]] = {}
-        # `global using N;` puts N's extension methods in scope in every file
-        # of the compilation; keyed by the declaring module as above.
         self.csharp_global_usings: dict[str, set[str]] = {}
-        # Java `import static` brings a class's static MEMBERS into bare-call
-        # scope. import_mapping keys `import static C.m;` like a type import,
-        # and files `import static C.*;` (members of CLASS C) under the same
-        # `*path` key as `import p.*;` (types of PACKAGE p), so a bare `m()`
-        # cannot tell from it whether any static import names it. Module qn ->
-        # its static imports in source order (issue #2544).
+        # Java `import static` per module in source order (distinct from type/package imports, #2544).
         self.java_static_imports: dict[str, list[JavaStaticImport]] = {}
-        # CommonJS modules whose ENTIRE export is one function
-        # (`module.exports = function (...) {...}`): module qn -> the
-        # exported function's qn, so a whole-module require alias called
-        # directly (`const f = require('./m'); f(x)`) resolves to it.
+        # Whole-module direct exports: CJS `module.exports = fn` and ESM `export default` -> target qn (#2724).
         self.commonjs_direct_exports: dict[str, str] = {}
-        # JS/TS modules with an `export default`: module qn -> the definition
-        # it names, so a default import (mapped to `<module>.default`) called
-        # directly resolves to it (issue #2724).
         self.esm_default_exports: dict[str, str] = {}
-        # Names bound by a CONDITIONAL Python import (nested under if/try --
-        # click's `if WIN: from ._winconsole import X`): the dead-code fan-out
-        # treats a same-named local def as the mutually-exclusive fallback
-        # variant ONLY for these; an unconditional import is plain shadowing.
+        # Python imports nested under if/try (dead-code fan-out treats same-named defs as fallback variants).
         self.conditional_imports: dict[str, set[str]] = {}
-        # Every target a Python name was bound to, for names its module's
-        # imports bind more than once (`try: import tomllib` / `except
-        # ImportError: import tomli as tomllib`). `import_mapping` keeps one
-        # binding, and plain imports are handled before from-imports whatever
-        # their source order, so the resolver needs all of them to tell a
-        # module that is external on every path from one a branch binds to
-        # first-party code (issue #2360).
+        # All targets for rebound Python names across try/if branches (#2360).
         self.python_import_rebinds: dict[str, dict[str, set[str]]] = {}
-        # A Python module's literal `__all__`, which is every name a
-        # `from module import *` binds when the module defines one (issue
-        # #2928). A module without one, or with one built at run time, is
-        # absent: its star binds every public name.
+        # Literal Python `__all__` per module; absent when omitted or dynamic (#2928).
         self.python_module_all: dict[str, frozenset[str]] = {}
-        # A Python module's import-map keys in the order they were LAST
-        # bound, kept only where the map's own order differs: the map keeps
-        # a re-bound key where it was first bound, and records plain imports
-        # before from-imports, while Python keeps a name's last binding.
+        # Python import-map keys in last-bound order when different from `import_mapping` insertion order.
         self.python_binding_order: dict[str, tuple[str, ...]] = {}
-        # Lazy: replayed walk of every eligible repo file, built on the first C++
-        # include so non-C++ projects never pay for it.
+        # Lazy C++ repo-wide file map, built on first `#include`.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
-        # File module -> each nested-scope map key it wrote -> the bindings
-        # it wrote there; read unguarded on the re-ingest path, which never
-        # runs the per-run cache resets. A parse record, not a layout cache:
-        # the per-run resets keep it, so a file deleted in a later run still
-        # names what it wrote (#3787). The bindings, not just the keys: two
-        # files can write under one key, and each takes back only its own.
+        # Julia file -> nested-scope map key -> bindings written; parse record (survives layout cache resets, #3787).
         self._julia_scope_bindings: dict[str, dict[str, dict[str, str]]] = {}
-        # Lean's project-wide names and module paths, built on first use
-        # from the maps above (parsers.lean.names).
+        # Lean project-wide names (lazy), non-public module imports, and decl qn -> owning module.
         self._lean_names: LeanNames | None = None
-        # Per Lean module qn: the imports it keeps to itself, which do not
-        # reach what imports it (Lean's module system, `public import`).
         self._lean_private_imports: dict[str, set[str]] = {}
-        # Per Lean declaration qn: the module that declares it, as the
-        # definition pass registered it (LeanNames._owning_module).
         self.lean_declaration_modules: dict[str, str] = {}
-        # IMPORTS edges held back until every file is parsed, so internal
-        # targets verify against the full module registry (issue #652).
+        # IMPORTS edges deferred until all files parse so internal targets verify against full registry (#652).
         self._deferred_import_edges: list[DeferredImportEdge] = []
-        # Per module qn: the LITERAL relative specifiers ("./index") that named
-        # no file on disk when this module was parsed. A relative JS/TS import
-        # of a path that does not exist yet has its IMPORTS edge dropped at
-        # flush as an unverifiable internal target, so the target-side lookup
-        # that finds waiting importers has no row to match and the waiter is
-        # never re-parsed when the file is finally created (issue #1714).
-        # Recorded here so the importer stays findable from the path alone.
+        # Literal relative JS/TS specifiers missing on disk at parse time, so waiters re-parse on creation (#1714).
         self.unresolved_specifiers: dict[str, set[str]] = {}
-        # Per module qn: every name the module referenced and could not
-        # resolve, from any pass (a dropped import, an include naming no
-        # file, a base class resolved nowhere, a call with no callee). The
-        # class and call processors record into the same dict; the updater
-        # writes it onto the Module node after Pass 3, and matches an added
-        # file against it to find the modules that waited (issue #1568).
+        # Unresolved names per module across import/class/call passes, written to Module nodes (#1568).
         self.unresolved_references: dict[str, set[str]] = {}
-        # JS/TS module qn -> {exported name: what it names}, from every
-        # `export { ... }` (with or without a `from`) and `export default`,
-        # and from what a CommonJS module publishes (`module.exports = {...}`).
-        # An importer's map holds `<module>.strip`, which names nothing
-        # registered; the call resolver follows it through this table, and
-        # only through it, since a module's own imports are not its exports
-        # (issue #2464).
+        # JS/TS module -> {exported_name: JsExport}; separate from `import_mapping` since imports != exports (#2464).
         self.js_export_bindings: dict[str, dict[str, JsExport]] = {}
-        # Module qns an explicit-extension specifier (`./fmt.js`) names where
-        # no such file exists, only a `fmt/` directory: they name no module,
-        # so the export walk must not read them as the directory's index.
+        # Explicit-extension JS/TS targets (`./fmt.js`) that do not exist as files (must not fall back to `fmt/index`).
         self._js_missing_file_modules: set[str] = set()
-        # Per scope qn: the site props of each bound import name (#1522),
-        # attached to the IMPORTS edge when the deferred edge flushes.
+        # Import site metadata per scope (#1522), plus owner/writer tracking so re-parses retract only owned entries.
         self._import_sites: dict[str, dict[str, PropertyDict]] = {}
-        # Sub-scope site entries a file wrote under OTHER scope keys (Rust
-        # fn/inline-mod uses), so its re-parse can retract them (#1522).
         self._import_site_owners: dict[str, set[tuple[str, str]]] = {}
-        # (scope, name) -> the file module that wrote the CURRENT entry, so a
-        # re-parse retracts only entries it still owns: a fn-local inline mod
-        # in src/a.rs and src/a/b/mod.rs can share a scope key and a name.
         self._import_site_writers: dict[tuple[str, str], str] = {}
         self._inferred_module_imports: dict[str, set[str]] = {}
         self._csharp_module_namespaces: dict[str, dict[str, set[str]]] = {}
         self._csharp_module_identifiers: dict[str, frozenset[str]] = {}
-        # An unchanged C# file's `using`s, as `import_mapping` records a
-        # parsed one's, read back for the type names its declarations write.
+        # Recovered `using` maps for unchanged C# files.
         self._csharp_recovered_usings: dict[str, dict[str, str]] = {}
-        # Scala packages need not mirror directories (issue #2450): each
-        # file's package clauses, scanned when it is parsed, say which
-        # modules declare a package an import names.
+        # Scala package scans, written imports, block-local maps, resolved project edges, and package index (#2450).
         self._scala_scans: dict[str, ScalaPackageScan] = {}
-        # Each Scala file's imports as written, in order. The import maps are
-        # rebuilt from these once every file is parsed, so a provider edited
-        # in watch mode re-points importers that were not re-parsed.
         self._scala_imports: dict[str, list[ScalaImportBinding]] = {}
-        # Importer -> the resolved import map of each `package p { ... }`
-        # block. Sibling blocks may bind one name to different classes, so a
-        # block's imports stay out of the file-level map and its own.
         self._scala_block_imports: dict[str, list[ScalaBlockImports]] = {}
-        # (importer, module qn) pairs of the deferred IMPORTS edges that land
-        # on the project's own modules; any other Scala edge is external.
         self._scala_resolved_edges: set[tuple[str, str]] = set()
-        # Scala files parsed since the last resolution: their IMPORTS edges
-        # are queued per binding once the project's packages are known.
         self._scala_requeue: set[str] = set()
-        # Importer -> written import path -> the project member it names, for
-        # consumers that captured the written path before it was resolved.
         self._scala_import_members: dict[str, dict[str, str]] = {}
-        # The packages every known Scala module declares, for name lookups
-        # that follow the same visibility rules as the imports.
         self._scala_package_index = ScalaPackageIndex(modules={}, owners={})
-        # Exact-case directory listings and entry-file `mod` declarations for
-        # Rust path rewriting (issue #1007); cleared per run by
-        # reset_rust_path_caches so watch re-runs re-observe the filesystem.
+        # Rust filesystem/manifest caches (cleared per run by `reset_rust_path_caches`, #1007).
         self._rust_dir_listing: dict[str, frozenset[str]] = {}
         self._rust_entry_mod_decls: dict[
             tuple[str, ...], dict[str, RustEntryDecls]
         ] = {}
-        # Same, for an ORDINARY module file: its own declarations, plus the
-        # directory its `#[path]` targets count from. Kept apart from the
-        # entry map, whose every stem is a crate root candidate (issue #1065).
+        # Ordinary Rust module `mod` decls + base dir; kept apart from crate entry candidates (#1065).
         self._rust_module_mod_decls: dict[
             tuple[tuple[str, ...], bool, bool],
             tuple[RustEntryDecls, list[str]] | None,
         ] = {}
-        # `#[path]` target qn -> the module that DECLARES it, for the `super::`
-        # climb inside such a file (issue #1083). Lazy: a file cannot say who
-        # declares it, so filling this at all means sweeping the repository.
+        # Lazy `#[path]` target qn -> declaring module for `super::` climbs (#1083).
         self._rust_redirect_parents: dict[str, str] | None = None
-        # Explicit Cargo target entry paths per package dir ([[bin]]/[lib]/
-        # [[example]]/[[test]]/[[bench]] `path` overrides): such entries
-        # root their own crates wherever they sit, unlike auto-targets
-        # found by location alone.
+        # Explicit Cargo target paths and auto-discovery flags per package dir.
         self._rust_explicit_targets: dict[tuple[str, ...], frozenset[str]] = {}
-        # Whether each package auto-detects build.rs: cargo compiles it
-        # only when [package] build is UNSET (a string names the script
-        # explicitly, false disables it entirely). Filled alongside the
-        # explicit-target parse, cleared with it.
         self._rust_auto_build_flags: dict[tuple[str, ...], bool] = {}
         self._rust_auto_discovery_flags: dict[tuple[str, ...], dict[str, bool]] = {}
-        # Workspace crate names (underscore-spelled) -> (package dir, lib
-        # root dir, entry stem), so `use grep_searcher::sinks;` rewrites
-        # to a project qn at parse time like crate:: paths do (issue
-        # #1033). Built lazily from the root manifest's members plus the
-        # root package; None until first use, re-None'd on manifest edits.
+        # Lazy workspace crate map and per-package dependency closures/members (#1033).
         self._rust_workspace_crates: (
             dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] | None
         ) = None
-        # Per-package dependency targets: dep name (underscore-spelled) ->
-        # repo-relative dir of the path/workspace dependency it resolves
-        # to, or None for registry and renamed entries. Gates the member
-        # rewrite to dependencies cargo actually binds to the member.
         self._rust_pkg_deps: dict[
             tuple[str, ...], dict[str, tuple[str, ...] | None]
         ] = {}
-        # Per-package dependency closure (the package itself, its
-        # dependencies of every kind and theirs), or None for a manifest
-        # without a [package] table; and the package each probed qn sits in.
-        # Both derive from the manifests, so they reset with the above.
         self._rust_dep_closures: dict[
             tuple[str, ...], frozenset[tuple[str, ...]] | None
         ] = {}
         self._rust_qn_packages: dict[str, tuple[str, ...] | None] = {}
-        # Per-package dependency name (as the code spells it) -> the
-        # workspace member a pathless entry fetches by package name, and the
-        # members' package names -> package dir. Manifest-derived as well.
         self._rust_dep_members: dict[tuple[str, ...], dict[str, tuple[str, ...]]] = {}
         self._rust_member_packages: dict[str, tuple[str, ...]] | None = None
-        # Inline-mod import scopes minted per file (file qn -> effective qns),
-        # so a watch-mode re-parse of the file drops its stale sub-scopes.
+        # Inline-mod scope keys and impl self-type paths tracked per declaring file for re-parse drops (#2595).
         self._rust_inline_scope_keys: dict[str, set[str]] = {}
-        # An impl block's registration qn (`<module>.<Type>`) -> the self
-        # types written for it (`std::string::String`, `crate::shadow::String`,
-        # `String`). The qn alone cannot tell an impl on a foreign type from
-        # one on the crate's own same-named type written in another module
-        # (#2595 review); the path, read in the impl's module, can. Keys are
-        # tracked per declaring file for the re-parse drop.
         self.rust_impl_self_paths: dict[str, set[str]] = {}
         self._rust_impl_self_path_keys: dict[str, set[str]] = {}
-        # Function-body uses parsed BEFORE the file's functions register:
-        # the enclosing function's REGISTERED qn (colliding naturals are
-        # deduplicated to `natural@<start_line>`) is only knowable after
-        # ingestion, so entries queue by the function node's span until
-        # finalise_rust_function_scope_uses resolves them.
-        # The bool marks WEAK entries: an impure inline mod's use fanned
-        # out to the functions declared in its block.
+        # Queued Rust fn-body uses (bool=weak mod-level fan-out) until fn qns register.
         self._rust_pending_fn_scope_uses: dict[
             str, list[tuple[int, int, dict[str, str], bool]]
         ] = {}
-        # Function-body uses, keyed by the enclosing function's registered
-        # qn. Kept OUT of import_mapping: Rust puts `mod run` and `fn run`
-        # in different namespaces, so a function qn may equal a module qn
-        # and the module-keyed map must never answer for the function.
+        # Rust fn-body uses keyed by registered fn qn (separate from `import_mapping`: `mod x` != `fn x`).
         self.rust_fn_scope_imports: dict[str, dict[str, str]] = {}
-        # Weak counterpart: an impure mod's own use fanned out to the
-        # functions declared in its block. Mod-level precedence, so the
-        # resolver consults it only after local items, unlike the body-use
-        # map above which shadows everything.
+        # Weak mod-level uses fanned out to functions in impure inline mods (consulted after locals).
         self.rust_fn_scope_mod_imports: dict[str, dict[str, str]] = {}
-        # Every plain block in a file that declares function items directly,
-        # by span, each name mapped to the REGISTERED qn of the item it
-        # declares. Blocks nest inside functions and never overlap, so the
-        # innermost block holding a call site is the scope that binds these
-        # names, whatever else in the module answers to them (issue #1026),
-        # and the companion set of those qns is what keeps a name lookup
-        # from reaching them from outside their block (issue #1061).
+        # Rust nested-block function items by byte span and their qns (keeps external lookups out, #1026, #1061).
         self.rust_block_items: dict[str, list[tuple[int, int, dict[str, str]]]] = {}
         self.rust_block_item_qns: set[str] = set()
-        # Dart: {module qn: {import prefix: [byte spans where a local or
-        # parameter of that name shadows it]}} (issue #2033).
+        # Dart prefix shadow spans, aliased imports, bare/export directives, parts, and exposed libraries (#2033, #2482, #3286).
         self.dart_prefix_shadows: dict[str, dict[str, list[tuple[int, int]]]] = {}
-        # `import 'other.dart' as helper;` binds `helper` to other.dart even
-        # when an unprefixed `import 'helper.dart';` already owns that key in
-        # import_mapping. Kept separately so BOTH imports keep their IMPORTS
-        # edge (those come from import_mapping's values) while the name the
-        # source writes resolves to the aliased library (Greptile, #2033).
         self.dart_import_aliases: dict[str, dict[str, list[str]]] = {}
-        # {module qn: [the `import` / `part` directives that bring a library's
-        # names in WITHOUT a prefix, with their `show` / `hide` clauses]}.
-        # The file-derived import_mapping key is written for a prefixed
-        # import and an `export` too, so only this tells `import 'a.dart';
-        # import 'a.dart' as p;` (bare `A` visible) from the prefixed import
-        # alone, and either from `export 'a.dart';`, which brings in nothing
-        # (#3286).
         self.dart_bare_imports: dict[str, list[DartDirective]] = {}
-        # {library module qn: its `export` directives}. dart_exposed_libraries
-        # holds their targets beside its parts'; this keeps the `show` /
-        # `hide` clauses deciding which names each one hands on (Greptile,
-        # PR #3292).
         self.dart_exports: dict[str, list[DartDirective]] = {}
-        # {part file module qn: the library whose `part '...'` directive
-        # names it}. A part brings in nothing: it is a piece of that library
-        # and writes names through the library's imports (#3286). The
-        # library's directive is read, not the part's `part of`, which may
-        # name the library by its `library shop;` name rather than a file.
         self.dart_part_of: dict[str, str] = {}
-        # {library module qn: [module qns it hands to ITS importers]}: the
-        # targets of its `export` and `part` directives. import_mapping holds
-        # those beside plain imports, which expose nothing, so an extension
-        # reached through a barrel file could not be told from one the barrel
-        # merely uses (issue #2482).
         self.dart_exposed_libraries: dict[str, list[str]] = {}
-        # Uses inside const/static initializer blocks, keyed by file
-        # module qn: (block start byte, block end byte, imports, nested
-        # mod spans, nested fn spans, nested item scopes with their
-        # direct-child item names). No qn scope corresponds to such a
-        # block and the use is E0425 outside it, so the resolver serves
-        # these span-gated, only to calls whose site falls inside the
-        # block; a call inside a nested mod span never binds through the
-        # block (hard boundary), one inside a nested fn span binds
-        # through it only after the fn's own body uses miss, and one
-        # inside any nested block that declares the name as a direct
-        # function item binds that local item instead.
+        # Rust const/static block uses, span-gated against nested mod/fn/item boundaries.
         self.rust_block_scope_imports: dict[
             str,
             list[
@@ -2707,126 +2201,51 @@ class ImportProcessor:
             ],
         ] = {}
         self._rust_fn_scope_keys: dict[str, set[str]] = {}
-        # Modules bound by a `use path::{self}` brace item, per scope qn.
-        # A module name lives in Rust's TYPE namespace while import_mapping
-        # holds one slot for both namespaces, so a qualified `name::item`
-        # reads here and a bare call reads there (issue #1054).
+        # Rust `use path::{self}` module-namespace bindings per scope qn (#1054).
         self.rust_self_module_imports: dict[str, dict[str, str]] = {}
-        # Names a module-level `use` binds with less than `pub` visibility,
-        # per scope qn, each with the module whose subtree alone sees it: the
-        # scope itself for a private (or `pub(self)`) one, the module a
-        # `pub(crate)`/`pub(super)`/`pub(in path)` names. A glob re-export
-        # (`pub use inner::*;`) written outside that subtree does not carry
-        # them (issue #2542, #2599 review). Keys are tracked per declaring
-        # file so a re-parse drops exactly what it wrote.
+        # Non-`pub` Rust module uses -> visible subtree root (blocks wider glob re-exports, #2542).
         self.rust_restricted_use_names: dict[str, dict[str, str]] = {}
         self._rust_restricted_use_keys: dict[str, set[str]] = {}
-        # Sub-scope (inline mod) maps held back until every file is
-        # parsed: whether the key collides with an indexer-registered
-        # module is only knowable then (finalise_rust_mod_scope_uses).
+        # Rust inline-mod arbitration state: pending, live registry (for watch mode), and pre-commit shadows.
         self._rust_pending_mod_scope_uses: dict[
             str, list[tuple[str, bool, dict[str, str]]]
         ] = {}
-        # Every file's live mod-scope uses, surviving finalisation: the
-        # watch path re-parses one file at a time, and arbitration must
-        # weigh ALL writers of a key, not just the touched file's.
         self._rust_mod_scope_registry: dict[
             str, list[tuple[str, bool, dict[str, str]]]
         ] = {}
-        # Sub-scope entries also commit into import_mapping for the
-        # duration of their OWN file's parse (its impl ingestion resolves
-        # traits through them), recording each overwritten value here so
-        # retract_rust_mod_scope_uses can restore the pre-commit state
-        # exactly (None means the name was absent).
         self._rust_mod_scope_shadows: dict[str, list[tuple[str, str, str | None]]] = {}
-        # Import-map entries registered by C++20 module DECLARATIONS (`module X;`,
-        # `export module X;`, `import :partition;`). They exist for name resolution
-        # only; a declaration is not an import, so no IMPORTS edge is emitted.
+        # C++20 module declarations (no IMPORTS edge) and `#include` target/shadow tracking (#1758, #2944).
         self._cpp_declaration_mappings: set[tuple[str, str]] = set()
-        # (module, target) of every `#include` a file makes: its `module foo;`
-        # can bind the same qn a real `#include "foo.h"` reaches.
         self._cpp_include_targets: set[tuple[str, str]] = set()
-        # Include targets whose LOCAL name was taken by a later include in
-        # the same file. `<std>` and `<std.h>` both bind `std`, so the second
-        # overwrote the first in `import_mapping` and only one IMPORTS edge
-        # survived (issue #1758). The binding can hold one name, but the file
-        # really does include both headers, so the edge is kept here.
         self._cpp_shadowed_include_targets: set[tuple[str, str]] = set()
-        # Python import-time imports whose name a deferred import of the same
-        # module rebound: (target, site) pairs that keep their own IMPORTS
-        # edge (bot review on PR #2728).
+        # Python eager imports displaced by a later deferred import of the same name.
         self._python_displaced_eager_imports: dict[
             str, list[tuple[str, PropertyDict]]
         ] = {}
-        # The site of each directive that lost its name, so its edge is
-        # located as tree-sitter would place it and libclang's edge for the
-        # same `#include` merges into it (issue #2944). One per directive: a
-        # header can lose the name more than once (`a/util.h`, `b/util.h`,
-        # `a/util.h`), or to a later include of itself.
         self._cpp_shadowed_include_sites: dict[tuple[str, str], list[PropertyDict]] = {}
-        # Per JS/TS module, the modules it imports for side effects only
-        # (`import "./instrument"`, `require("./db");`), with each statement's
-        # site. They bind no name, so the map cannot carry them (#3267).
+        # JS/TS side-effect-only imports (`import "./x"`, `require("./x")`) with statement sites (#3267).
         self._js_side_effect_imports: dict[str, list[tuple[str, PropertyDict]]] = {}
-        # The repo's own Dart packages, pubspec `name:` -> qn of its `lib/`,
-        # found on the first `package:` import so a project with no Dart
-        # pays no extra walk (issue #3278).
+        # Lazy Dart pubspec `name:` -> `lib/` qn map (#3278).
         self._dart_packages: dict[str, str] | None = None
-        # Local names brought in by a PHP `use function A\B\c` import, keyed by
-        # module. A PHP namespace path never matches cgr's file-path qn (a global
-        # helper declares `namespace Illuminate\Support` from
-        # Collections/functions.php), so these must resolve by simple name via the
-        # trie rather than being judged external-import and suppressed.
+        # PHP function/const imports, declared dotted namespaces, and folded FQCN class index (#1185, #3117).
         self.php_function_imports: dict[str, set[str]] = {}
-        # Local names from `use const`. Constants share the import map with
-        # classes, but PHP keeps them in a different symbol table, so a
-        # class lookup must ignore these (issue #3117 review).
         self.php_const_imports: dict[str, set[str]] = {}
-        # The `namespace Vendor\Pkg` a PHP module declares, keyed by module qn,
-        # stored dotted (`Vendor.Pkg`) to match how import targets are recorded.
-        #
-        # PHP namespaces and directory layout are INDEPENDENT: PSR-4 maps a
-        # namespace prefix to a directory root, so `Vendor\Pkg\helper` may live
-        # at any depth beneath it. Without this map a `use function
-        # App\Text\format` import cannot be matched to the file that declares
-        # `namespace App\Text`, so the call falls through to the simple-name
-        # trie and binds to whichever same-named function it reaches first --
-        # a WRONG edge rather than a missing one (issue #1185).
         self.php_module_namespaces: dict[str, str] = {}
-        # Folded PHP FQCN (`app.resolver`) -> class qns. Class qns follow the
-        # file path, so a `use` alias or a `Class::method` string cannot be
-        # joined to the registry by the namespace text alone (issue #3117).
         self.php_class_index: dict[str, set[str]] = {}
-        # class qn -> the module that registered it. A path qn makes
-        # `proj.src.Foo` a prefix of `proj.src.Foo.Bar`, so the drop cannot
-        # use the prefix (issue #3117).
         self.php_class_module: dict[str, str] = {}
-        # Local names brought in by a JS/TS import with a NON-STANDARD scheme
-        # (`ext:deno_node/y`; see _has_aliased_scheme), keyed by module. Such a
-        # specifier aliases first-party code but does not resolve to a file-path
-        # module qn, so the target is unregistered and would be judged external,
-        # dropping the call. These names defer to the simple-name trie instead of
-        # being suppressed. Ordinary package specifiers (bare, scoped, node:/npm:)
-        # are excluded, so genuine external calls stay suppressed.
+        # JS/TS non-standard-scheme names (trie-eligible) vs external package names (never bind locally).
         self.js_ts_bare_imports: dict[str, set[str]] = {}
-        # Local names a JS/TS import or `require` binds to a package (see
-        # JsImportTarget.is_package), keyed by module: what they name lives in
-        # node_modules, so a member of one never binds a first-party symbol.
         self.js_ts_package_imports: dict[str, set[str]] = {}
-        # Every tsconfig and jsconfig found, with the rules resolution reads
-        # of each, which the project index hand-off writes.
-        self.js_tsconfigs = _load_tsconfig_rules(repo_path)
-        # tsconfig `paths` aliases (match_prefix, target_prefix, is_wildcard), parsed
-        # once from the repo-root tsconfig so `@/util` imports resolve to the real
-        # first-party module instead of being dropped as external.
+        # Discovered tsconfig/jsconfig rules (shared with hand-off) and derived lookup tables.
+        self.js_tsconfigs = tc.load_tsconfig_rules(repo_path)
         self.js_path_aliases: list[tuple[str, str, bool]] = [
             alias for rules in self.js_tsconfigs for alias in rules.aliases
         ]
-        self.js_base_urls: tuple[tuple[str, str | None], ...] = _ts_base_urls(
+        self.js_base_urls: tuple[tuple[str, str | None], ...] = tc.ts_base_urls(
             self.js_tsconfigs
         )
         self.js_custom_conditions: tuple[tuple[str, frozenset[str]], ...] = (
-            _ts_custom_conditions(self.js_tsconfigs)
+            tc.ts_custom_conditions(self.js_tsconfigs)
         )
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
@@ -2834,21 +2253,12 @@ class ImportProcessor:
 
         repo_is_package = (repo_path / cs.INIT_PY).is_file()
 
-        # A repo whose top-level package shares the repo's name (a django
-        # clone is django/django, celery is celery/celery) makes written
-        # absolute imports collide with the project prefix: `django.http`
-        # names the package dir and needs the project prefix on top
-        # (django.django.http), while in a flat layout (repo root doubles
-        # as the installed package) the written path already IS the qn.
+        # True for `proj/proj` layouts where absolute `proj.x` needs the project prefix twice.
         self._project_named_package = (
             not repo_is_package and (repo_path / project_name).is_dir()
         )
 
-        # Python packages under nested source roots (src-layout, monorepo packages,
-        # pyproject package-dir remaps) are importable by a name that differs from
-        # their repo-relative path, so absolute imports of them cannot resolve by the
-        # import-name == path assumption. Discover the name -> dotted-path map once
-        # so those imports resolve first-party.
+        # Python nested source roots (src-layout, monorepos, pyproject package-dir remaps).
         py_source_roots = discover_python_source_roots(repo_path)
 
         @lru_cache(maxsize=4096)
@@ -2857,13 +2267,7 @@ class ImportProcessor:
 
         self._map_py_source_root = _map_py_source_root_cached
 
-        # Go import paths are module-path-prefixed (github.com/acme/tool/pkg), never
-        # repo-relative, so no local Go import resolves by the name == path
-        # assumption. Map each go.mod module directive to its directory once so local
-        # imports rewrite to project-prefixed qns and unmapped (external) paths stay
-        # recognisably slash-separated.
-        # Kept for the Rust engine, which maps Go's imports by the same
-        # modules (go_engine.py).
+        # Go module directives -> directory map (also shared with the Rust Go engine).
         self.go_module_paths = discover_go_module_paths(repo_path)
         go_module_paths = self.go_module_paths
 
@@ -2873,11 +2277,7 @@ class ImportProcessor:
 
         self._map_go_import_path = _map_go_import_path_cached
 
-        # A JS/TS monorepo imports its own packages by manifest NAME
-        # (`@acme/sdk/admin`), which no relative-path arithmetic resolves, so
-        # map every first-party package.json name to its directory once, the
-        # same way go.mod module directives are mapped above (issue #945).
-        # Kept for the project index hand-off, which writes them.
+        # JS/TS monorepo workspace package.json name -> dir map (#945; shared with hand-off).
         self.js_workspace_packages = discover_js_workspace_packages(repo_path)
         js_workspace_packages = self.js_workspace_packages
 
@@ -2895,36 +2295,20 @@ class ImportProcessor:
 
         @lru_cache(maxsize=4096)
         def _is_local_module_cached(module_name: str) -> bool:
-            # When the repo root is itself a package, its children are importable
-            # only under the package name (project_name.child), never as bare
-            # top-level names, so a bare top-level import resolves externally.
             if repo_is_package:
                 return module_name == project_name
-            # A top-level stub with no `.py` is a local module too: it is what
-            # a compiled extension's definitions are indexed from (#2445).
+            # Include `.pyi` stubs alongside `.py` (#2445).
             return (repo_path / module_name).is_dir() or any(
                 (repo_path / f"{module_name}{ext}").is_file()
                 for ext in cs.PY_EXTENSIONS
             )
 
-        # Discovered annotation-processor roots (issue #1140): mutated via
-        # set_java_generated_roots, which clears the probe cache below.
+        # Annotation-processor roots (#1140); mutated via `set_java_generated_roots`.
         self.java_generated_roots: tuple[tuple[str, ...], ...] = ()
 
         @lru_cache(maxsize=4096)
         def _java_source_root_prefix_cached(import_path: str) -> str | None:
-            # The registered Module qns carry the build-tool source root
-            # (src.main.java.), so a local import's qn must too; a flat
-            # layout keeps the empty prefix and is unchanged (issue #1121).
-            # Resolution probes the COMPLETE import target under each root:
-            # an external import sharing a local top-level segment
-            # (com.fasterxml under a repo with src/main/java/com) stays
-            # external, and a test-only class binds to src/test/java even
-            # when src/main/java also contains the top-level package. The
-            # target may be a package dir or any class-file ancestor: a
-            # static member (Utility.run) sits one segment past its file and
-            # a nested-class member (Outer.Inner.CONSTANT) two or more, so
-            # every ancestor is probed.
+            # Probe full path + class-file ancestors (static/nested members) under each Java root (#1121, #3750).
             parts = import_path.split(cs.SEPARATOR_DOT)
             for root in (
                 (),
@@ -2932,9 +2316,6 @@ class ImportProcessor:
                 *self.java_generated_roots,
             ):
                 base = repo_path.joinpath(*root)
-                # Never raises: `Path.is_dir` and `is_file` did on Python 3.12
-                # and 3.13 inside a folder cgr may not enter, and the import
-                # parse lost every import of the file (#3750).
                 if os.path.isdir(base.joinpath(*parts)) or any(
                     is_regular_file(
                         base.joinpath(
@@ -6851,23 +6232,16 @@ class ImportProcessor:
             self.js_export_bindings.setdefault(module_qn, {}).update(published)
 
     def _ts_alias_module_qn(self, import_path: str) -> str | None:
-        # Resolve a tsconfig `paths` alias (`@/util` -> `src/util`) to the
-        # first-party module qn, so the call binds to the real file instead of
-        # being dropped as external. Precise (maps to the actual path), so no
-        # trie-fallback collision risk. Longest matching prefix wins.
-        # Collect every matching alias (a monorepo may define `@/` in several
-        # tsconfigs pointing at different package dirs), then accept the first,
-        # longest-prefix one whose target is a real first-party file on disk. The
-        # disk check both disambiguates siblings and blocks a catch-all alias
-        # (`"*": ["src/*"]`) from capturing bare package imports (`lodash` ->
-        # `proj.src.lodash`) and rebinding them to same-named locals (#580).
+        # Longest-prefix tsconfig `paths` match whose target exists on disk
+        # (disambiguates monorepo siblings and blocks catch-all `*` from
+        # capturing external packages, #580).
         candidates = sorted(
-            _ts_alias_candidates(import_path, self.js_path_aliases),
+            tc.ts_alias_candidates(import_path, self.js_path_aliases),
             key=lambda c: c[0],
             reverse=True,
         )
         for _prefix_len, raw_path in candidates:
-            normalized = _ts_alias_target(raw_path)
+            normalized = tc.ts_alias_target(raw_path)
             if normalized is None:
                 continue
             module_rel = self._js_module_rel_on_disk(normalized)

@@ -19,6 +19,7 @@ from ..types_defs import (
     NodeType,
 )
 from ..utils import qn_markers
+from .class_ingest.utils import bfs_mro, c3_linearize
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
@@ -61,7 +62,11 @@ from .py.receiver_rebinding import instance_attribute_names
 from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
-from .utils import module_qn_for_entity, safe_decode_text
+from .utils import (
+    module_qn_for_entity,
+    safe_decode_text,
+    strip_angle_type_arguments,
+)
 
 if TYPE_CHECKING:
     from .csharp.type_inference import CSharpTypeInferenceEngine
@@ -220,27 +225,12 @@ def _rust_assoc_path(call: _CallSite) -> tuple[list[str], str] | None:
         return None
     segments = [
         segment
-        for segment in _drop_angle_groups(name).split(cs.SEPARATOR_DOUBLE_COLON)
+        for segment in strip_angle_type_arguments(name).split(cs.SEPARATOR_DOUBLE_COLON)
         if segment
     ]
     if len(segments) < 2:
         return None
     return segments[:-1], segments[-1]
-
-
-def _drop_angle_groups(text: str) -> str:
-    if cs.CHAR_ANGLE_OPEN not in text:
-        return text
-    kept: list[str] = []
-    depth = 0
-    for char in text:
-        if char == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif char == cs.CHAR_ANGLE_CLOSE:
-            depth = max(0, depth - 1)
-        elif depth == 0:
-            kept.append(char)
-    return "".join(kept)
 
 
 def _trie_search_name(call_name: str) -> str:
@@ -678,18 +668,7 @@ class CallResolver:
         return class_qn
 
     def _mro(self, class_qn: str) -> list[str]:
-        # BFS over the inheritance graph, self first; guards cycles.
-        seen: set[str] = set()
-        order: list[str] = []
-        queue: deque[str] = deque([class_qn])
-        while queue:
-            cur = queue.popleft()
-            if cur in seen:
-                continue
-            seen.add(cur)
-            order.append(cur)
-            queue.extend(self.class_inheritance.get(cur, []))
-        return order
+        return bfs_mro(class_qn, self.class_inheritance)
 
     def record_callable_field_binding(
         self, class_qn: str, field: str, func_qn: str
@@ -9243,51 +9222,15 @@ class CallResolver:
         return None if holders.isdisjoint(order) else order
 
     def _c3_mro(self, class_qn: str) -> list[str]:
-        # Python's linearisation (C3). A hierarchy it rejects (a cycle, or
-        # bases in an order no class could have) cannot have been defined,
-        # so the breadth-first order stands in for it.
-        memo: dict[str, list[str] | None] = {}
-
-        def linearise(cls: str, active: frozenset[str]) -> list[str] | None:
-            if cls in memo:
-                return memo[cls]
-            if cls in active:
-                return None
-            bases = [
+        # Python's linearisation (C3), falling back to breadth-first on cycles
+        # or inconsistent base hierarchies.
+        return c3_linearize(
+            class_qn,
+            lambda cls: [
                 self._follow_reexports(base)
                 for base in self.class_inheritance.get(cls, [])
-            ]
-            sequences: list[list[str]] = []
-            for base in bases:
-                if (base_order := linearise(base, active | {cls})) is None:
-                    return None
-                sequences.append(list(base_order))
-            sequences.append(bases)
-            if (order := self._c3_merge(cls, sequences)) is not None:
-                memo[cls] = order
-            return order
-
-        return linearise(class_qn, frozenset()) or [
-            self._follow_reexports(qn) for qn in self._mro(class_qn)
-        ]
-
-    @staticmethod
-    def _c3_merge(class_qn: str, sequences: list[list[str]]) -> list[str] | None:
-        order = [class_qn]
-        while sequences := [seq for seq in sequences if seq]:
-            head = next(
-                (
-                    seq[0]
-                    for seq in sequences
-                    if not any(seq[0] in other[1:] for other in sequences)
-                ),
-                None,
-            )
-            if head is None:
-                return None
-            order.append(head)
-            sequences = [seq[1:] if seq[0] == head else seq for seq in sequences]
-        return order
+            ],
+        ) or [self._follow_reexports(qn) for qn in self._mro(class_qn)]
 
     def _resolve_inherited_method(
         self, class_qn: str, method_name: str, own_members: bool = True

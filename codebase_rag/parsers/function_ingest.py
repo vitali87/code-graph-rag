@@ -1229,86 +1229,85 @@ class FunctionIngestMixin:
         is guaranteed to be in the registry.  Returns the number of
         methods that were ingested.
         """
-        # After every file's own pass: what it registers is C++'s (issue #3954).
-        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
-            return self._resolve_deferred_cpp_methods()
-
-    def _resolve_deferred_cpp_methods(self) -> int:
         deferred = getattr(self, "_deferred_cpp_methods", None)
         if not deferred:
             return 0
 
+        # After every file's own pass: what it registers is C++'s (issue #3954).
         ingested = 0
-        for entry in deferred:
-            class_qn, resolved = self._resolve_deferred_cpp_class(entry)
-            method_qn = f"{class_qn}.{entry.method_name}"
-            if entry.signature is not None:
-                method_qn = self.function_registry.register_overload_qn(
-                    method_qn, entry.signature, entry.start_line, entry.start_col
-                )
-            # Record the binding so Pass-3 call attribution reuses this exact
-            # decision rather than re-resolve and diverge.
-            self.cpp_out_of_class_methods[(entry.module_qn, entry.start_line)] = (
-                method_qn,
-                class_qn,
-            )
-            self.function_locations[
-                (entry.module_qn, entry.start_line, entry.start_col)
-            ] = FunctionLocation(
-                label=cs.NodeLabel.METHOD.value,
-                qualified_name=method_qn,
-                container_qn=class_qn,
-            )
-
-            props = dict(entry.method_props)
-            props[cs.KEY_QUALIFIED_NAME] = method_qn
-            if entry.signature is not None:
-                props[cs.KEY_SIGNATURE] = entry.signature.text
-            if isinstance(path := props.get(cs.KEY_PATH), str):
-                self.cpp_definition_spans.setdefault(path, []).append(
-                    CppDefinitionSpan(
-                        entry.start_line,
-                        entry.end_line,
-                        cs.NodeLabel.METHOD.value,
-                        method_qn,
-                        entry.start_col,
-                        entry.end_col,
-                    )
-                )
-
-            logger.debug(ls.METHOD_FOUND.format(name=entry.method_name, qn=method_qn))
-            self.ingestor.ensure_node_batch(cs.NodeLabel.METHOD, props)
-            emit_endpoints(
-                self.ingestor,
-                cs.NodeLabel.METHOD,
-                method_qn,
-                props.get(cs.KEY_DECORATORS),
-            )
-            self.function_registry[method_qn] = NodeType.METHOD
-            self.simple_name_lookup[entry.method_name].add(method_qn)
-            if entry.return_type:
-                self.method_return_types[method_qn] = entry.return_type
-
-            if resolved or class_qn in self.function_registry:
-                self.ingestor.ensure_relationship_batch(
-                    (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_qn),
-                    cs.RelationshipType.DEFINES_METHOD,
-                    (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
-                )
-            else:
-                # The class never resolved (not parsed, or its declaration is
-                # macro-corrupted); a DEFINES_METHOD to the phantom fallback qn
-                # would be dropped and orphan the method, so anchor it to its
-                # module instead.
-                self.ingestor.ensure_relationship_batch(
-                    (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, entry.module_qn),
-                    cs.RelationshipType.DEFINES,
-                    (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
-                )
-            ingested += 1
-
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            for entry in deferred:
+                self._ingest_deferred_cpp_method(entry)
+                ingested += 1
         self._deferred_cpp_methods = []
         return ingested
+
+    def _ingest_deferred_cpp_method(self, entry: _DeferredMethod) -> None:
+        class_qn, resolved = self._resolve_deferred_cpp_class(entry)
+        method_qn = f"{class_qn}.{entry.method_name}"
+        if entry.signature is not None:
+            method_qn = self.function_registry.register_overload_qn(
+                method_qn, entry.signature, entry.start_line, entry.start_col
+            )
+        # Record the binding so Pass-3 call attribution reuses this exact
+        # decision rather than re-resolve and diverge.
+        self.cpp_out_of_class_methods[(entry.module_qn, entry.start_line)] = (
+            method_qn,
+            class_qn,
+        )
+        self.function_locations[
+            (entry.module_qn, entry.start_line, entry.start_col)
+        ] = FunctionLocation(
+            label=cs.NodeLabel.METHOD.value,
+            qualified_name=method_qn,
+            container_qn=class_qn,
+        )
+
+        props = dict(entry.method_props)
+        props[cs.KEY_QUALIFIED_NAME] = method_qn
+        if entry.signature is not None:
+            props[cs.KEY_SIGNATURE] = entry.signature.text
+        if isinstance(path := props.get(cs.KEY_PATH), str):
+            self.cpp_definition_spans.setdefault(path, []).append(
+                CppDefinitionSpan(
+                    entry.start_line,
+                    entry.end_line,
+                    cs.NodeLabel.METHOD.value,
+                    method_qn,
+                    entry.start_col,
+                    entry.end_col,
+                )
+            )
+
+        logger.debug(ls.METHOD_FOUND.format(name=entry.method_name, qn=method_qn))
+        self.ingestor.ensure_node_batch(cs.NodeLabel.METHOD, props)
+        emit_endpoints(
+            self.ingestor,
+            cs.NodeLabel.METHOD,
+            method_qn,
+            props.get(cs.KEY_DECORATORS),
+        )
+        self.function_registry[method_qn] = NodeType.METHOD
+        self.simple_name_lookup[entry.method_name].add(method_qn)
+        if entry.return_type:
+            self.method_return_types[method_qn] = entry.return_type
+
+        if resolved or class_qn in self.function_registry:
+            self.ingestor.ensure_relationship_batch(
+                (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_qn),
+                cs.RelationshipType.DEFINES_METHOD,
+                (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
+            )
+        else:
+            # The class never resolved (not parsed, or its declaration is
+            # macro-corrupted); a DEFINES_METHOD to the phantom fallback qn
+            # would be dropped and orphan the method, so anchor it to its
+            # module instead.
+            self.ingestor.ensure_relationship_batch(
+                (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, entry.module_qn),
+                cs.RelationshipType.DEFINES,
+                (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
+            )
 
     def _resolve_deferred_cpp_class(self, entry: _DeferredMethod) -> tuple[str, bool]:
         # Scope-first: the namespace-qualified name distinguishes same-leaf
@@ -1348,15 +1347,12 @@ class FunctionIngestMixin:
         """
         # After every file's own pass: what it registers is C++'s (issue #3954).
         with self.function_registry.in_language(cs.SupportedLanguage.CPP):
-            return self._resolve_deferred_cpp_artifacts()
-
-    def _resolve_deferred_cpp_artifacts(self) -> int:
-        deferred = self._deferred_cpp_artifacts
-        registered = sum(
-            1 for entry in deferred if self._resolve_one_cpp_artifact(entry)
-        )
-        deferred.clear()
-        return registered
+            deferred = self._deferred_cpp_artifacts
+            registered = sum(
+                1 for entry in deferred if self._resolve_one_cpp_artifact(entry)
+            )
+            deferred.clear()
+            return registered
 
     def resolve_deferred_cpp_prototypes(self) -> int:
         """Register held-back free-function prototypes without a definition.
@@ -1369,45 +1365,42 @@ class FunctionIngestMixin:
         the number registered.
         """
         # After every file's own pass: what it registers is C++'s (issue #3954).
-        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
-            return self._resolve_deferred_cpp_prototypes()
-
-    def _resolve_deferred_cpp_prototypes(self) -> int:
         deferred = self._deferred_cpp_prototypes
         registered = 0
-        for entry in deferred:
-            file_path = self.module_qn_to_file_path.get(entry.module_qn)
-            resolution = self._resolve_function_identity(
-                entry.func_node,
-                entry.module_qn,
-                cs.SupportedLanguage.CPP,
-                entry.lang_config,
-                file_path,
-            )
-            if not resolution:
-                continue
-            prefix = f"{entry.module_qn}{cs.SEPARATOR_DOT}"
-            qn = resolution.qualified_name
-            ns_qn = qn[len(prefix) :] if qn.startswith(prefix) else qn
-            simple = ns_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-            suffix = f"{cs.SEPARATOR_DOT}{ns_qn}"
-            if any(
-                candidate.endswith(suffix)
-                and self.function_registry.get(candidate) == NodeType.FUNCTION
-                for candidate in self.function_registry.find_ending_with(simple)
-            ):
-                continue
-            self._register_function(
-                entry.func_node,
-                resolution,
-                entry.module_qn,
-                cs.SupportedLanguage.CPP,
-                entry.lang_config,
-                entry.lang_queries,
-            )
-            if return_type := cpp_utils.extract_return_type_name(entry.func_node):
-                self.method_return_types[resolution.qualified_name] = return_type
-            registered += 1
+        with self.function_registry.in_language(cs.SupportedLanguage.CPP):
+            for entry in deferred:
+                file_path = self.module_qn_to_file_path.get(entry.module_qn)
+                resolution = self._resolve_function_identity(
+                    entry.func_node,
+                    entry.module_qn,
+                    cs.SupportedLanguage.CPP,
+                    entry.lang_config,
+                    file_path,
+                )
+                if not resolution:
+                    continue
+                prefix = f"{entry.module_qn}{cs.SEPARATOR_DOT}"
+                qn = resolution.qualified_name
+                ns_qn = qn[len(prefix) :] if qn.startswith(prefix) else qn
+                simple = ns_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+                suffix = f"{cs.SEPARATOR_DOT}{ns_qn}"
+                if any(
+                    candidate.endswith(suffix)
+                    and self.function_registry.get(candidate) == NodeType.FUNCTION
+                    for candidate in self.function_registry.find_ending_with(simple)
+                ):
+                    continue
+                self._register_function(
+                    entry.func_node,
+                    resolution,
+                    entry.module_qn,
+                    cs.SupportedLanguage.CPP,
+                    entry.lang_config,
+                    entry.lang_queries,
+                )
+                if return_type := cpp_utils.extract_return_type_name(entry.func_node):
+                    self.method_return_types[resolution.qualified_name] = return_type
+                registered += 1
         deferred.clear()
         return registered
 
@@ -1612,78 +1605,75 @@ class FunctionIngestMixin:
         to the actual node label (``Class`` for structs, ``Type`` for defined
         types, ``Interface`` for interfaces). Returns the number ingested.
         """
-        # After every file's own pass: what it registers is Go's (issue #3954).
-        with self.function_registry.in_language(cs.SupportedLanguage.GO):
-            return self._resolve_deferred_go_methods()
-
-    def _resolve_deferred_go_methods(self) -> int:
         deferred = getattr(self, "_deferred_go_methods", None)
         if not deferred:
             return 0
 
-        for entry in deferred:
-            container_qn = self._resolve_go_container_qn(
-                entry.module_qn, entry.receiver_type
-            )
-            container_type = self.function_registry.get(container_qn)
-            container_label = (
-                cs.NodeLabel(container_type.value)
-                if container_type is not None
-                else cs.NodeLabel.CLASS
-            )
-            method_qn = ingest_method(
-                method_node=entry.method_node,
-                container_qn=container_qn,
-                container_type=container_label,
-                ingestor=self.ingestor,
-                function_registry=self.function_registry,
-                simple_name_lookup=self.simple_name_lookup,
-                get_docstring_func=self._get_docstring,
-                language=cs.SupportedLanguage.GO,
-                file_path=entry.file_path,
-                repo_path=self.repo_path,
-                # An undeclared receiver keeps the same-file fallback qn; the
-                # deferred link verifies the container and anchors to the
-                # module instead of a phantom the database would drop.
-                defer_containment=self._deferred_parent_links,
-                module_qn=entry.module_qn,
-                type_fact_sink=self.pending_type_facts,
-                parameter_type_sink=self.pending_parameter_types,
-            )
-            if method_qn is not None:
-                location = FunctionLocation(
-                    label=cs.NodeLabel.METHOD.value,
-                    qualified_name=method_qn,
+        # After every file's own pass: what it registers is Go's (issue #3954).
+        with self.function_registry.in_language(cs.SupportedLanguage.GO):
+            for entry in deferred:
+                container_qn = self._resolve_go_container_qn(
+                    entry.module_qn, entry.receiver_type
+                )
+                container_type = self.function_registry.get(container_qn)
+                container_label = (
+                    cs.NodeLabel(container_type.value)
+                    if container_type is not None
+                    else cs.NodeLabel.CLASS
+                )
+                method_qn = ingest_method(
+                    method_node=entry.method_node,
                     container_qn=container_qn,
+                    container_type=container_label,
+                    ingestor=self.ingestor,
+                    function_registry=self.function_registry,
+                    simple_name_lookup=self.simple_name_lookup,
+                    get_docstring_func=self._get_docstring,
+                    language=cs.SupportedLanguage.GO,
+                    file_path=entry.file_path,
+                    repo_path=self.repo_path,
+                    # An undeclared receiver keeps the same-file fallback qn; the
+                    # deferred link verifies the container and anchors to the
+                    # module instead of a phantom the database would drop.
+                    defer_containment=self._deferred_parent_links,
+                    module_qn=entry.module_qn,
+                    type_fact_sink=self.pending_type_facts,
+                    parameter_type_sink=self.pending_parameter_types,
                 )
-                # Keyed at the declaration as well, as a plain function is:
-                # the call pass and a type declared in the body find their
-                # method there. Rebuilt from the receiver instead, a second
-                # build's copy (`T.M@3`) was taken for the first's `T.M`
-                # (issue #3951).
-                self.function_locations[
-                    function_span_key(entry.module_qn, entry.method_node)
-                ] = location
-                self._register_go_name_alias(
-                    entry.module_qn, entry.method_node, location
-                )
-                rel_file = go_utils.rel_file(entry.file_path, self.repo_path)
-                self.go_methods[method_qn] = go_interfaces.GoMethodSpec(
-                    go_interfaces.signature(entry.method_node),
-                    go_utils.package_key(
-                        rel_file, self.go_package_names.get(entry.module_qn)
-                    ),
-                    rel_file,
-                )
-            # Record the method's return type so a chained call `c.Root().Run()`
-            # resolves `Run` on the type `Root()` returns.
-            method_name = self._extract_function_name(entry.method_node)
-            if method_name and (
-                return_type := go_utils.extract_return_type_name(entry.method_node)
-            ):
-                self.method_return_types[
-                    f"{container_qn}{cs.SEPARATOR_DOT}{method_name}"
-                ] = return_type
+                if method_qn is not None:
+                    location = FunctionLocation(
+                        label=cs.NodeLabel.METHOD.value,
+                        qualified_name=method_qn,
+                        container_qn=container_qn,
+                    )
+                    # Keyed at the declaration as well, as a plain function is:
+                    # the call pass and a type declared in the body find their
+                    # method there. Rebuilt from the receiver instead, a second
+                    # build's copy (`T.M@3`) was taken for the first's `T.M`
+                    # (issue #3951).
+                    self.function_locations[
+                        function_span_key(entry.module_qn, entry.method_node)
+                    ] = location
+                    self._register_go_name_alias(
+                        entry.module_qn, entry.method_node, location
+                    )
+                    rel_file = go_utils.rel_file(entry.file_path, self.repo_path)
+                    self.go_methods[method_qn] = go_interfaces.GoMethodSpec(
+                        go_interfaces.signature(entry.method_node),
+                        go_utils.package_key(
+                            rel_file, self.go_package_names.get(entry.module_qn)
+                        ),
+                        rel_file,
+                    )
+                # Record the method's return type so a chained call `c.Root().Run()`
+                # resolves `Run` on the type `Root()` returns.
+                method_name = self._extract_function_name(entry.method_node)
+                if method_name and (
+                    return_type := go_utils.extract_return_type_name(entry.method_node)
+                ):
+                    self.method_return_types[
+                        f"{container_qn}{cs.SEPARATOR_DOT}{method_name}"
+                    ] = return_type
         ingested = len(deferred)
         self._deferred_go_methods = []
         return ingested

@@ -17,6 +17,7 @@ from ...types_defs import (
     NodeType,
 )
 from .. import native_trees
+from ..class_ingest.utils import bfs_mro, c3_linearize
 from ..import_processor import ImportProcessor
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
 from .ast_analyzer import _homogeneous_element
@@ -1287,50 +1288,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
         CallResolver._mro still uses; a wrong order there costs an operator's
         result type, never a crash.
         """
-        return self._get_c3_mro(class_qn, ()) or self._get_bfs_mro(class_qn)
-
-    def _get_c3_mro(self, class_qn: str, stack: tuple[str, ...]) -> list[str] | None:
-        if class_qn in stack or len(stack) > _MAX_ALIAS_DEPTH:
-            return None
-        bases = list(self.class_inheritance.get(class_qn, []))
-        sequences: list[list[str]] = []
-        for base in bases:
-            linear = self._get_c3_mro(base, (*stack, class_qn))
-            if linear is None:
-                return None
-            sequences.append(linear)
-        sequences.append(bases)
-        order = [class_qn]
-        while any(sequences):
-            sequences = [seq for seq in sequences if seq]
-            head = next(
-                (
-                    seq[0]
-                    for seq in sequences
-                    if not any(seq[0] in other[1:] for other in sequences)
-                ),
-                None,
-            )
-            if head is None:
-                return None
-            order.append(head)
-            for seq in sequences:
-                if seq[0] == head:
-                    seq.pop(0)
-        return order
-
-    def _get_bfs_mro(self, class_qn: str) -> list[str]:
-        seen: set[str] = set()
-        order: list[str] = []
-        queue = [class_qn]
-        while queue:
-            cur = queue.pop(0)
-            if cur in seen:
-                continue
-            seen.add(cur)
-            order.append(cur)
-            queue.extend(self.class_inheritance.get(cur, []))
-        return order
+        return c3_linearize(
+            class_qn,
+            lambda cls: list(self.class_inheritance.get(cls, ())),
+            max_depth=_MAX_ALIAS_DEPTH,
+        ) or bfs_mro(class_qn, self.class_inheritance)
 
     def _get_assignment_alias(self, right: ASTNode) -> _Alias | None:
         return assignment_alias(right)

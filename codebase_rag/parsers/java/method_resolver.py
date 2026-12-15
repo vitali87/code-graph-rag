@@ -17,7 +17,12 @@ from ...types_defs import (
     JavaSupertypes,
     NodeType,
 )
-from ..utils import method_signature_arity, module_qn_for_entity, safe_decode_text
+from ..utils import (
+    method_signature_arity,
+    module_qn_for_entity,
+    safe_decode_text,
+    strip_angle_type_arguments,
+)
 from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES
 from .utils import (
     enum_constants,
@@ -127,16 +132,7 @@ def _simple_type_name(type_text: str) -> str:
 
 
 def _erase_type_arguments(type_text: str) -> str:
-    depth = 0
-    kept: list[str] = []
-    for ch in type_text:
-        if ch == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif ch == cs.CHAR_ANGLE_CLOSE:
-            depth -= 1
-        elif depth == 0 and not ch.isspace():
-            kept.append(ch)
-    return "".join(kept)
+    return strip_angle_type_arguments(type_text, strip_whitespace=True)
 
 
 def _element_type_text(type_text: str) -> str:

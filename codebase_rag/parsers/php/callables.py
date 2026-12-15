@@ -14,7 +14,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ..call_resolver import _php_fold
-from ..utils import safe_decode_text
+from ..utils import safe_decode_text, unparenthesized
 from . import class_names as php_class_names
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
@@ -157,7 +157,7 @@ def callable_array(node: Node) -> tuple[Node, str] | None:
     method = php_literal_text(method_node)
     if method is None or not _METHOD_NAME.fullmatch(method):
         return None
-    return _unwrap_parens(receiver), method
+    return unparenthesized(receiver) or receiver, method
 
 
 def string_callable(node: Node) -> tuple[str, str] | None:
@@ -418,12 +418,6 @@ def _boolean_key(text: str | None) -> int | None:
     if folded == "false":
         return 0
     return None
-
-
-def _unwrap_parens(node: Node) -> Node:
-    while node.type == cs.TS_PARENTHESIZED_EXPRESSION and node.named_children:
-        node = node.named_children[0]
-    return node
 
 
 def _class_types(type_node: Node) -> list[Node] | None:

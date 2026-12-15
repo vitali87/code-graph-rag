@@ -930,15 +930,15 @@ _JS_TS_PATTERN_CONTAINERS = frozenset(
         cs.TS_ARRAY_PATTERN,
         cs.TS_REST_PATTERN,
         cs.TS_JS_FORMAL_PARAMETERS,
-        cs.TS_REQUIRED_PARAMETER,
-        cs.TS_OPTIONAL_PARAMETER,
     }
 )
 
 
-def js_ts_pattern_names(target: Node) -> set[str]:
+def js_ts_pattern_names(target: Node | None) -> set[str]:
     # The names a binding target binds. Binding positions only: a default's
     # right side, a computed key and a pair key read the enclosing scope.
+    if target is None:
+        return set()
     names: set[str] = set()
     stack: list[Node] = [target]
     while stack:
@@ -955,6 +955,8 @@ def js_ts_pattern_names(target: Node) -> set[str]:
         elif node.type == cs.TS_PAIR_PATTERN:
             if (value := node.child_by_field_name(cs.FIELD_VALUE)) is not None:
                 stack.append(value)
+        elif (pattern := node.child_by_field_name(cs.TS_FIELD_PATTERN)) is not None:
+            stack.append(pattern)
         elif node.type in _JS_TS_PATTERN_CONTAINERS:
             stack.extend(node.named_children)
     return names

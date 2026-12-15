@@ -825,18 +825,18 @@ class JsTypeInferenceEngine:
         if node.type == cs.TS_VARIABLE_DECLARATOR and (
             (target := node.child_by_field_name(cs.FIELD_NAME)) is not None
         ):
-            names = self._js_binding_names(target)
+            names = sorted(ut.js_ts_pattern_names(target))
             span = (node.end_byte, self._js_declarator_span(node, owner)[1])
         elif node.type == cs.TS_JS_FOR_IN_STATEMENT and (
             (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None
             and (loop := self._js_loop_span(node, owner)) is not None
         ):
-            names = self._js_binding_names(left)
+            names = sorted(ut.js_ts_pattern_names(left))
             span = (left.end_byte, loop[1])
         elif node.type == cs.TS_JS_CATCH_CLAUSE and (
             (param := node.child_by_field_name(cs.FIELD_PARAMETER)) is not None
         ):
-            names = self._js_binding_names(param)
+            names = sorted(ut.js_ts_pattern_names(param))
             span = (param.end_byte, node.end_byte)
         if span is None:
             return
@@ -1727,7 +1727,7 @@ class JsTypeInferenceEngine:
         # A destructuring pattern introduces its names with an unknowable
         # value (the construction cannot be attributed to one of them).
         single = target.type == cs.TS_IDENTIFIER
-        for bound_name in self._js_binding_names(target):
+        for bound_name in sorted(ut.js_ts_pattern_names(target)):
             decls.setdefault(bound_name, []).append(
                 (span[0], span[1], ctor_value if single else None)
             )
@@ -1762,50 +1762,17 @@ class JsTypeInferenceEngine:
             if kind.type == cs.TS_JS_VAR_KIND
             else (node.start_byte, node.end_byte)
         )
-        for bound_name in self._js_binding_names(left):
+        for bound_name in sorted(ut.js_ts_pattern_names(left)):
             decls.setdefault(bound_name, []).append((span[0], span[1], None))
 
     def _index_ctor_catch_binding(self, node: ASTNode, decls: _CtorDecls) -> None:
         param = node.child_by_field_name(cs.FIELD_PARAMETER)
         if param is None:
             return
-        for bound_name in self._js_binding_names(param):
+        for bound_name in sorted(ut.js_ts_pattern_names(param)):
             decls.setdefault(bound_name, []).append(
                 (node.start_byte, node.end_byte, None)
             )
-
-    @staticmethod
-    def _js_binding_names(target: ASTNode) -> list[str]:
-        # Only BINDING positions introduce names: a pattern default's right
-        # side, a computed key's expression, and a pair's key are READS of
-        # the enclosing scope and must not shadow it.
-        names: list[str] = []
-        stack: list[ASTNode] = [target]
-        while stack:
-            node = stack.pop()
-            node_type = node.type
-            if node_type in (
-                cs.TS_IDENTIFIER,
-                cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
-            ):
-                if name := safe_decode_text(node):
-                    names.append(name)
-            elif node_type in (
-                cs.TS_ASSIGNMENT_PATTERN,
-                cs.TS_OBJECT_ASSIGNMENT_PATTERN,
-            ):
-                if (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None:
-                    stack.append(left)
-            elif node_type == cs.TS_PAIR_PATTERN:
-                if (value := node.child_by_field_name(cs.FIELD_VALUE)) is not None:
-                    stack.append(value)
-            elif node_type in (
-                cs.TS_OBJECT_PATTERN,
-                cs.TS_ARRAY_PATTERN,
-                cs.TS_REST_PATTERN,
-            ):
-                stack.extend(node.named_children)
-        return names
 
     def _js_bound_by_enclosing_callable(
         self,
@@ -1919,17 +1886,22 @@ class JsTypeInferenceEngine:
         if node_type == cs.TS_VARIABLE_DECLARATOR and (
             (target := node.child_by_field_name(cs.FIELD_NAME)) is not None
         ):
-            return self._js_binding_names(target), self._js_declarator_span(
+            return sorted(ut.js_ts_pattern_names(target)), self._js_declarator_span(
                 node, callable_node
             )
         if node_type == cs.TS_JS_FOR_IN_STATEMENT and (
             (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None
         ):
-            return self._js_binding_names(left), self._js_loop_span(node, callable_node)
+            return sorted(ut.js_ts_pattern_names(left)), self._js_loop_span(
+                node, callable_node
+            )
         if node_type == cs.TS_JS_CATCH_CLAUSE and (
             (param := node.child_by_field_name(cs.FIELD_PARAMETER)) is not None
         ):
-            return self._js_binding_names(param), (node.start_byte, node.end_byte)
+            return sorted(ut.js_ts_pattern_names(param)), (
+                node.start_byte,
+                node.end_byte,
+            )
         return [], None
 
     def _js_function_declaration_span(
@@ -1995,20 +1967,8 @@ class JsTypeInferenceEngine:
         # binds, the default value is a read of the enclosing scope.
         names: list[str] = []
         for field in (cs.FIELD_PARAMETERS, cs.FIELD_PARAMETER):
-            params = callable_node.child_by_field_name(field)
-            if params is None:
-                continue
-            entries = (
-                params.named_children
-                if params.type == cs.TS_JS_FORMAL_PARAMETERS
-                else [params]
-            )
-            for entry in entries:
-                pattern: ASTNode | None = entry
-                if entry.type in (cs.TS_REQUIRED_PARAMETER, cs.TS_OPTIONAL_PARAMETER):
-                    pattern = entry.child_by_field_name(cs.TS_FIELD_PATTERN)
-                if pattern is not None:
-                    names.extend(self._js_binding_names(pattern))
+            if (params := callable_node.child_by_field_name(field)) is not None:
+                names.extend(sorted(ut.js_ts_pattern_names(params)))
         return names
 
     def _js_declarator_span(
