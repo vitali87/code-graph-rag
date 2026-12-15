@@ -529,9 +529,10 @@ class _AnalyzerContext:
             surface = _PyModuleSurface(frozenset(), False, True)
             self._py_surfaces[path] = surface
             return surface
-        own, imported, stars = _py_module_names(tree)
+        flag = _type_checking_flag(tree)
+        own, imported, stars = _py_module_names(tree, flag)
         has_getattr = _PY_MODULE_GETATTR in own
-        dunder_all, dunder_all_dynamic = _py_extract_dunder_all(tree)
+        dunder_all, dunder_all_dynamic = _py_extract_dunder_all(tree, flag)
         all_names = set(own) | set(imported)
         # Include any direct submodules of this package so suggestions help.
         all_names.update(self._py_package_submodules(module_qn, path))
@@ -930,9 +931,12 @@ def _py_type_checking_branches(
     return None
 
 
-def _py_type_checking_runtime_branch(stmt: ast.If) -> list[ast.stmt] | None:
+def _py_type_checking_runtime_branch(
+    stmt: ast.If,
+    flag: _TypeCheckingFlag | None = None,
+) -> list[ast.stmt] | None:
     """Return the runtime-executed branch of a `TYPE_CHECKING` guard, or None."""
-    branches = _py_type_checking_branches(stmt)
+    branches = _py_type_checking_branches(stmt, flag)
     return None if branches is None else branches[1]
 
 
@@ -1013,7 +1017,10 @@ def _py_record_import_bindings(
 
 
 def _py_collect_bindings(
-    stmts: Sequence[ast.stmt], *, include_nested_globals: bool = False
+    stmts: Sequence[ast.stmt],
+    *,
+    include_nested_globals: bool = False,
+    flag: _TypeCheckingFlag | None = None,
 ) -> tuple[set[str], set[str], list[tuple[str | None, int]]]:
     """Collect (own_bound, imported_bound, star_imports) in one Python scope."""
     own: set[str] = set()
@@ -1031,7 +1038,7 @@ def _py_collect_bindings(
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             _py_record_import_bindings(node, imported, stars)
             continue
-        _py_record_stmt_bindings(node, own, stack)
+        _py_record_stmt_bindings(node, own, stack, flag)
     return own, imported, stars
 
 
@@ -1042,7 +1049,10 @@ def _py_collect_global_decls(stmts: Sequence[ast.stmt], own: set[str]) -> None:
 
 
 def _py_record_stmt_bindings(
-    node: ast.AST, own: set[str], stack: list[ast.AST]
+    node: ast.AST,
+    own: set[str],
+    stack: list[ast.AST],
+    flag: _TypeCheckingFlag | None = None,
 ) -> None:
     if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.TypeAlias)):
         _py_record_assign_bindings(node, own)
@@ -1060,7 +1070,7 @@ def _py_record_stmt_bindings(
             own.update(_py_pattern_names(case.pattern))
             stack.extend(case.body)
         return
-    _py_record_control_bindings(node, own, stack)
+    _py_record_control_bindings(node, own, stack, flag)
 
 
 def _py_record_assign_bindings(
@@ -1097,10 +1107,13 @@ def _py_record_compound_targets(
 
 
 def _py_record_control_bindings(
-    node: ast.AST, own: set[str], stack: list[ast.AST]
+    node: ast.AST,
+    own: set[str],
+    stack: list[ast.AST],
+    flag: _TypeCheckingFlag | None = None,
 ) -> None:
     if isinstance(node, ast.If):
-        if (runtime_branch := _py_type_checking_runtime_branch(node)) is not None:
+        if (runtime_branch := _py_type_checking_runtime_branch(node, flag)) is not None:
             stack.extend(runtime_branch)
             return
         _py_collect_walrus(node.test, own)
@@ -1134,8 +1147,12 @@ def _py_collect_walrus(expr: ast.AST, own: set[str]) -> None:
 
 def _py_module_names(
     tree: ast.Module,
+    flag: _TypeCheckingFlag | None = None,
 ) -> tuple[frozenset[str], frozenset[str], list[tuple[str | None, int]]]:
-    own, imported, stars = _py_collect_bindings(tree.body, include_nested_globals=True)
+    tc_flag = flag if flag is not None else _type_checking_flag(tree)
+    own, imported, stars = _py_collect_bindings(
+        tree.body, include_nested_globals=True, flag=tc_flag
+    )
     return frozenset(own), frozenset(imported), stars
 
 
@@ -1231,21 +1248,25 @@ def _py_stmt_references_dunder_all(stmt: ast.stmt) -> bool:
 
 
 def _py_extract_dunder_all_if(
-    stmt: ast.If, exports: list[str] | None
+    stmt: ast.If,
+    exports: list[str] | None,
+    flag: _TypeCheckingFlag | None = None,
 ) -> tuple[list[str] | None, bool]:
-    if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
-        return _py_extract_dunder_all_stmts(runtime_branch, exports)
+    if (runtime_branch := _py_type_checking_runtime_branch(stmt, flag)) is not None:
+        return _py_extract_dunder_all_stmts(runtime_branch, exports, flag)
     if _py_stmt_references_dunder_all(stmt):
         return None, True
     return exports, False
 
 
 def _py_extract_dunder_all_stmts(
-    stmts: Sequence[ast.stmt], exports: list[str] | None
+    stmts: Sequence[ast.stmt],
+    exports: list[str] | None,
+    flag: _TypeCheckingFlag | None = None,
 ) -> tuple[list[str] | None, bool]:
     for stmt in stmts:
         if isinstance(stmt, ast.If):
-            exports, dynamic = _py_extract_dunder_all_if(stmt, exports)
+            exports, dynamic = _py_extract_dunder_all_if(stmt, exports, flag)
         elif isinstance(stmt, (ast.Try, ast.TryStar)):
             dynamic = _py_stmt_references_dunder_all(stmt)
         else:
@@ -1255,9 +1276,13 @@ def _py_extract_dunder_all_stmts(
     return exports, False
 
 
-def _py_extract_dunder_all(tree: ast.Module) -> tuple[frozenset[str] | None, bool]:
+def _py_extract_dunder_all(
+    tree: ast.Module,
+    flag: _TypeCheckingFlag | None = None,
+) -> tuple[frozenset[str] | None, bool]:
     """Parse a static module-level `__all__`, or flag dynamic mutation."""
-    exports, dynamic = _py_extract_dunder_all_stmts(tree.body, None)
+    tc_flag = flag if flag is not None else _type_checking_flag(tree)
+    exports, dynamic = _py_extract_dunder_all_stmts(tree.body, None, tc_flag)
     if dynamic:
         return None, True
     return (frozenset(exports), False) if exports is not None else (None, False)
@@ -1272,16 +1297,22 @@ def _py_param_names(args: ast.arguments) -> set[str]:
     return names
 
 
-def _py_scope_has_dynamic(stmts: Sequence[ast.stmt]) -> bool:
+def _py_scope_has_dynamic(
+    stmts: Sequence[ast.stmt],
+    flag: _TypeCheckingFlag | None = None,
+) -> bool:
     stack: list[ast.AST] = list(stmts)
     while stack:
         node = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        if isinstance(node, ast.If):
-            if (runtime_branch := _py_type_checking_runtime_branch(node)) is not None:
-                stack.extend(runtime_branch)
-                continue
+        if (
+            isinstance(node, ast.If)
+            and (runtime_branch := _py_type_checking_runtime_branch(node, flag))
+            is not None
+        ):
+            stack.extend(runtime_branch)
+            continue
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -1304,7 +1335,13 @@ class _PySelfImportContext(NamedTuple):
 class _PyModuleExecState:
     """Mutable abstract state while simulating Python module top-level statements."""
 
-    __slots__ = ("aliases", "loaded_subs", "non_module", "dynamic")
+    __slots__ = (
+        "aliases",
+        "loaded_subs",
+        "non_module",
+        "dynamic",
+        "type_checking_flag",
+    )
 
     def __init__(
         self,
@@ -1312,11 +1349,13 @@ class _PyModuleExecState:
         loaded_subs: set[tuple[str, str]],
         non_module: set[str],
         dynamic: bool = False,
+        type_checking_flag: _TypeCheckingFlag | None = None,
     ) -> None:
         self.aliases = aliases
         self.loaded_subs = loaded_subs
         self.non_module = non_module
         self.dynamic = dynamic
+        self.type_checking_flag = type_checking_flag
 
     def copy(self) -> _PyModuleExecState:
         return _PyModuleExecState(
@@ -1324,11 +1363,15 @@ class _PyModuleExecState:
             set(self.loaded_subs),
             set(self.non_module),
             self.dynamic,
+            self.type_checking_flag,
         )
 
 
 def _py_collect_written_step(
-    node: ast.AST, written: set[str], stack: list[ast.AST]
+    node: ast.AST,
+    written: set[str],
+    stack: list[ast.AST],
+    flag: _TypeCheckingFlag | None = None,
 ) -> None:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return
@@ -1341,7 +1384,7 @@ def _py_collect_written_step(
                 _py_collect_walrus(case.guard, written)
             stack.extend(case.body)
     elif isinstance(node, ast.If):
-        if (rt := _py_type_checking_runtime_branch(node)) is not None:
+        if (rt := _py_type_checking_runtime_branch(node, flag)) is not None:
             stack.extend(rt)
         else:
             stack.extend(node.body)
@@ -1350,36 +1393,47 @@ def _py_collect_written_step(
         stack.extend(ast.iter_child_nodes(node))
 
 
-def _py_stmts_written_names(stmts: Sequence[ast.stmt]) -> set[str]:
+def _py_stmts_written_names(
+    stmts: Sequence[ast.stmt],
+    flag: _TypeCheckingFlag | None = None,
+) -> set[str]:
     """Every name bound, imported, or deleted in `stmts` within the same scope."""
-    own, imported, _ = _py_collect_bindings(stmts)
+    own, imported, _ = _py_collect_bindings(stmts, flag=flag)
     written = own | imported
     stack: list[ast.AST] = list(stmts)
     while stack:
-        _py_collect_written_step(stack.pop(), written, stack)
+        _py_collect_written_step(stack.pop(), written, stack, flag)
     return written
 
 
-def _py_try_inner_written_names(stmt: ast.Try | ast.TryStar) -> set[str]:
+def _py_try_inner_written_names(
+    stmt: ast.Try | ast.TryStar,
+    flag: _TypeCheckingFlag | None = None,
+) -> set[str]:
     stmts: list[ast.stmt] = [*stmt.body, *stmt.orelse]
     written: set[str] = set()
     for handler in stmt.handlers:
         if handler.name:
             written.add(handler.name)
         stmts.extend(handler.body)
-    written.update(_py_stmts_written_names(stmts))
+    written.update(_py_stmts_written_names(stmts, flag))
     return written
 
 
 class _PyClosureWriteTracker:
     """Counts local writes in a function body to spot rebound closure cells."""
 
-    __slots__ = ("counts", "loop_written", "nonlocals")
+    __slots__ = ("counts", "loop_written", "nonlocals", "type_checking_flag")
 
-    def __init__(self, params: set[str]) -> None:
+    def __init__(
+        self,
+        params: set[str],
+        type_checking_flag: _TypeCheckingFlag | None = None,
+    ) -> None:
         self.counts: Counter[str] = Counter(params)
         self.loop_written: set[str] = set()
         self.nonlocals: set[str] = set()
+        self.type_checking_flag = type_checking_flag
 
     def bump(self, names: Iterable[str], *, in_loop: bool) -> None:
         for name in names:
@@ -1407,7 +1461,10 @@ class _PyClosureWriteTracker:
         elif isinstance(stmt, ast.Match):
             self._record_match(stmt, in_loop=in_loop)
         else:
-            self.bump(_py_simple_stmt_writes(stmt), in_loop=in_loop)
+            self.bump(
+                _py_simple_stmt_writes(stmt, self.type_checking_flag),
+                in_loop=in_loop,
+            )
 
     def _record_def(
         self,
@@ -1423,7 +1480,9 @@ class _PyClosureWriteTracker:
                 self.nonlocals.update(node.names)
 
     def _record_if(self, stmt: ast.If, *, in_loop: bool) -> None:
-        if (rt := _py_type_checking_runtime_branch(stmt)) is not None:
+        if (
+            rt := _py_type_checking_runtime_branch(stmt, self.type_checking_flag)
+        ) is not None:
             self.record_block(rt, in_loop=in_loop)
             return
         wal: set[str] = set()
@@ -1474,21 +1533,26 @@ class _PyClosureWriteTracker:
             self.record_block(case.body, in_loop=in_loop)
 
 
-def _py_simple_stmt_writes(stmt: ast.stmt) -> set[str]:
+def _py_simple_stmt_writes(
+    stmt: ast.stmt,
+    flag: _TypeCheckingFlag | None = None,
+) -> set[str]:
     if isinstance(stmt, ast.Delete):
         names: set[str] = set()
         for target in stmt.targets:
             names.update(_py_target_names(target))
         _py_collect_walrus(stmt, names)
         return names
-    return _py_stmt_bound_names(stmt)
+    return _py_stmt_bound_names(stmt, flag)
 
 
 def _py_mutable_closure_names(
-    stmts: Sequence[ast.stmt], params: set[str]
+    stmts: Sequence[ast.stmt],
+    params: set[str],
+    flag: _TypeCheckingFlag | None = None,
 ) -> frozenset[str]:
     """Names in a function that may be rebound before a nested closure runs."""
-    tracker = _PyClosureWriteTracker(params)
+    tracker = _PyClosureWriteTracker(params, flag)
     tracker.record_block(stmts, in_loop=False)
     return frozenset(
         {n for n, c in tracker.counts.items() if c > 1}
@@ -1725,7 +1789,11 @@ def _py_exec_single_stmt(
             exec_state.dynamic = True
         return
     if isinstance(stmt, ast.If):
-        if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
+        if (
+            runtime_branch := _py_type_checking_runtime_branch(
+                stmt, exec_state.type_checking_flag
+            )
+        ) is not None:
             _py_exec_module_aliases(runtime_branch, importer_qn, path, ctx, exec_state)
         else:
             _py_exec_branch_aliases(
@@ -1745,7 +1813,7 @@ def _py_exec_single_stmt(
     if isinstance(stmt, ast.Delete):
         _py_apply_delete_to_state(stmt, exec_state.aliases, exec_state.non_module)
         return
-    for name in _py_stmt_bound_names(stmt):
+    for name in _py_stmt_bound_names(stmt, exec_state.type_checking_flag):
         exec_state.aliases.pop(name, None)
         exec_state.non_module.add(name)
 
@@ -1841,7 +1909,7 @@ def _py_exec_try_handlers(
     pre_aliases: dict[str, tuple[str, str]],
     pre_non_mod: set[str],
 ) -> tuple[list[dict[str, tuple[str, str]]], set[str]]:
-    try_written = _py_stmts_written_names(stmt.body)
+    try_written = _py_stmts_written_names(stmt.body, exec_state.type_checking_flag)
     handler_base = {k: v for k, v in pre_aliases.items() if k not in try_written}
     handler_non_mod = pre_non_mod | try_written
     is_star = isinstance(stmt, ast.TryStar)
@@ -1851,7 +1919,11 @@ def _py_exec_try_handlers(
         h_aliases = {k: v for k, v in handler_base.items() if k != handler.name}
         h_non_mod = handler_non_mod | ({handler.name} if handler.name else set())
         h_state = _PyModuleExecState(
-            h_aliases, set(exec_state.loaded_subs), h_non_mod, exec_state.dynamic
+            h_aliases,
+            set(exec_state.loaded_subs),
+            h_non_mod,
+            exec_state.dynamic,
+            exec_state.type_checking_flag,
         )
         _py_exec_module_aliases(handler.body, importer_qn, path, ctx, h_state)
         exec_state.loaded_subs.update(h_state.loaded_subs)
@@ -1860,9 +1932,9 @@ def _py_exec_try_handlers(
             outgoing.append(h_state.aliases)
             out_non_mod.update(h_state.non_module)
         if is_star:
-            h_written = _py_stmts_written_names(handler.body) | (
-                {handler.name} if handler.name else set()
-            )
+            h_written = _py_stmts_written_names(
+                handler.body, exec_state.type_checking_flag
+            ) | ({handler.name} if handler.name else set())
             handler_base = {k: v for k, v in handler_base.items() if k not in h_written}
             handler_non_mod |= h_written
     return outgoing, out_non_mod
@@ -1912,7 +1984,7 @@ def _py_exec_try_finally(
     ctx: _AnalyzerContext,
     exec_state: _PyModuleExecState,
 ) -> None:
-    all_written = _py_try_inner_written_names(stmt)
+    all_written = _py_try_inner_written_names(stmt, exec_state.type_checking_flag)
     abrupt = {k: v for k, v in pre_aliases.items() if k not in all_written}
     fin_in = _join_alias_maps(
         (exec_state.aliases, abrupt) if exec_state.aliases else (abrupt,)
@@ -1922,11 +1994,12 @@ def _py_exec_try_finally(
         set(exec_state.loaded_subs),
         set(exec_state.non_module) | pre_non_mod | all_written,
         exec_state.dynamic,
+        exec_state.type_checking_flag,
     )
     _py_exec_module_aliases(stmt.finalbody, importer_qn, path, ctx, fin_state)
     exec_state.loaded_subs.update(fin_state.loaded_subs)
     exec_state.dynamic = exec_state.dynamic or fin_state.dynamic
-    fin_written = _py_stmts_written_names(stmt.finalbody)
+    fin_written = _py_stmts_written_names(stmt.finalbody, exec_state.type_checking_flag)
     for name in fin_written:
         if name in fin_state.aliases:
             exec_state.aliases[name] = fin_state.aliases[name]
@@ -1948,10 +2021,17 @@ def _py_nested_global_names(stmts: Sequence[ast.stmt]) -> set[str]:
 
 
 def _py_final_module_state(
-    tree: ast.Module, importer_qn: str, path: str, ctx: _AnalyzerContext
+    tree: ast.Module,
+    importer_qn: str,
+    path: str,
+    ctx: _AnalyzerContext,
+    flag: _TypeCheckingFlag | None = None,
 ) -> tuple[dict[str, tuple[str, str]], frozenset[str], bool]:
     """Final `(aliases, non_module, dynamic)` after module top-level runs."""
-    exec_state = _PyModuleExecState({}, set(), set(), _py_scope_has_dynamic(tree.body))
+    tc_flag = flag if flag is not None else _type_checking_flag(tree)
+    exec_state = _PyModuleExecState(
+        {}, set(), set(), _py_scope_has_dynamic(tree.body, tc_flag), tc_flag
+    )
     _py_exec_module_aliases(tree.body, importer_qn, path, ctx, exec_state)
     for name in _py_nested_global_names(tree.body):
         exec_state.aliases.pop(name, None)
@@ -1960,10 +2040,17 @@ def _py_final_module_state(
 
 
 def _py_final_module_aliases(
-    tree: ast.Module, importer_qn: str, path: str, ctx: _AnalyzerContext
+    tree: ast.Module,
+    importer_qn: str,
+    path: str,
+    ctx: _AnalyzerContext,
+    flag: _TypeCheckingFlag | None = None,
 ) -> tuple[dict[str, tuple[str, str]], set[tuple[str, str]]]:
     """Module aliases valid inside functions/classes after module top-level runs."""
-    exec_state = _PyModuleExecState({}, set(), set(), _py_scope_has_dynamic(tree.body))
+    tc_flag = flag if flag is not None else _type_checking_flag(tree)
+    exec_state = _PyModuleExecState(
+        {}, set(), set(), _py_scope_has_dynamic(tree.body, tc_flag), tc_flag
+    )
     _py_exec_module_aliases(tree.body, importer_qn, path, ctx, exec_state)
     for name in _py_nested_global_names(tree.body):
         exec_state.aliases.pop(name, None)
@@ -1995,11 +2082,14 @@ def _resolve_py_import_from(
     return f"{base}{cs.SEPARATOR_DOT}{stmt.module}" if stmt.module else base
 
 
-def _py_stmt_bound_names(stmt: ast.stmt) -> set[str]:
+def _py_stmt_bound_names(
+    stmt: ast.stmt,
+    flag: _TypeCheckingFlag | None = None,
+) -> set[str]:
     """Non-import names bound by a single statement (for alias invalidation)."""
     if isinstance(stmt, (ast.Import, ast.ImportFrom)):
         return set()
-    own, imported, _ = _py_collect_bindings([stmt])
+    own, imported, _ = _py_collect_bindings([stmt], flag=flag)
     return own | imported
 
 
@@ -2025,6 +2115,7 @@ class _PyFileWalker:
         "ctx",
         "fn_module_aliases",
         "fn_loaded_subs",
+        "type_checking_flag",
         "findings",
     )
 
@@ -2035,12 +2126,14 @@ class _PyFileWalker:
         ctx: _AnalyzerContext,
         fn_module_aliases: dict[str, tuple[str, str]],
         fn_loaded_subs: set[tuple[str, str]],
+        type_checking_flag: _TypeCheckingFlag | None = None,
     ) -> None:
         self.path = path
         self.importer_qn = importer_qn
         self.ctx = ctx
         self.fn_module_aliases = fn_module_aliases
         self.fn_loaded_subs = fn_loaded_subs
+        self.type_checking_flag = type_checking_flag
         self.findings: list[_ScopedRef] = []
 
     @staticmethod
@@ -2054,7 +2147,11 @@ class _PyFileWalker:
     def _walk_stmt(self, stmt: ast.stmt, state: _PyWalkState) -> None:
         non_mod = self._non_mod(state)
         if isinstance(stmt, ast.If):
-            if (runtime_branch := _py_type_checking_runtime_branch(stmt)) is not None:
+            if (
+                runtime_branch := _py_type_checking_runtime_branch(
+                    stmt, self.type_checking_flag
+                )
+            ) is not None:
                 self.walk_block(runtime_branch, state)
                 return
             self._walk_expr(stmt.test, state)
@@ -2153,7 +2250,7 @@ class _PyFileWalker:
         ):
             outgoing.append(else_state.aliases)
             out_non_mod.update(else_non_mod)
-        try_written = _py_stmts_written_names(stmt.body)
+        try_written = _py_stmts_written_names(stmt.body, self.type_checking_flag)
         handler_base = {k: v for k, v in pre_aliases.items() if k not in try_written}
         handler_non_mod = pre_non_mod | try_written
         is_star = isinstance(stmt, ast.TryStar)
@@ -2179,7 +2276,9 @@ class _PyFileWalker:
                 outgoing.append(h_state.aliases)
                 out_non_mod.update(h_non_mod)
             if is_star:
-                h_written = _py_stmts_written_names(handler.body)
+                h_written = _py_stmts_written_names(
+                    handler.body, self.type_checking_flag
+                )
                 if handler.name:
                     h_written.add(handler.name)
                 handler_base = {
@@ -2203,7 +2302,7 @@ class _PyFileWalker:
         state: _PyWalkState,
     ) -> None:
         non_mod = self._non_mod(state)
-        all_written = _py_try_inner_written_names(stmt)
+        all_written = _py_try_inner_written_names(stmt, self.type_checking_flag)
         abrupt = {k: v for k, v in pre_aliases.items() if k not in all_written}
         fin_in = _join_alias_maps(
             (state.aliases, abrupt) if state.aliases else (abrupt,)
@@ -2216,7 +2315,7 @@ class _PyFileWalker:
         )
         self.walk_block(stmt.finalbody, fin_state)
         state.loaded_subs.update(fin_state.loaded_subs)
-        fin_written = _py_stmts_written_names(stmt.finalbody)
+        fin_written = _py_stmts_written_names(stmt.finalbody, self.type_checking_flag)
         for name in fin_written:
             if name in fin_state.aliases:
                 state.aliases[name] = fin_state.aliases[name]
@@ -2275,7 +2374,7 @@ class _PyFileWalker:
             outgoing.append(else_in_aliases)
             out_non_mod.update(exhaust_non_mod)
         if _block_has_loop_break(body):
-            written = _py_stmts_written_names(body)
+            written = _py_stmts_written_names(body, self.type_checking_flag)
             break_aliases = {k: v for k, v in pre_aliases.items() if k not in written}
             outgoing.append(break_aliases)
             out_non_mod.update(pre_non_mod | written)
@@ -2337,7 +2436,7 @@ class _PyFileWalker:
                 self._walk_stmt(child, state)
             else:
                 self._walk_expr(child, state)
-        for name in _py_stmt_bound_names(stmt):
+        for name in _py_stmt_bound_names(stmt, self.type_checking_flag):
             state.aliases.pop(name, None)
             non_mod.add(name)
 
@@ -2397,10 +2496,16 @@ class _PyFileWalker:
             self._walk_expr(dec, hdr)
         for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d)):
             self._walk_expr(default, hdr)
-        own, imported, stars = _py_collect_bindings(node.body)
+        own, imported, stars = _py_collect_bindings(
+            node.body, flag=self.type_checking_flag
+        )
         params = _py_param_names(node.args)
         fn_locals = params | own | imported
-        fn_dynamic = state.dynamic or bool(stars) or _py_scope_has_dynamic(node.body)
+        fn_dynamic = (
+            state.dynamic
+            or bool(stars)
+            or _py_scope_has_dynamic(node.body, self.type_checking_flag)
+        )
         if not state.in_function:
             base_aliases = self.fn_module_aliases
             base_subs = self.fn_loaded_subs
@@ -2414,7 +2519,7 @@ class _PyFileWalker:
             base_subs = state.loaded_subs
         fn_aliases = {k: v for k, v in base_aliases.items() if k not in fn_locals}
         fn_mutable = state.mutable_enclosing | _py_mutable_closure_names(
-            node.body, params
+            node.body, params, self.type_checking_flag
         )
         child_scope = f"{state.scope}.{node.name}" if state.scope else node.name
         body_state = _PyWalkState(
@@ -2436,9 +2541,15 @@ class _PyFileWalker:
             self._walk_expr(base, state)
         for kw in node.keywords:
             self._walk_expr(kw.value, state)
-        own, imported, stars = _py_collect_bindings(node.body)
+        own, imported, stars = _py_collect_bindings(
+            node.body, flag=self.type_checking_flag
+        )
         class_locals = frozenset(own | imported)
-        cls_dynamic = state.dynamic or bool(stars) or _py_scope_has_dynamic(node.body)
+        cls_dynamic = (
+            state.dynamic
+            or bool(stars)
+            or _py_scope_has_dynamic(node.body, self.type_checking_flag)
+        )
         child_scope = f"{state.scope}.{node.name}" if state.scope else node.name
         cls_non_mod = set(self._non_mod(state))
         cls_state = _PyWalkState(
@@ -2788,17 +2899,18 @@ def _analyze_python_source(
         tree = ast.parse(text)
     except SyntaxError:
         return []
-    own, imported, stars = _py_module_names(tree)
+    flag = _type_checking_flag(tree)
+    own, imported, stars = _py_module_names(tree, flag)
     importer_qn = ctx.path_to_module.get(path) or _infer_py_module_qn(path, ctx)
     fn_aliases, fn_subs = (
-        _py_final_module_aliases(tree, importer_qn, path, ctx)
+        _py_final_module_aliases(tree, importer_qn, path, ctx, flag)
         if importer_qn
         else ({}, set())
     )
     star_names, dynamic_star = _resolve_py_stars(stars, importer_qn, path, ctx)
     visible = own | imported | star_names
-    dynamic = dynamic_star or _py_scope_has_dynamic(tree.body)
-    walker = _PyFileWalker(path, importer_qn, ctx, fn_aliases, fn_subs)
+    dynamic = dynamic_star or _py_scope_has_dynamic(tree.body, flag)
+    walker = _PyFileWalker(path, importer_qn, ctx, fn_aliases, fn_subs, flag)
     walker.walk_block(
         tree.body,
         _PyWalkState(
