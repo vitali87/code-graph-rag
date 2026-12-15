@@ -21,13 +21,19 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
+from codebase_rag import cli
+from codebase_rag import constants as cs
 from codebase_rag import logs as ls
+from codebase_rag.config import settings
 from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
 from codebase_rag.parsers.go_frontend import GoSemanticFacts
 from codebase_rag.tests.fake_go_toolchain import FakeGo, needs_posix
+from codebase_rag.tests.test_engine_merge import _warnings
+from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_same
 
 pytestmark = needs_posix
 
@@ -249,3 +255,193 @@ def test_output_that_is_not_utf8_is_a_failed_run(
         ls.GO_FRONTEND_RUN_NOT_UTF8,
         ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=repo),
     ]
+
+
+# What the run does with the record: the graph a run without a module's
+# facts leaves, and the next run's. One module, `.`; its helper's run is
+# killed (SIGKILL, as the kernel's OOM killer ended it on a loaded machine,
+# where a golang/tools sync relabelled 654 of gopls' IMPLEMENTS and
+# OVERRIDES edges heuristic) while `killed` exists, and otherwise answers
+# what go/types proves: T implements I.
+_SOURCES = {
+    "go.mod": "module example.com/m\n\ngo 1.22\n",
+    "p/i.go": "package p\n\ntype I interface {\n\tM() int\n}\n",
+    "p/t.go": (
+        "package p\n\ntype T struct{ n int }\n\nfunc (t *T) M() int { return t.n }\n"
+    ),
+    "q/q.go": "package q\n\nfunc Q() int { return 1 }\n",
+}
+_GO_FILES = ("p/i.go", "p/t.go", "q/q.go")
+# Each declaration by its file, line and the byte column of its name.
+_T = {"file": "p/t.go", "line": 3, "col": 5}
+_I = {"file": "p/i.go", "line": 3, "col": 5}
+_PROVEN = json.dumps(
+    {
+        "calls": [],
+        "externals": [],
+        "implements": [
+            {
+                **_T,
+                "name": "T",
+                "ifile": _I["file"],
+                "iline": _I["line"],
+                "icol": _I["col"],
+                "iname": "I",
+            }
+        ],
+        "checked": list(_GO_FILES),
+        "compared": [_I, _T],
+    }
+)
+
+
+def _killable_helper(fake_go: FakeGo) -> Path:
+    """The helper answers `_PROVEN`, or is killed while the returned file
+    exists."""
+    folder = fake_go.folder
+    (folder / "proven.json").write_text(_PROVEN, encoding=cs.ENCODING_UTF8)
+    killed = folder / "killed"
+    fake_go.set(
+        helper=f'if [ -e "{killed}" ]; then kill -9 $$; fi\ncat "{folder}/proven.json"\n'
+    )
+    return killed
+
+
+def _implements_lines(synced: Synced) -> list[str]:
+    return [line for line in synced.graph if "\tIMPLEMENTS\t" in line]
+
+
+_PROVEN_LINE = 'E\tIMPLEMENTS\tClass\t"demo.p.t.T"\tInterface\t"demo.p.i.I"\t{}'
+_GUESSED_LINE = (
+    'E\tIMPLEMENTS\tClass\t"demo.p.t.T"\tInterface\t"demo.p.i.I"'
+    '\t{"resolution":"heuristic"}'
+)
+
+
+class _Degraded(NamedTuple):
+    """A run whose type check was killed, on a graph indexed under `spec`:
+    its updater's records, what it warned, and the fresh index's graph of
+    the repository it left."""
+
+    synced: Synced
+    warned: list[str]
+    fresh: Synced
+
+
+def _degraded(
+    tmp_path: Path,
+    fake_go: FakeGo,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: str,
+    killed_in: str,
+) -> _Degraded:
+    """The repository indexed under `spec` with the type checker, its
+    helper killed in the fresh index (`killed_in` "index"), or after an
+    edit beside the pair in a sync ("sync") or a re-ingest of the edited
+    file ("reingest")."""
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+    killed = _killable_helper(fake_go)
+    repo = tmp_path / "repo"
+    for rel, text in _SOURCES.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
+    if killed_in == "index":
+        killed.touch()
+        made: list[Synced] = []
+        warned = _warnings(lambda: made.append(Synced(repo, tmp_path / "synced", spec)))
+        (synced,) = made
+    else:
+        synced = Synced(repo, tmp_path / "synced", spec)
+        killed.touch()
+        (repo / "q/q.go").write_text(
+            _SOURCES["q/q.go"] + "\nfunc R() int { return 2 }\n",
+            encoding=cs.ENCODING_UTF8,
+        )
+        if killed_in == "sync":
+            warned = _warnings(synced.run)
+        else:
+            warned = _warnings(lambda: synced.reingest(["q/q.go"], []))
+    killed.unlink()
+    fresh = Synced(repo, tmp_path / "fresh", spec)
+    return _Degraded(synced, warned, fresh)
+
+
+_SPECS = pytest.mark.parametrize("spec", ["go=python", "go=rust"])
+_KILLED_IN = pytest.mark.parametrize("killed_in", ["index", "sync", "reingest"])
+
+
+class TestAModuleWhoseTypeCheckDidNotFinish:
+    """A run whose type check of a module did not finish (a timeout, a
+    crash, a helper the kernel killed) links the module by name and arity
+    alone: T's IMPLEMENTS and OVERRIDES carry the heuristic label. That run
+    warns, names the module in its report and marks the module's files in
+    the hash cache, so the next run reads them again with the type checker
+    and leaves what a fresh index does. Unmarked, the next run was already
+    in sync, or left those files alone, and a pair the type checker proved
+    again only added to the edge the guess wrote, which kept its label: the
+    graph stayed so until an edit touched each file."""
+
+    @_SPECS
+    @_KILLED_IN
+    def test_the_next_run_leaves_what_a_fresh_index_does(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        killed_in: str,
+    ) -> None:
+        degraded = _degraded(tmp_path, fake_go, monkeypatch, spec, killed_in)
+        assert _implements_lines(degraded.fresh) == [_PROVEN_LINE]
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+
+        degraded.synced.run()
+
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+
+    @_SPECS
+    @_KILLED_IN
+    def test_is_warned_of_marked_and_reported(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        killed_in: str,
+    ) -> None:
+        degraded = _degraded(tmp_path, fake_go, monkeypatch, spec, killed_in)
+
+        hashes = json.loads(
+            (tmp_path / "synced" / "state" / cs.HASH_CACHE_FILENAME).read_text(
+                encoding=cs.ENCODING_UTF8
+            )
+        )
+        assert {rel: hashes[rel] for rel in _GO_FILES} == dict.fromkeys(
+            _GO_FILES, cs.HASH_CACHE_UNREADABLE
+        )
+        assert degraded.synced.held is not None
+        assert degraded.synced.held.go_types_degraded == (".",)
+        expected = ls.GO_FRONTEND_DEGRADED_RETRY.format(modules=".", count=3)
+        assert any(expected in line for line in degraded.warned), degraded.warned
+        degraded.synced.run()
+        assert not degraded.synced.held.go_types_degraded
+
+    def test_the_sync_summary_names_the_modules(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        printed: list[str] = []
+        monkeypatch.setattr(
+            cli.app_context.console, "print", lambda *a, **k: printed.append(str(a[0]))
+        )
+
+        cli._report_go_types_degraded(())
+        assert printed == []
+        cli._report_go_types_degraded((".", "gopls"))
+
+        assert len(printed) == 1
+        assert (
+            cs.CLI_MSG_GO_TYPES_DEGRADED.format(count=2, modules="., gopls")
+            in printed[0]
+        )

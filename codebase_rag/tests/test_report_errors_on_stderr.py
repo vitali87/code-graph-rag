@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
 from typer.testing import CliRunner
 
 from codebase_rag import constants as cs
@@ -60,120 +59,62 @@ def _run(args: list[str], ingestor: MagicMock) -> tuple[int, str, str]:
     return result.exit_code, result.stdout, result.stderr
 
 
-FAILURES = [
-    pytest.param(["stats", "-n", "nope"], _ingestor(), "nope", id="stats-unknown"),
-    pytest.param(["stats", "-n", " "], _ingestor(), "--project", id="stats-blank-name"),
-    pytest.param(
-        ["stats", "-n", "alpha"],
-        _ingestor(failing_query=True),
-        "query exploded",
-        id="stats-failed-query",
-    ),
-    pytest.param(
-        ["dead-code", "--format", "json"],
-        _ingestor(),
-        "alpha",
-        id="dead-code-ambiguous",
-    ),
-    pytest.param(
-        ["dead-code", "-n", "nope", "--format", "json"],
-        _ingestor(),
-        "nope",
-        id="dead-code-unknown",
-    ),
-    pytest.param(
-        ["dead-code", "--format", "json"],
-        _ingestor(projects=[]),
-        "",
-        id="dead-code-no-projects",
-    ),
-    pytest.param(
-        ["dead-code", "-n", "alpha", "--format", "json"],
-        _ingestor(failing_query=True),
-        "query exploded",
-        id="dead-code-failed-query",
-    ),
-    pytest.param(
-        ["duplicates", "--format", "json"],
-        _ingestor(),
-        "alpha",
-        id="duplicates-ambiguous",
-    ),
-    pytest.param(
-        ["duplicates", "-n", "nope", "--format", "json"],
-        _ingestor(),
-        "nope",
-        id="duplicates-unknown",
-    ),
-    pytest.param(
-        ["dead-code", "-n", "nope"], _ingestor(), "nope", id="dead-code-table-unknown"
-    ),
-]
-
-
-@pytest.mark.parametrize(("args", "ingestor", "named"), FAILURES)
-def test_a_failure_leaves_stdout_empty_and_explains_on_stderr(
-    args: list[str], ingestor: MagicMock, named: str
-) -> None:
-    code, stdout, stderr = _run(args, ingestor)
-
-    assert code == 1
-    assert stdout == ""
-    assert stderr.strip()
-    assert named in stderr
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        pytest.param(["stats", "-n", "alpha"], id="stats"),
-        pytest.param(["dead-code", "-n", "alpha", "--format", "json"], id="dead-code"),
-        pytest.param(
-            ["duplicates", "-n", "alpha", "--format", "json"], id="duplicates"
+def test_failures_unreachable_graph_and_status_go_to_stderr() -> None:
+    failures = [
+        (["stats", "-n", "nope"], _ingestor(), "nope"),
+        (["stats", "-n", " "], _ingestor(), "--project"),
+        (["stats", "-n", "alpha"], _ingestor(failing_query=True), "query exploded"),
+        (["dead-code", "--format", "json"], _ingestor(), "alpha"),
+        (["dead-code", "-n", "nope", "--format", "json"], _ingestor(), "nope"),
+        (["dead-code", "--format", "json"], _ingestor(projects=[]), ""),
+        (
+            ["dead-code", "-n", "alpha", "--format", "json"],
+            _ingestor(failing_query=True),
+            "query exploded",
         ),
-    ],
-)
-def test_an_unreachable_graph_leaves_stdout_empty(args: list[str]) -> None:
+        (["duplicates", "--format", "json"], _ingestor(), "alpha"),
+        (["duplicates", "-n", "nope", "--format", "json"], _ingestor(), "nope"),
+        (["dead-code", "-n", "nope"], _ingestor(), "nope"),
+    ]
+    for args, ingestor, named in failures:
+        code, stdout, stderr = _run(args, ingestor)
+        assert code == 1, args
+        assert stdout == "", args
+        assert stderr.strip(), args
+        assert named in stderr, args
+
     unreachable = GraphUnavailableError("graph down at 127.0.0.1:7687")
-    with patch("codebase_rag.cli.connect_memgraph", side_effect=unreachable):
-        result = CliRunner().invoke(app, args)
+    for args in (
+        ["stats", "-n", "alpha"],
+        ["dead-code", "-n", "alpha", "--format", "json"],
+        ["duplicates", "-n", "alpha", "--format", "json"],
+    ):
+        with patch("codebase_rag.cli.connect_memgraph", side_effect=unreachable):
+            res = CliRunner().invoke(app, args)
+        assert res.exit_code == 1
+        assert res.stdout == ""
+        assert "graph down" in res.stderr
 
-    assert result.exit_code == 1
-    assert result.stdout == ""
-    assert "graph down" in result.stderr
-
-
-def test_stats_status_line_goes_to_stderr() -> None:
     _code, stdout, stderr = _run(["stats", "-n", "alpha"], _ingestor())
-
-    assert cs.CLI_MSG_CONNECTING_STATS.strip(". ") in stderr
-    assert cs.CLI_MSG_CONNECTING_STATS.strip(". ") not in stdout
-
-
-# Negative: what must not change.
+    status = cs.CLI_MSG_CONNECTING_STATS.strip(". ")
+    assert status in stderr
+    assert status not in stdout
 
 
-def test_a_json_report_is_still_the_whole_of_stdout() -> None:
+def test_reports_still_write_to_stdout() -> None:
     code, stdout, _stderr = _run(
         ["dead-code", "-n", "alpha", "--format", "json"], _ingestor()
     )
-
     assert code == 0
     assert [row[cs.KEY_QUALIFIED_NAME] for row in json.loads(stdout)] == [
         "alpha.mod._orphan"
     ]
 
-
-def test_a_table_report_still_goes_to_stdout() -> None:
     code, stdout, stderr = _run(["dead-code", "-n", "alpha"], _ingestor())
-
     assert code == 0
     assert "alpha.mod._orphan" in stdout
     assert "alpha.mod._orphan" not in stderr
 
-
-def test_the_stats_table_still_goes_to_stdout() -> None:
     code, stdout, _stderr = _run(["stats", "-n", "alpha"], _ingestor())
-
     assert code == 0
     assert "Function" in stdout

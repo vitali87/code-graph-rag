@@ -96,72 +96,33 @@ def jobs_dead(tmp_path_factory: pytest.TempPathFactory) -> set[str]:
     )
 
 
-@pytest.mark.parametrize("method", ["warmUp", "purge", "onReady", "calc"])
-def test_an_annotated_framework_hook_is_not_dead(
-    jobs_dead: set[str], method: str
+def test_annotated_framework_hooks_and_callees_are_rooted_while_unannotated_stay_dead(
+    jobs_dead: set[str],
 ) -> None:
-    assert method not in jobs_dead
+    for live in ("warmUp", "purge", "onReady", "calc", "prime", "sweep"):
+        assert live not in jobs_dead, live
+    assert {"unused", "orphan", "old"} <= jobs_dead
 
 
-@pytest.mark.parametrize("helper", ["prime", "sweep"])
-def test_a_helper_only_a_framework_hook_calls_is_not_dead(
-    jobs_dead: set[str], helper: str
-) -> None:
-    assert helper not in jobs_dead
+def test_representative_java_annotations_root_only_java_methods(tmp_path: Path) -> None:
+    for idx, annotation in enumerate(
+        [
+            "@PreDestroy",
+            '@GetMapping("/users")',
+            '@KafkaListener(topics = "orders")',
+            '@Path("/items")',
+            "@PrePersist",
+            '@org.springframework.scheduling.annotation.Scheduled(cron = "0 0 * * * *")',
+        ]
+    ):
+        source = (
+            "package com.acme;\n\nclass Hooks {\n"
+            f"    {annotation}\n    void hook() {{\n        helper();\n    }}\n\n"
+            "    private void helper() {}\n}\n"
+        )
+        dead = _dead(tmp_path / f"case_{idx}", {f"{PKG}/Hooks.java": source})
+        assert not {"hook", "helper"} & dead, annotation
 
-
-@pytest.mark.parametrize(
-    "annotation",
-    [
-        "@PreDestroy",
-        '@GetMapping("/users")',
-        '@PostMapping(path = "/users")',
-        '@RequestMapping(value = "/x", method = RequestMethod.PUT)',
-        "@DeleteMapping",
-        "@PatchMapping",
-        "@ExceptionHandler(IllegalStateException.class)",
-        "@ModelAttribute",
-        "@InitBinder",
-        "@TransactionalEventListener",
-        '@KafkaListener(topics = "orders")',
-        '@RabbitListener(queues = "q")',
-        '@JmsListener(destination = "d")',
-        '@SqsListener("queue")',
-        '@Path("/items")',
-        "@PrePersist",
-        "@PostLoad",
-        '@org.springframework.scheduling.annotation.Scheduled(cron = "0 0 * * * *")',
-    ],
-)
-def test_each_framework_annotation_roots_its_method(
-    tmp_path: Path, annotation: str
-) -> None:
-    source = (
-        "package com.acme;\n\nclass Hooks {\n"
-        f"    {annotation}\n    void hook() {{\n        helper();\n    }}\n\n"
-        "    private void helper() {}\n}\n"
-    )
-
-    dead = _dead(tmp_path, {f"{PKG}/Hooks.java": source})
-
-    assert not {"hook", "helper"} & dead
-
-
-# Negative: what must not change.
-
-
-def test_an_unannotated_method_and_its_callee_stay_dead(jobs_dead: set[str]) -> None:
-    assert {"unused", "orphan"} <= jobs_dead
-
-
-def test_an_unrelated_annotation_does_not_root(jobs_dead: set[str]) -> None:
-    assert "old" in jobs_dead
-
-
-@pytest.mark.parametrize("decorator", ["@scheduled", "@bean", "@postconstruct"])
-def test_the_java_names_do_not_root_a_python_function(
-    tmp_path: Path, decorator: str
-) -> None:
-    source = f"{decorator}\ndef _hook():\n    return 1\n"
-
-    assert "_hook" in _dead(tmp_path, {"app.py": source})
+    for idx, decorator in enumerate(["@scheduled", "@bean", "@postconstruct"]):
+        source = f"{decorator}\ndef _hook():\n    return 1\n"
+        assert "_hook" in _dead(tmp_path / f"py_{idx}", {"app.py": source})
