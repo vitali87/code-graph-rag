@@ -15,6 +15,7 @@ from . import exceptions as ex
 from . import logs as ls
 from .crate_grammars import (
     bounded_scanner_loader,
+    engine_languages,
     highlights_query,
     language_loader,
 )
@@ -307,6 +308,11 @@ def _get_language_library(lang_name: cs.SupportedLanguage) -> LanguageLoader:
             lang_import.attr_name,
             lang_import.submodule_name,
         )
+        if loader is not None and lang_name in engine_languages():
+            # Its package is installed, and the Rust engine indexes it in
+            # this process: Python's trees are the compiled grammar's, the
+            # engine's (crate_grammars.py says why).
+            loader = language_loader(lang_name)
     else:
         loader = _try_load_from_submodule(lang_name)
     if lang_name in cs.BOUNDED_SCANNER_LANGUAGES:
@@ -373,7 +379,10 @@ def _highlights_language(lang_name: cs.SupportedLanguage) -> cs.SupportedLanguag
 
 def _highlights_source(lang_name: cs.SupportedLanguage) -> str:
     query_lang_name = _highlights_language(lang_name)
-    if query_lang_name in cs.CRATE_GRAMMAR_LANGUAGES:
+    if (
+        query_lang_name in cs.CRATE_GRAMMAR_LANGUAGES
+        or query_lang_name in engine_languages()
+    ):
         # The compiled grammar's own query file, the one its Python package
         # reads: modifiers come from it, so it must be the same on every
         # install, with or without that package.

@@ -190,6 +190,11 @@ CLI_MSG_CALL_PASS_FAILURES = (
     "incomplete (see the errors above): {files}"
 )
 CLI_CALL_PASS_FAILURES_SHOWN = 10
+CLI_MSG_GO_TYPES_DEGRADED = (
+    "Go type check did not finish for {count} module(s); their IMPLEMENTS, "
+    "OVERRIDES and calls are matched by name until the next sync reads their "
+    "files again (see the warnings above): {modules}"
+)
 CLI_MSG_AND_MORE = "... {count} more"
 CLI_MSG_SYNC_INTERRUPTED = (
     "Interrupted: the graph for '{project}' is incomplete; re-run "

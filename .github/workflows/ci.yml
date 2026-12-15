@@ -39,7 +39,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -129,7 +129,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -233,7 +233,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -303,12 +303,19 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   test-unit-base:
-    name: Unit Tests (base install)
+    name: Unit Tests (base install, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     # A base install ships only the test extra: no treesitter-full, semantic
     # or milvus. Grammar- and optional-dependency-gated tests must SKIP here,
     # not fail (issues #1371 and #1410); this job keeps that enforced.
+    # Run in halves (`--shard`, codebase_rag/tests/suite_shards.py): the whole
+    # suite took 18-29 min against this cap on main and was cancelled at 96%
+    # with no test failing (PR #3941).
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
 
     steps:
       - name: Checkout code
@@ -337,7 +344,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -353,12 +360,20 @@ jobs:
 
       - name: Run unit tests on the base install
         run: |
-          uv run --no-sync pytest -n auto -m "not integration" --tb=short
+          uv run --no-sync pytest -n auto -m "not integration" --tb=short --shard ${{ matrix.shard }}
 
   test-integration:
-    name: Integration Tests (ubuntu-latest)
+    name: Integration Tests (ubuntu-latest, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Run in halves (`--shard`, codebase_rag/tests/suite_shards.py), each
+    # against its own Memgraph: the whole set took 17-24 min against this cap
+    # on main and was cancelled at 99% with no test failing, on main (run for
+    # 74ffaaec) and on PR #3941.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
 
     steps:
       - name: Checkout code
@@ -370,6 +385,21 @@ jobs:
 
       - name: Start Memgraph
         run: |
+          # Docker Hub oauth token fetches fail transiently on shared runners;
+          # retry the pull before starting the container (main run #48845985836).
+          pulled=0
+          for attempt in 1 2 3; do
+            if docker pull memgraph/memgraph-platform:latest; then
+              pulled=1
+              break
+            fi
+            echo "docker pull attempt $attempt failed; retrying"
+            sleep $((attempt * 15))
+          done
+          if [ "$pulled" -ne 1 ]; then
+            echo "could not pull memgraph/memgraph-platform:latest after 3 attempts"
+            exit 1
+          fi
           docker run -d --name memgraph -p 7687:7687 memgraph/memgraph-platform:latest
           echo "Waiting for Memgraph to start..."
           for i in {1..30}; do
@@ -389,7 +419,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -407,8 +437,9 @@ jobs:
         env:
           MEMGRAPH_HOST: localhost
           MEMGRAPH_PORT: 7687
+          COVERAGE_CORE: sysmon
         run: |
-          uv run pytest -m "integration" -v --tb=short --cov=codebase_rag --cov-report=xml --cov-report=term
+          uv run pytest -m "integration" -v --tb=short --shard ${{ matrix.shard }} --cov=codebase_rag --cov-report=xml --cov-report=term
 
       - name: Upload coverage to Codecov
         if: always()
@@ -447,7 +478,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -487,7 +518,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -601,7 +632,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -624,9 +655,23 @@ jobs:
           GOTOOLCHAIN: local
         run: go build ./...
 
+      # The Rust engine's driver of the type checker (phase 3, step 5) is held
+      # to frontend.py here: test_engine_go_types.py on fakes, the overlay
+      # layouts and the pinned uuid and afero, and, with --go-types-parity,
+      # every run of the type checker the Go tests below make, compared.
       - name: Run Go frontend tests
         run: |
-          uv run --no-sync pytest codebase_rag/tests/test_go_frontend.py -v --tb=short
+          uv run --no-sync pytest -n auto --tb=short -rs \
+            -p codebase_rag.tests.go_types_parity --go-types-parity \
+            codebase_rag/tests/test_engine_go_types.py \
+            codebase_rag/tests/test_go_*.py \
+            codebase_rag/tests/test_gotypes_test_packages.py \
+            codebase_rag/tests/test_symlink_policy.py \
+            codebase_rag/tests/test_reingest.py \
+            codebase_rag/tests/test_tracked_source_dirs.py \
+            codebase_rag/tests/test_generic_method_fallback.py \
+            codebase_rag/tests/test_graph_updater_phase_order.py \
+            codebase_rag/tests/test_incremental_deleted_state.py
 
   # Tests that need a toolchain skip where it is missing, and the unit jobs
   # install only Go: `tsc`, a .NET 10 SDK and Lua were absent on every runner,
@@ -684,7 +729,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -707,6 +752,33 @@ jobs:
             codebase_rag/tests --include='test_*.py' | sort)
           echo "${#files[@]} test files"
           uv run --no-sync pytest -n auto -m "not integration" --tb=short -rs "${files[@]}"
+
+      # The three Go evaluations (docs/reports/PHASE3_GO.md, section 9), on
+      # Python and on the Rust engine under the preview: each scores the
+      # same on both, so no step of the port can lose what they measure.
+      # The build variants at a small case count; the default move runs
+      # them at 400 (gate 5).
+      - name: Run the Go evaluations on Python and on the Rust engine
+        env:
+          GO_EVAL_TARGET: codebase_rag/parsers/go_frontend/gotypes
+        run: |
+          for engine in python rust; do
+            out="$RUNNER_TEMP/go-evals-$engine"
+            mkdir -p "$out"
+            preview=()
+            if [[ "$engine" == rust ]]; then preview=(--preview go); fi
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_l1 \
+              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_retrieval \
+              --target "$GO_EVAL_TARGET" --out-dir "$out" "${preview[@]}"
+            CGR_INDEX_ENGINE="go=$engine" uv run --no-sync python -m evals.go_build_variants \
+              --cases 40 --seed 7 --renames 4 "${preview[@]}" > "$out/go_build_variants.json"
+          done
+          for scores in go_scores.csv go_retrieval_scores.csv go_build_variants.json; do
+            echo "== $scores"
+            cat "$RUNNER_TEMP/go-evals-rust/$scores"
+            diff "$RUNNER_TEMP/go-evals-python/$scores" "$RUNNER_TEMP/go-evals-rust/$scores"
+          done
 
   # The graphs of pinned public repositories, one or more per language
   # (fixtures/reference_graphs, issue #3629). A change to what the indexer
@@ -746,7 +818,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock
@@ -841,7 +913,7 @@ jobs:
             uv.lock > "$RUNNER_TEMP/uv-deps.lock"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: ${{ runner.temp }}/uv-deps.lock

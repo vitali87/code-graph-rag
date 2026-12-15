@@ -41,20 +41,35 @@
 //! The folders are listed and each file's candidate name derived on the
 //! engine's pool; only the claims are folded in order, so the result is the
 //! same on any number of threads.
+//!
+//! From phase 3 a language fills the other sections (Go first,
+//! docs/reports/PHASE3_GO.md, section 3): each file's definitions are
+//! registered in walk order under the module the claims named, in
+//! `registry` (`register_unique_qn`'s rules), with each class's parents and
+//! each module's imports, where each type is defined (what a type checker's
+//! facts are joined against), and a Go file's own tables (`go::index`). A
+//! file's definitions are registered before the next file's, as pass 2
+//! registers them, and the registration order decides which of two
+//! duplicates takes the plain name.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::go::extract::GoFile;
+use super::go::index::GoIndex;
 use super::ignore::{IgnoreRules, PatternError};
 use super::lstat::{lstat_kind, Kind};
 use super::state::resolve;
 use super::structure::suffix;
 use super::Engine;
 
+pub mod registry;
 #[cfg(test)]
 mod tests;
+
+pub use registry::{Held, Label, Registered, Registry};
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`), and before an
 /// extension.
@@ -62,11 +77,51 @@ const DOT: char = '.';
 /// Between the parts of a path from the root.
 const SLASH: &str = "/";
 
-/// A section no language fills yet: nothing can be put in it. Each
-/// summary's and the index's other sections hold this until a language's
-/// analysis moves to Rust and gives the section its own entries.
+/// A definition a file declares, before the fold names its module: its
+/// name, what it is declared in (an earlier definition of the file, by its
+/// place in the list, or else the module) and the scope names between that
+/// and it, its label and where it starts (line from 1, byte column from 0).
+/// `per_file` marks one whose natural name another file may declare again
+/// (`register_unique_qn`'s `origin`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unfilled {}
+pub struct Definition {
+    pub name: String,
+    pub scope: Vec<String>,
+    pub label: Label,
+    pub line: usize,
+    pub column: usize,
+    pub container: Option<usize>,
+    pub per_file: bool,
+}
+
+/// A class's parents, in declaration order, by the class's place in the
+/// file's definitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parents {
+    pub definition: usize,
+    pub parents: Vec<String>,
+}
+
+/// A type a file defines, by its place in the file's definitions, and the
+/// line (from 1) and byte column (from 0) a type checker's facts name it
+/// at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeLocation {
+    pub definition: usize,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Where a type is defined: its file's path from the root, the line and
+/// the column.
+pub type Position = (String, usize, usize);
+
+/// One import binding: the local name and the name it binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    pub local: String,
+    pub target: String,
+}
 
 /// What a language engine hands the frame for one file it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,28 +134,28 @@ pub struct FileSummary {
     /// family is the naming rules'.
     pub language: String,
     /// The function registry's entries: each function, method and class
-    /// the file defines, its label and where. Fills when the first
-    /// language's definitions move (Go, phase 3): the first registration
-    /// takes the plain name, later ones `@line`, then `@line_col`, across
-    /// files with an `_10000·k` slot; the label is last-wins, except
-    /// TypeScript's type-and-value twins.
-    pub definitions: Vec<Unfilled>,
-    /// Each class's parents, in declaration order. Fills with the
-    /// definitions: the last assignment wins, except a TypeScript class
-    /// and interface of one name, whose parents append.
-    pub parents: Vec<Unfilled>,
-    /// The file's imports, by local name. Fills when a language's imports
-    /// move: last-wins per module and local name; the Scala and Rust
-    /// cross-file passes are their languages' own.
-    pub imports: Vec<Unfilled>,
-    /// Where each type is defined. Fills with the definitions: the first
-    /// claim per module, line and column holds.
-    pub type_locations: Vec<Unfilled>,
+    /// the file defines, in the order pass 2 registers them. The first
+    /// registration takes the plain name, later ones `@line`, then
+    /// `@line_col`, across files with an `_10000·k` slot; the label is
+    /// last-wins. (TypeScript's type-and-value twins join with TypeScript.)
+    pub definitions: Vec<Definition>,
+    /// Each class's parents, in declaration order: the last assignment
+    /// wins. (A TypeScript class and interface of one name, whose parents
+    /// append, join with TypeScript.)
+    pub parents: Vec<Parents>,
+    /// The file's imports, by local name: last-wins per module and local
+    /// name. The Scala and Rust cross-file passes are their languages' own.
+    pub imports: Vec<Import>,
+    /// Where each type is defined, which the type checker's facts are
+    /// joined against: the first claim per file, line and column holds.
+    pub type_locations: Vec<TypeLocation>,
+    /// A Go file's own facts, folded into Go's tables.
+    pub go: Option<GoFile>,
 }
 
 impl FileSummary {
     /// A summary of the file at `path`, `walk_index` in the plan, read as
-    /// `language`, with nothing in the sections no language fills yet.
+    /// `language`, declaring nothing.
     pub fn new(walk_index: usize, path: String, language: String) -> FileSummary {
         FileSummary {
             walk_index,
@@ -110,6 +165,7 @@ impl FileSummary {
             parents: Vec::new(),
             imports: Vec::new(),
             type_locations: Vec::new(),
+            go: None,
         }
     }
 }
@@ -123,16 +179,83 @@ pub struct Module {
 }
 
 /// The project's index, folded from its files' summaries: the modules by
-/// qualified name (`module_qn_to_file_path`), and the sections that fill
-/// as languages move, each its summaries' section folded by the rule its
-/// field there names.
+/// qualified name (`module_qn_to_file_path`), the definitions registered
+/// (`function_registry` and `simple_name_lookup`), each class's parents
+/// (`class_inheritance`), each module's imports (`import_mapping`), each
+/// type's qualified name and label by where it is defined
+/// (`go_type_locations`), and Go's own tables; each its summaries' section
+/// folded by the rule its field there names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectIndex {
     pub modules: BTreeMap<String, Module>,
-    pub definitions: Vec<Unfilled>,
-    pub parents: Vec<Unfilled>,
-    pub imports: Vec<Unfilled>,
-    pub type_locations: Vec<Unfilled>,
+    pub registry: Registry,
+    pub parents: BTreeMap<String, Vec<String>>,
+    pub imports: BTreeMap<String, Vec<(String, String)>>,
+    pub type_locations: BTreeMap<Position, (String, Label)>,
+    pub go: GoIndex,
+}
+
+impl ProjectIndex {
+    /// Register `summary`'s definitions, parents and imports under
+    /// `module_qn`, in its order, and fold its Go facts.
+    fn fold(&mut self, module_qn: &str, summary: FileSummary) {
+        let mut names: Vec<String> = Vec::with_capacity(summary.definitions.len());
+        let mut naturals: Vec<String> = Vec::with_capacity(summary.definitions.len());
+        let mut labels: Vec<Label> = Vec::with_capacity(summary.definitions.len());
+        let mut positions: Vec<(usize, usize)> = Vec::with_capacity(summary.definitions.len());
+        for definition in summary.definitions {
+            labels.push(definition.label);
+            positions.push((definition.line, definition.column));
+            let container = definition
+                .container
+                .and_then(|at| names.get(at))
+                .map_or(module_qn, String::as_str);
+            let mut natural = container.to_owned();
+            for part in definition.scope.iter().chain([&definition.name]) {
+                natural.push(DOT);
+                natural.push_str(part);
+            }
+            let origin = definition.per_file.then_some(summary.path.as_str());
+            let qn = self.registry.register(
+                natural.clone(),
+                definition.name,
+                definition.label,
+                (definition.line, definition.column),
+                origin,
+            );
+            names.push(qn);
+            naturals.push(natural);
+        }
+        for parents in summary.parents {
+            if let Some(class_qn) = names.get(parents.definition) {
+                self.parents.insert(class_qn.clone(), parents.parents);
+            }
+        }
+        for location in summary.type_locations {
+            if let Some(type_qn) = names.get(location.definition) {
+                self.type_locations
+                    .entry((summary.path.clone(), location.line, location.column))
+                    .or_insert_with(|| (type_qn.clone(), labels[location.definition]));
+            }
+        }
+        // Every module read gets its map, empty or not: a parse resets it.
+        let imports = self.imports.entry(module_qn.to_owned()).or_default();
+        imports.clear();
+        for import in summary.imports {
+            match imports.iter_mut().find(|(local, _)| *local == import.local) {
+                Some(held) => held.1 = import.target,
+                None => imports.push((import.local, import.target)),
+            }
+        }
+        if let Some(go) = summary.go {
+            self.go.fold(
+                module_qn,
+                &summary.path,
+                (&names, &naturals, &positions),
+                go,
+            );
+        }
+    }
 }
 
 /// The language tables a module's name is derived by, as Python passes
@@ -320,6 +443,17 @@ impl Engine {
     /// pathspec refuses.
     pub fn merge(
         &self,
+        summaries: Vec<FileSummary>,
+        inputs: &NamingInputs<'_>,
+    ) -> Result<ProjectIndex, PatternError> {
+        self.merge_into(ProjectIndex::default(), summaries, inputs)
+    }
+
+    /// `merge`, folding into `index` (one whose registry holds other
+    /// languages' names, `Registry::hold`).
+    pub fn merge_into(
+        &self,
+        mut index: ProjectIndex,
         mut summaries: Vec<FileSummary>,
         inputs: &NamingInputs<'_>,
     ) -> Result<ProjectIndex, PatternError> {
@@ -350,7 +484,6 @@ impl Engine {
         let candidates = self.map_ordered(&indices, |&i| {
             namer.candidate(&paths[i], &listings[folder_of[i]])
         });
-        let mut index = ProjectIndex::default();
         for (summary, candidate) in summaries.into_iter().zip(candidates) {
             let candidate = candidate?;
             let qn = match index.modules.get(&candidate) {
@@ -362,16 +495,15 @@ impl Engine {
                 _ => candidate,
             };
             index.modules.insert(
-                qn,
+                qn.clone(),
                 Module {
-                    path: summary.path,
-                    language: summary.language,
+                    path: summary.path.clone(),
+                    language: summary.language.clone(),
                 },
             );
-            index.definitions.extend(summary.definitions);
-            index.parents.extend(summary.parents);
-            index.imports.extend(summary.imports);
-            index.type_locations.extend(summary.type_locations);
+            if summary.go.is_some() || !summary.definitions.is_empty() {
+                index.fold(&qn, summary);
+            }
         }
         Ok(index)
     }

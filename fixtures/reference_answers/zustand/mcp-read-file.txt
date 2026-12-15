@@ -1,0 +1,29 @@
+> tools/call read_file {"file_path": "src/vanilla.ts", "limit": 25, "offset": 0}
+isError: false
+--- text
+# Lines 1-25 of 100
+type SetStateInternal<T> = {
+  _(
+    partial: T | Partial<T> | { _(state: T): T | Partial<T> }['_'],
+    replace?: false,
+  ): void
+  _(state: T | { _(state: T): T }['_'], replace: true): void
+}['_']
+
+export interface StoreApi<T> {
+  setState: SetStateInternal<T>
+  getState: () => T
+  getInitialState: () => T
+  subscribe: (listener: (state: T, prevState: T) => void) => () => void
+}
+
+export type ExtractState<S> = S extends { getState: () => infer T } ? T : never
+
+type Get<T, K, F> = K extends keyof T ? T[K] : F
+
+export type Mutate<S, Ms> = number extends Ms['length' & keyof Ms]
+  ? S
+  : Ms extends []
+    ? S
+    : Ms extends [[infer Mi, infer Ma], ...infer Mrs]
+      ? Mutate<StoreMutators<S, Ma>[Mi & StoreMutatorIdentifier], Mrs>

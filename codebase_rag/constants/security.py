@@ -79,7 +79,19 @@ CYPHER_WHERE_KEYWORD = "WHERE"
 # inside "STARTS WITH" -- the predicate scoping requires -- and inside
 # "ENDS WITH", which prompts.py line 64 recommends for matching a symbol
 # by its short name. Both must survive.
-CYPHER_UNANALYSABLE_PATTERN = r"\bUNION\b|\bCALL\b|(?<!STARTS )(?<!ENDS )\bWITH\b"
+CYPHER_UNANALYSABLE_PATTERN = (
+    r"\bUNION\b|\bCALL\b|\bUNWIND\b|(?<!STARTS )(?<!ENDS )\bWITH\b"
+)
+# Characters that cannot appear outside string literals/comments in a plain
+# scoped RETURN projection: map projections (`b { .name }`), subscripts
+# (`b['name']`), comprehensions (`[...]`), and backtick-escaped identifiers.
+CYPHER_DISALLOWED_PROJECTION_CHARS = frozenset({"{", "}", "[", "]", "`"})
+CYPHER_IDENT_PATTERN = r"[A-Z_][A-Z0-9_]*"
+CYPHER_PLAIN_PROPERTY_PATTERN = r"[A-Z_][A-Z0-9_]*\.[A-Z_][A-Z0-9_]*"
+CYPHER_REL_TYPE_CALL_PATTERN = r"(?:TYPE|LABELS)\(\s*[A-Z_][A-Z0-9_]*\s*\)"
+CYPHER_STATEMENT_TERMINATOR = ";"
+CYPHER_NUMERIC_LITERAL_PATTERN = r"-?[0-9]+(?:\.[0-9]+)?"
+CYPHER_QUOTED_STRING_PATTERN = r"(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")"
 # Separates a projection term from its alias.
 CYPHER_ALIAS_KEYWORD = " AS "
 CYPHER_POST_RETURN_KEYWORDS = (" ORDER BY", " SKIP ", " LIMIT ", " UNION")
@@ -269,6 +281,9 @@ CYPHER_PLAN_READ_OPERATOR_SUFFIXES: tuple[str, ...] = ("Scan", "Seek", "SeekByRa
 SHELL_CMD_GREP = "grep"
 SHELL_CMD_GIT = "git"
 SHELL_CMD_RM = "rm"
+SHELL_CMD_SORT = "sort"
+SHELL_CMD_UV = "uv"
+SHELL_CMD_UVX = "uvx"
 SHELL_RM_RF_FLAG = "-rf"
 SHELL_RETURN_CODE_ERROR = -1
 SHELL_PIPE_OPERATORS = ("|", "&&", "||", ";")
@@ -392,6 +407,11 @@ SHELL_PROGRAM_NAMING_FLAG_SUFFIXES = (
 
 
 SHELL_RG_EXEC_FLAGS = frozenset({"--pre", "--hostname-bin"})
+# GNU sort `--compress-program=PROG` spawns PROG to compress temp files;
+# `--co` is its shortest unambiguous GNU long-option prefix (only `--check`
+# shares `--c`).
+SHELL_SORT_EXEC_FLAGS = frozenset({"--compress-program"})
+SHELL_SORT_EXEC_FLAG_MIN_ABBREV = 4
 
 SHELL_CMD_AWK = "awk"
 
@@ -594,7 +614,64 @@ SHELL_AWK_EXEC_TOKENS = (
     # (`NR>1`), so match the construct rather than the target's spelling.
 )
 
-SHELL_LAUNCHER_COMMANDS = frozenset({"xargs", "uv", "pytest", "pre-commit", "find"})
+SHELL_LAUNCHER_COMMANDS = frozenset(
+    {"xargs", "uv", "uvx", "pytest", "pre-commit", "find"}
+)
+
+SHELL_FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+SHELL_FIND_EXEC_SEMICOLON = ";"
+SHELL_FIND_EXEC_PLUS = "+"
+SHELL_FIND_EXEC_PLACEHOLDER = "{}"
+SHELL_FIND_PLUS_ACTIONS = frozenset({"-exec", "-execdir"})
+SHELL_FIND_CWD_ACTIONS = frozenset({"-execdir", "-okdir"})
+SHELL_FIND_EXEC_TERMINATORS = frozenset(
+    {SHELL_FIND_EXEC_SEMICOLON, SHELL_FIND_EXEC_PLUS}
+)
+
+SHELL_UV_SUBCMD_RUN = "run"
+SHELL_UV_SUBCMD_PIP = "pip"
+SHELL_UV_SAFE_READ_SUBCOMMANDS = frozenset({"version", "tree"})
+SHELL_UV_SAFE_PIP_SUBCOMMANDS = frozenset({"list", "show", "freeze"})
+SHELL_UV_SAFE_GLOBAL_FLAGS = frozenset(
+    {
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--no-color",
+        "--offline",
+        "--no-cache",
+        "-V",
+        "--version",
+    }
+)
+SHELL_UV_SAFE_RUN_BOOLEAN_FLAGS = frozenset(
+    {
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--frozen",
+        "--locked",
+        "--offline",
+        "--no-sync",
+        "--no-dev",
+        "--all-extras",
+        "--no-project",
+        "--isolated",
+        "--no-cache",
+        "--no-color",
+    }
+)
+SHELL_UV_SAFE_RUN_VALUE_FLAGS = frozenset(
+    {"--extra", "--group", "--only-group", "--package"}
+)
+SHELL_UV_UNCONFINED_REASON = (
+    "uv carries an unsupported subcommand or option that may execute unvetted code"
+)
+SHELL_FIND_UNTERMINATED_EXEC_REASON = (
+    "find exec action is missing a command or terminator and cannot be vetted"
+)
 
 
 # `xargs` flags that take a separate value argument; the value is not the
@@ -695,7 +772,7 @@ SHELL_FIND_MUTATING_ACTIONS = frozenset(
 SHELL_NONINTERACTIVE_DENIED_OPTIONS: dict[str, tuple[str, ...]] = {
     "sort": (
         "--files0-from",
-        "--compress-program",
+        *sorted(SHELL_SORT_EXEC_FLAGS),
         "--random-source",
         "-T",
         "--temporary-directory",

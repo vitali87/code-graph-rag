@@ -149,6 +149,11 @@ def _ask_version(
     binary: str, argument: str, cwd: Path | None, timeout: float
 ) -> str | None:
     """The tool's first output line, `absent` when it has none, None if unasked."""
+    env: dict[str, str] | None = None
+    if Path(binary).stem.casefold() == cs.GO_TOOL_NAME:
+        # Keep `go version` from honoring a repository's `toolchain` directive
+        # over the network while probing the installed Go version.
+        env = {**os.environ, cs.GO_ENV_GOTOOLCHAIN: cs.GO_ENV_GOTOOLCHAIN_LOCAL}
     try:
         proc = subprocess.run(
             [binary, argument],
@@ -158,6 +163,7 @@ def _ask_version(
             check=False,
             timeout=timeout,
             cwd=None if cwd is None else str(cwd),
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return None

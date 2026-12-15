@@ -26,6 +26,7 @@ from .records import (
     FramePoint,
     TraceFormatError,
     TraceHeader,
+    read_bounded_trace_text,
     write_trace_file,
 )
 
@@ -203,7 +204,12 @@ def convert_speedscope(
     workload: str | None = None,
 ) -> int:
     """Write ``profile_path``'s in-scope call edges to ``output``; returns count."""
-    raw = json.loads(profile_path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(read_bounded_trace_text(profile_path))
+    except json.JSONDecodeError as e:
+        raise TraceFormatError(
+            cs.TRACE_ERR_BAD_SPEEDSCOPE.format(path=profile_path)
+        ) from e
     shared = raw.get("shared") if isinstance(raw, dict) else None
     frames = shared.get("frames") if isinstance(shared, dict) else None
     profiles = raw.get("profiles") if isinstance(raw, dict) else None

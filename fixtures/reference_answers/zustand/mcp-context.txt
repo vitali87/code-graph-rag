@@ -1,0 +1,128 @@
+> tools/call context {"budget_tokens": 1500, "target": "zustand.src.react.createImpl"}
+isError: false
+--- text
+{
+  "target": "zustand.src.react.createImpl",
+  "resolved": "zustand.src.react.createImpl",
+  "resolved_by": "name",
+  "reason": null,
+  "budget_tokens": 1500,
+  "used_tokens": 1353,
+  "pieces": [
+    {
+      "qualified_name": "zustand.src.react.createImpl",
+      "file": "src/react.ts",
+      "span": [
+        53,
+        61
+      ],
+      "why_included": "target",
+      "source": "const createImpl = <T>(createState: StateCreator<T, [], []>) => {\n  const api = createStore(createState)\n\n  const useBoundStore: any = (selector?: any) => useStore(api, selector)\n\n  Object.assign(useBoundStore, api)\n\n  return useBoundStore\n}",
+      "tokens": 133
+    },
+    {
+      "qualified_name": "zustand.src.react.create",
+      "file": "src/react.ts",
+      "span": [
+        64,
+        64
+      ],
+      "why_included": "direct caller: the call line",
+      "source": "createState ? createImpl(createState) : createImpl) as Create",
+      "tokens": 82
+    },
+    {
+      "qualified_name": "zustand.src.react.createImpl.useBoundStore",
+      "file": "src/react.ts",
+      "span": [
+        56,
+        56
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "const useBoundStore: any = (selector?: any) => useStore(api, selector)",
+      "tokens": 89
+    },
+    {
+      "qualified_name": "zustand.src.react.useStore",
+      "file": "src/react.ts",
+      "span": [
+        26,
+        26
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "export function useStore<TState, StateSlice>(\n  api: ReadonlyStoreApi<TState>,\n  selector: (state: TState) => StateSlice = identity as any,",
+      "tokens": 108
+    },
+    {
+      "qualified_name": "zustand.src.vanilla.StateCreator",
+      "file": "src/vanilla.ts",
+      "span": [
+        28,
+        28
+      ],
+      "why_included": "type it accepts",
+      "source": "export type StateCreator<\n  T,\n  Mis extends [StoreMutatorIdentifier, unknown][] = [],\n  Mos extends [StoreMutatorIdentifier, unknown][] = [],\n  U = T,",
+      "tokens": 116
+    },
+    {
+      "qualified_name": "zustand.src.vanilla.createStore",
+      "file": "src/vanilla.ts",
+      "span": [
+        99,
+        99
+      ],
+      "why_included": "direct callee: its signature",
+      "source": "export const createStore = ((createState) =>",
+      "tokens": 81
+    },
+    {
+      "qualified_name": "zustand.tests.persistAsync.test.createStore",
+      "file": "tests/persistAsync.test.tsx",
+      "span": [
+        151,
+        161
+      ],
+      "why_included": "test reaching it at depth 2 through zustand.src.react.create",
+      "source": "const createStore = () => {\n      const onRehydrateStorageSpy = vi.fn()\n      const useBoundStore = create(\n        persist(() => ({ count: 0 }), {\n          name: 'test-storage',\n          storage: createJSONStorage(() => storage),\n          onRehydrateStorage: () => onRehydrateStorageSpy,\n        }),\n      )\n      return { useBoundStore, onRehydrateStorageSpy }\n    }",
+      "tokens": 183
+    },
+    {
+      "qualified_name": "zustand.tests.persistAsync.test.createStore@865",
+      "file": "tests/persistAsync.test.tsx",
+      "span": [
+        865,
+        875
+      ],
+      "why_included": "test reaching it at depth 2 through zustand.src.react.create",
+      "source": "const createStore = () => {\n      const onRehydrateStorageSpy = vi.fn()\n      const useBoundStore = create(\n        persist(() => ({ map }), {\n          name: 'test-storage',\n          storage: createJSONStorage(() => storage, { replacer, reviver }),\n          onRehydrateStorage: () => onRehydrateStorageSpy,\n        }),\n      )\n      return { useBoundStore, onRehydrateStorageSpy }\n    }",
+      "tokens": 189
+    },
+    {
+      "qualified_name": "zustand.tests.persistSync.test.createStore",
+      "file": "tests/persistSync.test.tsx",
+      "span": [
+        101,
+        111
+      ],
+      "why_included": "test reaching it at depth 2 through zustand.src.react.create",
+      "source": "const createStore = () => {\n      const onRehydrateStorageSpy = vi.fn()\n      const useBoundStore = create(\n        persist(() => ({ count: 0 }), {\n          name: 'test-storage',\n          storage: createJSONStorage(() => storage),\n          onRehydrateStorage: () => onRehydrateStorageSpy,\n        }),\n      )\n      return { useBoundStore, onRehydrateStorageSpy }\n    }",
+      "tokens": 183
+    },
+    {
+      "qualified_name": "zustand.tests.persistSync.test.createStore@695",
+      "file": "tests/persistSync.test.tsx",
+      "span": [
+        695,
+        705
+      ],
+      "why_included": "test reaching it at depth 2 through zustand.src.react.create",
+      "source": "const createStore = () => {\n      const onRehydrateStorageSpy = vi.fn()\n      const useBoundStore = create(\n        persist(() => ({ map }), {\n          name: 'test-storage',\n          storage: createJSONStorage(() => storage, { replacer, reviver }),\n          onRehydrateStorage: () => onRehydrateStorageSpy,\n        }),\n      )\n      return { useBoundStore, onRehydrateStorageSpy }\n    }",
+      "tokens": 189
+    }
+  ],
+  "omitted": [],
+  "omitted_count": 0,
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
+}
