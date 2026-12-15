@@ -4,6 +4,8 @@ isError: false
 {
   "target": "lume.lume.lume.count",
   "resolved": "lume.lume.lume.count",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1448,
   "pieces": [
@@ -164,5 +166,7 @@ isError: false
   ],
   "omitted": [],
   "omitted_count": 0,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }

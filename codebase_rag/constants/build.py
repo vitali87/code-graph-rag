@@ -50,6 +50,10 @@ PYINSTALLER_ENTRY_POINT = "main.py"
 # #2356), and a frozen build's executable is cgr itself, with no interpreter
 # behind it to run `python -m` on.
 MGCLIENT_PROBE_CHILD_ARG = "--mgclient-probe-child"
+# Same mechanism for the regex text-search worker (#3869): runs regex matching
+# in a killable child process both from a normal Python install (`python -P -m`)
+# and from a PyInstaller frozen binary (`<binary> --regex-search-child`).
+REGEX_SEARCH_CHILD_ARG = "--regex-search-child"
 
 # `readline` is excluded for its licence, not its size. On Linux the
 # interpreter's module links GNU Readline (GPL-3.0-or-later), and PyInstaller

@@ -463,6 +463,7 @@ def implicit_implementations(
     interfaces: Mapping[str, tuple[GoBuildSet, ...] | None],
     types: Mapping[str, GoMethodSet],
     in_some_build: Callable[[str, GoBuildSet], bool],
+    covered: Iterable[tuple[str, str, GoBuildSet]] | None = None,
 ) -> list[tuple[str, str]]:
     """(type, interface) for every type defining each method of the
     interface in one of its sets of builds, with a signature that may be the
@@ -478,7 +479,8 @@ def implicit_implementations(
     says nothing about any of them, so it gets no edge, as with go/types.
     """
     pairs: dict[tuple[str, str], None] = {}
-    for type_qn, interface, found in covering(interfaces, types):
+    items = covering(interfaces, types) if covered is None else covered
+    for type_qn, interface, found in items:
         if (type_qn, interface) not in pairs and in_some_build(type_qn, found):
             pairs[(type_qn, interface)] = None
     return list(pairs)
@@ -678,12 +680,17 @@ def covering(
 def _candidates(
     required: list[GoBuildSet], by_method: Mapping[GoMethodKey, list[str]]
 ) -> list[str]:
-    # Only a type defining one of a build's methods can define them all.
+    # Only a type defining every method of a build can cover it; start from the
+    # rarest method bucket so a common method like `String` does not drag in
+    # every unrelated type (issue #3823).
     return sorted(
         {
             type_qn
             for found in required
-            for type_qn in by_method.get(min(found.methods), [])
+            for type_qn in by_method.get(
+                min(found.methods, key=lambda key: (len(by_method.get(key, ())), key)),
+                (),
+            )
         }
     )
 

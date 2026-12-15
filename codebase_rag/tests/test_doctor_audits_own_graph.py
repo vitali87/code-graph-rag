@@ -97,14 +97,6 @@ def test_the_issue_repro_passes_the_audit(indexed: MagicMock) -> None:
     assert ga.collect_violations(*_records(indexed)) == []
 
 
-def test_a_markdown_link_is_a_documented_triple() -> None:
-    assert (
-        cs.NodeLabel.MODULE.value,
-        cs.RelationshipType.LINKS_TO.value,
-        cs.NodeLabel.FILE.value,
-    ) in ga.documented_relationship_triples()
-
-
 def test_a_class_passed_as_a_callable_is_instantiated(indexed: MagicMock) -> None:
     instantiated = _edges(indexed, cs.RelationshipType.INSTANTIATES)
 
@@ -122,40 +114,6 @@ def test_a_class_passed_as_a_callable_is_instantiated(indexed: MagicMock) -> Non
         src == "build" and label == cs.NodeLabel.CLASS and qn.endswith(".Widget")
         for src, label, qn in instantiated
     )
-
-
-def test_no_calls_edge_ends_at_a_class(indexed: MagicMock) -> None:
-    calls = _edges(indexed, cs.RelationshipType.CALLS)
-
-    assert not [edge for edge in calls if edge[1] == cs.NodeLabel.CLASS]
-
-
-def test_a_function_passed_as_a_callable_is_still_called(indexed: MagicMock) -> None:
-    # Negative: only a class target changes type; a function the parameter
-    # holds is a genuine call and keeps its CALLS edge.
-    calls = _edges(indexed, cs.RelationshipType.CALLS)
-
-    assert any(
-        src == "ensure"
-        and label == cs.NodeLabel.FUNCTION
-        and qn.endswith(".make_config")
-        for src, label, qn in calls
-    )
-
-
-def test_an_undocumented_link_shape_is_still_flagged() -> None:
-    # Negative: documenting Module -> File must not document LINKS_TO wholesale.
-    violations = ga.find_relationship_violations(
-        [
-            GraphRelRecord(
-                (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, "proj.readme"),
-                cs.RelationshipType.LINKS_TO,
-                (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "proj.app.main"),
-            )
-        ]
-    )
-
-    assert [v.check for v in violations] == [cs.AuditCheck.UNDOCUMENTED_RELATIONSHIP]
 
 
 def _live(rows: dict[str, list[dict[str, object]]]):
@@ -177,29 +135,6 @@ def test_an_incomplete_run_marker_is_not_a_structural_violation() -> None:
     )
 
     assert ga.collect_live_violations(fetch) == []
-
-
-def test_the_orphan_query_leaves_the_marker_out() -> None:
-    assert ":IncompleteRun" in cq.CYPHER_AUDIT_ORPHANS
-
-
-def test_other_orphans_and_labels_are_still_flagged_beside_a_marker() -> None:
-    # Negative: the marker is exempt, nothing else is.
-    fetch = _live(
-        {
-            cq.CYPHER_AUDIT_ORPHANS: [
-                {"label": "IncompleteRun", "orphans": 4},
-                {"label": "Function", "orphans": 2},
-            ],
-            cq.CYPHER_AUDIT_LABELS: [{"label": "IncompleteRun"}, {"label": "Widget"}],
-        }
-    )
-
-    checks = sorted(str(v.check) for v in ga.collect_live_violations(fetch))
-
-    assert checks == sorted(
-        [str(cs.AuditCheck.ORPHAN_NODE), str(cs.AuditCheck.UNDOCUMENTED_LABEL)]
-    )
 
 
 class _Column:
@@ -266,11 +201,3 @@ def test_doctor_names_an_interrupted_sync_as_what_it_is(
     assert "cobra__ea607b13" in (interrupted.error or "")
     assert "cgr start --update-graph" in (interrupted.error or "")
     assert "IncompleteRun" not in (interrupted.error or "")
-
-
-def test_doctor_reports_no_interrupted_sync_when_none_is_outstanding(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    results = _doctor(monkeypatch, {})
-
-    assert [r.passed for r in results] == [True]

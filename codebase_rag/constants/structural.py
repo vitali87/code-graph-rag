@@ -68,6 +68,7 @@ AST_GREP_TRUNCATED = (
 )
 AST_GREP_DRY_RUN_HEADER = "Dry run: {count} file(s) would change. No files written."
 AST_GREP_APPLIED_HEADER = "Applied: rewrote {count} file(s)."
+AST_GREP_SKIPPED_HEADER = "Skipped undecodable file(s):"
 
 # Approval-prompt display for a structural rewrite.
 AST_GREP_APPROVAL_HEADER = "Structural replace"

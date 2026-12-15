@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
+import selectors
 import sys
-from collections.abc import Generator
+import threading
+from collections.abc import Buffer, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import anyio
 import jsonschema
 from loguru import logger
 from mcp.server import Server, ServerRequestContext
@@ -33,7 +37,12 @@ from codebase_rag.mcp.tools import (
 )
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.services.llm import LazyCypherGenerator
-from codebase_rag.types_defs import MCPHandlerType, MCPToolArguments
+from codebase_rag.types_defs import (
+    MCPHandlerType,
+    MCPInputSchema,
+    MCPInputSchemaProperty,
+    MCPToolArguments,
+)
 from codebase_rag.utils.path_utils import derive_project_name
 from codebase_rag.vector_store import close_qdrant_client
 from codebase_rag.workspaces import WorkspaceConfig, WorkspaceError, load_workspace
@@ -194,9 +203,9 @@ def create_server(workspace: str | None = None) -> tuple[Server, MemgraphIngesto
         return ListToolsResult(
             tools=[
                 Tool(
-                    name=schema.name,
-                    description=schema.description,
-                    input_schema={**schema.inputSchema},
+                    name=str(schema.name),
+                    description=str(schema.description),
+                    input_schema={**_plain_input_schema(schema.inputSchema)},
                     annotations=tool_annotations(schema.name),
                 )
                 for schema in tools.get_tool_schemas()
@@ -263,6 +272,38 @@ def _callable_handler(
     return handler_info
 
 
+def _plain_schema_property(prop: MCPInputSchemaProperty) -> MCPInputSchemaProperty:
+    out: MCPInputSchemaProperty = {}
+    if "type" in prop:
+        out["type"] = str(prop["type"])
+    if "description" in prop:
+        out["description"] = str(prop["description"])
+    if "default" in prop:
+        default = prop["default"]
+        out["default"] = str(default) if isinstance(default, str) else default
+    if "minimum" in prop:
+        out["minimum"] = prop["minimum"]
+    if "items" in prop:
+        out["items"] = {str(k): str(v) for k, v in prop["items"].items()}
+    if "additionalProperties" in prop:
+        out["additionalProperties"] = {
+            str(k): str(v) for k, v in prop["additionalProperties"].items()
+        }
+    return out
+
+
+def _plain_input_schema(schema: MCPInputSchema) -> MCPInputSchema:
+    """Coerce `StrEnum` keys and values to plain `str` so jsonschema error
+    messages render `'param'` instead of `<MCPParamName.X: 'param'>` (#3890)."""
+    return MCPInputSchema(
+        type=str(schema["type"]),
+        properties={
+            str(k): _plain_schema_property(v) for k, v in schema["properties"].items()
+        },
+        required=[str(name) for name in schema["required"]],
+    )
+
+
 def _invalid_arguments(
     tools: MCPToolsRegistry, name: str, arguments: MCPToolArguments
 ) -> str | None:
@@ -272,7 +313,10 @@ def _invalid_arguments(
     for schema in tools.get_tool_schemas():
         if schema.name == name:
             try:
-                jsonschema.validate(instance=arguments, schema={**schema.inputSchema})
+                jsonschema.validate(
+                    instance=arguments,
+                    schema={**_plain_input_schema(schema.inputSchema)},
+                )
             except jsonschema.ValidationError as e:
                 return cs.MCP_INPUT_VALIDATION_ERROR.format(error=e.message)
     return None
@@ -324,18 +368,200 @@ def _service_lifecycle(ingestor: MemgraphIngestor) -> Generator[None]:
         close_qdrant_client()
 
 
+_STDIN_FD = 0
+_WAKE_SIGNAL = b"\x00"
+
+
+def _stdin_is_os_fd_zero() -> bool:
+    try:
+        return sys.stdin.buffer.fileno() == _STDIN_FD
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _dup_above_std(fd: int) -> int:
+    import fcntl
+
+    return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+
+
+def _divert_stdin_fd() -> tuple[int, bool] | None:
+    """Duplicate fd 0 to a private fd and point fd 0 at /dev/null.
+
+    Matches mcp.server.stdio's fd-0 claim so handlers and children cannot read
+    from the JSON-RPC wire, while returning the private fd for an interruptible
+    reader. Returns None when fd 0 cannot be duplicated.
+    """
+    try:
+        private_fd = _dup_above_std(_STDIN_FD)
+    except OSError:
+        return None
+    diverted = False
+    try:
+        devnull = os.open(os.devnull, os.O_RDONLY)
+    except OSError:
+        return private_fd, False
+    try:
+        os.dup2(devnull, _STDIN_FD)
+        diverted = True
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.dup2(private_fd, _STDIN_FD)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(devnull)
+    return private_fd, diverted
+
+
+class _InterruptibleRawStdin(io.RawIOBase):
+    """Raw stdin stream that returns EOF immediately when wake() is called.
+
+    `mcp.server.stdio.stdio_server` reads stdin through `anyio.wrap_file`,
+    which runs blocking `readline()` in a worker thread. On a terminal, Ctrl-C
+    cancels the asyncio task while that thread remains stuck in `read(0)`
+    until EOF (issue #3690). Polling the private stdin fd alongside a wakeup
+    pipe lets cancellation unblock the worker thread immediately.
+    """
+
+    def __init__(self, read_fd: int, diverted: bool, wake_r: int, wake_w: int) -> None:
+        super().__init__()
+        self._fd = read_fd
+        self._diverted = diverted
+        self._wake_r = wake_r
+        self._wake_w: int | None = wake_w
+        self._lock = threading.Lock()
+        self._fds_closed = False
+
+    def readable(self) -> bool:
+        return True
+
+    def wake(self) -> None:
+        """Unblock any pending read() and make future reads return EOF."""
+        with self._lock:
+            wake_w = self._wake_w
+            self._wake_w = None
+        if wake_w is not None:
+            with contextlib.suppress(OSError):
+                os.write(wake_w, _WAKE_SIGNAL)
+            with contextlib.suppress(OSError):
+                os.close(wake_w)
+
+    def _wait_ready(self) -> bool:
+        selector = (
+            selectors.PollSelector()
+            if hasattr(selectors, "PollSelector")
+            else selectors.SelectSelector()
+        )
+        try:
+            selector.register(self._fd, selectors.EVENT_READ)
+            selector.register(self._wake_r, selectors.EVENT_READ)
+            while True:
+                try:
+                    events = selector.select()
+                except InterruptedError:
+                    continue
+                ready = {key.fileobj for key, _ in events}
+                if self._wake_r in ready:
+                    return False
+                if self._fd in ready:
+                    return True
+        finally:
+            selector.close()
+
+    def readinto(self, buffer: Buffer, /) -> int:
+        if not self._wait_ready():
+            return 0
+        view = memoryview(buffer).cast("B")
+        while True:
+            try:
+                chunk = os.read(self._fd, len(view))
+                break
+            except InterruptedError:
+                continue
+            except OSError:
+                return 0
+        n = len(chunk)
+        view[:n] = chunk
+        return n
+
+    def release(self) -> None:
+        """Restore fd 0 and close private descriptors after the reader exits."""
+        self.wake()
+        with self._lock:
+            if self._fds_closed:
+                return
+            self._fds_closed = True
+        if self._diverted:
+            with contextlib.suppress(OSError):
+                os.dup2(self._fd, _STDIN_FD)
+        with contextlib.suppress(OSError):
+            os.close(self._fd)
+        with contextlib.suppress(OSError):
+            os.close(self._wake_r)
+
+
+class _UnownedTextWrapper(io.TextIOWrapper):
+    """Text wrapper whose close detaches rather than closing its raw stream."""
+
+    def close(self) -> None:
+        with contextlib.suppress(ValueError):
+            self.detach()
+
+
+@contextlib.contextmanager
+def _interruptible_stdio_stdin() -> Generator[
+    tuple[_InterruptibleRawStdin, io.TextIOWrapper] | None
+]:
+    if sys.platform == "win32" or not _stdin_is_os_fd_zero():
+        yield None
+        return
+    try:
+        wake_r, wake_w = os.pipe()
+    except OSError:
+        yield None
+        return
+    claimed = _divert_stdin_fd()
+    if claimed is None:
+        with contextlib.suppress(OSError):
+            os.close(wake_r)
+        with contextlib.suppress(OSError):
+            os.close(wake_w)
+        yield None
+        return
+    raw = _InterruptibleRawStdin(*claimed, wake_r, wake_w)
+    text = _UnownedTextWrapper(
+        io.BufferedReader(raw), encoding=cs.ENCODING_UTF8, errors="replace"
+    )
+    try:
+        yield raw, text
+    finally:
+        text.close()
+        raw.release()
+
+
 async def serve_stdio(workspace: str | None = None) -> None:
     logger.info(lg.MCP_SERVER_STARTING)
 
     server, ingestor = create_server(workspace)
     logger.info(lg.MCP_SERVER_CREATED)
 
-    with _service_lifecycle(ingestor):
+    with _service_lifecycle(ingestor), _interruptible_stdio_stdin() as claimed:
+        transport = (
+            stdio_server(stdin=anyio.wrap_file(claimed[1]))
+            if claimed is not None
+            else stdio_server()
+        )
         try:
-            async with stdio_server() as (read_stream, write_stream):
-                await server.run(
-                    read_stream, write_stream, server.create_initialization_options()
-                )
+            async with transport as (read_stream, write_stream):
+                try:
+                    await server.run(
+                        read_stream,
+                        write_stream,
+                        server.create_initialization_options(),
+                    )
+                finally:
+                    if claimed is not None:
+                        claimed[0].wake()
         except Exception as e:
             logger.error(lg.MCP_SERVER_FATAL_ERROR.format(error=e))
             raise
@@ -370,6 +596,8 @@ def _validate_http_exposure(host: str, auth_token: str | None) -> None:
     # exposure of the unauthenticated transport impossible (follow-up to
     # #808: the loopback default protects default deployments, this
     # protects intentional remote ones).
+    if auth_token is not None and (not auth_token or auth_token != auth_token.strip()):
+        raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
     if host not in _LOOPBACK_HOSTS and not auth_token:
         raise ValueError(lg.MCP_HTTP_EXPOSURE_REFUSED.format(host=host))
 
@@ -380,8 +608,13 @@ def _require_bearer_auth(app: ASGIApp, auth_token: str) -> ASGIApp:
     token_bytes = auth_token.encode(cs.ENCODING_UTF8)
 
     async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await app(scope, receive, send)
+        scope_type = scope["type"]
+        if scope_type == "websocket":
+            # Fail closed on WebSocket upgrades: this endpoint serves
+            # StreamableHTTP only and must never forward unauthenticated scopes.
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope_type != "http":
             return
         provided: bytes | None = None
         for key, value in scope.get("headers", []):
@@ -417,14 +650,23 @@ async def serve_http(
     port: int = settings.MCP_HTTP_PORT,
     workspace: str | None = None,
 ) -> None:
+    auth_token = settings.MCP_HTTP_AUTH_TOKEN
+    # AppConfig uses env_ignore_empty=True and load_settings() falls back to
+    # defaults on ValidationError, so an invalid `MCP_HTTP_AUTH_TOKEN` in the
+    # environment (empty, blank, or whitespace-padded) can reach here as None.
+    # Refuse starting unauthenticated whenever the env var is malformed.
+    if auth_token is None and any(
+        k.upper() == "MCP_HTTP_AUTH_TOKEN" and (not v or v != v.strip())
+        for k, v in os.environ.items()
+    ):
+        raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
+    _validate_http_exposure(host, auth_token)
+
     import uvicorn
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
     from mcp.server.transport_security import TransportSecuritySettings
     from starlette.applications import Starlette
     from starlette.routing import Mount
-
-    auth_token = settings.MCP_HTTP_AUTH_TOKEN
-    _validate_http_exposure(host, auth_token)
 
     logger.info(lg.MCP_HTTP_SERVER_STARTING.format(host=host, port=port))
 
@@ -436,6 +678,9 @@ async def serve_http(
     # out, and a proxy in front of a remote server names its own host.
     security = None
     if not auth_token:
+        logger.warning(
+            lg.MCP_HTTP_UNAUTHENTICATED_LOOPBACK.format(host=host, port=port)
+        )
         allowed_hosts, allowed_origins = _loopback_only_headers(port)
         security = TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
@@ -470,7 +715,9 @@ async def serve_http(
         lifespan=lifespan,
     )
 
-    config = uvicorn.Config(starlette_app, host=host, port=port, log_level="info")
+    config = uvicorn.Config(
+        starlette_app, host=host, port=port, log_level="info", ws="none"
+    )
     uvicorn_server = uvicorn.Server(config)
     # Connected before uvicorn starts, as stdio connects before its
     # transport: uvicorn logs a failure inside the lifespan and returns, so
@@ -482,4 +729,7 @@ async def serve_http(
 if __name__ == "__main__":
     import asyncio
 
-    asyncio.run(serve_stdio())
+    try:
+        asyncio.run(serve_stdio())
+    except KeyboardInterrupt:
+        pass

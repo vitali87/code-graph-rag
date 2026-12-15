@@ -21,22 +21,22 @@ def test_concurrent_edits_do_not_overlap(tmp_path: Path) -> None:
     in_flight = 0
     max_in_flight = 0
     counter_lock = threading.Lock()
-    real_write_text = Path.write_text
+    real_write_bytes = Path.write_bytes
 
-    def slow_write_text(self: Path, data: str, encoding: str | None = None) -> int:
+    def slow_write_bytes(self: Path, data: bytes) -> int:
         nonlocal in_flight, max_in_flight
         with counter_lock:
             in_flight += 1
             max_in_flight = max(max_in_flight, in_flight)
         try:
             time.sleep(0.05)
-            return real_write_text(self, data, encoding=encoding)
+            return real_write_bytes(self, data)
         finally:
             with counter_lock:
                 in_flight -= 1
 
     async def scenario() -> None:
-        with patch.object(Path, "write_text", slow_write_text):
+        with patch.object(Path, "write_bytes", slow_write_bytes):
             await asyncio.gather(
                 editor.edit_file(str(target), "a" * 32),
                 editor.edit_file(str(target), "b" * 32),

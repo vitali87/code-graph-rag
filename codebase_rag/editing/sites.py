@@ -126,11 +126,17 @@ def call_node_at(
 def calls_starting_at(root: Node, row: int, col: int) -> list[Node]:
     # A member call's site starts at its name (issue #3166); a graph indexed
     # before that recorded the call node's own start, so both name the call.
+    # Java spells calls `method_invocation` with `name` + `arguments` rather
+    # than a `function` field (issue #1908).
     calls: list[Node] = []
     stack: list[Node] = [root]
     while stack:
         node = stack.pop()
-        if node.child_by_field_name(cs.FIELD_FUNCTION) is not None and (
+        is_call = (
+            node.child_by_field_name(cs.FIELD_FUNCTION) is not None
+            or node.type == cs.TS_JAVA_METHOD_INVOCATION
+        )
+        if is_call and (
             node.start_point == (row, col) or call_site_start(node) == (row, col)
         ):
             calls.append(node)

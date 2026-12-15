@@ -45,7 +45,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 # pytester drives the cgr-trace pytest plugin end-to-end in its own sessions;
 # check_isolation_helpers holds the `indexed` fixture the `cgr check --isolated`
 # test modules share (a module's own `indexed` fixture still takes precedence).
-pytest_plugins = ["pytester", "check_isolation_helpers"]
+pytest_plugins = ["pytester", "check_isolation_helpers", "fake_go_toolchain"]
 
 # The milvus-lite tests start gRPC in the worker. Where a child is a real fork
 # (macOS), gRPC's fork handlers then log "FD from fork parent still in poll
@@ -66,6 +66,10 @@ class NodeProtocol(Protocol):
     def type(self) -> str: ...
     @property
     def children(self) -> list[Self]: ...
+    @property
+    def named_children(self) -> list[Self]: ...
+    @property
+    def named_child_count(self) -> int: ...
     @property
     def parent(self) -> Self | None: ...
     @property
@@ -94,6 +98,14 @@ class MockNode:
     @property
     def children(self) -> list[MockNode]:
         return self.node_children
+
+    @property
+    def named_children(self) -> list[MockNode]:
+        return self.node_children
+
+    @property
+    def named_child_count(self) -> int:
+        return len(self.node_children)
 
     @property
     def parent(self) -> MockNode | None:
@@ -439,9 +451,24 @@ def _isolate_home(patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory) ->
     return home
 
 
+def _isolate_jedi_cache(
+    patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory
+) -> None:
+    # parso saves typeshed pickles in place (`open(..., "wb")`), so concurrent
+    # xdist workers and nested pytest subprocesses sharing the user cache race
+    # each other (`EOFError`) and silently degrade Jedi to heuristics.
+    try:
+        import jedi
+    except ImportError:
+        return
+    patch.setattr(
+        jedi.settings, "cache_directory", str(factory.mktemp("jedi-cache-iso"))
+    )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    """CGR_HOME and the vector stores isolated for the whole session (#3808).
+    """CGR_HOME, vector stores, and Jedi cache isolated for the session (#3808).
 
     The fixtures below give each test its own, but they are function-scoped,
     so collection and every module- and session-scoped fixture ran on the
@@ -455,6 +482,7 @@ def pytest_configure(config: pytest.Config) -> None:
     factory: pytest.TempPathFactory = config._tmp_path_factory
     _isolate_vector_stores(patch, factory)
     _isolate_home(patch, factory)
+    _isolate_jedi_cache(patch, factory)
 
 
 @pytest.fixture(autouse=True)
@@ -538,8 +566,10 @@ def one_go_helper_per_session(
     and a link apiece, slowest on Windows. Tests of the helper's own build
     and cache keep their isolation by not using this."""
     from codebase_rag.parsers.go_frontend import frontend
+    from codebase_rag.tests.fake_go_toolchain import share_go_helper_cache
 
     monkeypatch.setattr(frontend, "_cache_dir", lambda: _shared_go_helper_cache)
+    share_go_helper_cache(_shared_go_helper_cache)
     return _shared_go_helper_cache
 
 
@@ -557,6 +587,17 @@ def no_engine_preview(monkeypatch: pytest.MonkeyPatch) -> None:
     from codebase_rag import index_engine
 
     monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
+
+
+@pytest.fixture
+def engine_lists_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build whose engine indexes no language (`Engine.languages()` empty),
+    as every build was before phase 3's step 10 listed Go: for a test of
+    what cgr does with a language the Rust engine cannot index, which every
+    language but Go still is."""
+    from codebase_rag import engine_frame
+
+    monkeypatch.setattr(engine_frame, "engine_languages", frozenset)
 
 
 @pytest.fixture

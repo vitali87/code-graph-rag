@@ -17,6 +17,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use super::pathspec::{Flavor, Pattern};
@@ -28,6 +29,9 @@ use super::{PatternError, BLOCK_SEPARATOR, NEGATION};
 pub const CGRIGNORE_FILENAME: &str = ".cgrignore";
 /// `config.GITIGNORE_FILENAME`.
 pub const GITIGNORE_FILENAME: &str = ".gitignore";
+/// `config.CGR_IGNORE_FILE_MAX_BYTES`: upper bound on an ignore file's size
+/// so an adversarial `.cgrignore`/`.gitignore` cannot exhaust memory.
+const MAX_IGNORE_FILE_BYTES: u64 = 1024 * 1024;
 /// What `utf-8-sig` skips at the start of a file.
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 const COMMENT: char = '#';
@@ -75,14 +79,63 @@ pub fn load_ignore_patterns(root: &Path) -> IgnorePatterns {
     found
 }
 
+/// Read an in-root, non-symlink regular ignore file up to `MAX_IGNORE_FILE_BYTES`.
+///
+/// Mirrors Python's `_read_bounded_regular_text`: returns `None` when the file
+/// is missing, a symlink, non-regular, escapes `root`, or exceeds the size cap
+/// (skipped without marking unreadable), `Some(Err(()))` when an in-root
+/// regular file cannot be opened or read, and `Some(Ok(bytes))` on success.
+fn read_bounded_ignore_bytes(root: &Path, path: &Path) -> Option<Result<Vec<u8>, ()>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let file_type = meta.file_type();
+    if file_type.is_symlink() || !file_type.is_file() {
+        return None;
+    }
+    let resolved_path = fs::canonicalize(path).ok()?;
+    let resolved_root = fs::canonicalize(root).ok()?;
+    if !resolved_path.starts_with(&resolved_root) {
+        return None;
+    }
+    if meta.len() > MAX_IGNORE_FILE_BYTES {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(file) = options.open(path) else {
+        return Some(Err(()));
+    };
+    let Ok(fmeta) = file.metadata() else {
+        return Some(Err(()));
+    };
+    if !fmeta.file_type().is_file() || fmeta.len() > MAX_IGNORE_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_IGNORE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Some(Err(()));
+    }
+    if bytes.len() as u64 > MAX_IGNORE_FILE_BYTES {
+        return None;
+    }
+    Some(Ok(bytes))
+}
+
 /// `_read_ignore_lines(root / name)`: the file's pattern lines in order.
 fn read_ignore_lines(root: &Path, name: &'static str, found: &mut IgnorePatterns) -> Vec<String> {
     let path = root.join(name);
-    // `Path.is_file()`, which follows a link and is false for a pipe.
-    if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+    let Some(read) = read_bounded_ignore_bytes(root, &path) else {
         return Vec::new();
-    }
-    let Some(text) = fs::read(&path).ok().and_then(decode_utf8_sig) else {
+    };
+    let Some(text) = read.ok().and_then(decode_utf8_sig) else {
         found.unreadable.push(name);
         return Vec::new();
     };

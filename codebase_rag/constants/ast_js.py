@@ -170,6 +170,7 @@ TS_FUNCTION_EXPRESSION = "function_expression"
 # reads are member accesses, not invocations.
 TS_GET_ACCESSOR_KEYWORD = "get"
 TS_SET_ACCESSOR_KEYWORD = "set"
+TS_SET_ACCESSOR_KEYWORD = "set"
 TS_ARROW_FUNCTION = "arrow_function"
 TS_REQUIRED_PARAMETER = "required_parameter"
 TS_OPTIONAL_PARAMETER = "optional_parameter"

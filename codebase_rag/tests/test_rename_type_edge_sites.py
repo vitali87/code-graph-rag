@@ -1,0 +1,533 @@
+"""Issue #2651: rewrite sites on INHERITS, IMPLEMENTS, ACCEPTS and RETURNS edges.
+
+Without site properties on base-class and annotation edges, `rename` refused
+nearly every class in typed code (`6 structural edge(s) carry no rewrite site`).
+Recording `(line, col, end_line, end_col)` on those edges lets `rename` rewrite
+base lists, `implements` clauses, parameter annotations, return annotations,
+repeated occurrences in a single signature, unions/subscripts, qualified names,
+and forward-reference strings while leaving aliased annotations and Go implicit
+interface implementations intact.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.graph_query import QueryFn
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.types_defs import PropertyValue, ResultRow
+from evals.cgr_graph import _StatefulIngestor
+
+
+def _index_repo(
+    root: Path, files: dict[str, str], project: str = "proj"
+) -> _StatefulIngestor:
+    for rel, content in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=project,
+    ).run(force=True)
+    return store
+
+
+def _as_query_fn(store: _StatefulIngestor) -> QueryFn:
+    def _fetch(
+        query: str, params: Mapping[str, PropertyValue] | None = None
+    ) -> list[ResultRow]:
+        return store.fetch_all(query, dict(params) if params is not None else None)
+
+    return _fetch
+
+
+class TestPythonClassRenameWithTypeEdgeSites:
+    def test_renames_class_across_inherits_accepts_returns_and_imports(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "pkg/__init__.py": "from .models import Store\n\n__all__ = ['Store']\n",
+            "pkg/models.py": (
+                "class Store:\n    pass\n\nclass SpecialStore(Store):\n    pass\n"
+            ),
+            "app.py": (
+                "from typing import Optional\n"
+                "from pkg.models import Store\n\n"
+                "def build() -> Store:\n"
+                "    return Store()\n\n"
+                "def typed(s: Store) -> None:\n"
+                "    pass\n\n"
+                "def opt(s: Optional[Store]) -> Store | None:\n"
+                "    return s\n\n"
+                "def pair(a: Store, b: Store) -> tuple[Store, Store]:\n"
+                "    return a, b\n\n"
+                'def fwd(s: "Store") -> "Store":\n'
+                "    return s\n"
+            ),
+            "aliased.py": (
+                "from pkg.models import Store as S2\n\n"
+                "def keep_alias(s: S2) -> S2:\n"
+                "    return s\n"
+            ),
+            "qualified.py": (
+                "import pkg.models as m\n\n"
+                "def use_mod(s: m.Store) -> m.Store:\n"
+                "    return s\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.pkg.models.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+
+        models_text = (temp_repo / "pkg" / "models.py").read_text(encoding="utf-8")
+        assert "class Repository:" in models_text
+        assert "class SpecialStore(Repository):" in models_text
+        assert "Store" not in models_text.replace("SpecialStore", "")
+
+        init_text = (temp_repo / "pkg" / "__init__.py").read_text(encoding="utf-8")
+        assert "from .models import Repository" in init_text
+        assert "__all__ = ['Repository']" in init_text
+
+        app_text = (temp_repo / "app.py").read_text(encoding="utf-8")
+        assert "from pkg.models import Repository" in app_text
+        assert "def build() -> Repository:" in app_text
+        assert "return Repository()" in app_text
+        assert "def typed(s: Repository) -> None:" in app_text
+        assert "def opt(s: Optional[Repository]) -> Repository | None:" in app_text
+        assert (
+            "def pair(a: Repository, b: Repository) -> tuple[Repository, Repository]:"
+            in app_text
+        )
+        assert 'def fwd(s: "Repository") -> "Repository":' in app_text
+
+        # Aliased import rewrites the import target but leaves alias `S2` intact.
+        aliased_text = (temp_repo / "aliased.py").read_text(encoding="utf-8")
+        assert "from pkg.models import Repository as S2" in aliased_text
+        assert "def keep_alias(s: S2) -> S2:" in aliased_text
+
+        # Qualified attribute annotation rewrites only the rightmost identifier.
+        qualified_text = (temp_repo / "qualified.py").read_text(encoding="utf-8")
+        assert "def use_mod(s: m.Repository) -> m.Repository:" in qualified_text
+
+    def test_siteless_structural_edge_still_refuses_even_with_allow_heuristic(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "m.py": "class Base:\n    pass\n\nclass Sub(Base):\n    pass\n",
+        }
+        store = _index_repo(temp_repo, files)
+        # Drop site properties from the INHERITS edge to simulate a siteless edge.
+        for key, props in list(store.edge_props.items()):
+            if key[2] == cs.RelationshipType.INHERITS.value:
+                for site_key in (
+                    cs.KEY_LINE,
+                    cs.KEY_COL,
+                    cs.KEY_END_LINE,
+                    cs.KEY_END_COL,
+                ):
+                    props.pop(site_key, None)
+
+        query_fn = _as_query_fn(store)
+        with pytest.raises(RenameRefused) as exc_info:
+            rename(
+                temp_repo,
+                query_fn,
+                "proj",
+                "proj.m.Base",
+                "Root",
+                allow_heuristic=True,
+            )
+        assert "structural edge" in str(exc_info.value)
+
+
+class TestMultiLanguageTypeEdgeSites:
+    def test_typescript_interface_and_class_rename_rewrites_implements_extends_and_annotations(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.TS not in parsers:
+            pytest.skip("TypeScript parser not available")
+        files = {
+            "shapes.ts": (
+                "export interface Shape {\n"
+                "  area(): number;\n"
+                "}\n\n"
+                "export class Circle implements Shape {\n"
+                "  area(): number { return 1; }\n"
+                "}\n\n"
+                "export class Dot extends Circle {}\n"
+            ),
+            "use.ts": (
+                'import { Shape } from "./shapes";\n\n'
+                "export function identity(s: Shape): Shape {\n"
+                "  return s;\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.shapes.Shape",
+            "Figure",
+            dry_run=False,
+        )
+        assert report.applied
+        shapes_text = (temp_repo / "shapes.ts").read_text(encoding="utf-8")
+        assert "export interface Figure {" in shapes_text
+        assert "export class Circle implements Figure {" in shapes_text
+        use_text = (temp_repo / "use.ts").read_text(encoding="utf-8")
+        assert 'import { Figure } from "./shapes";' in use_text
+        assert "export function identity(s: Figure): Figure {" in use_text
+
+    def test_go_implicit_implements_does_not_block_interface_rename(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.GO not in parsers:
+            pytest.skip("Go parser not available")
+        files = {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "reader.go": (
+                "package app\n\n"
+                "type Reader interface {\n"
+                "\tRead() int\n"
+                "}\n\n"
+                "type File struct{}\n\n"
+                "func (f File) Read() int { return 1 }\n\n"
+                "func Pass(r Reader) Reader { return r }\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        # Verify Go implicit IMPLEMENTS exists in the graph.
+        assert any(
+            edge[2] == cs.RelationshipType.IMPLEMENTS.value
+            and str(edge[4]).endswith(".Reader")
+            for edge in store.edges
+        )
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.reader.Reader",
+            "Source",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "reader.go").read_text(encoding="utf-8")
+        assert "type Source interface {" in text
+        assert "func Pass(r Source) Source { return r }" in text
+
+    def test_rust_trait_rename_rewrites_same_file_and_cross_file_impl_blocks(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.RUST not in parsers:
+            pytest.skip("Rust parser not available")
+        files = {
+            "src/lib.rs": "pub mod traits;\npub mod impls;\n",
+            "src/traits.rs": (
+                "pub trait Runner {\n"
+                "    fn run(&self);\n"
+                "}\n\n"
+                "pub struct Local;\n\n"
+                "impl Runner for Local {\n"
+                "    fn run(&self) {}\n"
+                "}\n"
+            ),
+            "src/impls.rs": (
+                "use crate::traits::Runner;\n\n"
+                "pub struct Remote;\n\n"
+                "impl Runner for Remote {\n"
+                "    fn run(&self) {}\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        # Both IMPLEMENTS edges carry exact site spans.
+        impl_edges = [
+            (edge, props)
+            for edge, props in store.edge_props.items()
+            if edge[2] == cs.RelationshipType.IMPLEMENTS.value
+            and str(edge[4]).endswith(".Runner")
+        ]
+        assert len(impl_edges) == 2
+        for _edge, props in impl_edges:
+            assert isinstance(props.get(cs.KEY_LINE), int)
+            assert isinstance(props.get(cs.KEY_COL), int)
+
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.src.traits.Runner",
+            "Executor",
+            dry_run=False,
+        )
+        assert report.applied
+        traits_text = (temp_repo / "src" / "traits.rs").read_text(encoding="utf-8")
+        assert "pub trait Executor {" in traits_text
+        assert "impl Executor for Local {" in traits_text
+        impls_text = (temp_repo / "src" / "impls.rs").read_text(encoding="utf-8")
+        assert "use crate::traits::Executor;" in impls_text
+        assert "impl Executor for Remote {" in impls_text
+
+    def test_python_literal_and_annotated_metadata_strings_are_not_renamed(
+        self, temp_repo: Path
+    ) -> None:
+        files = {
+            "store.py": (
+                "from typing import Annotated, Literal\n\n"
+                "class Store:\n"
+                "    pass\n\n"
+                'def mode(kind: Literal["Store"], tag: Annotated[int, "Store"]) -> "Store":\n'
+                "    return Store()\n\n"
+                'def wrapped(item: Annotated["Store", "Store"]) -> Annotated[Store, "Store"]:\n'
+                "    return item\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.store.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "store.py").read_text(encoding="utf-8")
+        assert "class Repository:" in text
+        assert 'Literal["Store"]' in text
+        assert 'Annotated[int, "Store"]' in text
+        assert '-> "Repository":' in text
+        assert 'Annotated["Repository", "Store"]' in text
+        assert '-> Annotated[Repository, "Store"]:' in text
+
+    def test_rust_lifetime_marks_do_not_hide_type_sites(self, temp_repo: Path) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.RUST not in parsers:
+            pytest.skip("Rust parser not available")
+        files = {
+            "src/lib.rs": (
+                "pub struct Store<'a> {\n"
+                "    pub data: &'a str,\n"
+                "}\n\n"
+                "pub fn inspect<'a, 'b>(s: &'a Store<'b>) -> &'a Store<'b> {\n"
+                "    s\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.src.lib.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "src" / "lib.rs").read_text(encoding="utf-8")
+        assert "pub struct Repository<'a>" in text
+        assert (
+            "pub fn inspect<'a, 'b>(s: &'a Repository<'b>) -> &'a Repository<'b>"
+            in text
+        )
+
+    def test_go_struct_tags_in_anonymous_types_do_not_block_rename(
+        self, temp_repo: Path
+    ) -> None:
+        parsers, _ = load_parsers()
+        if cs.SupportedLanguage.GO not in parsers:
+            pytest.skip("Go parser not available")
+        files = {
+            "store.go": (
+                "package main\n\n"
+                "type Store struct{}\n\n"
+                'func Wrap(x struct { ID string `json:"Store"`; Inner *Store }) *Store {\n'
+                "    return x.Inner\n"
+                "}\n\n"
+                'func Empty() (out struct { Data *Store `json:"Store"` }) {\n'
+                "    return\n"
+                "}\n"
+            ),
+        }
+        store = _index_repo(temp_repo, files)
+        report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.store.Store",
+            "Repository",
+            dry_run=False,
+        )
+        assert report.applied
+        text = (temp_repo / "store.go").read_text(encoding="utf-8")
+        assert "type Repository struct{}" in text
+        assert 'ID string `json:"Store"`; Inner *Repository' in text
+        assert ") *Repository {" in text
+        assert 'out struct { Data *Repository `json:"Store"` }' in text
+
+    def test_incremental_sync_does_not_duplicate_aliased_type_edges(
+        self, temp_repo: Path
+    ) -> None:
+        from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+        from codebase_rag.services.graph_service import MemgraphIngestor
+
+        files = {
+            "matcher/__init__.py": "",
+            "matcher/core.py": "class Match:\n    start = 0\n",
+            "printer/__init__.py": "",
+            "printer/util.py": (
+                "from matcher.core import Match as Bar\n\n\n"
+                "def trim(line: Bar) -> Bar:\n    return line\n"
+            ),
+        }
+        for rel, content in files.items():
+            target = temp_repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+
+        parsers, queries = load_parsers()
+        db_path = temp_repo.parent / f"{temp_repo.name}.sqlite"
+        with MemgraphIngestor(
+            host="",
+            port=0,
+            dialect=get_dialect(DIALECT_SQLITE),
+            sqlite_path=str(db_path),
+        ) as ingestor:
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=temp_repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="proj",
+            ).run(force=True)
+            (temp_repo / "printer" / "jsont.py").write_text(
+                'class Bar:\n    text = b""\n', encoding="utf-8"
+            )
+            GraphUpdater(
+                ingestor=ingestor,
+                repo_path=temp_repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="proj",
+            ).run(force=False)
+            rows = ingestor.fetch_all(
+                "MATCH (f:Function {name: 'trim'})-[r:RETURNS|ACCEPTS]->(t) "
+                "RETURN type(r) AS rel, t.qualified_name AS target, "
+                "r.line AS line, r.col AS col"
+            )
+        returns_rows = [row for row in rows if row["rel"] == "RETURNS"]
+        accepts_rows = [row for row in rows if row["rel"] == "ACCEPTS"]
+        assert len(returns_rows) == 1, returns_rows
+        assert len(accepts_rows) == 1, accepts_rows
+        assert returns_rows[0]["target"] == "proj.matcher.core.Match"
+        assert accepts_rows[0]["target"] == "proj.matcher.core.Match"
+        assert isinstance(returns_rows[0]["line"], int)
+        assert isinstance(accepts_rows[0]["line"], int)
+
+    def test_csharp_bodyless_interface_method_and_qualified_generic_base_and_cpp_template_base(
+        self, temp_repo: Path
+    ) -> None:
+        cs_files = {
+            "Order.cs": (
+                "namespace Shop {\n"
+                "  public class Order {}\n"
+                "  public interface IConsumer {\n"
+                "    void Consume(Order value);\n"
+                "  }\n"
+                "}\n"
+            ),
+            "Bases.cs": (
+                "namespace N {\n  public class Base<T> {}\n}\n"
+                "namespace Other {\n  public class Base {}\n}\n"
+                "namespace App {\n  public class Child : N.Base<Other.Base> {}\n}\n"
+            ),
+            "bases.cpp": (
+                "namespace ns { template <typename T> struct Base {}; }\n"
+                "namespace other { struct Base {}; }\n"
+                "struct Child : ns::Base<other::Base> {};\n"
+            ),
+        }
+        for rel, content in cs_files.items():
+            (temp_repo / rel).write_text(content, encoding="utf-8")
+        store = _StatefulIngestor()
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=temp_repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        )
+        updater.run(force=True)
+
+        # Bodyless C# interface method rename passes postcondition with reingest enabled.
+        order_report = rename(
+            temp_repo,
+            _as_query_fn(store),
+            "proj",
+            "proj.Order.Shop.Order",
+            "Purchase",
+            reingest=updater.reingest,
+        )
+        assert order_report.applied, order_report.message
+        assert order_report.verdict is not None
+        assert order_report.verdict.ok
+        order_src = (temp_repo / "Order.cs").read_text(encoding="utf-8")
+        assert "public class Purchase {}" in order_src
+        assert "void Consume(Purchase value);" in order_src
+
+        # Qualified generic C# base N.Base<Other.Base> records N.Base's identifier column, not Other.Base.
+        cs_inherits = [
+            props
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+            and src.endswith(".App.Child")
+            and tgt.endswith(".N.Base")
+        ]
+        assert len(cs_inherits) == 1, [
+            (src, tgt, props)
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+        ]
+        assert cs_inherits[0][cs.KEY_LINE] == 8
+        assert cs_inherits[0][cs.KEY_COL] == len("  public class Child : N.")
+
+        # Qualified C++ template base ns::Base<other::Base> records ns::Base's identifier, not other::Base.
+        cpp_inherits = [
+            props
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+            and src.endswith(".bases.Child")
+            and tgt.endswith(".ns.Base")
+        ]
+        assert len(cpp_inherits) == 1, [
+            (src, tgt, props)
+            for (_sl, src, rel, _tl, tgt, _site), props in store.edge_props.items()
+            if rel == cs.RelationshipType.INHERITS.value
+        ]
+        assert cpp_inherits[0][cs.KEY_LINE] == 3
+        assert cpp_inherits[0][cs.KEY_COL] == len("struct Child : ns::")

@@ -35,7 +35,7 @@ jobs:
   pruning:
     name: Prune ${{ matrix.target }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     # Reading the corpora, builds and coverage the earlier runs uploaded is
     # all the token does here; the action uploads with the runner's own
     # credentials.
@@ -122,7 +122,7 @@ jobs:
     # failed.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     # Reading the corpora, builds and coverage the earlier runs uploaded is
     # all the token does here; the action uploads with the runner's own
     # credentials.

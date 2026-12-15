@@ -209,6 +209,16 @@ class DanglingImportKind(StrEnum):
     MODULE = "module"
 
 
+# What a newly introduced unresolved reference in a structural delta's
+# `unresolved_references` names (issue #3250): a missing named import from a
+# first-party module, a missing attribute called on a first-party module object,
+# or a bare-name call that binds to nothing in scope.
+class UnresolvedRefKind(StrEnum):
+    IMPORT = "import"
+    MISSING_ATTRIBUTE = "missing_attribute"
+    UNKNOWN_NAME = "unknown_name"
+
+
 # Hops the backward test-reach walk follows before giving up.
 DELTA_REACH_MAX_DEPTH = 12
 # Source files whose syntax tree the arity verdicts keep while judging one

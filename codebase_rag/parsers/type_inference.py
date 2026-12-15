@@ -288,6 +288,8 @@ class TypeInferenceEngine:
         "dart_extension_on_types",
         "_scope_types_memo",
         "_scope_types_module",
+        "_own_scope_names_memo",
+        "_js_assigned_names_memo",
     )
 
     def __init__(
@@ -406,6 +408,10 @@ class TypeInferenceEngine:
             tuple[int, int, int, str | None], _ScopeBindings
         ] = {}
         self._scope_types_module: str | None = None
+        self._own_scope_names_memo: dict[
+            tuple[int, int, int, cs.SupportedLanguage], frozenset[str]
+        ] = {}
+        self._js_assigned_names_memo: dict[tuple[int, int, int], frozenset[str]] = {}
         # Shared reference (as with class_field_types): C# partial-class part
         # groups, populated during ingestion and read by the C# resolver to
         # span all parts of a split type.
@@ -587,6 +593,8 @@ class TypeInferenceEngine:
                 engine._rel_to_module.clear()
         # A re-walked module's trees are new; a node id could come round again.
         self._scope_types_memo.clear()
+        self._own_scope_names_memo.clear()
+        self._js_assigned_names_memo.clear()
         self._scope_types_module = None
 
     @property
@@ -695,6 +703,7 @@ class TypeInferenceEngine:
             # A top-level function or a method: nothing to capture, and its
             # own names need not be listed.
             return {}
+        self._ensure_scope_module(module_qn)
         hidden = set(self._own_scope_names(caller_node, language))
         captured: dict[str, str] = {}
         pos = caller_node.start_byte
@@ -721,17 +730,37 @@ class TypeInferenceEngine:
             scope = outer
         return captured
 
-    @staticmethod
-    def _own_scope_names(
-        func_node: ASTNode, language: cs.SupportedLanguage
-    ) -> frozenset[str]:
-        if language == cs.SupportedLanguage.PYTHON:
-            return own_scope_names(func_node)
-        return js_ts_utils.js_ts_own_scope_names(func_node)
+    def _ensure_scope_module(self, module_qn: str) -> None:
+        if module_qn != self._scope_types_module:
+            self._scope_types_memo.clear()
+            self._own_scope_names_memo.clear()
+            self._js_assigned_names_memo.clear()
+            self._scope_types_module = module_qn
 
-    @classmethod
+    def _own_scope_names(
+        self, func_node: ASTNode, language: cs.SupportedLanguage
+    ) -> frozenset[str]:
+        key = (func_node.id, func_node.start_byte, func_node.end_byte, language)
+        if (cached := self._own_scope_names_memo.get(key)) is not None:
+            return cached
+        names = (
+            own_scope_names(func_node)
+            if language == cs.SupportedLanguage.PYTHON
+            else js_ts_utils.js_ts_own_scope_names(func_node)
+        )
+        self._own_scope_names_memo[key] = names
+        return names
+
+    def _js_assigned_names(self, scope: ASTNode) -> frozenset[str]:
+        key = (scope.id, scope.start_byte, scope.end_byte)
+        if (cached := self._js_assigned_names_memo.get(key)) is not None:
+            return cached
+        names = js_ts_utils.js_ts_assigned_names(scope)
+        self._js_assigned_names_memo[key] = names
+        return names
+
     def _names_scope_hides(
-        cls,
+        self,
         scope: ASTNode,
         bindings: _ScopeBindings,
         around: list[tuple[int, int]],
@@ -740,20 +769,22 @@ class TypeInferenceEngine:
     ) -> frozenset[str]:
         # The names `scope` binds itself, which no function further out may
         # type for the caller.
-        own = cls._own_scope_names(scope, language)
+        own = self._own_scope_names(scope, language)
         if language == cs.SupportedLanguage.PYTHON:
             return own
         # A `let r` in a block of `scope` the caller is not in is another
         # variable: it hides nothing from the caller, unless `scope` also
         # assigns `r` (Greptile on #3331).
         held = {name for span in around for name in bindings[span]}
-        elsewhere = {
+        outside = {
             name
             for span, names in bindings.items()
             if not span[0] <= pos < span[1]
             for name in names
-        }
-        return own - ((elsewhere - held) - js_ts_utils.js_ts_assigned_names(scope))
+        } - held
+        if not outside:
+            return own
+        return own - (outside - self._js_assigned_names(scope))
 
     def _scope_variable_types(
         self,
@@ -762,9 +793,7 @@ class TypeInferenceEngine:
         language: cs.SupportedLanguage,
         class_context: str | None,
     ) -> _ScopeBindings:
-        if module_qn != self._scope_types_module:
-            self._scope_types_memo.clear()
-            self._scope_types_module = module_qn
+        self._ensure_scope_module(module_qn)
         key = (scope.id, scope.start_byte, scope.end_byte, class_context)
         if (cached := self._scope_types_memo.get(key)) is not None:
             return cached

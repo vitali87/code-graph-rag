@@ -114,11 +114,57 @@ _CYPHER_DANGEROUS_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
-# A relationship bracket (`-[...]`) holding a variable-length `*`; group 1
-# is everything after the first `*`, which may carry a properties map after
-# the bounds (`*1..3 {w: 1}`), so only its leading bounds are inspected.
-_VARLEN_PATTERN = re.compile(r"-\s*\[[^\]*]*\*([^\]]*)\]")
+# Relationship bracket openers (`-[...]` and `<-[...]`), variable-length
+# bounds after `*`, and quantified relationship suffixes (`]->+`, `]->*`,
+# `]->{1,}`, `]->{1,500}`, and undirected/incoming equivalents). Brackets are
+# matched with a nesting-aware scan so list literals inside predicates
+# (`-[r:R WHERE 1 IN [1]]->+`) do not terminate the bracket early.
+_REL_BRACKET_OPEN = re.compile(r"-\s*\[")
 _VARLEN_BOUNDS = re.compile(r"\s*(\d*)\s*(\.\.\s*(\d*))?")
+_REL_ARROW_QUANTIFIER = re.compile(r"\s*->?\s*(?:([+*])|\{([0-9,\s]*)\})")
+# Match a Cypher relationship between node patterns inside a QPP:
+# `(a)-[:R]->(b)`, `(a)<-[:R]-(b)`, `(a)-[:R]-(b)`, `(a)-->(b)`, `(a)<--(b)`,
+# `(a)--(b)`. Uses `-{2}` rather than a literal HTML-comment closer so static
+# HTML-filter heuristics do not flag a Cypher arrow.
+_QPP_BARE_REL_PATTERN = re.compile(r"\)\s*<?-{2}>?\s*\(")
+_QPP_NODE_REL_OPEN = re.compile(r"\)\s*<?-\s*\[")
+_QPP_REL_CLOSE_NODE = re.compile(r"\s*->?\s*\(")
+_QPP_QUANTIFIER_PATTERN = re.compile(r"\s*(?:([+*])|\{([0-9,\s]*)\})")
+_QPP_PRECEDING_KEYWORDS = frozenset(
+    {
+        "MATCH",
+        "OPTIONAL",
+        "WHERE",
+        "AND",
+        "OR",
+        "XOR",
+        "NOT",
+        "CASE",
+        "WHEN",
+        "THEN",
+        "ELSE",
+        "RETURN",
+        "WITH",
+        "DISTINCT",
+        "AS",
+        "BY",
+        "IN",
+        "ON",
+        "UNION",
+        "UNWIND",
+        "YIELD",
+        "CALL",
+        "EXISTS",
+        "SHORTEST",
+        "ALL",
+        "ANY",
+        "GROUPS",
+        "PATH",
+        "PATHS",
+    }
+)
+_PRECEDING_IDENTIFIER = re.compile(r"([A-Za-z_]\w*)\s*$")
+_MEMORY_LIMIT_CLAUSE_PATTERN = _build_keyword_pattern(cs.CYPHER_MEMORY_LIMIT_TOKEN)
 # Runs on masked text, where comments are spaces and backtick identifiers
 # are bare, so `CALL /*x*/ `mg.x`()` is seen as `CALL mg.x()`. Whitespace
 # around the dots is legal Cypher and removed before the allowlist check.
@@ -135,19 +181,143 @@ def _validate_cypher_read_only(query: str) -> None:
             )
 
 
+def _validate_no_memory_limit_override(query: str) -> None:
+    upper_query = mask_literals_and_comments(query).upper()
+    if _MEMORY_LIMIT_CLAUSE_PATTERN.search(upper_query):
+        raise ex.LLMGenerationError(ex.LLM_MEMORY_LIMIT_OVERRIDE.format(query=query))
+
+
+def _check_quantifier_bounds(
+    star_or_plus: str | None,
+    braced_body: str | None,
+    query: str,
+) -> None:
+    if star_or_plus is not None:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    if braced_body is None:
+        return
+    parts = [part.strip() for part in braced_body.split(",")]
+    if len(parts) > 2 or any(part and not part.isdigit() for part in parts):
+        return
+    lower_raw = parts[0]
+    upper_raw = parts[1] if len(parts) == 2 else parts[0]
+    if not upper_raw or int(upper_raw) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    if lower_raw and int(lower_raw) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+
+
+def _match_brackets(text: str) -> dict[int, int]:
+    """Map each `[` index to its matching `]` index in linear time."""
+    stack: list[int] = []
+    pairs: dict[int, int] = {}
+    for idx, ch in enumerate(text):
+        if ch == "[":
+            stack.append(idx)
+        elif ch == "]" and stack:
+            pairs[stack.pop()] = idx
+    return pairs
+
+
+def _first_top_level_star(body: str) -> int:
+    """Return the first `*` outside nested `[...]` / `{...}` in a bracket body."""
+    depth = 0
+    for idx, ch in enumerate(body):
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth = max(0, depth - 1)
+        elif ch == "*" and depth == 0:
+            return idx
+    return -1
+
+
+def _check_varlen_bounds(body: str, star_idx: int, query: str) -> None:
+    bounds = _VARLEN_BOUNDS.match(body, star_idx + 1)
+    if bounds is None:
+        lower_str = ""
+        upper_str = ""
+    else:
+        lower_str = bounds.group(1)
+        upper_str = bounds.group(3) if bounds.group(2) else bounds.group(1)
+    if not upper_str or int(upper_str) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    if lower_str and int(lower_str) > cs.CYPHER_MAX_PATH_HOPS:
+        raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+
+
+def _is_function_call_open(masked: str, open_idx: int) -> bool:
+    # A Cypher QPP can follow punctuation or a clause keyword (`MATCH ((a)...)+`),
+    # whereas an arbitrary identifier right before `(` (`size((a)...)*2`) is a call.
+    match = _PRECEDING_IDENTIFIER.search(masked, 0, open_idx)
+    return match is not None and match.group(1).upper() not in _QPP_PRECEDING_KEYWORDS
+
+
+def _has_qpp_relationship(
+    masked: str, start: int, end: int, bracket_pairs: dict[int, int]
+) -> bool:
+    if _QPP_BARE_REL_PATTERN.search(masked, start, end):
+        return True
+    for match in _QPP_NODE_REL_OPEN.finditer(masked, start, end):
+        rel_close = bracket_pairs.get(match.end() - 1)
+        if (
+            rel_close is not None
+            and rel_close < end
+            and _QPP_REL_CLOSE_NODE.match(masked, rel_close + 1, end)
+        ):
+            return True
+    return False
+
+
+def _check_qpp_span(
+    masked: str,
+    open_idx: int,
+    close_idx: int,
+    bracket_pairs: dict[int, int],
+    query: str,
+) -> None:
+    inner = masked[open_idx + 1 : close_idx]
+    if not inner.lstrip().startswith("("):
+        return
+    if _is_function_call_open(masked, open_idx):
+        return
+    if not _has_qpp_relationship(masked, open_idx + 1, close_idx, bracket_pairs):
+        return
+    if quant := _QPP_QUANTIFIER_PATTERN.match(masked, close_idx + 1):
+        _check_quantifier_bounds(quant.group(1), quant.group(2), query)
+
+
+def _check_quantified_path_patterns(
+    masked: str, bracket_pairs: dict[int, int], query: str
+) -> None:
+    stack: list[int] = []
+    for idx, ch in enumerate(masked):
+        if ch == "(":
+            stack.append(idx)
+        elif ch == ")" and stack:
+            _check_qpp_span(masked, stack.pop(), idx, bracket_pairs, query)
+
+
 def _validate_no_unbounded_paths(query: str) -> None:
     # Masked text, so a `*` inside a string literal or a backtick name is never
     # read as the operator, nor a `]` in one as the bracket closing. A bare
-    # `*`, an open range (`*1..`, `*..`) or a `*` followed only by a
-    # properties map (`*{w: 1}`) is unbounded; a lone hop count (`*5`) or a
-    # range with an upper bound (`*1..3`, `*..3`) is not.
+    # `*`, an open range (`*1..`, `*..`), a huge upper bound (> CYPHER_MAX_PATH_HOPS),
+    # a quantified relationship, or a quantified path pattern without a small
+    # upper bound is refused.
     masked = mask_literals_and_comments(query, unquote_identifiers=False)
-    for match in _VARLEN_PATTERN.finditer(masked):
-        bounds = _VARLEN_BOUNDS.match(match.group(1))
-        if bounds is None or not (
-            bounds.group(3) if bounds.group(2) else bounds.group(1)
-        ):
-            raise ex.LLMGenerationError(ex.LLM_UNBOUNDED_PATH.format(query=query))
+    bracket_pairs = _match_brackets(masked)
+    for match in _REL_BRACKET_OPEN.finditer(masked):
+        open_idx = match.end() - 1
+        close_idx = bracket_pairs.get(open_idx)
+        if close_idx is None:
+            continue
+        body = masked[open_idx + 1 : close_idx]
+        star_idx = _first_top_level_star(body)
+        if star_idx != -1:
+            _check_varlen_bounds(body, star_idx, query)
+        if quant := _REL_ARROW_QUANTIFIER.match(masked, close_idx + 1):
+            _check_quantifier_bounds(quant.group(1), quant.group(2), query)
+    _check_quantified_path_patterns(masked, bracket_pairs, query)
 
 
 def _validate_call_procedures(query: str) -> None:
@@ -205,6 +375,7 @@ class CypherGenerator:
 
             query = _clean_cypher_response(result.output)
             _validate_cypher_read_only(query)
+            _validate_no_memory_limit_override(query)
             _validate_no_unbounded_paths(query)
             _validate_call_procedures(query)
             logger.info(ls.CYPHER_GENERATED.format(query=query))

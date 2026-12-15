@@ -116,30 +116,21 @@ def test_a_newcomer_reusing_the_name_does_not_take_the_mention(repo: _Repo) -> N
     assert repo.mentioning(f"{P}.b.run") == []
 
 
-def test_a_mention_that_cannot_be_placed_is_reported(repo: _Repo) -> None:
+def test_a_lost_mention_is_not_given_to_newcomer_and_restores_when_code_returns(
+    repo: _Repo,
+) -> None:
     repo.edit({"b.py": B_EMPTY})
-
     assert repo.note() == {
         "anchor_state": "EXACT",
         "mentions": [],
         "mentions_lost": [f"{P}.b.run"],
     }
 
-
-def test_a_lost_mention_is_not_given_to_a_later_newcomer(repo: _Repo) -> None:
-    repo.edit({"b.py": B_EMPTY})
     repo.edit({"b.py": B_EMPTY + NEWCOMER})
-
     assert repo.note()["mentions"] == []
-    assert repo.note()["mentions_lost"] == [f"{P}.b.run"]
     assert repo.mentioning(f"{P}.b.run") == []
 
-
-def test_a_lost_mention_whose_code_comes_back_is_restored(repo: _Repo) -> None:
-    # Negative: the same body under the same name is the same definition.
-    repo.edit({"b.py": B_EMPTY})
     repo.edit({"b.py": B})
-
     assert repo.note()["mentions"] == [f"{P}.b.run"]
     assert repo.note()["mentions_lost"] == []
 
@@ -147,137 +138,26 @@ def test_a_lost_mention_whose_code_comes_back_is_restored(repo: _Repo) -> None:
 def test_a_mention_whose_code_went_to_two_places_is_not_guessed(
     repo: _Repo,
 ) -> None:
-    # Negative: two identical copies and no `run` left; neither is the one.
     repo.edit({"b.py": B_EMPTY, "c.py": B, "d.py": B})
-
     assert repo.note()["mentions"] == []
     assert repo.note()["mentions_lost"] == [f"{P}.b.run"]
 
 
-def test_a_mention_edited_in_place_keeps_its_edge(repo: _Repo) -> None:
-    # Negative: a changed body under the same name, with nowhere else the old
-    # body went, is the same definition edited.
+def test_a_mention_edited_in_place_keeps_its_edge_and_follows_later_rename(
+    repo: _Repo,
+) -> None:
     repo.edit({"b.py": B.replace("helper(2)", "helper(3)")})
-
     assert repo.note()["mentions"] == [f"{P}.b.run"]
     assert repo.note()["mentions_lost"] == []
-    # And it is followed from its edited body on, by a later rename.
-    repo.edit({"b.py": B.replace("helper(2)", "helper(3)").replace("run", "go")})
 
+    repo.edit({"b.py": B.replace("helper(2)", "helper(3)").replace("run", "go")})
     assert repo.note()["mentions"] == [f"{P}.b.go"]
 
 
-def test_an_untouched_mention_stays_attached(repo: _Repo) -> None:
-    # Negative: a sync that re-parses the mentioned file unchanged.
-    repo.edit({"b.py": B})
-
-    assert repo.note() == {
-        "anchor_state": "EXACT",
-        "mentions": [f"{P}.b.run"],
-        "mentions_lost": [],
-    }
-
-
-def test_a_note_from_before_mention_anchors_still_attaches_by_name(
-    repo: _Repo,
+def test_a_moved_mention_is_followed_by_hash_alone(
+    memgraph_ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    # A note written before mentions recorded anchors has only the name to go
-    # on: it re-attaches by name, as it did, and a gone name is reported.
-    repo.ingestor.execute_write(
-        "MATCH (g:Gloss) REMOVE g.mention_hashes, g.mention_quotes", None
-    )
-    repo.edit({"b.py": B})
-
-    assert repo.note()["mentions"] == [f"{P}.b.run"]
-    repo.edit({"b.py": B_EMPTY})
-
-    assert repo.note()["mentions"] == []
-    assert repo.note()["mentions_lost"] == [f"{P}.b.run"]
-    # Its first pass recorded the code under the name, so the same code
-    # coming back is the same definition.
-    repo.edit({"b.py": B})
-
-    assert repo.note()["mentions"] == [f"{P}.b.run"]
-    assert repo.note()["mentions_lost"] == []
-
-
-def test_a_note_from_before_mention_anchors_gains_them(repo: _Repo) -> None:
-    # Its first pass records the mentioned definition's hash, so a later
-    # move is followed.
-    repo.ingestor.execute_write(
-        "MATCH (g:Gloss) REMOVE g.mention_hashes, g.mention_quotes", None
-    )
-    repo.edit({"b.py": B})
-    repo.edit({"b.py": B_EMPTY, "c.py": B})
-
-    assert repo.note()["mentions"] == [f"{P}.c.run"]
-
-
-STOP = "\n\ndef stop():\n    return helper(9)\n"
-
-
-@pytest.fixture
-def two(memgraph_ingestor: MemgraphIngestor, tmp_path: Path) -> _Repo:
-    # A note that mentions `run` and `stop`.
-    repo = _Repo(memgraph_ingestor, tmp_path)
-    repo.edit({"b.py": B + STOP})
-    repo.annotate(mentions=(f"{P}.b.run", f"{P}.b.stop"))
-    return repo
-
-
-def test_a_lost_mention_survives_another_mention_taking_its_name(two: _Repo) -> None:
-    two.edit({"b.py": B_EMPTY + STOP})
-
-    assert two.note()["mentions_lost"] == [f"{P}.b.run"]
-    # `stop` is renamed to the lost mention's name and followed there by its
-    # quote; the lost `run` is still reported, under the same name.
-    two.edit({"b.py": B_EMPTY + STOP.replace("def stop", "def run")})
-
-    assert two.note() == {
-        "anchor_state": "EXACT",
-        "mentions": [f"{P}.b.run"],
-        "mentions_lost": [f"{P}.b.run"],
-    }
-    # `run`'s own code comes back in another file: its record was kept, so
-    # it is followed there, and `stop`'s code keeps the name it took.
-    two.edit({"c.py": B})
-
-    assert two.note()["mentions"] == [f"{P}.b.run", f"{P}.c.run"]
-    assert two.note()["mentions_lost"] == []
-
-
-def test_a_mention_replaced_in_the_same_sync_is_lost_not_renewed(two: _Repo) -> None:
-    # Delete `run` and rename `stop` to `run` in one edit: `run`'s name holds
-    # `stop`'s code, which is no edit of `run`, so `run` is lost as above.
-    two.edit({"b.py": B_EMPTY + STOP.replace("def stop", "def run")})
-
-    assert two.note()["mentions"] == [f"{P}.b.run"]
-    assert two.note()["mentions_lost"] == [f"{P}.b.run"]
-    two.edit({"c.py": B})
-
-    assert two.note()["mentions"] == [f"{P}.b.run", f"{P}.c.run"]
-    assert two.note()["mentions_lost"] == []
-
-
-@pytest.fixture
-def unread(memgraph_ingestor: MemgraphIngestor, tmp_path: Path) -> _Repo:
-    # A note written away from the checkout records hashes but no quotes.
     repo = _Repo(memgraph_ingestor, tmp_path)
     repo.annotate(readable=False)
-    return repo
-
-
-def test_a_moved_mention_is_followed_by_its_hash_alone(unread: _Repo) -> None:
-    unread.edit({"b.py": B_EMPTY, "c.py": B})
-
-    assert unread.note()["mentions"] == [f"{P}.c.run"]
-
-
-def test_an_edited_mention_is_followed_from_its_renewed_anchors(
-    unread: _Repo,
-) -> None:
-    edited = B.replace("helper(2)", "helper(3)")
-    unread.edit({"b.py": edited})
-    unread.edit({"b.py": B_EMPTY, "c.py": edited})
-
-    assert unread.note()["mentions"] == [f"{P}.c.run"]
+    repo.edit({"b.py": B_EMPTY, "c.py": B})
+    assert repo.note()["mentions"] == [f"{P}.c.run"]

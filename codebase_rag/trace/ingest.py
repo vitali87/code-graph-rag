@@ -100,16 +100,35 @@ class TraceIngestSummary:
         return self.resolution.total
 
 
-def load_callables(fetch_all: QueryFn, project_prefix: str) -> list[CallableNode]:
+def load_callables(
+    fetch_all: QueryFn,
+    project_prefix: str,
+    *,
+    excluded_projects: tuple[str, ...] = (),
+) -> list[CallableNode]:
     """The Function/Method/Module nodes of one project, ready for resolution.
 
     Shared with the crash-correlation query layer, which resolves traceback
-    frames against the same node shapes trace ingestion does.
+    frames against the same node shapes trace ingestion does. Pass
+    ``excluded_projects`` to exclude nodes belonging to separately indexed
+    projects whose names extend this project's prefix (e.g. ``svc.private``).
     """
     rows: list[ResultRow] = fetch_all(
         CYPHER_TRACE_CALLABLES, {cs.KEY_PREFIX: project_prefix}
     )
-    return [node for row in rows if (node := callable_node(row)) is not None]
+    excluded_set = frozenset(excluded_projects)
+    excluded_prefixes = tuple(
+        f"{other}{cs.SEPARATOR_DOT}" for other in excluded_projects
+    )
+    return [
+        node
+        for row in rows
+        if (node := callable_node(row)) is not None
+        and node.qualified_name not in excluded_set
+        and not (
+            excluded_prefixes and node.qualified_name.startswith(excluded_prefixes)
+        )
+    ]
 
 
 def callable_node(row: ResultRow) -> CallableNode | None:

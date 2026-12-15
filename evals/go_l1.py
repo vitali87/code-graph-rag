@@ -3,6 +3,8 @@ from typing import Annotated
 
 import typer
 
+from codebase_rag import index_engine
+
 from . import constants as ec
 from . import logs as ls
 from .cgr_graph import extract_cgr_go_graph
@@ -22,7 +24,10 @@ def main(
     out_dir: Annotated[
         Path, typer.Option(help="Directory for go_scores.csv and go_diff.json.")
     ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Annotated[str, typer.Option(help=ec.PREVIEW_HELP)] = "",
 ) -> None:
+    if preview:
+        index_engine.PREVIEW = index_engine.parse_preview(preview)
     run_l1_eval(
         target,
         project_name,

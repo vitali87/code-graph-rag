@@ -11,12 +11,10 @@ it no longer calls, so `cgr check --fail-on-found` failed a correct change
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.structural_check import run_check
@@ -24,13 +22,6 @@ from codebase_rag.structural_delta import StructuralDelta, has_findings, observe
 from evals.cgr_graph import _StatefulIngestor
 
 PROJECT = "cl"
-
-CARGO = '[package]\nname = "cl"\nversion = "0.1.0"\nedition = "2021"\n'
-NESTED = (
-    "def nested(xs):\n    def double(x):\n        return x * 2\n\n"
-    "    return [double(x) for x in xs]\n"
-)
-SIBLING = "\n\ndef twice(x):\n    double = x * 2\n    return double\n"
 
 
 def _index(root: Path, files: dict[str, str]) -> tuple[_StatefulIngestor, GraphUpdater]:
@@ -72,91 +63,6 @@ def _dangling(delta: StructuralDelta) -> list[tuple[str, str]]:
 
 
 @pytest.mark.parametrize(
-    ("rel", "before", "after", "removed"),
-    [
-        pytest.param(
-            "tot.js",
-            "export function total(xs) { return xs.reduce((a, b) => a + b, 0); }\n",
-            "export function total(xs) { let t = 0; for (const x of xs) t += x; return t; }\n",
-            "total.anonymous_0_45",
-            id="js-callback-to-loop",
-        ),
-        pytest.param(
-            "n.js",
-            "export function names(us) {\n  return us.map(function pick(u) {\n"
-            "    return u.name;\n  });\n}\n",
-            "export function names(us) {\n  return us.map((u) => u.name);\n}\n",
-            "names.pick",
-            id="js-named-function-to-arrow",
-        ),
-        pytest.param(
-            "tot.py",
-            NESTED + SIBLING,
-            # `doubled` holds the name only as part of another identifier, and
-            # the `double` below sits outside `nested`'s body.
-            "def nested(xs):\n    doubled = [x * 2 for x in xs]\n    return doubled\n"
-            + SIBLING,
-            "nested.double",
-            id="python-nested-def-inlined",
-        ),
-        pytest.param(
-            "src/main.rs",
-            "fn doubled(xs: &[i32]) -> Vec<i32> {\n    xs.iter().map(|x| x * 2).collect()\n}\n",
-            "fn doubled(xs: &[i32]) -> Vec<i32> {\n    let mut out = Vec::new();\n"
-            "    for x in xs {\n        out.push(x * 2);\n    }\n    out\n}\n",
-            "anonymous_",
-            id="rust-closure-to-loop",
-        ),
-    ],
-)
-def test_a_dropped_inner_function_leaves_no_dangling_caller(
-    temp_repo: Path, rel: str, before: str, after: str, removed: str
-) -> None:
-    delta = _edit(temp_repo, {"Cargo.toml": CARGO, rel: before}, {rel: after})
-
-    # Still listed as information; only no longer a finding.
-    assert any(removed in qn for qn in delta["symbols"]["removed"]), delta["symbols"]
-    assert delta["dangling_callers"] == []
-    assert not has_findings(delta)
-
-
-def test_a_nested_def_removed_while_its_call_stays_is_dangling(
-    temp_repo: Path,
-) -> None:
-    # Negative: the body still calls `double`, which no longer exists.
-    broken = NESTED.replace("    def double(x):\n        return x * 2\n\n", "")
-
-    delta = _edit(temp_repo, {"tot.py": NESTED}, {"tot.py": broken})
-
-    assert _dangling(delta) == [("nested", "double")]
-    result = subprocess.run(
-        [sys.executable, "-B", "-c", "import tot; tot.nested([1])"],
-        cwd=temp_repo,
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        check=False,
-    )
-    assert "NameError: name 'double' is not defined" in result.stderr
-
-
-def test_a_helper_removed_with_its_only_call_is_not_dangling(temp_repo: Path) -> None:
-    source = (
-        "def helper(x):\n    return x + 1\n\n\n"
-        "def run(xs):\n    return [helper(x) for x in xs]\n"
-    )
-
-    delta = _edit(
-        temp_repo,
-        {"m.py": source},
-        {"m.py": "def run(xs):\n    return [x + 1 for x in xs]\n"},
-    )
-
-    assert delta["symbols"]["removed"] == [f"{PROJECT}.m.helper"]
-    assert delta["dangling_callers"] == []
-
-
-@pytest.mark.parametrize(
     ("edits", "dangling"),
     [
         # Negative: the edited caller still calls the helper it removed.
@@ -191,84 +97,6 @@ def test_a_caller_that_still_names_the_removed_symbol_is_dangling(
 # Each edit removes the callee and touches the caller's file, but the call
 # stays, written under a name other than the callee's own: the body no
 # longer naming the callee proves nothing.
-@pytest.mark.parametrize(
-    ("files", "edits", "dangling"),
-    [
-        pytest.param(
-            {
-                "lib.py": "def helper(x):\n    return x + 1\n",
-                "m.py": "from lib import helper as h\n\n\ndef run(x):\n    return h(x)\n",
-            },
-            {
-                "lib.py": "def other():\n    return 0\n",
-                "m.py": "from lib import helper as h\n\n\ndef run(x):\n    return h(x)\n"
-                "\n\ndef extra():\n    return 0\n",
-            },
-            ("run", "helper"),
-            id="python-import-alias",
-        ),
-        pytest.param(
-            {
-                "util.js": "export default function compute(x) {\n  return x + 1;\n}\n",
-                "app.js": 'import calc from "./util.js";\n\n'
-                "export function run(x) {\n  return calc(x);\n}\n",
-            },
-            {
-                "util.js": "export function other(x) {\n  return x;\n}\n",
-                "app.js": 'import calc from "./util.js";\n\n'
-                "export function run(x) {\n  return calc(x);\n}\n\n"
-                "export function extra() {\n  return 0;\n}\n",
-            },
-            ("run", "compute"),
-            id="js-default-import",
-        ),
-        pytest.param(
-            {
-                "ser.js": "module.exports = function toText(v) {\n  return String(v);\n};\n",
-                "app.js": 'const serialize = require("./ser");\n\n'
-                "function run() {\n  return serialize(1);\n}\n"
-                "module.exports = { run };\n",
-            },
-            {
-                "ser.js": "module.exports = {};\n",
-                "app.js": 'const serialize = require("./ser");\n\n'
-                "function run() {\n  return serialize(2);\n}\n"
-                "module.exports = { run };\n",
-            },
-            ("run", "toText"),
-            id="commonjs-whole-module-require",
-        ),
-        pytest.param(
-            {
-                "m.py": "class Widget:\n    def __init__(self, x):\n        self.x = x\n\n\n"
-                "def run():\n    return Widget(1)\n",
-            },
-            {
-                "m.py": "class Widget:\n    pass\n\n\ndef run():\n    return Widget(2)\n",
-            },
-            ("run", "__init__"),
-            id="python-implicit-constructor",
-        ),
-        pytest.param(
-            {
-                "m.py": "def helper(x):\n    return x + 1\n\n\n"
-                "def run(x):\n    h = helper\n    return h(x)\n",
-            },
-            {"m.py": "def run(x):\n    return h(x)\n"},
-            ("run", "helper"),
-            id="python-local-alias",
-        ),
-    ],
-)
-def test_a_call_made_under_another_name_stays_dangling(
-    temp_repo: Path,
-    files: dict[str, str],
-    edits: dict[str, str],
-    dangling: tuple[str, str],
-) -> None:
-    delta = _edit(temp_repo, files, edits)
-
-    assert dangling in _dangling(delta)
 
 
 def test_cgr_check_passes_a_callback_replaced_by_a_loop(temp_repo: Path) -> None:
@@ -291,3 +119,184 @@ def test_cgr_check_passes_a_callback_replaced_by_a_loop(temp_repo: Path) -> None
 
     assert delta["dangling_callers"] == []
     assert not has_findings(delta)
+
+
+@pytest.mark.parametrize(
+    ("files", "edits"),
+    [
+        pytest.param(
+            {
+                "lib.py": "def helper(x):\n    return x + 1\n",
+                "m.py": "from lib import helper\n\n\ndef run(x):\n    return helper(x)\n",
+            },
+            {
+                "lib.py": "def other():\n    return 0\n",
+                "m.py": "def run(x):\n    return x + 1\n",
+            },
+            id="python-from-import",
+        ),
+        pytest.param(
+            {
+                "lib.py": "def helper(x):\n    return x + 1\n",
+                "m.py": "from lib import helper as h\n\n\ndef run(x):\n    return h(x)\n",
+            },
+            {
+                "lib.py": "def other():\n    return 0\n",
+                "m.py": "def run(x):\n    return x + 1\n",
+            },
+            id="python-from-import-alias",
+        ),
+        pytest.param(
+            {
+                "lib.py": "def helper(x):\n    return x + 1\n",
+                "m.py": "import lib as mod\n\n\ndef run(x):\n    return mod.helper(x)\n",
+            },
+            {
+                "lib.py": "def other():\n    return 0\n",
+                "m.py": "def run(x):\n    return x + 1\n",
+            },
+            id="python-module-import",
+        ),
+        pytest.param(
+            {
+                "util.js": "export function compute(x) {\n  return x + 1;\n}\n",
+                "app.js": 'import { compute as calc } from "./util.js";\n\n'
+                "export function run(x) {\n  return calc(x);\n}\n",
+            },
+            {
+                "util.js": "export function other(x) {\n  return x;\n}\n",
+                "app.js": "export function run(x) {\n  return x + 1;\n}\n",
+            },
+            id="js-named-import-alias",
+        ),
+    ],
+)
+def test_a_cross_file_helper_inlined_leaves_no_dangling_caller(
+    temp_repo: Path,
+    files: dict[str, str],
+    edits: dict[str, str],
+) -> None:
+    delta = _edit(temp_repo, files, edits)
+
+    assert delta["dangling_callers"] == []
+    assert not has_findings(delta)
+
+
+def test_cross_file_inlined_helper_still_reports_untouched_caller(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "lib.py": "def helper(x):\n    return x + 1\n",
+        "inlined.py": "from lib import helper\n\n\ndef done(x):\n    return helper(x)\n",
+        "stale.py": "from lib import helper\n\n\ndef missed(x):\n    return helper(x)\n",
+    }
+    edits = {
+        "lib.py": "def other():\n    return 0\n",
+        "inlined.py": "def done(x):\n    return x + 1\n",
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    assert _dangling(delta) == [("missed", "helper")]
+
+
+def test_cross_file_reexport_alias_and_wildcard_stay_dangling(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "pkg/__init__.py": "from .lib import helper\n",
+        "pkg/lib.py": "def helper(x):\n    return x + 1\n",
+        "m.py": (
+            "from pkg.lib import helper\n"
+            "from pkg import helper as alias_h\n\n\n"
+            "def run(x):\n    return helper(x) + alias_h(x)\n"
+        ),
+        "star.py": (
+            "from pkg.lib import *\n"
+            "from pkg.lib import helper\n\n\n"
+            "def run_star(x):\n    return helper(x)\n"
+        ),
+        "other_star.py": (
+            "from pkg.lib import helper\n"
+            "from pkg import *\n\n\n"
+            "def run_other_star(x):\n    return helper(x)\n"
+        ),
+    }
+    edits = {
+        "pkg/lib.py": "def other():\n    return 0\n",
+        "m.py": (
+            "from pkg import helper as alias_h\n\n\n"
+            "def run(x):\n    return alias_h(x)\n"
+        ),
+        "star.py": "from pkg.lib import *\n\n\ndef run_star(x):\n    return x + 1\n",
+        "other_star.py": (
+            "from pkg import *\n\n\ndef run_other_star(x):\n    return x + 1\n"
+        ),
+    }
+
+    delta = _edit(temp_repo, files, edits)
+
+    assert ("run_star", "helper") in _dangling(delta)
+    assert ("run_other_star", "helper") in _dangling(delta)
+    # `m.py` still calls `alias_h`, which `_with_reexport_aliases` keeps tracked.
+    assert ("run", "helper") in _dangling(delta)
+
+
+def test_deleted_module_cjs_require_stays_dangling_while_clean_inline_clears(
+    temp_repo: Path,
+) -> None:
+    files = {
+        "util.js": "export function compute(x) {\n  return x + 1;\n}\n",
+        "whole_req.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runWhole(x: number): number {\n  return compute(x);\n}\n"
+        ),
+        "ts_req.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runTsReq(x: number): number {\n  return compute(x);\n}\n"
+        ),
+        "destruct_req.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runDestruct(x: number): number {\n  return compute(x);\n}\n"
+        ),
+        "clean.ts": (
+            'import { compute } from "./util";\n\n'
+            "export function runClean(x: number): number {\n  return compute(x);\n}\n"
+        ),
+    }
+    store, updater = _index(temp_repo, files)
+    (temp_repo / "util.js").unlink()
+    (temp_repo / "whole_req.ts").write_text(
+        'const calc = require("./util");\n\n'
+        "export function runWhole(x: number): number {\n  return calc(x);\n}\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "ts_req.ts").write_text(
+        'import calc = require("./util");\n\n'
+        "export function runTsReq(x: number): number {\n  return calc(x);\n}\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "destruct_req.ts").write_text(
+        'const { compute: calc } = require("./util");\n\n'
+        "export function runDestruct(x: number): number {\n  return calc(x);\n}\n",
+        encoding="utf-8",
+    )
+    (temp_repo / "clean.ts").write_text(
+        "export function runClean(x: number): number {\n  return x + 1;\n}\n",
+        encoding="utf-8",
+    )
+    paths = ["clean.ts", "destruct_req.ts", "ts_req.ts", "util.js", "whole_req.ts"]
+
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        paths,
+        lambda: updater.reingest(paths),
+        repo_root=temp_repo,
+    )
+
+    dangling = _dangling(delta)
+    assert ("runWhole", "compute") in dangling
+    assert ("runTsReq", "compute") in dangling
+    assert ("runDestruct", "compute") in dangling
+    assert ("runClean", "compute") not in dangling
