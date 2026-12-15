@@ -934,6 +934,22 @@ _JS_TS_PATTERN_CONTAINERS = frozenset(
 )
 
 
+_JS_TS_PATTERN_FIELD_BY_TYPE: dict[str, str] = {
+    cs.TS_ASSIGNMENT_PATTERN: cs.FIELD_LEFT,
+    cs.TS_OBJECT_ASSIGNMENT_PATTERN: cs.FIELD_LEFT,
+    cs.TS_PAIR_PATTERN: cs.FIELD_VALUE,
+}
+
+
+def _js_ts_pattern_children(node: Node) -> list[Node]:
+    if (field := _JS_TS_PATTERN_FIELD_BY_TYPE.get(node.type)) is not None:
+        child = node.child_by_field_name(field)
+        return [child] if child is not None else []
+    if (pattern := node.child_by_field_name(cs.TS_FIELD_PATTERN)) is not None:
+        return [pattern]
+    return node.named_children if node.type in _JS_TS_PATTERN_CONTAINERS else []
+
+
 def js_ts_pattern_names(target: Node | None) -> set[str]:
     # The names a binding target binds. Binding positions only: a default's
     # right side, a computed key and a pair key read the enclosing scope.
@@ -949,16 +965,8 @@ def js_ts_pattern_names(target: Node | None) -> set[str]:
         ):
             if name := safe_decode_text(node):
                 names.add(name)
-        elif node.type in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN):
-            if (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None:
-                stack.append(left)
-        elif node.type == cs.TS_PAIR_PATTERN:
-            if (value := node.child_by_field_name(cs.FIELD_VALUE)) is not None:
-                stack.append(value)
-        elif (pattern := node.child_by_field_name(cs.TS_FIELD_PATTERN)) is not None:
-            stack.append(pattern)
-        elif node.type in _JS_TS_PATTERN_CONTAINERS:
-            stack.extend(node.named_children)
+        else:
+            stack.extend(_js_ts_pattern_children(node))
     return names
 
 

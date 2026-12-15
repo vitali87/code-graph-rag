@@ -9044,7 +9044,7 @@ class ImportProcessor:
         return lua_utils.extract_pcall_second_identifier(call_node)
 
     def _resolve_lua_module_path(self, import_path: str, current_module: str) -> str:
-        if import_path.startswith("./") or import_path.startswith("../"):
+        if import_path.startswith(("./", "../")):
             return _lua_relative_module(import_path, current_module)
         dotted = import_path.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 

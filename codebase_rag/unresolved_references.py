@@ -843,41 +843,56 @@ def _is_false_literal(value: ast.expr | None) -> bool:
     return isinstance(value, ast.Constant) and value.value is False
 
 
+def _typing_aliases_from_import(names: list[ast.alias]) -> tuple[list[str], bool]:
+    aliases = [
+        alias.asname
+        for alias in names
+        if alias.name in _PY_TYPING_MODULES and alias.asname
+    ]
+    shadows_bare = any(alias.asname == cs.PY_TYPE_CHECKING for alias in names)
+    return aliases, shadows_bare
+
+
+def _import_from_shadows_type_checking(
+    module: str | None, names: list[ast.alias]
+) -> bool:
+    return any(
+        (alias.asname or alias.name) == cs.PY_TYPE_CHECKING
+        and (module not in _PY_TYPING_MODULES or alias.name != cs.PY_TYPE_CHECKING)
+        for alias in names
+    )
+
+
+def _node_shadows_type_checking(node: ast.AST) -> bool:
+    match node:
+        case ast.ImportFrom(module=module, names=names):
+            return _import_from_shadows_type_checking(module, names)
+        case ast.Assign(targets=targets, value=value):
+            return any(
+                isinstance(t, ast.Name) and t.id == cs.PY_TYPE_CHECKING for t in targets
+            ) and not _is_false_literal(value)
+        case ast.AnnAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING), value=value):
+            return not _is_false_literal(value)
+        case (
+            ast.AugAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING))
+            | ast.NamedExpr(target=ast.Name(id=cs.PY_TYPE_CHECKING))
+        ):
+            return True
+    return False
+
+
 def _type_checking_flag(tree: ast.Module) -> _TypeCheckingFlag:
     """Resolve what a module's `TYPE_CHECKING` guards read (issue #3675)."""
     bare_is_typing = True
     typing_modules = set(_PY_TYPING_MODULES)
     for node in _module_scope_nodes(tree):
-        match node:
-            case ast.Import(names=names):
-                for alias in names:
-                    if alias.name in _PY_TYPING_MODULES and alias.asname:
-                        typing_modules.add(alias.asname)
-                    if alias.asname == cs.PY_TYPE_CHECKING:
-                        bare_is_typing = False
-            case ast.ImportFrom(module=module, names=names):
-                for alias in names:
-                    if (alias.asname or alias.name) != cs.PY_TYPE_CHECKING:
-                        continue
-                    if (
-                        module not in _PY_TYPING_MODULES
-                        or alias.name != cs.PY_TYPE_CHECKING
-                    ):
-                        bare_is_typing = False
-            case ast.Assign(targets=targets, value=value):
-                if any(
-                    isinstance(t, ast.Name) and t.id == cs.PY_TYPE_CHECKING
-                    for t in targets
-                ) and not _is_false_literal(value):
-                    bare_is_typing = False
-            case ast.AnnAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING), value=value):
-                if not _is_false_literal(value):
-                    bare_is_typing = False
-            case (
-                ast.AugAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING))
-                | ast.NamedExpr(target=ast.Name(id=cs.PY_TYPE_CHECKING))
-            ):
+        if isinstance(node, ast.Import):
+            aliases, shadows_bare = _typing_aliases_from_import(node.names)
+            typing_modules.update(aliases)
+            if shadows_bare:
                 bare_is_typing = False
+        elif _node_shadows_type_checking(node):
+            bare_is_typing = False
     return _TypeCheckingFlag(bare_is_typing, frozenset(typing_modules))
 
 

@@ -4856,6 +4856,19 @@ class CallProcessor:
             return lua_utils.anonymous_function_name(func_node)
         return None
 
+    def _bound_method_caller(
+        self,
+        func_node: Node,
+        func_name: str,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> tuple[str, str] | None:
+        if language == cs.SupportedLanguage.CPP:
+            return self._cpp_out_of_class_method_caller(func_node, func_name, module_qn)
+        if language == cs.SupportedLanguage.GO:
+            return self._go_receiver_method_caller(func_node, func_name, module_qn)
+        return None
+
     def _ingest_func_node_calls(
         self,
         func_node: Node,
@@ -4880,15 +4893,8 @@ class CallProcessor:
                 loc.label,
                 loc.container_qn,
             )
-        elif language == cs.SupportedLanguage.CPP and (
-            bound := self._cpp_out_of_class_method_caller(
-                func_node, func_name, module_qn
-            )
-        ):
-            caller_qn, container_qn = bound
-            caller_label = cs.NodeLabel.METHOD
-        elif language == cs.SupportedLanguage.GO and (
-            bound := self._go_receiver_method_caller(func_node, func_name, module_qn)
+        elif bound := self._bound_method_caller(
+            func_node, func_name, module_qn, language
         ):
             caller_qn, container_qn = bound
             caller_label = cs.NodeLabel.METHOD

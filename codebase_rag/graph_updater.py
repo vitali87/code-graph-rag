@@ -12610,7 +12610,7 @@ class GraphUpdater:
             pending_list[:] = [
                 fact for fact in pending_list if fact.path not in stale_keys
             ]
-            requeued_set &= {qn_of(fact) for fact in pending_list}
+            requeued_set.intersection_update(qn_of(fact) for fact in pending_list)
 
         _prune_pending(
             dp.pending_parameter_types,

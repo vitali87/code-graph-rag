@@ -31,9 +31,8 @@ from .utils import (
 )
 
 _TYPE_IDENTIFIER = re.compile("(?<![\\w.@!])[A-Za-z_]\\w*")
-_TYPE_SUFFIX = re.compile("(?:\\s*(?:\\[[,\\s]*\\]|\\?|\\*))+$")
 _TYPE_MODIFIER = re.compile("^(?:(?:scoped|ref|readonly|out|in|params)\\s+)+")
-_TUPLE_ELEMENT_NAME = re.compile("\\s+@?[A-Za-z_]\\w*$")
+_TUPLE_NAME_TOKEN = re.compile(r"^@?[A-Za-z_]\w*$")
 
 
 class ArgumentType(NamedTuple):
@@ -684,15 +683,46 @@ def resolved_qn(canonical: str) -> str | None:
     return strip_generic_arguments(core).removeprefix(cs.CSHARP_RESOLVED_PREFIX)
 
 
+def _rstrip_index(text: str, pos: int) -> int:
+    while pos > 0 and text[pos - 1].isspace():
+        pos -= 1
+    return pos
+
+
+def _strip_array_rank_suffix(text: str, end: int) -> tuple[int, str] | None:
+    open_pos = end - 2
+    while open_pos >= 0 and (text[open_pos] == "," or text[open_pos].isspace()):
+        open_pos -= 1
+    if open_pos >= 0 and text[open_pos] == "[":
+        commas = text[open_pos + 1 : end - 1].count(",")
+        return open_pos, f"[{',' * commas}]"
+    return None
+
+
 def type_shape(written: str) -> tuple[str, str]:
     """`List<T>[ ]?` -> ("List<T>", "[]?"): a type and the shape built on it
     after its name (array ranks, nullable and pointer marks), spaced alike
     for every spelling, so two shapes compare as text."""
     text = written.strip()
-    match = _TYPE_SUFFIX.search(text)
-    if match is None:
+    pos = len(text)
+    suffix_parts: list[str] = []
+    while pos > 0:
+        trimmed = _rstrip_index(text, pos)
+        if trimmed == 0:
+            break
+        ch = text[trimmed - 1]
+        if ch in ("?", "*"):
+            suffix_parts.append(ch)
+            pos = trimmed - 1
+        elif ch == "]" and (rank := _strip_array_rank_suffix(text, trimmed)):
+            pos, token = rank
+            suffix_parts.append(token)
+        else:
+            break
+    if not suffix_parts:
         return text, ""
-    return text[: match.start()].rstrip(), "".join(match.group(0).split())
+    suffix_parts.reverse()
+    return text[:pos].rstrip(), "".join(suffix_parts)
 
 
 def is_tuple(core: str) -> bool:
@@ -700,10 +730,21 @@ def is_tuple(core: str) -> bool:
     return core.startswith(cs.CHAR_PAREN_OPEN)
 
 
+def _strip_tuple_element_name(entry: str) -> str:
+    if not entry or entry[-1].isspace():
+        return entry
+    idx = len(entry) - 1
+    while idx >= 0 and not entry[idx].isspace():
+        idx -= 1
+    if idx < 0 or not _TUPLE_NAME_TOKEN.fullmatch(entry[idx + 1 :]):
+        return entry
+    return entry[: idx + 1].rstrip()
+
+
 def _tuple_elements(core: str) -> list[str]:
     # `(Widget w, int)` -> ["Widget", "int"]: element names are no part of
     # the tuple's type.
-    return [_TUPLE_ELEMENT_NAME.sub("", e) for e in parameter_types(core)]
+    return [_strip_tuple_element_name(e) for e in parameter_types(core)]
 
 
 def _array_shape(suffix: str) -> str:

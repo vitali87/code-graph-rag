@@ -381,7 +381,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             return
 
         method_qn = self._resolve_object_method_qn(
-            method_name_node, method_func_node, module_qn, method_name, lang_config
+            method_name_node, module_qn, method_name, lang_config
         )
 
         self._register_object_method(
@@ -391,7 +391,6 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
     def _resolve_object_method_qn(
         self,
         method_name_node: ASTNode,
-        method_func_node: ASTNode,
         module_qn: str,
         method_name: str,
         lang_config,

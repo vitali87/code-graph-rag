@@ -14,8 +14,8 @@ from ...utils.path_utils import (
 )
 
 _PUBSPEC_NAME = re.compile(
-    "^name:[ \\t]*['\\\"]?([A-Za-z_][A-Za-z0-9_]*)['\\\"]?[ \\t]*(?:#.*)?$",
-    re.MULTILINE,
+    r"^name:[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[ \t]*(?:#.*)?$",
+    re.MULTILINE | re.ASCII,
 )
 
 

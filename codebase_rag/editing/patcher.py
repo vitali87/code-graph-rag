@@ -135,7 +135,6 @@ _IDENTIFIER_TYPES = frozenset(
         cs.TS_GO_PACKAGE_IDENTIFIER,
         "field_identifier",
         cs.TS_PY_IDENTIFIER,
-        "field_identifier",
         "namespace_identifier",
         "statement_identifier",
         # tree-sitter-php spells every function, method, class and call name

@@ -862,7 +862,7 @@ class JvmFrameResolver:
         span can find them. The same goes for anonymous classes, handled by
         the caller since they are a class-chain property.
         """
-        return not (method.startswith("lambda$") or method.startswith("$anonfun$"))
+        return not method.startswith(("lambda$", "$anonfun$"))
 
     def _candidates(self, frame_path: str) -> list[CallableNode]:
         paths = self._paths_by_suffix.get(frame_path)

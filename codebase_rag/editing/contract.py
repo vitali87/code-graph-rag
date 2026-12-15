@@ -1159,6 +1159,18 @@ def _rollback_after_failure(
     )
 
 
+def _prepare_measurement(
+    ctx: PostconditionContext, hooks: PostconditionHooks
+) -> PreparedMeasurement:
+    if hooks.prepare is not None:
+        return hooks.prepare()
+    if ctx.expectation is None:
+        raise ValueError("expectation is required when hooks.prepare is omitted")
+    return PreparedMeasurement(
+        ctx.expectation, ctx.declared_renames, ctx.reshaped_renames
+    )
+
+
 def enforce_postcondition(
     ctx: PostconditionContext,
     hooks: PostconditionHooks | None = None,
@@ -1168,17 +1180,10 @@ def enforce_postcondition(
     measure_fn = active_hooks.measure_fn or measure
     verify_fn = active_hooks.verify_fn or verify
     try:
-        if active_hooks.prepare is not None:
-            prepared = active_hooks.prepare()
-            expectation = prepared.expectation
-            declared = prepared.declared_renames
-            reshaped = prepared.reshaped_renames
-        else:
-            assert ctx.expectation is not None
-            expectation = ctx.expectation
-            declared = ctx.declared_renames
-            reshaped = ctx.reshaped_renames
-        delta = _run_measure(ctx, declared, reshaped, measure_fn)
+        prepared = _prepare_measurement(ctx, active_hooks)
+        delta = _run_measure(
+            ctx, prepared.declared_renames, prepared.reshaped_renames, measure_fn
+        )
     # The edit has landed; a graph that cannot be measured is reported, never
     # raised past the committed edit.
     except Exception as error:  # noqa: BLE001
@@ -1189,7 +1194,9 @@ def enforce_postcondition(
             verified_added = active_hooks.after_measure()
         except Exception as error:  # noqa: BLE001
             return _unmeasured_outcome(ctx, active_hooks, error, post_write=True)
-    verdict = _run_verify(verify_fn, expectation, delta, ctx.rewritten, verified_added)
+    verdict = _run_verify(
+        verify_fn, prepared.expectation, delta, ctx.rewritten, verified_added
+    )
     if verdict.ok or not ctx.strict:
         return PostconditionOutcome(
             applied=True,

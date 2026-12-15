@@ -37,10 +37,22 @@ _NUMBER = re.compile(rb"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _LITERAL = re.compile(rb"true|false|null")
 _STRUCTURAL = re.compile(rb'["\[\]{}]')
 _NEWLINE = re.compile(r"\r\n|\r|\n")
-_MAGIC_LINE = re.compile(
-    "^\\s*(?:%{1,2}[A-Za-z_]|!(?!=)|\\?|[\\w.\\[\\], ]+?=\\s*(?:%[A-Za-z_]|!(?!=)))"
-)
+_DIRECT_MAGIC = re.compile(r"^(?:%{1,2}[A-Za-z_]|!(?!=)|\?)")
+_ASSIGN_LHS = re.compile(r"^[\w.\[\], ]+$")
+_ASSIGN_RHS_MAGIC = re.compile(r"^(?:%[A-Za-z_]|!(?!=))")
 _CELL_MAGIC = re.compile("^\\s*%%([A-Za-z_]\\w*)")
+
+
+def _is_magic_line(text: str) -> bool:
+    stripped = text.lstrip()
+    if _DIRECT_MAGIC.match(stripped):
+        return True
+    lhs, sep, rhs = stripped.partition("=")
+    return bool(
+        sep and _ASSIGN_LHS.fullmatch(lhs) and _ASSIGN_RHS_MAGIC.match(rhs.lstrip())
+    )
+
+
 _QUOTE, _COLON, _COMMA, _BACKSLASH = ord('"'), ord(":"), ord(","), ord("\\")
 _OPEN_OBJECT, _CLOSE_OBJECT = ord("{"), ord("}")
 _OPEN_ARRAY, _CLOSE_ARRAY = ord("["), ord("]")
@@ -368,7 +380,7 @@ def _python_lines(fragments: list[_Fragment]) -> list[_Fragment]:
     still_open = _StillOpen()
     python: list[_Fragment] = []
     for line in lines:
-        if still_open.at_statement_start() and _MAGIC_LINE.match(line.text):
+        if still_open.at_statement_start() and _is_magic_line(line.text):
             # IPython's own syntax, so nothing in it opens a string or a
             # bracket for the lines after it.
             python.append(_Fragment(line.file_line, _neutralised(line.text)))

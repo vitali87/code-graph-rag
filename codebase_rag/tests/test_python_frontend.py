@@ -186,7 +186,8 @@ def test_record_site_degrades_on_parso_cache_keyerror() -> None:
     _record_site(
         script, ["x = obj.method()\n"], "a.py", ("method", 1, 8), Path("/repo"), facts
     )
-    assert not facts.resolved_call_sites and not facts.external_sites
+    assert not facts.resolved_call_sites
+    assert not facts.external_sites
 
 
 def test_parso_cache_eviction_does_not_abort(
@@ -228,4 +229,5 @@ def test_python_frontend_failure_leaves_heuristics_in_charge(
     updater.factory.definition_processor.python_call_sites = sites
     updater.factory.definition_processor.python_external_sites = externals
     GraphUpdater._run_python_frontend(updater)
-    assert sites == {} and externals == set()
+    assert sites == {}
+    assert externals == set()

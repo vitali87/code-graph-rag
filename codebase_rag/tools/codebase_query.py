@@ -62,7 +62,7 @@ _SOLE_AGGREGATE_RE = re.compile(rf"\s*(?:{_AGGREGATE_FNS})\s*\([^)]*\)\s*")
 _IDENT_RE = re.compile(_IDENT)
 _PLAIN_PROPERTY_RE = re.compile(rf"{_IDENT}\.{_IDENT}")
 _REL_TYPE_CALL_RE = re.compile(rf"(?:TYPE|LABELS)\(\s*{_IDENT}\s*\)")
-_NUMERIC_LITERAL_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+_NUMERIC_LITERAL_RE = re.compile(r"-?\d+(?:\.\d+)?", re.ASCII)
 _QUOTED_STRING_RE = re.compile(r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""")
 # 1-to-1 ASCII uppercasing preserves character offsets for non-ASCII chars like `ß`.
 _ASCII_UPPER_TABLE = str.maketrans(

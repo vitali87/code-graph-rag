@@ -1052,12 +1052,15 @@ class IOAccessProcessor:
         if sink is None:
             return False
         arguments = call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-        args = (
-            [child for child in arguments.named_children if child.type != cs.TS_COMMENT]
-            if arguments is not None
-            else []
-        )
-        handle = args[sink.handle_arg] if sink.handle_arg < len(args) else None
+        handle: Node | None = None
+        if arguments is not None:
+            args = [
+                child
+                for child in arguments.named_children
+                if child.type != cs.TS_COMMENT
+            ]
+            if 0 <= sink.handle_arg < len(args):
+                handle = args[sink.handle_arg]
         text = safe_decode_text(handle)
         if text is not None:
             if (binding := lean_handles.bindings.get(text)) is not None:
@@ -1335,16 +1338,17 @@ class IOAccessProcessor:
             value is not None and value.type == cs.TS_ARGUMENT_LIST
         ):
             return
+
+        def _lookup(key: str) -> frozenset[HandleBinding]:
+            bound = lean_handles.bindings.get(key)
+            return frozenset({bound}) if bound is not None else frozenset()
+
         env = HandleResolveEnv(
             descriptor=ctx.descriptor,
             tables=lean_handles.tables,
             import_map=ctx.import_map,
             local_names=in_scope,
-            lookup=lambda key: (
-                frozenset({b})
-                if (b := lean_handles.bindings.get(key)) is not None
-                else frozenset()
-            ),
+            lookup=_lookup,
             sinks_require_import=ctx.descriptor.sinks_require_import,
             follow_call_wrappers=True,
             follow_derives=True,

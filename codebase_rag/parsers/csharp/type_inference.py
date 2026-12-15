@@ -367,7 +367,7 @@ def _tokens_in(type_text: str) -> set[str]:
     # The call-site type parameter tokens a type spells.
     return {
         part
-        for part in re.findall("!+[A-Za-z_]\\w*(?:@\\d+)?", type_text)
+        for part in re.findall(r"(?<!!)![A-Za-z_]\w*(?:@\d+)?", type_text)
         if is_type_parameter_token(part)
     }
 
