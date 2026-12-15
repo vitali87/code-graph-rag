@@ -4,10 +4,8 @@ import importlib.util
 import json
 import os
 import site
-import subprocess
 import sys
 import sysconfig
-import tempfile
 import time
 import types
 from dataclasses import dataclass, field
@@ -570,30 +568,6 @@ _CACHE_TTL = cs.IMPORT_CACHE_TTL
 _CACHE_TIMESTAMPS: dict[str, float] = {}
 
 _EXTERNAL_TOOLS: dict[str, bool] = {}
-
-
-def _is_tool_available(tool_name: str) -> bool:
-    if tool_name in _EXTERNAL_TOOLS:
-        return _EXTERNAL_TOOLS[tool_name]
-
-    try:
-        subprocess.run(
-            [tool_name, cs.TOOL_VERSION_FLAG],
-            check=False,
-            capture_output=True,
-            timeout=2,
-            cwd=tempfile.gettempdir(),
-        )
-        _EXTERNAL_TOOLS[tool_name] = True
-        return True
-    except (
-        FileNotFoundError,
-        subprocess.TimeoutExpired,
-        subprocess.CalledProcessError,
-    ):
-        _EXTERNAL_TOOLS[tool_name] = False
-        logger.debug(ls.IMP_TOOL_NOT_AVAILABLE, tool=tool_name)
-        return False
 
 
 def _get_cached_stdlib_result(language: str, full_qualified_name: str) -> str | None:

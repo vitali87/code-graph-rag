@@ -656,18 +656,6 @@ class JsTypeInferenceEngine:
         )
         return name, node.start_byte, value_type
 
-    def _js_plain_write(
-        self,
-        node: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage | None,
-    ) -> _PlainWrite | None:
-        # `r = v` or `r ??= v`: the name written, where, and v's type.
-        name = self._js_plain_write_target(node)
-        if name is None:
-            return None
-        return self._js_plain_write_from_target(name, node, module_qn, language)
-
     def _seed_interface_parameters(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:

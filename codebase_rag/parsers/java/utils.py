@@ -9,7 +9,6 @@ from ... import constants as cs
 from ...models import MethodModifiersAndAnnotations
 from ...types_defs import (
     ASTNode,
-    JavaAnnotationInfo,
     JavaClassInfo,
     JavaFieldInfo,
     JavaMethodCallInfo,
@@ -79,34 +78,6 @@ def extract_package_name(package_node: ASTNode) -> str | None:
         ),
         None,
     )
-
-
-def extract_import_path(import_node: ASTNode) -> dict[str, str]:
-    if import_node.type != cs.TS_IMPORT_DECLARATION:
-        return {}
-
-    imports: dict[str, str] = {}
-    imported_path = None
-    is_wildcard = False
-
-    for child in import_node.children:
-        match child.type:
-            case cs.TS_SCOPED_IDENTIFIER | cs.TS_IDENTIFIER:
-                imported_path = safe_decode_text(child)
-            case cs.TS_ASTERISK:
-                is_wildcard = True
-
-    if not imported_path:
-        return imports
-
-    if is_wildcard:
-        wildcard_key = f"*{imported_path}"
-        imports[wildcard_key] = imported_path
-    elif parts := imported_path.split(cs.SEPARATOR_DOT):
-        imported_name = parts[-1]
-        imports[imported_name] = imported_path
-
-    return imports
 
 
 def _extract_superclass(class_node: ASTNode) -> str | None:
@@ -852,37 +823,6 @@ def _has_valid_main_parameter(method_node: ASTNode) -> bool:
     return param_count == 1 and valid_param
 
 
-def is_main_method(method_node: ASTNode) -> bool:
-    if method_node.type != cs.TS_METHOD_DECLARATION:
-        return False
-
-    name_node = method_node.child_by_field_name(cs.TS_FIELD_NAME)
-    if not name_node or safe_decode_text(name_node) != cs.JAVA_MAIN_METHOD_NAME:
-        return False
-
-    type_node = method_node.child_by_field_name(cs.TS_FIELD_TYPE)
-    if not type_node or type_node.type != cs.TS_VOID_TYPE:
-        return False
-
-    if not _has_main_method_modifiers(method_node):
-        return False
-
-    return _has_valid_main_parameter(method_node)
-
-
-def get_java_visibility(node: ASTNode) -> str:
-    for child in node.children:
-        match child.type:
-            case cs.JAVA_VISIBILITY_PUBLIC:
-                return cs.JAVA_VISIBILITY_PUBLIC
-            case cs.JAVA_VISIBILITY_PROTECTED:
-                return cs.JAVA_VISIBILITY_PROTECTED
-            case cs.JAVA_VISIBILITY_PRIVATE:
-                return cs.JAVA_VISIBILITY_PRIVATE
-
-    return cs.JAVA_VISIBILITY_PACKAGE
-
-
 def build_qualified_name(
     node: ASTNode,
     include_classes: bool = True,
@@ -906,24 +846,6 @@ def build_qualified_name(
 def _declared_name(node: ASTNode) -> str | None:
     name_node = node.child_by_field_name(cs.TS_FIELD_NAME)
     return safe_decode_text(name_node) if name_node else None
-
-
-def extract_annotation_info(annotation_node: ASTNode) -> JavaAnnotationInfo:
-    if annotation_node.type != cs.TS_ANNOTATION:
-        return JavaAnnotationInfo(name=None, arguments=[])
-
-    name: str | None = None
-    if name_node := annotation_node.child_by_field_name(cs.TS_FIELD_NAME):
-        name = safe_decode_text(name_node)
-
-    arguments: list[str] = []
-    if args_node := annotation_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS):
-        for child in args_node.children:
-            if child.type not in cs.DELIMITER_TOKENS:
-                if arg_value := safe_decode_text(child):
-                    arguments.append(arg_value)
-
-    return JavaAnnotationInfo(name=name, arguments=arguments)
 
 
 def find_package_start_index(parts: list[str]) -> int | None:

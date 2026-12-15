@@ -281,17 +281,6 @@ def _resolve_free_text(
     return _Resolution(None, {}, [], None, reason)
 
 
-def resolve_target(
-    fetch_all: QueryFn,
-    project: str,
-    target: str,
-    search: Searcher | None,
-) -> tuple[str | None, dict[str, float]]:
-    """(qualified name, similarity by qualified name for free text)."""
-    res = _resolve_target_detail(fetch_all, project, target, search)
-    return res.qn, res.scores
-
-
 # --- candidates -----------------------------------------------------------------
 
 

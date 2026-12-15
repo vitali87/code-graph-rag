@@ -501,19 +501,10 @@ def lean_bindings_in_scope(
     return merged
 
 
-def lean_bound_type(bindings: Sequence[LeanBinding], position: int) -> str | None:
-    """The type the bound name used at `position` is of: the innermost of
-    `bindings` around it whose end the tree shows. None when it gave none,
-    or when another binding that could be nearer gives another."""
-    binding = lean_typed_binding(bindings, position)
-    return None if binding is None else binding.type_name
-
-
 def lean_typed_binding(
     bindings: Sequence[LeanBinding], position: int
 ) -> LeanBinding | None:
-    """The binding whose type the name used at `position` is of, as
-    `lean_bound_type` finds it, or None when there is no such type."""
+    """The innermost binding around `position` whose type is known, or None."""
     around = [
         binding for binding in bindings if binding.start <= position < binding.end
     ]

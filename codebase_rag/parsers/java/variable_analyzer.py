@@ -1472,13 +1472,6 @@ class JavaVariableAnalyzerMixin:
                 return root_node, parts[split:], module_candidate
         return None
 
-    def _find_field_type_in_class(
-        self, root_node: ASTNode, class_name: str, field_name: str, module_qn: str
-    ) -> str | None:
-        return self._find_field_type_in_nested_class(
-            root_node, [class_name], field_name, module_qn
-        )
-
     @staticmethod
     def _nested_class_body(root_node: ASTNode, class_path: list[str]) -> ASTNode | None:
         children = root_node.children

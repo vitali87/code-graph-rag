@@ -728,11 +728,6 @@ class CallResolver:
             return self._field_bindings.get((next(iter(classes)), field), set()), True
         return set(), False
 
-    def callable_field_targets(
-        self, field: str, recv_type: str | None = None
-    ) -> set[str]:
-        return self.callable_field_targets_with_provenance(field, recv_type)[0]
-
     def _resolve_class_qn_from_type(
         self, var_type: str, import_map: dict[str, str], module_qn: str
     ) -> str:
@@ -5440,20 +5435,6 @@ class CallResolver:
                 return True
         return False
 
-    def _has_separator(self, call_name: str) -> bool:
-        return (
-            cs.SEPARATOR_DOT in call_name
-            or cs.SEPARATOR_DOUBLE_COLON in call_name
-            or cs.CHAR_COLON in call_name
-        )
-
-    def _get_separator(self, call_name: str) -> str:
-        if cs.SEPARATOR_DOUBLE_COLON in call_name:
-            return cs.SEPARATOR_DOUBLE_COLON
-        if cs.CHAR_COLON in call_name:
-            return cs.CHAR_COLON
-        return cs.SEPARATOR_DOT
-
     def _try_resolve_wildcard_imports(
         self,
         call_name: str,
@@ -9417,28 +9398,6 @@ class CallResolver:
                         bfs_queue.append(grandparent_qn)
 
         return None
-
-    def _calculate_import_distance(
-        self, candidate_qn: str, caller_module_qn: str
-    ) -> int:
-        caller_parts = caller_module_qn.split(cs.SEPARATOR_DOT)
-        candidate_parts = candidate_qn.split(cs.SEPARATOR_DOT)
-
-        common_prefix = 0
-        for i in range(min(len(caller_parts), len(candidate_parts))):
-            if caller_parts[i] == candidate_parts[i]:
-                common_prefix += 1
-            else:
-                break
-
-        base_distance = max(len(caller_parts), len(candidate_parts)) - common_prefix
-
-        if candidate_qn.startswith(
-            cs.SEPARATOR_DOT.join(caller_parts[:-1]) + cs.SEPARATOR_DOT
-        ):
-            base_distance -= 1
-
-        return base_distance
 
     def _import_distance_fast(
         self,

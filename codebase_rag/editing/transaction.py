@@ -372,9 +372,6 @@ class EditTransaction:
             self._overlay[key] = staged
         return staged
 
-    def unstage(self, rel_path: str | Path) -> None:
-        self._overlay.pop(self._relative(rel_path), None)
-
     @property
     def staged(self) -> tuple[StagedFile, ...]:
         return tuple(self._overlay[k] for k in sorted(self._overlay))

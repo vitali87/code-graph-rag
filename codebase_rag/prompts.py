@@ -460,7 +460,6 @@ Provide only the Cypher query.
 
 
 # Backwards-compatible default (no project scope injected)
-CYPHER_SYSTEM_PROMPT = build_cypher_system_prompt()
 
 
 def build_cypher_repair_request(question: str, failed_query: str, error: str) -> str:
@@ -561,7 +560,6 @@ You are a Cypher query generator for the graph database described below. You ONL
 
 
 # Backwards-compatible default (no project scope injected)
-LOCAL_CYPHER_SYSTEM_PROMPT = build_local_cypher_system_prompt()
 
 
 OPTIMIZATION_PROMPT = """

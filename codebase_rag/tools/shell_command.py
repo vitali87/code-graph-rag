@@ -1483,15 +1483,6 @@ def _find_exec_entries(
     return entries
 
 
-def _find_exec_commands(cmd_parts: list[str]) -> list[list[str]] | None:
-    """Extract every `-exec`/`-execdir`/`-ok`/`-okdir` command block from `find`.
-
-    Returns `None` if an exec action is empty or lacks a valid terminator.
-    """
-    entries = _find_exec_entries(cmd_parts)
-    return None if entries is None else [block for _, block in entries]
-
-
 def _git_repo_location_target(block: list[str], idx: int) -> str:
     part = block[idx]
     if "=" in part and _flag_name(part) in cs.SHELL_GIT_REPO_LOCATION_FLAGS:

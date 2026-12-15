@@ -726,23 +726,6 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             self.function_registry, props, qualified_name, func_node
         )
 
-    def _is_static_method_in_class(self, method_node: ASTNode) -> bool:
-        if method_node.type == cs.TS_METHOD_DEFINITION:
-            parent = method_node.parent
-            if parent and parent.type == cs.TS_CLASS_BODY:
-                for child in method_node.children:
-                    if child.type == cs.TS_STATIC:
-                        return True
-        return False
-
-    def _is_method_in_class(self, method_node: ASTNode) -> bool:
-        current = method_node.parent
-        while current:
-            if current.type == cs.TS_CLASS_BODY:
-                return True
-            current = current.parent
-        return False
-
     def _is_export_inside_function(self, node: ASTNode) -> bool:
         return self._handler.is_export_inside_function(node)
 

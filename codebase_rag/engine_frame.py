@@ -1066,16 +1066,6 @@ def _difference(python: Sequence[str], frame: Sequence[str]) -> list[str]:
     return [] if python == frame else difference_in_order(python, frame)
 
 
-def frame_state_dir(cgr_home: Path, repo_path: Path) -> str | None:
-    """The state folder the frame names for the checkout under `cgr_home`,
-    or None when the extension is from before it or Python cannot name the
-    path."""
-    made = engine()
-    if made is None or not hasattr(made, cs.EG_RUST_STATE_DIR):
-        return None
-    return made.state_dir(cgr_home, repo_path)
-
-
 def frame_in_sync(inputs: StateInputs, discard_cache: bool) -> bool | None:
     """The frame's in-sync check, or None when the extension is from before
     it. Raises `ValueError` where Python raises on a pattern."""
@@ -1225,24 +1215,6 @@ def frame_changes(
     )
 
 
-def prepared_cache(
-    hashes: Mapping[str, str],
-    merge_base: Mapping[str, str] | None,
-    gone: str | None,
-) -> dict[str, str] | None:
-    """The cache a run publishes: a project run's hashes, or a single-file
-    run's merged over the previous cache, its gone target left out, and
-    nothing when there was no usable cache to merge into."""
-    if merge_base is None:
-        return dict(hashes)
-    if not merge_base:
-        return None
-    merged = {**merge_base, **hashes}
-    if gone is not None:
-        merged.pop(gone, None)
-    return merged
-
-
 def cache_text(hashes: Mapping[str, str] | None) -> str | None:
     """The hash cache as `_publish_hash_cache` writes it, None for none."""
     if hashes is None:
@@ -1298,12 +1270,6 @@ def change_lines(changes: FileChanges) -> list[str]:
     if changes.merge_base is not None:
         lines.append(cs.FRAME_KEPT_MTIME_LINE.format(mtime=repr(changes.stamp)))
     return lines
-
-
-def changes_difference(python: FileChanges, frame: FileChanges) -> list[str]:
-    """How the frame's change detection differs from Python's, in order:
-    `-` for a line only Python's holds, `+` for one only the frame's does."""
-    return _difference(change_lines(python), change_lines(frame))
 
 
 def require_changes(

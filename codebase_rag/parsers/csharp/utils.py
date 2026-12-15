@@ -1436,14 +1436,6 @@ def _holds(start: int, end: int, site: Node) -> bool:
     return start <= site.start_byte and site.end_byte <= end
 
 
-def _member_binds(member: Node, name: str, site: Node) -> bool:
-    """Whether a binder of `name` in `member` is in scope at `site`."""
-    return any(
-        _holds(binder.start, binder.end, site)
-        for binder in _member_binders(member).get(name, ())
-    )
-
-
 def _member_binder(member: Node, name: str, site: Node) -> Node | None:
     """The binder of `name` in `member` in scope at `site`, the one whose
     scope is nearest it."""
