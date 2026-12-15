@@ -49,7 +49,8 @@ class FakeGraph:
         raise AssertionError(f"unexpected query: {query[:60]}")
 
 
-def test_endpoints_carry_their_handler_and_caller_count() -> None:
+def test_endpoint_queries_cypher_scoping_and_schema_docs() -> None:
+    # endpoints()
     graph = FakeGraph()
     graph.rows[cq.CYPHER_GRAPH_ENDPOINTS] = [
         {
@@ -76,8 +77,7 @@ def test_endpoints_carry_their_handler_and_caller_count() -> None:
     ]
     assert graph.calls[0][1] == {cs.KEY_PROJECT_PREFIX: f"{P}."}
 
-
-def test_endpoint_callers_join_the_resolved_and_the_direct_rows() -> None:
+    # endpoint_callers() joins resolved and direct rows
     graph = FakeGraph()
     graph.rows[cq.CYPHER_GRAPH_EXPOSED_ENDPOINTS] = [
         {"endpoint": ENDPOINT, "handler": HANDLER}
@@ -104,22 +104,19 @@ def test_endpoint_callers_join_the_resolved_and_the_direct_rows() -> None:
             "handler": HANDLER,
         }
     ]
-    rows = graph_query.endpoint_callers(graph.fetch_all, P, ENDPOINT)
-    assert [r["qualified_name"] for r in rows] == [
+    caller_rows = graph_query.endpoint_callers(graph.fetch_all, P, ENDPOINT)
+    assert [r["qualified_name"] for r in caller_rows] == [
         "billing.rpc.Client.get_user",
         CALLER,
     ]
-    assert rows[1]["url"] == "http://users:8000/users/42"
-    # The target is passed as `$qn`, matched against handler OR identity; the
-    # exposed endpoints and the project list (the owner check) take no target.
+    assert caller_rows[1]["url"] == "http://users:8000/users/42"
     assert all(
         params[cs.KEY_QN] == ENDPOINT
         for query, params in graph.calls
         if query not in (cq.CYPHER_GRAPH_EXPOSED_ENDPOINTS, cq.CYPHER_LIST_PROJECTS)
     )
 
-
-def test_remote_dependencies_keep_unresolved_rows() -> None:
+    # remote_dependencies() keeps unresolved rows
     graph = FakeGraph()
     graph.rows[cq.CYPHER_GRAPH_REMOTE_DEPENDENCIES] = [
         {
@@ -143,14 +140,13 @@ def test_remote_dependencies_keep_unresolved_rows() -> None:
             "handler_project": None,
         },
     ]
-    rows = graph_query.remote_dependencies(graph.fetch_all, "orders")
-    assert [(r["url"], r["handler"], r["handler_project"]) for r in rows] == [
+    dep_rows = graph_query.remote_dependencies(graph.fetch_all, "orders")
+    assert [(r["url"], r["handler"], r["handler_project"]) for r in dep_rows] == [
         ("http://users:8000/users/42", HANDLER, P),
         ("http://unknown/health", None, None),
     ]
 
-
-def test_the_reads_are_scoped_by_the_handler_and_count_with_a_count() -> None:
+    # Cypher query scoping invariants
     for query in (
         cq.CYPHER_GRAPH_ENDPOINTS,
         cq.CYPHER_GRAPH_ENDPOINT_CALLERS,
@@ -169,9 +165,33 @@ def test_the_reads_are_scoped_by_the_handler_and_count_with_a_count() -> None:
     )
     assert "e.project AS handler_project" in cq.CYPHER_GRAPH_REMOTE_DEPENDENCIES
 
+    # Resource kinds and cross-service edges stay documented in graph-schema.md
+    from codebase_rag.parsers.io_access.constants import ResourceKind
 
-def test_the_three_tools_are_advertised_and_read_the_graph(tmp_path: Path) -> None:
+    doc = (
+        Path(__file__).resolve().parents[2] / "docs/architecture/graph-schema.md"
+    ).read_text()
+    table = doc[
+        doc.index("## Resource Kinds") : doc.index("## I/O and Data-Flow Edges")
+    ]
+    documented = {
+        line.split("|")[1].strip()
+        for line in table.splitlines()
+        if line.startswith("| ")
+    }
+    documented.discard("Kind")
+    assert documented == {kind.value for kind in ResourceKind}
+    for rel in (
+        cs.RelationshipType.EXPOSES.value,
+        cs.RelationshipType.RESOLVES_TO.value,
+    ):
+        assert rel in table
+
+
+@pytest.mark.anyio
+async def test_mcp_endpoint_tools_schemas_and_project_guard(tmp_path: Path) -> None:
     ingestor = MagicMock()
+    ingestor.list_projects.return_value = [P]
     with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
         registry = MCPToolsRegistry(
             project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
@@ -189,15 +209,6 @@ def test_the_three_tools_are_advertised_and_read_the_graph(tmp_path: Path) -> No
         cs.MCPParamName.TARGET
     ]
 
-
-@pytest.mark.anyio
-async def test_endpoint_callers_goes_through_the_project_guard(tmp_path: Path) -> None:
-    ingestor = MagicMock()
-    ingestor.list_projects.return_value = [P]
-    with patch("codebase_rag.mcp.tools.load_parsers", return_value=({}, {})):
-        registry = MCPToolsRegistry(
-            project_root=str(tmp_path), ingestor=ingestor, cypher_gen=MagicMock()
-        )
     refused = await registry.endpoint_callers(ENDPOINT, project="nope")
     assert "Unknown project" in refused["error"]
 
@@ -217,57 +228,6 @@ def _handler(qn: str) -> tuple[tuple[str, str], PropertyDict]:
             cs.KEY_DECORATORS: ["@app.get('/users/{id}')"],
         },
     )
-
-
-def test_a_route_handler_nobody_calls_is_dead_only_with_endpoint_roots_off() -> None:
-    nodes = dict([_handler(HANDLER), _handler(f"{P}.api.create_user")])
-    links = {HANDLER: 0, f"{P}.api.create_user": 1}
-    on = default_dead_code_config(include_tests=True, include_classes=False)
-    assert dead_code_from_graph(nodes, [], f"{P}.", on, links) == set()
-    off = on._replace(endpoint_roots=False)
-    assert dead_code_from_graph(nodes, [], f"{P}.", off, links) == {HANDLER}
-    # Without the links (the collector did not fetch them) nothing changes:
-    # the switch cannot report a handler dead on missing evidence.
-    assert dead_code_from_graph(nodes, [], f"{P}.", off, None) == set()
-
-
-def test_a_handler_with_a_second_root_decorator_stays_a_root_with_endpoint_roots_off() -> (
-    None
-):
-    """A route handler that is also a CLI command: the route alone no longer
-    roots it, the command still does, whatever the endpoint's callers (bot
-    review on PR #1975). The route-only twin with the same links is dead, and
-    so is one whose second decorator is no root (`@log_calls`); a dispatch
-    registrar (`@task`) is the route of its own endpoint, not a second root
-    (local review)."""
-    (_key, props) = _handler(HANDLER)
-    props[cs.KEY_DECORATORS] = ["@app.get('/users/{id}')", "@app.command()"]
-    twin = _handler(f"{P}.api.other")
-    logged = _handler(f"{P}.api.logged")
-    logged[1][cs.KEY_DECORATORS] = ["@app.get('/users/{id}')", "@log_calls"]
-    task = _handler(f"{P}.jobs.nightly")
-    task[1][cs.KEY_DECORATORS] = ["@task"]
-    nodes = {(_FUNCTION, HANDLER): props, twin[0]: twin[1], logged[0]: logged[1]}
-    nodes[task[0]] = task[1]
-    off = default_dead_code_config(include_tests=True, include_classes=False)._replace(
-        endpoint_roots=False
-    )
-    links = {qn: 0 for _label, qn in nodes}
-    assert dead_code_from_graph(nodes, [], f"{P}.", off, links) == {
-        f"{P}.api.other",
-        f"{P}.api.logged",
-        f"{P}.jobs.nightly",
-    }
-
-
-def test_a_decorated_non_handler_stays_a_root_with_endpoint_roots_off() -> None:
-    (_key, props) = _handler(f"{P}.cli.main")
-    props[cs.KEY_DECORATORS] = ["@app.command()"]
-    nodes = {(_FUNCTION, f"{P}.cli.main"): props}
-    off = default_dead_code_config(include_tests=True, include_classes=False)._replace(
-        endpoint_roots=False
-    )
-    assert dead_code_from_graph(nodes, [], f"{P}.", off, {}) == set()
 
 
 class _Ingestor:
@@ -296,51 +256,61 @@ class _Ingestor:
         raise AssertionError(query[:60])
 
 
-def test_the_collector_fetches_the_links_only_when_asked() -> None:
-    config = default_dead_code_config(include_tests=True, include_classes=False)
+def test_dead_code_endpoint_roots_collector_and_cli_config() -> None:
+    from codebase_rag.cli import _dead_code_config
+
+    # Route handler dead only when endpoint_roots=False and links evidence exists.
+    nodes = dict([_handler(HANDLER), _handler(f"{P}.api.create_user")])
+    links = {HANDLER: 0, f"{P}.api.create_user": 1}
+    on = default_dead_code_config(include_tests=True, include_classes=False)
+    off = on._replace(endpoint_roots=False)
+    assert dead_code_from_graph(nodes, [], f"{P}.", on, links) == set()
+    assert dead_code_from_graph(nodes, [], f"{P}.", off, links) == {HANDLER}
+    assert dead_code_from_graph(nodes, [], f"{P}.", off, None) == set()
+
+    # Second root decorator keeps handler live; non-root or dispatch registrar does not.
+    (_key, props) = _handler(HANDLER)
+    props[cs.KEY_DECORATORS] = ["@app.get('/users/{id}')", "@app.command()"]
+    twin = _handler(f"{P}.api.other")
+    logged = _handler(f"{P}.api.logged")
+    logged[1][cs.KEY_DECORATORS] = ["@app.get('/users/{id}')", "@log_calls"]
+    task = _handler(f"{P}.jobs.nightly")
+    task[1][cs.KEY_DECORATORS] = ["@task"]
+    mixed = {
+        (_FUNCTION, HANDLER): props,
+        twin[0]: twin[1],
+        logged[0]: logged[1],
+        task[0]: task[1],
+    }
+    assert dead_code_from_graph(
+        mixed, [], f"{P}.", off, {qn: 0 for _label, qn in mixed}
+    ) == {f"{P}.api.other", f"{P}.api.logged", f"{P}.jobs.nightly"}
+
+    # Decorated non-handler stays a root.
+    (_key, cli_props) = _handler(f"{P}.cli.main")
+    cli_props[cs.KEY_DECORATORS] = ["@app.command()"]
+    assert (
+        dead_code_from_graph(
+            {(_FUNCTION, f"{P}.cli.main"): cli_props}, [], f"{P}.", off, {}
+        )
+        == set()
+    )
+
+    # Collector queries links only when asked, and sums callers across multiple endpoints.
     store = _Ingestor([{"handler": HANDLER, "endpoint": ENDPOINT, "callers": 0}])
-    assert collect_dead_code(store, P, config) == []  # type: ignore[arg-type]
+    assert collect_dead_code(store, P, on) == []  # type: ignore[arg-type]
     assert cq.CYPHER_DEAD_CODE_ENDPOINT_LINKS not in store.queries
-    rows = collect_dead_code(store, P, config._replace(endpoint_roots=False))  # type: ignore[arg-type]
+    rows = collect_dead_code(store, P, off)  # type: ignore[arg-type]
     assert [r["qualified_name"] for r in rows] == [HANDLER]
     assert cq.CYPHER_DEAD_CODE_ENDPOINT_LINKS in store.queries
-    # Two endpoints on one handler add up: one caller anywhere keeps it live.
-    store = _Ingestor(
+    multi_store = _Ingestor(
         [
             {"handler": HANDLER, "endpoint": ENDPOINT, "callers": 0},
             {"handler": HANDLER, "endpoint": "HEAD /users/{id}", "callers": 1},
         ]
     )
-    assert collect_dead_code(store, P, config._replace(endpoint_roots=False)) == []  # type: ignore[arg-type]
+    assert collect_dead_code(multi_store, P, off) == []  # type: ignore[arg-type]
 
-
-def test_the_cli_config_carries_the_switch() -> None:
-    from codebase_rag.cli import _dead_code_config
-
+    # CLI helper carries endpoint_roots switch.
     assert _dead_code_config(True, False, [], []).endpoint_roots is True
     assert _dead_code_config(True, False, [], [], None, False).endpoint_roots is False
-
-
-def test_every_resource_kind_is_documented() -> None:
-    """The kinds and the two cross-service edges were undocumented (issue
-    #1603); the enum and the doc table cannot drift again."""
-    from codebase_rag.parsers.io_access.constants import ResourceKind
-
-    doc = (
-        Path(__file__).resolve().parents[2] / "docs/architecture/graph-schema.md"
-    ).read_text()
-    table = doc[
-        doc.index("## Resource Kinds") : doc.index("## I/O and Data-Flow Edges")
-    ]
-    documented = {
-        line.split("|")[1].strip()
-        for line in table.splitlines()
-        if line.startswith("| ")
-    }
-    documented.discard("Kind")
-    assert documented == {kind.value for kind in ResourceKind}
-    for rel in (
-        cs.RelationshipType.EXPOSES.value,
-        cs.RelationshipType.RESOLVES_TO.value,
-    ):
-        assert rel in table

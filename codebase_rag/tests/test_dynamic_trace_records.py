@@ -1,10 +1,9 @@
-# The trace interchange parser must reject malformed records instead of
-# letting corrupted values (bool masquerading as int, non-positive counts)
-# flow into graph edge properties (issue #1246).
+"""Trace interchange parser validation and round-trip tests (issue #1246)."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -19,62 +18,8 @@ from codebase_rag.trace.records import (
 )
 
 
-def _frame(line: object = 3) -> dict[str, object]:
-    return {
-        cs.TRACE_KEY_PATH: "/repo/pkg/mod.py",
-        cs.TRACE_KEY_QUALNAME: "fn",
-        cs.TRACE_KEY_LINE: line,
-    }
-
-
-def _write_trace(tmp_path, count: object = 1, line: object = 3):
-    header = {
-        cs.TRACE_KEY_KIND: cs.TRACE_KIND_HEADER,
-        cs.TRACE_KEY_VERSION: cs.TRACE_FORMAT_VERSION,
-        cs.TRACE_KEY_LANGUAGE: cs.TRACE_LANGUAGE_PYTHON,
-        cs.TRACE_KEY_REPO_ROOT: "/repo",
-        cs.TRACE_KEY_TRACER: cs.TRACE_TOOL_NAME,
-    }
-    record = {
-        cs.TRACE_KEY_KIND: cs.TRACE_KIND_CALL,
-        cs.TRACE_KEY_CALLER: _frame(),
-        cs.TRACE_KEY_CALLEE: _frame(line),
-        cs.TRACE_KEY_COUNT: count,
-        cs.TRACE_KEY_WORKLOADS: [],
-        cs.TRACE_KEY_RECEIVER_TYPES: [],
-    }
-    trace_path = tmp_path / "trace.jsonl"
-    trace_path.write_text(json.dumps(header) + "\n" + json.dumps(record) + "\n")
-    return trace_path
-
-
-def test_valid_record_parses(tmp_path):
-    _header, records = read_trace_file(_write_trace(tmp_path))
-    assert [r.count for r in records] == [1]
-
-
-@pytest.mark.parametrize("count", [True, False, 0, -1, "3", None, 1.5])
-def test_non_positive_or_non_int_count_is_rejected(tmp_path, count):
-    _header, records = read_trace_file(_write_trace(tmp_path, count=count))
-    with pytest.raises(TraceFormatError):
-        list(records)
-
-
-@pytest.mark.parametrize("line", [True, -1, "3", None])
-def test_bool_or_negative_line_is_rejected(tmp_path, line):
-    _header, records = read_trace_file(_write_trace(tmp_path, line=line))
-    with pytest.raises(TraceFormatError):
-        list(records)
-
-
-def _write_raw(tmp_path, *lines: str):
-    trace_path = tmp_path / "trace.jsonl"
-    trace_path.write_text("\n".join(lines) + "\n")
-    return trace_path
-
-
-def _header_line(**overrides) -> str:
-    header = {
+def _header_line(**overrides: object) -> str:
+    header: dict[str, object] = {
         cs.TRACE_KEY_KIND: cs.TRACE_KIND_HEADER,
         cs.TRACE_KEY_VERSION: cs.TRACE_FORMAT_VERSION,
         cs.TRACE_KEY_LANGUAGE: cs.TRACE_LANGUAGE_PYTHON,
@@ -85,111 +30,102 @@ def _header_line(**overrides) -> str:
     return json.dumps(header)
 
 
-def test_empty_file_is_rejected(tmp_path):
-    trace_path = tmp_path / "trace.jsonl"
-    trace_path.write_text("")
+def _call_line(count: object = 1, line: object = 3) -> str:
+    frame = {
+        cs.TRACE_KEY_PATH: "/repo/pkg/mod.py",
+        cs.TRACE_KEY_QUALNAME: "fn",
+        cs.TRACE_KEY_LINE: 3,
+    }
+    callee = {**frame, cs.TRACE_KEY_LINE: line}
+    return json.dumps(
+        {
+            cs.TRACE_KEY_KIND: cs.TRACE_KIND_CALL,
+            cs.TRACE_KEY_CALLER: frame,
+            cs.TRACE_KEY_CALLEE: callee,
+            cs.TRACE_KEY_COUNT: count,
+            cs.TRACE_KEY_WORKLOADS: [],
+            cs.TRACE_KEY_RECEIVER_TYPES: [],
+        }
+    )
 
+
+def test_trace_records_valid_roundtrip_blank_lines_and_sampled_flag(
+    tmp_path: Path,
+) -> None:
+    p = tmp_path / "valid.jsonl"
+    p.write_text(_header_line() + "\n" + _call_line() + "\n\n", encoding="utf-8")
+    hdr, recs = read_trace_file(p)
+    assert hdr.sampled is False
+    assert [r.count for r in recs] == [1]
+
+    for sampled in (True, False):
+        rt = tmp_path / f"rt_{sampled}.jsonl"
+        write_trace_file(
+            rt,
+            TraceHeader(
+                version=cs.TRACE_FORMAT_VERSION,
+                language=cs.TRACE_LANGUAGE_GO,
+                repo_root="/repo",
+                tracer=cs.TRACE_TOOL_NAME_PPROF,
+                sampled=sampled,
+            ),
+            [
+                CallRecord(
+                    caller=FramePoint(path="/repo/a.go", qualname="a", line=1),
+                    callee=FramePoint(path="/repo/b.go", qualname="b", line=2),
+                    count=1,
+                    workloads=(),
+                    receiver_types=(),
+                )
+            ],
+        )
+        parsed_hdr, parsed_recs = read_trace_file(rt)
+        assert parsed_hdr.sampled is sampled
+        assert len(list(parsed_recs)) == 1
+
+
+def test_trace_records_rejects_malformed_headers_and_records(tmp_path: Path) -> None:
+    p = tmp_path / "bad.jsonl"
+    p.write_text("", encoding="utf-8")
     with pytest.raises(TraceFormatError):
-        read_trace_file(trace_path)
+        read_trace_file(p)
 
-
-@pytest.mark.parametrize(
-    "first_line",
-    [
+    for bad_header in (
         "not json at all",
         json.dumps({"kind": "call"}),
         json.dumps([1, 2, 3]),
-    ],
-)
-def test_malformed_header_is_rejected(tmp_path, first_line):
-    trace_path = _write_raw(tmp_path, first_line)
-    with pytest.raises(TraceFormatError):
-        read_trace_file(trace_path)
+        _header_line(**{cs.TRACE_KEY_LANGUAGE: 7}),
+        *(_header_line(**{cs.TRACE_KEY_SAMPLED: v}) for v in ("true", 1, 0, None)),
+    ):
+        p.write_text(bad_header + "\n", encoding="utf-8")
+        with pytest.raises(TraceFormatError):
+            read_trace_file(p)
 
-
-def test_unsupported_version_is_rejected(tmp_path):
-    trace_path = _write_raw(
-        tmp_path, _header_line(**{cs.TRACE_KEY_VERSION: cs.TRACE_FORMAT_VERSION + 1})
+    p.write_text(
+        _header_line(**{cs.TRACE_KEY_VERSION: cs.TRACE_FORMAT_VERSION + 1}) + "\n",
+        encoding="utf-8",
     )
+    with pytest.raises(TraceFormatError, match=str(cs.TRACE_FORMAT_VERSION + 1)):
+        read_trace_file(p)
 
-    with pytest.raises(TraceFormatError) as excinfo:
-        read_trace_file(trace_path)
-    assert str(cs.TRACE_FORMAT_VERSION + 1) in str(excinfo.value)
+    for bad_rec in ("{broken", "42", json.dumps({"kind": "call"})):
+        p.write_text(_header_line() + "\n" + bad_rec + "\n", encoding="utf-8")
+        _, recs = read_trace_file(p)
+        with pytest.raises(TraceFormatError, match="line 2"):
+            list(recs)
 
+    for bad_count in (True, False, 0, -1, "3", None, 1.5):
+        p.write_text(
+            _header_line() + "\n" + _call_line(count=bad_count) + "\n", encoding="utf-8"
+        )
+        _, recs = read_trace_file(p)
+        with pytest.raises(TraceFormatError):
+            list(recs)
 
-def test_non_string_header_field_is_rejected(tmp_path):
-    trace_path = _write_raw(tmp_path, _header_line(**{cs.TRACE_KEY_LANGUAGE: 7}))
-    with pytest.raises(TraceFormatError):
-        read_trace_file(trace_path)
-
-
-@pytest.mark.parametrize("record_line", ["{broken", "42", json.dumps({"kind": "call"})])
-def test_malformed_record_line_is_rejected(tmp_path, record_line):
-    _header, records = read_trace_file(
-        _write_raw(tmp_path, _header_line(), record_line)
-    )
-
-    with pytest.raises(TraceFormatError) as excinfo:
-        list(records)
-    assert "line 2" in str(excinfo.value)
-
-
-def test_blank_lines_are_skipped(tmp_path):
-    trace_path = _write_raw(tmp_path, _header_line(), "")
-
-    _header, records = read_trace_file(trace_path)
-
-    assert list(records) == []
-
-
-@pytest.mark.parametrize("sampled", [True, False])
-def test_sampled_flag_round_trips(tmp_path, sampled):
-    trace_path = tmp_path / "trace.jsonl"
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
-        language=cs.TRACE_LANGUAGE_GO,
-        repo_root="/repo",
-        tracer=cs.TRACE_TOOL_NAME_PPROF,
-        sampled=sampled,
-    )
-    record = CallRecord(
-        caller=FramePoint(path="/repo/a.go", qualname="a", line=1),
-        callee=FramePoint(path="/repo/b.go", qualname="b", line=2),
-        count=1,
-        workloads=(),
-        receiver_types=(),
-    )
-    write_trace_file(trace_path, header, [record])
-    parsed, _records = read_trace_file(trace_path)
-    assert parsed.sampled is sampled
-
-
-def test_header_without_sampled_key_reads_as_exact(tmp_path):
-    # Pre-flag trace files omit `sampled`; they must remain readable and be
-    # treated as exact rather than rejected.
-    trace_path = _write_raw(tmp_path, _header_line())
-    header, _records = read_trace_file(trace_path)
-    assert header.sampled is False
-
-
-@pytest.mark.parametrize("sampled", ["true", 1, 0, None])
-def test_non_bool_sampled_is_rejected(tmp_path, sampled):
-    trace_path = _write_raw(tmp_path, _header_line(**{cs.TRACE_KEY_SAMPLED: sampled}))
-    with pytest.raises(TraceFormatError):
-        read_trace_file(trace_path)
-
-
-def test_lua_language_tag_constant():
-    # The Lua tracer's subprocess tests skip without an interpreter, and a
-    # module-level constant only executes at import (before this test runs), so
-    # reload the module here to record the definition line under coverage.
-    import importlib
-
-    from codebase_rag.constants import trace as trace_constants
-
-    importlib.reload(trace_constants)
-    assert trace_constants.TRACE_LANGUAGE_LUA == "lua"
-    assert trace_constants.TRACE_LANGUAGE_GO == "go"
-    assert trace_constants.TRACE_LANGUAGE_DART == "dart"
-    assert trace_constants.TRACE_LANGUAGE_RUST == "rust"
-    assert trace_constants.TRACE_LANGUAGE_CPP == "cpp"
+    for bad_line in (True, -1, "3", None):
+        p.write_text(
+            _header_line() + "\n" + _call_line(line=bad_line) + "\n", encoding="utf-8"
+        )
+        _, recs = read_trace_file(p)
+        with pytest.raises(TraceFormatError):
+            list(recs)

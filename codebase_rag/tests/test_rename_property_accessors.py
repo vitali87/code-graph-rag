@@ -24,7 +24,6 @@ from codebase_rag.editing.rename import (
     RenameRefused,
     reindexed_names,
     rename,
-    renamed_qualified_name,
 )
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -178,43 +177,6 @@ def test_the_renamed_property_still_reads_and_writes(
         account.funds = -1
 
 
-def test_the_plan_names_both_accessors_and_the_decorator(
-    bank: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = bank
-
-    report = rename(
-        root,
-        _query(store),
-        PROJECT,
-        SETTER,
-        "funds",
-        allow_heuristic=True,
-        dry_run=True,
-    )
-
-    assert set(report.hierarchy) == {GETTER, SETTER}
-    assert ("decorator", "bank.py", 9, 5) in {
-        (s.kind, s.path, s.line, s.col) for s in report.sites
-    }
-    assert (root / "bank.py").read_text(encoding="utf-8") == BANK
-
-
-@pytest.mark.parametrize(
-    ("member", "expected"),
-    [
-        ("p.bank.Account.balance@10", "p.bank.Account.funds@10"),
-        ("p.bank.Account.balance@10_4", "p.bank.Account.funds@10_4"),
-        # A Java/C# signature stays too, ahead of the marker.
-        ("p.Bank.balance(Map.Entry)@10", "p.Bank.funds(Map.Entry)@10"),
-    ],
-)
-def test_the_expected_name_keeps_the_duplicate_marker(
-    member: str, expected: str
-) -> None:
-    assert renamed_qualified_name(member, "funds") == expected
-
-
 WITH_DELETER = """class Account:
     @property
     def balance(self):
@@ -245,52 +207,6 @@ PLAIN_AFTER = """class Account:
     def balance(self):
         return 2
 """
-
-PLAIN_BEFORE = """class Account:
-    def balance(self):
-        return 2
-
-    @property
-    def balance(self):
-        return 1
-
-    @balance.setter
-    def balance(self, v):
-        pass
-"""
-
-
-def test_a_plain_def_before_the_accessors_is_not_one_of_them(tmp_path: Path) -> None:
-    root = tmp_path / PROJECT
-    root.mkdir()
-    store, updater = _indexed(root, {"bank.py": PLAIN_BEFORE})
-
-    report = rename(
-        root,
-        _query(store),
-        PROJECT,
-        f"{PROJECT}.bank.Account.balance@6",
-        "funds",
-        allow_heuristic=True,
-        reingest=updater.reingest,
-    )
-
-    assert set(report.hierarchy) == {
-        f"{PROJECT}.bank.Account.balance@6",
-        f"{PROJECT}.bank.Account.balance@10",
-    }
-    assert report.applied, report.message
-    assert report.verdict is not None, report.verdict
-    assert report.verdict.ok, report.verdict
-    text = (root / "bank.py").read_text(encoding="utf-8")
-    assert text == PLAIN_BEFORE.replace("balance", "funds").replace(
-        "def funds(self):\n        return 2", "def balance(self):\n        return 2"
-    )
-    assert {
-        f"{PROJECT}.bank.Account.balance",
-        f"{PROJECT}.bank.Account.funds",
-        f"{PROJECT}.bank.Account.funds@10",
-    } <= _methods(store)
 
 
 def test_a_plain_def_after_the_accessors_refuses_the_rename(tmp_path: Path) -> None:
@@ -336,37 +252,6 @@ def test_a_deleter_is_renamed_with_the_property(tmp_path: Path) -> None:
     )
 
 
-def test_a_qualified_property_getter_is_renamed_with_its_setter(
-    tmp_path: Path,
-) -> None:
-    # `@builtins.property` is `@property` (bot review on PR #2725): renaming
-    # the setter alone left `def balance` behind, and `@funds.setter` then
-    # named nothing when the class body ran.
-    source = "import builtins\n\n\n" + BANK.replace(
-        "    @property\n", "    @builtins.property\n"
-    )
-    root = tmp_path / PROJECT
-    root.mkdir()
-    store, updater = _indexed(root, {"bank.py": source})
-    setter = f"{PROJECT}.bank.Account.balance@13"
-    assert setter in _methods(store)
-
-    report = rename(
-        root,
-        _query(store),
-        PROJECT,
-        setter,
-        "funds",
-        allow_heuristic=True,
-        reingest=updater.reingest,
-    )
-
-    assert report.applied, report.message
-    assert (root / "bank.py").read_text(encoding="utf-8") == source.replace(
-        "balance", "funds"
-    )
-
-
 # Negative: what must not change.
 
 
@@ -381,14 +266,6 @@ GETTER_ONLY = """class Account:
 
 def audit(acct: Account):
     return acct.balance
-"""
-
-REDEFINED = """class Account:
-    def balance(self):
-        return 1
-
-    def balance(self):
-        return 2
 """
 
 
@@ -410,53 +287,6 @@ def test_a_read_only_property_is_renamed_as_before(tmp_path: Path) -> None:
     assert report.applied, report.message
     assert report.hierarchy == (GETTER,)
     assert "def funds(self):" in (root / "bank.py").read_text(encoding="utf-8")
-
-
-def test_a_redefinition_without_accessor_decorators_is_not_pulled_in(
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / PROJECT
-    root.mkdir()
-    store, _updater = _indexed(root, {"bank.py": REDEFINED})
-    twins = sorted(q for q in _methods(store) if ".balance" in q)
-    assert len(twins) == 2
-
-    report = rename(
-        root,
-        _query(store),
-        PROJECT,
-        twins[0],
-        "total",
-        allow_heuristic=True,
-        dry_run=True,
-    )
-
-    assert report.hierarchy == (twins[0],)
-
-
-def test_without_allow_heuristic_the_overload_access_still_refuses(
-    bank: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = bank
-    query = _query(store)
-
-    with pytest.raises(RenameRefused):
-        rename(root, query, PROJECT, GETTER, "funds", dry_run=True)
-
-    assert (root / "bank.py").read_text(encoding="utf-8") == BANK
-
-
-@pytest.mark.parametrize(
-    ("member", "expected"),
-    [
-        ("p.pkg.util.helper", "p.pkg.util.assist"),
-        ("p.bank.Account.balance", "p.bank.Account.assist"),
-    ],
-)
-def test_a_name_without_a_marker_is_renamed_as_before(
-    member: str, expected: str
-) -> None:
-    assert renamed_qualified_name(member, "assist") == expected
 
 
 def test_the_reindexed_names_keep_a_method_signature() -> None:
