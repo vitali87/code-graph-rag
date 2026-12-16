@@ -18,7 +18,7 @@ from .. import constants as cs
 from ..utils.json_io import loads_json
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Mapping
 
 
 class TraceFormatError(ValueError):
@@ -62,7 +62,7 @@ def _frame_to_json(point: FramePoint) -> dict[str, str | int]:
     }
 
 
-def _frame_from_json(raw: dict[str, object]) -> FramePoint:
+def _frame_from_json(raw: Mapping[str, object]) -> FramePoint:
     path = raw.get(cs.TRACE_KEY_PATH)
     qualname = raw.get(cs.TRACE_KEY_QUALNAME)
     line = raw.get(cs.TRACE_KEY_LINE)
@@ -110,7 +110,11 @@ def _parse_header(trace_path: Path, line: str) -> TraceHeader:
     if not isinstance(raw, dict) or raw.get(cs.TRACE_KEY_KIND) != cs.TRACE_KIND_HEADER:
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path))
     version = raw.get(cs.TRACE_KEY_VERSION)
-    if version != cs.TRACE_FORMAT_VERSION:
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != cs.TRACE_FORMAT_VERSION
+    ):
         raise TraceFormatError(
             cs.TRACE_ERR_VERSION.format(
                 path=trace_path,

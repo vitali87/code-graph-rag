@@ -11,11 +11,14 @@ the README. The release workflow prepends feature entries via
 (dropping non-feature themes), and moves the marker below the block it
 inserted; hand edits remain welcome between releases and render too.
 
+- **Symbol Management**: **Graph-Native Symbol CRUD:**  Users can now add, replace, and delete symbols within the code graph.
+- **Container Handling**: **Workspace Project Scoping:**  Improved handling of container traceback repositories and workspace project scoping in read-only file tools.
+- **Rust Engine Integration**: **Go Language Support:**  Significant progress in integrating the Go language into the Rust engine, including type checking, definition extraction, and interface linking.
+<!-- latest-release-end -->
 - **Code Editor Enhancements**: The code editor now includes support for TypeScript, TSX, Go, and Rust dialects for change signatures, along with improvements to handling rename operations, project recording on edits, and resolving various code constructs.
 - **MCP Improvements**: The code analysis tool (MCP) has gained new features such as file lifecycle management, transactional undo, and enhanced scoping of graph statistics.
 - **Security Hardening**: Several security measures have been implemented, including hardening edit history paths, restricting tool access in CI workflows, and tightening authentication scopes.
 - **Delta Improvements**: The delta processing component now reports newly introduced unresolved references and uses more efficient lookup methods.
-<!-- latest-release-end -->
 - **Handoff Enhancements**: Go index sections, engine comparison, and a preview flag have been added to the handoff feature. Imports are now listed after incremental runs on a new updater, and deleted module imports are dropped from reused updaters.
 - **Go Type Checker Fixes**: Several fixes address issues with the Go type checker, including handling bad input as failed runs, ensuring bare calls name the package function, and managing GOFLAGS -modfile in various scenarios.
 - **Lean 4 Support**: Lean 4 is now officially supported.
