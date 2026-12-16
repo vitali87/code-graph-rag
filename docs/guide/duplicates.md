@@ -565,7 +565,7 @@ graphs indexed before this existed fall back to plain text until re-indexed.
 | `--min-size` | Minimum structural size (skeleton nodes) for a function to be considered. Default `15`. |
 | `--exclude` | Glob matched against a symbol's whole repo-relative file path to exclude it from the report; quote it. Repeatable. |
 | `--format` | Output format: `table` (default) or `json`. |
-| `--output`, `-o` | Write the report to this file instead of stdout. |
+| `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with code 1 when any duplicate is found (useful in CI). |
 | `--open` | Open group N's first two members side by side in your editor. |
 
