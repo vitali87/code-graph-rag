@@ -36,6 +36,9 @@ def test_unit_runner_override_applies_only_to_ubuntu() -> None:
     ]
     assert overrides == [{"os": HOSTED, "runner": jobs["lint"]["runs-on"]}]
     assert unit["runs-on"] == "${{ matrix.runner || matrix.os }}"
+    assert unit["timeout-minutes"] == (
+        "${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}"
+    )
 
 
 def test_semantic_jobs_avoid_archiving_large_wheels_on_disposable_workers() -> None:

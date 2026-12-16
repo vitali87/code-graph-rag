@@ -178,8 +178,9 @@ jobs:
     # the cap stays to bound a hang. Windows and macOS run it in quarters:
     # shard 2/3 reached 40-45 min against the cap on Windows and macOS with
     # coverage, cancelling healthy pull requests right as pytest finished.
-    # Ubuntu's halves take about 20-35 min.
-    timeout-minutes: 45
+    # Hosted Ubuntu's halves take about 20-35 min. A cold disposable
+    # worker spent eight minutes on setup and hit 45 minutes at 91%.
+    timeout-minutes: ${{ startsWith(matrix.runner, 'cgr-aci-') && 55 || 45 }}
     strategy:
       fail-fast: false
       matrix:
