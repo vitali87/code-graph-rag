@@ -46,6 +46,8 @@ def validate_project_path[T](
     result_factory: PathResultFactory[T],
     path_arg_name: str,
 ) -> Callable[[Callable[..., Awaitable[T]]], Callable[..., Awaitable[T]]]:
+    """Validate path syntax; file I/O must also use ProjectFiles against races."""
+
     def decorator(func: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T]]:
         sig = inspect.signature(func)
 
