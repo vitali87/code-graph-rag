@@ -95,6 +95,8 @@ def test_trace_records_rejects_malformed_headers_and_records(tmp_path: Path) -> 
         json.dumps({"kind": "call"}),
         json.dumps([1, 2, 3]),
         _header_line(**{cs.TRACE_KEY_LANGUAGE: 7}),
+        _header_line(**{cs.TRACE_KEY_VERSION: True}),
+        _header_line(**{cs.TRACE_KEY_VERSION: float(cs.TRACE_FORMAT_VERSION)}),
         *(_header_line(**{cs.TRACE_KEY_SAMPLED: v}) for v in ("true", 1, 0, None)),
     ):
         p.write_text(bad_header + "\n", encoding="utf-8")
