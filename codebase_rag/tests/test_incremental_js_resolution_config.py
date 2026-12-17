@@ -253,7 +253,9 @@ def _shared_from(base_url: str) -> str:
 
 # Configs reached through links. One file, linked in as `x/tsconfig.json` and
 # `y/tsconfig.json`, extends `./base.json`, which names `x/base.json` from one
-# and `y/base.json` from the other.
+# and `y/base.json` from the other. A config linked in, and a base reached
+# through a folder link, are edited where they resolve to, the path the walk
+# and a re-ingest give them.
 _LINKED_CHANGES = {
     "base-of-a-config-linked-into-two-folders": _ConfigChange(
         {
@@ -270,6 +272,27 @@ _LINKED_CHANGES = {
             ("x/tsconfig.json", "../templates/app.json"),
             ("y/tsconfig.json", "../templates/app.json"),
         ),
+    ),
+    "config-linked-in-from-another-folder": _ConfigChange(
+        {
+            "y/src/one/shared.ts": _helper(1),
+            "y/src/two/shared.ts": _helper(2),
+            "y/app.ts": _EXTENDED["src/app.ts"],
+        },
+        "templates/app.json",
+        _shared_from("src/one"),
+        _shared_from("src/two"),
+        (("y/tsconfig.json", "../templates/app.json"),),
+    ),
+    "base-reached-through-a-folder-link": _ConfigChange(
+        {
+            **{rel: text for rel, text in _EXTENDED.items() if rel != "tsconfig.json"},
+            "tsconfig.json": _json({"extends": "./configs/link/base.json"}),
+        },
+        "configs/real/base.json",
+        _shared_from("../../src/one"),
+        _shared_from("../../src/two"),
+        (("configs/link", "real"),),
     ),
 }
 

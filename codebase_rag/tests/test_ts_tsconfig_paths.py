@@ -265,8 +265,9 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
 
     assert dict(index.base_urls)[""] == "src/"
     assert dict(index.custom_conditions)[""] == frozenset()
-    # The spellings the root config writes, which a sync compares edits with.
-    assert {"a/base.json", "b/base.json"} <= index.extended_keys
+    # The spellings the root config writes, and the file both resolve to,
+    # which a sync compares edits with.
+    assert {"a/base.json", "b/base.json", "base.json"} <= index.extended_keys
 
 
 def _link(root: Path, links: dict[str, str]) -> None:
@@ -305,4 +306,8 @@ def test_a_config_reached_from_two_folders_names_a_base_in_each(
 
     assert dict(index.base_urls)[""] == "y/src/"
     assert dict(index.custom_conditions)[""] == {"x"}
-    assert {"x/common.json", "y/common.json"} <= index.extended_keys
+    assert {
+        "x/common.json",
+        "y/common.json",
+        "templates/base.json",
+    } <= index.extended_keys

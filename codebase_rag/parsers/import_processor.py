@@ -793,16 +793,35 @@ def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
     # TypeScript would pick is a change to the rules too. Each config's chain
     # is walked on its own, as its rules are read: one file linked into two
     # folders extends a different base from each.
+    real_root = Path(os.path.realpath(repo_path))
     keys: set[str] = set()
     for found in _find_tsconfig_files(repo_path):
+        # A found config that is a link is edited where it resolves to, a
+        # file no search by name finds.
+        keys.update(
+            key
+            for key in _tsconfig_keys(found, repo_path, real_root)
+            if not _is_js_resolution_config(key)
+        )
         for cfg, data in _tsconfig_chain(found, repo_path):
             for written in _tsconfig_extends_entries(data, cfg):
-                keys.update(
-                    candidate.relative_to(repo_path).as_posix()
-                    for candidate in (written, _with_tsconfig_extension(written))
-                    if candidate.is_relative_to(repo_path)
-                )
+                for candidate in (written, _with_tsconfig_extension(written)):
+                    keys.update(_tsconfig_keys(candidate, repo_path, real_root))
     return frozenset(keys)
+
+
+def _tsconfig_keys(path: Path, repo_path: Path, real_root: Path) -> set[str]:
+    # `path` repo-relative as written and as the file it resolves to, each
+    # where it lies in the repository. A sync's walk passes folder and file
+    # links by, and a re-ingest names a file by where it resolves to, so an
+    # edit to a config reached through a link arrives under the second
+    # (#3983 review).
+    resolved = Path(os.path.realpath(path))
+    return {
+        candidate.relative_to(root).as_posix()
+        for candidate, root in ((path, repo_path), (resolved, real_root))
+        if candidate.is_relative_to(root)
+    }
 
 
 def _tsconfig_chain(cfg: Path, repo_path: Path) -> Iterator[tuple[Path, dict]]:
@@ -968,7 +987,8 @@ class _TsconfigIndex(NamedTuple):
     path_aliases: list[tuple[str, str, bool]]
     base_urls: tuple[tuple[str, str | None], ...]
     custom_conditions: tuple[tuple[str, frozenset[str]], ...]
-    # The files `extends` chains name (`_tsconfig_extended_keys`).
+    # The files `extends` chains name, and where each config read resolves
+    # to (`_tsconfig_extended_keys`).
     extended_keys: frozenset[str]
 
 
@@ -988,7 +1008,8 @@ def _is_js_resolution_config(key: str) -> bool:
     the repo-relative `key` by its name and place alone: a tsconfig or
     jsconfig the search (`_find_tsconfig_files`) finds, or a package.json the
     workspace walk (`discover_js_workspace_packages`) reads. A base that
-    only an `extends` names is in `_TsconfigIndex.extended_keys` instead."""
+    only an `extends` names, and the file a config reached through a link
+    resolves to, are in `_TsconfigIndex.extended_keys` instead."""
     *folders, name = PurePosixPath(key).parts
     if name == cs.DEP_FILE_PACKAGE_JSON:
         return not any(folder in cs.IGNORE_PATTERNS for folder in folders)
