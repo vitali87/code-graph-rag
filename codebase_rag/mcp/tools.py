@@ -5529,19 +5529,22 @@ class MCPToolsRegistry:
         # The graph read and the edit share the ingestor lock (taken by
         # `_graph_query`): a rebuild landing between planning and writing
         # would rewrite stale sites.
-        result = await self._graph_query(
+        return await self._graph_query(
             cs.MCPToolName.RENAME,
             project,
-            lambda name: self._run_rename(
-                name,
-                qualified_name,
-                new_name,
-                allow_heuristic,
-                dry_run,
-                allow_external_override,
+            lambda name: rename_receipt(
+                self._run_rename(
+                    name,
+                    qualified_name,
+                    new_name,
+                    allow_heuristic,
+                    dry_run,
+                    allow_external_override,
+                ),
+                dry_run=dry_run,
+                include_details=include_details,
             ),
         )
-        return rename_receipt(result, dry_run=dry_run, include_details=include_details)
 
     def _retained_updater_for(self, project_name: str) -> GraphUpdater | None:
         """The warm updater a rename re-ingests through, if this project has one.

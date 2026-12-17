@@ -14,7 +14,7 @@ _BLOCKERS = (cs.KEY_AMBIGUOUS, cs.KEY_UNLOCATABLE, cs.KEY_UNPLANNED)
 
 def _exceeds_threshold(payload: dict) -> bool:
     # The diff alone often exceeds the limit; do not encode it just to count.
-    if len(payload.get("diff", "")) >= _RECEIPT_THRESHOLD:
+    if isinstance(diff := payload.get("diff"), str) and len(diff) >= _RECEIPT_THRESHOLD:
         return True
     total = 0
     for part in json.JSONEncoder(indent=cs.MCP_JSON_INDENT).iterencode(payload):
@@ -29,7 +29,7 @@ def _excerpt(value: str, budget: int) -> str:
     if len(value) <= budget and len(json.dumps(value)) <= budget:
         return value
     prefix = value[:budget]
-    while len(json.dumps(prefix + "...")) > budget:
+    while prefix and len(json.dumps(prefix + "...")) > budget:
         prefix = prefix[: len(prefix) // 2]
     return prefix + "..."
 
@@ -44,7 +44,7 @@ def _samples(values: Sequence[object]) -> list[str]:
 
 
 def _compact(payload: dict) -> dict[str, object]:
-    files = payload.get("files", ())
+    files = payload.get("files") or ()
     applied = payload.get("applied", False)
     receipt: dict[str, object] = {
         "compact": True,
@@ -53,7 +53,7 @@ def _compact(payload: dict) -> dict[str, object]:
         "graph_incomplete": payload.get("graph_incomplete", False),
         "file_count": len(files),
         "files": _samples(files),
-        "site_count": len(payload.get(cs.KEY_SITES, ())),
+        "site_count": len(payload.get(cs.KEY_SITES) or ()),
     }
     for key in ("qualified_name", "old_name", "new_name", "message", cs.DICT_KEY_ERROR):
         if isinstance(value := payload.get(key), str):
@@ -61,20 +61,21 @@ def _compact(payload: dict) -> dict[str, object]:
     if applied and (tx_id := payload.get("transaction_id")):
         receipt["transaction_id"] = tx_id
     for key in (*_BLOCKERS, "doc_mentions"):
-        entries = payload.get(key, ())
+        entries = payload.get(key) or ()
         receipt[f"{key}_count"] = len(entries)
         if entries:
             receipt[key] = _samples(entries)
     verdict = payload.get(cs.KEY_VERDICT)
-    if verdict is None:
+    if not isinstance(verdict, dict):
         receipt[cs.KEY_VERDICT] = None
     else:
-        failures = verdict["failures"]
+        failures = verdict.get("failures") or ()
+        affected_tests = verdict.get("affected_tests") or ()
         receipt[cs.KEY_VERDICT] = {
-            "ok": verdict["ok"],
+            "ok": verdict.get("ok"),
             "failures": _samples(failures),
             "failure_count": len(failures),
-            "affected_test_count": len(verdict["affected_tests"]),
+            "affected_test_count": len(affected_tests),
         }
     return receipt
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -40,11 +41,18 @@ def _payload() -> dict:
     }
 
 
-def _registry(monkeypatch: pytest.MonkeyPatch, payload: dict) -> MCPToolsRegistry:
+def _registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict
+) -> MCPToolsRegistry:
     registry = MCPToolsRegistry(
-        project_root="/example", ingestor=MagicMock(), cypher_gen=MagicMock()
+        project_root=str(tmp_path), ingestor=MagicMock(), cypher_gen=MagicMock()
     )
-    monkeypatch.setattr(registry, "_graph_query", AsyncMock(return_value=payload))
+    monkeypatch.setattr(registry, "_run_rename", MagicMock(return_value=payload))
+    monkeypatch.setattr(
+        registry,
+        "_graph_query",
+        AsyncMock(side_effect=lambda _tool, _project, fn: fn("repo")),
+    )
     return registry
 
 
@@ -54,26 +62,31 @@ def _size(reply: object) -> int:
 
 @pytest.mark.asyncio
 async def test_large_apply_defaults_to_a_bounded_receipt(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _payload()
-    registry = _registry(monkeypatch, payload)
+    registry = _registry(tmp_path, monkeypatch, payload)
     reply = await registry.rename("repo.pkg.foo", "bar")
     assert isinstance(reply, dict)
     assert _size(reply) < MAX_BYTES
-    assert reply["applied"] and reply["verdict"]["ok"]
+    assert reply["applied"]
+    assert reply["verdict"]["ok"]
     assert reply["transaction_id"] == "abcd1234"
-    assert reply["file_count"] == reply["site_count"] == 50
-    assert "diff" not in reply and "delta" not in reply["verdict"]
+    assert reply["file_count"] == 50
+    assert reply["site_count"] == 50
+    assert "diff" not in reply
+    assert "delta" not in reply["verdict"]
     assert payload["diff"] == DIFF
 
 
 @pytest.mark.asyncio
 async def test_full_preview_and_explicit_details_still_return_the_diff(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _payload()
-    registry = _registry(monkeypatch, payload)
+    registry = _registry(tmp_path, monkeypatch, payload)
     assert await registry.rename("repo.pkg.foo", "bar", dry_run=True) == payload
     assert await registry.rename("repo.pkg.foo", "bar", include_details=True) == payload
     # Explicit compact mode works even for previews.
@@ -88,6 +101,7 @@ async def test_full_preview_and_explicit_details_still_return_the_diff(
 
 @pytest.mark.asyncio
 async def test_compact_receipt_keeps_failures_and_undo_status(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _payload()
@@ -95,12 +109,14 @@ async def test_compact_receipt_keeps_failures_and_undo_status(
     payload["verdict"]["ok"] = False
     payload["verdict"]["failures"] = ["lost caller", "long " + "🐍" * 10000] * 20
     payload["error"] = "rebuild required " + "🐍" * 10000
-    registry = _registry(monkeypatch, payload)
+    registry = _registry(tmp_path, monkeypatch, payload)
     reply = await registry.rename("repo.pkg.foo", "bar")
     assert isinstance(reply, dict)
     assert _size(reply) < MAX_BYTES
-    assert not reply["applied"] and not reply["verdict"]["ok"]
-    assert reply["undone"] and reply["graph_incomplete"]
+    assert not reply["applied"]
+    assert not reply["verdict"]["ok"]
+    assert reply["undone"]
+    assert reply["graph_incomplete"]
     assert reply["verdict"]["failures"][0] == "lost caller"
     assert reply["verdict"]["failure_count"] == 40
     assert reply["error"].startswith("rebuild required")
@@ -109,6 +125,7 @@ async def test_compact_receipt_keeps_failures_and_undo_status(
 
 @pytest.mark.asyncio
 async def test_large_refusal_keeps_a_reason_and_blocker_counts(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = {
@@ -117,7 +134,7 @@ async def test_large_refusal_keeps_a_reason_and_blocker_counts(
         "unlocatable": [],
         "unplanned": [{"path": "pkg/uses.py", "source": "🐍" * 10000}] * 40,
     }
-    registry = _registry(monkeypatch, payload)
+    registry = _registry(tmp_path, monkeypatch, payload)
     reply = await registry.rename("repo.pkg.foo", "bar")
     assert isinstance(reply, dict)
     assert _size(reply) < MAX_BYTES
@@ -129,7 +146,10 @@ async def test_large_refusal_keeps_a_reason_and_blocker_counts(
 
 
 @pytest.mark.asyncio
-async def test_small_reply_keeps_its_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_small_reply_keeps_its_shape(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     payload = {"error": "No definition named repo.pkg.foo"}
-    registry = _registry(monkeypatch, payload)
+    registry = _registry(tmp_path, monkeypatch, payload)
     assert await registry.rename("repo.pkg.foo", "bar") == payload
