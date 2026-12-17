@@ -1386,6 +1386,11 @@ HASH_CACHE_SAVE_FAILED = (
     "Failed to save hash cache to {path}: {error} "
     "(errno={errno} strerror={strerror} failing_path={failing_path})"
 )
+HASH_CACHE_CHECKPOINT_FAILED = (
+    "Could not mark in the hash cache {path} the unchanged files this sync "
+    "rebuilds ({error}); it stops before deleting them, so the next sync "
+    "finds them as this one did"
+)
 # A scoped re-ingest publishes the hash cache stamped with the instant it
 # observed (`_reingest_update_hashes`). When that fails it keeps the previous
 # cache, unless the cache alone owed a skipped EXPOSES cleanup; these name

@@ -803,6 +803,23 @@ def _publish_hash_cache(
     return _replace_hash_cache(cache_path, hashes, observed_at)
 
 
+def _require_readable_hash_cache(cache_path: Path) -> None:
+    """Raise OSError when the bytes of the hash cache cannot be read now.
+
+    The frame reports bytes that do not parse and bytes it could not read
+    alike; only the second may read again for the next run, which would then
+    take the files the cache names for current (#3985 review).
+    """
+    try:
+        cache_path.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise OSError(
+            ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=exc)
+        ) from exc
+
+
 def _replace_hash_cache(
     cache_path: Path, hashes: FileHashCache, observed_at: float | None
 ) -> bool:
@@ -11025,7 +11042,9 @@ class GraphUpdater:
                 first_failure = first_failure or exc
         return first_failure
 
-    def _checkpoint_unchanged_reparse(self, cache_path: Path, keys: list[str]) -> None:
+    def _checkpoint_unchanged_reparse(
+        self, cache_path: Path, keys: Collection[str]
+    ) -> None:
         """Mark, in the hash cache on disk, the unchanged files whose subtrees
         are about to go, before the first delete.
 
@@ -11037,19 +11056,34 @@ class GraphUpdater:
         (#3985 review). Marked, it reads as changed until a run publishes its
         own cache. The cache keeps its time, the instant every file it does
         not name was last judged, as a re-ingest keeps it.
+
+        A cache there but unreadable this moment raises OSError, so the
+        caller deletes nothing: the next run may read it, and a sync that went
+        on and stopped after the delete left those files skipped as before
+        (#3985 review). With no cache, or one that does not parse, the next
+        run indexes every file afresh and needs no mark. A marked cache that
+        cannot be published is logged and the sync goes on, as a run whose
+        state folder refuses writes completes.
         """
         if not keys:
             return
         try:
             observed_at = cache_path.stat().st_mtime
-        except OSError:
+        except FileNotFoundError:
             return
+        except OSError as exc:
+            raise OSError(
+                ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=exc)
+            ) from exc
         on_disk, error = engine_frame.frame_read_hash_cache(cache_path)
+        if error is not None:
+            _require_readable_hash_cache(cache_path)
+            return
         marked = dict.fromkeys(
             (key for key in keys if key in on_disk), cs.HASH_CACHE_UNREADABLE
         )
         # Not the run's publish: the previous cache, marked.
-        if error is None and marked:
+        if marked:
             _replace_hash_cache(cache_path, {**on_disk, **marked}, observed_at)
 
     def _clear_state_before_reparse(self, filepath: Path, is_new: bool) -> None:
@@ -13346,6 +13380,13 @@ class GraphUpdater:
             all_keys = sorted({*present, *gone, *survivors, *affected})
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
+            # Here, still reading, so a mark it cannot make aborts with the
+            # graph as it was (#3985 review). A refusal by `before_write`
+            # leaves the marks, which cost the next sync a re-parse and
+            # nothing more.
+            self._checkpoint_unchanged_reparse(
+                cache_path, {*survivors, *affected} - present.keys()
+            )
         except Exception as exc:
             raise ReingestAborted(str(exc)) from exc
         # The caller's last word before the first write. Still inside the
@@ -13423,9 +13464,6 @@ class GraphUpdater:
         # stale subtrees, matching the batch path so a failure here leaves the
         # existing subtrees and inbound edges intact (#3766).
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
-        self._checkpoint_unchanged_reparse(
-            cache_path, [key for key in reparse if key not in present]
-        )
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
         try:

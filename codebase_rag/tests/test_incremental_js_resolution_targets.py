@@ -24,8 +24,9 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import engine_frame
 from codebase_rag.checkout_state import state_file
-from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     _materialise,
     _snapshot,
@@ -36,6 +37,7 @@ from codebase_rag.tests.test_incremental_js_resolution_config import (
     _run,
     _updater,
 )
+from codebase_rag.trace.carry import CapturedTraceEdge
 from evals.cgr_graph import _StatefulIngestor
 
 
@@ -425,6 +427,74 @@ def test_a_sync_stopped_after_its_deletes_is_finished_by_the_next_one(
     with monkeypatch.context() as patch:
         _stop_after_the_delete(patch, mode)
         with pytest.raises(_Stopped):
+            _sync(lambda: _updater(store, root), mode, written, deleted)
+    _updater(store, root).run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, change.after)
+    clean = _StatefulIngestor()
+    _updater(clean, clean_root).run(force=True)
+    synced, fresh = _snapshot(store), _snapshot(clean)
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+def _unreadable_once_planned(patch: pytest.MonkeyPatch) -> None:
+    # The hash cache reads as the sync starts, and turns unreadable for a
+    # moment once the sync has captured what it rebuilds: when it is read
+    # again to mark those files.
+    planned: list[bool] = []
+    capture = GraphUpdater._capture_trace_edges
+    frame_read = engine_frame.frame_read_hash_cache
+    read_bytes = Path.read_bytes
+
+    def captured(self: GraphUpdater, keys: Iterable[str]) -> list[CapturedTraceEdge]:
+        planned.append(True)
+        return capture(self, keys)
+
+    def frame_read_now(path: Path) -> tuple[dict[str, str], str | None]:
+        if planned and path.name == cs.HASH_CACHE_FILENAME:
+            return {}, "unreadable for now"
+        return frame_read(path)
+
+    def read_bytes_now(self: Path) -> bytes:
+        if planned and self.name == cs.HASH_CACHE_FILENAME:
+            raise PermissionError(f"{self.name} is unreadable for now")
+        return read_bytes(self)
+
+    patch.setattr(GraphUpdater, "_capture_trace_edges", captured)
+    patch.setattr(engine_frame, "frame_read_hash_cache", frame_read_now)
+    patch.setattr(Path, "read_bytes", read_bytes_now)
+
+
+@pytest.mark.parametrize(
+    ("mode", "aborted"), [("run", OSError), ("reingest", ReingestAborted)]
+)
+@pytest.mark.parametrize(
+    "change", list(_STOPPED_CHANGES.values()), ids=list(_STOPPED_CHANGES)
+)
+def test_a_sync_that_cannot_read_its_cache_to_mark_stops_before_its_deletes(
+    temp_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: _Change,
+    mode: str,
+    aborted: type[Exception],
+) -> None:
+    # The mark in the hash cache is all the next sync finds an unchanged file
+    # whose subtree the delete removes by. A sync that could not read the
+    # cache to mark it deleted all the same, and stopped there, it left the
+    # file skipped for good once the cache read again (#3985 review). It
+    # stops before the delete instead.
+    root = temp_repo / "proj"
+    _materialise(root, change.before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    written, deleted = _apply(root, change)
+
+    with monkeypatch.context() as patch:
+        _unreadable_once_planned(patch)
+        _stop_after_the_delete(patch, mode)
+        with pytest.raises(aborted):
             _sync(lambda: _updater(store, root), mode, written, deleted)
     _updater(store, root).run(force=False)
 
