@@ -218,16 +218,58 @@ _FACTORY_ALIAS_HOPS = 8
 
 
 class LocalBindings:
-    """Whether a `require` call's callee is Node's loader, decided from the
-    scopes of one module, read once."""
+    """Resolve loader and object bindings against one module's scopes."""
 
-    __slots__ = ("_module", "_root", "_builtins", "_rewritten")
+    __slots__ = ("_module", "_root", "_builtins", "_rewritten", "_member_writes")
 
     def __init__(self, root: Node) -> None:
         self._module = _Module(root, strict_blocks=True)
         self._root = root
         self._builtins: dict[_Builtin, _BuiltinBindings] = {}
         self._rewritten: frozenset[_Binding] | None = None
+        self._member_writes: dict[_Binding, set[str | None]] | None = None
+
+    def member_written(
+        self, identifier: Node, key: str | None, *, mutable: bool
+    ) -> bool:
+        """Whether a write may replace this binding's literal member (#3665)."""
+        if self._member_writes is None:
+            self._member_writes = self._index_member_writes()
+        if not self._member_writes and not mutable:
+            return False
+        scope = self._module.binding_scope(identifier)
+        if scope is None or not (name := safe_decode_text(identifier)):
+            return False
+        binding = (name, _key(scope))
+        if mutable and binding in self._reassigned():
+            return True
+        keys = self._member_writes.get(binding)
+        return bool(keys and (None in keys or key in keys))
+
+    def _index_member_writes(self) -> dict[_Binding, set[str | None]]:
+        # A computed subscript may replace every key. A write to a parameter
+        # or block local of the same name leaves the outer object intact.
+        writes: dict[_Binding, set[str | None]] = {}
+        for node in _subtree(self._root):
+            if node.type not in (cs.TS_MEMBER_EXPRESSION, cs.TS_SUBSCRIPT_EXPRESSION):
+                continue
+            if not _is_written(node):
+                continue
+            receiver = _cast_free(node.child_by_field_name(cs.FIELD_OBJECT))
+            if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+                continue
+            scope = self._module.binding_scope(receiver)
+            if scope is None or not (name := safe_decode_text(receiver)):
+                continue
+            key = (
+                safe_decode_text(node.child_by_field_name(cs.FIELD_PROPERTY))
+                if node.type == cs.TS_MEMBER_EXPRESSION
+                else _property_key(
+                    _unwrapped(node.child_by_field_name(cs.TS_FIELD_INDEX))
+                )
+            )
+            writes.setdefault((name, _key(scope)), set()).add(key)
+        return writes
 
     def loader_base(self, identifier: Node) -> str | None:
         """The directory, relative to the module's own (`.`), that a loader

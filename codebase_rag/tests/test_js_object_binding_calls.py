@@ -109,6 +109,25 @@ _FILES = {
         "  }\n"
         "}\n"
     ),
+    "mutate.ts": (
+        "export const api = { run() {}, keep() {}, reset() {}, remove() {} };\n"
+        "api.run = replacement;\n"
+        'api["reset"] = replacement;\n'
+        "delete api.remove;\n"
+        "export function use() { api.run(); api.keep(); api.reset(); api.remove(); }\n"
+        "function shadow(api: any) { api.keep = replacement; }\n"
+        "function nested() { const api = { keep() {} }; api.keep = replacement; api.keep(); }\n"
+        "function local() { { const api = {}; api[key] = replacement; } api.keep(); }\n"
+    ),
+    "mutateuse.ts": (
+        'import { api } from "./mutate";\n'
+        "export function viaImport() { api.run(); api.keep(); }\n"
+    ),
+    "computedwrite.mjs": (
+        "const api = { run() {}, keep() {} };\n"
+        "function replace(key) { api[key] = replacement; }\n"
+        "export function use() { api.run(); api.keep(); }\n"
+    ),
     "fnshadow.mjs": (
         "const api = { run() { return 1; } };\n"
         "export function viaDeclaration() {\n"
@@ -188,7 +207,16 @@ _FILES = {
     ),
     "letkept.mjs": (
         "let api = { run() { return 1; } };\n"
+        "function shadow(api) { api = {}; }\n"
         "export function use() { return api.run(); }\n"
+    ),
+    "referenceinner.mjs": (
+        "function externalRun() {}\n"
+        "export function outer() {\n"
+        "  const api = { run() {} };\n"
+        "  function inner() { const api = { run: externalRun }; api.run(); }\n"
+        "  return [inner, api.run()];\n"
+        "}\n"
     ),
     "rewritteninner.mjs": (
         "export function outer() {\n"
@@ -248,6 +276,7 @@ def test_bound_object_member_calls_resolve_exact(
         ("cjs_use.viaCjs", "cjs_obj.go2"),
         ("defuse.viaDefault", "defapi.run"),
         ("letkept.use", "letkept.run"),
+        ("referenceinner.outer", "referenceinner.outer.run"),
         ("rewritteninner.outer", "rewritteninner.outer.run"),
     ):
         assert calls.get((caller, callee)) == cs.EdgeResolution.EXACT, (
@@ -321,7 +350,7 @@ def test_shadowing_overwritten_keys_and_reassigned_bindings(
         )
     for caller in ("reassigned.use", "reassigneduse.viaImport"):
         assert _targets(calls, caller).get("reassigned.run") != cs.EdgeResolution.EXACT
-    for module in ("rewritteninner", "spreadinner"):
+    for module in ("referenceinner", "rewritteninner", "spreadinner"):
         assert (
             _targets(calls, f"{module}.outer.inner").get(f"{module}.outer.run")
             != cs.EdgeResolution.EXACT
@@ -377,3 +406,25 @@ def test_a_member_marked_under_a_new_binding_leaves_the_old_one() -> None:
 
     assert registry.object_binding_member("m.api", "run") is None
     assert registry.object_binding_member("m.service", "run") == "m.run"
+
+
+def test_member_writes_invalidate_only_the_written_keys_and_binding(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    for caller in ("mutate.use", "mutate.local", "mutateuse.viaImport"):
+        exact = {
+            target
+            for target, verdict in _targets(calls, caller).items()
+            if verdict == cs.EdgeResolution.EXACT
+        }
+        assert exact == {"mutate.keep"}, caller
+    assert (
+        _targets(calls, "mutate.nested").get("mutate.nested.keep")
+        != cs.EdgeResolution.EXACT
+    )
+
+
+def test_computed_member_write_from_a_closure_can_replace_any_key(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    assert cs.EdgeResolution.EXACT not in _targets(calls, "computedwrite.use").values()
