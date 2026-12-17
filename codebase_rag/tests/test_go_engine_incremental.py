@@ -819,6 +819,10 @@ def _out_of_reach_at_stage_6(
     monkeypatch.setattr(GraphUpdater, "_read_go_ahead", out_of_reach)
 
 
+class _Stopped(BaseException):
+    """A stop no per-file handler takes, as Ctrl+C's KeyboardInterrupt."""
+
+
 def _observe(
     ingestor: IngestorProtocol,
     repo: Path,
@@ -1582,6 +1586,142 @@ class TestARaisingReingest:
             and f'"{_PROJECT}.p.m.M"' in line
             and '"dynamic":true' in line
             for line in graph
+        )
+
+
+def _stopped_once_registered(
+    stopping: pytest.MonkeyPatch, own_state: Path, rel_path: str
+) -> list[str]:
+    """Stop the run whose state is `own_state`, as by Ctrl+C, which no
+    per-file handler takes, once the place of `rel_path` in pass 2 has
+    registered its definitions, before the place returns; the list names the
+    file once it has. Only that run's: `--engine-mode both` applies the run
+    again to its scratch graphs."""
+    real_slot = GraphUpdater._register_go_slot
+    real_register = go_engine.register_slot
+    ours: list[bool] = []
+    stopped: list[str] = []
+
+    def own_slot(
+        updater: GraphUpdater, filepath: Path, key: str | None, digest: str | None
+    ) -> bool:
+        ours[:] = [updater._state_dir == own_state]
+        try:
+            return real_slot(updater, filepath, key, digest)
+        finally:
+            ours[:] = []
+
+    def stopped_once(
+        module_qn: str,
+        registered: str,
+        definitions: Sequence[go_engine.GoSlotDefinition],
+        into: go_engine.GoSlotRegistries,
+    ) -> None:
+        real_register(module_qn, registered, definitions, into)
+        if any(ours) and registered == rel_path and not stopped:
+            stopped.append(registered)
+            raise _Stopped
+
+    stopping.setattr(GraphUpdater, "_register_go_slot", own_slot)
+    stopping.setattr(go_engine, "register_slot", stopped_once)
+    return stopped
+
+
+def _stored(ingestor: IngestorProtocol, repo: Path) -> list[str]:
+    """What `ingestor` holds once its queue is flushed, as lines."""
+    assert isinstance(ingestor, MemgraphIngestor)
+    ingestor.flush_all()
+    return canonical(json.loads(json.dumps(ingestor.export_graph_to_dict())), repo)
+
+
+def _holds_m(graph: list[str]) -> bool:
+    return any(
+        line.startswith(f"N\t{cs.NodeLabel.FUNCTION}\t")
+        and f'"{_PROJECT}.p.m.M"' in line
+        for line in graph
+    )
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestAStopAsAGoFileRegisters:
+    """A run or a re-ingest stopped once a Go file's place in pass 2 has
+    registered its definitions, before the place returns: the file was due
+    for its rows before anything of it was registered, so it is written on
+    the way out (#3988 review)."""
+
+    def test_a_sync_writes_its_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _repo(tmp_path / "repo", {_M_FILE: _M_SOURCE})
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            ingestor = rust.held.ingestor
+            _write(repo, {_M_FILE: _M_EDITED})
+
+            with monkeypatch.context() as stopping:
+                stopped = _stopped_once_registered(
+                    stopping, tmp_path / "rust" / "state", _M_FILE
+                )
+                with pytest.raises(_Stopped):
+                    rust.run()
+
+            assert stopped == [_M_FILE]
+            assert _holds_m(_stored(ingestor, repo))
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_a_reingest_writes_its_rows_and_carries_the_runtime_observations(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A trace saw `a.R` call `p.M`, which no static pass sees, so the
+        # re-ingest of `p/m.go` re-parses `a/a.go`, its caller, too, which
+        # registers first. Written on the way out, `M` is there for the
+        # observation, which lives in the graph alone and went with `M`'s
+        # old node, to be carried over.
+        repo = _repo(
+            tmp_path / "repo",
+            {_M_FILE: _M_SOURCE, "a/a.go": "package a\n\nfunc R() {}\n"},
+        )
+        observed = (f'"{_PROJECT}.a.a.R"', f'"{_PROJECT}.p.m.M"')
+
+        def observations(graph: list[str]) -> list[str]:
+            return [
+                line
+                for line in graph
+                if line.startswith("E\tCALLS\t")
+                and (line.split("\t")[3], line.split("\t")[5]) == observed
+                and '"dynamic":true' in line
+            ]
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            ingestor = rust.held.ingestor
+            _observe(ingestor, repo, "a.a.R", "p.m.M")
+            _write(repo, {_M_FILE: _M_EDITED})
+
+            with monkeypatch.context() as stopping:
+                stopped = _stopped_once_registered(
+                    stopping, tmp_path / "rust" / "state", _M_FILE
+                )
+                with pytest.raises(_Stopped):
+                    rust.reingest([_M_FILE], [])
+
+            assert stopped == [_M_FILE]
+            graph = _stored(ingestor, repo)
+            assert _holds_m(graph)
+            assert len(observations(graph)) == 1
+
+            rust.run()
+
+        carried = observations(rust.graph)
+        assert len(carried) == 1
+        fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
+        _assert_same(
+            fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
 
 

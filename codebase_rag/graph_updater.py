@@ -11745,6 +11745,7 @@ class GraphUpdater:
             digest = _md5_hex(file_bytes)
         # The facts gate keeps the file's place in each list even where pass
         # 2 queues nothing: the engine's go there.
+        slotted = engine_facts and self._go_slots is not None
         with (
             self._go_rows.holding(engine_rows, key),
             self._go_facts.holding(self._go_pending, key, engine_facts),
@@ -11752,13 +11753,14 @@ class GraphUpdater:
             # Where the engine read the Go files ahead, pass 2 reads none: the
             # file's place in the walk registers what pass 2 would.
             parsed = (
-                self._register_go_slot(filepath, key)
-                if engine_facts and self._go_slots is not None
+                self._register_go_slot(filepath, key, digest)
+                if slotted
                 else self._parse_definitions(filepath, language, file_bytes, pre_parsed)
             )
         if parsed:
             self._parsed_files.append((filepath, language))
-            if engine_rows:
+            # A slot's file is due for its rows before it registers anything.
+            if engine_rows and not slotted:
                 self._go_rows_files.append((filepath, digest))
         # A file pass 2 failed on keeps what it wrote and queued, as on
         # Python: the engine writes no rows for it.
@@ -11792,18 +11794,27 @@ class GraphUpdater:
         for them."""
         return set(self._go_left_alone)
 
-    def _register_go_slot(self, filepath: Path, key: str | None) -> bool:
+    def _register_go_slot(
+        self, filepath: Path, key: str | None, digest: str | None
+    ) -> bool:
         """Register a Go file at its place in pass 2 from what the engine read
         of it ahead (`_read_go_ahead`): its module under the name pass 2 gives
         it, and its definitions as pass 2 registers them
         (`go_engine.register_slot`), so the files after it name theirs as
         they would with Go on Python. False for one the engine could not read,
         which its index names, as pass 2 parses nothing of a file it cannot
-        read."""
+        read.
+
+        The file is due for its rows, with `digest`, the md5 of the bytes the
+        run read of it, before anything of it is registered: a run stopped in
+        between, as by Ctrl+C, writes on its way out the rows of every file
+        it registered a definition of (`_write_go_rows_on_the_way_out`), and
+        a re-ingest's carry finds the runtime observations' ends there."""
         definitions = None if self._go_slots is None else self._go_slots.get(key or "")
         if definitions is None:
             self._go_left_alone.add(key or "")
             return False
+        self._go_rows_files.append((filepath, digest))
         dp = self.factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
         dp.module_qn_to_file_path[module_qn] = filepath
