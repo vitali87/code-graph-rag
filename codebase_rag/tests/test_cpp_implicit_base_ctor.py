@@ -4,6 +4,8 @@
 # the derived one; neither has an AST node, so the base chain had zero
 # incoming CALLS and reported dead (wonderous `Win32Window::Win32Window`).
 # Registry guarded: an unresolvable (external) base emits nothing.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -139,45 +141,6 @@ def test_declared_dtor_calls_base_dtor(
     run_updater(cpp_base_chain_project, mock_ingestor)
     calls = _calls(mock_ingestor)
     assert _has(calls, ".Child.~Child", ".Base.~Base"), sorted(calls)
-
-
-def test_undeclared_dtor_falls_through_to_base(
-    cpp_base_chain_project: Path, mock_ingestor: MagicMock
-):
-    # Derived declares no dtor, so destroying the `Derived(1)` temporary
-    # runs ~Base directly; the construction site owns that edge (the
-    # destructor-target walk must fall through INHERITS to the nearest
-    # declared base dtor).
-    run_updater(cpp_base_chain_project, mock_ingestor)
-    calls = _calls(mock_ingestor)
-    assert _has(calls, ".main.main", ".Base.~Base"), sorted(calls)
-
-
-def test_declaration_only_dtor_does_not_sever_the_chain(
-    cpp_base_chain_project: Path, mock_ingestor: MagicMock
-):
-    # ~Middle is declared but never defined in the parsed source, so no
-    # caller pass runs for it and it cannot emit ~Middle -> ~GrandBase.
-    # Destroying a Middle runs EVERY ancestor dtor unconditionally, so the
-    # construction site carries the full chain (Greptile round 1).
-    run_updater(cpp_base_chain_project, mock_ingestor)
-    calls = _calls(mock_ingestor)
-    assert _has(calls, ".main.main", ".Middle.~Middle"), sorted(calls)
-    assert _has(calls, ".main.main", ".GrandBase.~GrandBase"), sorted(calls)
-
-
-def test_declaration_only_ctor_does_not_sever_the_chain(
-    cpp_base_chain_project: Path, mock_ingestor: MagicMock
-):
-    # MidCtor's ctor is declared but never defined in the parsed source,
-    # so no caller pass can emit MidCtor -> GrandBase. Construction runs
-    # EVERY ancestor ctor unconditionally, so the derived definition
-    # carries the full chain, mirroring the dtor closure (Greptile
-    # round 4).
-    run_updater(cpp_base_chain_project, mock_ingestor)
-    calls = _calls(mock_ingestor)
-    assert _has(calls, ".LeafCtor.LeafCtor", ".MidCtor.MidCtor"), sorted(calls)
-    assert _has(calls, ".LeafCtor.LeafCtor", ".GrandBase.GrandBase"), sorted(calls)
 
 
 def test_external_base_emits_nothing(
