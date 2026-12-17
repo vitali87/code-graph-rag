@@ -115,10 +115,10 @@ pub struct GoIndex {
     /// Whether the files were read for their node properties
     /// (`Engine::go_index_with`).
     pub props_read: bool,
-    /// The md5 of the bytes each Go file read for its rows held when the
-    /// index read it, as lowercase hex, by its path from the root: what the
-    /// run compares with the bytes its pass 2 parsed, as a file edited in
-    /// between has rows that describe another source.
+    /// The md5 of the bytes each Go file held when the index read it, as
+    /// lowercase hex, by its path from the root: what the run compares with
+    /// the bytes it commits to its hash cache, as a file edited in between
+    /// has rows and an index that describe another source.
     pub read_digests: BTreeMap<String, String>,
     /// Each Go file's node rows, by its path from the root: its Module's,
     /// its definitions' in registration order, then its receiver methods'
