@@ -384,6 +384,67 @@ def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_met_again_under_another_spelling_reads_its_bases_from_there(
+    tmp_path: Path,
+) -> None:
+    # `q/d` links to `p/d`, so `q/d/a.json` is `p/d/a.json`, already above
+    # it in the chain, and its `./b.json` is `p/d/b.json` again; read from
+    # `q/d/`, though, that base's `../config.json` is `q/config.json`. Taken
+    # for a cycle because the file and the files its own bases name matched,
+    # the walk lost the options `q/config.json` sets (#3983 review).
+    _write_configs(
+        tmp_path,
+        {
+            "tsconfig.json": {"extends": "./p/d/a.json"},
+            "p/d/a.json": {"extends": "./b.json"},
+            "p/d/b.json": {"extends": ["../config.json", "../../q/d/a.json"]},
+            "p/config.json": {},
+            "q/config.json": {
+                "compilerOptions": {"baseUrl": "src", "customConditions": ["q"]}
+            },
+        },
+    )
+    _link(tmp_path, {"q/d": "../p/d"})
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert dict(index.base_urls)[""] == "q/src/"
+    assert dict(index.custom_conditions)[""] == {"q"}
+    assert "q/config.json" in index.extended_keys
+    assert not index.extends_cut
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+@pytest.mark.parametrize(
+    ("up", "cut"), [("..", False), ("../..", True)], ids=["in-reach", "above-the-root"]
+)
+def test_a_branch_ends_at_a_folder_link_back_up_only_while_no_base_climbs_out(
+    tmp_path: Path, up: str, cut: bool
+) -> None:
+    # `a` links to `.`, so `a/base.json`'s `./a/base.json` is itself one
+    # folder deeper, where the walk ends the branch. `../x.json` names
+    # `x.json` from either spelling; `../../x.json` leaves the repository
+    # from `a/`, yet names `x.json` from `a/a/`, which TypeScript reads. The
+    # walk cannot tell what the branch it ended holds then, so it says so,
+    # and every JSON file counts (#3983 review).
+    root = tmp_path / "proj"
+    _write_configs(
+        root,
+        {
+            "tsconfig.json": {"extends": "./a/base.json"},
+            "base.json": {"extends": ["./a/base.json", f"{up}/x.json"]},
+            "x.json": {"compilerOptions": {"customConditions": ["x"]}},
+        },
+    )
+    _link(root, {"a": "."})
+
+    index = ip._load_tsconfig_index(root)
+
+    assert index.extends_cut is cut
+    assert ("x" in dict(index.custom_conditions)[""]) is not cut
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
 def test_a_config_met_again_through_a_link_elsewhere_is_read_there(
     tmp_path: Path,
 ) -> None:

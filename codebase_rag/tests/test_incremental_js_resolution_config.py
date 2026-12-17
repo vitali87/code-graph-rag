@@ -308,6 +308,24 @@ _LINKED_CHANGES = {
         _shared_from("../../src/two"),
         (("configs/link", "real"),),
     ),
+    # `q/d` links to `p/d`, so `q/d/a.json` is `p/d/a.json` met again below
+    # itself, but its `./b.json` names `../config.json` from `q/d/`: the
+    # base that sets `baseUrl`. Ended as a cycle, the walk never read it.
+    "base-named-from-a-config-met-again-through-a-folder-link": _ConfigChange(
+        {
+            "q/src/one/shared.ts": _helper(1),
+            "q/src/two/shared.ts": _helper(2),
+            "src/app.ts": _EXTENDED["src/app.ts"],
+            "tsconfig.json": _json({"extends": "./p/d/a.json"}),
+            "p/d/a.json": _json({"extends": "./b.json"}),
+            "p/d/b.json": _json({"extends": ["../config.json", "../../q/d/a.json"]}),
+            "p/config.json": _json({}),
+        },
+        "q/config.json",
+        _shared_from("src/one"),
+        _shared_from("src/two"),
+        (("q/d", "../p/d"),),
+    ),
 }
 
 
