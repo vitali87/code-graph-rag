@@ -1,0 +1,690 @@
+"""JS/TS definitions on the Rust engine against Python's pass 2.
+
+docs/reports/PHASE4_JSTS.md, step 4a: the engine reads every JS/TS file of a
+run and extracts what pass 2 registers from it up to its module extras: the
+Module, every function the function pass names, and every class, interface,
+enum, type alias and namespace with its members, each under the name the
+file's registrations give it and with the properties pass 2 writes on its
+node (`js_ts_engine.js_ts_read`). These tests index the same repository on
+Python, record what the Module node pass, the function pass and the class
+pass wrote, and hold the engine's rows to them node for node and key by key,
+absent keys included: the corners of each rule (JSDoc and the comments that
+are not, the export forms, modifiers from the highlights query, decorators,
+parameter shapes, overloads, bindings, members, namespaces, TypeScript's
+two declaration spaces, recovered parses, text that is not UTF-8 or is
+UTF-16), every JS/TS source the JS/TS tests write, and files generated from
+all those pieces. The rows are the same on one thread, two and every core.
+
+What the later passes of pass 2 register (anonymous functions, the object
+literal, CommonJS and ES export passes, prototype assignments, the default
+export) is the next slices', and so is the one property they write again on
+a node the engine reads: `is_exported`, which the CommonJS direct export
+(`module.exports = function f () {}`) sets on the function the function
+pass registered (`test_later_passes_rewrite_only_what_the_next_slice_moves`).
+"""
+
+from __future__ import annotations
+
+import ast
+import codecs
+import hashlib
+import random
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from tree_sitter import Language
+
+from codebase_rag import constants as cs
+from codebase_rag import engine_frame, index_engine, js_ts_engine, parser_loader
+from codebase_rag.constants import ast_js
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.index_engine import parse_index_engine
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.tests.js_ts_engine_corpus import (
+    generated_definition_sources,
+    written_snippets,
+)
+from codebase_rag.types_defs import (
+    JsTsClaim,
+    JsTsDefinitionFile,
+    PropertyDict,
+    PropertyValue,
+)
+from codebase_rag.utils.path_utils import cached_relative_path
+from evals.cgr_graph import _StatefulIngestor
+
+L = cs.SupportedLanguage
+_PROJECT = "demo"
+_SHOWN = 20
+_SEED = 4074
+_GENERATED = 400
+# What a key Python leaves off reads as, so a missing key differs from None.
+_ABSENT = "<absent>"
+# The labels the engine's rows carry.
+_LABELS = frozenset(
+    {
+        cs.NodeLabel.MODULE,
+        cs.NodeLabel.FUNCTION,
+        cs.NodeLabel.METHOD,
+        cs.NodeLabel.CLASS,
+        cs.NodeLabel.INTERFACE,
+        cs.NodeLabel.ENUM,
+        cs.NodeLabel.TYPE,
+    }
+)
+# The passes of pass 2 the engine extracts: the Module node, the functions,
+# and the classes with their members.
+_COVERED_PASSES = (
+    "_ingest_module_node",
+    "_ingest_all_functions",
+    "_ingest_classes_and_methods",
+)
+# The keys the engine leaves to Python, as they are the file's or the run's:
+# its paths, and a Module's flow and generator marks.
+_RUN_KEYS = frozenset(
+    {
+        cs.KEY_PATH,
+        cs.KEY_ABSOLUTE_PATH,
+        cs.KEY_FLOW_COVERED,
+        cs.KEY_GENERATED,
+        cs.KEY_GENERATOR,
+    }
+)
+_JS_TS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+
+# The corners of each rule, each a repository of its own.
+CORNERS: dict[str, dict[str, str | bytes]] = {
+    "declarations": {
+        "a.ts": (
+            "/** Module doc. */\n\n/** F doc */\n"
+            "export function f(a: number, b?: string, ...rest: any[]): number "
+            "{ return 1; }\nconst g = (x) => x * 2;\n"
+            "export const h = async function named(y: string): Promise<void> {};\n"
+            "function* gen() { yield 1; }\n"
+            "class A extends B implements I {\n  /** m doc */\n"
+            '  static async m(p: T): string { return ""; }\n'
+            "  private x = () => 1;\n  get y() { return 1; }\n"
+            "  constructor(public a: number) { super(); function inner() {} }\n}\n"
+            "export default class { run() {} }\n"
+            "interface I { foo(a: number): void; bar: string; }\n"
+            "enum E { A, B }\ntype T = { a: number };\n"
+            "namespace NS { export function nf() {} export class NC { mm() {} } }\n"
+            'declare module "mod" { function df(): void; }\n'
+            "const obj = { meth() {}, arrow: () => 1, fe: function() {} };\n"
+            "abstract class Abs { abstract am(): void; concrete() {} }\n"
+            "function overload(a: string): void;\n"
+            "function overload(a: number): void;\nfunction overload(a: any) {}\n"
+            "@dec class Decorated { @dec2 meth() {} }\n"
+        ),
+    },
+    "nesting": {
+        "b.js": (
+            "function outer() {\n  class Inner { m() { const z = () => 1; } }\n"
+            "  const arrow = () => { function deep() {} };\n"
+            "  return function () {};\n}\n"
+            "const X = class { k() {} };\nconst Y = class Named { k2() {} };\n"
+            "let o = { a: function () {}, b() { function nb() {} } };\n"
+            "module.exports = { outer };\nexports.q = function qq() {};\n"
+            "setTimeout(function cb() {}, 1);\n(function iife() {})();\n"
+        ),
+    },
+    "members_and_spaces": {
+        "a.ts": (
+            "#!/usr/bin/env node\n/** The module. */\n\n/** Touching. */\n"
+            'export class Box { [Symbol.iterator]() {} "quoted"() {} 42() {} '
+            "#priv() {} private hide = () => 1; static get s() { return 1; } "
+            "static set s(v) {} *gen() {} }\n"
+            "interface Box { extra(): void }\nenum Color { Red }\n"
+            "namespace Color { export function parse() {} }\n"
+            "type Fn = () => void;\nfunction Fn() {}\n"
+            "namespace A.B { export function deep() {} export const arrow = () => 1; "
+            "namespace C { class D { m() {} } } }\n"
+            "class Over {\n  /** first signature doc */\n  m(a: string): void;\n"
+            "  m(a: number): void;\n  m(a: any) {}\n  @dec\n  @other()\n"
+            "  decorated() {}\n}\n"
+            "function withThis(this: Window, a: number, b?: string, ...c: number[]) {}\n"
+            "const a = () => 1, b = () => 2; function a() {}\n"
+            "function dup() {} function dup() {}\nexport = Box;\n"
+        ),
+        "i.ts": (
+            "function f() {} function f() {}\nfunction f() {}\n"
+            "class C {} interface C {}\n"
+            "const v = 1; type v = number; interface v {}\n"
+            "namespace N {} namespace N { function inN() {} }\n"
+        ),
+    },
+    "scripts_and_objects": {
+        "b.js": (
+            "function globalScript() {}\nclass GlobalClass { m() {} }\n"
+            "var obj = { meth() {}, ...spread, meth2() {} };\n"
+            "let re = { r() {} }; re = null;\nconst fixed = { f() {}, f() {} };\n"
+            "const comp = { [k]() {}, c() {} };\n"
+            "(function () { function insideIife() {} })();\n"
+            "foo(class { method() {} });\nexport default class { run() {} }\n"
+        ),
+        "s.js": "function onPage() {}\nvar api = { call() {} };\n",
+    },
+    "exports": {
+        "g.ts": (
+            "export { helper as h, other };\nfunction helper() {}\n"
+            "function other() {}\nfunction notExported() {}\n"
+            "export default notExported2;\nfunction notExported2() {}\n"
+            "const x = class { m() {} };\n"
+            "module.exports = class Cjs { k() {} };\n"
+            "declare function amb(a: string): void;\n"
+            "declare function amb(a: number): void;\n"
+            "export declare class Decl { d(): void; }\n"
+            "abstract class Abs { abstract a(): void; abstract a(x: number): void; "
+            "protected abstract b(): string; }\n"
+        ),
+        "h.js": (
+            "/**\n * Not the module's: touches the function.\n */\n"
+            "function first() {}\nexports.named = function named() {};\n"
+            "const viaVar = function inner() {};\n"
+            "const same = function same() {};\n"
+            "const nested = () => { const deeper = () => { function deepest() {} }; };\n"
+            "class Outer { static Proxy = class { pm() { const cb = () => 1; } }; "
+            "field = function () {}; arrow = () => { function inArrow() {} }; }\n"
+        ),
+    },
+    "typescript_heads": {
+        "j.ts": (
+            "export abstract class Base<T> implements I<T> {\n"
+            "  protected constructor(private readonly x: T) {}\n"
+            "  public async override run?(): Promise<void>;\n"
+            "  static readonly k = 1;\n  declare d: string;\n}\n"
+            "export async function* agen<T extends object>(a: T, { b, c }: "
+            "{ b: number; c: string } = defaults): AsyncGenerator<T> {}\n"
+            "let lazy = async x => x;\nconst typed = <T,>(v: T): T => v;\n"
+        ),
+        "f.tsx": (
+            "/** A component. */\n"
+            "export const App = ({ items }: Props) => {\n"
+            "  const render = () => <div onClick={() => go()}>"
+            "{items.map((i) => <Item key={i} />)}</div>;\n  return render();\n};\n"
+            "export default function Page() { return <App items={[]} />; }\n"
+            "class Widget extends React.Component { render() { return <span />; } }\n"
+        ),
+    },
+    "recovered": {
+        "c.ts": (
+            "function broken( {\n  const x = ;\n}\nclass { m() {} }\n"
+            "function ok() {}\nconst = () => 1;\nclass K extends { q() {} }\n"
+        ),
+        "d.js": (
+            b"// caf\xc3\xa9\n/** Doc \xff\xfe. */\nfunction f\xc3\xa9() {}\n"
+            b'const s = "\xff";\nfunction g(a\xff) {}\n'
+        ),
+        "e.ts": codecs.BOM_UTF16_LE
+        + (
+            "/** Wide. */\nexport function w\u00e9(a: number) {}\nclass Q { m() {} }\n"
+        ).encode("utf-16-le"),
+        "w.ts": (
+            "/** Carriage\r\n * returns. */\r\nexport function cr(a: number) {}\r\n"
+            "class R {\r\n  m() {}\r\n}\r\n"
+        ),
+    },
+}
+
+
+def _typed(value: PropertyValue) -> tuple[str, PropertyValue]:
+    # `True == 1` in Python: the type is part of what the row writes.
+    return type(value).__name__, value
+
+
+class _CoveredStore(_StatefulIngestor):
+    """The graph store, which also keeps, for each node the covered passes
+    write, what they wrote, merged as the store merges it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.covering = False
+        self.covered: dict[tuple[str, str], PropertyDict] = {}
+
+    def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+        if self.covering and label in _LABELS:
+            node = (str(label), str(properties[cs.KEY_QUALIFIED_NAME]))
+            self.covered.setdefault(node, {}).update(properties)
+        super().ensure_node_batch(label, properties)
+
+
+def _marking[**P, R](store: _CoveredStore, original: Callable[P, R]) -> Callable[P, R]:
+    """`original`, marking what it writes as the covered passes'."""
+
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        store.covering = True
+        try:
+            return original(*args, **kwargs)
+        finally:
+            store.covering = False
+
+    return run
+
+
+@contextmanager
+def _covering(store: _CoveredStore) -> Generator[None]:
+    """Mark what the covered passes write, while the block runs."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in _COVERED_PASSES:
+            patch.setattr(
+                DefinitionProcessor,
+                name,
+                _marking(store, getattr(DefinitionProcessor, name)),
+            )
+        yield
+
+
+def _is_js_ts(props: Mapping[str, PropertyValue]) -> bool:
+    return str(props.get(cs.KEY_PATH, "")).endswith(_JS_TS_SUFFIXES)
+
+
+class Read:
+    """A repository Python indexed, with JS/TS on Python: what its covered
+    passes wrote on each JS/TS node, what the whole run left there, and the
+    files the engine reads, in the order the run parsed them, under the
+    module names it gave them."""
+
+    def __init__(self, repo: Path, scratch: Path) -> None:
+        parsers, queries = load_parsers()
+        if not cs.JS_TS_LANGUAGES <= set(parsers):
+            pytest.skip("the JS/TS parsers are not available")
+        store = _CoveredStore()
+        updater = GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=_PROJECT,
+            skip_embeddings=True,
+            state_dir=scratch / "state",
+            index_engine=parse_index_engine(L.PYTHON),
+        )
+        with _covering(store):
+            updater.run(force=True)
+        self.python = {
+            node: props for node, props in store.covered.items() if _is_js_ts(props)
+        }
+        self.final = {
+            (label, str(props[cs.KEY_QUALIFIED_NAME])): props
+            for (label, _uid), props in store.nodes.items()
+            if (label, str(props.get(cs.KEY_QUALIFIED_NAME))) in self.python
+        }
+        modules = {
+            path: module_qn
+            for module_qn, path in updater.factory.definition_processor.module_qn_to_file_path.items()
+        }
+        self.claims = [
+            JsTsClaim(
+                cached_relative_path(path, repo).as_posix(), language, modules[path]
+            )
+            for path, language in updater._parsed_files
+            if language in cs.JS_TS_LANGUAGES and path in modules
+        ]
+        self.repo = repo
+
+    def files(self) -> list[JsTsDefinitionFile | None]:
+        return js_ts_engine.js_ts_read(self.repo, self.claims)
+
+    def engine(self) -> dict[tuple[str, str], PropertyDict]:
+        return {
+            (str(row.label), row.qualified_name): row.properties
+            for file in self.files()
+            if file is not None
+            for row in file.rows
+        }
+
+
+def _differences(
+    python: Mapping[tuple[str, str], PropertyDict],
+    engine: Mapping[tuple[str, str], PropertyDict],
+) -> list[str]:
+    differences = [f"-{node}" for node in sorted(set(python) - set(engine))]
+    differences += [f"+{node}" for node in sorted(set(engine) - set(python))]
+    for node in sorted(set(python) & set(engine)):
+        written, read = python[node], engine[node]
+        if carried := set(read) & _RUN_KEYS:
+            differences.append(f"{node} carries the run's {sorted(carried)}")
+        for key in sorted((set(written) | set(read)) - _RUN_KEYS):
+            expected = _typed(written.get(key, _ABSENT))
+            found = _typed(read.get(key, _ABSENT))
+            if expected != found:
+                differences.append(f"{node} {key}: - {expected!r} + {found!r}")
+    return differences
+
+
+def _assert_same(read: Read) -> int:
+    engine = read.engine()
+    differences = _differences(read.python, engine)
+    assert not differences, (
+        f"{len(differences)} differences, - Python's, + the engine's:\n"
+        + "\n".join(differences[:_SHOWN])
+    )
+    return len(engine)
+
+
+def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
+    for rel, data in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, bytes):
+            path.write_bytes(data)
+        else:
+            path.write_bytes(data.encode(cs.ENCODING_UTF8))
+    return root
+
+
+def _corpus_files(rng: random.Random) -> Iterator[tuple[str, str]]:
+    for index, (extension, text) in enumerate(written_snippets()):
+        yield f"s{index:04d}/s{extension}", text
+    for index, (extension, text) in enumerate(
+        generated_definition_sources(rng, _GENERATED)
+    ):
+        yield f"g{index:04d}/g{extension}", text
+
+
+class TestTheEnginesDefinitionsArePythons:
+    @pytest.mark.parametrize("corner", sorted(CORNERS))
+    def test_on_each_corner(self, corner: str, tmp_path: Path) -> None:
+        repo = _repo(tmp_path / "repo", CORNERS[corner])
+
+        assert _assert_same(Read(repo, tmp_path)) > len(CORNERS[corner])
+
+    def test_on_every_js_ts_source_the_tests_write(self, tmp_path: Path) -> None:
+        snippets = written_snippets()
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                f"s{index:04d}/s{extension}": text
+                for index, (extension, text) in enumerate(snippets)
+            },
+        )
+
+        rows = _assert_same(Read(repo, tmp_path))
+
+        # The corpus must not shrink unnoticed. #3958's consolidation of the
+        # suite left 1,026 sources and 5,349 rows; the floors sit some 13%
+        # under them.
+        assert len(snippets) > 900
+        assert rows > 4500
+
+    def test_on_generated_files(self, tmp_path: Path) -> None:
+        rng = random.Random(_SEED)
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                f"g{index:04d}/g{extension}": text
+                for index, (extension, text) in enumerate(
+                    generated_definition_sources(rng, _GENERATED)
+                )
+            },
+        )
+
+        assert _assert_same(Read(repo, tmp_path)) > 2000
+
+
+@pytest.fixture(scope="module")
+def corpus(tmp_path_factory: pytest.TempPathFactory) -> Read:
+    root = tmp_path_factory.mktemp("js_ts_props")
+    rng = random.Random(_SEED)
+    files: dict[str, str | bytes] = dict(_corpus_files(rng))
+    files.update(
+        (f"c_{corner}/{rel}", data)
+        for corner, corner_files in CORNERS.items()
+        for rel, data in corner_files.items()
+    )
+    return Read(_repo(root / "repo", files), root)
+
+
+def _files_on(read: Read, threads: int) -> list[JsTsDefinitionFile | None]:
+    made = engine_frame.new_engine(threads)
+    assert made is not None, "the extension lacks the engine; rebuild the crate"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine_frame, "engine", lambda: made)
+        return read.files()
+
+
+class TestTheReadIsTheSameEverywhere:
+    def test_on_one_thread_two_and_every_core(self, corpus: Read) -> None:
+        one = _files_on(corpus, 1)
+
+        # 7,784 rows since #3958's consolidation of the suite.
+        assert sum(len(file.rows) for file in one if file is not None) > 6800
+        assert _files_on(corpus, 2) == one
+        assert _files_on(corpus, 0) == one
+
+    def test_each_file_carries_the_md5_of_the_bytes_read(self, corpus: Read) -> None:
+        for claim, file in zip(corpus.claims, corpus.files(), strict=True):
+            assert file is not None
+            data = (corpus.repo / claim.path).read_bytes()
+            assert (file.path, file.digest) == (
+                claim.path,
+                hashlib.md5(data, usedforsecurity=False).hexdigest(),
+            )
+
+    def test_a_file_that_cannot_be_read_reads_as_none(self, tmp_path: Path) -> None:
+        repo = _repo(tmp_path / "repo", {"a.ts": "function f() {}\n"})
+        claims = [
+            JsTsClaim("a.ts", L.TS, f"{_PROJECT}.a"),
+            JsTsClaim("gone.ts", L.TS, f"{_PROJECT}.gone"),
+            JsTsClaim("a.ts", L.PYTHON, f"{_PROJECT}.a"),
+        ]
+
+        found = js_ts_engine.js_ts_read(repo, claims)
+
+        assert [file is None for file in found] == [False, True, True]
+
+    def test_later_passes_rewrite_only_what_the_next_slice_moves(
+        self, corpus: Read
+    ) -> None:
+        # What a pass after the covered ones writes again on a node they
+        # wrote: only the CommonJS direct export's `is_exported`.
+        rewritten = {
+            key
+            for node, written in corpus.python.items()
+            for key, value in corpus.final[node].items()
+            if key in written and _typed(written[key]) != _typed(value)
+        }
+
+        assert rewritten <= {cs.KEY_IS_EXPORTED}
+
+
+class TestTheRulesAreTheSameText:
+    def test_the_modifiers_queries_are_the_ones_python_compiles(self) -> None:
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, "JS_TS_DEFINITION_NAMES"):
+            pytest.skip("the extension lacks the JS/TS engine")
+        _names, highlights = made.JS_TS_DEFINITION_NAMES
+        # Python reads the modifiers from each grammar's own query file,
+        # which a base install (no `treesitter-full` extra) does not ship:
+        # there Python parses no JS/TS file, so it has no modifiers to hold
+        # the engine's to.
+        parsers, _queries = parser_loader.load_parsers()
+        if any(language not in parsers for language in (L.JS, L.TS, L.TSX)):
+            pytest.skip("the JS/TS grammars are not installed")
+
+        assert dict(highlights) == {
+            language: parser_loader._highlights_source(language)
+            for language in (L.JS, L.TS, L.TSX)
+        }
+
+    def test_the_rows_carry_the_graphs_names(self) -> None:
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, "JS_TS_DEFINITION_NAMES"):
+            pytest.skip("the extension lacks the JS/TS engine")
+        names, _highlights = made.JS_TS_DEFINITION_NAMES
+
+        assert dict(names) == {name: getattr(cs, name) for name, _value in names}
+
+    def test_every_node_kind_and_field_ast_js_names_is_the_engines(self) -> None:
+        # Each value `constants/ast_js.py` names that a JS/TS grammar has as
+        # a named node kind or a field, and each `TS_` one it has as a
+        # token, is one of the engine's constants.
+        made = engine_frame.engine()
+        if made is None or not hasattr(made, "JS_TS_NODE_KINDS"):
+            pytest.skip("the extension lacks the JS/TS engine")
+        javascript = pytest.importorskip("tree_sitter_javascript")
+        typescript = pytest.importorskip("tree_sitter_typescript")
+        grammars = [
+            Language(javascript.language()),
+            Language(typescript.language_typescript()),
+            Language(typescript.language_tsx()),
+        ]
+        kinds, tokens, fields = set(), set(), set()
+        for name in _module_names():
+            for value in _string_values(name):
+                if any(grammar.id_for_node_kind(value, True) for grammar in grammars):
+                    kinds.add(value)
+                elif name.startswith("TS_") and any(
+                    grammar.id_for_node_kind(value, False) for grammar in grammars
+                ):
+                    tokens.add(value)
+                if any(grammar.field_id_for_name(value) for grammar in grammars):
+                    fields.add(value)
+
+        assert len(kinds) > 90
+        assert tokens
+        assert len(fields) > 15
+        assert kinds <= set(made.JS_TS_NODE_KINDS)
+        assert tokens <= set(made.JS_TS_TOKENS)
+        assert fields <= set(made.JS_TS_FIELDS)
+
+
+def _module_names() -> list[str]:
+    """The names `constants/ast_js.py` assigns, its imports left out."""
+    tree = ast.parse(Path(ast_js.__file__).read_text(encoding=cs.ENCODING_UTF8))
+    return [
+        target.id
+        for node in tree.body
+        if isinstance(node, ast.Assign | ast.AnnAssign)
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    ]
+
+
+def _string_values(name: str) -> list[str]:
+    """The strings `ast_js` binds `name` to: itself, or a collection's."""
+    value = getattr(ast_js, name)
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, frozenset | set | tuple | list):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def _index(
+    repo: Path, scratch: Path, selection: str
+) -> tuple[GraphUpdater, _StatefulIngestor]:
+    parsers, queries = load_parsers()
+    if not cs.JS_TS_LANGUAGES <= set(parsers):
+        pytest.skip("the JS/TS parsers are not available")
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=_PROJECT,
+        skip_embeddings=True,
+        state_dir=scratch,
+        index_engine=parse_index_engine(selection),
+    )
+    updater.run(force=True)
+    return updater, store
+
+
+def _nodes(store: _StatefulIngestor) -> dict[tuple[str, str], PropertyDict]:
+    """The store's nodes but the time each run synced at."""
+    return {
+        (label, str(uid)): {
+            key: value for key, value in props.items() if key != cs.KEY_LAST_SYNCED_AT
+        }
+        for (label, uid), props in store.nodes.items()
+    }
+
+
+class TestThePreviewReadsBesidePass2:
+    def test_a_run_under_the_preview_keeps_the_engines_read_and_writes_pythons(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files = {
+            f"c_{corner}/{rel}": data
+            for corner, corner_files in CORNERS.items()
+            for rel, data in corner_files.items()
+        }
+        repo = _repo(tmp_path / "repo", files)
+        python_run, python_store = _index(repo, tmp_path / "python", L.PYTHON)
+        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+        selection = ",".join(
+            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
+        )
+
+        preview_run, preview_store = _index(repo, tmp_path / "preview", selection)
+
+        assert python_run.js_ts_engine_files is None
+        read = preview_run.js_ts_engine_files
+        assert read is not None
+        assert len(read) == len(files)
+        assert all(file is not None for file in read)
+        assert _nodes(preview_store) == _nodes(python_store)
+        assert preview_store.edge_props == python_store.edge_props
+
+    def test_a_reingest_reads_the_files_it_re_parses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A retained updater keeps every file an earlier run parsed in
+        # `_parsed_files`; a one-file re-ingest hands the engine that file,
+        # not the repository again (#3989 review).
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "a.js": "export function a() {}\n",
+                "b.js": "export function b() {}\n",
+                "c.ts": "export const c = 1;\n",
+            },
+        )
+        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+        selection = ",".join(
+            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
+        )
+        updater, _store = _index(repo, tmp_path / "state", selection)
+        assert updater.js_ts_engine_files is not None
+        assert len(updater.js_ts_engine_files) == 3
+        read = js_ts_engine.js_ts_read
+        claimed: list[list[str]] = []
+
+        def spy(
+            repo_path: Path, claims: Sequence[JsTsClaim]
+        ) -> list[JsTsDefinitionFile | None]:
+            claimed.append(sorted(claim.path for claim in claims))
+            return read(repo_path, claims)
+
+        monkeypatch.setattr(js_ts_engine, "js_ts_read", spy)
+        (repo / "a.js").write_text(
+            "export function a() { return 1; }\n", encoding="utf-8"
+        )
+
+        updater.reingest([repo / "a.js"])
+
+        # Under `--engine-mode both` a fresh replica re-ingests the same file
+        # for the comparison, so the engine may be asked more than once, each
+        # time for that file alone.
+        assert claimed
+        assert all(paths == ["a.js"] for paths in claimed), claimed
+        files = updater.js_ts_engine_files
+        assert files is not None
+        assert [file.path for file in files if file is not None] == ["a.js"]
+
+    def test_a_run_without_it_reads_nothing(
+        self, tmp_path: Path, no_engine_preview: None
+    ) -> None:
+        repo = _repo(tmp_path / "repo", CORNERS["declarations"])
+        selection = ",".join(
+            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
+        )
+
+        updater, _store = _index(repo, tmp_path / "state", selection)
+
+        assert updater.js_ts_engine_files is None

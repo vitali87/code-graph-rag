@@ -617,6 +617,9 @@ EG_RUST_GO_DEFINITION_FACTS = "go_definition_facts"
 # stopped reading Go lacks (go_engine.py).
 EG_RUST_GO_READ = "go_read"
 EG_RUST_GO_RECORDS = "go_records"
+# The JS/TS engine's read and extraction (js_ts_engine.py), which an
+# extension from before phase 4's step 4a lacks.
+EG_RUST_JS_TS_READ = "js_ts_read"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

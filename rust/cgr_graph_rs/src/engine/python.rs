@@ -49,12 +49,13 @@ use super::go::link::{self, Property};
 use super::go::props::{self as go_props, NodeRow, Value};
 use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
+use super::js_ts::{props as js_ts_props, syntax as js_ts_syntax, Claim, Grammar, WalkRules};
 use super::ignore::{self, PatternError};
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
 use super::structure;
-use crate::trees::python::rules_from;
+use crate::trees::python::{interface_rules_of, rules_from};
 use crate::trees::{describe, Described};
 
 #[pyclass(frozen, name = "Engine", module = "cgr_graph_rs")]
@@ -677,6 +678,101 @@ impl PyEngine {
             go_props::NAMES.to_vec(),
             go_props::EXCLUDED_KEYWORDS.to_vec(),
         )
+    }
+
+    /// The JavaScript, TypeScript and TSX grammars' node kinds, tokens and
+    /// field names the JS/TS engine reads (`engine::js_ts::syntax`), each
+    /// checked against the grammars that hold it.
+    #[classattr]
+    #[pyo3(name = "JS_TS_NODE_KINDS")]
+    fn js_ts_node_kinds() -> Vec<&'static str> {
+        [
+            js_ts_syntax::NODE_KINDS,
+            js_ts_syntax::TYPESCRIPT_NODE_KINDS,
+            js_ts_syntax::JSX_NODE_KINDS,
+            js_ts_syntax::JAVASCRIPT_ONLY_NODE_KINDS,
+            js_ts_syntax::TYPESCRIPT_ONLY_NODE_KINDS,
+        ]
+        .concat()
+    }
+
+    #[classattr]
+    #[pyo3(name = "JS_TS_TOKENS")]
+    fn js_ts_tokens() -> Vec<&'static str> {
+        [js_ts_syntax::TOKENS, js_ts_syntax::TYPESCRIPT_TOKENS].concat()
+    }
+
+    #[classattr]
+    #[pyo3(name = "JS_TS_FIELDS")]
+    fn js_ts_fields() -> Vec<&'static str> {
+        [
+            js_ts_syntax::FIELDS,
+            js_ts_syntax::TYPESCRIPT_FIELDS,
+            js_ts_syntax::JSX_FIELDS,
+        ]
+        .concat()
+    }
+
+    /// The graph's names the JS/TS rows carry beyond Go's, each as `(name in
+    /// codebase_rag/constants, value)` (`engine::js_ts::props::NAMES`), and
+    /// the highlights query each language's modifiers are read with, by
+    /// language (`engine::js_ts::props::highlights_text`).
+    #[classattr]
+    #[pyo3(name = "JS_TS_DEFINITION_NAMES")]
+    fn js_ts_definition_names() -> JsTsDefinitionNames {
+        (
+            js_ts_props::NAMES.to_vec(),
+            Grammar::ALL
+                .into_iter()
+                .map(|grammar| (grammar.name(), js_ts_props::highlights_text(grammar)))
+                .collect(),
+        )
+    }
+
+    /// Stage 4 for the JS/TS files of a run (`engine::js_ts`): each of
+    /// `claims`, `(path from the root, language, module name)`, read whole
+    /// under `root` once on the pool and summarised as pass 2 registers it
+    /// up to its module extras. `rules` are the tree walks' rules as
+    /// `native_trees.rules()` gives them. In the order of `claims`: for each
+    /// file it read, its path, the md5 of the bytes read and its rows, each
+    /// `(label, qualified name, properties)`, the Module's first; None for a
+    /// file it could not read or parse. The interpreter lock is released
+    /// meanwhile.
+    fn js_ts_read<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        claims: Vec<(String, String, String)>,
+        rules: &Bound<'py, PyDict>,
+    ) -> PyResult<Vec<Option<JsTsFileTuple<'py>>>> {
+        let trees = rules_from(rules)?;
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let claims: Vec<Claim> = claims
+            .into_iter()
+            .map(|(path, language, module_qn)| Claim {
+                path,
+                language,
+                module_qn,
+            })
+            .collect();
+        let walk_rules = WalkRules {
+            trees: &trees,
+            interface: Some((&interface, &scopes)),
+        };
+        let read = py.detach(|| self.engine.js_ts_read(&root, &claims, &walk_rules));
+        read.into_iter()
+            .map(|file| {
+                file.map(|file| {
+                    let rows = file
+                        .rows
+                        .iter()
+                        .map(|row| node_row(py, row))
+                        .collect::<PyResult<Vec<_>>>()?;
+                    Ok((file.path, file.digest, rows))
+                })
+                .transpose()
+            })
+            .collect()
     }
 
     /// The graph's names the definitions' relationship rows carry, each as
@@ -1912,6 +2008,18 @@ fn go_link_tuple<'py>(py: Python<'py>, found: &link::Link) -> PyResult<Bound<'py
 /// The names other languages' definitions hold, as they cross from Python
 /// (see `go_index`).
 type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
+
+/// The graph's names the JS/TS rows carry beyond Go's, and each language's
+/// highlights query (see `JS_TS_DEFINITION_NAMES`).
+type JsTsDefinitionNames = (Vec<(&'static str, &'static str)>, Vec<(&'static str, String)>);
+
+/// One JS/TS file the engine read, as it crosses to Python (see
+/// `js_ts_read`): its path, the md5 of the bytes read and its rows.
+type JsTsFileTuple<'py> = (String, String, Vec<NodeRowTuple<'py>>);
+
+/// One node row as it crosses to Python: its label, its qualified name and
+/// its properties.
+type NodeRowTuple<'py> = (&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>);
 
 /// Go's part of a project index as it crosses to Python (see `go_index`).
 fn go_index_tuple<'py>(
