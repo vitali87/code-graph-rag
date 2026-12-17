@@ -80,17 +80,13 @@ def stub(calls: _Calls) -> Iterator[MemgraphIngestor]:
         yield MemgraphIngestor()
 
 
-def test_the_conditional_delete_is_the_delete_with_the_root_check() -> None:
-    # Built from one template, so the ownership-scoped walk (#2665) can never
-    # drift between `delete-project` and `prune`.
+def test_cypher_templates_and_sweep_label_partition() -> None:
     assert cq.CYPHER_DELETE_PROJECT_IF_ROOT.count(_ROOT_CHECK) == 1
     assert (
         cq.CYPHER_DELETE_PROJECT_IF_ROOT.replace(_ROOT_CHECK, "", 1)
         == cq.CYPHER_DELETE_PROJECT
     )
 
-
-def test_the_guarded_sweep_is_the_sweep_behind_a_recreation_check() -> None:
     guarded = cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE
     head, sweep = guarded.split("\nOPTIONAL MATCH (longer:Project)", 1)
     assert "(other:Project {name: $project_name})" in head
@@ -99,11 +95,6 @@ def test_the_guarded_sweep_is_the_sweep_behind_a_recreation_check() -> None:
         "WITH recreated, writers, collect", "WITH collect", 1
     ) == (cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS)
 
-
-def test_every_qualified_name_label_is_decided_for_the_sweep() -> None:
-    # The sweep deletes by name, so a label added later must be placed on
-    # one side on purpose: swept, a node no project owns would go with the
-    # first project whose name prefixes it.
     keyed = {
         label
         for label in cs.NodeLabel
@@ -117,15 +108,19 @@ def test_every_qualified_name_label_is_decided_for_the_sweep() -> None:
         assert f"(d:{label.value})" not in cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS
 
 
-def test_conditional_root_delete_fires_when_the_root_matches(
+def test_stub_delete_project_routing_conditional_and_unconditional(
     stub: MemgraphIngestor, calls: _Calls
 ) -> None:
-    calls.reads = [[{cs.KEY_ROOT_PATH: "/repo"}], []]
-    fired = stub.delete_project("proj__1", expected_root="/repo")
+    def _reset() -> None:
+        calls.reads.clear()
+        calls.fetched.clear()
+        calls.executed.clear()
+        calls.pruned_resources = False
 
-    assert fired is True
-    first, *_ = calls.executed
-    assert first == (
+    # Matching root runs conditional delete + guarded sweep + resource prune.
+    calls.reads = [[{cs.KEY_ROOT_PATH: "/repo"}], []]
+    assert stub.delete_project("proj__1", expected_root="/repo") is True
+    assert calls.executed[0] == (
         cq.CYPHER_DELETE_PROJECT_IF_ROOT,
         {
             cs.KEY_PROJECT_NAME: "proj__1",
@@ -133,55 +128,29 @@ def test_conditional_root_delete_fires_when_the_root_matches(
             cs.KEY_RUN_ID: "",
         },
     )
-    assert "$expected_root" in first[0]
     assert cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE in calls.queries
     assert cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS not in calls.queries
     assert cq.CYPHER_DELETE_PROJECT not in calls.queries
     assert calls.pruned_resources is True
 
+    # Mismatched root or ghost skips all writes.
+    for reads in ([[{cs.KEY_ROOT_PATH: "/elsewhere"}]], [[]]):
+        _reset()
+        calls.reads = reads
+        assert stub.delete_project("proj__1", expected_root="/repo") is False
+        assert calls.executed == []
+        assert calls.pruned_resources is False
 
-def test_conditional_root_delete_does_not_fire_on_a_mismatch(
-    stub: MemgraphIngestor, calls: _Calls
-) -> None:
-    calls.reads = [[{cs.KEY_ROOT_PATH: "/elsewhere"}]]
-    fired = stub.delete_project("proj__1", expected_root="/repo")
-
-    assert fired is False
-    assert calls.executed == []
-    assert calls.pruned_resources is False
-
-
-def test_conditional_root_delete_does_not_fire_for_a_ghost(
-    stub: MemgraphIngestor, calls: _Calls
-) -> None:
-    calls.reads = [[]]
-    fired = stub.delete_project("proj__1", expected_root="/repo")
-
-    assert fired is False
-    assert calls.executed == []
-    assert calls.pruned_resources is False
-
-
-def test_a_project_still_there_after_the_delete_was_not_deleted(
-    stub: MemgraphIngestor, calls: _Calls
-) -> None:
-    # Repointed between the read and the delete: the delete matched nothing,
-    # and the cut-off sweep, which matches by name, must not run over the
-    # live project's units.
+    # Repointed between read and delete skips cut-off sweep.
+    _reset()
     calls.reads = [[{cs.KEY_ROOT_PATH: "/repo"}], [{cs.KEY_ROOT_PATH: "/moved"}]]
-    fired = stub.delete_project("proj__1", expected_root="/repo")
-
-    assert fired is False
+    assert stub.delete_project("proj__1", expected_root="/repo") is False
     assert calls.queries == [cq.CYPHER_DELETE_PROJECT_IF_ROOT]
     assert calls.pruned_resources is False
 
-
-def test_unconditional_delete_ignores_the_root(
-    stub: MemgraphIngestor, calls: _Calls
-) -> None:
-    fired = stub.delete_project("proj__1")
-
-    assert fired is True
+    # Unconditional delete ignores root and runs plain delete + sweep.
+    _reset()
+    assert stub.delete_project("proj__1") is True
     assert calls.fetched == []
     assert calls.executed[0] == (
         cq.CYPHER_DELETE_PROJECT,
@@ -192,8 +161,6 @@ def test_unconditional_delete_ignores_the_root(
     assert calls.pruned_resources is True
 
 
-# One checkout indexed under two names, `shop` and `old`, sharing the `src`
-# Folder and the File under it (#2665), plus `old.v2` nested under `old`.
 _GRAPH = """
 CREATE (shop:Project {name: 'shop', root_path: '/w'}),
        (old:Project {name: 'old', root_path: '/w'}),
@@ -239,8 +206,6 @@ _EVERYTHING = [
     "shop.src",
     "shop.src.cart",
 ]
-# The shared Folder and File stay with `shop`, `old.v2` keeps its own nodes,
-# attached or not, and the note survives for the gloss sweep to judge.
 _WITHOUT_OLD = [
     "/w/src",
     "/w/src/cart.py",
@@ -254,16 +219,16 @@ _WITHOUT_OLD = [
 ]
 
 
-@pytest.fixture
-def graph(tmp_path: Path) -> Iterator[MemgraphIngestor]:
-    with MemgraphIngestor(
+def _make_graph(tmp_path: Path, name: str) -> MemgraphIngestor:
+    ingestor = MemgraphIngestor(
         host="unused",
         port=0,
         dialect=get_dialect(DIALECT_SQLITE),
-        sqlite_path=str(tmp_path / "graph.sqlite"),
-    ) as ingestor:
-        ingestor.execute_write(_GRAPH)
-        yield ingestor
+        sqlite_path=str(tmp_path / f"{name}.sqlite"),
+    )
+    ingestor.__enter__()
+    ingestor.execute_write(_GRAPH)
+    return ingestor
 
 
 def _keys(graph: MemgraphIngestor) -> list[str]:
@@ -277,49 +242,37 @@ def _residual(graph: MemgraphIngestor, name: str) -> ResultValue:
     )
     counts = [row[cs.KEY_RESIDUAL_NODES] for row in rows]
     assert counts, rows
-    assert all(isinstance(count, int) for count in counts), rows
-    return sum(count for count in counts if isinstance(count, int))
+    assert all(isinstance(c, int) for c in counts), rows
+    return sum(c for c in counts if isinstance(c, int))
 
 
-def test_a_matching_root_purges_what_the_project_owns(graph: MemgraphIngestor) -> None:
-    assert graph.delete_project("old", expected_root="/w") is True
-
-    # The cut-off module and the definitions left with no edge to their
-    # module go with `old`, by name.
-    assert _keys(graph) == _WITHOUT_OLD
-    assert _residual(graph, "old") == 0
-
-
-def test_a_mismatched_root_deletes_nothing(graph: MemgraphIngestor) -> None:
-    assert graph.delete_project("old", expected_root="/gone") is False
-
-    assert _keys(graph) == _EVERYTHING
-
-
-def test_a_ghost_project_deletes_nothing(graph: MemgraphIngestor) -> None:
-    assert graph.delete_project("ghost", expected_root="/w") is False
-
-    assert _keys(graph) == _EVERYTHING
-
-
-def test_the_conditional_query_itself_skips_a_repointed_project(
-    graph: MemgraphIngestor,
+def test_sqlite_conditional_and_unconditional_purge_and_residual(
+    tmp_path: Path,
 ) -> None:
-    # What the WHERE inside the delete buys: a root changed after any read
-    # the caller made still stops the purge.
-    graph.execute_write(
-        cq.CYPHER_DELETE_PROJECT_IF_ROOT,
-        {cs.KEY_PROJECT_NAME: "old", cs.KEY_EXPECTED_ROOT: "/gone", cs.KEY_RUN_ID: ""},
-    )
+    with _make_graph(tmp_path, "cond") as g:
+        assert _residual(g, "old") == 7
+        assert _residual(g, "ghost") == 0
+        # Mismatch, ghost, and direct conditional query with wrong root delete nothing.
+        assert g.delete_project("old", expected_root="/gone") is False
+        assert g.delete_project("ghost", expected_root="/w") is False
+        g.execute_write(
+            cq.CYPHER_DELETE_PROJECT_IF_ROOT,
+            {
+                cs.KEY_PROJECT_NAME: "old",
+                cs.KEY_EXPECTED_ROOT: "/gone",
+                cs.KEY_RUN_ID: "",
+            },
+        )
+        assert _keys(g) == _EVERYTHING
+        # Matching root purges old + detached definitions while keeping shared Folder/File and old.v2.
+        assert g.delete_project("old", expected_root="/w") is True
+        assert _keys(g) == _WITHOUT_OLD
+        assert _residual(g, "old") == 0
 
-    assert _keys(graph) == _EVERYTHING
-
-
-def test_the_residual_count_sees_what_is_left(graph: MemgraphIngestor) -> None:
-    # The Project, its Package, both Modules and three definitions (one
-    # attached, two not) under `old.` but not under `old.v2.`; not the note.
-    assert _residual(graph, "old") == 7
-    assert _residual(graph, "ghost") == 0
+    with _make_graph(tmp_path, "uncond") as g2:
+        assert g2.delete_project("old") is True
+        assert _keys(g2) == _WITHOUT_OLD
+        assert _residual(g2, "old") == 0
 
 
 _SWEEP_PARAMS = {
@@ -340,42 +293,28 @@ def _purge_without_sweep(graph: MemgraphIngestor) -> None:
     )
 
 
-def test_the_guarded_sweep_spares_a_project_recreated_since_the_delete(
-    graph: MemgraphIngestor,
+def test_sqlite_guarded_sweep_recreation_and_plain_sweep_contrast(
+    tmp_path: Path,
 ) -> None:
-    # A sync recreates `old` between the conditional delete and its sweep.
-    _purge_without_sweep(graph)
-    graph.execute_write(_RECREATE)
+    # Guarded sweep spares a recreated project; plain sweep would remove it.
+    with _make_graph(tmp_path, "guarded") as g:
+        _purge_without_sweep(g)
+        g.execute_write(_RECREATE)
+        g.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
+        keys = _keys(g)
+        assert "old.fresh" in keys
+        assert "old.cut_off" in keys
 
-    graph.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
+    with _make_graph(tmp_path, "plain") as g:
+        _purge_without_sweep(g)
+        g.execute_write(_RECREATE)
+        g.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS, _SWEEP_PARAMS)
+        assert "old.fresh" not in _keys(g)
 
-    keys = _keys(graph)
-    assert "old.fresh" in keys
-    # The old project's cut-off module is left too: the sweep cannot tell it
-    # from the new project's, and leaving it is the safe side.
-    assert "old.cut_off" in keys
-
-
-def test_the_plain_sweep_would_take_the_recreated_projects_units(
-    graph: MemgraphIngestor,
-) -> None:
-    # Negative control: what the guard prevents.
-    _purge_without_sweep(graph)
-    graph.execute_write(_RECREATE)
-
-    graph.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS, _SWEEP_PARAMS)
-
-    assert "old.fresh" not in _keys(graph)
-
-
-def test_the_guarded_sweep_runs_once_the_project_is_gone(
-    graph: MemgraphIngestor,
-) -> None:
-    _purge_without_sweep(graph)
-
-    graph.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
-
-    assert _keys(graph) == _WITHOUT_OLD
+    with _make_graph(tmp_path, "gone") as g:
+        _purge_without_sweep(g)
+        g.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
+        assert _keys(g) == _WITHOUT_OLD
 
 
 def _mark(graph: MemgraphIngestor, writing: bool | None, run_id: str = "r1") -> None:
@@ -385,56 +324,30 @@ def _mark(graph: MemgraphIngestor, writing: bool | None, run_id: str = "r1") -> 
     )
 
 
-@pytest.mark.parametrize("writing", [True, None], ids=["writing", "legacy"])
-def test_a_run_that_may_be_writing_stops_the_purge(
-    graph: MemgraphIngestor, writing: bool | None
-) -> None:
-    # A same-name sync from another checkout marks before its first write;
-    # one from before the phase existed reads as writing (#1705).
-    _mark(graph, writing)
+def test_sqlite_incomplete_run_writer_guards(tmp_path: Path) -> None:
+    # Active (writing=True) and legacy (no writing prop) runs stop purge.
+    for idx, writing in enumerate((True, None)):
+        with _make_graph(tmp_path, f"stop_{idx}") as g:
+            _mark(g, writing)
+            assert g.delete_project("old", expected_root="/w") is False
+            assert _keys(g) == _EVERYTHING
 
-    assert graph.delete_project("old", expected_root="/w") is False
-    assert _keys(graph) == _EVERYTHING
+    # Guarded sweep also spares a run that began writing.
+    with _make_graph(tmp_path, "sweep_writing") as g:
+        _purge_without_sweep(g)
+        _mark(g, True)
+        g.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
+        keys = _keys(g)
+        assert "old.cut_off" in keys
+        assert "old.src.cart.stray" in keys
 
+    # Prologue run (writing=False) and caller's own_run_id do not block purge.
+    with _make_graph(tmp_path, "prologue") as g:
+        _mark(g, False)
+        assert g.delete_project("old", expected_root="/w") is True
+        assert _keys(g) == _WITHOUT_OLD
 
-def test_a_run_still_in_its_prologue_does_not_stop_the_purge(
-    graph: MemgraphIngestor,
-) -> None:
-    _mark(graph, False)
-
-    assert graph.delete_project("old", expected_root="/w") is True
-    assert _keys(graph) == _WITHOUT_OLD
-
-
-def test_the_guarded_sweep_spares_a_run_that_began_writing(
-    graph: MemgraphIngestor,
-) -> None:
-    # It may have written units, under the project's name, before its
-    # Project node.
-    _purge_without_sweep(graph)
-    _mark(graph, True)
-
-    graph.execute_write(cq.CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE, _SWEEP_PARAMS)
-
-    assert "old.cut_off" in _keys(graph)
-    assert "old.src.cart.stray" in _keys(graph)
-
-
-def test_delete_project_takes_the_detached_definitions_too(
-    graph: MemgraphIngestor,
-) -> None:
-    assert graph.delete_project("old") is True
-
-    assert _keys(graph) == _WITHOUT_OLD
-    assert _residual(graph, "old") == 0
-
-
-def test_the_callers_own_marker_does_not_stop_the_purge(
-    graph: MemgraphIngestor,
-) -> None:
-    # Prune marks the project before it retires exited runs' markers; its
-    # own marker is not another writer.
-    _mark(graph, True, run_id="prune-own")
-
-    assert graph.delete_project("old", expected_root="/w", own_run_id="prune-own")
-    assert _keys(graph) == _WITHOUT_OLD
+    with _make_graph(tmp_path, "own_run") as g:
+        _mark(g, True, run_id="prune-own")
+        assert g.delete_project("old", expected_root="/w", own_run_id="prune-own")
+        assert _keys(g) == _WITHOUT_OLD

@@ -53,8 +53,7 @@ the graph knows which names those are.
 One reader writes edges no fingerprint can vouch for: when a function here
 invokes a callable another file passes it, the flow edge to that callable
 starts here but is written by the passer's parse, so the sync re-parses
-every dependent of such a file whatever its fingerprint says
-(`interface_skip.without_flow_sources`).
+the callers of that symbol even when the fingerprint holds.
 
 A language without rules here has no fingerprint, and its callers are always
 re-parsed, as before.

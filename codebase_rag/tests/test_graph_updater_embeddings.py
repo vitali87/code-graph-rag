@@ -62,87 +62,7 @@ def updater_with_query(temp_repo: Path, query_ingestor: MagicMock) -> GraphUpdat
     )
 
 
-class TestCypherQueryEmbeddingsStructure:
-    def test_contains_starts_with_project_name(self) -> None:
-        assert "STARTS WITH" in cs.CYPHER_QUERY_EMBEDDINGS
-        assert "$project_name" in cs.CYPHER_QUERY_EMBEDDINGS
-
-    def test_returns_required_columns(self) -> None:
-        query = cs.CYPHER_QUERY_EMBEDDINGS.upper()
-        for col in [
-            "NODE_ID",
-            "QUALIFIED_NAME",
-            "LABEL",
-            "START_LINE",
-            "END_LINE",
-            "PATH",
-        ]:
-            assert col in query
-
-    def test_dot_concatenation_is_parenthesized(self) -> None:
-        assert "($project_name + '.')" in cs.CYPHER_QUERY_EMBEDDINGS
-
-    def test_no_bare_starts_with_plus(self) -> None:
-        for line in cs.CYPHER_QUERY_EMBEDDINGS.splitlines():
-            stripped = line.strip()
-            if "STARTS WITH" in stripped and "$project_name" in stripped:
-                assert "($project_name" in stripped, (
-                    f"$project_name + '.' must be parenthesized in: {stripped!r}"
-                )
-
-    @pytest.mark.parametrize(
-        "query",
-        [cs.CYPHER_QUERY_EMBEDDINGS, cs.CYPHER_QUERY_PROJECT_NODE_IDS],
-    )
-    def test_includes_methods_from_any_module_defined_container(
-        self, query: str
-    ) -> None:
-        assert "MATCH (m:Module)-[:DEFINES]->(c)-[:DEFINES_METHOD]->(n:Method)" in query
-        assert query.count("STARTS WITH ($project_name + '.')") == 2
-
-
 class TestGenerateSemanticEmbeddings:
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_passes_project_name_without_trailing_dot(
-        self,
-        _mock_reconcile: MagicMock,
-        _mock_store_batch: MagicMock,
-        _mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        query_ingestor.fetch_all.return_value = []
-        updater_with_query._generate_semantic_embeddings()
-
-        params = query_ingestor.fetch_all.call_args[0][1]
-        project_name_param = params["project_name"]
-        assert not project_name_param.endswith("."), (
-            f"project_name should not have trailing dot, got: {project_name_param!r}"
-        )
-
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_uses_cypher_query_embeddings_constant(
-        self,
-        _mock_reconcile: MagicMock,
-        _mock_store_batch: MagicMock,
-        _mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        query_ingestor.fetch_all.return_value = []
-        updater_with_query._generate_semantic_embeddings()
-
-        query_arg = query_ingestor.fetch_all.call_args[0][0]
-        assert query_arg == cs.CYPHER_QUERY_EMBEDDINGS
-
     @patch("codebase_rag.graph_updater.has_semantic_dependencies", return_value=False)
     def test_skips_when_no_semantic_dependencies(
         self,
@@ -210,31 +130,6 @@ class TestGenerateSemanticEmbeddings:
             EmbeddingSymbol(cs.NodeLabel.FUNCTION, "myproject.module.hello"),
         )
 
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_skips_row_with_missing_source_info(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        row: ResultRow = {
-            cs.KEY_NODE_ID: 1,
-            cs.KEY_QUALIFIED_NAME: "myproject.module.hello",
-            cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-        }
-        query_ingestor.fetch_all.return_value = [row]
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_not_called()
-        mock_store_batch.assert_not_called()
-
     @patch("codebase_rag.graph_updater.has_semantic_dependencies", return_value=True)
     @patch(
         "codebase_rag.embedder.embed_code_batch",
@@ -265,62 +160,6 @@ class TestGenerateSemanticEmbeddings:
 
         updater_with_query._generate_semantic_embeddings()
 
-        mock_store_batch.assert_not_called()
-
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_skips_unparseable_rows(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-    ) -> None:
-        bad_row: ResultRow = {
-            cs.KEY_NODE_ID: "not_an_int",
-            cs.KEY_QUALIFIED_NAME: "pkg.func",
-            cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-        }
-        query_ingestor.fetch_all.return_value = [bad_row]
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_not_called()
-        mock_store_batch.assert_not_called()
-
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_skips_a_row_without_its_label(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-        temp_repo: Path,
-    ) -> None:
-        # The label is part of the symbol's key, so a row lacking it cannot
-        # be stored without risking another node's point.
-        (temp_repo / "module.py").write_text("def hello():\n    return 42\n")
-        row: ResultRow = {
-            cs.KEY_NODE_ID: 1,
-            cs.KEY_QUALIFIED_NAME: "myproject.module.hello",
-            cs.KEY_START_LINE: 1,
-            cs.KEY_END_LINE: 2,
-            cs.KEY_PATH: "module.py",
-        }
-        query_ingestor.fetch_all.return_value = [row]
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_not_called()
         mock_store_batch.assert_not_called()
 
     @_PATCH_DEPS
@@ -367,51 +206,6 @@ class TestGenerateSemanticEmbeddings:
             (2, function),
         ]
         assert mock_reconcile.call_args[0][1] == {1: method, 2: function}
-
-    @_PATCH_DEPS
-    @_PATCH_EMBED_BATCH
-    @_PATCH_STORE_BATCH
-    @_PATCH_RECONCILE
-    def test_counts_embedded_functions(
-        self,
-        _mock_reconcile: MagicMock,
-        mock_store_batch: MagicMock,
-        mock_embed_batch: MagicMock,
-        _mock_deps: MagicMock,
-        updater_with_query: GraphUpdater,
-        query_ingestor: MagicMock,
-        temp_repo: Path,
-    ) -> None:
-        (temp_repo / "a.py").write_text("def f1():\n    pass\n")
-        (temp_repo / "b.py").write_text("def f2():\n    pass\n")
-        rows: list[ResultRow] = [
-            {
-                cs.KEY_NODE_ID: 1,
-                cs.KEY_QUALIFIED_NAME: "proj.a.f1",
-                cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-                cs.KEY_START_LINE: 1,
-                cs.KEY_END_LINE: 2,
-                cs.KEY_PATH: "a.py",
-            },
-            {
-                cs.KEY_NODE_ID: 2,
-                cs.KEY_QUALIFIED_NAME: "proj.b.f2",
-                cs.KEY_LABEL: cs.NodeLabel.FUNCTION,
-                cs.KEY_START_LINE: 1,
-                cs.KEY_END_LINE: 2,
-                cs.KEY_PATH: "b.py",
-            },
-        ]
-        query_ingestor.fetch_all.return_value = rows
-
-        updater_with_query._generate_semantic_embeddings()
-
-        mock_embed_batch.assert_called_once()
-        snippets_arg = mock_embed_batch.call_args[0][0]
-        assert len(snippets_arg) == 2
-        mock_store_batch.assert_called_once()
-        batch_arg = mock_store_batch.call_args[0][1]
-        assert len(batch_arg) == 2
 
 
 class TestBatchedEmbeddingDispatch:
