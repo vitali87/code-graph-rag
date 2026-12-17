@@ -24,6 +24,10 @@ TS_GO_VARIADIC_PARAMETER_DECLARATION = "variadic_parameter_declaration"
 # `f(xs...)`: a slice passed whole to a variadic parameter.
 TS_GO_VARIADIC_ARGUMENT = "variadic_argument"
 TS_GO_FUNC_LITERAL = "func_literal"
+# An import spec's path, and the quotes it is written in (`"fmt"`, or a raw
+# string).
+TS_GO_FIELD_PATH = "path"
+GO_IMPORT_QUOTES = '"`'
 TS_GO_SOURCE_FILE = "source_file"
 TS_GO_FUNCTION_DECLARATION = "function_declaration"
 TS_GO_METHOD_DECLARATION = "method_declaration"

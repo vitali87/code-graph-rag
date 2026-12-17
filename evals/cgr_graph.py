@@ -243,6 +243,12 @@ _AFFECTED_CALLER_RELS = frozenset(
 _FLOW_DEFINITION_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
 )
+# The edges CYPHER_FLOW_GO_FUNCTION_VALUES and CYPHER_FLOW_CALLBACK_RECEIVERS
+# read.
+_REFERENCES_REL = cs.RelationshipType.REFERENCES.value
+_FLOW_RECEIVER_RELS = frozenset(
+    {cs.RelationshipType.CALLS.value, cs.RelationshipType.INSTANTIATES.value}
+)
 # Labels CYPHER_FLOW_CALLABLES selects on (functions, methods, classes).
 _FLOW_CALLABLE_LABELS = _FLOW_DEFINITION_LABELS | frozenset({cs.NodeLabel.CLASS.value})
 # Labels CYPHER_PROJECT_ROUTE_HANDLERS selects on.
@@ -1793,6 +1799,12 @@ class _StatefulIngestor:
                 return self._flow_reference_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
+            case cs.CYPHER_FLOW_GO_FUNCTIONS:
+                return self._flow_go_function_rows(params or {})
+            case cs.CYPHER_FLOW_GO_FUNCTION_VALUES:
+                return self._flow_go_function_value_rows(params or {})
+            case cs.CYPHER_FLOW_CALLBACK_RECEIVERS:
+                return self._flow_callback_receiver_rows(params or {})
             case cs.CYPHER_FLOW_DEFINITIONS:
                 return self._flow_definition_rows(
                     _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
@@ -3144,6 +3156,106 @@ class _StatefulIngestor:
         return [
             {cs.KEY_FROM_ID: from_id, cs.KEY_TO_ID: to_id}
             for from_id, to_id in sorted(found)
+        ]
+
+    def _flow_go_function_rows(self, params: PropertyDict) -> list[ResultRow]:
+        """CYPHER_FLOW_GO_FUNCTIONS: each function or method at `$paths`, by
+        path, qualified name, name and anchor hash."""
+        raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
+        paths = set(raw_paths) if isinstance(raw_paths, list) else set()
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        rows: list[ResultRow] = []
+        for (label, uid), props in sorted(self.nodes.items(), key=str):
+            path = props.get(cs.KEY_PATH)
+            if (
+                label in _FLOW_DEFINITION_LABELS
+                and isinstance(path, str)
+                and path in paths
+                and str(_text(uid)).startswith(prefix)
+            ):
+                rows.append(
+                    {
+                        cs.KEY_PATH: path,
+                        cs.KEY_QUALIFIED_NAME: str(_text(uid)),
+                        cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
+                        cs.KEY_ANCHOR_HASH: _result(props.get(cs.KEY_ANCHOR_HASH)),
+                    }
+                )
+        return rows
+
+    def _flow_go_function_value_rows(self, params: PropertyDict) -> list[ResultRow]:
+        """CYPHER_FLOW_GO_FUNCTION_VALUES: each REFERENCES edge from a
+        function or method at `$paths` into a function or method, by the
+        caller's qualified name and the target's path and name."""
+        raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
+        paths = set(raw_paths) if isinstance(raw_paths, list) else set()
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        found: set[tuple[str, str, str]] = set()
+        for (from_label, from_val), edges in self._out.items():
+            caller = self.nodes.get((from_label, from_val), {})
+            if (
+                from_label not in _FLOW_DEFINITION_LABELS
+                or caller.get(cs.KEY_PATH) not in paths
+                or not str(_text(from_val)).startswith(prefix)
+            ):
+                continue
+            for _fl, _fv, rel_type, to_label, to_val, _site in edges:
+                target = self.nodes.get((to_label, to_val), {})
+                target_path = target.get(cs.KEY_PATH)
+                target_name = target.get(cs.KEY_NAME)
+                if (
+                    rel_type == _REFERENCES_REL
+                    and to_label in _FLOW_DEFINITION_LABELS
+                    and isinstance(target_path, str)
+                    and isinstance(target_name, str)
+                    and str(_text(to_val)).startswith(prefix)
+                ):
+                    found.add((str(_text(from_val)), target_path, target_name))
+        return [
+            {
+                cs.KEY_CALLER_QN: caller_qn,
+                cs.KEY_TARGET_PATH: target_path,
+                cs.KEY_TARGET_NAME: target_name,
+            }
+            for caller_qn, target_path, target_name in sorted(found)
+        ]
+
+    def _flow_callback_receiver_rows(self, params: PropertyDict) -> list[ResultRow]:
+        """CYPHER_FLOW_CALLBACK_RECEIVERS: each CALLS or INSTANTIATES edge
+        carrying `via_param` into a node at `$paths`, by its receiver's path
+        and its callback's path and name."""
+        raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
+        paths = set(raw_paths) if isinstance(raw_paths, list) else set()
+        prefix = _str(params.get(cs.KEY_PROJECT_PREFIX))
+        found: set[tuple[str, str, str]] = set()
+        for (from_label, from_val), edges in self._out.items():
+            receiver = self.nodes.get((from_label, from_val), {})
+            caller_path = receiver.get(cs.KEY_PATH)
+            if not isinstance(caller_path, str) or not str(_text(from_val)).startswith(
+                prefix
+            ):
+                continue
+            for edge in edges:
+                _fl, _fv, rel_type, to_label, to_val, _site = edge
+                callback = self.nodes.get((to_label, to_val), {})
+                target_path = callback.get(cs.KEY_PATH)
+                target_name = callback.get(cs.KEY_NAME)
+                if (
+                    rel_type in _FLOW_RECEIVER_RELS
+                    and isinstance(target_path, str)
+                    and target_path in paths
+                    and isinstance(target_name, str)
+                    and str(_text(to_val)).startswith(prefix)
+                    and self.edge_props.get(edge, {}).get(cs.KEY_VIA_PARAM) is not None
+                ):
+                    found.add((caller_path, target_path, target_name))
+        return [
+            {
+                cs.KEY_CALLER_PATH: caller,
+                cs.KEY_TARGET_PATH: target_path,
+                cs.KEY_TARGET_NAME: target_name,
+            }
+            for caller, target_path, target_name in sorted(found)
         ]
 
     def _flow_definition_rows(self, prefix: str) -> list[ResultRow]:

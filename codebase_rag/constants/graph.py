@@ -1598,6 +1598,39 @@ CYPHER_FLOW_REFERENCES = (
     "WHERE caller.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT id(caller) AS from_id, id(target) AS to_id"
 )
+# What the graph kept of an edited Go file, which has no interface
+# fingerprint to say whether a call hands a receiver another callback
+# (issue #3781, go_call_sites.py): each function and method at `$paths` with
+# its anchor hash, which moves only when its code does; the functions and
+# methods each of them names as a value, not a call (`Apply(p.A)` hands `A`
+# on), a function literal's included, as Go keeps no node for one; and the
+# receivers holding a flow edge into a function at `$paths`, which a
+# callback the file no longer names may have been.
+CYPHER_FLOW_GO_FUNCTIONS = (
+    "MATCH (d) WHERE (d:Function OR d:Method) "
+    "AND d.path IN $paths "
+    "AND d.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT d.path AS path, d.qualified_name AS qualified_name, "
+    "d.name AS name, d.anchor_hash AS anchor_hash"
+)
+CYPHER_FLOW_GO_FUNCTION_VALUES = (
+    "MATCH (caller)-[:REFERENCES]->(target) "
+    "WHERE (caller:Function OR caller:Method) AND caller.path IN $paths "
+    "AND (target:Function OR target:Method) AND target.path IS NOT NULL "
+    "AND caller.qualified_name STARTS WITH $project_prefix "
+    "AND target.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT caller.qualified_name AS caller_qn, "
+    "target.path AS target_path, target.name AS target_name"
+)
+CYPHER_FLOW_CALLBACK_RECEIVERS = (
+    "MATCH (receiver)-[flow:CALLS|INSTANTIATES]->(callback) "
+    "WHERE callback.path IN $paths AND flow.via_param IS NOT NULL "
+    "AND receiver.path IS NOT NULL "
+    "AND receiver.qualified_name STARTS WITH $project_prefix "
+    "AND callback.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT receiver.path AS caller_path, "
+    "callback.path AS target_path, callback.name AS target_name"
+)
 # The file and name of every function or method: a call names its receiver
 # or factory by text, which the closure reads before any file is parsed, so
 # the file is found by the name (issue #3781).

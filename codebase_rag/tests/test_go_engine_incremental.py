@@ -187,6 +187,17 @@ _CALLBACK_CHANGED: Corner = (
     },
     {"c/c.go": _CALLER_OF_RUN.replace("h.Old", "h.New")},
 )
+# c.go hands Run another function at package level, where no function's
+# code moves: nothing says a callback moved, and Run's file does not
+# re-parse (`go_call_sites`).
+_PACKAGE_LEVEL_CALLER = (
+    'package c\n\nimport (\n\t"example.com/m/h"\n\t"example.com/m/it"\n)\n\n'
+    "var X = it.Run(h.Old)\n"
+)
+_CALLBACK_AT_PACKAGE_LEVEL: Corner = (
+    {**_CALLBACK_CHANGED[0], "c/c.go": _PACKAGE_LEVEL_CALLER},
+    {"c/c.go": _PACKAGE_LEVEL_CALLER.replace("h.Old", "h.New")},
+)
 
 
 def _notebook(language: str, source: str) -> str:
@@ -687,11 +698,8 @@ class TestASyncIsPythons:
     def test_a_callback_changed_for_an_unchanged_holder_is_pythons(
         self, tmp_path: Path
     ) -> None:
-        # c.go re-parses and hands Run another function; Run's file does not
-        # re-parse, as no Go edit says its calls changed. Python's registry
-        # then knows none of Run's invoked parameters and writes no edge from
-        # it. The engine's index reads every file, and without the guard in
-        # calls/flow.rs it wrote a second `Run -> New` with no site.
+        # c.go re-parses and hands Run another function, so Run's file
+        # re-parses with it on both engines.
         files, edit = _CALLBACK_CHANGED
         repo = _repo(tmp_path / "repo", files)
         python, rust = _synced(repo, tmp_path)
@@ -702,14 +710,31 @@ class TestASyncIsPythons:
 
         _assert_engines_agree(python, rust)
 
-    @pytest.mark.xfail(strict=True, reason="no Go rule")
+    def test_a_callback_no_rule_sees_change_is_pythons(self, tmp_path: Path) -> None:
+        # Run's file does not re-parse (`_CALLBACK_AT_PACKAGE_LEVEL`). Python's
+        # registry then knows none of Run's invoked parameters and writes no
+        # edge from it. The engine's index reads every file, and without the
+        # guard in calls/flow.rs it wrote a second `Run -> New` with no site.
+        files, edit = _CALLBACK_AT_PACKAGE_LEVEL
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.run()
+        rust.run()
+
+        _assert_engines_agree(python, rust)
+        assert sorted(_reasons(rust)) == ["c/c.go"]
+
     def test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index(
         self, tmp_path: Path
     ) -> None:
-        # Go has no interface fingerprint, so nothing tells this edit from a
-        # comment, and Run's file keeps its old edge to Old where a fresh
-        # index writes one to New (test_incremental_flow_derivations.py,
-        # `test_a_go_call_site_edit_keeps_its_receivers_edges`).
+        # Go has no interface fingerprint, so c.go's edit is read against
+        # what the graph kept of it (`go_call_sites`): Main's code moved and
+        # hands on h.New, and no longer names h.Old, so Run's file re-parses
+        # and trades its edge to Old for the one to New a fresh index writes
+        # (test_incremental_flow_derivations.py,
+        # `test_a_go_call_site_handing_on_another_function_resyncs_its_receiver`).
         files, edit = _CALLBACK_CHANGED
         repo = _repo(tmp_path / "repo", files)
         rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
@@ -755,6 +780,22 @@ class TestAReingestIsPythons:
         if not named and not deleted:
             assert walked == []
         _assert_same(python.graph, rust.graph, "graph")
+
+    def test_a_callback_changed_for_an_unchanged_holder_is_a_fresh_index(
+        self, tmp_path: Path
+    ) -> None:
+        # As a sync does (`TestASyncIsPythons`): Run's file re-parses with
+        # c.go on both engines.
+        files, edit = _CALLBACK_CHANGED
+        repo = _repo(tmp_path / "repo", files)
+        python, rust = _synced(repo, tmp_path)
+
+        _write(repo, edit)
+        python.reingest(sorted(edit), [])
+        rust.reingest(sorted(edit), [])
+
+        _assert_same(python.graph, rust.graph, "graph")
+        _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_go_file_reruns_the_type_checker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -882,6 +923,17 @@ def _observed_r_calls_m(graph: list[str]) -> list[str]:
         and (line.split("\t")[3], line.split("\t")[5]) == observed
         and '"dynamic":true' in line
     ]
+
+
+def _run_hands(graph: list[str]) -> list[str]:
+    """The functions, under the project, `it.Run`'s flow edges in `graph`
+    reach: those it is handed (`_CALLBACK_CHANGED`)."""
+    run = f'"{_PROJECT}.it.it.Run"'
+    return sorted(
+        fields[5].strip('"').removeprefix(f"{_PROJECT}.")
+        for fields in (line.split("\t") for line in graph)
+        if fields[:2] == ["E", "CALLS"] and fields[3] == run
+    )
 
 
 def _hash_cache(state: Path) -> dict[str, str]:
@@ -1271,6 +1323,50 @@ class TestAFileOutOfReachAfterItsParse:
         _assert_same(
             fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
+
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_a_callback_saved_as_the_engine_reads_ahead_moves_on_the_retry(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The run plans from a comment added to c.go, which moves no code, so
+        # Run's file stays out of its re-parse (`go_call_sites`). The version
+        # handing Run `h.New` is saved before the engine reads c.go ahead, and
+        # stays. Had the run written that read, Main would hold its new
+        # anchor and its edge to `h.New`, Run its edge to `h.Old`, and the
+        # retry would find no code of Main's moved to bring Run's file in.
+        # The read is apart from the bytes the plan was made from, so the run
+        # leaves c's package alone and writes nothing of it; the retry reads
+        # the save against what the graph kept, re-parses Run's file with
+        # c.go, and trades `Run -> Old` for the `Run -> New` a fresh index
+        # writes (CodeRabbit on PR #3986).
+        files, edit = _CALLBACK_CHANGED
+        caller = "c/c.go"
+        commented = _CALLER_OF_RUN.replace(
+            "func Main", "// Main runs h.Old.\nfunc Main"
+        )
+        repo = _repo(tmp_path / "repo", files)
+        state = tmp_path / "rust" / "state"
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        indexed = rust.graph
+        assert _run_hands(indexed) == ["h.h.Old"]
+        _write(repo, {caller: commented})
+        _out_of_reach_at_stage_6(
+            monkeypatch, repo / caller, back=False, instead=edit[caller]
+        )
+
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest([caller], [])
+
+        _assert_same(indexed, rust.graph, "graph after the run left c alone")
+        assert _hash_cache(state)[caller] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
+
+        assert _run_hands(rust.graph) == ["h.h.New"]
+        assert _hash_cache(state)[caller] != cs.HASH_CACHE_UNREADABLE
+        _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_caller_whose_edge_meets_a_target_of_another_kind_is_read_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

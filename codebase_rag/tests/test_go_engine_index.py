@@ -17,6 +17,7 @@ it.
 from __future__ import annotations
 
 import codecs
+import hashlib
 import json
 import os
 import shutil
@@ -689,6 +690,45 @@ class TestTheReadAhead:
         )
         assert [d.qualified_name for d in found.parts.definitions] == [
             f"{_PROJECT}.p.a.There"
+        ]
+
+    def test_a_relative_root_is_one_folder_for_the_fold_and_after(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The fold runs without the interpreter lock, so another thread can
+        # move the process to another working folder meanwhile. A relative
+        # root names the folder it named when the call began, for the read's
+        # check, the fold and every stage after it on the handle: the call
+        # pass reads here's file, not there's, though the process moved.
+        here = _write(
+            tmp_path / "here" / "repo", {"p/a.go": "package p\n\nfunc F() {}\n"}
+        )
+        _write(tmp_path / "there" / "repo", {"p/a.go": "package p\n\nfunc G() {}\n"})
+        monkeypatch.chdir(tmp_path / "here")
+        root = Path("repo")
+        read = go_engine.go_read(root, ["p/a.go"])
+        found = go_engine.go_index(
+            root,
+            _PROJECT,
+            {"p/a.go": root / "p" / "a.go"},
+            self._claims(),
+            [],
+            None,
+            None,
+            read=read,
+        )
+        monkeypatch.chdir(tmp_path / "there")
+        go_engine.go_link(found.held, {}, [], go_engine.GoFacts((), (), (), ()))
+        calls = go_engine.go_calls(
+            found.held, ["p/a.go"], go_engine.GoCallFacts({}, (), ())
+        )
+
+        assert [d.qualified_name for d in found.parts.definitions] == [
+            f"{_PROJECT}.p.a.F"
+        ]
+        assert calls.apart == []
+        assert [file.digest for file in calls.files] == [
+            hashlib.md5((here / "p" / "a.go").read_bytes()).hexdigest()
         ]
 
     def test_a_read_for_other_rows_is_refused(self, tmp_path: Path) -> None:

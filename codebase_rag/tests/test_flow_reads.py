@@ -9,13 +9,14 @@ eval double the incremental tests run on.
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.config import settings
 from codebase_rag.flow_reads import FlowReads
 from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
@@ -44,9 +45,27 @@ _FILES = {
 }
 
 
+# A Go call site handing `A` to Apply, which invokes it: what an edited Go
+# file is read against (go_call_sites.py).
+_GO_FILES = {
+    "go.mod": "module example.com/m\n\ngo 1.21\n",
+    "p/p.go": (
+        "package p\n\nfunc Apply(fn func() int) int {\n\treturn fn()\n}\n\n"
+        "func A() int { return 1 }\n"
+    ),
+    "q/q.go": (
+        'package q\n\nimport "example.com/m/p"\n\n'
+        "func Main() int {\n\treturn p.Apply(p.A)\n}\n\nfunc Other() {}\n"
+    ),
+}
+
+
 @contextmanager
-def _graph(kind: str, root: Path) -> Iterator[QueryProtocol]:
-    for rel, text in _FILES.items():
+def _graph(
+    kind: str, root: Path, files: Mapping[str, str] = _FILES
+) -> Iterator[QueryProtocol]:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text, encoding="utf-8")
     parsers, queries = load_parsers()
     if kind == "double":
@@ -172,3 +191,38 @@ def test_a_failed_read_keeps_nothing_and_the_next_lookup_reads_again(
         reads.definitions(["describe"])
 
     assert reads.definitions(["describe"]) == [("registry.py", "describe")]
+
+
+@pytest.mark.parametrize("kind", ["double", "embedded"])
+def test_an_edited_go_files_functions_and_its_callbacks_receivers_are_read(
+    kind: str, temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+    root = temp_repo / _PROJECT
+    root.mkdir()
+    params: PropertyDict = {cs.KEY_PROJECT_PREFIX: f"{_PROJECT}."}
+    at_q = {**params, cs.CYPHER_PARAM_PATHS: ["q/q.go"]}
+    with _graph(kind, root, _GO_FILES) as store:
+        functions = store.fetch_all(cs.CYPHER_FLOW_GO_FUNCTIONS, at_q)
+        values = store.fetch_all(cs.CYPHER_FLOW_GO_FUNCTION_VALUES, at_q)
+        receivers = store.fetch_all(
+            cs.CYPHER_FLOW_CALLBACK_RECEIVERS,
+            {**params, cs.CYPHER_PARAM_PATHS: ["p/p.go"]},
+        )
+
+    assert sorted(
+        (row[cs.KEY_PATH], row[cs.KEY_QUALIFIED_NAME], row[cs.KEY_NAME])
+        for row in functions
+    ) == [("q/q.go", "proj.q.q.Main", "Main"), ("q/q.go", "proj.q.q.Other", "Other")]
+    assert all(
+        str(row[cs.KEY_ANCHOR_HASH]).startswith(cs.ANCHOR_HASH_VERSION)
+        for row in functions
+    )
+    assert [
+        (row[cs.KEY_CALLER_QN], row[cs.KEY_TARGET_PATH], row[cs.KEY_TARGET_NAME])
+        for row in values
+    ] == [("proj.q.q.Main", "p/p.go", "A")]
+    assert [
+        (row[cs.KEY_CALLER_PATH], row[cs.KEY_TARGET_PATH], row[cs.KEY_TARGET_NAME])
+        for row in receivers
+    ] == [("p/p.go", "p/p.go", "A")]

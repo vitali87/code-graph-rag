@@ -14,6 +14,7 @@ import random
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.parsers import callable_flow_scope
 from codebase_rag.parsers.callable_flow_scope import (
     FileCalls,
     FileFlowFunctions,
@@ -86,6 +87,45 @@ def test_each_round_settles_as_a_settle_from_nothing(
     rounds: list[list[FileFlowFunctions]],
 ) -> None:
     _settles_as_from_nothing(rounds)
+
+
+def test_a_wrapper_forwarding_on_many_calls_is_read_once_when_its_callee_grows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # CodeRabbit on PR #3986: a generated wrapper hands its parameters to
+    # `run` in a thousand calls. Once `run` gains a slot the wrapper is read
+    # again once, not once per call, and every one of its forwards, by
+    # position and by keyword, still counts.
+    calls = 1000
+    gen = _file(
+        _fn(
+            "gen",
+            ("a", "b"),
+            forwards=tuple(
+                _Forward("run", 0, None, 0)
+                if index % 2
+                else _Forward("run", None, "fn", 1)
+                for index in range(calls)
+            ),
+        )
+    )
+    reads: list[str] = []
+    real = callable_flow_scope._reached
+
+    def counted(fn: _Function, flow: FlowNames) -> set[int]:
+        reads.append(fn.name)
+        return real(fn, flow)
+
+    monkeypatch.setattr(callable_flow_scope, "_reached", counted)
+    settler = FlowSettler()
+    settler.settle([gen])
+    reads.clear()
+
+    settled = settler.settle([gen, _RUN])
+
+    assert reads.count("gen") == 1
+    assert _same(settled, settled_flow_names([gen, _RUN]))
+    assert settled.positions["gen"] == {0, 1}
 
 
 def test_a_set_that_drops_a_file_settles_from_nothing() -> None:
