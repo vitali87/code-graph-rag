@@ -4203,10 +4203,14 @@ class GraphUpdater:
         )
         if language in cs.JS_TS_LANGUAGES:
             # A default import resolves through its module's recorded
-            # `export default`, which only Pass 2 records; an unchanged
-            # exporter has its definitions read back from the graph by now.
-            self.factory.definition_processor.record_esm_default_export(
-                entry[0], module_qn
+            # `export default`, and a whole-module require through its
+            # `module.exports = function`, which only Pass 2 records; an
+            # unchanged exporter has its definitions read back from the
+            # graph by now.
+            dp = self.factory.definition_processor
+            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_commonjs_direct_export(
+                entry[0], module_qn, language, self.queries
             )
         return True
 

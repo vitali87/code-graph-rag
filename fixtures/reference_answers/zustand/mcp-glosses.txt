@@ -1,0 +1,14 @@
+> tools/call glosses {"target": "zustand.src.vanilla.createStore"}
+isError: false
+--- text
+{
+  "target": {
+    "label": "Function",
+    "qualified_name": "zustand.src.vanilla.createStore",
+    "path": "src/vanilla.ts",
+    "start_line": 99,
+    "end_line": 100
+  },
+  "annotating": [],
+  "mentioning": []
+}
