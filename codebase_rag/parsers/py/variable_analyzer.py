@@ -25,6 +25,7 @@ from .ast_analyzer import _homogeneous_element
 from .forward_refs import unquote_forward_refs
 from .utils import (
     annotation_text,
+    class_object_target,
     python_literal_type,
     reduce_optional_annotation,
     resolve_class_name,
@@ -486,6 +487,12 @@ class PythonVariableAnalyzerMixin(_VarBase):
 
         for param in params_node.children:
             self._process_parameter(param, local_var_types)
+        # Method lookup on a class object starts at the class itself. Keep
+        # the declared wrapper intact for consumers of annotated_parameter_types.
+        imports = self.import_processor.import_mapping.get(module_qn, {})
+        for name, annotation in local_var_types.items():
+            if target := class_object_target(annotation, imports):
+                local_var_types[name] = target
         # An untyped parameter's name guess comes from the one list the call
         # resolver labels heuristic, so no guess binds a call exactly (#2608).
         guessed = self.name_typed_parameters(caller_node, module_qn)

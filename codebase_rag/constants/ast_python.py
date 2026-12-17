@@ -461,6 +461,11 @@ PY_ANNOTATION_ARGS_OPEN = "["
 PY_ANNOTATION_ARGS_CLOSE = "]"
 # `type[A]` and `typing.Type[A]` annotate the class `A` itself.
 PY_CLASS_OBJECT_TYPES = frozenset({"type", "Type"})
+PY_CLASS_OBJECT_QNS = PY_CLASS_OBJECT_TYPES | {
+    "builtins.type",
+    "typing.Type",
+    "typing_extensions.Type",
+}
 PY_LIST_TYPE_PREFIX = "list["
 PY_LIST_TYPE_FORMAT = "list[{element}]"
 

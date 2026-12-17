@@ -404,6 +404,22 @@ def _stdlib_class(qualified_name: str) -> type | None:
     return base if isinstance(base, type) else None
 
 
+def class_object_target(annotation: str, imports: Mapping[str, str]) -> str | None:
+    """The class held by a `type[T]` parameter, resolving typing aliases."""
+    wrapper, _, args = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)
+    if not args.endswith(cs.PY_ANNOTATION_ARGS_CLOSE):
+        return None
+    head, dot, tail = wrapper.strip().partition(SEPARATOR_DOT)
+    if imports.get(head, head) + dot + tail not in cs.PY_CLASS_OBJECT_QNS:
+        return None
+    target = args[:-1].strip().strip(cs.PY_ANNOTATION_QUOTES)
+    return (
+        target
+        if all(part.isidentifier() for part in target.split(SEPARATOR_DOT))
+        else None
+    )
+
+
 def reduce_optional_annotation(text: str) -> str:
     """`T` for an annotation that says "a T or None": `Optional[T]`,
     `typing.Optional[T]`, `Union[T, None]`, `T | None`, any of them quoted as
