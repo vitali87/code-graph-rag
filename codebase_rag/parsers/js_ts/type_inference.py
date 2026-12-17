@@ -207,6 +207,80 @@ def _own_return_values(callable_node: ASTNode) -> list[ASTNode | None]:
     ]
 
 
+def _const_declaration(node: ASTNode | None) -> bool:
+    return (
+        node is not None
+        and node.type == cs.TS_LEXICAL_DECLARATION
+        and (kind := node.child_by_field_name(cs.FIELD_KIND)) is not None
+        and kind.type == cs.JS_CONST_KEYWORD
+    )
+
+
+def _binding_value(node: ASTNode | None) -> ASTNode | None:
+    while node is not None and (
+        node.type in cs.TS_CAST_WRAPPER_TYPES
+        or node.type == cs.TS_PARENTHESIZED_EXPRESSION
+    ):
+        node = node.named_child(0)
+    return node
+
+
+def module_factory_constants(root: ASTNode) -> dict[str, str]:
+    """Module-level `const run = build()`, keyed by the name being bound."""
+    factories: dict[str, str] = {}
+    for child in root.named_children:
+        declaration = _exported_declaration(child)
+        if not _const_declaration(declaration):
+            continue
+        for binding in declaration.named_children:
+            if binding.type != cs.TS_VARIABLE_DECLARATOR:
+                continue
+            name = binding.child_by_field_name(cs.FIELD_NAME)
+            value = _binding_value(binding.child_by_field_name(cs.FIELD_VALUE))
+            if (
+                name is not None
+                and name.type == cs.TS_IDENTIFIER
+                and value is not None
+                and value.type == cs.TS_CALL_EXPRESSION
+                and (callee := value.child_by_field_name(cs.FIELD_FUNCTION))
+                and callee.type == cs.TS_IDENTIFIER
+                and (local := safe_decode_text(name))
+                and (factory := safe_decode_text(callee))
+            ):
+                factories[local] = factory
+    return factories
+
+
+def returned_local_function(factory: ASTNode) -> str | None:
+    """The one function bound in the factory body that every return names."""
+    if any(
+        child.type in cs.TS_CHAIN_OPAQUE_CALLABLE_KEYWORDS for child in factory.children
+    ):
+        return None
+    body = factory.child_by_field_name(cs.FIELD_BODY)
+    result: str | None = None
+    for value in _own_return_values(factory):
+        value = _binding_value(value)
+        if (
+            value is None
+            or value.type != cs.TS_IDENTIFIER
+            or not (name := safe_decode_text(value))
+            or (result is not None and name != result)
+            or not (binding := ut.enclosing_value_declaration(value, name))
+            or ut.declaring_block(binding) != body
+        ):
+            return None
+        if binding.type != cs.TS_FUNCTION_DECLARATION and not (
+            binding.type == cs.TS_VARIABLE_DECLARATOR
+            and _const_declaration(binding.parent)
+            and (fn := _binding_value(binding.child_by_field_name(cs.FIELD_VALUE)))
+            and fn.type in cs.JS_PAIR_FUNCTION_VALUE_TYPES
+        ):
+            return None
+        result = name
+    return result
+
+
 def _overload_signatures(callable_node: ASTNode) -> list[ASTNode]:
     """The overload signatures written for this implementation beside it:
     in its class body, or in its module or block (each may be exported).
