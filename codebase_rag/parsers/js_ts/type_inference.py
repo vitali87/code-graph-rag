@@ -1162,7 +1162,9 @@ class JsTypeInferenceEngine:
         return declared, None
 
     @staticmethod
-    def member_sides(class_body: ASTNode, member_name: str) -> tuple[bool, bool]:
+    def member_sides(
+        class_body: ASTNode, member_name: str, *, runtime: bool = False
+    ) -> tuple[bool, bool]:
         """Whether the class body declares `member_name` for its instances,
         and whether it declares a static one: two namespaces, which may
         share the name.
@@ -1174,6 +1176,10 @@ class JsTypeInferenceEngine:
         instance = static = False
         for member in class_body.named_children:
             if _member_key(member) != member_name:
+                continue
+            # A TypeScript `declare` field adds type information but emits
+            # no property that could shadow a method on the prototype.
+            if runtime and any(c.type == cs.TS_DECLARE for c in member.children):
                 continue
             if ut.is_static_member(member):
                 static = True
