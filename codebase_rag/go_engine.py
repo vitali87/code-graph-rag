@@ -411,6 +411,15 @@ def _slot_definition(raw: RawGoSlotDefinition) -> GoSlotDefinition:
     )
 
 
+def go_read_ahead_digests(
+    read: GoReadHandle, paths: Sequence[str]
+) -> dict[str, str | None]:
+    """The md5 of the bytes `read` read of each Go file of `paths` (from the
+    root), as the hash cache records one; None for a file it could not read,
+    or does not hold."""
+    return dict(zip(paths, read.go_digests(list(paths)), strict=True))
+
+
 def go_slot_definitions(
     read: GoReadHandle, paths: Sequence[str]
 ) -> dict[str, list[GoSlotDefinition] | None]:

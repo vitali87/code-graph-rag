@@ -5,11 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::super::facts::Groups;
 use super::super::imports::ModulePath;
-use super::super::GO_LANGUAGE;
+use super::super::{GoRead, AFTER_READING, GO_LANGUAGE};
 use super::MethodSpec;
 use crate::engine::ignore::IgnoreRules;
 use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
@@ -781,6 +782,25 @@ fn a_file_the_read_ahead_could_not_read_hands_over_nothing_and_claims_nothing() 
     assert!(!index.modules.contains_key("proj.p.gone"));
 }
 
+#[test]
+fn a_read_ahead_hands_over_the_md5_of_each_file_it_read() {
+    // The run holds it against the md5 of the bytes its change scan read,
+    // and leaves a file it read other bytes of alone.
+    let scratch = written("go-read-ahead-digests", &READ_AHEAD[..1]);
+    let read = Engine::new(1).unwrap().go_read(
+        &scratch.0,
+        &["p/t.go".to_owned(), "p/gone.go".to_owned()],
+        None,
+        None,
+        Groups::default(),
+    );
+
+    let expected = crate::engine::md5_bytes(READ_AHEAD[0].1.as_bytes());
+    assert_eq!(read.digest("p/t.go"), Some(expected.as_str()));
+    assert_eq!(read.digest("p/gone.go"), None);
+    assert_eq!(read.digest("p/never_read.go"), None);
+}
+
 /// `folded_after_reading`, but the Go files of `ahead` read under
 /// `read_root` with `read_rules`, and folded under `root` with `rules`.
 fn folded_after_reading_elsewhere(
@@ -790,9 +810,20 @@ fn folded_after_reading_elsewhere(
     read_rules: Option<&Rules>,
     rules: Option<&Rules>,
 ) -> ProjectIndex {
-    let engine = Engine::new(1).unwrap();
     let ahead: Vec<String> = ahead.iter().map(|rel| (*rel).to_owned()).collect();
+    let engine = Engine::new(1).unwrap();
     let read = engine.go_read(read_root, &ahead, read_rules, None, Groups::default());
+    folded(&read, root, files, rules)
+}
+
+/// `read` folded with `files` under `root`, with `rules`.
+fn folded(
+    read: &GoRead,
+    root: &Path,
+    files: &[(&str, &str)],
+    rules: Option<&Rules>,
+) -> ProjectIndex {
+    let engine = Engine::new(1).unwrap();
     let claims = files
         .iter()
         .enumerate()
@@ -814,7 +845,7 @@ fn folded_after_reading_elsewhere(
     }];
     engine
         .go_index_read(
-            &read,
+            read,
             claims,
             &inputs,
             &module_paths,
@@ -878,4 +909,180 @@ fn a_read_for_other_rows_is_read_again_at_the_fold() {
     assert!(all
         .iter()
         .all(|path| index.go.definition_rows.contains_key(*path)));
+}
+
+#[test]
+fn a_read_with_other_rules_is_read_again_at_the_fold() {
+    // Rows read with one set of rules carry its anchors: a fold asking for
+    // another set reads the files again, so the rows it hands over are the
+    // ones its own rules make.
+    let scratch = written("go-read-other-rules", &READ_AHEAD);
+    let all: Vec<&str> = READ_AHEAD.iter().map(|(rel, _)| *rel).collect();
+    let read_with = rules();
+    let fold_with = Rules {
+        anchor_version: "ah2:".into(),
+        ..rules()
+    };
+
+    let index = folded_after_reading_elsewhere(
+        &scratch.0,
+        &READ_AHEAD,
+        (&scratch.0, &all),
+        Some(&read_with),
+        Some(&fold_with),
+    );
+
+    let fresh = folded_after_reading_elsewhere(
+        &scratch.0,
+        &READ_AHEAD,
+        (&scratch.0, &[]),
+        None,
+        Some(&fold_with),
+    );
+    assert_ne!(
+        fresh,
+        folded_after_reading_elsewhere(
+            &scratch.0,
+            &READ_AHEAD,
+            (&scratch.0, &[]),
+            None,
+            Some(&read_with),
+        )
+    );
+    assert_eq!(index, fresh);
+}
+
+/// Set in the process `a_relative_root_is_read_again_from_another_working_folder`
+/// runs itself in.
+const MOVED_PROCESS: &str = "CGR_GO_READ_MOVED_PROCESS";
+
+#[test]
+fn a_relative_root_is_read_again_from_another_working_folder() {
+    // `.` read in one checkout names another once the process moves: the
+    // fold reads the files there again instead of folding the first one's
+    // definitions under the second one's names. The working folder is the
+    // whole process's, and the other tests run beside this one, so the move
+    // is made in a process of its own: this test binary, running this test
+    // alone.
+    let name = concat!(
+        module_path!(),
+        "::a_relative_root_is_read_again_from_another_working_folder"
+    );
+    let (_crate, test) = name.split_once("::").unwrap();
+    if std::env::var_os(MOVED_PROCESS).is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--test-threads=1"])
+            .env(MOVED_PROCESS, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    let here = [("p/a.go", "package p\n\nfunc Here() {}\n")];
+    let there = [("p/a.go", "package p\n\nfunc There() {}\n")];
+    let scratch_here = written("go-read-moved-here", &here);
+    let scratch_there = written("go-read-moved-there", &there);
+    let started_in = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&scratch_there.0).unwrap();
+    let read = Engine::new(1).unwrap().go_read(
+        Path::new("."),
+        &["p/a.go".to_owned()],
+        None,
+        None,
+        Groups::default(),
+    );
+    std::env::set_current_dir(&scratch_here.0).unwrap();
+
+    let index = folded(&read, Path::new("."), &here, None);
+
+    std::env::set_current_dir(started_in).unwrap();
+    assert_eq!(
+        definitions(&index),
+        [("proj.p.a.Here".to_owned(), Label::Function)]
+    );
+}
+
+/// Set in the process
+/// `a_relative_root_names_the_folder_read_though_the_process_moves_mid_read`
+/// runs itself in.
+const MOVED_MID_READ_PROCESS: &str = "CGR_GO_READ_MOVED_MID_READ_PROCESS";
+
+/// The folder `moved_once_a_is_read` moves the process to.
+static MOVE_TO: OnceLock<PathBuf> = OnceLock::new();
+
+/// `AFTER_READING`: the process moves to `MOVE_TO` once `p/a.go` is read.
+fn moved_once_a_is_read(rel_path: &str) {
+    if rel_path == "p/a.go" {
+        std::env::set_current_dir(MOVE_TO.get().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn a_relative_root_names_the_folder_read_though_the_process_moves_mid_read() {
+    // `.` read in one checkout while the process moves to another between
+    // two of its files: the read is of the folder it started in, every file
+    // from there, so a fold in the other checkout reads its own files again
+    // instead of folding the first one's definitions under its names. The
+    // move is made in a process of its own, as above.
+    let name = concat!(
+        module_path!(),
+        "::a_relative_root_names_the_folder_read_though_the_process_moves_mid_read"
+    );
+    let (_crate, test) = name.split_once("::").unwrap();
+    if std::env::var_os(MOVED_MID_READ_PROCESS).is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--test-threads=1"])
+            .env(MOVED_MID_READ_PROCESS, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    let here = [
+        ("p/a.go", "package p\n\nfunc Here() {}\n"),
+        ("p/b.go", "package p\n\nfunc HereToo() {}\n"),
+    ];
+    let there = [
+        ("p/a.go", "package p\n\nfunc There() {}\n"),
+        ("p/b.go", "package p\n\nfunc ThereToo() {}\n"),
+    ];
+    let scratch_here = written("go-read-mid-move-here", &here);
+    let scratch_there = written("go-read-mid-move-there", &there);
+    let started_in = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&scratch_here.0).unwrap();
+    let read_in = std::path::absolute(".").unwrap();
+    MOVE_TO.set(scratch_there.0.clone()).unwrap();
+    *AFTER_READING.lock().unwrap() = Some(moved_once_a_is_read);
+    // One thread, and fewer files than the pool takes: read in order on
+    // this thread, `p/a.go` first.
+    let read = Engine::new(1).unwrap().go_read(
+        Path::new("."),
+        &["p/a.go".to_owned(), "p/b.go".to_owned()],
+        None,
+        None,
+        Groups::default(),
+    );
+    *AFTER_READING.lock().unwrap() = None;
+
+    let index = folded(&read, Path::new("."), &there, None);
+
+    std::env::set_current_dir(started_in).unwrap();
+    assert_eq!(read.root, Some(read_in));
+    let read_names: Vec<&str> = ["p/a.go", "p/b.go"]
+        .iter()
+        .flat_map(|path| read.definitions(path).unwrap())
+        .map(|definition| definition.name.as_str())
+        .collect();
+    assert_eq!(read_names, ["Here", "HereToo"]);
+    assert_eq!(
+        definitions(&index),
+        [
+            ("proj.p.a.There".to_owned(), Label::Function),
+            ("proj.p.b.ThereToo".to_owned(), Label::Function),
+        ]
+    );
 }

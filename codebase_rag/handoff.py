@@ -30,6 +30,25 @@ and each file's build constraint, written in the canonical text
 `parsers/go/builds.py` gives it. A file that every build compiles states no
 constraint and gets no line. The Rust engine writes the same from its index,
 so a difference names the stage at which the two part.
+
+From format version 3 it also holds JS/TS's own tables
+(docs/reports/PHASE4_JSTS.md, section 7): what each module exports under each
+name, and whether that is one of its own bindings, another module's export or
+a whole module; the sources of each module's `export *` statements, in the
+order its import map holds them; each module's ESM default export and its
+CommonJS whole-module export (`module.exports = function`); each workspace
+package's name and folder; each tsconfig or jsconfig file found, in the
+order found, with its own `paths` aliases and, where it is the file its
+folder takes them from, its `baseUrl` and `customConditions`; and the start
+bytes of each TypeScript module's overload signatures folded into another
+declaration. What a CommonJS module publishes (`module.exports = { a }`) is
+in its export table, as Python keeps it, so it is written as its exports.
+The export tables come from the import parse, so an incremental run holds a
+fresh index's, as it does the import maps (#3796); the default and CommonJS
+exports and the folded overloads come from the definition pass, so a new
+updater's sync holds those of the files it parsed alone, as its registries
+do. The `both` cells compare a sync on its file plan and graph, not on this
+file.
 """
 
 from __future__ import annotations
@@ -41,8 +60,16 @@ from . import constants as cs
 from .canonical_graph import canonical_json
 from .language_spec import get_language_for_extension
 from .parsers.go.builds import ALWAYS, canonical_text
+from .parsers.js_ts.reexports import JsExport, JsNamespaceExport
 from .parsers.notebook import is_notebook_path
-from .types_defs import GoProjectIndex, JsonValue, PlannedFile, ProjectIndex
+from .types_defs import (
+    GoProjectIndex,
+    JsonValue,
+    JsProjectIndex,
+    PlannedFile,
+    ProjectIndex,
+    TsconfigRules,
+)
 from .utils.path_utils import cached_relative_path
 
 
@@ -213,9 +240,114 @@ def _go_lines(
     return lines
 
 
+def _js_export_kind(export: JsExport) -> cs.JsExportKind:
+    if isinstance(export, JsNamespaceExport):
+        return cs.JsExportKind.NAMESPACE
+    return cs.JsExportKind.LOCAL if export.local else cs.JsExportKind.REEXPORT
+
+
+def _js_module_lines(
+    modules: Mapping[str, Path],
+    imports: Mapping[str, Mapping[str, str]],
+    js: JsProjectIndex,
+) -> list[str]:
+    """The lines of JS/TS's tables keyed by module: each exported name, the
+    `export *` sources, the default and CommonJS exports and the folded
+    overloads.
+
+    Of the modules the index holds only, as Go's are: a reused updater keeps
+    a deleted module's entries in some of these tables.
+    """
+    lines = [
+        _line(
+            cs.HandoffKind.JS_EXPORT,
+            module_qn,
+            {
+                cs.HANDOFF_KEY_BINDING: export.target,
+                cs.HANDOFF_KEY_KIND: _js_export_kind(export),
+                cs.HANDOFF_KEY_NAME: name,
+            },
+        )
+        for module_qn, exported in js.exports.items()
+        if module_qn in modules
+        for name, export in exported.items()
+    ]
+    for module_qn, mapping in imports.items():
+        if not _is_js_ts_module(modules, module_qn):
+            continue
+        if sources := _js_star_sources(mapping):
+            lines.append(_line(cs.HandoffKind.JS_STAR_EXPORT, module_qn, sources))
+    for kind, table in (
+        (cs.HandoffKind.JS_DEFAULT_EXPORT, js.default_exports),
+        (cs.HandoffKind.JS_COMMONJS_EXPORT, js.commonjs_exports),
+    ):
+        lines.extend(
+            _line(kind, module_qn, {cs.HANDOFF_KEY_BINDING: target})
+            for module_qn, target in table.items()
+            if module_qn in modules
+        )
+    lines.extend(
+        _line(cs.HandoffKind.TS_OVERLOAD, module_qn, [*sorted(starts)])
+        for module_qn, starts in js.overloads.items()
+        if starts and _is_js_ts_module(modules, module_qn)
+    )
+    return lines
+
+
+def _is_js_ts_module(modules: Mapping[str, Path], module_qn: str) -> bool:
+    # The tables below hold other languages' modules too: Python's folded
+    # `@overload` stubs, a Python or Java wildcard import.
+    path = modules.get(module_qn)
+    return path is not None and module_language(path) in cs.JS_TS_LANGUAGES
+
+
+def _js_star_sources(mapping: Mapping[str, str]) -> list[JsonValue]:
+    """The sources of a module's `export *` statements, which its import map
+    holds under `*<source>`, in the order the map holds them."""
+    return [
+        source
+        for key, source in mapping.items()
+        if key.startswith(cs.IMPORTED_NAME_WILDCARD)
+    ]
+
+
+def _tsconfig_value(order: int, rules: TsconfigRules) -> JsonValue:
+    value: dict[str, JsonValue] = {
+        cs.HANDOFF_KEY_ORDER: order,
+        cs.HANDOFF_KEY_PATHS: [[*alias] for alias in rules.aliases],
+    }
+    # Only the file its folder takes them from says what they are.
+    if rules.governs_base_url:
+        value[cs.HANDOFF_KEY_BASE_URL] = rules.base_url
+    if rules.governs_conditions:
+        value[cs.HANDOFF_KEY_CUSTOM_CONDITIONS] = [*sorted(rules.custom_conditions)]
+    return value
+
+
+def _js_resolution_lines(repo_path: Path, js: JsProjectIndex) -> list[str]:
+    """The lines of what JS/TS module resolution reads beside the source:
+    each workspace package's folder, and each tsconfig file's rules with
+    its place in the order they were found, which breaks ties between two
+    files' aliases."""
+    lines = [
+        _line(
+            cs.HandoffKind.JS_PACKAGE,
+            name,
+            {cs.HANDOFF_KEY_PATH: cached_relative_path(path, repo_path).as_posix()},
+        )
+        for name, path in js.packages
+    ]
+    lines.extend(
+        _line(cs.HandoffKind.JS_TSCONFIG, rules.path, _tsconfig_value(order, rules))
+        for order, rules in enumerate(js.tsconfigs)
+    )
+    return lines
+
+
 def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -> None:
     """Write `index.txt`: the modules, definitions, simple names, imports and
-    parents the run registered, and Go's own tables, every line sorted."""
+    parents the run registered, and Go's and JS/TS's own tables, every line
+    sorted."""
     lines = [
         module_line(
             module_qn,
@@ -239,4 +371,6 @@ def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -
         if parents:
             lines.append(_line(cs.HandoffKind.INHERITS, class_qn, [*parents]))
     lines.extend(_go_lines(repo_path, index.modules, definitions.keys(), index.go))
+    lines.extend(_js_module_lines(index.modules, index.imports, index.js))
+    lines.extend(_js_resolution_lines(repo_path, index.js))
     _write(directory, cs.HandoffFile.INDEX, sorted(lines))

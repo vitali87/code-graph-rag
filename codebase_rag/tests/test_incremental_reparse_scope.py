@@ -627,6 +627,16 @@ _RECEIVER_FILES = {
             {"util/util.go", "box/box.go", "box/box_extra.go"},
         ),
         (_GO_FLOW, FLOW_CASES[2][2], FLOW_CASES[2][3]),
+        (
+            {
+                **_RECEIVER_FILES,
+                "registry.py": _RECEIVER + "\n\ndef show():\n    return 1\n",
+                "reader.py": "from registry import show\n\n\ndef read():\n    return show()\n",
+                "entry.py": _PASSING.format("run_callback(cbs.h1)"),
+            },
+            {"registry.py": _RECEIVER + "\n\ndef show():\n    return 1\n# note\n"},
+            {"entry.py", "registry.py"},
+        ),
         # A call gaining a callback finds its receiver by name, one losing it
         # by the edges it held (issue #3781).
         (
@@ -640,7 +650,13 @@ _RECEIVER_FILES = {
             {"entry.py", "registry.py"},
         ),
     ],
-    ids=["member-owners", "flow-callers", "flow-receiver-gained", "flow-receiver-lost"],
+    ids=[
+        "member-owners",
+        "flow-callers",
+        "stable-provider",
+        "flow-receiver-gained",
+        "flow-receiver-lost",
+    ],
 )
 def test_the_embedded_graph_answers_both_lookups_as_the_double_does(
     temp_repo: Path,

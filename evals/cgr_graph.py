@@ -2953,8 +2953,11 @@ class _StatefulIngestor:
         that starts a CALLS edge carrying `via_param`."""
         raw_paths = params.get(cs.CYPHER_PARAM_PATHS)
         paths = set(raw_paths) if isinstance(raw_paths, list) else set()
-        found = {
-            path
+        return [
+            {
+                cs.KEY_PATH: path,
+                cs.KEY_QUALIFIED_NAME: _text(props.get(cs.KEY_QUALIFIED_NAME)),
+            }
             for node, props in self.nodes.items()
             if isinstance(path := props.get(cs.KEY_PATH), str)
             and path in paths
@@ -2963,8 +2966,7 @@ class _StatefulIngestor:
                 and self.edge_props.get(edge, {}).get(cs.KEY_VIA_PARAM) is not None
                 for edge in self._out.get(node, ())
             )
-        }
-        return [{cs.KEY_PATH: path} for path in sorted(found)]
+        ]
 
     def _interface_fingerprint_rows(self, params: PropertyDict) -> list[ResultRow]:
         """CYPHER_INTERFACE_FINGERPRINTS: the Modules at `$paths` under the

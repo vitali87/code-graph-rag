@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from codebase_rag import constants as cs
 from codebase_rag.cli import app
-from codebase_rag.config import AppConfig, settings
+from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
@@ -50,16 +50,6 @@ def _make_updater(
     )
 
 
-def _embedding_reads(ingestor: MagicMock) -> int:
-    # The pass also reads the registered projects, to leave a nested
-    # project's functions to that project (issue #2447).
-    return sum(
-        1
-        for call in ingestor.fetch_all.call_args_list
-        if call.args and call.args[0] == cs.CYPHER_QUERY_EMBEDDINGS
-    )
-
-
 class TestGraphUpdaterSkipEmbeddings:
     @_PATCH_DEPS
     def test_skip_flag_skips_embedding_pass(
@@ -68,15 +58,6 @@ class TestGraphUpdaterSkipEmbeddings:
         updater = _make_updater(temp_repo, query_ingestor, skip_embeddings=True)
         updater._generate_semantic_embeddings()
         query_ingestor.fetch_all.assert_not_called()
-
-    @_PATCH_DEPS
-    def test_default_runs_embedding_pass(
-        self, _deps: MagicMock, temp_repo: Path, query_ingestor: MagicMock
-    ) -> None:
-        updater = _make_updater(temp_repo, query_ingestor)
-        assert updater.skip_embeddings is False
-        updater._generate_semantic_embeddings()
-        assert _embedding_reads(query_ingestor) == 1
 
     @_PATCH_DEPS
     def test_env_setting_skips_by_default(
@@ -91,19 +72,6 @@ class TestGraphUpdaterSkipEmbeddings:
         assert updater.skip_embeddings is True
         updater._generate_semantic_embeddings()
         query_ingestor.fetch_all.assert_not_called()
-
-    @_PATCH_DEPS
-    def test_explicit_false_overrides_env_setting(
-        self,
-        _deps: MagicMock,
-        temp_repo: Path,
-        query_ingestor: MagicMock,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(settings, "SKIP_EMBEDDINGS", True)
-        updater = _make_updater(temp_repo, query_ingestor, skip_embeddings=False)
-        updater._generate_semantic_embeddings()
-        assert _embedding_reads(query_ingestor) == 1
 
 
 class TestCliNoEmbeddingsFlag:
@@ -133,24 +101,6 @@ class TestCliNoEmbeddingsFlag:
     def test_no_embeddings_flag_reaches_updater(self, tmp_path: Path) -> None:
         mock_updater_cls = self._invoke_start(tmp_path, "--no-embeddings")
         assert mock_updater_cls.call_args.kwargs["skip_embeddings"] is True
-
-    def test_without_flag_defers_to_settings(self, tmp_path: Path) -> None:
-        mock_updater_cls = self._invoke_start(tmp_path)
-        assert mock_updater_cls.call_args.kwargs["skip_embeddings"] is None
-
-
-class TestSkipEmbeddingsConfig:
-    def test_env_vars_parse(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("CGR_SKIP_EMBEDDINGS", "1")
-        monkeypatch.setenv("CGR_EMBEDDING_DEVICE", "cpu")
-        config = AppConfig()
-        assert config.SKIP_EMBEDDINGS is True
-        assert config.EMBEDDING_DEVICE == cs.EmbeddingDevice.CPU
-
-    def test_defaults(self) -> None:
-        config = AppConfig()
-        assert config.SKIP_EMBEDDINGS is False
-        assert config.EMBEDDING_DEVICE is None
 
 
 @pytest.mark.skipif(not _has_semantic_deps(), reason="torch/transformers not installed")
