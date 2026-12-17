@@ -197,6 +197,11 @@ LOGURU_DEFAULT_HANDLER_ID = 0
 # Debounce settings for the real-time watcher (`cgr watch`)
 DEFAULT_DEBOUNCE_SECONDS = 5
 DEFAULT_MAX_WAIT_SECONDS = 30
+# A file a re-ingest deferred is queued again after the debounce, at least
+# this long, doubled on each attempt up to the max wait; after this many
+# attempts the next sync takes it, as the hash cache marks it for one.
+WATCHER_DEFERRED_RETRY_SECONDS = 1.0
+WATCHER_DEFERRED_RETRIES = 5
 
 CHAR_HYPHEN = "-"
 CHAR_UNDERSCORE = "_"

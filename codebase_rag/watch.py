@@ -44,6 +44,8 @@ from .constants import (
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_MAX_WAIT_SECONDS,
     RULE_INPUT_EVENT_TYPES,
+    WATCHER_DEFERRED_RETRIES,
+    WATCHER_DEFERRED_RETRY_SECONDS,
     WATCHER_SLEEP_INTERVAL,
     EventType,
 )
@@ -276,6 +278,11 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         # next change re-indexes the whole repository before touching it
         # (issue #1681).
         self._needs_full_rebuild = False
+        # How many times in a row each file, by its path from the root, was
+        # queued again after a re-ingest deferred it (`_requeue_deferred`),
+        # and the change each retry waits with, by the debounce's key.
+        self._deferred_attempts: dict[str, int] = {}
+        self._retries: dict[str, FileSystemEvent] = {}
 
         self.debounce_seconds = debounce_seconds
         self.max_wait_seconds = max_wait_seconds
@@ -661,7 +668,7 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             # stays set and the next change tries again.
             return
         try:
-            self._reingest(path, deleted=event.event_type == EventType.DELETED)
+            report = self._reingest(path, deleted=event.event_type == EventType.DELETED)
         except (ValueError, ReingestAborted) as exc:
             # A refusal (a symlink resolving outside the repo, a directory where
             # a file was expected) is raised while the paths are split, and an
@@ -682,9 +689,83 @@ class CodeChangeEventHandler(FileSystemEventHandler):
             logger.error(logs.WATCHER_REINGEST_FAILED.format(path=path, error=exc))
             self._needs_full_rebuild = True
             return
+        if self._requeue_deferred(path, report):
+            return
         logger.success(logs.GRAPH_UPDATED.format(name=path.name))
 
-    def _reingest(self, path: Path, *, deleted: bool) -> None:
+    def _requeue_deferred(self, path: Path, report: ReingestReport) -> bool:
+        """Queue each file the re-ingest of `path` deferred again, as a change
+        the debounce applies (`ReingestReport.deferred`): the re-ingest left
+        it as the graph held it, as the Rust engine read other bytes of its
+        Go package than the re-ingest did, and no later event need come for
+        a file saved once. Each attempt waits twice as long as the one before
+        it, up to the max wait; after `WATCHER_DEFERRED_RETRIES` the next
+        sync takes the file, which the hash cache marks for one. True when
+        the re-ingest deferred any file."""
+        # An updater a caller stands in for the real one reports nothing.
+        if not isinstance(report, ReingestReport):
+            return False
+        # Re-parsed by name or as a dependent: no longer owed.
+        for key in {*report.reparsed, *report.affected} - {*report.deferred}:
+            self._deferred_attempts.pop(key, None)
+            self._drop_retry(key)
+        base = max(self.debounce_seconds, WATCHER_DEFERRED_RETRY_SECONDS)
+        for key in report.deferred:
+            attempt = self._deferred_attempts.pop(key, 0) + 1
+            if attempt > WATCHER_DEFERRED_RETRIES:
+                logger.warning(
+                    logs.WATCHER_DEFERRED_GAVE_UP.format(
+                        path=key, attempts=WATCHER_DEFERRED_RETRIES
+                    )
+                )
+                continue
+            self._deferred_attempts[key] = attempt
+            delay = min(base * 2 ** (attempt - 1), self.max_wait_seconds)
+            logger.warning(
+                logs.WATCHER_DEFERRED_RETRY.format(
+                    name=path.name,
+                    path=key,
+                    delay=delay,
+                    attempt=attempt,
+                    attempts=WATCHER_DEFERRED_RETRIES,
+                )
+            )
+            self._schedule_retry(key, delay)
+        return bool(report.deferred)
+
+    def _schedule_retry(self, key: str, delay: float) -> None:
+        """Re-ingest the file at `key`, its path from the root, after `delay`,
+        as a debounced change to it: a change to it meanwhile takes the
+        retry's place, and one waiting already re-ingests it."""
+        relative = str(Path(key))
+        with self.lock:
+            if relative in self.pending_events:
+                return
+            retry = FileModifiedEvent(str(self.updater.repo_path / relative))
+            self.pending_events[relative] = retry
+            self._retries[relative] = retry
+            timer = self._timer_factory(
+                delay, self._process_debounced_change, args=[relative]
+            )
+            timer.daemon = True
+            self.timers[relative] = timer
+            timer.start()
+
+    def _drop_retry(self, key: str) -> None:
+        """Cancel the retry still waiting for the file at `key`, which a
+        re-ingest has just re-parsed: a package whose files were all deferred
+        is re-parsed whole by the retry of any one of them. A change that
+        took the retry's place stays."""
+        relative = str(Path(key))
+        with self.lock:
+            retry = self._retries.pop(relative, None)
+            if retry is None or self.pending_events.get(relative) is not retry:
+                return
+            del self.pending_events[relative]
+            if (timer := self.timers.pop(relative, None)) is not None:
+                timer.cancel()
+
+    def _reingest(self, path: Path, *, deleted: bool) -> ReingestReport:
         """Re-ingest one path, under the marker when the watcher carries one.
 
         Every mutating path marks, as the MCP `reingest` does (#1705). The
@@ -696,21 +777,21 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         """
         marker = self._marker
         if marker is None:
-            _reingest_path(self.updater.reingest, path, deleted)
-            return
+            return _reingest_path(self.updater.reingest, path, deleted)
         updater = self.updater
         # Held from before the first write until the marker is off, and
         # re-entered by the re-ingest itself: let go in between, a sync of
         # the checkout could mark for this clear to take off (review of PR
         # 3365).
         with repo_sync_lock(updater.repo_path, updater.project_name, wait=True):
-            _reingest_path(
+            report = _reingest_path(
                 partial(updater.reingest, before_write=marker.mark_scoped),
                 path,
                 deleted,
             )
             if updater.reingest_mutated:
                 marker.clear()
+        return report
 
     def _rebuild_unfinished_sync(self) -> None:
         """Re-index the whole checkout over a graph an unfinished sync left.
@@ -726,11 +807,10 @@ class CodeChangeEventHandler(FileSystemEventHandler):
 
 def _reingest_path(
     reingest: Callable[..., ReingestReport], path: Path, deleted: bool
-) -> None:
+) -> ReingestReport:
     if deleted:
-        reingest((), deleted=(path,))
-    else:
-        reingest((path,))
+        return reingest((), deleted=(path,))
+    return reingest((path,))
 
 
 def _coalesce(

@@ -14043,6 +14043,9 @@ class GraphUpdater:
             removed=tuple(sorted(gone)),
             skipped=tuple(sorted(skipped)),
             elapsed_ms=(time.perf_counter() - started) * 1000.0,
+            # Left as the graph held them: a caller that re-ingests them once
+            # the engine reads them alike need not wait for the next sync.
+            deferred=tuple(sorted(self._go_unread_ahead())),
         )
         self._warn_missing_grammars()
         self.ast_grep_tier.warn_unparsed()

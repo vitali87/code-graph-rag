@@ -36,6 +36,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
+from watchdog.events import FileModifiedEvent
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, graph_updater, index_engine
@@ -52,9 +53,11 @@ from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
+from codebase_rag.tests.test_realtime_debounce import ManualTimer
 from codebase_rag.trace.ingest import write_trace_edge
 from codebase_rag.trace.resolution import ResolvedFrame
 from codebase_rag.types_defs import GoCallParts, ReingestReport, ResultRow
+from codebase_rag.watch import CodeChangeEventHandler
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -1040,6 +1043,39 @@ class TestAFileOutOfReachAfterItsParse:
 
         assert kept <= _static_calls(rust.graph)
         _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_the_watcher_re_ingests_what_a_re_ingest_deferred(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The watcher's re-ingest of `p/m.go` finds it out of reach when the
+        # engine reads it ahead: it leaves p, and q, which imports it, as the
+        # graph held them, and reports them deferred. The watcher queues each
+        # again; the read alike by then, the first retry applies the edit and
+        # the rest are dropped, and the graph is a fresh index's.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        ManualTimer.reset()
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            handler = CodeChangeEventHandler(
+                rust.held, debounce_seconds=0, timer_factory=ManualTimer
+            )
+            _write(repo, edit)
+            _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
+
+            handler.dispatch(FileModifiedEvent(str(repo / "p" / "m.go")))
+
+            assert sorted(retry.args[0] for retry in ManualTimer.pending) == [
+                str(Path(key)) for key in ("p/i.go", "p/m.go", "p/t.go", "q/q.go")
+            ]
+            assert ManualTimer.fire_all() == 1
+            assert ManualTimer.pending == []
+            graph = _stored(rust.held.ingestor, repo)
+        ManualTimer.reset()
+
+        fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
+        _assert_same(fresh.graph, graph, "graph against a fresh index")
 
     def test_the_imports_that_leave_a_package_alone_are_read_in_every_form(
         self,

@@ -542,6 +542,14 @@ REINGEST_UNREADABLE = (
 )
 TYPE_EDGES_EMITTED = "Emitted {count} RETURNS/ACCEPTS edges from type annotations"
 GRAPH_UPDATED = "Graph updated successfully for change in: {name}"
+WATCHER_DEFERRED_RETRY = (
+    "Re-ingest of {name} left {path} as the graph held it, its source read "
+    "apart; re-ingesting it in {delay:.1f}s (attempt {attempt} of {attempts})"
+)
+WATCHER_DEFERRED_GAVE_UP = (
+    "{path} still reads apart after {attempts} re-ingests; the graph keeps "
+    "its last version until the next sync, which re-parses it"
+)
 WATCHER_REINGEST_REFUSED = "Re-ingest refused for {path}: {error}"
 WATCHER_SYMLINK_IGNORED = "Ignoring a change to symlink {path}: links are not followed"
 # A refusal and an abort leave the graph untouched; anything else may have
