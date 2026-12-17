@@ -356,6 +356,21 @@ def test_a_config_reached_from_two_folders_names_a_base_in_each(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_link_whose_file_is_missing_names_that_file(tmp_path: Path) -> None:
+    # `web/tsconfig.json` links to `templates/app.json`, which is not there:
+    # no config is read from the link, but creating that file, or deleting
+    # it once the link was read through, changes the rules, and the search
+    # passed the link by unread (#3983 review).
+    _link(tmp_path, {"web/tsconfig.json": "../templates/app.json"})
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert _find_tsconfig_files(tmp_path) == []
+    assert index.configs == ()
+    assert index.extended_keys == {"templates/app.json"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
 def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
     tmp_path: Path,
 ) -> None:

@@ -265,6 +265,15 @@ def _shared_from(base_url: str) -> str:
     return _json({"compilerOptions": {"baseUrl": base_url}})
 
 
+# `y/tsconfig.json` links to `templates/app.json`, which sets its `baseUrl`.
+_LINKED_IN = {
+    "y/src/one/shared.ts": _helper(1),
+    "y/src/two/shared.ts": _helper(2),
+    "y/app.ts": _EXTENDED["src/app.ts"],
+}
+_LINK_IN = (("y/tsconfig.json", "../templates/app.json"),)
+
+
 # Configs reached through links. One file, linked in as `x/tsconfig.json` and
 # `y/tsconfig.json`, extends `./base.json`, which names `x/base.json` from one
 # and `y/base.json` from the other. A config linked in, and a base reached
@@ -288,15 +297,21 @@ _LINKED_CHANGES = {
         ),
     ),
     "config-linked-in-from-another-folder": _ConfigChange(
-        {
-            "y/src/one/shared.ts": _helper(1),
-            "y/src/two/shared.ts": _helper(2),
-            "y/app.ts": _EXTENDED["src/app.ts"],
-        },
+        _LINKED_IN,
         "templates/app.json",
         _shared_from("src/one"),
         _shared_from("src/two"),
-        (("y/tsconfig.json", "../templates/app.json"),),
+        _LINK_IN,
+    ),
+    # The file the link names is deleted, or created where the link named
+    # nothing, so the rules are read while it dangles, before the change for
+    # a new updater and after it for a held one, and the search passed the
+    # link by (#3983 review).
+    "file-a-config-link-names-deleted": _ConfigChange(
+        _LINKED_IN, "templates/app.json", _shared_from("src/one"), None, _LINK_IN
+    ),
+    "file-a-config-link-names-created": _ConfigChange(
+        _LINKED_IN, "templates/app.json", None, _shared_from("src/one"), _LINK_IN
     ),
     "base-reached-through-a-folder-link": _ConfigChange(
         {

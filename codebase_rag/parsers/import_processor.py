@@ -698,25 +698,30 @@ def _child_dirs(path: Path) -> list[Path]:
         return []
 
 
-def _find_tsconfig_files(repo_path: Path) -> list[Path]:
+def _tsconfig_candidates(repo_path: Path) -> list[Path]:
     # tsconfig can live at the repo root OR in a subdirectory (a monorepo's
     # `frontend/`, `packages/*`), so search the root and up to two levels down; root
-    # first so its aliases win prefix-length ties.
+    # first so its aliases win prefix-length ties. Every path a config may
+    # sit at, there or not.
     search_dirs = [repo_path]
     level = [repo_path]
     for _depth in range(cs.TSCONFIG_SEARCH_DEPTH):
         level = [child for parent in level for child in _child_dirs(parent)]
         search_dirs.extend(level)
-    found: list[Path] = []
-    for directory in search_dirs:
-        for name in cs.TSCONFIG_FILENAMES:
-            candidate = directory / name
-            # `is_regular_file` never raises: `Path.is_file` did on Python
-            # 3.12 and 3.13 inside a folder cgr may not enter, which ended
-            # the run before the walk began (#3748).
-            if is_regular_file(candidate):
-                found.append(candidate)
-    return found
+    return [
+        directory / name for directory in search_dirs for name in cs.TSCONFIG_FILENAMES
+    ]
+
+
+def _find_tsconfig_files(repo_path: Path) -> list[Path]:
+    # `is_regular_file` never raises: `Path.is_file` did on Python 3.12 and
+    # 3.13 inside a folder cgr may not enter, which ended the run before the
+    # walk began (#3748).
+    return [
+        candidate
+        for candidate in _tsconfig_candidates(repo_path)
+        if is_regular_file(candidate)
+    ]
 
 
 def _parse_tsconfig_aliases(data: dict, dir_prefix: str) -> list[tuple[str, str, bool]]:
@@ -981,19 +986,33 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
     repo_path = reader.repo_path
     real_root = Path(os.path.realpath(repo_path))
     keys: set[str] = set()
-    for found in _find_tsconfig_files(repo_path):
-        # A found config that is a link is edited where it resolves to, a
-        # file no search by name finds.
-        keys.update(
-            key
-            for key in _tsconfig_keys(found, repo_path, real_root)
-            if not _is_js_resolution_config(key)
-        )
-        for cfg, data in reader.chain(found):
-            for written in _tsconfig_extends_entries(data, cfg, repo_path):
-                for candidate in (written, _with_tsconfig_extension(written)):
-                    keys.update(_tsconfig_keys(candidate, repo_path, real_root))
+    for candidate in _tsconfig_candidates(repo_path):
+        # A config that is a link is edited where it resolves to, a file no
+        # search by name finds. So is one whose file is missing: the search
+        # passes it by, yet creating that file sets the rules it governs by,
+        # as deleting it does to one read through the link, so the file is
+        # named whether or not a config can be read there now (#3983 review).
+        found = is_regular_file(candidate)
+        if found or os.path.islink(candidate):
+            keys.update(
+                key
+                for key in _tsconfig_keys(candidate, repo_path, real_root)
+                if not _is_js_resolution_config(key)
+            )
+        if found:
+            keys.update(_tsconfig_chain_keys(reader, candidate, real_root))
     return frozenset(keys)
+
+
+def _tsconfig_chain_keys(
+    reader: _ConfigReader, found: Path, real_root: Path
+) -> Iterator[str]:
+    # The keys of every base the `extends` chain of `found` names.
+    repo_path = reader.repo_path
+    for cfg, data in reader.chain(found):
+        for written in _tsconfig_extends_entries(data, cfg, repo_path):
+            for candidate in (written, _with_tsconfig_extension(written)):
+                yield from _tsconfig_keys(candidate, repo_path, real_root)
 
 
 def _tsconfig_keys(path: Path, repo_path: Path, real_root: Path) -> set[str]:
