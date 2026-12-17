@@ -7,6 +7,8 @@
 # structural delta, endpoint emission) goes through it.
 from __future__ import annotations
 
+import pytest
+
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag import graph_query
@@ -119,6 +121,15 @@ def test_established_issue_and_case_insensitive_test_layouts() -> None:
         "/spec/models/user_spec.rb",
     ):
         assert matches_test_path(path), path
+
+
+@pytest.mark.parametrize(
+    "path", ("foo.test", "foo.spec", "src/foo.test", "src/user.spec")
+)
+def test_extensionless_test_qualifiers_are_recognised(path: str) -> None:
+    # With no extension, `.test`/`.spec` is the qualifier, not a file type to
+    # ignore; otherwise these files are reported as production dead code.
+    assert matches_test_path(path)
 
 
 # --- dead-code (issue reproduction) -------------------------------------------

@@ -2193,6 +2193,10 @@ class GraphUpdater:
         # Files (re)parsed by Pass 2 this run: the only files whose
         # definition spans exist for hybrid macro-call attribution.
         self._reparsed_file_keys: set[str] = set()
+        # The files a re-ingest re-parses, which bound what the engine reads
+        # of JS/TS (`_read_js_ts_on_the_engine`); None on a run, whose
+        # `_parsed_files` start empty and hold its own parses alone.
+        self._js_ts_claim_scope: frozenset[str] | None = None
         # The bytes a scoped re-ingest judged a file's interface on, which its
         # re-parse then reads instead of the disk (issue #2531).
         self._reingest_pinned_sources: dict[str, bytes] = {}
@@ -2690,7 +2694,13 @@ class GraphUpdater:
         if not files:
             return
         logger.info(ls.PY_FRONTEND_RUNNING)
-        facts = frontend.run(self.repo_path, files)
+        try:
+            facts = frontend.run(self.repo_path, files)
+        except Exception as error:
+            # Jedi raises more than the per-site handler. One failed run
+            # degrades to the heuristics instead of aborting the sync (#3290).
+            logger.warning(ls.PY_FRONTEND_FAILED, error=error)
+            return
         dp.python_call_sites.update(facts.resolved_call_sites)
         dp.python_external_sites.update(facts.external_sites)
         logger.info(
@@ -3328,9 +3338,9 @@ class GraphUpdater:
 
     def _read_js_ts_on_the_engine(self) -> None:
         """Under a preview that puts JavaScript, TypeScript and TSX on Rust,
-        have the engine read every JS/TS file pass 2 parsed this run, under
-        the module names pass 2 gave them, and keep what it extracted
-        (`js_ts_engine_files`); nothing is written from it yet
+        have the engine read every JS/TS file pass 2 parsed this run or
+        re-ingest, under the module names pass 2 gave them, and keep what it
+        extracted (`js_ts_engine_files`); nothing is written from it yet
         (js_ts_engine.py). On any other run, and on a single file's, whose
         walk holds its target alone, nothing."""
         self.js_ts_engine_files = None
@@ -3343,14 +3353,16 @@ class GraphUpdater:
             path: module_qn
             for module_qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
         }
+        # A re-ingest's `_parsed_files` still hold every file an earlier
+        # operation parsed, for the live-state checks that read them; the
+        # engine reads the ones this one re-parsed (#3989 review).
+        scope = self._js_ts_claim_scope
         claims = [
-            JsTsClaim(
-                cached_relative_path(path, self.repo_path).as_posix(),
-                language,
-                modules[path],
-            )
+            JsTsClaim(key, language, modules[path])
             for path, language in self._parsed_files
             if language in cs.JS_TS_LANGUAGES and path in modules
+            for key in (cached_relative_path(path, self.repo_path).as_posix(),)
+            if scope is None or key in scope
         ]
         self.js_ts_engine_files = js_ts_engine.js_ts_read(
             self.repo_path, claims, self.factory.import_processor
@@ -3991,10 +4003,14 @@ class GraphUpdater:
         )
         if language in cs.JS_TS_LANGUAGES:
             # A default import resolves through its module's recorded
-            # `export default`, which only Pass 2 records; an unchanged
-            # exporter has its definitions read back from the graph by now.
-            self.factory.definition_processor.record_esm_default_export(
-                entry[0], module_qn
+            # `export default`, and a whole-module require through its
+            # `module.exports = function`, which only Pass 2 records; an
+            # unchanged exporter has its definitions read back from the
+            # graph by now.
+            dp = self.factory.definition_processor
+            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_commonjs_direct_export(
+                entry[0], module_qn, language, self.queries
             )
         return True
 
@@ -4122,6 +4138,7 @@ class GraphUpdater:
         # Reset per-run parse tracking so a reused updater does not reprocess
         # a previous run's files in Pass 3.
         self._parsed_files.clear()
+        self._js_ts_claim_scope = None
         # Per-run for the same reason: the warnings name THIS run's files.
         self._missing_grammar_files.clear()
         self.ast_grep_tier.reset_unparsed()
@@ -13167,6 +13184,7 @@ class GraphUpdater:
         # (#1705 review, round 7). This flag records what actually happened.
         self.reingest_mutated = True
         self._reparsed_file_keys = set(all_keys)
+        self._js_ts_claim_scope = frozenset(all_keys)
         # Go's part of the re-ingest is the engine's, as a run's is: its index
         # of every walked Go file at stage 6, its link, and its calls of the
         # re-parsed ones (go_engine.py).

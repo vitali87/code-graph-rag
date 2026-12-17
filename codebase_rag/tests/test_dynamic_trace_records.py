@@ -95,6 +95,8 @@ def test_trace_records_rejects_malformed_headers_and_records(tmp_path: Path) -> 
         json.dumps({"kind": "call"}),
         json.dumps([1, 2, 3]),
         _header_line(**{cs.TRACE_KEY_LANGUAGE: 7}),
+        _header_line(**{cs.TRACE_KEY_VERSION: True}),
+        _header_line(**{cs.TRACE_KEY_VERSION: float(cs.TRACE_FORMAT_VERSION)}),
         *(_header_line(**{cs.TRACE_KEY_SAMPLED: v}) for v in ("true", 1, 0, None)),
     ):
         p.write_text(bad_header + "\n", encoding="utf-8")
@@ -129,3 +131,28 @@ def test_trace_records_rejects_malformed_headers_and_records(tmp_path: Path) -> 
         _, recs = read_trace_file(p)
         with pytest.raises(TraceFormatError):
             list(recs)
+
+
+def test_non_utf8_trace_file_is_a_format_error(tmp_path: Path) -> None:
+    p = tmp_path / "trace.jsonl"
+    p.write_bytes(_header_line().encode("utf-16"))
+    with pytest.raises(TraceFormatError):
+        read_trace_file(p)
+
+    p.write_bytes(_header_line().encode() + b"\n\xff\xfe\n")
+    _, recs = read_trace_file(p)
+    with pytest.raises(TraceFormatError, match="line 2"):
+        list(recs)
+
+
+def test_deeply_nested_json_is_a_format_error(tmp_path: Path) -> None:
+    deep = "[" * 100000 + "]" * 100000
+    p = tmp_path / "trace.jsonl"
+    p.write_text(deep + "\n", encoding="utf-8")
+    with pytest.raises(TraceFormatError):
+        read_trace_file(p)
+
+    p.write_text(_header_line() + "\n" + deep + "\n", encoding="utf-8")
+    _, recs = read_trace_file(p)
+    with pytest.raises(TraceFormatError, match="line 2"):
+        list(recs)
