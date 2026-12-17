@@ -12736,9 +12736,15 @@ class GraphUpdater:
         try:
             data = _read_planned_bytes(self._reingest_pinned_sources, key, path)
         except OSError:
-            self._mark_unreadable_for_retry([key])
-            return False
-        return data is not None
+            data = None
+        if data is not None:
+            return True
+        # Gone between the graph naming it and its read is marked too: back
+        # with the same bytes before the next sync, its unchanged hash would
+        # keep the links the old rules gave it; gone for good, the next sync
+        # deletes it as it would anyway.
+        self._mark_unreadable_for_retry([key])
+        return False
 
     def _retry_unread_js_configs(self) -> None:
         """Mark for the next sync the JS/TS config files the rules in use

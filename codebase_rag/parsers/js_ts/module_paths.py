@@ -23,36 +23,71 @@ class _ManifestTargets(NamedTuple):
     claimed: bool
 
 
+class _ManifestName(NamedTuple):
+    name: str | None
+    # The manifest is there but its bytes could not be read: an answer about
+    # this moment, not about the package.
+    unreadable: bool = False
+
+
+class JsWorkspace(NamedTuple):
+    """Every first-party package.json name and its folder, and the manifests
+    there that could not be read."""
+
+    packages: list[tuple[str, Path]]
+    unread: list[Path]
+
+
 def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str | None:
     """Return the package name for a contained, non-symlink package.json, or None."""
+    return _read_workspace_manifest(package_dir, resolved_root).name
+
+
+def _read_workspace_manifest(package_dir: Path, resolved_root: Path) -> _ManifestName:
     manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
     # This walk is not the indexer's, so it must leave out symlinks, pipes,
     # and manifests resolving outside repo_path (#3721).
     try:
         if manifest.is_symlink() or not is_regular_file(manifest):
-            return None
+            return _ManifestName(None)
         if not manifest.resolve().is_relative_to(resolved_root):
-            return None
-        manifest_data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))
-    except (OSError, ValueError):
-        return None
+            return _ManifestName(None)
+    except OSError:
+        return _ManifestName(None)
+    try:
+        text = manifest.read_text(encoding=cs.ENCODING_UTF8_SIG)
+    except UnicodeDecodeError:
+        return _ManifestName(None)
+    except OSError:
+        return _ManifestName(None, unreadable=True)
+    try:
+        manifest_data = loads_json(text)
+    except ValueError:
+        return _ManifestName(None)
     if not isinstance(manifest_data, dict):
-        return None
+        return _ManifestName(None)
     name = manifest_data.get(cs.JS_PACKAGE_NAME_KEY)
-    return name if isinstance(name, str) and name else None
+    return _ManifestName(name if isinstance(name, str) and name else None)
 
 
 def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
+    return discover_js_workspace(repo_path).packages
+
+
+def discover_js_workspace(repo_path: Path) -> JsWorkspace:
     # A monorepo application imports a sibling package by its manifest NAME
     # (`@acme/sdk/admin`), which no relative-path arithmetic can resolve, the
     # same problem a Go module directive solves for Go. Map every first-party
     # package.json name to its directory, longest name first so a nested
-    # package shadows an enclosing one whose name is a prefix of it.
+    # package shadows an enclosing one whose name is a prefix of it. A
+    # manifest there but unreadable this moment is listed apart: the map
+    # without it is not the repository's.
     packages: list[tuple[str, Path]] = []
+    unread: list[Path] = []
     try:
         resolved_root = repo_path.resolve()
     except OSError:
-        return packages
+        return JsWorkspace(packages, unread)
     for directory, subdirs, filenames in walk_tree(repo_path):
         # Prune rather than filter afterwards: node_modules holds more
         # package.json files than the repo does, and every project pays this
@@ -65,7 +100,10 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
         if cs.DEP_FILE_PACKAGE_JSON not in filenames:
             continue
         package_dir = Path(directory)
-        if name := _read_workspace_package_name(package_dir, resolved_root):
+        read = _read_workspace_manifest(package_dir, resolved_root)
+        if read.unreadable:
+            unread.append(package_dir / cs.DEP_FILE_PACKAGE_JSON)
+        if name := read.name:
             packages.append((name, package_dir))
             logger.debug(
                 ls.IMP_JS_WORKSPACE_PACKAGE, package=name, path=str(package_dir)
@@ -74,7 +112,7 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
     # by directory, so two copies of one package (a vendored fork, an example
     # tree) resolve the same way on every run and platform.
     packages.sort(key=lambda p: (-len(p[0]), p[0], p[1].as_posix()))
-    return packages
+    return JsWorkspace(packages, unread)
 
 
 def resolve_js_workspace_import(

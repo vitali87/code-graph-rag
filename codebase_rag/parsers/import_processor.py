@@ -78,7 +78,7 @@ from .js_ts.commonjs_exports import (
     is_commonjs_module,
 )
 from .js_ts.module_paths import (
-    discover_js_workspace_packages,
+    discover_js_workspace,
     resolve_js_workspace_import,
 )
 from .js_ts.reexports import (
@@ -1119,7 +1119,7 @@ def _is_js_resolution_config(key: str) -> bool:
     """Whether the rules a JS/TS import resolves by are read from the file at
     the repo-relative `key` by its name and place alone: a tsconfig or
     jsconfig the search (`_find_tsconfig_files`) finds, or a package.json the
-    workspace walk (`discover_js_workspace_packages`) reads. A base that
+    workspace walk (`discover_js_workspace`) reads. A base that
     only an `extends` names, and the file a config reached through a link
     resolves to, are in `_TsconfigIndex.extended_keys` instead."""
     *folders, name = PurePosixPath(key).parts
@@ -2513,6 +2513,7 @@ class ImportProcessor:
         "js_ts_package_imports",
         "_tsconfig_rules",
         "_js_workspace_packages",
+        "_js_workspace_unread",
         "stdlib_extractor",
         "_is_local_module_cached",
         "_is_local_java_import_cached",
@@ -3033,6 +3034,8 @@ class ImportProcessor:
         # reach. A project with no JS/TS reads none of them.
         self._tsconfig_rules: _TsconfigIndex | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
+        # The package.json files there but unreadable when that map was read.
+        self._js_workspace_unread: frozenset[str] = frozenset()
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
         )
@@ -8014,9 +8017,13 @@ class ImportProcessor:
     @property
     def js_workspace_packages(self) -> list[tuple[str, Path]]:
         """Every first-party package.json name and its folder, read on first
-        use (`discover_js_workspace_packages`)."""
+        use (`discover_js_workspace`)."""
         if self._js_workspace_packages is None:
-            self._js_workspace_packages = discover_js_workspace_packages(self.repo_path)
+            workspace = discover_js_workspace(self.repo_path)
+            self._js_workspace_packages = workspace.packages
+            self._js_workspace_unread = frozenset(
+                path.relative_to(self.repo_path).as_posix() for path in workspace.unread
+            )
         return self._js_workspace_packages
 
     def reads_js_resolution_config(self, key: str) -> bool:
@@ -8036,10 +8043,13 @@ class ImportProcessor:
 
     def unread_js_resolution_configs(self) -> frozenset[str]:
         """The config files, repo-relative, that were there but could not be
-        read when the rules in use were read; none while none are."""
-        return (
+        read when the rules in use were read: tsconfig and jsconfig files and
+        the found configs whose chains reached one, and package.json files;
+        none while none are."""
+        tsconfigs = (
             frozenset() if self._tsconfig_rules is None else self._tsconfig_rules.unread
         )
+        return tsconfigs | self._js_workspace_unread
 
     def reset_js_resolution_rules(self) -> None:
         # A file `reads_js_resolution_config` names changed since the rules
@@ -8048,6 +8058,7 @@ class ImportProcessor:
         # so the memo is all that holds its old answer.
         self._tsconfig_rules = None
         self._js_workspace_packages = None
+        self._js_workspace_unread = frozenset()
         self._map_js_workspace_import.cache_clear()
 
     def reset_rust_path_caches(self) -> None:
