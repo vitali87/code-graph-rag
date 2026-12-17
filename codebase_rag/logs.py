@@ -1746,6 +1746,7 @@ PY_FRONTEND_FACTS = (
 PY_FRONTEND_BUDGET_DEGRADED = (
     "Jedi budget exceeded in {count} file(s); those fall back to heuristics"
 )
+PY_FRONTEND_SITE_FAILED = "Jedi inference failed at {path}:{line}:{column} ({error}), using heuristics for this call"
 PY_FRONTEND_FAILED = "Jedi Python frontend failed ({error}); using heuristics"
 GENERATED_SOURCES_REGISTERED = (
     "Indexing {count} annotation-processor generated source root(s)"
