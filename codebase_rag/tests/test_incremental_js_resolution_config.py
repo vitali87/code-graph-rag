@@ -627,3 +627,48 @@ def test_a_base_outside_the_walk_unreadable_while_the_rules_are_read_is_retried(
     updater.run(force=False)
     fresh = _fresh_snapshot(temp_repo, {**files, "web/tsconfig.json": web})
     assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+# `a.ts` calls the closure `b.ts`'s `make` returns, so the flow planning of a
+# re-parse of `a.ts` reads `b.ts` for the closure's facts.
+_CLOSURE_FACTORY = {
+    "src/b.ts": (
+        "export function make(): (fn: () => number) => number {\n"
+        "  return (fn) => fn()\n}\n"
+    ),
+    "src/a.ts": (
+        "import { make } from './b'\n\n"
+        "export function cb(): number {\n  return 1\n}\n\n"
+        "export function go(): number {\n  const f = make()\n  return f(cb)\n}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _SYNC_MODES, ids=[f"{u}-{m}" for u, m in _SYNC_MODES]
+)
+def test_a_config_sync_leaves_a_flow_input_it_cannot_read_for_the_next_sync(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # A config edit changes no flow input, yet the planning of the waiters'
+    # re-parse read `b.ts` for the closure `a.ts` calls, and one unreadable
+    # for that moment aborted the whole sync. It is left for the next sync,
+    # marked, as an unreadable waiter is (#3983 review).
+    root = temp_repo / "proj"
+    files = {**_ALIASED, **_CLOSURE_FACTORY}
+    _materialise(root, {**files, "tsconfig.json": _alias_to("one")})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    _write_after_cache(root, "tsconfig.json", _alias_to("two"))
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Path, "read_bytes", _unreadable(Path.read_bytes, root / "src/b.ts")
+        )
+        _sync(lambda: updater, mode, "tsconfig.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "tsconfig.json": _alias_to("two")})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
