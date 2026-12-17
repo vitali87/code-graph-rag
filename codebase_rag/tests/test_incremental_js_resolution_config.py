@@ -32,7 +32,7 @@ from codebase_rag.tests.test_incremental_deleted_dependents import (
     _materialise,
     _snapshot,
 )
-from codebase_rag.tests.test_ts_tsconfig_paths import _link
+from codebase_rag.tests.test_ts_tsconfig_paths import _TO_THE_FILESYSTEM_ROOT, _link
 from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _StatefulIngestor
 
@@ -123,6 +123,19 @@ _CHANGES = {
     ),
     "extended-base-url-edited": _ConfigChange(
         _EXTENDED, "configs/base.json", _base_url("one"), _base_url("two")
+    ),
+    # The base is created beside an entry naming the filesystem root, which
+    # raised while the rules were read (#3983 review).
+    "extended-base-created-beside-an-entry-out-of-the-repository": _ConfigChange(
+        {
+            **_EXTENDED,
+            "tsconfig.json": _json(
+                {"extends": ["./configs/base", _TO_THE_FILESYSTEM_ROOT]}
+            ),
+        },
+        "configs/base.json",
+        None,
+        _base_url("one"),
     ),
     "workspace-renamed-away": _ConfigChange(
         _WORKSPACE,
@@ -252,6 +265,15 @@ def _shared_from(base_url: str) -> str:
     return _json({"compilerOptions": {"baseUrl": base_url}})
 
 
+# `y/tsconfig.json` links to `templates/app.json`, which sets its `baseUrl`.
+_LINKED_IN = {
+    "y/src/one/shared.ts": _helper(1),
+    "y/src/two/shared.ts": _helper(2),
+    "y/app.ts": _EXTENDED["src/app.ts"],
+}
+_LINK_IN = (("y/tsconfig.json", "../templates/app.json"),)
+
+
 # Configs reached through links. One file, linked in as `x/tsconfig.json` and
 # `y/tsconfig.json`, extends `./base.json`, which names `x/base.json` from one
 # and `y/base.json` from the other. A config linked in, and a base reached
@@ -275,15 +297,21 @@ _LINKED_CHANGES = {
         ),
     ),
     "config-linked-in-from-another-folder": _ConfigChange(
-        {
-            "y/src/one/shared.ts": _helper(1),
-            "y/src/two/shared.ts": _helper(2),
-            "y/app.ts": _EXTENDED["src/app.ts"],
-        },
+        _LINKED_IN,
         "templates/app.json",
         _shared_from("src/one"),
         _shared_from("src/two"),
-        (("y/tsconfig.json", "../templates/app.json"),),
+        _LINK_IN,
+    ),
+    # The file the link names is deleted, or created where the link named
+    # nothing, so the rules are read while it dangles, before the change for
+    # a new updater and after it for a held one, and the search passed the
+    # link by (#3983 review).
+    "file-a-config-link-names-deleted": _ConfigChange(
+        _LINKED_IN, "templates/app.json", _shared_from("src/one"), None, _LINK_IN
+    ),
+    "file-a-config-link-names-created": _ConfigChange(
+        _LINKED_IN, "templates/app.json", None, _shared_from("src/one"), _LINK_IN
     ),
     "base-reached-through-a-folder-link": _ConfigChange(
         {
@@ -294,6 +322,24 @@ _LINKED_CHANGES = {
         _shared_from("../../src/one"),
         _shared_from("../../src/two"),
         (("configs/link", "real"),),
+    ),
+    # `q/d` links to `p/d`, so `q/d/a.json` is `p/d/a.json` met again below
+    # itself, but its `./b.json` names `../config.json` from `q/d/`: the
+    # base that sets `baseUrl`. Ended as a cycle, the walk never read it.
+    "base-named-from-a-config-met-again-through-a-folder-link": _ConfigChange(
+        {
+            "q/src/one/shared.ts": _helper(1),
+            "q/src/two/shared.ts": _helper(2),
+            "src/app.ts": _EXTENDED["src/app.ts"],
+            "tsconfig.json": _json({"extends": "./p/d/a.json"}),
+            "p/d/a.json": _json({"extends": "./b.json"}),
+            "p/d/b.json": _json({"extends": ["../config.json", "../../q/d/a.json"]}),
+            "p/config.json": _json({}),
+        },
+        "q/config.json",
+        _shared_from("src/one"),
+        _shared_from("src/two"),
+        (("q/d", "../p/d"),),
     ),
 }
 
@@ -743,6 +789,69 @@ def test_a_package_json_unreadable_while_the_rules_are_read_is_read_by_the_next_
             "read_text",
             _unreadable(Path.read_text, root / "packages/a/package.json"),
         )
+        _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "packages/b/package.json": renamed})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+def _unreadable_once_listed(patch: pytest.MonkeyPatch, manifest: Path) -> None:
+    # Reads of `manifest` fail from the moment the workspace walk has read
+    # it: its name was read, and a read of its `exports` would come after.
+    identity = os.path.realpath(manifest)
+    discover = ip.discover_js_workspace
+    listed: list[Path] = []
+    read_text = Path.read_text
+
+    def discovered(repo_path: Path) -> JsWorkspace:
+        workspace = discover(repo_path)
+        listed.append(repo_path)
+        return workspace
+
+    def reader(self: Path, *args: str, **kwargs: str) -> str:
+        if listed and os.path.realpath(self) == identity:
+            raise PermissionError(f"{manifest.name} is unreadable for now")
+        return read_text(self, *args, **kwargs)
+
+    patch.setattr(ip, "discover_js_workspace", discovered)
+    patch.setattr(Path, "read_text", reader)
+
+
+# Package `a` names `src/one.ts` for its root in `exports`, beside the
+# conventional `src/index.ts` a manifest silent about it falls back to.
+_EXPORTING_PAIR = {
+    **_EXPORTING,
+    "packages/a/src/index.ts": _run(0),
+    "packages/a/package.json": _exports("one"),
+    "packages/b/src/index.ts": _run(2),
+}
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+def test_a_package_json_read_for_its_name_is_not_read_again_for_its_exports(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # Renaming package `b` reads every package.json again. Package `a`'s was
+    # read for its name and then again for its `exports`, and the second
+    # read failing for a moment read as a manifest declaring none: `main.ts`
+    # took the conventional `src/index.ts` under a hash that called it
+    # current, with nothing marked for the next sync. The one read serves
+    # both (#3985 review).
+    root = temp_repo / "proj"
+    files = dict(_EXPORTING_PAIR)
+    _materialise(root, {**files, "packages/b/package.json": _json({"name": "@acme/b"})})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    renamed = _json({"name": "@acme/renamed"})
+    _write_after_cache(root, "packages/b/package.json", renamed)
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        _unreadable_once_listed(patch, root / "packages/a/package.json")
         _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
 
     updater.run(force=False)

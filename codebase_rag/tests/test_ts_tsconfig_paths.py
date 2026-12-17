@@ -230,6 +230,47 @@ def test_an_extends_chain_settles_the_rules_as_typescript_does(
     assert index.extended_keys == extended
 
 
+# More `..` than any temporary folder is deep: normalised, the entry names the
+# filesystem root, which has no file name to add `.json` to.
+_TO_THE_FILESYSTEM_ROOT = "/".join([os.pardir] * 64)
+
+
+@pytest.mark.parametrize(
+    "outside",
+    [_TO_THE_FILESYSTEM_ROOT, "..", "../outside/base"],
+    ids=["filesystem-root", "repository-parent", "beside-the-repository"],
+)
+def test_an_extends_entry_out_of_the_repository_is_dropped_and_an_absent_base_kept(
+    tmp_path: Path, outside: str
+) -> None:
+    # Making `/.json` of the root raised ValueError while the rules were
+    # read, so a sync stopped before any import was parsed. An entry out of
+    # the repository names no base cgr reads; an absent one in it is still
+    # watched, so creating it reads the rules again (#3983 review).
+    root = tmp_path / "proj"
+    config: dict[str, JsonValue] = {
+        "compilerOptions": {"baseUrl": "src"},
+        "extends": ["./configs/base", outside],
+    }
+    web: dict[str, JsonValue] = {
+        **config,
+        "extends": ["./configs/base", f"{os.pardir}/{outside}"],
+    }
+    _write_configs(root, {"tsconfig.json": config, "web/tsconfig.json": web})
+
+    index = ip._load_tsconfig_index(root)
+
+    assert dict(index.base_urls) == {"": "src/", "web.": "web/src/"}
+    assert dict(index.custom_conditions) == {"": frozenset(), "web/": frozenset()}
+    assert index.extended_keys == {
+        "configs/base",
+        "configs/base.json",
+        "web/configs/base",
+        "web/configs/base.json",
+    }
+    assert _tsconfig_extends(config, root / "tsconfig.json", root) == []
+
+
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
 def test_an_extends_chain_through_folder_links_reads_each_config_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -315,6 +356,21 @@ def test_a_config_reached_from_two_folders_names_a_base_in_each(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_link_whose_file_is_missing_names_that_file(tmp_path: Path) -> None:
+    # `web/tsconfig.json` links to `templates/app.json`, which is not there:
+    # no config is read from the link, but creating that file, or deleting
+    # it once the link was read through, changes the rules, and the search
+    # passed the link by unread (#3983 review).
+    _link(tmp_path, {"web/tsconfig.json": "../templates/app.json"})
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert _find_tsconfig_files(tmp_path) == []
+    assert index.configs == ()
+    assert index.extended_keys == {"templates/app.json"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
 def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
     tmp_path: Path,
 ) -> None:
@@ -340,6 +396,67 @@ def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
     assert dict(index.base_urls)[""] == "src/"
     assert dict(index.custom_conditions)[""] == {"root"}
     assert {"common.json", "x/common.json"} <= index.extended_keys
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_met_again_under_another_spelling_reads_its_bases_from_there(
+    tmp_path: Path,
+) -> None:
+    # `q/d` links to `p/d`, so `q/d/a.json` is `p/d/a.json`, already above
+    # it in the chain, and its `./b.json` is `p/d/b.json` again; read from
+    # `q/d/`, though, that base's `../config.json` is `q/config.json`. Taken
+    # for a cycle because the file and the files its own bases name matched,
+    # the walk lost the options `q/config.json` sets (#3983 review).
+    _write_configs(
+        tmp_path,
+        {
+            "tsconfig.json": {"extends": "./p/d/a.json"},
+            "p/d/a.json": {"extends": "./b.json"},
+            "p/d/b.json": {"extends": ["../config.json", "../../q/d/a.json"]},
+            "p/config.json": {},
+            "q/config.json": {
+                "compilerOptions": {"baseUrl": "src", "customConditions": ["q"]}
+            },
+        },
+    )
+    _link(tmp_path, {"q/d": "../p/d"})
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert dict(index.base_urls)[""] == "q/src/"
+    assert dict(index.custom_conditions)[""] == {"q"}
+    assert "q/config.json" in index.extended_keys
+    assert not index.extends_cut
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+@pytest.mark.parametrize(
+    ("up", "cut"), [("..", False), ("../..", True)], ids=["in-reach", "above-the-root"]
+)
+def test_a_branch_ends_at_a_folder_link_back_up_only_while_no_base_climbs_out(
+    tmp_path: Path, up: str, cut: bool
+) -> None:
+    # `a` links to `.`, so `a/base.json`'s `./a/base.json` is itself one
+    # folder deeper, where the walk ends the branch. `../x.json` names
+    # `x.json` from either spelling; `../../x.json` leaves the repository
+    # from `a/`, yet names `x.json` from `a/a/`, which TypeScript reads. The
+    # walk cannot tell what the branch it ended holds then, so it says so,
+    # and every JSON file counts (#3983 review).
+    root = tmp_path / "proj"
+    _write_configs(
+        root,
+        {
+            "tsconfig.json": {"extends": "./a/base.json"},
+            "base.json": {"extends": ["./a/base.json", f"{up}/x.json"]},
+            "x.json": {"compilerOptions": {"customConditions": ["x"]}},
+        },
+    )
+    _link(root, {"a": "."})
+
+    index = ip._load_tsconfig_index(root)
+
+    assert index.extends_cut is cut
+    assert ("x" in dict(index.custom_conditions)[""]) is not cut
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")

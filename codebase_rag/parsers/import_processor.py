@@ -30,6 +30,7 @@ from ..types_defs import (
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
     JavaStaticImport,
+    JsonValue,
     LanguageFamily,
     LanguageQueries,
     PropertyDict,
@@ -699,25 +700,30 @@ def _child_dirs(path: Path) -> list[Path]:
         return []
 
 
-def _find_tsconfig_files(repo_path: Path) -> list[Path]:
+def _tsconfig_candidates(repo_path: Path) -> list[Path]:
     # tsconfig can live at the repo root OR in a subdirectory (a monorepo's
     # `frontend/`, `packages/*`), so search the root and up to two levels down; root
-    # first so its aliases win prefix-length ties.
+    # first so its aliases win prefix-length ties. Every path a config may
+    # sit at, there or not.
     search_dirs = [repo_path]
     level = [repo_path]
     for _depth in range(cs.TSCONFIG_SEARCH_DEPTH):
         level = [child for parent in level for child in _child_dirs(parent)]
         search_dirs.extend(level)
-    found: list[Path] = []
-    for directory in search_dirs:
-        for name in cs.TSCONFIG_FILENAMES:
-            candidate = directory / name
-            # `is_regular_file` never raises: `Path.is_file` did on Python
-            # 3.12 and 3.13 inside a folder cgr may not enter, which ended
-            # the run before the walk began (#3748).
-            if is_regular_file(candidate):
-                found.append(candidate)
-    return found
+    return [
+        directory / name for directory in search_dirs for name in cs.TSCONFIG_FILENAMES
+    ]
+
+
+def _find_tsconfig_files(repo_path: Path) -> list[Path]:
+    # `is_regular_file` never raises: `Path.is_file` did on Python 3.12 and
+    # 3.13 inside a folder cgr may not enter, which ended the run before the
+    # walk began (#3748).
+    return [
+        candidate
+        for candidate in _tsconfig_candidates(repo_path)
+        if is_regular_file(candidate)
+    ]
 
 
 def _parse_tsconfig_aliases(data: dict, dir_prefix: str) -> list[tuple[str, str, bool]]:
@@ -768,16 +774,31 @@ def _tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
     return parent.relative_to(repo_path).as_posix() + cs.SEPARATOR_SLASH
 
 
-def _tsconfig_extends_entries(data: dict, cfg: Path) -> list[Path]:
-    # Each `extends` entry of `cfg` as the path it is written as, last (most
-    # overriding) first. A package-shipped base (`@tsconfig/node20`) lives in
-    # node_modules, which is never indexed, so only relative entries count.
+def _relative_extends(data: dict) -> list[str]:
+    # The relative `extends` entries of a config as written, in its order. A
+    # package-shipped base (`@tsconfig/node20`) lives in node_modules, which
+    # is never indexed, so only these count.
     raw = data.get(cs.TS_EXTENDS_KEY)
     entries = raw if isinstance(raw, list) else [raw]
     return [
-        Path(os.path.normpath(cfg.parent / entry))
-        for entry in reversed(entries)
+        entry
+        for entry in entries
         if isinstance(entry, str) and entry.startswith(cs.PATH_CURRENT_DIR)
+    ]
+
+
+def _tsconfig_extends_entries(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
+    # Each relative `extends` entry of `cfg` as the path it is written as,
+    # last (most overriding) first, if it is inside the repository: no base
+    # out of it is read, and the root (`../..` from `/tmp/project`) has no
+    # file name to add `.json` to, which raised while a sync read the rules
+    # (#3983 review). A path strictly inside the repository always has one.
+    written = (
+        Path(os.path.normpath(cfg.parent / entry))
+        for entry in reversed(_relative_extends(data))
+    )
+    return [
+        path for path in written if path != repo_path and path.is_relative_to(repo_path)
     ]
 
 
@@ -790,14 +811,87 @@ def _with_tsconfig_extension(path: Path) -> Path:
 def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     # The in-repo configs `cfg` extends, last (most overriding) first.
     found: list[Path] = []
-    for target in _tsconfig_extends_entries(data, cfg):
+    for target in _tsconfig_extends_entries(data, cfg, repo_path):
         # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
         # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
         if not is_regular_file(target):
             target = _with_tsconfig_extension(target)
-        if is_regular_file(target) and target.is_relative_to(repo_path):
+        if is_regular_file(target):
             found.append(target)
     return found
+
+
+class _ConfigPlace(NamedTuple):
+    """A config file as one place in an `extends` chain: the file it resolves
+    to, and the folder it is written in and each one above that up to the
+    repository root, its own first, as each resolves. A relative entry
+    climbs those folders as written and then descends by name, so two
+    places alike send every entry to the same file, into a place alike
+    again: the rest of the chain is the same from either."""
+
+    identity: str
+    folders: tuple[str, ...]
+
+
+def _config_place(path: Path, repo_path: Path) -> _ConfigPlace:
+    written = path.parent.relative_to(repo_path)
+    return _ConfigPlace(
+        os.path.realpath(path),
+        tuple(
+            os.path.realpath(repo_path / folder)
+            for folder in (written, *written.parents)
+        ),
+    )
+
+
+@dataclass
+class _ExtendsWalk:
+    """One walk of an `extends` chain: the paths it read, as written, and
+    whether the branches it ended early are sound. A branch ends at a config
+    on the way down to it met again in a place alike (`_ConfigPlace`), a
+    true cycle, or in one that is alike but deeper, through a folder link
+    back up: with `a` and `b` linking to `.`, `a/base.json` names itself as
+    `a/a/base.json`, `a/b/a/base.json` and so on until the system refuses
+    to follow more links. The deeper spelling reaches what the shallower one
+    does, and more only through an entry that climbs above the repository
+    root from the shallower one, out of it or back in by its name, where the
+    deeper one climbs to a folder inside it. So `looped` ends are sound
+    while no entry read has `climbed` so."""
+
+    visited: set[Path] = field(default_factory=set)
+    looped: bool = False
+    climbed: bool = False
+
+    def ends_at(self, place: _ConfigPlace, above: Sequence[_ConfigPlace]) -> bool:
+        upper = next(
+            (
+                config
+                for config in above
+                if place.identity == config.identity
+                and place.folders[: len(config.folders)] == config.folders
+            ),
+            None,
+        )
+        if upper is None:
+            return False
+        self.looped = self.looped or len(place.folders) > len(upper.folders)
+        return True
+
+
+def _climbs_above_root(data: dict, cfg: Path, repo_path: Path) -> bool:
+    # Whether a relative `extends` entry of `cfg` climbs more folders than
+    # lie between the folder it is written in and the repository root.
+    depth = len(cfg.parent.relative_to(repo_path).parts)
+    return any(_climb(entry) > depth for entry in _relative_extends(data))
+
+
+def _climb(entry: str) -> int:
+    # How many folders a relative path climbs before it descends.
+    parts = Path(os.path.normpath(entry)).parts
+    return next(
+        (count for count, part in enumerate(parts) if part != cs.PATH_PARENT_DIR),
+        len(parts),
+    )
 
 
 @dataclass
@@ -825,35 +919,33 @@ class _ConfigReader:
         # its bases depth first, the last-listed first. TypeScript resolves a
         # relative `extends` against the path as written, so each written
         # path is a place of its own, read once per walk, whatever file it
-        # resolves to. A branch ends at a config already on the way down to
-        # it in a place that sends its own `extends` to the same files: with
-        # `a` and `b` linking to `.`, one base is otherwise spelt ever longer
-        # (`a/base.json`, `a/a/base.json`) until the system refuses to follow
-        # more links. The same file reached through a folder whose `..` leads
-        # elsewhere goes on. Links can still multiply the spellings with no
-        # cycle, doubling the walk at each level, so it stops at a budget and
-        # says so (#3983 review). The path is yielded as written, since
-        # prefixes are derived from it.
-        visited: set[Path] = set()
-        held: dict[str, dict] = {}
-        pending: list[tuple[Path, frozenset[_ConfigPlace]]] = [(cfg, frozenset())]
+        # resolves to, and a branch ends early only where the rest of it is
+        # known to be one already on the way down (`_ExtendsWalk`). Links can
+        # still multiply the spellings with no cycle, doubling the walk at
+        # each level, so it stops at a budget and says so (#3983 review). The
+        # path is yielded as written, since prefixes are derived from it.
+        walk = _ExtendsWalk()
+        pending: list[tuple[Path, tuple[_ConfigPlace, ...]]] = [(cfg, ())]
         while pending:
             current, above = pending.pop()
-            identity = os.path.realpath(current)
-            if current in visited or (
-                identity in held
-                and _config_place(current, identity, held[identity]) in above
-            ):
+            if current in walk.visited:
                 continue
-            if len(visited) >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
+            place = _config_place(current, self.repo_path)
+            if walk.ends_at(place, above):
+                self._note_unproven(walk, cfg)
+                continue
+            if len(walk.visited) >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
                 self.cut = True
                 _warn_extends_cut(cfg)
                 return
-            visited.add(current)
+            walk.visited.add(current)
             if data := self.load(current, cfg):
-                held[identity] = data
+                walk.climbed = walk.climbed or _climbs_above_root(
+                    data, current, self.repo_path
+                )
+                self._note_unproven(walk, cfg)
                 yield current, data
-                below = above | {_config_place(current, identity, data)}
+                below = (*above, place)
                 pending.extend(
                     (base, below)
                     for base in reversed(
@@ -861,36 +953,13 @@ class _ConfigReader:
                     )
                 )
 
-
-class _ConfigPlace(NamedTuple):
-    """A config file as one place in an `extends` chain: the file it resolves
-    to, and where each of its relative `extends` entries leads from there."""
-
-    identity: str
-    bases: tuple[str, ...]
-
-
-def _config_place(path: Path, identity: str, data: dict) -> _ConfigPlace:
-    return _ConfigPlace(
-        identity,
-        tuple(
-            _physical_path(written)
-            for entry in _tsconfig_extends_entries(data, path)
-            for written in (entry, _with_tsconfig_extension(entry))
-        ),
-    )
-
-
-def _physical_path(path: Path) -> str:
-    # `path` with the links of its nearest existing folder resolved and the
-    # rest as written: a base that is not there compares too, and with no
-    # link resolved below that folder the key stays as short as the path.
-    folder = path.parent
-    rest = [path.name]
-    while not os.path.isdir(folder) and folder != folder.parent:
-        rest.append(folder.name)
-        folder = folder.parent
-    return os.path.join(os.path.realpath(folder), *reversed(rest))
+    def _note_unproven(self, walk: _ExtendsWalk, cfg: Path) -> None:
+        # The configs a walk left unread are unknown once it has both ended
+        # a branch at a deeper spelling and read an entry that climbs above
+        # the repository root, as they are past the budget.
+        if walk.looped and walk.climbed:
+            self.cut = True
+            _warn_extends_unproven(cfg)
 
 
 @lru_cache(maxsize=256)
@@ -899,6 +968,12 @@ def _warn_extends_cut(cfg: Path) -> None:
     logger.warning(
         ls.TSCONFIG_EXTENDS_CUT, path=cfg, budget=cs.TSCONFIG_EXTENDS_VISIT_BUDGET
     )
+
+
+@lru_cache(maxsize=256)
+def _warn_extends_unproven(cfg: Path) -> None:
+    # Once per config, as above.
+    logger.warning(ls.TSCONFIG_EXTENDS_UNPROVEN, path=cfg)
 
 
 def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
@@ -913,19 +988,33 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
     repo_path = reader.repo_path
     real_root = Path(os.path.realpath(repo_path))
     keys: set[str] = set()
-    for found in _find_tsconfig_files(repo_path):
-        # A found config that is a link is edited where it resolves to, a
-        # file no search by name finds.
-        keys.update(
-            key
-            for key in _tsconfig_keys(found, repo_path, real_root)
-            if not _is_js_resolution_config(key)
-        )
-        for cfg, data in reader.chain(found):
-            for written in _tsconfig_extends_entries(data, cfg):
-                for candidate in (written, _with_tsconfig_extension(written)):
-                    keys.update(_tsconfig_keys(candidate, repo_path, real_root))
+    for candidate in _tsconfig_candidates(repo_path):
+        # A config that is a link is edited where it resolves to, a file no
+        # search by name finds. So is one whose file is missing: the search
+        # passes it by, yet creating that file sets the rules it governs by,
+        # as deleting it does to one read through the link, so the file is
+        # named whether or not a config can be read there now (#3983 review).
+        found = is_regular_file(candidate)
+        if found or os.path.islink(candidate):
+            keys.update(
+                key
+                for key in _tsconfig_keys(candidate, repo_path, real_root)
+                if not _is_js_resolution_config(key)
+            )
+        if found:
+            keys.update(_tsconfig_chain_keys(reader, candidate, real_root))
     return frozenset(keys)
+
+
+def _tsconfig_chain_keys(
+    reader: _ConfigReader, found: Path, real_root: Path
+) -> Iterator[str]:
+    # The keys of every base the `extends` chain of `found` names.
+    repo_path = reader.repo_path
+    for cfg, data in reader.chain(found):
+        for written in _tsconfig_extends_entries(data, cfg, repo_path):
+            for candidate in (written, _with_tsconfig_extension(written)):
+                yield from _tsconfig_keys(candidate, repo_path, real_root)
 
 
 def _tsconfig_keys(path: Path, repo_path: Path, real_root: Path) -> set[str]:
@@ -2522,6 +2611,7 @@ class ImportProcessor:
         "js_ts_package_imports",
         "_tsconfig_rules",
         "_js_workspace_packages",
+        "_js_workspace_manifests",
         "_js_workspace_unread",
         "stdlib_extractor",
         "_is_local_module_cached",
@@ -3046,6 +3136,9 @@ class ImportProcessor:
         # reach. A project with no JS/TS reads none of them.
         self._tsconfig_rules: _TsconfigIndex | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
+        # What each of those packages' package.json held when the map was
+        # read (`JsWorkspace.manifests`).
+        self._js_workspace_manifests: dict[Path, dict[str, JsonValue]] = {}
         # The package.json files there but unreadable when that map was read.
         self._js_workspace_unread: frozenset[str] = frozenset()
         self.stdlib_extractor = StdlibExtractor(
@@ -3106,8 +3199,15 @@ class ImportProcessor:
             require: bool = False,
             conditions: frozenset[str] = frozenset(),
         ) -> str | None:
+            # Read first: reading the map reads what its manifests hold.
+            packages = self.js_workspace_packages
             return resolve_js_workspace_import(
-                self.js_workspace_packages, import_path, repo_path, require, conditions
+                packages,
+                import_path,
+                repo_path,
+                require,
+                conditions,
+                self._js_workspace_manifests,
             )
 
         self._map_js_workspace_import = _map_js_workspace_import_cached
@@ -8113,6 +8213,7 @@ class ImportProcessor:
         if self._js_workspace_packages is None:
             workspace = discover_js_workspace(self.repo_path)
             self._js_workspace_packages = workspace.packages
+            self._js_workspace_manifests = workspace.manifests
             self._js_workspace_unread = frozenset(
                 path.relative_to(self.repo_path).as_posix() for path in workspace.unread
             )
@@ -8146,10 +8247,10 @@ class ImportProcessor:
     def reset_js_resolution_rules(self) -> None:
         # A file `reads_js_resolution_config` names changed since the rules
         # were read: read them again on next use, and forget every specifier
-        # the old ones resolved. A package's `exports` is read per specifier,
-        # so the memo is all that holds its old answer.
+        # the old ones resolved, which the memo holds.
         self._tsconfig_rules = None
         self._js_workspace_packages = None
+        self._js_workspace_manifests = {}
         self._js_workspace_unread = frozenset()
         self.reset_js_path_caches()
 

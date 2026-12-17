@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -28,14 +29,21 @@ class _ManifestName(NamedTuple):
     # The manifest is there but its bytes could not be read: an answer about
     # this moment, not about the package.
     unreadable: bool = False
+    # What the manifest holds, when it names a package.
+    data: dict[str, JsonValue] | None = None
 
 
 class JsWorkspace(NamedTuple):
-    """Every first-party package.json name and its folder, and the manifests
-    there that could not be read."""
+    """Every first-party package.json name and its folder, what each of those
+    manifests holds, and the manifests there that could not be read."""
 
     packages: list[tuple[str, Path]]
     unread: list[Path]
+    # By package folder: an import of the package reads its `exports` from
+    # the read its name came from, not from a second read, which can fail
+    # where that one did not and leave the import on a conventional guess
+    # nothing retries (#3985 review).
+    manifests: dict[Path, dict[str, JsonValue]]
 
 
 def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str | None:
@@ -67,7 +75,9 @@ def _read_workspace_manifest(package_dir: Path, resolved_root: Path) -> _Manifes
     if not isinstance(manifest_data, dict):
         return _ManifestName(None)
     name = manifest_data.get(cs.JS_PACKAGE_NAME_KEY)
-    return _ManifestName(name if isinstance(name, str) and name else None)
+    if not isinstance(name, str) or not name:
+        return _ManifestName(None)
+    return _ManifestName(name, data=manifest_data)
 
 
 def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
@@ -84,10 +94,11 @@ def discover_js_workspace(repo_path: Path) -> JsWorkspace:
     # without it is not the repository's.
     packages: list[tuple[str, Path]] = []
     unread: list[Path] = []
+    manifests: dict[Path, dict[str, JsonValue]] = {}
     try:
         resolved_root = repo_path.resolve()
     except OSError:
-        return JsWorkspace(packages, unread)
+        return JsWorkspace(packages, unread, manifests)
     for directory, subdirs, filenames in walk_tree(repo_path):
         # Prune rather than filter afterwards: node_modules holds more
         # package.json files than the repo does, and every project pays this
@@ -103,8 +114,9 @@ def discover_js_workspace(repo_path: Path) -> JsWorkspace:
         read = _read_workspace_manifest(package_dir, resolved_root)
         if read.unreadable:
             unread.append(package_dir / cs.DEP_FILE_PACKAGE_JSON)
-        if name := read.name:
+        if (name := read.name) and read.data is not None:
             packages.append((name, package_dir))
+            manifests[package_dir] = read.data
             logger.debug(
                 ls.IMP_JS_WORKSPACE_PACKAGE, package=name, path=str(package_dir)
             )
@@ -112,7 +124,7 @@ def discover_js_workspace(repo_path: Path) -> JsWorkspace:
     # by directory, so two copies of one package (a vendored fork, an example
     # tree) resolve the same way on every run and platform.
     packages.sort(key=lambda p: (-len(p[0]), p[0], p[1].as_posix()))
-    return JsWorkspace(packages, unread)
+    return JsWorkspace(packages, unread, manifests)
 
 
 def resolve_js_workspace_import(
@@ -121,18 +133,28 @@ def resolve_js_workspace_import(
     repo_path: Path,
     require: bool = False,
     conditions: frozenset[str] = frozenset(),
+    manifests: Mapping[Path, dict[str, JsonValue]] | None = None,
 ) -> str | None:
     # Longest package name wins; the remainder of the specifier is the subpath
     # the package's own manifest maps to a file. Returns the repo-relative
     # module path without extension, or None when no first-party package owns
     # the specifier (every third-party import). `conditions` are the
     # importer's tsconfig `customConditions`, selectable beside the
-    # module-system ones (issue #2935).
+    # module-system ones (issue #2935). `manifests` holds what the walk that
+    # listed `packages` read of each (`JsWorkspace.manifests`); a package
+    # missing from it has its manifest read now.
     for name, package_dir in packages:
         subpath = _package_subpath(name, import_path)
         if subpath is None:
             continue
-        resolved = _package_module(package_dir, subpath, repo_path, require, conditions)
+        resolved = _package_module(
+            package_dir,
+            subpath,
+            repo_path,
+            require,
+            conditions,
+            (manifests or {}).get(package_dir),
+        )
         if resolved is not None:
             return resolved
     return None
@@ -165,10 +187,11 @@ def _package_module(
     repo_path: Path,
     require: bool = False,
     conditions: frozenset[str] = frozenset(),
+    manifest: dict[str, JsonValue] | None = None,
 ) -> str | None:
-    targets = _manifest_targets(
-        _read_manifest(package_dir, repo_path), subpath, require, conditions
-    )
+    if manifest is None:
+        manifest = _read_manifest(package_dir, repo_path)
+    targets = _manifest_targets(manifest, subpath, require, conditions)
     for target in targets.paths:
         if (module := _source_module(package_dir, target, repo_path)) is not None:
             return module
