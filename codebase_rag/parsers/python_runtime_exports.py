@@ -35,6 +35,7 @@ _UNKNOWN = ""
 OPAQUE_STAR = f"{cs.GLOB_ALL}?"
 _MAX_LIVE_PATHS = 16
 _MAX_LOOP_ITERS = 8
+_MAX_FINALLY_SPLIT_DEPTH = 3
 _CONTEXTLIB_SUPPRESS = "contextlib.suppress"
 _CONTEXTLIB_STAR = f"{cs.GLOB_ALL}contextlib"
 _SCOPED_NODES = frozenset(
@@ -136,6 +137,7 @@ class _EvalCtx:
     imports_by_start: Mapping[tuple[int, int], Sequence[tuple[str, str]]]
     is_type_checking: Callable[[Node | None], bool]
     is_negated_type_checking: Callable[[Node | None], bool]
+    finally_split_depth: int = 0
 
 
 @dataclass(slots=True)
@@ -665,6 +667,58 @@ def _pending_finally_flow(outer_flow: _FlowCollectors) -> _FlowCollectors:
     )
 
 
+_PathsKey = frozenset[tuple[tuple[str, RuntimeBindingValue], ...]]
+
+
+def _paths_key(paths: Sequence[RuntimePath]) -> _PathsKey:
+    return frozenset(tuple(path.items()) for path in paths)
+
+
+def _collect_finally_exits(
+    normal: list[RuntimePath],
+    result: list[RuntimePath],
+    pending: _FlowCollectors,
+    outer_flow: _FlowCollectors,
+) -> list[tuple[list[RuntimePath] | None, list[RuntimePath]]]:
+    exits: list[tuple[list[RuntimePath] | None, list[RuntimePath]]] = []
+    if normal:
+        exits.append((result, normal))
+    if pending.breaks and outer_flow.breaks is not None:
+        exits.append((outer_flow.breaks, _merge_paths(pending.breaks)))
+    if pending.continues and outer_flow.continues is not None:
+        exits.append((outer_flow.continues, _merge_paths(pending.continues)))
+    has_outer_exit = (
+        outer_flow.aborts is not None
+        or outer_flow.breaks is not None
+        or outer_flow.continues is not None
+    )
+    if pending.aborts and has_outer_exit:
+        exits.append((outer_flow.aborts, _merge_paths(pending.aborts)))
+    return exits
+
+
+def _group_finally_exits(
+    exits: Sequence[tuple[list[RuntimePath] | None, list[RuntimePath]]],
+    split_depth: int,
+) -> list[tuple[list[RuntimePath], list[list[RuntimePath] | None]]]:
+    grouped: dict[
+        _PathsKey, tuple[list[RuntimePath], list[list[RuntimePath] | None]]
+    ] = {}
+    for dest, paths in exits:
+        key = _paths_key(paths)
+        entry = grouped.get(key)
+        if entry is None:
+            grouped[key] = (paths, [dest])
+        else:
+            entry[1].append(dest)
+    groups = list(grouped.values())
+    if len(groups) > 1 and split_depth >= _MAX_FINALLY_SPLIT_DEPTH:
+        merged = _merge_paths([path for paths, _ in groups for path in paths])
+        all_dests = [dest for _, dests in groups for dest in dests]
+        return [(merged, all_dests)]
+    return groups
+
+
 def _apply_finally(
     finally_body: Node,
     normal: list[RuntimePath],
@@ -672,24 +726,46 @@ def _apply_finally(
     ctx: _EvalCtx,
     outer_flow: _FlowCollectors,
 ) -> list[RuntimePath]:
-    result = _eval_block(finally_body, normal, ctx, outer_flow) if normal else []
-    if pending.breaks and outer_flow.breaks is not None:
-        after_break = _eval_block(
-            finally_body, _merge_paths(pending.breaks), ctx, outer_flow
+    result: list[RuntimePath] = []
+    exits = _collect_finally_exits(normal, result, pending, outer_flow)
+    if not exits:
+        return result
+    groups = _group_finally_exits(exits, ctx.finally_split_depth)
+    next_ctx = (
+        _EvalCtx(
+            ctx.imports_by_start,
+            ctx.is_type_checking,
+            ctx.is_negated_type_checking,
+            ctx.finally_split_depth + 1,
         )
-        outer_flow.breaks.extend(after_break)
-    if pending.continues and outer_flow.continues is not None:
-        after_continue = _eval_block(
-            finally_body, _merge_paths(pending.continues), ctx, outer_flow
-        )
-        outer_flow.continues.extend(after_continue)
-    if pending.aborts:
-        after_abort = _eval_block(
-            finally_body, _merge_paths(pending.aborts), ctx, outer_flow
-        )
-        if outer_flow.aborts is not None:
-            outer_flow.aborts.extend(after_abort)
-    return result
+        if len(groups) > 1
+        else ctx
+    )
+    for paths, dests in groups:
+        out = _eval_block(finally_body, _clone_paths(paths), next_ctx, outer_flow)
+        for dest in dests:
+            if dest is not None:
+                dest.extend(_clone_paths(out))
+    return _merge_paths(result)
+
+
+def _eval_except_clauses(
+    excepts: Sequence[Node],
+    exc_entry: list[RuntimePath],
+    ctx: _EvalCtx,
+    inner_flow: _FlowCollectors,
+) -> list[RuntimePath]:
+    if not exc_entry:
+        return []
+    outcomes: list[RuntimePath] = []
+    for clause in excepts:
+        exc_paths = _clone_paths(exc_entry)
+        for path in exc_paths:
+            _tombstone_except_alias(clause, path)
+        outcomes.extend(_eval_block(_child_block(clause), exc_paths, ctx, inner_flow))
+    if inner_flow.aborts is not None and not _has_bare_except(excepts):
+        inner_flow.aborts.extend(_clone_paths(exc_entry))
+    return outcomes
 
 
 def _eval_try_statement(
@@ -717,22 +793,14 @@ def _eval_try_statement(
         aborts=try_aborts, breaks=inner_flow.breaks, continues=inner_flow.continues
     )
     normal_paths = _eval_block(body, _clone_paths(before), ctx, try_flow)
-    exc_entry = _merge_paths(try_aborts or before)
+    exc_entry = _merge_paths(try_aborts)
 
     outcomes: list[RuntimePath] = []
     if normal_paths:
         outcomes.extend(
             _eval_block(_child_block(else_clause), normal_paths, ctx, inner_flow)
         )
-
-    for clause in excepts:
-        exc_paths = _clone_paths(exc_entry)
-        for path in exc_paths:
-            _tombstone_except_alias(clause, path)
-        outcomes.extend(_eval_block(_child_block(clause), exc_paths, ctx, inner_flow))
-
-    if inner_flow.aborts is not None and not _has_bare_except(excepts):
-        inner_flow.aborts.extend(_clone_paths(exc_entry))
+    outcomes.extend(_eval_except_clauses(excepts, exc_entry, ctx, inner_flow))
 
     joined = _merge_paths(outcomes)
     if finally_body is None:

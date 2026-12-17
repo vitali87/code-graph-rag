@@ -1287,3 +1287,60 @@ class TestPythonPackageReexportCalls:
             target == "proj.net.deep.a.build" and res == cs.EdgeResolution.EXACT
             for _, _, target, res in superseded_break
         ), superseded_break
+
+    def test_nested_try_finally_deduplicates_identical_entry_states(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tree_sitter import Node
+
+        from codebase_rag.parsers import import_processor as ip_mod
+        from codebase_rag.parsers import python_runtime_exports as pre_mod
+
+        parsers, queries = load_parsers()
+        lang = cs.SupportedLanguage.PYTHON
+        ip = ip_mod.ImportProcessor(tmp_path, _DEMO_PROJECT)
+        orig_eval_stmt = pre_mod._eval_statement
+        import_visits = 0
+
+        def counting_eval_stmt(
+            stmt: Node,
+            paths: list[pre_mod.RuntimePath],
+            ctx: pre_mod._EvalCtx,
+            flow: pre_mod._FlowCollectors,
+        ) -> list[pre_mod.RuntimePath]:
+            nonlocal import_visits
+            if stmt.type == cs.TS_PY_IMPORT_STATEMENT:
+                import_visits += 1
+            return orig_eval_stmt(stmt, paths, ctx, flow)
+
+        monkeypatch.setattr(pre_mod, "_eval_statement", counting_eval_stmt)
+
+        def build_nested(depth: int, body_template: str, *, wrapped: bool) -> bytes:
+            lines = ["from contextlib import nullcontext"]
+            base_indent = "    " if wrapped else ""
+            if wrapped:
+                lines.append("try:")
+            for i in range(depth):
+                indent = base_indent + "    " * i
+                lines.append(f"{indent}try:")
+                lines.append(f"{indent}    {body_template.format(i=i)}")
+                lines.append(f"{indent}finally:")
+            lines.append(f"{base_indent}{'    ' * depth}import sys")
+            if wrapped:
+                lines.append("except Exception:")
+                lines.append("    pass")
+            return ("\n".join(lines) + "\n").encode()
+
+        cases = [
+            ("cleanup_top", build_nested(14, "close{i}()", wrapped=False), 1),
+            ("cleanup_wrapped", build_nested(14, "close{i}()", wrapped=True), 1),
+            ("pass_wrapped", build_nested(14, "pass", wrapped=True), 1),
+            ("mutating_wrapped", build_nested(14, "x{i} = 1", wrapped=True), 8),
+        ]
+        for name, src, max_visits in cases:
+            import_visits = 0
+            tree = parsers[lang].parse(src)
+            ip.parse_imports(
+                tree.root_node, f"demo.{name}", lang, queries, defer_edges=False
+            )
+            assert 1 <= import_visits <= max_visits, (name, import_visits)
