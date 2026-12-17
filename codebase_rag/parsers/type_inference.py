@@ -1,4 +1,5 @@
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -615,6 +616,7 @@ class TypeInferenceEngine:
                 function_registry=self.function_registry,
                 project_name=self.project_name,
                 find_method_ast_node_func=self.python_type_inference._find_method_ast_node,
+                callable_result=self.js_callable_return_type,
                 queries=self.queries,
             )
         return self._js_type_inference
@@ -837,7 +839,9 @@ class TypeInferenceEngine:
         would let an outer declaration of the name answer for it."""
         engine = self.go_type_inference
         bindings = go_utils.local_bindings(caller_node)
+        resolved: dict[str, list[tuple[int, int, str]]] = {}
 
+        @cache
         def value_type(value: ASTNode) -> str | None:
             if (typed := engine.infer_value_type(value)) is not None:
                 return typed
@@ -851,18 +855,19 @@ class TypeInferenceEngine:
             receiver_types = dict(var_types or {})
             # `x := src.Make()` calls the `src` declared where the call is;
             # the flat map may hold another block's `src`.
-            if len(segments) > 1 and (
-                declared := go_ti.declared_type_at(
-                    bindings, segments[0], value.start_byte, value_type
-                )
-            ):
-                if in_scope := self._go_span_type(declared, module_qn):
-                    receiver_types[segments[0]] = in_scope
+            if len(segments) > 1:
+                for start, end, declared in reversed(resolved.get(segments[0], ())):
+                    if start <= value.start_byte < end:
+                        if in_scope := self._go_span_type(declared, module_qn):
+                            receiver_types[segments[0]] = in_scope
+                        break
             return self._infer_go_call_return_type(segments, module_qn, receiver_types)
 
         def span_type(type_name: str) -> str:
             return self._go_span_type(type_name, module_qn)
 
+        for start, end, name, typed in go_ti.typed_redeclarations(bindings, value_type):
+            resolved.setdefault(name, []).append((start, end, typed))
         return engine.collect_local_span_bindings(caller_node, value_type, span_type)
 
     def _go_span_type(self, type_name: str, module_qn: str) -> str:
