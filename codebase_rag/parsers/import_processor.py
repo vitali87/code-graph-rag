@@ -808,12 +808,14 @@ class _ConfigReader:
     unread: set[Path] = field(default_factory=set)
     cut: bool = False
 
-    def load(self, path: Path) -> dict | None:
+    def load(self, path: Path, found: Path | None = None) -> dict | None:
         # A config there but unreadable this moment is remembered: the rules
-        # read without it are not the ones it sets.
+        # read without it are not the ones it sets. So is the found config
+        # whose chain reached it, `found`, which a sync walks: a base it never
+        # walks (under `node_modules`, say) has no hash to mark for retry.
         read = _read_jsonc(path)
         if read.unreadable:
-            self.unread.add(path)
+            self.unread.update((path, found or path))
         return read.data
 
     def chain(self, cfg: Path) -> Iterator[tuple[Path, dict]]:
@@ -847,7 +849,7 @@ class _ConfigReader:
                 _warn_extends_cut(cfg)
                 return
             visited.add(current)
-            if data := self.load(current):
+            if data := self.load(current, cfg):
                 held[identity] = data
                 yield current, data
                 below = above | {_config_place(current, identity, data)}
@@ -1084,8 +1086,9 @@ class _TsconfigIndex(NamedTuple):
     # The files `extends` chains name, and where each config read resolves
     # to (`_tsconfig_extended_keys`).
     extended_keys: frozenset[str]
-    # The configs there but unreadable when these were read, repo-relative:
-    # these rules are not the ones they set.
+    # The configs there but unreadable when these were read, and the found
+    # configs whose chains reached one, repo-relative: these rules are not
+    # the ones they set.
     unread: frozenset[str]
     # Whether an `extends` walk stopped at its budget, so the files the rest
     # of its chain names are unknown.

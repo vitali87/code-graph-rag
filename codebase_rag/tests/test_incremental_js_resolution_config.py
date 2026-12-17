@@ -593,3 +593,37 @@ def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
     import_processor = _updater(_StatefulIngestor(), root).factory.import_processor
     assert import_processor.reads_js_resolution_config(f"c{depth}.json")
     assert not import_processor.reads_js_resolution_config("src/app.ts")
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+def test_a_base_outside_the_walk_unreadable_while_the_rules_are_read_is_retried(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # The base the root config extends sits under `node_modules`, which the
+    # walk never hashes, so marking it for retry marked nothing, and the next
+    # sync found the graph in sync with `app.ts` short of its import. The
+    # found config whose chain reached it is marked instead (#3983 review).
+    root = temp_repo / "proj"
+    base = "node_modules/shared/base.json"
+    files = {
+        **{rel: text for rel, text in _EXTENDED.items() if rel != "tsconfig.json"},
+        "tsconfig.json": _json({"extends": f"./{base}"}),
+        base: _json({"compilerOptions": {"baseUrl": "../../src/one"}}),
+    }
+    _materialise(root, {**files, "web/tsconfig.json": _json({})})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    web = _json({"compilerOptions": {"baseUrl": "."}})
+    _write_after_cache(root, "web/tsconfig.json", web)
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", _unreadable(Path.read_text, root / base))
+        _sync(lambda: updater, mode, "web/tsconfig.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "web/tsconfig.json": web})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])

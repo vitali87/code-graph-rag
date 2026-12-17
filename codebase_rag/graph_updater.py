@@ -12720,7 +12720,8 @@ class GraphUpdater:
         import_processor.reset_js_resolution_rules()
         # A run marks only files its walk hashed: a name its cache does not
         # hold reads as deleted next time. A re-ingest's cache keeps that rule
-        # itself (`_reingest_update_hashes`).
+        # itself (`_reingest_update_hashes`). A base the walk never hashes
+        # comes with the found config whose chain reached it, which is marked.
         if self._pending_hash_cache is not None:
             unread = unread & self._pending_hash_cache[1].keys()
         self._mark_unreadable_for_retry(sorted(unread))
