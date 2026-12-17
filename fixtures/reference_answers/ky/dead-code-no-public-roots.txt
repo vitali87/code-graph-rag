@@ -1,5 +1,150 @@
 $ cgr -q dead-code --project ky --no-public-roots --format json
 status: 0
 --- stdout
-[]
+[
+  {
+    "label": "Method",
+    "name": "arrayBuffer",
+    "qualified_name": "ky.source.types.ResponsePromise.ResponsePromise.arrayBuffer",
+    "path": "source/types/ResponsePromise.ts",
+    "start_line": 7,
+    "end_line": 7
+  },
+  {
+    "label": "Method",
+    "name": "blob",
+    "qualified_name": "ky.source.types.ResponsePromise.ResponsePromise.blob",
+    "path": "source/types/ResponsePromise.ts",
+    "start_line": 9,
+    "end_line": 9
+  },
+  {
+    "label": "Method",
+    "name": "formData",
+    "qualified_name": "ky.source.types.ResponsePromise.ResponsePromise.formData",
+    "path": "source/types/ResponsePromise.ts",
+    "start_line": 11,
+    "end_line": 11
+  },
+  {
+    "label": "Method",
+    "name": "json",
+    "qualified_name": "ky.source.types.ResponsePromise.ResponsePromise.json",
+    "path": "source/types/ResponsePromise.ts",
+    "start_line": 38,
+    "end_line": 38
+  },
+  {
+    "label": "Method",
+    "name": "text",
+    "qualified_name": "ky.source.types.ResponsePromise.ResponsePromise.text",
+    "path": "source/types/ResponsePromise.ts",
+    "start_line": 40,
+    "end_line": 40
+  },
+  {
+    "label": "Method",
+    "name": "create",
+    "qualified_name": "ky.source.types.ky.KyInstance.create",
+    "path": "source/types/ky.ts",
+    "start_line": 77,
+    "end_line": 77
+  },
+  {
+    "label": "Method",
+    "name": "delete",
+    "qualified_name": "ky.source.types.ky.KyInstance.delete",
+    "path": "source/types/ky.ts",
+    "start_line": 54,
+    "end_line": 54
+  },
+  {
+    "label": "Method",
+    "name": "extend",
+    "qualified_name": "ky.source.types.ky.KyInstance.extend",
+    "path": "source/types/ky.ts",
+    "start_line": 103,
+    "end_line": 103
+  },
+  {
+    "label": "Method",
+    "name": "get",
+    "qualified_name": "ky.source.types.ky.KyInstance.get",
+    "path": "source/types/ky.ts",
+    "start_line": 30,
+    "end_line": 30
+  },
+  {
+    "label": "Method",
+    "name": "head",
+    "qualified_name": "ky.source.types.ky.KyInstance.head",
+    "path": "source/types/ky.ts",
+    "start_line": 70,
+    "end_line": 70
+  },
+  {
+    "label": "Method",
+    "name": "patch",
+    "qualified_name": "ky.source.types.ky.KyInstance.patch",
+    "path": "source/types/ky.ts",
+    "start_line": 62,
+    "end_line": 62
+  },
+  {
+    "label": "Method",
+    "name": "post",
+    "qualified_name": "ky.source.types.ky.KyInstance.post",
+    "path": "source/types/ky.ts",
+    "start_line": 38,
+    "end_line": 38
+  },
+  {
+    "label": "Method",
+    "name": "put",
+    "qualified_name": "ky.source.types.ky.KyInstance.put",
+    "path": "source/types/ky.ts",
+    "start_line": 46,
+    "end_line": 46
+  },
+  {
+    "label": "Method",
+    "name": "onDownloadProgress",
+    "qualified_name": "ky.source.types.options.KyOptions.onDownloadProgress",
+    "path": "source/types/options.ts",
+    "start_line": 189,
+    "end_line": 189
+  },
+  {
+    "label": "Method",
+    "name": "stringifyJson",
+    "qualified_name": "ky.source.types.options.KyOptions.stringifyJson",
+    "path": "source/types/options.ts",
+    "start_line": 85,
+    "end_line": 85
+  },
+  {
+    "label": "Method",
+    "name": "json",
+    "qualified_name": "ky.source.types.request.KyRequest.json",
+    "path": "source/types/request.ts",
+    "start_line": 64,
+    "end_line": 64
+  },
+  {
+    "label": "Method",
+    "name": "json",
+    "qualified_name": "ky.source.types.response.KyResponse.json",
+    "path": "source/types/response.ts",
+    "start_line": 2,
+    "end_line": 2
+  },
+  {
+    "label": "Method",
+    "name": "delay",
+    "qualified_name": "ky.source.types.retry.RetryOptions.delay",
+    "path": "source/types/retry.ts",
+    "start_line": 58,
+    "end_line": 58
+  }
+]
 --- stderr

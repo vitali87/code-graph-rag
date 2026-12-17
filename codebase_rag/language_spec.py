@@ -636,9 +636,10 @@ _TS_CLASS_NODE_TYPES = cs.JS_TS_CLASS_NODES + (
     cs.TS_INTERNAL_MODULE,
 )
 # Bodiless members are captured by POSITION, not by type (issue #2524): see
-# TS_METHOD_SIGNATURE for the class-overload and object-type spellings of the
-# same node that must not register. They stay out of function_node_types, whose
-# consumers treat a listed type as a scope that can hold calls and closures.
+# a class overload or inline annotation may use the same grammar node. The
+# class pass reads a named alias's object literals and callable properties
+# directly (#3603). Signatures stay out of function_node_types, whose consumers
+# treat a listed type as a scope that can hold calls and closures.
 _TS_FUNCTION_QUERY = " ".join(
     [
         *(

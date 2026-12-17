@@ -1,6 +1,16 @@
 $ cgr -q dead-code --project zustand
 status: 0
 --- stdout
-No unreachable functions or methods found.
-(public symbols treated as roots; use --no-public-roots for application code)
+                                          Dead Code Candidates (zustand)                                          
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┓
+┃ Kind   ┃ Qualified Name                                             ┃ Path                           ┃   Lines ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━┩
+│ Method │ zustand.examples.starter.src.index.Store.inc               │ examples/starter/src/index.tsx │   11-11 │
+│ Method │ zustand.src.middleware.devtools.ActionCreatorObject.func   │ src/middleware/devtools.ts     │ 115-115 │
+│ Method │ zustand.src.middleware.devtools.WithDispatch.dispatch      │ src/middleware/devtools.ts     │   29-29 │
+│ Method │ zustand.src.middleware.persist.JsonStorageOptions.replacer │ src/middleware/persist.ts      │   28-28 │
+│ Method │ zustand.src.middleware.persist.JsonStorageOptions.reviver  │ src/middleware/persist.ts      │   27-27 │
+│ Method │ zustand.src.middleware.redux.StoreRedux.dispatch           │ src/middleware/redux.ts        │     9-9 │
+└────────┴────────────────────────────────────────────────────────────┴────────────────────────────────┴─────────┘
+6 candidate(s) for review.
 --- stderr

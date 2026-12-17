@@ -986,7 +986,7 @@ status: 0
       ]
     }
   ],
-  "skipped_symbols": 0,
+  "skipped_symbols": 22,
   "truncated": false
 }
 --- stderr
