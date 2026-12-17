@@ -47,89 +47,88 @@ def _rename(root: Path, qn_tail: str, new_name: str) -> RenameReport:
     )
 
 
-@pytest.mark.parametrize(
-    "files",
-    [
-        {"strs/strs.go": _STRS, "cmd/main.go": _MAIN},
-        # An external test package in the definition's own directory is a
-        # different package too: it sees only exported names.
-        {
-            "strs/strs.go": _STRS,
-            "strs/strs_test.go": (
-                "package strs_test\n\n"
-                'import (\n\t"testing"\n\n\t"example.com/goren/strs"\n)\n\n'
-                'func TestSlug(t *testing.T) { _ = strs.Slug("a") }\n'
-            ),
-        },
-    ],
-    ids=["other_directory", "external_test_package"],
-)
-def test_unexporting_a_name_used_by_another_package_is_refused(
-    temp_repo: Path, files: dict[str, str]
-) -> None:
-    root = _repo(temp_repo, files)
-    before = {rel: (root / rel).read_text() for rel in files}
-
-    with pytest.raises(RenameRefused) as refused:
-        _rename(root, "strs.strs.Slug", "slug")
-
-    assert "slug" in str(refused.value)
-    assert all(s.path != "strs/strs.go" for s in refused.value.ambiguous)
-    assert refused.value.ambiguous, refused.value
-    assert {rel: (root / rel).read_text() for rel in files} == before
-
-
-def test_an_unexported_method_used_by_another_package_is_refused(
-    temp_repo: Path,
-) -> None:
-    root = _repo(
-        temp_repo,
-        {
-            "shape/shape.go": (
-                "package shape\n\ntype Box struct{ W int }\n\n"
-                "func (b Box) Area() int { return b.W * b.W }\n"
-            ),
-            "cmd/main.go": (
-                'package main\n\nimport "example.com/goren/shape"\n\n'
-                "func main() { b := shape.Box{W: 2}; _ = b.Area() }\n"
-            ),
-        },
-    )
-    with pytest.raises(RenameRefused):
-        _rename(root, "shape.shape.Box.Area", "area")
-
-
-# A block comment before the package clause can hold a line that reads like
-# one; only the real clause names the package.
 _COMMENTED_STRS = "/*\npackage strs_test\n*/\n" + _STRS
 
 
-def test_a_commented_out_package_line_does_not_hide_the_external_test(
+def test_unexporting_a_name_used_by_another_package_is_refused(
     temp_repo: Path,
 ) -> None:
-    root = _repo(
-        temp_repo,
-        {
-            "strs/strs.go": _COMMENTED_STRS,
-            "strs/strs_test.go": (
-                "package strs_test\n\n"
-                'import (\n\t"testing"\n\n\t"example.com/goren/strs"\n)\n\n'
-                'func TestSlug(t *testing.T) { _ = strs.Slug("a") }\n'
-            ),
-        },
-    )
-    with pytest.raises(RenameRefused) as refused:
-        _rename(root, "strs.strs.Slug", "slug")
-    assert {s.path for s in refused.value.ambiguous} == {"strs/strs_test.go"}
-
-
-@pytest.mark.parametrize(
-    ("files", "qn_tail", "new_name", "rewritten"),
-    [
-        # Negatives: every caller is in the defining package (a same-package
-        # test file included), the new name stays exported, or the rename
-        # exports a package-private name.
+    # Covers other directory, external test package, method unexport, and
+    # commented-out package clause.
+    refused_cases = [
         (
+            "other_dir",
+            {"strs/strs.go": _STRS, "cmd/main.go": _MAIN},
+            "strs.strs.Slug",
+            "slug",
+            "strs/strs.go",
+            None,
+        ),
+        (
+            "ext_test",
+            {
+                "strs/strs.go": _STRS,
+                "strs/strs_test.go": (
+                    "package strs_test\n\n"
+                    'import (\n\t"testing"\n\n\t"example.com/goren/strs"\n)\n\n'
+                    'func TestSlug(t *testing.T) { _ = strs.Slug("a") }\n'
+                ),
+            },
+            "strs.strs.Slug",
+            "slug",
+            "strs/strs.go",
+            None,
+        ),
+        (
+            "method",
+            {
+                "shape/shape.go": (
+                    "package shape\n\ntype Box struct{ W int }\n\n"
+                    "func (b Box) Area() int { return b.W * b.W }\n"
+                ),
+                "cmd/main.go": (
+                    'package main\n\nimport "example.com/goren/shape"\n\n'
+                    "func main() { b := shape.Box{W: 2}; _ = b.Area() }\n"
+                ),
+            },
+            "shape.shape.Box.Area",
+            "area",
+            "shape/shape.go",
+            None,
+        ),
+        (
+            "commented_clause",
+            {
+                "strs/strs.go": _COMMENTED_STRS,
+                "strs/strs_test.go": (
+                    "package strs_test\n\n"
+                    'import (\n\t"testing"\n\n\t"example.com/goren/strs"\n)\n\n'
+                    'func TestSlug(t *testing.T) { _ = strs.Slug("a") }\n'
+                ),
+            },
+            "strs.strs.Slug",
+            "slug",
+            "strs/strs.go",
+            {"strs/strs_test.go"},
+        ),
+    ]
+    for label, files, qn_tail, new_name, def_file, expected_paths in refused_cases:
+        root = _repo(temp_repo / label, files)
+        before = {rel: (root / rel).read_text() for rel in files}
+        with pytest.raises(RenameRefused) as refused:
+            _rename(root, qn_tail, new_name)
+        assert new_name in str(refused.value), label
+        assert all(s.path != def_file for s in refused.value.ambiguous), label
+        assert refused.value.ambiguous, (label, refused.value)
+        if expected_paths is not None:
+            assert {s.path for s in refused.value.ambiguous} == expected_paths, label
+        assert {rel: (root / rel).read_text() for rel in files} == before, label
+
+
+def test_a_rename_go_accepts_still_applies(temp_repo: Path) -> None:
+    accepted_cases = [
+        (
+            "same_package",
             {
                 "strs/strs.go": _STRS
                 + "\nfunc Title(s string) string { return Slug(s) }\n",
@@ -143,12 +142,14 @@ def test_a_commented_out_package_line_does_not_hide_the_external_test(
             ("strs/strs.go", "return slug(s)"),
         ),
         (
+            "stays_exported",
             {"strs/strs.go": _STRS, "cmd/main.go": _MAIN},
             "strs.strs.Slug",
             "MakeSlug",
             ("cmd/main.go", "strs.MakeSlug("),
         ),
         (
+            "exports",
             {
                 "strs/strs.go": (
                     "package strs\n\nfunc slug(s string) string { return s }\n\n"
@@ -160,6 +161,7 @@ def test_a_commented_out_package_line_does_not_hide_the_external_test(
             ("strs/strs.go", "return Slug(s)"),
         ),
         (
+            "commented_package_line",
             {
                 "strs/strs.go": "/*\npackage other\n*/\n" + _STRS,
                 "strs/title.go": (
@@ -170,21 +172,12 @@ def test_a_commented_out_package_line_does_not_hide_the_external_test(
             "slug",
             ("strs/title.go", "return slug(s)"),
         ),
-    ],
-    ids=["same_package", "stays_exported", "exports", "commented_package_line"],
-)
-def test_a_rename_go_accepts_still_applies(
-    temp_repo: Path,
-    files: dict[str, str],
-    qn_tail: str,
-    new_name: str,
-    rewritten: tuple[str, str],
-) -> None:
-    root = _repo(temp_repo, files)
-    report = _rename(root, qn_tail, new_name)
-    assert report.applied, report.message
-    rel, text = rewritten
-    assert text in (root / rel).read_text()
+    ]
+    for label, files, qn_tail, new_name, (rel, text) in accepted_cases:
+        root = _repo(temp_repo / label, files)
+        report = _rename(root, qn_tail, new_name)
+        assert report.applied, (label, report.message)
+        assert text in (root / rel).read_text(), label
 
 
 @pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go toolchain")

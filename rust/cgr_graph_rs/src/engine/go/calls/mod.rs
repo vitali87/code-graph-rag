@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::link::{Link, Others};
-use super::{joined, read_head, wide_source, Engine};
+use super::{joined, md5_bytes, read_head, wide_source, Engine};
 use crate::engine::merge::ProjectIndex;
 use view::{SiteFacts, View};
 
@@ -90,6 +90,9 @@ pub struct FileRows {
     pub flow: walk::FileFlow,
     /// Its callers, as the I/O group's walks read them, when they run.
     pub callers: Vec<io::IoCaller>,
+    /// The md5 of the bytes this walk read, as lowercase hex: what the run
+    /// holds against the bytes its index and its rows were read from.
+    pub digest: Option<String>,
 }
 
 /// Stage 7's answer: each file's walk, the rows the callable flow's
@@ -103,6 +106,11 @@ pub struct Calls {
     /// calls are missing, so the run marks them to be read again, or an
     /// unchanged hash would keep them missing.
     pub unreadable: Vec<String>,
+    /// Read again here as other bytes than the index read them from, edited
+    /// in between: their calls are no edges of the graph's, so neither
+    /// their rows nor what they pass the callable flow is kept, and the run
+    /// marks them to be read again.
+    pub apart: Vec<String>,
 }
 
 /// What the call pass reads beside the index.
@@ -127,7 +135,9 @@ impl Engine {
     /// order: each read and parsed on the pool and its calls walked; the
     /// results keep the order of `paths`. A file that cannot be parsed, or
     /// that names no module of the index, yields nothing; one that cannot be
-    /// read is named in `unreadable`.
+    /// read is named in `unreadable`, and one read as other bytes than the
+    /// index was read from is named in `apart` and yields nothing either,
+    /// to the callable flow's finalize included.
     pub fn go_calls(&self, inputs: &CallInputs<'_>, paths: &[String]) -> Calls {
         let view = View::new(inputs);
         let found: Vec<Walked> = self.map_init_ordered(paths, super::go_parser, |parser, path| {
@@ -137,6 +147,10 @@ impl Engine {
             let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
                 return Walked::Unreadable;
             };
+            let digest = md5_bytes(&read);
+            if inputs.index.go.read_digests.get(path) != Some(&digest) {
+                return Walked::Apart;
+            }
             let source = wide_source(&read).unwrap_or(read);
             let Some(tree) = parser
                 .as_mut()
@@ -144,21 +158,18 @@ impl Engine {
             else {
                 return Walked::Skipped;
             };
-            Walked::Rows(Box::new(file_rows(
-                &view,
-                path,
-                module_qn,
-                &source,
-                tree.root_node(),
-                inputs.io,
-            )))
+            let mut rows = file_rows(&view, path, module_qn, &source, tree.root_node(), inputs.io);
+            rows.digest = Some(digest);
+            Walked::Rows(Box::new(rows))
         });
         let mut files: Vec<FileRows> = Vec::new();
         let mut unreadable: Vec<String> = Vec::new();
+        let mut apart: Vec<String> = Vec::new();
         for (path, walked) in paths.iter().zip(found) {
             match walked {
                 Walked::Rows(rows) => files.push(*rows),
                 Walked::Unreadable => unreadable.push(path.clone()),
+                Walked::Apart => apart.push(path.clone()),
                 Walked::Skipped => {}
             }
         }
@@ -168,6 +179,7 @@ impl Engine {
             files,
             flow_rows,
             unreadable,
+            apart,
         }
     }
 }
@@ -176,6 +188,7 @@ impl Engine {
 enum Walked {
     Rows(Box<FileRows>),
     Unreadable,
+    Apart,
     Skipped,
 }
 
@@ -200,5 +213,6 @@ pub fn file_rows(
         unresolved: walked.unresolved,
         flow: walked.flow,
         callers: walked.callers,
+        digest: None,
     }
 }

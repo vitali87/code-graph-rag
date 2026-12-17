@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -499,7 +500,24 @@ def _count_flow_scans(
         scans[key] = scans.get(key, 0) + 1
         return original(self, filepath, file_bytes)
 
+    # With Go on the engine, a batch of Go files is scanned there instead
+    # (`_scan_flow_files`): each file it scans gets a new entry in `known`.
+    batch = GraphUpdater._scan_flow_files
+
+    def counted_batch(
+        self: GraphUpdater,
+        entries: Iterable[tuple[Path, str, bytes]],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
+    ) -> None:
+        entries = list(entries)
+        before = {key: known.get(key) for _path, key, _data in entries}
+        batch(self, entries, known)
+        for path, key, _data in entries:
+            if known.get(key) is not before[key]:
+                scans[(self, path.name)] = scans.get((self, path.name), 0) + 1
+
     monkeypatch.setattr(GraphUpdater, "_file_flow_functions", counted)
+    monkeypatch.setattr(GraphUpdater, "_scan_flow_files", counted_batch)
     return scans
 
 
@@ -609,6 +627,16 @@ _RECEIVER_FILES = {
             {"util/util.go", "box/box.go", "box/box_extra.go"},
         ),
         (_GO_FLOW, FLOW_CASES[2][2], FLOW_CASES[2][3]),
+        (
+            {
+                **_RECEIVER_FILES,
+                "registry.py": _RECEIVER + "\n\ndef show():\n    return 1\n",
+                "reader.py": "from registry import show\n\n\ndef read():\n    return show()\n",
+                "entry.py": _PASSING.format("run_callback(cbs.h1)"),
+            },
+            {"registry.py": _RECEIVER + "\n\ndef show():\n    return 1\n# note\n"},
+            {"entry.py", "registry.py"},
+        ),
         # A call gaining a callback finds its receiver by name, one losing it
         # by the edges it held (issue #3781).
         (
@@ -622,7 +650,13 @@ _RECEIVER_FILES = {
             {"entry.py", "registry.py"},
         ),
     ],
-    ids=["member-owners", "flow-callers", "flow-receiver-gained", "flow-receiver-lost"],
+    ids=[
+        "member-owners",
+        "flow-callers",
+        "stable-provider",
+        "flow-receiver-gained",
+        "flow-receiver-lost",
+    ],
 )
 def test_the_embedded_graph_answers_both_lookups_as_the_double_does(
     temp_repo: Path,

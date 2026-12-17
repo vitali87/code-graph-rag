@@ -33,7 +33,7 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
-from ..types_defs import ResultRow
+from ..types_defs import GoFlowScan, ResultRow
 from .handlers import get_handler
 from .utils import (
     callable_parameter_indices,
@@ -154,18 +154,32 @@ class FileCalls(NamedTuple):
     assigned: frozenset[str]
 
 
-class FlowNames(NamedTuple):
+class FlowNames:
     """The functions taking part in callable flow, by simple name: the
     parameter slots a callback handed to each reaches an invocation through,
     and those returning one."""
 
-    positions: Mapping[str, Collection[int]]
-    keywords: Mapping[str, Collection[str]]
-    producers: frozenset[str]
+    __slots__ = ("positions", "keywords", "producers", "_names")
+
+    def __init__(
+        self,
+        positions: Mapping[str, Collection[int]],
+        keywords: Mapping[str, Collection[str]],
+        producers: frozenset[str],
+    ) -> None:
+        self.positions = positions
+        self.keywords = keywords
+        self.producers = producers
+        self._names: frozenset[str] | None = None
 
     @property
     def names(self) -> frozenset[str]:
-        return frozenset(self.positions) | self.producers
+        """Every name holding a slot or among the producers, built on first
+        use and kept: the closure asks it of every re-parsed file each round.
+        The settle reads only `takes` of the names it is still growing."""
+        if self._names is None:
+            self._names = frozenset(self.positions) | self.producers
+        return self._names
 
     def takes(self, name: str, slot: Slot) -> bool:
         """Whether a callback handed to `name` at `slot` reaches an
@@ -239,16 +253,37 @@ class FileFlowFunctions:
             if (name_node := class_node.child_by_field_name(cs.FIELD_NAME)) is not None
             and (name := safe_decode_text(name_node))
         )
-        self._root = root
+        self._root: Node | None = root
         self._language = language
         self._aliases = aliases
         self._calls: FileCalls | None = None
+
+    @classmethod
+    def read(
+        cls,
+        functions: Iterable[_Function],
+        classes: Iterable[str],
+        language: cs.SupportedLanguage,
+        calls: FileCalls,
+    ) -> FileFlowFunctions:
+        """A file whose functions, classes and calls were read already, as
+        the engine reads a Go file (`go_file_flow`): it holds no tree."""
+        flow = cls.__new__(cls)
+        flow.functions = tuple(functions)
+        flow.classes = frozenset(classes)
+        flow._root = None
+        flow._language = language
+        flow._aliases = {}
+        flow._calls = calls
+        return flow
 
     @property
     def calls(self) -> FileCalls:
         """What the file's calls name, read on first use: most re-parsed
         files are neither edited nor in a language with closure calls."""
         if self._calls is None:
+            if self._root is None:
+                return FileCalls(frozenset(), (), frozenset())
             self._calls = _file_calls(self._root, self._aliases, self._language)
         return self._calls
 
@@ -317,6 +352,35 @@ class FileFlowFunctions:
         return [fn for fn in self.functions if fn.name == name]
 
 
+def go_file_flow(scan: GoFlowScan) -> FileFlowFunctions:
+    """A Go file as the engine read it (`go_engine.go_flow_scans`), as
+    `FileFlowFunctions` reads it from the file's tree. No Go argument is a
+    keyword, and Go returns no call's result the scan reads."""
+    functions, classes, factories, handed, assigned = scan
+    # Each forward and handed argument crosses in its tuple's own fields, so
+    # it is made as it is: a sync reads tens of thousands of them.
+    return FileFlowFunctions.read(
+        [
+            _Function(
+                name,
+                tuple(parameters),
+                frozenset(invoked),
+                tuple(map(_Forward._make, forwards)),
+                frozenset(returned),
+                frozenset(),
+            )
+            for name, parameters, invoked, forwards, returned in functions
+        ],
+        classes,
+        cs.SupportedLanguage.GO,
+        FileCalls(
+            frozenset(factories),
+            tuple(map(_Handed._make, handed)),
+            frozenset(assigned),
+        ),
+    )
+
+
 def _reached(fn: _Function, flow: FlowNames) -> set[int]:
     # The parameters of `fn` it forwards into a slot `flow` holds.
     return {
@@ -357,15 +421,18 @@ def _settle_flow_step(
     flow: FlowNames,
 ) -> bool:
     grown = False
+    # Every name that holds a slot or produces one, kept as each grows: built
+    # once per step, not once per function, which made a step quadratic in
+    # the functions a large sync re-parses.
+    names = {*positions, *producers}
     for fn in functions:
-        if (reached := _reached(fn, flow)) and _record_flow_slots(
-            positions, keywords, fn, reached
-        ):
-            grown = True
-        if fn.name not in producers and _produces_flow_name(
-            fn, {*positions, *producers}
-        ):
+        if reached := _reached(fn, flow):
+            if _record_flow_slots(positions, keywords, fn, reached):
+                grown = True
+            names.add(fn.name)
+        if fn.name not in producers and _produces_flow_name(fn, names):
             producers.add(fn.name)
+            names.add(fn.name)
             grown = True
     return grown
 
@@ -390,6 +457,103 @@ def settled_flow_names(files: Iterable[FileFlowFunctions]) -> FlowNames:
         {name: frozenset(slots) for name, slots in keywords.items()},
         frozenset(producers),
     )
+
+
+class FlowSettler:
+    """`settled_flow_names` over files handed in again as their set grows,
+    which the closure does each round (issue #3781): settling the whole set
+    from nothing each time read every function of a thousand re-parsed files
+    a hundred times over in one sync of golang/tools.
+
+    Each answer resumes from the last, and a function is read again only
+    when a name it forwards into gains a slot or a name it returns starts to
+    hand a callback on. Every rule only adds, and each is read again
+    whenever what it reads grows, so the answer is the one a settle from
+    nothing gives over the same files. A set that drops a file settles from
+    nothing."""
+
+    __slots__ = (
+        "_files",
+        "_positions",
+        "_keywords",
+        "_producers",
+        "_names",
+        "_forwarding",
+        "_returning",
+        "_pending",
+        "_live",
+        "_answer",
+    )
+
+    def __init__(self) -> None:
+        self._reset()
+
+    def _reset(self) -> None:
+        self._files: dict[int, FileFlowFunctions] = {}
+        self._positions: dict[str, set[int]] = {}
+        self._keywords: dict[str, set[str]] = {}
+        self._producers: set[str] = set()
+        # Every name holding a slot or among the producers.
+        self._names: set[str] = set()
+        # The functions to read again when a name gains a slot (those that
+        # forward into it) and when it starts to hand one on (those that
+        # return it or its call).
+        self._forwarding: dict[str, list[_Function]] = {}
+        self._returning: dict[str, list[_Function]] = {}
+        self._pending: list[_Function] = []
+        # The slots as they grow, for `_reached`, and the last answer, kept
+        # until something grows: the closure asks again each round.
+        self._live = FlowNames(self._positions, self._keywords, frozenset())
+        self._answer: FlowNames | None = None
+
+    def settle(self, files: Iterable[FileFlowFunctions]) -> FlowNames:
+        """The flow names of `files`, as `settled_flow_names` gives them."""
+        given = {id(file): file for file in files}
+        if any(ident not in given for ident in self._files):
+            self._reset()
+        for ident, file in given.items():
+            if ident not in self._files:
+                self._files[ident] = file
+                self._add(file)
+        while self._pending:
+            self._read(self._pending.pop())
+        if self._answer is None:
+            self._answer = FlowNames(
+                {name: frozenset(slots) for name, slots in self._positions.items()},
+                {name: frozenset(slots) for name, slots in self._keywords.items()},
+                frozenset(self._producers),
+            )
+        return self._answer
+
+    def _add(self, file: FileFlowFunctions) -> None:
+        for fn in file.functions:
+            for forward in fn.forwards:
+                self._forwarding.setdefault(forward.callee, []).append(fn)
+            for name in fn.returned | fn.called:
+                self._returning.setdefault(name, []).append(fn)
+            if fn.invoked:
+                self._record(fn, fn.invoked)
+            self._pending.append(fn)
+
+    def _read(self, fn: _Function) -> None:
+        if reached := _reached(fn, self._live):
+            self._record(fn, reached)
+        if fn.name not in self._producers and _produces_flow_name(fn, self._names):
+            self._producers.add(fn.name)
+            self._answer = None
+            self._name(fn.name)
+
+    def _record(self, fn: _Function, slots: Iterable[int]) -> None:
+        if _record_flow_slots(self._positions, self._keywords, fn, slots):
+            self._answer = None
+            self._pending.extend(self._forwarding.get(fn.name, ()))
+        self._name(fn.name)
+
+    def _name(self, name: str) -> None:
+        # A name new among the names may make those returning it producers.
+        if name not in self._names:
+            self._names.add(name)
+            self._pending.extend(self._returning.get(name, ()))
 
 
 def flow_caller_paths(

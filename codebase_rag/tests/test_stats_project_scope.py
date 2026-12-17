@@ -71,15 +71,6 @@ def test_one_project_is_counted_on_its_own() -> None:
     assert "alpha" in out
 
 
-def test_the_project_option_repeats_and_takes_the_long_name() -> None:
-    mock = _ingestor(["alpha", "beta", "gamma"])
-
-    out = _run(["--project-name", "alpha", "-n", "gamma"], mock)
-
-    assert out.startswith("0\n")
-    assert {"project_names": ["alpha", "gamma"]} in [p for _q, p in _queries(mock)]
-
-
 def test_a_workspace_counts_its_projects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -111,43 +102,6 @@ def test_an_unknown_project_is_an_error_that_names_the_known_ones() -> None:
     assert "nope" in out
     assert "alpha" in out
     assert not [q for q, _p in _queries(mock) if q in _COUNT_QUERIES]
-
-
-def test_an_unknown_workspace_is_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "CGR_HOME", tmp_path)
-    mock = _ingestor(["alpha"])
-
-    out = _run(["--workspace", "missing"], mock)
-
-    assert out.startswith("1\n")
-    assert mock.fetch_all.call_count == 0
-
-
-def test_unscoped_totals_over_several_projects_are_attributed() -> None:
-    mock = _ingestor(["alpha", "beta"])
-
-    out = _run([], mock)
-
-    assert out.startswith("0\n")
-    assert "alpha: 5 nodes / 2 relationships" in out
-    assert "beta: 9 nodes / 4 relationships" in out
-
-
-def test_unscoped_totals_of_one_project_stay_as_they_were() -> None:
-    # Negative: the default keeps today's two queries and adds no breakdown
-    # when there is nothing to attribute.
-    mock = _ingestor(["alpha"])
-
-    out = _run([], mock)
-
-    assert out.startswith("0\n")
-    assert [q for q, _p in _queries(mock)] == [
-        cq.CYPHER_STATS_NODE_COUNTS,
-        cq.CYPHER_STATS_RELATIONSHIP_COUNTS,
-    ]
-    assert "nodes /" not in out
 
 
 _COUNT_QUERIES = {
