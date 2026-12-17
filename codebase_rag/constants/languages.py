@@ -271,6 +271,13 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
     "tsconfig.base.json",
     "jsconfig.json",
 )
+# How many folders below the repository root the search for those files goes
+# (a monorepo's `frontend/` or `packages/web/`).
+TSCONFIG_SEARCH_DEPTH = 2
+# How many configs one `extends` walk reads at most. Folder links can spell
+# the files of a chain in ever more ways without a cycle, doubling the walk at
+# each level (`_ConfigReader.chain`); a real chain is a handful of files.
+TSCONFIG_EXTENDS_VISIT_BUDGET = 10_000
 # When searching subdirectories for tsconfig files (monorepo `frontend/`,
 # `packages/*`), skip dependency/build/VCS trees: their tsconfigs carry
 # unrelated aliases and node_modules holds thousands of them.
