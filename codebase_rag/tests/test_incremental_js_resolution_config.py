@@ -27,6 +27,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
 from codebase_rag.tests.test_incremental_deleted_dependents import (
+    Snapshot,
     _materialise,
     _snapshot,
 )
@@ -194,13 +195,17 @@ _MODES = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
-)
-@pytest.mark.parametrize("change", list(_CHANGES.values()), ids=list(_CHANGES))
-def test_a_sync_after_a_resolution_config_change_matches_a_fresh_index(
+class _Synced(NamedTuple):
+    # The graph the first index wrote, the one the sync left, and a fresh
+    # index's of the changed tree.
+    before: Snapshot
+    synced: Snapshot
+    fresh: Snapshot
+
+
+def _sync_and_index_fresh(
     temp_repo: Path, change: _ConfigChange, updater_kind: str, mode: str
-) -> None:
+) -> _Synced:
     root = temp_repo / "proj"
     _materialise(root, _with(change, change.before))
     store = _StatefulIngestor()
@@ -221,11 +226,54 @@ def test_a_sync_after_a_resolution_config_change_matches_a_fresh_index(
     _materialise(clean_root, _with(change, change.after))
     clean = _StatefulIngestor()
     _updater(clean, clean_root).run(force=True)
+    return _Synced(before, _snapshot(store), _snapshot(clean))
 
-    synced, fresh = _snapshot(store), _snapshot(clean)
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+@pytest.mark.parametrize("change", list(_CHANGES.values()), ids=list(_CHANGES))
+def test_a_sync_after_a_resolution_config_change_matches_a_fresh_index(
+    temp_repo: Path, change: _ConfigChange, updater_kind: str, mode: str
+) -> None:
+    before, synced, fresh = _sync_and_index_fresh(temp_repo, change, updater_kind, mode)
     # Each change must move an edge, or the comparison holds trivially.
     assert before != fresh
     assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+# `Core.ts`'s `Util.Helper` interface and `Core/Util.ts`'s `Helper` function
+# are both `proj.Core.Util.Helper`, and a fresh index gives each that name.
+# A config edit re-parses both, as waiters only, so the pair is found among
+# the files re-parsed rather than from an edited one.
+_SHARED_NAME = _ConfigChange(
+    {
+        "Core.ts": "export namespace Util {\n  export interface Helper {}\n}\n",
+        "Core/Util.ts": "export function Helper(): number {\n  return 1\n}\n",
+    },
+    "tsconfig.json",
+    _alias_to("one"),
+    _alias_to("two"),
+)
+# A held updater's forced rebuild is no sync: it keeps the last run's
+# definitions in its registry whatever changed, config or not, and so names
+# this interface `@line` with no config edit at all.
+_SYNC_MODES = [(kind, mode) for kind, mode in _MODES if mode != "rebuild"]
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"),
+    _SYNC_MODES,
+    ids=[f"{u}-{m}" for u, m in _SYNC_MODES],
+)
+def test_a_config_sync_names_modules_sharing_a_name_as_a_fresh_index_does(
+    temp_repo: Path, updater_kind: str, mode: str
+) -> None:
+    _before, synced, fresh = _sync_and_index_fresh(
+        temp_repo, _SHARED_NAME, updater_kind, mode
+    )
+    assert (cs.NodeLabel.INTERFACE.value, "proj.Core.Util.Helper") in fresh[0]
+    assert synced == fresh, (sorted(synced[0] ^ fresh[0]), sorted(synced[1] ^ fresh[1]))
 
 
 class _Reads(NamedTuple):
