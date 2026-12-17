@@ -1,0 +1,55 @@
+$ cgr -q graph tests-reaching zustand.src.vanilla.shallow.shallow --project zustand
+status: 0
+--- stdout
+[
+  {
+    "depth": 1,
+    "label": "Function",
+    "path": "tests/shallow.test.tsx",
+    "qualified_name": "zustand.tests.shallow.test.Component",
+    "through": "zustand.src.vanilla.shallow.shallow"
+  },
+  {
+    "depth": 1,
+    "label": "Function",
+    "path": "tests/shallow.test.tsx",
+    "qualified_name": "zustand.tests.shallow.test.Component@24",
+    "through": "zustand.src.vanilla.shallow.shallow"
+  },
+  {
+    "depth": 1,
+    "label": "Module",
+    "path": "tests/vanilla/shallow.test.tsx",
+    "qualified_name": "zustand.tests.vanilla.shallow.test",
+    "through": "zustand.src.vanilla.shallow.shallow"
+  },
+  {
+    "depth": 2,
+    "label": "Module",
+    "path": "tests/shallow.test.tsx",
+    "qualified_name": "zustand.tests.shallow.test",
+    "through": "zustand.tests.shallow.test.Component"
+  },
+  {
+    "depth": 2,
+    "label": "Function",
+    "path": "tests/shallow.test.tsx",
+    "qualified_name": "zustand.tests.shallow.test.TestShallow",
+    "through": "zustand.src.react.shallow.useShallow"
+  },
+  {
+    "depth": 2,
+    "label": "Function",
+    "path": "tests/shallow.test.tsx",
+    "qualified_name": "zustand.tests.shallow.test.TestShallowWithState",
+    "through": "zustand.src.react.shallow.useShallow"
+  },
+  {
+    "depth": 2,
+    "label": "Function",
+    "path": "tests/shallow.test.tsx",
+    "qualified_name": "zustand.tests.shallow.test.TestUseShallowSimple",
+    "through": "zustand.src.react.shallow.useShallow"
+  }
+]
+--- stderr
