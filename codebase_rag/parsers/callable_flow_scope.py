@@ -540,8 +540,12 @@ class FlowSettler:
 
     def _add(self, file: FileFlowFunctions) -> None:
         for fn in file.functions:
-            for forward in fn.forwards:
-                self._forwarding.setdefault(forward.callee, []).append(fn)
+            # Once per callee, however many calls hand it on: each read takes
+            # every forward of the function, and a generated wrapper making a
+            # thousand calls into one callee was read a thousand times over
+            # each time that callee grew (CodeRabbit on PR #3986).
+            for callee in dict.fromkeys(forward.callee for forward in fn.forwards):
+                self._forwarding.setdefault(callee, []).append(fn)
             for name in fn.returned | fn.called:
                 self._returning.setdefault(name, []).append(fn)
             if fn.invoked:
