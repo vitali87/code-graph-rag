@@ -151,6 +151,7 @@ from .parsers.go_call_sites import (
     handed_functions,
     package_dir,
     read_go_edit,
+    rebound,
 )
 from .parsers.go_frontend import find_go_module
 from .parsers.import_processor import ImportProcessor
@@ -11119,7 +11120,9 @@ class GraphUpdater:
         of it instead (`_go_call_site_edits`): the receivers of the
         functions its changed functions hand on join by name as above, and
         those holding a flow edge into a function one of them no longer
-        names join as they are."""
+        hands on join as they are. A function whose code held but whose
+        calls now bind a function it never named, through an import that
+        moved, counts as changed (`rebound`)."""
         changed = moves.changed if moves is not None else ()
         edited = moves.edited if moves is not None else ()
         edits = self._go_call_site_edits(files, edited, changed, callees, known)
@@ -11165,7 +11168,9 @@ class GraphUpdater:
         """What the edits of the edited files `callees` has not noted, whose
         language has no fingerprint, may have moved (`go_call_sites`): the
         functions each one's changed functions hand on, and the receivers
-        holding a flow edge into a function one of them no longer names."""
+        holding a flow edge into a function one of them no longer hands on.
+        A function whose code held counts as changed when its calls hand on
+        a function of the project it never named (`rebound`)."""
         keys = [
             key
             for key, flow in files.items()
@@ -11186,7 +11191,9 @@ class GraphUpdater:
                     edit := self._read_go_edit(key, known[key][0], before[key])
                 ) is None:
                     continue
-                handed[key] = self._go_handed_functions(edit, files)
+                defined = self._go_defined_functions(edit, files)
+                edit = rebound(edit, before[key], defined)
+                handed[key] = tuple(handed_functions(edit, defined))
                 dropped |= dropped_values(key, edit, before[key])
             receivers = self._flow_callback_receivers(self.ingestor, dropped)
         except Exception:
@@ -11216,18 +11223,18 @@ class GraphUpdater:
             self._go_import_package,
         )
 
-    def _go_handed_functions(
+    def _go_defined_functions(
         self, edit: GoFileEdit, files: Mapping[str, FileFlowFunctions]
-    ) -> tuple[HandedValue, ...]:
-        """The functions the edit's changed functions hand on
-        (`handed_functions`), of those the project defines, in the graph or
-        in a file this run reads."""
+    ) -> set[tuple[str, str]]:
+        """Of the functions the edited file's functions hand on, those the
+        project defines, in the graph or in a file this run reads, as
+        (package, name)."""
         names = sorted(
-            {value.name for function in edit.changed for value in function.handed}
+            {value.name for function in edit.functions() for value in function.handed}
         )
         if not names:
-            return ()
-        defined = {
+            return set()
+        return {
             (package_dir(path), name)
             for path, name in self._flow_definition_rows(names)
         } | {
@@ -11235,7 +11242,6 @@ class GraphUpdater:
             for path, flow in files.items()
             for name in defined_names([flow])
         }
-        return tuple(handed_functions(edit, defined))
 
     def _go_import_package(self, import_path: str) -> str | None:
         """The dotted directory of the package a Go import path names in one

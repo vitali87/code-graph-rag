@@ -920,6 +920,39 @@ def test_a_go_dot_imported_callback_handed_on_as_before_reparses_alone(
     assert got == {"q/q.go"}, sorted(got)
 
 
+# CodeRabbit on PR #3986: only q's import moves, from a to b, so Use's code
+# and its hash hold, but `h.Callback` is b's now. Use counts as changed, so
+# Apply walks again: the edge into a's Callback goes and b's comes.
+_GO_REBOUND = {
+    "go.mod": _GO_WRAP["go.mod"],
+    "p/p.go": _GO_APPLY["p/p.go"],
+    "a/a.go": "package a\n\nfunc Callback() int { return 1 }\n",
+    "b/b.go": "package b\n\nfunc Callback() int { return 2 }\n",
+    "q/q.go": (
+        'package q\n\nimport (\n\th "example.com/m/a"\n\t"example.com/m/p"\n)\n\n'
+        "func Use() int {\n\treturn p.Apply(h.Callback)\n}\n"
+    ),
+}
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_a_go_import_moved_under_unchanged_code_resyncs_its_receiver(
+    temp_repo: Path, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    _materialise(root, _GO_REBOUND)
+    assert ("proj.p.p.Apply", "proj.a.a.Callback") in _flow_edges(root)
+    site = _GO_REBOUND["q/q.go"].replace('h "example.com/m/a"', 'h "example.com/m/b"')
+
+    got = _late_flow_sync(root, {"q/q.go": site}, mode)
+
+    assert got == {"p/p.go", "q/q.go"}, sorted(got)
+    edges = _flow_edges(root)
+    assert ("proj.p.p.Apply", "proj.b.b.Callback") in edges
+    assert ("proj.p.p.Apply", "proj.a.a.Callback") not in edges
+
+
 # Two functions sharing the simple name `run` invoke position 0 under
 # different parameter names (`cb` vs `fn`): both keyword names must be kept so
 # `wrap` forwarding via `run(fn=cb)` brings in `entry.py`.

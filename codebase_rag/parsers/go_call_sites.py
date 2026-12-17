@@ -21,7 +21,9 @@ another file a changed function named and no longer hands on brings in the
 receivers holding a flow edge into it (`dropped_values`): its callback may
 be gone. What it names but hands on to nothing counts as gone, as the graph
 cannot tell such a name from a callback either, and a receiver walked again
-for it loses no edge.
+for it loses no edge. A function whose code held but which now hands on a
+function of the project it never named counts as changed (`rebound`): an
+import its code reads binds another package now.
 
 A function is known by its package and name, as the call pass binds it: a
 bare name no scope around the call binds (`binds_locally`: a parameter or
@@ -62,9 +64,9 @@ class HandedValue(NamedTuple):
 
 
 class ChangedFunction(NamedTuple):
-    # A top-level function or method of the edited file whose code moved: its
-    # name, and the functions its calls hand on (a bare name once for each
-    # package it may bind in).
+    # A top-level function or method of the edited file: its name, and the
+    # functions its calls hand on (a bare name once for each package it may
+    # bind in).
     name: str
     handed: tuple[HandedValue, ...]
 
@@ -78,9 +80,17 @@ class ChangedFunction(NamedTuple):
 
 class GoFileEdit(NamedTuple):
     # The anchor hashes of the edited file's top-level functions and
-    # methods, and those whose hash the graph did not hold.
+    # methods, those whose hash the graph did not hold, and, by its hash,
+    # each whose hash it did.
     hashes: frozenset[str]
     changed: tuple[ChangedFunction, ...]
+    held: tuple[tuple[str, ChangedFunction], ...] = ()
+
+    def functions(self) -> Iterator[ChangedFunction]:
+        """Every function of the file, changed or held."""
+        yield from self.changed
+        for _digest, function in self.held:
+            yield function
 
 
 def read_go_edit(
@@ -96,16 +106,22 @@ def read_go_edit(
     imports = _Imports(root, package_of)
     hashes: set[str] = set()
     changed: list[ChangedFunction] = []
+    held: list[tuple[str, ChangedFunction]] = []
     for declaration in root.named_children:
         if declaration.type not in _DECLARATIONS:
             continue
         hashes.add(digest := anchor_hash(declaration))
         name_node = declaration.child_by_field_name(cs.FIELD_NAME)
-        if digest in old_hashes or not (name := safe_decode_text(name_node)):
+        if not (name := safe_decode_text(name_node)):
             continue
-        reader = _Reader(declaration, imports, own_package)
-        changed.append(ChangedFunction(name, reader.handed()))
-    return GoFileEdit(frozenset(hashes), tuple(changed))
+        function = ChangedFunction(
+            name, _Reader(declaration, imports, own_package).handed()
+        )
+        if digest in old_hashes:
+            held.append((digest, function))
+        else:
+            changed.append(function)
+    return GoFileEdit(frozenset(hashes), tuple(changed), tuple(held))
 
 
 class _Imports:
@@ -141,8 +157,7 @@ class _Imports:
 
 
 class _Reader:
-    """One changed function's calls, each read in the scope it is written
-    in."""
+    """One function's calls, each read in the scope it is written in."""
 
     __slots__ = ("_declaration", "_imports", "_own")
 
@@ -258,6 +273,42 @@ def handed_functions(
         for value in function.handed
         if (value.package, value.name) in defined
     ]
+
+
+def rebound(
+    edit: GoFileEdit,
+    before: Iterable[GoFunctionBefore],
+    defined: Collection[tuple[str, str]],
+) -> GoFileEdit:
+    """`edit` with each function whose code held counted as changed when it
+    hands on a function of the project (`defined`, as (package, name)) that
+    it named before the edit as none of its values: the same code binds
+    another package, as an import alias it reads names another one now
+    (CodeRabbit on PR #3986). The others keep their fast path."""
+    named: dict[str, set[tuple[str, str]]] = {}
+    for function in before:
+        named.setdefault(function.anchor_hash, set()).update(
+            (package_dir(path), name) for path, name in function.values
+        )
+    moved = {
+        digest
+        for digest, function in edit.held
+        if any(
+            (value.package, value.name) in defined
+            and (value.package, value.name) not in named.get(digest, ())
+            for value in function.handed
+        )
+    }
+    if not moved:
+        return edit
+    return GoFileEdit(
+        edit.hashes - moved,
+        (
+            *edit.changed,
+            *(function for digest, function in edit.held if digest in moved),
+        ),
+        tuple(held for held in edit.held if held[0] not in moved),
+    )
 
 
 def dropped_values(

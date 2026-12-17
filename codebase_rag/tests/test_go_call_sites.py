@@ -25,6 +25,7 @@ from codebase_rag.parsers.go_call_sites import (
     handed_functions,
     package_dir,
     read_go_edit,
+    rebound,
 )
 
 _MODULE = "example.com/m/"
@@ -43,12 +44,16 @@ def _root(source: str) -> Node:
     return parser.parse(source.encode(cs.ENCODING_UTF8)).root_node
 
 
-def _hashes(source: str) -> set[str]:
-    return {
+def _ordered_hashes(source: str) -> list[str]:
+    return [
         anchor_hash(node)
         for node in _root(source).named_children
         if node.type in (cs.TS_GO_FUNCTION_DECLARATION, cs.TS_GO_METHOD_DECLARATION)
-    }
+    ]
+
+
+def _hashes(source: str) -> set[str]:
+    return set(_ordered_hashes(source))
 
 
 def _package_of(path: str) -> str | None:
@@ -302,6 +307,51 @@ def test_a_dot_imported_callback_handed_on_as_before_is_kept() -> None:
     after = site.replace("return p.Apply(B)", "_ = 1\n\treturn p.Apply(B)")
 
     assert dropped_values("q/q.go", _edit(site, after), before) == set()
+
+
+_REBOUND = (
+    'package q\n\nimport (\n\th "example.com/m/a"\n\t"example.com/m/p"\n)\n\n'
+    "func Use() int {\n\treturn p.Apply(h.Callback)\n}\n\n"
+    "func Keep() {\n\t_ = p.A\n}\n"
+)
+
+
+def _rebound(after: str) -> GoFileEdit:
+    values = {
+        "Use": frozenset({("a/a.go", "Callback")}),
+        "Keep": frozenset({("p/p.go", "A")}),
+    }
+    before = [
+        GoFunctionBefore(name, digest, values[name])
+        for name, digest in zip(("Use", "Keep"), _ordered_hashes(_REBOUND), strict=True)
+    ]
+    defined = {("a", "Callback"), ("b", "Callback"), ("p", "A")}
+    edit = rebound(_edit(_REBOUND, after), before, defined)
+    assert dropped_values("q/q.go", edit, before) == (
+        {("a/a.go", "Callback")} if edit.changed else set()
+    )
+    return edit
+
+
+def test_code_that_binds_another_package_now_counts_as_changed() -> None:
+    # CodeRabbit on PR #3986: only the import moved, so Use's code and hash
+    # held, but `h.Callback` is b's now: Use counts as changed, hands b's on
+    # and drops a's. Keep's `p.A`, named as before, keeps its fast path.
+    edit = _rebound(_REBOUND.replace('h "example.com/m/a"', 'h "example.com/m/b"'))
+
+    assert [function.name for function in edit.changed] == ["Use"]
+    assert handed_functions(edit, {("b", "Callback")}) == [
+        HandedValue("Apply", 0, "b", "Callback")
+    ]
+
+
+@pytest.mark.parametrize(
+    "after",
+    [_REBOUND + "\n// edited\n", _REBOUND.replace("h.Callback", "h.Callback /* a */")],
+    ids=["comment", "comment_inside"],
+)
+def test_code_that_binds_as_before_keeps_its_fast_path(after: str) -> None:
+    assert _rebound(after).changed == ()
 
 
 @pytest.mark.parametrize(
