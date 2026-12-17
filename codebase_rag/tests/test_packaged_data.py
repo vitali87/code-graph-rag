@@ -117,11 +117,13 @@ def test_the_runtime_data_walk_finds_every_loader() -> None:
     assert all(path.is_file() for path in _RUNTIME_DATA)
 
 
-@pytest.mark.parametrize("relative", sorted(_RUNTIME_WHEEL_PATHS))
-def test_every_runtime_data_file_is_declared_package_data(relative: str) -> None:
-    assert _declares(relative), (
-        f"{relative} is read at runtime but no [tool.setuptools.package-data] "
-        "pattern covers it, so an installed wheel will not contain it"
+def test_every_runtime_data_file_is_declared_package_data() -> None:
+    undeclared = [
+        relative for relative in sorted(_RUNTIME_WHEEL_PATHS) if not _declares(relative)
+    ]
+    assert not undeclared, (
+        f"{undeclared} read at runtime but no [tool.setuptools.package-data] "
+        "pattern covers them, so an installed wheel will not contain them"
     )
 
 

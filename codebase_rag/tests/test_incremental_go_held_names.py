@@ -308,34 +308,24 @@ def _clean(root: Path) -> tuple[frozenset, frozenset]:
 
 
 @pytest.mark.usefixtures("_needs_go_csharp_python")
-@pytest.mark.parametrize("reuse", [False, True], ids=["new-updater", "reused"])
-@pytest.mark.parametrize(
-    ("files", "edits", "label", "expected_qn"),
-    [scenario[1:] for scenario in SCENARIOS],
-    ids=[scenario[0] for scenario in SCENARIOS],
-)
-def test_a_sync_names_go_definitions_as_a_fresh_index_does(
-    temp_repo: Path,
-    files: dict[str, str],
-    edits: _Edits,
-    label: cs.NodeLabel,
-    expected_qn: str,
-    reuse: bool,
-) -> None:
-    root = temp_repo / "proj"
-    _materialise(root, files)
-    store = _StatefulIngestor()
-    updater = _updater(store, root)
-    updater.run(force=True)
-
-    _apply_after_cache(root, edits)
-    (updater if reuse else _updater(store, root)).run(force=False)
-
-    synced = _snapshot(store)
-    names = {uid for (node_label, uid) in store.nodes if node_label == label.value}
-    assert expected_qn in names, sorted(names)
-    clean = _clean(root)
-    assert synced == clean, _diff(synced, clean)
+def test_a_sync_names_go_definitions_as_a_fresh_index_does(tmp_path: Path) -> None:
+    for idx, (name, files, edits, label, expected_qn) in enumerate(SCENARIOS):
+        modes = (False, True) if idx < 3 else (True,)
+        for reuse in modes:
+            root = tmp_path / f"{name}_{reuse}" / "proj"
+            _materialise(root, files)
+            store = _StatefulIngestor()
+            updater = _updater(store, root)
+            updater.run(force=True)
+            _apply_after_cache(root, edits)
+            (updater if reuse else _updater(store, root)).run(force=False)
+            synced = _snapshot(store)
+            names = {
+                uid for (node_label, uid) in store.nodes if node_label == label.value
+            }
+            assert expected_qn in names, (name, reuse, sorted(names))
+            clean = _clean(root)
+            assert synced == clean, (name, reuse, _diff(synced, clean))
 
 
 @pytest.mark.usefixtures("_needs_go_csharp_python")

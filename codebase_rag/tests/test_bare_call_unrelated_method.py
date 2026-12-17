@@ -218,9 +218,8 @@ def _callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "method"),
-    [
+def test_bare_calls_never_bind_unrelated_class_methods(graph: RecordedGraph) -> None:
+    for caller, method in (
         ("util.php.summarize", "Bag.Bag.count"),
         ("util.php.summarize", "Bag.Bag.current"),
         ("util.php.summarize", "Bag.Bag.key"),
@@ -235,79 +234,52 @@ def _callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
         ("c.free.lone", "c.base.Base.helper"),
         ("c.glob", "c.stat.h.Stat.max"),
         ("lua_use.go", "lua_m.M:flush"),
-    ],
-)
-def test_a_bare_call_binds_no_method_of_an_unrelated_class(
-    graph: RecordedGraph, caller: str, method: str
-) -> None:
-    assert method not in _callees(graph, caller)
+    ):
+        assert method not in _callees(graph, caller), (caller, method)
+    for caller in ("util.summarize", "j.B.B.run()"):
+        assert _callees(graph, caller) == {}, caller
 
 
-@pytest.mark.parametrize(
-    ("caller", "method"),
-    [
+def test_cpp_inherited_name_lookup_and_closed_scopes(graph: RecordedGraph) -> None:
+    for caller, method in (
         ("c.stat.h.Stat.inherited", "c.base.Base.helper"),
         ("c.stat.h.Deeper.twice", "c.base.Base.helper"),
         ("c.diamond.DD.go", "c.diamond.DB.probe"),
         ("c.hide.h.HD.closed", "c.hide.h.HB.dispatch"),
-    ],
-)
-def test_a_cpp_member_reaches_an_inherited_method_by_name_lookup(
-    graph: RecordedGraph, caller: str, method: str
-) -> None:
-    # The base's method is what C++ name lookup finds, not a guess among
-    # every `helper` in the project (`Other::helper` sits beside it).
-    assert _callees(graph, caller) == {method: "exact"}
+    ):
+        assert _callees(graph, caller) == {method: "exact"}, (caller, method)
+    for caller, method in (
+        ("c.scopes.SD.loop", "c.scopes.SB.dispatch"),
+        ("c.scopes.SD.Inner.run", "c.scopes.SB.ping"),
+        ("c.scopes.SD.ranged_source", "c.scopes.SB.dispatch"),
+        ("c.blocks.UD.caught", "c.blocks.UB.dispatch"),
+        ("c.blocks.UD.imported_closed", "c.blocks.UB.ping"),
+        ("c.blocks.UD.directed", "c.blocks.UB.ping"),
+    ):
+        assert _callees(graph, caller).get(method) == "exact", (caller, method)
 
 
-def test_a_range_for_variable_hides_an_inherited_method(graph: RecordedGraph) -> None:
-    # `for (auto dispatch : ...) dispatch();` calls the loop variable
-    # (Greptile, CodeRabbit, PR #2948).
-    assert _callees(graph, "c.scopes.SD.ranged").get("c.scopes.SB.dispatch") != (
-        "exact"
-    )
-
-
-@pytest.mark.parametrize("caller", ["unpacked", "unpacked_ref", "ranged_pairs"])
-def test_every_structured_binding_name_hides_an_inherited_method(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # `auto [tag, dispatch] = callbacks; dispatch();` calls the bound
-    # callback: every name in the brackets is a local, not only the first
-    # (Greptile, PR #2948).
-    assert _callees(graph, f"c.scopes.SD.{caller}").get("c.scopes.SB.dispatch") != (
-        "exact"
-    )
-
-
-def test_a_structured_binding_hides_only_after_its_declaration(
+def test_cpp_locals_bindings_members_and_using_hide_inherited_methods(
     graph: RecordedGraph,
 ) -> None:
-    # Before the binding, `dispatch()` still finds the base's method.
-    assert _callees(graph, "c.scopes.SD.unpacked_later").get(
-        "c.scopes.SB.dispatch"
-    ) == ("exact")
-
-
-@pytest.mark.parametrize("caller", ["c.hide.h.HD.run", "c.hide.h.HD.local"])
-def test_a_cpp_parameter_or_local_hides_an_inherited_method(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert "c.hide.h.HB.dispatch" not in _callees(graph, caller)
-
-
-def test_a_cpp_data_member_hides_an_inherited_method(graph: RecordedGraph) -> None:
-    # Whatever the name fallback makes of the call, it is no exact edge to
-    # the base's method the field hides.
+    assert _callees(graph, "c.scopes.SD.ranged").get("c.scopes.SB.dispatch") != "exact"
+    for caller in ("unpacked", "unpacked_ref", "ranged_pairs"):
+        assert (
+            _callees(graph, f"c.scopes.SD.{caller}").get("c.scopes.SB.dispatch")
+            != "exact"
+        ), caller
+    assert (
+        _callees(graph, "c.scopes.SD.unpacked_later").get("c.scopes.SB.dispatch")
+        == "exact"
+    )
+    for caller in ("c.hide.h.HD.run", "c.hide.h.HD.local"):
+        assert "c.hide.h.HB.dispatch" not in _callees(graph, caller), caller
     assert _callees(graph, "c.field.FD.run").get("c.field.FB.dispatch") != "exact"
+    assert _callees(graph, "c.blocks.UD.imported").get("c.blocks.UB.ping") != "exact"
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("caller", "callee", "resolution"),
-    [
+def test_receiver_own_member_and_package_calls_still_bind(graph: RecordedGraph) -> None:
+    for caller, callee, resolution in (
         ("util.php.viaBag", "Bag.Bag.count", "heuristic"),
         ("Bag.Bag.reset", "Bag.Bag.rewind", "exact"),
         ("util.php.viaTally", "Bag.tally", "heuristic"),
@@ -317,19 +289,14 @@ def test_a_cpp_data_member_hides_an_inherited_method(graph: RecordedGraph) -> No
         ("c.stat.h.Stat.out_of_line", "c.stat.h.Stat.max", "exact"),
         ("c.free.viaStat", "c.stat.h.Stat.max", "exact"),
         ("j.C.C.run()", "j.A.A.count()", "exact"),
-    ],
-)
-def test_a_receiver_call_a_function_or_an_own_member_still_binds(
-    graph: RecordedGraph, caller: str, callee: str, resolution: str
-) -> None:
-    assert _callees(graph, caller).get(callee) == resolution
+    ):
+        assert _callees(graph, caller).get(callee) == resolution, (caller, callee)
+    assert "g.a.Size" in _callees(graph, "g.b.Use")
 
 
-def test_a_cpp_member_constructing_its_base_instantiates_the_class(
+def test_cpp_base_ctor_local_class_and_member_initializers(
     graph: RecordedGraph,
 ) -> None:
-    # As anywhere else, the construction binds the class and its destructor,
-    # not an exact call to `Parent::Parent` found as an inherited member.
     prefix = f"{graph.project}."
     instantiated = {
         dst.removeprefix(prefix)
@@ -338,72 +305,11 @@ def test_a_cpp_member_constructing_its_base_instantiates_the_class(
     }
     assert instantiated == {"c.ctor.Parent"}
     assert "c.ctor.Parent.~Parent" in _callees(graph, "c.ctor.Kid.make")
-
-
-def test_a_function_local_class_keeps_its_members_bare_calls(
-    graph: RecordedGraph,
-) -> None:
-    # Each member is its own caller and sees its class (issue #2555), so its
-    # bare calls get the same name lookup as any other class's member.
     assert _callees(graph, "c.local.work.Res.Res") == {
         "c.local.work.Res.acquire": "exact"
     }
     assert _callees(graph, "c.local.work.Res.acquire") == {
         "c.local.work.LB.helper": "exact"
     }
-
-
-@pytest.mark.parametrize(
-    ("caller", "method"),
-    [
-        ("c.scopes.SD.loop", "c.scopes.SB.dispatch"),
-        ("c.scopes.SD.Inner.run", "c.scopes.SB.ping"),
-        ("c.scopes.SD.ranged_source", "c.scopes.SB.dispatch"),
-        ("c.blocks.UD.caught", "c.blocks.UB.dispatch"),
-        ("c.blocks.UD.imported_closed", "c.blocks.UB.ping"),
-        ("c.blocks.UD.directed", "c.blocks.UB.ping"),
-    ],
-    ids=[
-        "after-a-for-header-local",
-        "through-the-enclosing-class",
-        "in-a-range-for-expression",
-        "after-a-catch-handler",
-        "after-a-closed-using-declaration",
-        "beside-a-using-directive",
-    ],
-)
-def test_a_cpp_inherited_member_found_past_a_closed_scope(
-    graph: RecordedGraph, caller: str, method: str
-) -> None:
-    assert _callees(graph, caller).get(method) == "exact"
-
-
-def test_a_block_using_declaration_hides_an_inherited_method(
-    graph: RecordedGraph,
-) -> None:
-    # `using UN::ping; ping();` calls `UN::ping`: the using-declaration
-    # declares `ping` in the block, which lookup searches before the class.
-    assert _callees(graph, "c.blocks.UD.imported").get("c.blocks.UB.ping") != "exact"
-
-
-def test_a_cpp_member_initializer_keeps_its_call_of_a_member(
-    graph: RecordedGraph,
-) -> None:
-    # `next_(Start())` runs in the constructor, but its call is read with
-    # the module's, where no class answers the bare name; dropping the
-    # name fallback there lost the edge (leveldb reference graph).
     assert "c.init.Seq.Start" in _callees(graph, "c.init")
     assert "c.dflt.Dflt.Begin" in _callees(graph, "c.dflt")
-
-
-def test_a_bare_go_call_still_reaches_a_package_function(graph: RecordedGraph) -> None:
-    assert "g.a.Size" in _callees(graph, "g.b.Use")
-
-
-@pytest.mark.parametrize(
-    "caller", ["util.summarize", "j.B.B.run()"], ids=["python", "java"]
-)
-def test_a_language_that_was_already_right_binds_no_unrelated_method(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert _callees(graph, caller) == {}

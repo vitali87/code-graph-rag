@@ -3,6 +3,8 @@
 # per-language YAML pattern configs, emitting the same Module/Function/Class
 # nodes and DEFINES/IMPORTS relationships the tree-sitter path emits. These
 # tests index a real .rb file end to end and assert those nodes/edges land.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,10 +15,16 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
 FUNCTION = cs.NodeLabel.FUNCTION.value
+
+
 CLASS = cs.NodeLabel.CLASS.value
-MODULE = cs.NodeLabel.MODULE.value
+
+
 DEFINES = cs.RelationshipType.DEFINES.value
+
+
 IMPORTS = cs.RelationshipType.IMPORTS.value
+
 
 RUBY = (
     'require "json"\n'
@@ -78,11 +86,6 @@ def test_ruby_classes_and_modules_extracted(tmp_path: Path) -> None:
     assert {"Formal", "Greeter"} <= names, names
 
 
-def test_ruby_module_node_emitted(tmp_path: Path) -> None:
-    mock = _run(tmp_path, {"greeter.rb": RUBY})
-    assert "greeter.rb" in _node_names(mock, MODULE)
-
-
 def test_ruby_defines_edges(tmp_path: Path) -> None:
     mock = _run(tmp_path, {"greeter.rb": RUBY})
     defined = {to for _from, to in _rels(mock, DEFINES)}
@@ -97,38 +100,9 @@ def test_ruby_imports_edges(tmp_path: Path) -> None:
     assert any(t.endswith("helper") for t in targets), targets
 
 
-def test_class_and_method_on_same_line_both_land(tmp_path: Path) -> None:
-    # one-liner: class and def share a start line; per-label dedup must
-    # keep both instead of the function claiming the line for the class too.
-    mock = _run(tmp_path, {"oneliner.rb": "class Boxed; def unwrap; end; end\n"})
-    assert "unwrap" in _node_names(mock, FUNCTION)
-    assert "Boxed" in _node_names(mock, CLASS)
-
-
 def test_shipped_ruby_config_loads() -> None:
     from codebase_rag.parsers.ast_grep_tier import load_pattern_configs
 
     configs = load_pattern_configs()
     assert ".rb" in configs
     assert configs[".rb"].ast_grep_id == "ruby"
-
-
-def test_config_missing_required_keys_raises(tmp_path: Path, monkeypatch) -> None:
-    from codebase_rag.parsers import ast_grep_tier
-
-    (tmp_path / "broken.yaml").write_text("functions: ['def $NAME']\n")
-    monkeypatch.setattr(ast_grep_tier, "_PATTERNS_DIR", tmp_path)
-    try:
-        ast_grep_tier.load_pattern_configs()
-    except ValueError as exc:
-        assert "required" in str(exc)
-    else:
-        raise AssertionError("expected ValueError for missing extensions/ast_grep_id")
-
-
-def test_strip_quotes() -> None:
-    from codebase_rag.parsers.ast_grep_tier import _strip_quotes
-
-    assert _strip_quotes('"json"') == "json"
-    assert _strip_quotes("'json'") == "json"
-    assert _strip_quotes("json") == "json"

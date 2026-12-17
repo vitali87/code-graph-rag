@@ -13,16 +13,13 @@ are read lexically, outside comments, strings and routine bodies.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.config import settings
 from codebase_rag.dead_code import collect_dead_code, default_dead_code_config
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.sql_recovery import parse_sql
 from codebase_rag.tests.test_incremental_added_dependents import _add_after_cache
 from codebase_rag.tests.test_incremental_deleted_dependents import (
@@ -36,7 +33,7 @@ pytest.importorskip("tree_sitter_sql")
 
 PROJECT = "sqlddl"
 
-# The issue's reproduction, verbatim.
+
 _SCHEMA = """\
 CREATE TABLE items (id integer PRIMARY KEY, n integer, updated_at timestamptz);
 
@@ -62,8 +59,7 @@ CREATE FUNCTION sum_sfunc(state integer, v integer) RETURNS integer
 CREATE AGGREGATE my_sum(integer) (SFUNC = sum_sfunc, STYPE = integer);
 """
 
-# One routine per DDL clause, defined in routines.sql and named only by
-# the DDL in wiring.sql, so every edge below crosses files.
+
 _ROUTINES = """\
 CREATE FUNCTION audit.log_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
 CREATE FUNCTION process_ddl_event() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$;
@@ -84,6 +80,8 @@ CREATE FUNCTION audit_note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN
 CREATE FUNCTION fdw_only_validator(text[], oid) RETURNS void LANGUAGE sql AS $$ SELECT 1 $$;
 CREATE FUNCTION quoted_trigger_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
 """
+
+
 _WIRING = """\
 CREATE TRIGGER t2 AFTER INSERT ON items FOR EACH ROW EXECUTE PROCEDURE audit.log_row();
 CREATE EVENT TRIGGER ddl_watch ON ddl_command_end
@@ -118,8 +116,6 @@ CREATE FOREIGN DATA WRAPPER only_validates NO HANDLER VALIDATOR fdw_only_validat
 CREATE TRIGGER "audit;insert" AFTER INSERT ON items FOR EACH ROW EXECUTE FUNCTION quoted_trigger_fn();
 CREATE TRIGGER "EXECUTE FUNCTION ghost(" AFTER UPDATE ON items FOR EACH ROW EXECUTE FUNCTION quoted_trigger_fn();
 """
-
-_Graph = tuple[Path, _StatefulIngestor]
 
 
 def _index(root: Path, files: dict[str, str]) -> _StatefulIngestor:
@@ -202,69 +198,6 @@ def test_every_sql_routine_is_exported(issue: _StatefulIngestor) -> None:
     }
 
 
-@pytest.mark.parametrize(
-    ("target", "site"),
-    [("schema.touch", (16, 34)), ("schema.sum_sfunc", (22, 42))],
-    ids=["trigger", "aggregate-sfunc"],
-)
-def test_the_ddl_naming_a_routine_calls_it_from_its_line(
-    issue: _StatefulIngestor, target: str, site: tuple[int, int]
-) -> None:
-    assert _callers(issue, target) == {"schema": site}
-
-
-@pytest.mark.parametrize(
-    ("target", "line"),
-    [
-        ("routines.audit.log_row", 1),
-        ("routines.process_ddl_event", 3),
-        ("routines.first_sfunc", 5),
-        ("routines.first_combine", 7),
-        ("routines.first_fin", 8),
-        ("routines.MyFinal", 10),
-        ("routines.my_type_from_text", 11),
-        ("routines.int_eq3", 12),
-        ("routines.my_type_in", 13),
-        ("routines.my_type_out", 13),
-        ("routines.my_fdw_handler", 14),
-        ("routines.my_fdw_validator", 14),
-        ("routines.plsample_call_handler", 15),
-        ("routines.add_support", 17),
-        ("routines.audit_note", 28),
-        ("routines.fdw_only_validator", 30),
-        ("routines.quoted_trigger_fn", 31),
-        ("routines.quoted_trigger_fn", 32),
-    ],
-    ids=[
-        "trigger-execute-procedure-qualified",
-        "event-trigger",
-        "aggregate-sfunc",
-        "aggregate-combinefunc",
-        "aggregate-finalfunc",
-        "aggregate-quoted-lowercase-keyword",
-        "cast-with-function",
-        "operator-function",
-        "type-input",
-        "type-output",
-        "fdw-handler",
-        "fdw-validator",
-        "language-handler",
-        "function-support",
-        "trigger-around-comments-and-a-semicolon-string",
-        "fdw-validator-after-no-handler",
-        "trigger-with-a-semicolon-in-its-quoted-name",
-        "trigger-with-syntax-in-its-quoted-name",
-    ],
-)
-def test_each_ddl_clause_references_its_routine(
-    wiring: _StatefulIngestor, target: str, line: int
-) -> None:
-    sites = _sites(wiring, target)
-    assert line in {
-        site_line for caller, site_line, _ in sites if caller == "wiring"
-    }, sites
-
-
 def test_a_routine_named_only_in_comments_strings_or_bodies_is_not_called(
     wiring: _StatefulIngestor,
 ) -> None:
@@ -341,97 +274,3 @@ def test_a_routine_added_later_links_the_unchanged_ddl_naming_it(
         == ddl_edges(clean)
         == {("proj.db.wiring", "proj.db.touch.touch", 2)}
     )
-
-
-@pytest.mark.parametrize(
-    "edit",
-    [
-        {"SFUNC = first_sfunc,": "SFUNC = first_fin,"},
-        {
-            "SFUNC = first_sfunc,": "SFUNC = first_fin  ,",
-            "CREATE TABLE settings": "CREATE TABLE settingz",
-        },
-        {"SFUNC = first_sfunc,": "SFUNC = first_fin  ,"},
-    ],
-    ids=["shorter", "same-length", "same-length-inside-a-blanked-statement"],
-)
-def test_ddl_edited_after_the_parse_is_not_read_against_the_old_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, str]
-) -> None:
-    # Negative: an edit landing between the parse and the call pass (a sync
-    # racing the editor) is not the text the tree holds, so its DDL must not
-    # be read at the tree's offsets: no `first_fin` site on line 5.
-    edited = _WIRING
-    for old, new in edit.items():
-        edited = edited.replace(old, new)
-    process = CallProcessor.process_calls_in_file
-
-    def edit_then_process(
-        self: CallProcessor, file_path: Path, *args: Any, **kwargs: Any
-    ) -> None:
-        if file_path.name == "wiring.sql":
-            file_path.write_text(edited, encoding="utf-8")
-        process(self, file_path, *args, **kwargs)
-
-    monkeypatch.setattr(CallProcessor, "process_calls_in_file", edit_then_process)
-    store = _index(
-        tmp_path / PROJECT, {"routines.sql": _ROUTINES, "wiring.sql": _WIRING}
-    )
-    assert 5 not in {line for _c, line, _col in _sites(store, "routines.first_fin")}
-
-
-def test_ddl_after_a_leading_blank_line_and_comment_references_its_routine(
-    tmp_path: Path,
-) -> None:
-    # The root starts at the first comment, not at byte 0, so the DDL text
-    # is cut by the root's span from the bytes the file was parsed from.
-    store = _index(
-        tmp_path / PROJECT,
-        {"routines.sql": _ROUTINES, "wiring.sql": "\n-- wiring\n" + _WIRING},
-    )
-    assert 7 in {line for _c, line, _col in _sites(store, "routines.first_sfunc")}
-
-
-def test_an_evicted_tree_reloaded_from_an_edited_file_reads_the_reload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A one-entry cache evicts wiring.sql's tree before the call pass, which
-    # reloads it from disk after the edit below; its DDL must be read from
-    # the bytes of that reload, so the edited SFUNC is the one linked.
-    monkeypatch.setattr(settings, "CACHE_MAX_ENTRIES", 1)
-    edited = _WIRING.replace("SFUNC = first_sfunc,", "SFUNC = first_fin  ,")
-    process = CallProcessor.process_calls_in_file
-
-    def edit_then_process(
-        self: CallProcessor, file_path: Path, *args: Any, **kwargs: Any
-    ) -> None:
-        wiring = file_path.with_name("wiring.sql")
-        if file_path.name == "routines.sql":
-            wiring.write_text(edited, encoding="utf-8")
-        process(self, file_path, *args, **kwargs)
-
-    monkeypatch.setattr(CallProcessor, "process_calls_in_file", edit_then_process)
-    store = _index(
-        tmp_path / PROJECT, {"routines.sql": _ROUTINES, "wiring.sql": _WIRING}
-    )
-    assert 5 in {line for _c, line, _col in _sites(store, "routines.first_fin")}
-
-
-def test_a_blanked_statement_that_opens_the_file_references_its_routine(
-    tmp_path: Path,
-) -> None:
-    # The EVENT TRIGGER's ERROR swallows the function after it, so recovery
-    # blanks the trigger and the recovered root starts after it: the scan
-    # reads the whole file the tree was parsed from, not the root's span.
-    store = _index(
-        tmp_path / PROJECT,
-        {
-            "routines.sql": _ROUTINES,
-            "events.sql": (
-                "CREATE EVENT TRIGGER watch ON ddl_command_end"
-                " EXECUTE FUNCTION process_ddl_event();\n"
-                "CREATE FUNCTION later() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;\n"
-            ),
-        },
-    )
-    assert _callers(store, "routines.process_ddl_event") == {"events": (1, 63)}

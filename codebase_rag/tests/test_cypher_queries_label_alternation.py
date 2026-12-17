@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
 from codebase_rag import cypher_queries as cq
 from codebase_rag.constants import graph as graph_constants
 from codebase_rag.embedded_graph.executor import compile_read, value_type
@@ -33,9 +31,9 @@ def _runtime_queries() -> list[tuple[str, str]]:
     )
 
 
-@pytest.mark.parametrize(("name", "text"), _runtime_queries())
-def test_no_runtime_query_uses_label_alternation(name: str, text: str) -> None:
-    assert not _ALTERNATION.search(text), name
+def test_no_runtime_query_uses_label_alternation() -> None:
+    offenders = [name for name, text in _runtime_queries() if _ALTERNATION.search(text)]
+    assert not offenders, offenders
 
 
 def test_the_where_spelling_keeps_the_key_lookup_an_index_seek() -> None:

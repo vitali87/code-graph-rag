@@ -73,7 +73,10 @@ pub type NodeTypes = HashSet<Vec<u8>, BuildHasherDefault<Fnv>>;
 /// A map keyed by node type.
 pub type NodeMap<V> = HashMap<Vec<u8>, V, BuildHasherDefault<Fnv>>;
 
-/// The constants the Python twins read, as UTF-8 bytes.
+/// The constants the Python twins read, as UTF-8 bytes. Compared whole: a
+/// Go read made with one set of rules is folded only with the same
+/// (`GoRead::covers`), or its rows would keep the other set's anchors.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rules {
     /// `ANCHOR_HASH_VERSION`, the prefix of every anchor hash.
     pub anchor_version: String,
