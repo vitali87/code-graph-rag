@@ -41,18 +41,16 @@ _NOT_CREDENTIALS = [
 ]
 
 
-@pytest.mark.parametrize("language", sorted(_LANGUAGES))
-def test_a_camel_case_credential_is_flagged(tmp_path: Path, language: str) -> None:
-    assert _flagged_names(tmp_path, language, _CAMEL_CREDENTIALS) == _CAMEL_CREDENTIALS
-
-
-@pytest.mark.parametrize("language", sorted(_LANGUAGES))
-def test_a_name_that_continues_past_the_word_is_not(
-    tmp_path: Path, language: str
+def test_camel_case_credentials_and_boundaries_across_all_languages(
+    tmp_path: Path,
 ) -> None:
-    # Negative: the end-of-name boundary of issue #2870 holds for the new
-    # spellings too.
-    assert _flagged_names(tmp_path, language, _NOT_CREDENTIALS) == []
+    for language in sorted(_LANGUAGES):
+        lang_dir = tmp_path / language
+        lang_dir.mkdir()
+        assert (
+            _flagged_names(lang_dir, language, _CAMEL_CREDENTIALS) == _CAMEL_CREDENTIALS
+        ), language
+        assert _flagged_names(lang_dir, language, _NOT_CREDENTIALS) == [], language
 
 
 _RULES_DIR = (
