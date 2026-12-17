@@ -56,7 +56,7 @@ from ..utils.path_utils import (
     walk_position,
 )
 from ..utils.source_encoding import grammar_bytes
-from .cpp.utils import cpp_include_local_name
+from .cpp.utils import cpp_include_local_name, cpp_include_spec
 from .cpp_frontend.qn import build_module_qn_map
 from .dart import (
     DartDirective,
@@ -1217,21 +1217,6 @@ def _rust_norm_manifest_path(path: str) -> str:
     # Cargo normalises manifest paths (a ./ prefix, backslashes); the
     # matcher compares against repo-relative posix form, so mirror it.
     return posixpath.normpath(path.replace("\\", cs.SEPARATOR_SLASH))
-
-
-def _cpp_include_spec(include_node: Node) -> tuple[str, bool] | None:
-    """(include path, is a system include) from a `preproc_include`, or None.
-
-    The LAST string child wins, as it always did; a quoted path is stripped
-    of its quotes and an angle-bracket path of its brackets.
-    """
-    spec: tuple[str, bool] | None = None
-    for child in include_node.children:
-        if child.type == cs.TS_STRING_LITERAL:
-            spec = (safe_decode_with_fallback(child).strip('"'), False)
-        elif child.type == cs.TS_SYSTEM_LIB_STRING:
-            spec = (safe_decode_with_fallback(child).strip("<>"), True)
-    return spec if spec is not None and spec[0] else None
 
 
 def _include_path_suffix(include_path: str) -> str:
@@ -8607,8 +8592,17 @@ class ImportProcessor:
             )
         return self._cpp_module_qn_map[matches[0]]
 
+    def cpp_included_file(
+        self, include_path: str, module_qn: str
+    ) -> tuple[str, Path] | None:
+        """Resolve a header through the same repository map as IMPORTS."""
+        target = self._resolve_cpp_include_target(include_path, module_qn)
+        if target is None or (rel := self._cpp_qn_to_rel.get(target)) is None:
+            return None
+        return target, self.repo_path / rel
+
     def _parse_cpp_include(self, include_node: Node, module_qn: str) -> None:
-        spec = _cpp_include_spec(include_node)
+        spec = cpp_include_spec(include_node)
         if spec is None:
             return
         include_path, is_system_include = spec

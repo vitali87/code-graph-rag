@@ -9,16 +9,17 @@ and no top-level one. A type alias or using-declaration in scope (`using
 Inner = Outer::Inner;`) stands for the name it introduces, looked up from
 where it is declared.
 
-Everything here is read from the definition's own file, so the paths a
-definition may name do not depend on which other files were parsed first.
+Read included headers from disk at the point of inclusion, so a full run
+and one that only re-parses the definition see the same names (#3648).
 """
 
 from __future__ import annotations
 
 import functools
 import sys
+from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import Node
 
@@ -28,6 +29,10 @@ from ...utils.source_encoding import grammar_bytes
 from ..utils import safe_decode_text
 from . import utils as cpp_utils
 from .preproc_recovery import parse_with_preproc_recovery
+
+if TYPE_CHECKING:
+    from ..import_processor import ImportProcessor
+
 
 # What holds declarations at namespace scope: the file, a namespace and its
 # body, an `extern "C++"` block, a preprocessor branch, a template, and a
@@ -62,82 +67,55 @@ class _WrittenName(NamedTuple):
 
 
 class _Declaration(NamedTuple):
-    # One namespace-scope declaration of a name. `target` is what an alias
-    # stands for; None for a class, struct, union, enum or namespace, and for
-    # an alias of something no qualifier can name. Either way it hides an
-    # alias of the same name further out.
-    start_byte: int
+    scope: str
+    name: str
     end_byte: int
+    conditional: bool
     target: _WrittenName | None
+    namespace: bool
 
 
-# {(dotted namespace path, name): its declarations there}. Keyed by namespace
-# rather than by syntax node, so an alias in an earlier `namespace lib {}`
-# block is still found from a later one.
-type _FileDeclarations = dict[tuple[str, str], list[_Declaration]]
+class _Include(NamedTuple):
+    scope: str
+    path: str
+    end_byte: int
+    conditional: bool
 
-# 1-slot memo of the last file's declarations: every out-of-line definition
-# of a file asks, and the answer is per file.
+
+# The root file's byte offset followed by expansion order within an include.
+# The second coordinate lets an alias see earlier declarations of its header
+# without seeing declarations after the alias or after the include.
+type _Position = tuple[int, int]
+type _FileDeclarations = dict[tuple[str, str], list[tuple[_Position, _Declaration]]]
+type _Items = tuple[_Declaration | _Include, ...]
+
 _last_file_declarations: tuple[Node, _FileDeclarations] | None = None
-# A position past every declaration: all of an included header is visible.
-_WHOLE_FILE = sys.maxsize
 
 
-def class_lookup(func_node: Node, class_name: str) -> CppClassLookup:
-    """Where the class of the out-of-line definition `func_node` is looked up.
-
-    `class_name` is the qualifier as `extract_class_name_from_out_of_class_method`
-    reads it, used only when the declarator holds none this module can read.
-    """
+def class_lookup(
+    func_node: Node, class_name: str, module_qn: str, imports: ImportProcessor
+) -> CppClassLookup | None:
+    """Look up a qualifier in its translation unit. None means conflicting aliases."""
     written = _qualifier(func_node)
     if written is None:
         return CppClassLookup(
             class_name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT),
             _namespace_scope(func_node),
         )
-    # A leading `::` starts the lookup at the global namespace, so only an
-    # alias declared there can stand for its first part.
     return _follow_aliases(
-        _file_declarations(func_node),
+        _file_declarations(func_node, module_qn, imports),
         written.parts,
         cs.CPP_GLOBAL_NAMESPACE_PATH
         if written.anchored
         else _namespace_scope(func_node),
-        func_node.start_byte,
+        (func_node.start_byte, sys.maxsize),
     )
-
-
-def header_alias_lookup(path: Path, lookup: CppClassLookup) -> CppClassLookup | None:
-    """What an alias declared in the header `path` turns `lookup` into, or None.
-
-    For a header the definition's file includes, whose declarations it sees
-    wherever they sit in the header. The file is read from disk, so a header
-    an incremental run did not re-parse answers as it does on a full run.
-    """
-    try:
-        source = path.read_bytes()
-    except OSError:
-        return None
-    if (declarations := _header_declarations(source, path)) is None:
-        return None
-    # What the definition's own file declares under that name hides any
-    # header alias in the same or an enclosing namespace, so only namespaces
-    # nested inside it are searched.
-    innermost_hidden = (
-        0 if lookup.declared_in is None else _depth(lookup.declared_in) + 1
-    )
-    through = _follow_aliases(
-        declarations,
-        tuple(lookup.name.split(cs.SEPARATOR_DOT)),
-        lookup.scope,
-        _WHOLE_FILE,
-        innermost_hidden,
-    )
-    return None if through.name == lookup.name else through
 
 
 def scope_candidates(lookup: CppClassLookup) -> list[str]:
     """The dotted paths `lookup` may name, innermost namespace first."""
+    if lookup.declared_in is not None:
+        return [_join(lookup.declared_in, lookup.name)]
     scope = lookup.scope.split(cs.SEPARATOR_DOT) if lookup.scope else []
     return [
         cs.SEPARATOR_DOT.join([*scope[:depth], lookup.name])
@@ -149,8 +127,8 @@ def _namespace_scope(node: Node) -> str:
     return cs.SEPARATOR_DOT.join(cpp_utils.extract_namespace_path(node))
 
 
-def _depth(path: str) -> int:
-    return len(path.split(cs.SEPARATOR_DOT)) if path else 0
+def _join(scope: str, name: str) -> str:
+    return cs.SEPARATOR_DOT.join(filter(None, (scope, name)))
 
 
 def _qualifier(func_node: Node) -> _WrittenName | None:
@@ -197,75 +175,130 @@ def _follow_aliases(
     declarations: _FileDeclarations,
     parts: tuple[str, ...],
     scope: str,
-    position: int,
-    outermost_depth: int = 0,
-) -> CppClassLookup:
-    # An alias of an alias is looked up from where the first one is declared;
-    # the hop limit ends a cycle in broken code.
-    for _ in range(cs.CPP_MAX_ALIAS_HOPS):
-        found = _nearest_declaration(
-            declarations, position, scope, parts[0], outermost_depth
+    position: _Position,
+) -> CppClassLookup | None:
+    # Only the first part of a qualified name searches enclosing namespaces.
+    # An alias resets the search to its declaration site.
+    qualified = False
+    hops = 0
+    while hops < cs.CPP_MAX_ALIAS_HOPS:
+        found = _nearest_declarations(
+            declarations, position, scope, parts[0], qualified
         )
-        if found is None:
-            break
-        level, declaration = found
+        if not found:
+            return CppClassLookup(
+                cs.SEPARATOR_DOT.join(parts), scope, scope if qualified else None
+            )
+        declared_at, declaration = found[0]
+        if any(other.target != declaration.target for _, other in found[1:]):
+            return None
+        if declaration.namespace and len(parts) > 1:
+            scope = _join(declaration.scope, parts[0])
+            parts = parts[1:]
+            qualified = True
+            continue
         if declaration.target is None:
-            return CppClassLookup(cs.SEPARATOR_DOT.join(parts), scope, level)
+            return CppClassLookup(
+                cs.SEPARATOR_DOT.join(parts), scope, declaration.scope
+            )
+        position = declared_at
         parts = declaration.target.parts + parts[1:]
-        # A target written `::Base` is looked up from the global namespace,
-        # and may be an alias itself.
-        scope = cs.CPP_GLOBAL_NAMESPACE_PATH if declaration.target.anchored else level
-        position, outermost_depth = declaration.start_byte, 0
-    return CppClassLookup(cs.SEPARATOR_DOT.join(parts), scope)
-
-
-def _nearest_declaration(
-    declarations: _FileDeclarations,
-    position: int,
-    scope: str,
-    name: str,
-    outermost_depth: int,
-) -> tuple[str, _Declaration] | None:
-    # The declaration `name` finds at byte `position` in namespace `scope`,
-    # and its namespace. As C++ lookup does, the innermost namespace
-    # declaring `name` before `position` decides: an alias there stands for
-    # its target, and a class or namespace hides any alias further out.
-    # Namespaces shallower than `outermost_depth` are not searched.
-    parts = scope.split(cs.SEPARATOR_DOT) if scope else []
-    for depth in range(len(parts), outermost_depth - 1, -1):
-        level = cs.SEPARATOR_DOT.join(parts[:depth])
-        visible = [
-            declaration
-            for declaration in declarations.get((level, name), ())
-            if declaration.end_byte <= position
-        ]
-        if visible:
-            return level, max(visible, key=lambda declaration: declaration.start_byte)
+        scope = (
+            cs.CPP_GLOBAL_NAMESPACE_PATH
+            if declaration.target.anchored
+            else declaration.scope
+        )
+        qualified = False
+        hops += 1
     return None
 
 
-def _file_declarations(node: Node) -> _FileDeclarations:
+def _nearest_declarations(
+    declarations: _FileDeclarations,
+    position: _Position,
+    scope: str,
+    name: str,
+    qualified: bool,
+) -> list[tuple[_Position, _Declaration]]:
+    # An unknown preprocessor branch cannot by itself hide a different
+    # declaration in another possible build.
+    while True:
+        visible = []
+        for at, declaration in reversed(declarations.get((scope, name), ())):
+            if at >= position:
+                continue
+            visible.append((at, declaration))
+            if not declaration.conditional:
+                break
+        if visible or not scope or qualified:
+            return visible
+        scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
+
+
+def _file_declarations(
+    node: Node, module_qn: str, imports: ImportProcessor
+) -> _FileDeclarations:
     global _last_file_declarations
     root = node
     while root.parent is not None:
         root = root.parent
     if _last_file_declarations is not None and _last_file_declarations[0] == root:
         return _last_file_declarations[1]
-    found = _collect_declarations(root)
+    found: _FileDeclarations = {}
+    for ordinal, declaration in enumerate(
+        _expand(_collect_declarations(root), module_qn, imports)
+    ):
+        at = (declaration.end_byte, ordinal)
+        found.setdefault((declaration.scope, declaration.name), []).append(
+            (at, declaration)
+        )
     _last_file_declarations = (root, found)
     return found
+
+
+def _expand(
+    items: _Items, module_qn: str, imports: ImportProcessor
+) -> Iterator[_Declaration]:
+    # A stack keeps deep or cyclic include graphs off the Python call stack.
+    seen = {module_qn}
+    pending = [(module_qn, item) for item in reversed(items)]
+    while pending:
+        owner, item = pending.pop()
+        if isinstance(item, _Declaration):
+            yield item
+            continue
+        included = imports.cpp_included_file(item.path, owner)
+        if included is None or included[0] in seen:
+            continue
+        target, path = included
+        seen.add(target)
+        try:
+            source = path.read_bytes()
+        except OSError:
+            continue
+        for child in reversed(_header_declarations(source, path)):
+            pending.append(
+                (
+                    target,
+                    child._replace(
+                        end_byte=item.end_byte,
+                        scope=_join(item.scope, child.scope),
+                        conditional=item.conditional or child.conditional,
+                    ),
+                )
+            )
 
 
 # Keyed by the header's content, so an edited header is parsed again by a
 # long-lived process whatever its timestamps say.
 @functools.lru_cache(maxsize=64)
-def _header_declarations(source: bytes, path: Path) -> _FileDeclarations | None:
+def _header_declarations(source: bytes, path: Path) -> _Items:
     # Imported here: the loader imports the parsers package this module is in.
     from ...parser_loader import load_parsers
 
     parsers, _queries = load_parsers()
     if cs.SupportedLanguage.CPP not in parsers:
-        return None
+        return ()
     language = cs.SupportedLanguage.CPP
     tree = parse_with_preproc_recovery(
         parsers[language], grammar_bytes(source, language, path), language
@@ -273,20 +306,78 @@ def _header_declarations(source: bytes, path: Path) -> _FileDeclarations | None:
     return _collect_declarations(tree.root_node)
 
 
-def _collect_declarations(root: Node) -> _FileDeclarations:
-    found: _FileDeclarations = {}
-    # Function and class bodies are not walked: what they declare is local
-    # to them and never names an out-of-line definition's class.
-    pending = [root]
+def _collect_declarations(root: Node) -> _Items:
+    found: list[_Declaration | _Include] = []
+    # Skip class and function bodies. Process the remaining nodes in source
+    # order so an include acts at its own position in the translation unit.
+    pending = [(root, False)]
     while pending:
-        current = pending.pop()
+        current, conditional = pending.pop()
+        if current.type in cs.CPP_PREPROC_IF_TYPES:
+            pending.extend(reversed(list(_possible_children(current, conditional))))
+            continue
+        if current.type == cs.TS_PREPROC_INCLUDE:
+            spec = cpp_utils.cpp_include_spec(current)
+            if spec is not None and not spec[1]:
+                found.append(
+                    _Include(
+                        _namespace_scope(current),
+                        spec[0],
+                        current.end_byte,
+                        conditional,
+                    )
+                )
+            continue
         for name, target in _declared_names(current):
-            found.setdefault((_namespace_scope(current), name), []).append(
-                _Declaration(current.start_byte, current.end_byte, target)
-            )
+            namespace = current.type == cs.TS_NAMESPACE_DEFINITION
+            scope = _namespace_scope(current)
+            # The C++17 spelling `namespace a::b` introduces both names.
+            for part in name.split(cs.SEPARATOR_DOUBLE_COLON):
+                found.append(
+                    _Declaration(
+                        scope,
+                        part,
+                        current.start_byte if namespace else current.end_byte,
+                        conditional,
+                        target,
+                        namespace,
+                    )
+                )
+                scope = _join(scope, part)
         if current.type in _NAMESPACE_SCOPE_CONTAINER_TYPES:
-            pending.extend(current.named_children)
-    return found
+            pending.extend(
+                (child, conditional) for child in reversed(current.named_children)
+            )
+    return tuple(found)
+
+
+def _possible_children(head: Node, conditional: bool) -> Iterator[tuple[Node, bool]]:
+    branch: Node | None = head
+    while branch is not None:
+        alternative = branch.child_by_field_name(cs.FIELD_ALTERNATIVE)
+        taken = _branch_value(branch)
+        if taken is not False:
+            conditional |= taken is None
+            for child in branch.named_children:
+                if child != alternative:
+                    yield child, conditional
+        if taken:
+            break
+        branch = alternative
+
+
+def _branch_value(branch: Node) -> bool | None:
+    if branch.type == cs.TS_CPP_PREPROC_ELSE:
+        return True
+    condition = branch.child_by_field_name(cs.TS_FIELD_CONDITION)
+    while condition is not None and condition.type == cs.TS_PARENTHESIZED_EXPRESSION:
+        condition = next(iter(condition.named_children), None)
+    if condition is None:
+        return None
+    try:
+        return bool(int(safe_decode_text(condition) or "", 0))
+    except ValueError:
+        return None
 
 
 def _declared_names(node: Node) -> list[tuple[str, _WrittenName | None]]:
@@ -318,8 +409,8 @@ def _declared_names(node: Node) -> list[tuple[str, _WrittenName | None]]:
             named = node.child_by_field_name(cs.FIELD_NAME)
             if named is None:
                 return []
-            first = _plain_name(named).split(cs.SEPARATOR_DOUBLE_COLON)[0]
-            return [(first, None)] if first else []
+            name = _plain_name(named)
+            return [(name, None)] if name else []
         case _:
             return _specifier_names(node)
 
