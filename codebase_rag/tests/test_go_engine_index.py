@@ -353,6 +353,7 @@ _CORNER_BUCKETS: dict[str, tuple[str, ...]] = {
         "namespace_beside_a_go_module",
         "same_name_in_a_namespace_and_a_go_module",
         "go_method_beside_a_python_function",
+        "python_function_after_a_go_interface_method",
         "a_variant_claims_the_line_go_asks_for",
         "receiver_beside_a_held_class",
         "receiver_beside_a_python_class",
