@@ -451,9 +451,24 @@ def _isolate_home(patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory) ->
     return home
 
 
+def _isolate_jedi_cache(
+    patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory
+) -> None:
+    # parso saves typeshed pickles in place (`open(..., "wb")`), so concurrent
+    # xdist workers and nested pytest subprocesses sharing the user cache race
+    # each other (`EOFError`) and silently degrade Jedi to heuristics.
+    try:
+        import jedi
+    except ImportError:
+        return
+    patch.setattr(
+        jedi.settings, "cache_directory", str(factory.mktemp("jedi-cache-iso"))
+    )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    """CGR_HOME and the vector stores isolated for the whole session (#3808).
+    """CGR_HOME, vector stores, and Jedi cache isolated for the session (#3808).
 
     The fixtures below give each test its own, but they are function-scoped,
     so collection and every module- and session-scoped fixture ran on the
@@ -467,6 +482,7 @@ def pytest_configure(config: pytest.Config) -> None:
     factory: pytest.TempPathFactory = config._tmp_path_factory
     _isolate_vector_stores(patch, factory)
     _isolate_home(patch, factory)
+    _isolate_jedi_cache(patch, factory)
 
 
 @pytest.fixture(autouse=True)

@@ -13,12 +13,9 @@ re-parses when one of its edges with the changed file is anything but a
 restorable one -- an edge kind the capture leaves behind, an edge from the
 changed file into the dependent (its own parse may have written it), or a
 target whose qualified name a position may have minted (`f@12`,
-`anonymous_3_4`), which an edit above it renames. And a file holding a
-function that invokes a callable another file passes it keeps no
-dependent's edges at all: the flow edge to that callable starts in the file
-and is written by the passer's parse. These functions read the rows the
-graph answered with; the queries and their failure handling stay with the
-updater.
+`anonymous_3_4`), which an edit above it renames. A caller of a function
+invoking a callback must also run again because its walk writes the edge
+out of that function. The updater handles failed reads.
 """
 
 from __future__ import annotations
@@ -60,16 +57,6 @@ def stable_interface_modules(
     }
 
 
-def without_flow_sources(
-    stable: Mapping[str, str], rows: list[ResultRow]
-) -> dict[str, str]:
-    """`stable` less every file a row names as the start of a callback flow
-    edge: that edge is written by the parse of whoever passed the callback,
-    so the dependents must re-parse with the file, as before."""
-    sources = {path for row in rows if isinstance(path := row.get(cs.KEY_PATH), str)}
-    return {path: qn for path, qn in stable.items() if path not in sources}
-
-
 def _within(qualified_name: str, project: str) -> bool:
     return qualified_name == project or qualified_name.startswith(
         project + cs.SEPARATOR_DOT
@@ -77,23 +64,39 @@ def _within(qualified_name: str, project: str) -> bool:
 
 
 def callers_to_reparse(
-    rows: list[ResultRow], candidates: Collection[str], modules: Mapping[str, str]
+    rows: list[ResultRow],
+    candidates: set[str],
+    modules: Mapping[str, str],
+    sources: list[ResultRow],
 ) -> set[str]:
-    """The candidate callers holding an edge the inbound restore cannot
-    bring back unchanged; `modules` maps each stable file to its module qn."""
+    """Only a call into the invoking symbol can supply its callback.
+    Forwarders and factories are followed by the callable-flow closure.
+    An unnamed or position-dependent source cannot be identified safely."""
+    invoking: set[str] = set()
+    for source in sources:
+        path = source.get(cs.KEY_PATH)
+        name = source.get(cs.KEY_QUALIFIED_NAME)
+        if (
+            not isinstance(path, str)
+            or not isinstance(name, str)
+            or not _position_free(name, modules.get(path))
+        ):
+            return candidates
+        invoking.add(name)
     return {
         caller
         for row in rows
         if isinstance(caller := row.get(cs.KEY_CALLER_PATH), str)
         and caller in candidates
-        and not _restorable(row, modules)
+        and not _restorable(row, modules, invoking)
     }
 
 
-def _restorable(row: ResultRow, modules: Mapping[str, str]) -> bool:
+def _restorable(row: ResultRow, modules: Mapping[str, str], invoking: set[str]) -> bool:
     caller_label = row.get(cs.KEY_CALLER_LABEL)
     target_label = row.get(cs.KEY_TARGET_LABEL)
     target_path = row.get(cs.KEY_TARGET_PATH)
+    target = row.get(cs.KEY_TARGET_QN)
     return (
         row.get(cs.KEY_INBOUND) is True
         and row.get(cs.KEY_REL) in cs.INTERFACE_RESTORED_RELS
@@ -101,7 +104,9 @@ def _restorable(row: ResultRow, modules: Mapping[str, str]) -> bool:
         and cs.NODE_UNIQUE_CONSTRAINTS.get(caller_label) == cs.KEY_QUALIFIED_NAME
         and target_label in cs.INTERFACE_RESTORED_TARGET_LABELS
         and isinstance(target_path, str)
-        and _position_free(row.get(cs.KEY_TARGET_QN), modules.get(target_path))
+        and isinstance(target, str)
+        and target not in invoking
+        and _position_free(target, modules.get(target_path))
     )
 
 

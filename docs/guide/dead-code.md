@@ -210,7 +210,7 @@ Two rules keep a pattern from silently excluding nothing:
 | `--classes` / `--no-classes` | Also report unreachable classes. Off by default. |
 | `--public-roots` / `--no-public-roots` | Treat every public or exported symbol as a root, as suits a library. On by default; turn it off for an application (see [Libraries and Applications](#libraries-and-applications)). |
 | `--format` | Output format: `table` (default) or `json`. |
-| `--output`, `-o` | Write the report to this file instead of stdout. |
+| `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with code 1 when any candidate is found (useful in CI). |
 
 ## Use in CI

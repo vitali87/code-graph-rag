@@ -1,0 +1,9 @@
+> tools/call list_projects {}
+isError: false
+--- text
+{
+  "projects": [
+    "zustand"
+  ],
+  "count": 1
+}

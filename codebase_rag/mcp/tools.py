@@ -2,6 +2,7 @@ import asyncio
 import functools
 import itertools
 import json
+import os
 import re
 import shlex
 import sys
@@ -33,6 +34,7 @@ from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.models import ToolMetadata
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.secure_files import ProjectFiles
 from codebase_rag.services import QueryProtocol
 from codebase_rag.services.gloss_cleanup import prune_orphaned_glosses
 from codebase_rag.services.graph_service import MemgraphIngestor
@@ -115,13 +117,12 @@ def _found_nothing(result: object) -> bool:
 
 async def _read_file_body(
     reader: FileReader,
-    target_root: Path,
     file_path: str,
     offset: int | None,
     limit: int | None,
 ) -> str:
     if offset is not None or limit is not None:
-        resolved_root = target_root.resolve()
+        resolved_root = reader.files.root
         try:
             full_path = (resolved_root / file_path).resolve()
             full_path.relative_to(resolved_root)
@@ -129,7 +130,7 @@ async def _read_file_body(
             return te.failure(lg.FILE_OUTSIDE_ROOT.format(action="access"))
         start = offset if offset is not None else 0
         return await _run_in_thread(
-            _read_file_slice, full_path, start, limit, file_path
+            _read_file_slice, reader.files, full_path, start, limit, file_path
         )
     # Returned as is: a ToolFailure must stay one (issue #2650).
     # Not through the agent's tool: that one defers a credential
@@ -138,9 +139,13 @@ async def _read_file_body(
 
 
 def _read_file_slice(
-    full_path: Path, start: int, limit: int | None, file_path: str
+    files: ProjectFiles,
+    full_path: Path,
+    start: int,
+    limit: int | None,
+    file_path: str,
 ) -> str:
-    with open(full_path, encoding=cs.ENCODING_UTF8) as f:
+    with files.open_text(full_path, resolve=False) as f:
         # islice() refuses a count past sys.maxsize; no file has that many
         # lines, so the clamped skip reads to the same end.
         skipped_count = sum(1 for _ in itertools.islice(f, min(start, sys.maxsize)))
@@ -631,9 +636,10 @@ class MCPToolsRegistry:
         self.parsers, self.queries = load_parsers()
 
         self.code_retriever = CodeRetriever(project_root, ingestor)
-        self.file_editor = FileEditor(project_root=project_root)
-        self.file_reader = FileReader(project_root=project_root)
-        self.file_writer = FileWriter(project_root=project_root)
+        self.project_files = ProjectFiles(Path(project_root))
+        self.file_editor = FileEditor(files=self.project_files)
+        self.file_reader = FileReader(files=self.project_files)
+        self.file_writer = FileWriter(files=self.project_files)
         self.directory_lister = DirectoryLister(project_root=project_root)
         self.shell_commander = ShellCommander(project_root=project_root)
         self.ast_grep_service = AstGrepService(project_root=project_root)
@@ -6203,46 +6209,59 @@ class MCPToolsRegistry:
                 error_message=str(e),
             )
 
-    def _strict_base_source(self, file_path: str) -> dict[str, bytes | None]:
+    def _canonical_target(self, file_path: str) -> tuple[Path, str] | None:
+        """Resolve `file_path` once inside the pinned root and return `(canonical, rel)`."""
+        try:
+            canonical = self.project_files.resolve_path(file_path)
+            rel = canonical.relative_to(self.project_files.root).as_posix()
+        except (ValueError, RuntimeError, OSError):
+            return None
+        return canonical, rel
+
+    def _strict_base_source(
+        self,
+        file_path: str,
+        *,
+        target: tuple[Path, str] | None = None,
+    ) -> dict[str, bytes | None]:
         """Snapshot `file_path` strictly before mutating it for undo history.
 
         Unlike `_base_sources`, an existing file that cannot be read raises
         before any write runs rather than being treated as absent (`None`).
         """
-        root = Path(self.project_root)
-        real_root = root.resolve()
-        normalized = sd.normalise_paths([file_path], root)
-        if not normalized:
+        resolved = target if target is not None else self._canonical_target(file_path)
+        if resolved is None:
             return {}
-        rel = normalized[0]
+        canonical, rel = resolved
         try:
-            target = (real_root / rel).resolve()
-            target.relative_to(real_root)
-        except (ValueError, RuntimeError, OSError):
-            return {}
-        if target.is_file():
-            return {rel: target.read_bytes()}
-        if target.exists() or target.is_symlink():
-            raise OSError(cs.FILE_OP_IS_DIR.format(path=rel))
-        return {rel: None}
+            return {rel: self.project_files.read_bytes(canonical, resolve=False)}
+        except FileNotFoundError:
+            return {rel: None}
+        except IsADirectoryError as exc:
+            raise OSError(cs.FILE_OP_IS_DIR.format(path=rel)) from exc
 
     def _surgical_replace_and_record(
         self, file_path: str, target_code: str, replacement_code: str
     ) -> tuple[dict[str, bytes | None], str]:
         from codebase_rag.editing.transaction import repo_write_lock
 
-        root = Path(self.project_root).resolve()
+        self.project_files.verify_root_unchanged()
+        root = self.project_files.root
         with repo_write_lock(root):
-            bases = self._strict_base_source(file_path)
+            self.project_files.verify_root_unchanged()
+            target = self._canonical_target(file_path)
+            bases = self._strict_base_source(file_path, target=target)
+            edit_path = target[1] if target is not None else file_path
             edit_result = self.file_editor.apply_code_block(
-                file_path, target_code, replacement_code
+                edit_path, target_code, replacement_code
             )
             if not edit_result.success:
                 return bases, te.ToolFailure(
                     edit_result.error_message
                     or cs.MSG_SURGICAL_FAILED.format(path=file_path)
                 )
-            self._record_external_write(file_path, bases)
+            if target is not None:
+                self._record_external_write(target[0], target[1], bases)
             return bases, cs.MSG_SURGICAL_SUCCESS.format(path=file_path)
 
     def _build_file_editor_tool(self) -> Tool:
@@ -6267,6 +6286,11 @@ class MCPToolsRegistry:
             requires_approval=base.requires_approval,
         )
 
+    def _take_last_surgical_bases(self) -> dict[str, bytes | None] | None:
+        bases = self._last_surgical_bases
+        self._last_surgical_bases = None
+        return bases
+
     async def surgical_replace_code(
         self, file_path: str, target_code: str, replacement_code: str
     ) -> str:
@@ -6282,13 +6306,14 @@ class MCPToolsRegistry:
                         target_code=target_code,
                         replacement_code=replacement_code,
                     )
-                    bases = self._last_surgical_bases
+                    bases = self._take_last_surgical_bases()
                 finally:
                     self._last_surgical_bases = None
                 if isinstance(outcome, te.ToolFailure):
                     return outcome
+                delta_paths = list(bases) if bases else [file_path]
                 lead, delta = await _run_in_thread(
-                    self._write_delta, [file_path], bases
+                    self._write_delta, delta_paths, bases
                 )
                 return lead + str(outcome) + delta
         except Exception as e:
@@ -6310,18 +6335,30 @@ class MCPToolsRegistry:
         target_root, root_error = self._resolve_read_root(project)
         if root_error is not None or target_root is None:
             return te.failure(root_error or "")
-        reader = (
-            self.file_reader
-            if target_root.resolve() == Path(self.project_root).resolve()
-            else FileReader(project_root=str(target_root))
+        # Compare configured paths without resolving so replacing the
+        # initialized project root with a symlink cannot trigger re-pinning
+        # a fresh reader to the replacement destination.
+        configured_root = Path(self.project_root)
+        same_root = target_root in (configured_root, self.project_files.root) or (
+            os.path.normpath(os.path.abspath(target_root))
+            == os.path.normpath(os.path.abspath(configured_root))
         )
-        if not settings.ALLOW_SENSITIVE_READS and reader.is_sensitive(file_path):
-            return te.failure(cs.MCP_READ_SENSITIVE_REFUSED.format(path=file_path))
+        reader: FileReader | None = None
         try:
-            return await _read_file_body(reader, target_root, file_path, offset, limit)
+            if same_root:
+                reader = self.file_reader
+            else:
+                self.project_files.verify_root_unchanged()
+                reader = FileReader(project_root=str(target_root))
+            if not settings.ALLOW_SENSITIVE_READS and reader.is_sensitive(file_path):
+                return te.failure(cs.MCP_READ_SENSITIVE_REFUSED.format(path=file_path))
+            return await _read_file_body(reader, file_path, offset, limit)
         except Exception as e:
             logger.error(lg.MCP_ERROR_READ.format(error=e))
             return te.failure(e)
+        finally:
+            if reader is not None and not same_root:
+                reader.files.close()
 
     def _sensitive_write_refused(self, file_path: str) -> te.ToolFailure | None:
         if settings.ALLOW_SENSITIVE_WRITES or not self.file_reader.is_sensitive(
@@ -6335,13 +6372,20 @@ class MCPToolsRegistry:
     ) -> tuple[dict[str, bytes | None], te.ToolFailure | None]:
         from codebase_rag.editing.transaction import repo_write_lock
 
-        root = Path(self.project_root).resolve()
+        self.project_files.verify_root_unchanged()
+        root = self.project_files.root
         with repo_write_lock(root):
-            bases = self._strict_base_source(file_path)
-            result = self.file_writer.create_file_sync(file_path, content)
+            self.project_files.verify_root_unchanged()
+            target = self._canonical_target(file_path)
+            bases = self._strict_base_source(file_path, target=target)
+            if target is not None:
+                result = self.file_writer._write_validated(target[0], content)
+            else:
+                result = self.file_writer.create_file_sync(file_path, content)
             if not result.success:
                 return bases, te.failure(result.error_message)
-            self._record_external_write(file_path, bases)
+            if target is not None:
+                self._record_external_write(target[0], target[1], bases)
             return bases, None
 
     async def write_file(self, file_path: str, content: str) -> str:
@@ -6355,8 +6399,9 @@ class MCPToolsRegistry:
                 )
                 if err is not None:
                     return err
+                delta_paths = list(bases) if bases else [file_path]
                 lead, delta = await _run_in_thread(
-                    self._write_delta, [file_path], bases
+                    self._write_delta, delta_paths, bases
                 )
                 return lead + cs.MCP_WRITE_SUCCESS.format(path=file_path) + delta
         except Exception as e:
@@ -6364,26 +6409,18 @@ class MCPToolsRegistry:
             return te.failure(e)
 
     def _record_external_write(
-        self, file_path: str, bases: dict[str, bytes | None]
+        self, canonical: Path, rel: str, bases: dict[str, bytes | None]
     ) -> None:
         """Record a locked write_file / surgical_replace_code in edit history."""
-        from codebase_rag.editing.transaction import (
-            _write_file,
-            record_file_mutation,
-        )
+        from codebase_rag.editing.transaction import record_file_mutation
 
-        root = Path(self.project_root).resolve()
-        normalized = sd.normalise_paths([file_path], root)
-        if not normalized:
-            return
-        rel = normalized[0]
+        root = self.project_files.root
         if rel not in bases:
             return
-        target = (root / rel).resolve()
-        target.relative_to(root)
-        if not target.is_file():
+        try:
+            after = self.project_files.read_bytes(canonical, resolve=False)
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return
-        after = target.read_bytes()
         before = bases.get(rel)
         if before == after:
             return
@@ -6393,11 +6430,17 @@ class MCPToolsRegistry:
             else self._resolve_delta_target(root, None)[0]
         )
         try:
+            self.project_files.verify_root_unchanged()
             record_file_mutation(
                 root, rel, before, after, _lock=False, project=recorded_project
             )
         except Exception:
-            _write_file(target, before)
+            if before is None:
+                self.project_files.unlink(canonical, missing_ok=True, resolve=False)
+            else:
+                self.project_files.write_bytes(
+                    canonical, before, create=True, resolve=False
+                )
             raise
 
     def _delete_file_tool(self) -> ToolMetadata:
@@ -6882,6 +6925,25 @@ class MCPToolsRegistry:
                 first_error = err
         return delta, all_synced, first_error
 
+    def _resolve_undo_context(
+        self, project: str | None
+    ) -> tuple[Path, str, str | None, str | None]:
+        scoped, scope_error = self._workspace_scope(project)
+        root = self.project_files.root
+        if scope_error is not None:
+            return root, "", None, scope_error
+        try:
+            self.project_files.verify_root_unchanged()
+        except OSError as error:
+            return root, "", None, str(error)
+        default_name = scoped or derive_project_name(root)
+        explicit_target = scoped if project is not None else None
+        if explicit_target is not None:
+            wrong_root = self._undo_target_belongs_elsewhere(root, explicit_target)
+            if wrong_root is not None:
+                return root, default_name, explicit_target, wrong_root
+        return root, default_name, explicit_target, None
+
     def _edits_undo_sync(self, count: int, project: str | None) -> object:
         from codebase_rag.editing.transaction import (
             TransactionConflict,
@@ -6892,20 +6954,11 @@ class MCPToolsRegistry:
         # Undo operates on disk history, never on graph answers: an incomplete
         # graph or backend outage must NOT prevent reversing a broken edit,
         # while a project proven to belong to another checkout is refused.
-        scoped, scope_error = self._workspace_scope(project)
-        if scope_error is not None:
-            return {cs.DICT_KEY_ERROR: scope_error}
-        root = Path(self.project_root).resolve()
-        default_name = scoped or derive_project_name(root)
-        explicit_target = scoped if project is not None else None
-        if (
-            explicit_target is not None
-            and (
-                wrong_root := self._undo_target_belongs_elsewhere(root, explicit_target)
-            )
-            is not None
-        ):
-            return {cs.DICT_KEY_ERROR: wrong_root}
+        root, default_name, explicit_target, context_error = self._resolve_undo_context(
+            project
+        )
+        if context_error is not None:
+            return {cs.DICT_KEY_ERROR: context_error}
         undone = []
         restored: set[str] = set()
         restored_by_project: dict[str, set[str]] = {}

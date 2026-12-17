@@ -240,7 +240,7 @@ workflows:
 
 | Workflow | When | What it does |
 | --- | --- | --- |
-| `cflite_pr.yml` | every pull request | 600 seconds of fuzzing on every core, in a job per language (the harnesses, and the Rust targets below) capped at 45 minutes so it never holds a PR for long. It fuzzes only the targets the change can reach, judged by the latest coverage report, or all of them when there is no report |
+| `cflite_pr.yml` | every pull request | 600 seconds of fuzzing on every core, in a job per language (the harnesses, and the Rust targets below) capped at 45 minutes so it never holds a PR for long. It fuzzes only the targets the change can reach, judged by the latest coverage report, or all of them when there is no report. A target with no corpus yet, such as one the pull request adds, is first given an empty one: ClusterFuzzLite looks a corpus up by paging through the repository's artifacts, and for one that does not exist it pages on until the API's rate limit stops it |
 | `cflite_batch.yml` | nightly at 03:17 UTC, or by hand | one job per harness, each fuzzing on every core for 7200 seconds (`fuzz-seconds` on a manual run) and growing the corpus the PR job starts from, and one job giving the Rust targets an hour between them |
 | `cflite_cron.yml` | nightly at 06:17 UTC, or by hand | prunes each corpus to the inputs that still add coverage (a job per harness, one for the Rust targets), then replays the harnesses' pruned corpora under coverage.py and uploads the report as the `cifuzz-coverage-latest` artifact |
 | `cflite_build.yml` | every push to `main` | uploads the harnesses' fuzz build, so a crash a PR meets that already happens on `main` is not blamed on the PR |
@@ -249,7 +249,8 @@ A crash fails the job with the reproducing input attached as an artifact.
 The PR jobs and the harnesses' batch jobs also upload a SARIF report to code
 scanning, so crashes appear in the Security tab. The batch report is written
 even when nothing crashed, so an alert closes on the first night its crash
-is gone.
+is gone. A PR job whose fuzzing found nothing still passes when that upload
+fails, as it does when another workflow has used up the API's rate limit.
 
 There are five targets:
 
