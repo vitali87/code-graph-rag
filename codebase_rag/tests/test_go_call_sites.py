@@ -215,8 +215,19 @@ def test_every_project_function_a_changed_function_hands_on_counts() -> None:
             _SITE.replace("p.Apply(p.A)", "p.Apply(nil) // was p.A"),
             {("p/p.go", "A")},
         ),
-        (_SITE.replace("p.Apply(p.A)", "p.Apply(x.A)"), set()),
+        (_SITE.replace("p.Apply(p.A)", "p.Apply(x.A)"), {("p/p.go", "A")}),
         (_IMPORTS, {("p/p.go", "A")}),
+        # CodeRabbit on PR #3986: a name the function still writes but hands
+        # on to nothing no longer keeps its old callback.
+        (
+            _SITE.replace("return p.Apply(p.A)", "_ = p.A\n\treturn p.Apply(nil)"),
+            {("p/p.go", "A")},
+        ),
+        (
+            _SITE.replace("return p.Apply(p.A)", "_ = p.A\n\treturn 0"),
+            {("p/p.go", "A")},
+        ),
+        (_SITE.replace("return p.Apply(p.A)", "_ = 1\n\treturn p.Apply(p.A)"), set()),
     ],
     ids=[
         "gone",
@@ -226,6 +237,9 @@ def test_every_project_function_a_changed_function_hands_on_counts() -> None:
         "only_in_a_comment",
         "a_member_of_a_value",
         "the_function_deleted",
+        "still_named_but_handed_to_nothing",
+        "named_with_no_call",
+        "handed_on_as_before",
     ],
 )
 def test_a_function_of_another_file_a_changed_function_no_longer_names_is_dropped(

@@ -17,9 +17,11 @@ before: what the graph says it named cannot tell a callback from a name the
 call pass resolved past a local of the same name, and a callback hidden so
 would keep its old edge. About 1.5% of golang/tools' functions hand one
 on, so a body edit elsewhere brings in nothing. A function of
-another file a changed function named and no longer names brings in the
+another file a changed function named and no longer hands on brings in the
 receivers holding a flow edge into it (`dropped_values`): its callback may
-be gone.
+be gone. What it names but hands on to nothing counts as gone, as the graph
+cannot tell such a name from a callback either, and a receiver walked again
+for it loses no edge.
 
 A function is known by its package and name, as the call pass binds it: a
 bare name no scope around the call binds (`binds_locally`: a parameter or
@@ -46,7 +48,6 @@ from .go.utils import binds_locally
 from .utils import safe_decode_text
 
 _DECLARATIONS = frozenset({cs.TS_GO_FUNCTION_DECLARATION, cs.TS_GO_METHOD_DECLARATION})
-_NAMES = frozenset({cs.TS_GO_IDENTIFIER, cs.TS_GO_FIELD_IDENTIFIER})
 
 
 class HandedValue(NamedTuple):
@@ -61,20 +62,16 @@ class HandedValue(NamedTuple):
 
 class ChangedFunction(NamedTuple):
     # A top-level function or method of the edited file whose code moved: its
-    # name, the functions its calls hand on, and each name it writes with the
-    # packages it writes it through (None for a bare name, a member of a
-    # value or of a package outside the project, which the graph may have
-    # resolved to any function by that name).
+    # name, and the functions its calls hand on.
     name: str
     handed: tuple[HandedValue, ...]
-    written: Mapping[str, frozenset[str | None]]
 
-    def still_names(self, package: str, name: str) -> bool:
-        """Whether the function may still name `package`'s function `name`:
-        it writes the name other than as a member of another project
-        package."""
-        through = self.written.get(name, frozenset())
-        return None in through or package in through
+    def hands_on(self, package: str, name: str) -> bool:
+        """Whether one of the function's calls hands `package`'s function
+        `name` on."""
+        return any(
+            (value.package, value.name) == (package, name) for value in self.handed
+        )
 
 
 class GoFileEdit(NamedTuple):
@@ -105,7 +102,7 @@ def read_go_edit(
         if digest in old_hashes or not (name := safe_decode_text(name_node)):
             continue
         reader = _Reader(declaration, imports, own_package)
-        changed.append(ChangedFunction(name, reader.handed(), reader.written()))
+        changed.append(ChangedFunction(name, reader.handed()))
     return GoFileEdit(frozenset(hashes), tuple(changed))
 
 
@@ -134,8 +131,8 @@ def _imported_packages(
 
 
 class _Reader:
-    """One changed function's calls and names, each read in the scope it is
-    written in."""
+    """One changed function's calls, each read in the scope it is written
+    in."""
 
     __slots__ = ("_declaration", "_imports", "_own")
 
@@ -154,25 +151,6 @@ class _Reader:
         for call in _nodes(self._declaration, frozenset({cs.TS_GO_CALL_EXPRESSION})):
             found.extend(self._call_values(call))
         return tuple(found)
-
-    def written(self) -> dict[str, frozenset[str | None]]:
-        through: dict[str, set[str | None]] = {}
-        for node in _nodes(self._declaration, _NAMES):
-            if name := safe_decode_text(node):
-                through.setdefault(name, set()).add(self._written_through(node))
-        return {name: frozenset(packages) for name, packages in through.items()}
-
-    def _written_through(self, node: Node) -> str | None:
-        # The project package a member is written through (`p.A`), None for
-        # anything else.
-        parent = node.parent
-        if (
-            parent is None
-            or parent.type != cs.TS_GO_SELECTOR_EXPRESSION
-            or parent.child_by_field_name(cs.TS_GO_FIELD_FIELD) != node
-        ):
-            return None
-        return self._package(parent)
 
     def _call_values(self, call: Node) -> list[HandedValue]:
         callee = call.child_by_field_name(cs.FIELD_FUNCTION)
@@ -276,12 +254,14 @@ def dropped_values(
     key: str, edit: GoFileEdit, before: Iterable[GoFunctionBefore]
 ) -> set[tuple[str, str]]:
     """The functions of other files, as (path, name), that a function of the
-    file at `key` named as a value before its edit and no longer may: its
-    code moved, and the function by its name, if any is left, no longer
-    writes the name but as a member of another package. A receiver's edge
-    to such a callback may be gone. A function of the file's own needs no
-    rule: an edge into it is an edge into the re-parsed file, and the rules
-    for those bring its receiver in."""
+    file at `key` named as a value before its edit and no longer hands on:
+    its code moved, and no call of the function by its name, if any is
+    left, hands the function on (CodeRabbit on PR #3986). A receiver's edge
+    to such a callback may be gone. A name the function writes but hands on
+    to nothing counts too: the graph cannot tell it from a callback, and a
+    receiver walked again loses no edge. A function of the file's own needs
+    no rule: an edge into it is an edge into the re-parsed file, and the
+    rules for those bring its receiver in."""
     dropped: set[tuple[str, str]] = set()
     for function in before:
         if function.anchor_hash in edit.hashes:
@@ -291,6 +271,6 @@ def dropped_values(
             (path, name)
             for path, name in function.values
             if path != key
-            and not any(later.still_names(package_dir(path), name) for later in now)
+            and not any(later.hands_on(package_dir(path), name) for later in now)
         )
     return dropped

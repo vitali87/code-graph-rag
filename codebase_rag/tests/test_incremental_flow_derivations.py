@@ -20,7 +20,7 @@
 # | factory return, factory alias, factory chain | each factory's `return make()`, and the alias call | callers of a producer |
 # | returned invoker (`return run_callback`) | the getter's return | callers of an invoker: the getter holds a REFERENCES edge to it |
 # | closure call (`make()(cb)`, written in the caller's file) | the factories' returns | the factories a re-parsed file's closure calls name (`FlowCallees`) |
-# | a call site gaining, changing or losing a callback, directly, through a forwarder or a factory, or by its file's deletion | the edge starts at the receiver | the receivers a new or deleted file, or an edited one whose interface fingerprint moved, hands a function to now (found by name, by the slot it is handed at) or did (by its old edges); an edited Go file, which has no fingerprint, is read against what the graph kept of it (`go_call_sites`): the receiver of each function a function whose code moved hands on, and the receivers holding a flow edge into a function of another file one of those named and no longer names (`test_a_go_call_site_handing_on_another_function_resyncs_its_receiver`, `test_a_go_function_handing_on_another_callback_resyncs_its_receiver`); an edited C++ file has no rule, as nothing says its calls moved |
+# | a call site gaining, changing or losing a callback, directly, through a forwarder or a factory, or by its file's deletion | the edge starts at the receiver | the receivers a new or deleted file, or an edited one whose interface fingerprint moved, hands a function to now (found by name, by the slot it is handed at) or did (by its old edges); an edited Go file, which has no fingerprint, is read against what the graph kept of it (`go_call_sites`): the receiver of each function a function whose code moved hands on, and the receivers holding a flow edge into a function of another file one of those named and no longer hands on (`test_a_go_call_site_handing_on_another_function_resyncs_its_receiver`, `test_a_go_function_handing_on_another_callback_resyncs_its_receiver`); an edited C++ file has no rule, as nothing says its calls moved |
 # | a local handed on (`b = h; run(b)`) bound anew | the same | the receivers an edited file hands a local it assigns, even when its fingerprint held: the fingerprint keeps the argument's text only |
 # | decorator, `functools.partial`, higher-order builtin | none: the edge starts at the call site, from its own walk | dependents |
 # | attribute store (`Spec(handler=h)`, then `spec.handler()`) | the construction sites' bindings | the bindings are kept per site, so a re-walked or deleted site binds what it binds now; a field call re-parsed without its sites, and a site binding anew without the field call, have no rule (`test_a_field_call_and_its_sites_resync_apart`) |
@@ -729,6 +729,14 @@ GO_CALLBACK_EDITS = {
     "another_function": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(p.B)"),
     "no_function": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(nil)"),
     "a_second_call": _GO_APPLY_SITE.replace("Apply(p.A)", "Apply(p.A) + p.Apply(p.B)"),
+    # CodeRabbit on PR #3986: Main still writes `p.A`, but hands it on to
+    # nothing, so the old callback is gone all the same.
+    "no_function_but_still_named": _GO_APPLY_SITE.replace(
+        "return p.Apply(p.A)", "_ = p.A\n\treturn p.Apply(nil)"
+    ),
+    "named_with_no_call": _GO_APPLY_SITE.replace(
+        "return p.Apply(p.A)", "_ = p.A\n\treturn 0"
+    ),
 }
 GO_SAME_CALLBACK_EDITS = {
     "a_comment": _GO_APPLY_SITE + "\n// edited\n",
@@ -775,13 +783,13 @@ def test_a_go_call_site_handing_on_the_same_function_reparses_alone(
 
 # Each function of an edited Go file whose code moved brings in the
 # receivers of the functions it hands on, by the package and name the call
-# pass binds, and of those it named and no longer names (CodeRabbit on PR
+# pass binds, and of those it named and no longer hands on (CodeRabbit on PR
 # #3986): `b.Callback` is not `a.Callback`; Use's `p.B` counts however often
 # Keep names it; and the parameter `B` of a literal beside Scoped's call
 # does not hide the package's `B` from it. A function handed on through
 # another import alias is handed on all the same, so its receiver walks
-# again too; an edit moving only code that hands nothing on re-parses q's
-# package alone.
+# again too, as it does for a function naming one it hands on to nothing;
+# an edit leaving every handoff as it was re-parses q's package alone.
 _GO_SCOPE = (
     'package q\n\nimport (\n\t"example.com/m/a"\n\t"example.com/m/b"\n'
     '\t"example.com/m/p"\n)\n\n'
@@ -789,7 +797,8 @@ _GO_SCOPE = (
     "func Use() int {\n\treturn p.Apply(p.A)\n}\n\n"
     "func Keep() {\n\t_ = p.A\n\t_ = p.B\n\t_ = b.Callback\n}\n\n"
     "func Scoped() int {\n\t_ = A\n\t_ = func(B int) int { return 0 }\n"
-    "\treturn p.Apply(A)\n}\n"
+    "\treturn p.Apply(A)\n}\n\n"
+    "func Count() int {\n\treturn 0\n}\n"
 )
 _GO_FUNCTIONS = {
     **_GO_APPLY,
@@ -801,6 +810,12 @@ _GO_FUNCTIONS = {
 # An edited Go file re-parses with the other files of its package.
 _GO_PACKAGE_Q = {"q/q.go", "q/cb.go"}
 GO_FUNCTION_CALLBACK_EDITS = {
+    # Keep names p.A, which Use hands Apply, but hands it on to nothing:
+    # the graph cannot tell such a name from a callback, so Apply walks
+    # again, which loses it no edge.
+    "a_function_naming_callbacks_it_hands_to_nothing": _GO_SCOPE.replace(
+        "\t_ = b.Callback\n}", "\t_ = b.Callback\n\t_ = 1\n}"
+    ),
     "a_namesake_of_another_package": _GO_SCOPE.replace(
         "p.Apply(a.Callback)", "p.Apply(b.Callback)"
     ),
@@ -816,8 +831,9 @@ GO_FUNCTION_CALLBACK_EDITS = {
 }
 GO_FUNCTION_SAME_CALLBACK_EDITS = {
     "a_comment": _GO_SCOPE + "\n// edited\n",
+    # In a function naming no function of the project.
     "a_statement_handing_nothing": _GO_SCOPE.replace(
-        "\t_ = b.Callback\n}", "\t_ = b.Callback\n\t_ = 1\n}"
+        "func Count() int {\n", "func Count() int {\n\t_ = 1\n"
     ),
 }
 
