@@ -31,17 +31,20 @@ from codebase_rag.tests.test_incremental_deleted_dependents import (
     _materialise,
     _snapshot,
 )
+from codebase_rag.tests.test_ts_tsconfig_paths import _link
 from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _StatefulIngestor
 
 
 class _ConfigChange(NamedTuple):
     # Files that stay as they are, and the one config file that changes;
-    # None for a file that is not there on that side of the change.
+    # None for a file that is not there on that side of the change. `links`
+    # are made on both sides, each path naming its target.
     files: dict[str, str]
     path: str
     before: str | None
     after: str | None
+    links: tuple[tuple[str, str], ...] = ()
 
 
 def _json(value: dict[str, JsonValue]) -> str:
@@ -208,6 +211,7 @@ def _sync_and_index_fresh(
 ) -> _Synced:
     root = temp_repo / "proj"
     _materialise(root, _with(change, change.before))
+    _link(root, dict(change.links))
     store = _StatefulIngestor()
     held = _updater(store, root)
     held.run(force=True)
@@ -224,6 +228,7 @@ def _sync_and_index_fresh(
     clean_root = temp_repo / "clean" / "proj"
     clean_root.parent.mkdir()
     _materialise(clean_root, _with(change, change.after))
+    _link(clean_root, dict(change.links))
     clean = _StatefulIngestor()
     _updater(clean, clean_root).run(force=True)
     return _Synced(before, _snapshot(store), _snapshot(clean))
@@ -238,6 +243,50 @@ def test_a_sync_after_a_resolution_config_change_matches_a_fresh_index(
 ) -> None:
     before, synced, fresh = _sync_and_index_fresh(temp_repo, change, updater_kind, mode)
     # Each change must move an edge, or the comparison holds trivially.
+    assert before != fresh
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])
+
+
+def _shared_from(base_url: str) -> str:
+    return _json({"compilerOptions": {"baseUrl": base_url}})
+
+
+# Configs reached through links. One file, linked in as `x/tsconfig.json` and
+# `y/tsconfig.json`, extends `./base.json`, which names `x/base.json` from one
+# and `y/base.json` from the other.
+_LINKED_CHANGES = {
+    "base-of-a-config-linked-into-two-folders": _ConfigChange(
+        {
+            "templates/app.json": _json({"extends": "./base.json"}),
+            "x/base.json": _shared_from("src"),
+            "y/src/one/shared.ts": _helper(1),
+            "y/src/two/shared.ts": _helper(2),
+            "y/app.ts": _EXTENDED["src/app.ts"],
+        },
+        "y/base.json",
+        _shared_from("src/one"),
+        _shared_from("src/two"),
+        (
+            ("x/tsconfig.json", "../templates/app.json"),
+            ("y/tsconfig.json", "../templates/app.json"),
+        ),
+    ),
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+@pytest.mark.parametrize(
+    "change", list(_LINKED_CHANGES.values()), ids=list(_LINKED_CHANGES)
+)
+def test_a_sync_after_a_change_to_a_config_reached_through_a_link_matches_a_fresh_index(
+    temp_repo: Path, change: _ConfigChange, updater_kind: str, mode: str
+) -> None:
+    # A change to either base went unseen, so the importers it governs kept
+    # their old targets (#3983 review).
+    before, synced, fresh = _sync_and_index_fresh(temp_repo, change, updater_kind, mode)
     assert before != fresh
     assert synced == fresh, sorted(synced[1] ^ fresh[1])
 

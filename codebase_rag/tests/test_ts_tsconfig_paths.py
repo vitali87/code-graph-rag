@@ -246,10 +246,10 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
     for name in ("a", "b"):
         (tmp_path / name).symlink_to(".", target_is_directory=True)
     # Each config the search finds is read for its own rules, its `baseUrl`
-    # and its `customConditions`, which it declares itself, and the files its
-    # `extends` names, the two on disk, are read once each for their keys.
+    # and its `customConditions`, which it declares itself, and its chain,
+    # the two files on disk, is read once more for the keys a sync watches.
     found = len(_find_tsconfig_files(tmp_path))
-    limit = 3 * found + 2
+    limit = 5 * found
     reads: list[Path] = []
     load = ip._load_jsonc
 
@@ -267,3 +267,42 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
     assert dict(index.custom_conditions)[""] == frozenset()
     # The spellings the root config writes, which a sync compares edits with.
     assert {"a/base.json", "b/base.json"} <= index.extended_keys
+
+
+def _link(root: Path, links: dict[str, str]) -> None:
+    for rel, target in links.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_reached_from_two_folders_names_a_base_in_each(
+    tmp_path: Path,
+) -> None:
+    # `x/base.json` and `y/base.json` link to one file, whose own relative
+    # `extends` therefore names `x/common.json` from one and `y/common.json`
+    # from the other: the chain reads it once in each folder, and a change
+    # to either common file is a change to the rules (#3983 review).
+    _write_configs(
+        tmp_path,
+        {
+            "tsconfig.json": {"extends": ["./x/base.json", "./y/base.json"]},
+            "templates/base.json": {"extends": "./common.json"},
+            "x/common.json": {"compilerOptions": {"customConditions": ["x"]}},
+            "y/common.json": {"compilerOptions": {"baseUrl": "src"}},
+        },
+    )
+    _link(
+        tmp_path,
+        {
+            "x/base.json": "../templates/base.json",
+            "y/base.json": "../templates/base.json",
+        },
+    )
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert dict(index.base_urls)[""] == "y/src/"
+    assert dict(index.custom_conditions)[""] == {"x"}
+    assert {"x/common.json", "y/common.json"} <= index.extended_keys
