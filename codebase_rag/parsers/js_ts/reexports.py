@@ -382,13 +382,18 @@ class _ReexportWalk:
         # exports (`export * as math`) reaches a module, which is passed on
         # too; a name no export moved stays put even where it spells one.
         reached: set[str] = set()
-        walked = _UNCUT
+        # Gathered in place and frozen once: joining each source's walk into
+        # a new set copied the growing one per source, the square of their
+        # number for a barrel that stars a long chain (review on #4017).
+        cut = False
+        met: set[_Step] = set()
         for key, source in self._imports.get(barrel, {}).items():
             if not key.startswith(cs.IMPORTED_NAME_WILDCARD):
                 continue
             exported = f"{source}{cs.SEPARATOR_DOT}{name}"
             target, branch = self.follow(exported)
-            walked = walked.joined(branch)
+            cut = cut or branch.cut
+            met.update(branch.met)
             if (
                 target in self._registry
                 and not self._registry.is_module_private(target)
@@ -396,4 +401,5 @@ class _ReexportWalk:
                 target != exported and js_ts_module_qn(target, self._modules) == target
             ):
                 reached.add(target)
-        return (reached.pop() if len(reached) == 1 else None), walked
+        target = reached.pop() if len(reached) == 1 else None
+        return target, _Walked(cut=cut, met=frozenset(met))
