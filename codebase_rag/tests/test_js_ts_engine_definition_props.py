@@ -1125,6 +1125,48 @@ class TestThePreviewReadsBesidePass2:
         assert _nodes(preview_store) == _nodes(python_store)
         assert preview_store.edge_props == python_store.edge_props
 
+    def test_a_reingest_reads_the_files_it_re_parses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A retained updater keeps every file an earlier run parsed in
+        # `_parsed_files`; a one-file re-ingest hands the engine that file,
+        # not the repository again (#3989 review).
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "a.js": "export function a() {}\n",
+                "b.js": "export function b() {}\n",
+                "c.ts": "export const c = 1;\n",
+            },
+        )
+        monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
+        selection = ",".join(
+            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
+        )
+        updater, _store = _index(repo, tmp_path / "state", selection)
+        assert updater.js_ts_engine_files is not None
+        assert len(updater.js_ts_engine_files) == 3
+        read = js_ts_engine.js_ts_read
+        claimed: list[list[str]] = []
+
+        def spy(
+            repo_path: Path, claims: Sequence[JsTsClaim]
+        ) -> list[JsTsDefinitionFile | None]:
+            claimed.append(sorted(claim.path for claim in claims))
+            return read(repo_path, claims)
+
+        monkeypatch.setattr(js_ts_engine, "js_ts_read", spy)
+        (repo / "a.js").write_text(
+            "export function a() { return 1; }\n", encoding="utf-8"
+        )
+
+        updater.reingest([repo / "a.js"])
+
+        assert claimed == [["a.js"]]
+        files = updater.js_ts_engine_files
+        assert files is not None
+        assert [file.path for file in files if file is not None] == ["a.js"]
+
     def test_a_run_without_it_reads_nothing(
         self, tmp_path: Path, no_engine_preview: None
     ) -> None:
