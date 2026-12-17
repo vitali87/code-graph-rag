@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
 
+use super::ancestry::Ancestry;
 use super::extract::{
     arrow_binding_name, kind_in, object_member_marks, qualified, register_function, span, File,
     Kind, Location,
@@ -290,11 +291,15 @@ fn register<'t>(
 
 /// `_js_nameless_binding_name`: the binding, key or assignment target a
 /// function with no `name` is the value of.
-fn nameless_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
-    if let Some(name) = arrow_binding_name(node, source) {
+fn nameless_binding_name<'t>(
+    node: Node<'t>,
+    source: &[u8],
+    ancestry: &Ancestry<'t>,
+) -> Option<String> {
+    if let Some(name) = arrow_binding_name(node, source, ancestry) {
         return Some(name);
     }
-    let parent = node.parent()?;
+    let parent = ancestry.parent(node)?;
     let binding = match parent.kind() {
         sx::PAIR => parent.child_by_field_name(sx::FIELD_KEY),
         sx::ASSIGNMENT_EXPRESSION => parent.child_by_field_name(sx::FIELD_LEFT),
@@ -308,13 +313,13 @@ fn nameless_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 }
 
 /// `_js_extract_ancestor_name`.
-fn ancestor_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn ancestor_name<'t>(node: Node<'t>, source: &[u8], ancestry: &Ancestry<'t>) -> Option<String> {
     if !kind_in(node, &FUNCTION_TYPES) && !kind_in(node, &CLASS_TYPES) {
         return None;
     }
     match node.child_by_field_name(sx::FIELD_NAME) {
         Some(name) if !name.byte_range().is_empty() => Some(text(name, source)),
-        _ => nameless_binding_name(node, source),
+        _ => nameless_binding_name(node, source, ancestry),
     }
 }
 
@@ -327,24 +332,26 @@ fn ancestor_qn<'t>(
     file: &File<'_, 't>,
     name: &str,
 ) -> String {
-    let source = file.reader.source;
+    let (source, ancestry) = (file.reader.source, &file.reader.ancestry);
     let mut parts = Vec::new();
     let mut current = start;
     while let Some(here) = current.filter(|here| here.kind() != sx::PROGRAM) {
         if !kind_in(here, skips) {
-            if let Some(part) = ancestor_name(here, source).filter(|part| !part.is_empty()) {
+            if let Some(part) =
+                ancestor_name(here, source, ancestry).filter(|part| !part.is_empty())
+            {
                 parts.push(part);
             }
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     parts.reverse();
     qualified(file.module_qn, &parts, name)
 }
 
 /// `is_class_method`: a class body comes before the module on the way up.
-fn is_class_method(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn is_class_method<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if here.kind() == sx::CLASS_BODY {
             return true;
@@ -352,15 +359,15 @@ fn is_class_method(node: Node<'_>) -> bool {
         if kind_in(here, &MODULE_SCOPES) {
             return false;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
 
 /// `is_inside_method_with_object_literals`: an object, then a method, before
 /// a class body.
-fn is_inside_method_with_object_literals(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn is_inside_method_with_object_literals<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     let mut found_object = false;
     while let Some(here) = current {
         match here.kind() {
@@ -369,14 +376,14 @@ fn is_inside_method_with_object_literals(node: Node<'_>) -> bool {
             sx::CLASS_BODY => break,
             _ => {}
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
 
 /// `is_export_inside_function`.
-fn is_export_inside_function(node: Node<'_>) -> bool {
-    let mut current = node.parent();
+fn is_export_inside_function<'t>(node: Node<'t>, ancestry: &Ancestry<'t>) -> bool {
+    let mut current = ancestry.parent(node);
     while let Some(here) = current {
         if kind_in(here, &EXPORT_SCOPES) {
             return true;
@@ -384,7 +391,7 @@ fn is_export_inside_function(node: Node<'_>) -> bool {
         if kind_in(here, &MODULE_SCOPES) {
             return false;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     false
 }
@@ -427,8 +434,10 @@ fn points(node: Node<'_>) -> (usize, usize, usize, usize) {
 /// `_process_single_object_method`.
 fn object_method<'t>(file: &mut File<'_, 't>, name: Node<'t>, function: Node<'t>) {
     let method_name = text_of(name, file);
+    let ancestry = &file.reader.ancestry;
     if method_name.is_empty()
-        || (is_class_method(function) && !is_inside_method_with_object_literals(function))
+        || (is_class_method(function, ancestry)
+            && !is_inside_method_with_object_literals(function, ancestry))
     {
         return;
     }
@@ -454,18 +463,19 @@ fn object_method<'t>(file: &mut File<'_, 't>, name: Node<'t>, function: Node<'t>
 /// taken.
 fn export_function<'t>(file: &mut File<'_, 't>, function: Node<'t>, name: &str) {
     let natural = format!("{}{DOT}{name}", file.module_qn);
+    let ancestry = &file.reader.ancestry;
     if claimed_for(file, function, &natural)
-        || is_export_inside_function(function)
+        || is_export_inside_function(function, ancestry)
         || file.names.contains(&natural)
     {
         return;
     }
-    let mut current = function.parent();
+    let mut current = ancestry.parent(function);
     while let Some(here) = current {
         if here.kind() == sx::INTERNAL_MODULE || here.kind() == sx::MODULE {
             return;
         }
-        current = here.parent();
+        current = ancestry.parent(here);
     }
     register(file, function, name, &natural, false, Mark::Exported);
 }
@@ -524,7 +534,7 @@ fn direct_module_exports<'t>(file: &mut File<'_, 't>) -> Vec<(Node<'t>, bool)> {
     {
         if text_of(*module, file) != MODULE
             || text_of(*exports, file) != EXPORTS
-            || is_export_inside_function(*function)
+            || is_export_inside_function(*function, &file.reader.ancestry)
         {
             continue;
         }
@@ -627,9 +637,9 @@ fn member_function<'t>(file: &mut File<'_, 't>, member: Node<'t>, function: Node
         .next()
         .unwrap_or_default()
         .to_owned();
-    let mut start = member.parent();
+    let mut start = file.reader.ancestry.parent(member);
     if let Some(assignment) = start.filter(|node| node.kind() == sx::ASSIGNMENT_EXPRESSION) {
-        start = assignment.parent();
+        start = file.reader.ancestry.parent(assignment);
     }
     let natural = ancestor_qn(start, &ASSIGNMENT_SKIPS, file, &name);
     assigned_function(file, function, &name, &natural, Mark::None);

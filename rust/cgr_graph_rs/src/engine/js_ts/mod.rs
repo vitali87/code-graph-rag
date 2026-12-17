@@ -40,6 +40,7 @@
 //! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
 //! than moved: step 3 moves the shared parts out of Go's engine.
 
+pub mod ancestry;
 pub mod bases;
 pub mod commonjs;
 pub mod docs;
