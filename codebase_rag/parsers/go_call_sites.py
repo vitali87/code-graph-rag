@@ -25,18 +25,19 @@ for it loses no edge.
 
 A function is known by its package and name, as the call pass binds it: a
 bare name no scope around the call binds (`binds_locally`: a parameter or
-local holds no function of the project) is its own package's, and a member
-of a project package the file imports is that package's, whatever the file
-calls the import. Not a member of any other value, as a field reads as a
-method value does and field names are method names everywhere (`x.Name`).
-Nor any argument of a call into a package outside the project: the closure
-finds a receiver by its name alone, and the project's own `Errorf` forwards
-its arguments on to every logger it has, where `fmt.Errorf` invokes none.
+local holds no function of the project) is its own package's, or that of a
+project package the file imports with a dot; a member of a project package
+the file imports is that package's, whatever the file calls the import. Not
+a member of any other value, as a field reads as a method value does and
+field names are method names everywhere (`x.Name`). Nor any argument of a
+call into a package outside the project: the closure finds a receiver by
+its name alone, and the project's own `Errorf` forwards its arguments on to
+every logger it has, where `fmt.Errorf` invokes none.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -62,7 +63,8 @@ class HandedValue(NamedTuple):
 
 class ChangedFunction(NamedTuple):
     # A top-level function or method of the edited file whose code moved: its
-    # name, and the functions its calls hand on.
+    # name, and the functions its calls hand on (a bare name once for each
+    # package it may bind in).
     name: str
     handed: tuple[HandedValue, ...]
 
@@ -91,7 +93,7 @@ def read_go_edit(
     hashes before the edit. `own_package` is the dotted directory of the
     file's package, and `package_of` gives that of an import path, or None
     for a package outside the project."""
-    imports = _imported_packages(root, package_of)
+    imports = _Imports(root, package_of)
     hashes: set[str] = set()
     changed: list[ChangedFunction] = []
     for declaration in root.named_children:
@@ -106,28 +108,36 @@ def read_go_edit(
     return GoFileEdit(frozenset(hashes), tuple(changed))
 
 
-def _imported_packages(
-    root: Node, package_of: Callable[[str], str | None]
-) -> dict[str, str | None]:
+class _Imports:
     """Each name the file imports a package by, with the package's dotted
-    directory, None for one outside the project."""
-    packages: dict[str, str | None] = {}
-    for spec in _nodes(root, frozenset({cs.TS_IMPORT_SPEC})):
-        path_node = spec.child_by_field_name(cs.TS_GO_FIELD_PATH)
-        if path_node is None or not (
-            path := (safe_decode_text(path_node) or "").strip(cs.GO_IMPORT_QUOTES)
-        ):
-            continue
-        alias = spec.child_by_field_name(cs.FIELD_NAME)
-        # As the import pass names it (`_parse_go_import_spec`).
-        name = (
-            safe_decode_text(alias)
-            if alias is not None
-            else path.rpartition(cs.SEPARATOR_SLASH)[2]
-        )
-        if name:
-            packages[name] = package_of(path)
-    return packages
+    directory, None for one outside the project; and the project packages it
+    imports with a dot, whose names it writes bare."""
+
+    __slots__ = ("dotted", "named")
+
+    def __init__(self, root: Node, package_of: Callable[[str], str | None]) -> None:
+        self.named: dict[str, str | None] = {}
+        dotted: list[str] = []
+        for spec in _nodes(root, frozenset({cs.TS_IMPORT_SPEC})):
+            path_node = spec.child_by_field_name(cs.TS_GO_FIELD_PATH)
+            if path_node is None or not (
+                path := (safe_decode_text(path_node) or "").strip(cs.GO_IMPORT_QUOTES)
+            ):
+                continue
+            alias = spec.child_by_field_name(cs.FIELD_NAME)
+            if alias is not None and alias.type == cs.TS_GO_DOT:
+                if (package := package_of(path)) is not None:
+                    dotted.append(package)
+                continue
+            # As the import pass names it (`_parse_go_import_spec`).
+            name = (
+                safe_decode_text(alias)
+                if alias is not None
+                else path.rpartition(cs.SEPARATOR_SLASH)[2]
+            )
+            if name:
+                self.named[name] = package_of(path)
+        self.dotted = tuple(dict.fromkeys(dotted))
 
 
 class _Reader:
@@ -136,12 +146,7 @@ class _Reader:
 
     __slots__ = ("_declaration", "_imports", "_own")
 
-    def __init__(
-        self,
-        declaration: Node,
-        imports: Mapping[str, str | None],
-        own_package: str,
-    ) -> None:
+    def __init__(self, declaration: Node, imports: _Imports, own_package: str) -> None:
         self._declaration = declaration
         self._imports = imports
         self._own = own_package
@@ -159,24 +164,28 @@ class _Reader:
             return []
         if not (callee_name := _member_name(callee)):
             return []
-        found: list[HandedValue] = []
         # Counted as the call pass counts them (`callable_flow_scope._arguments`):
         # among the argument list's named children, a comment included.
-        for position, argument in enumerate(arguments.named_children):
-            if (value := self._value(argument)) is not None:
-                found.append(HandedValue(callee_name, position, *value))
-        return found
+        return [
+            HandedValue(callee_name, position, package, name)
+            for position, argument in enumerate(arguments.named_children)
+            for package, name in self._values(argument)
+        ]
 
-    def _value(self, argument: Node) -> tuple[str, str] | None:
-        """The package and name of the project function `argument` names."""
+    def _values(self, argument: Node) -> list[tuple[str, str]]:
+        """The package and name of each project function `argument` may
+        name: a bare name its own package's, or a dot import's, as only the
+        project's definitions say."""
         if argument.type == cs.TS_GO_IDENTIFIER:
             name = safe_decode_text(argument)
             if name and not binds_locally(argument, name):
-                return self._own, name
-            return None
+                return [
+                    (package, name) for package in (self._own, *self._imports.dotted)
+                ]
+            return []
         package = self._package(argument)
         member = _member_name(argument)
-        return (package, member) if package is not None and member else None
+        return [(package, member)] if package is not None and member else []
 
     def _package(self, selector: Node) -> str | None:
         """The project package a member is read from (`pkg.Name`)."""
@@ -189,7 +198,7 @@ class _Reader:
             return None
         if binds_locally(operand, alias):
             return None
-        return self._imports.get(alias)
+        return self._imports.named.get(alias)
 
     def _outside(self, callee: Node) -> bool:
         # A call into a package outside the project (`fmt.Errorf`).
@@ -197,10 +206,11 @@ class _Reader:
             return False
         operand = callee.child_by_field_name(cs.FIELD_OPERAND)
         alias = safe_decode_text(operand) if operand is not None else None
+        named = self._imports.named
         return (
             alias is not None
-            and alias in self._imports
-            and self._imports[alias] is None
+            and alias in named
+            and named[alias] is None
             and not binds_locally(callee, alias)
         )
 

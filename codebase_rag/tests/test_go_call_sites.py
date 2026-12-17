@@ -269,6 +269,41 @@ def test_an_unchanged_function_and_the_files_own_functions_drop_nothing() -> Non
     assert dropped_values("q/q.go", _edit(_SITE, after), before) == set()
 
 
+_DOT_IMPORTS = (
+    'package q\n\nimport (\n\t. "example.com/m/h"\n\t"example.com/m/p"\n)\n\n'
+)
+_DOT_SITE = _DOT_IMPORTS + "func Main() int {\n\treturn p.Apply(nil)\n}\n"
+
+
+def test_a_bare_name_may_be_a_dot_imported_packages() -> None:
+    # CodeRabbit on PR #3986: `B` binds in q, or in h, which q imports with
+    # a dot; the project's definitions say which, as they do for the call
+    # pass, and a local of the name binds neither.
+    after = _DOT_SITE.replace("p.Apply(nil)", "p.Apply(B)")
+    shadowed = _DOT_IMPORTS + "func Main(B func() int) int {\n\treturn p.Apply(B)\n}\n"
+
+    assert _handed(_DOT_SITE, after) == [
+        HandedValue("Apply", 0, "q", "B"),
+        HandedValue("Apply", 0, "h", "B"),
+    ]
+    assert handed_functions(_edit(_DOT_SITE, after), {("h", "B")}) == [
+        HandedValue("Apply", 0, "h", "B")
+    ]
+    assert _handed(_DOT_SITE, shadowed) == []
+
+
+def test_a_dot_imported_callback_handed_on_as_before_is_kept() -> None:
+    site = _DOT_SITE.replace("p.Apply(nil)", "p.Apply(B)")
+    before = [
+        GoFunctionBefore(
+            "Main", next(iter(_hashes(site))), frozenset({("h/h.go", "B")})
+        )
+    ]
+    after = site.replace("return p.Apply(B)", "_ = 1\n\treturn p.Apply(B)")
+
+    assert dropped_values("q/q.go", _edit(site, after), before) == set()
+
+
 @pytest.mark.parametrize(
     ("path", "package"),
     [

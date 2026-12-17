@@ -877,6 +877,49 @@ def test_a_go_function_handing_on_the_same_callback_reparses_alone(
     assert got == _GO_PACKAGE_Q, sorted(got)
 
 
+# CodeRabbit on PR #3986: q imports h with a dot, so its bare `B` is h's, and
+# handing it on brings in the receiver as `p.B` would. Handing it on as
+# before, as a comment leaves it, re-parses q alone.
+_GO_DOT = {
+    "go.mod": _GO_WRAP["go.mod"],
+    "p/p.go": _GO_APPLY["p/p.go"],
+    "h/h.go": "package h\n\nfunc B() int { return 3 }\n",
+    "q/q.go": (
+        'package q\n\nimport (\n\t. "example.com/m/h"\n\t"example.com/m/p"\n)\n\n'
+        "func Main() int {\n\treturn p.Apply(nil)\n}\n"
+    ),
+}
+_GO_DOT_HANDED = _GO_DOT["q/q.go"].replace("p.Apply(nil)", "p.Apply(B)")
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_a_go_dot_imported_callback_handed_on_resyncs_its_receiver(
+    temp_repo: Path, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    _materialise(root, _GO_DOT)
+
+    got = _late_flow_sync(root, {"q/q.go": _GO_DOT_HANDED}, mode)
+
+    assert got == {"p/p.go", "q/q.go"}, sorted(got)
+    assert ("proj.p.p.Apply", "proj.h.h.B") in _flow_edges(root)
+
+
+@pytest.mark.usefixtures("treesitter_go")
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_a_go_dot_imported_callback_handed_on_as_before_reparses_alone(
+    temp_repo: Path, mode: str
+) -> None:
+    root = temp_repo / PROJECT
+    _materialise(root, {**_GO_DOT, "q/q.go": _GO_DOT_HANDED})
+    assert ("proj.p.p.Apply", "proj.h.h.B") in _flow_edges(root)
+
+    got = _late_flow_sync(root, {"q/q.go": _GO_DOT_HANDED + "\n// edited\n"}, mode)
+
+    assert got == {"q/q.go"}, sorted(got)
+
+
 # Two functions sharing the simple name `run` invoke position 0 under
 # different parameter names (`cb` vs `fn`): both keyword names must be kept so
 # `wrap` forwarding via `run(fn=cb)` brings in `entry.py`.
