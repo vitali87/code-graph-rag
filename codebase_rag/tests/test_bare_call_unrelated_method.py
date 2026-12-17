@@ -126,6 +126,18 @@ FILES = {
         "class FD : public FB {\n public:\n"
         "  void (*dispatch)();\n  void run() { dispatch(); }\n};\n"
     ),
+    "c/pointers.cpp": (
+        "class PB { public: static void dispatch() {} };\n"
+        "void cb() {}\nusing Fn = void (*)();\n"
+        "using Factory = Fn& (*)();\nFactory factory(Fn);\n"
+        "class PD : public PB {\n public:\n"
+        "  void raw() { void (*dispatch)() = cb; dispatch(); }\n"
+        "  void assigned() { void (*dispatch)(); dispatch = cb; dispatch(); }\n"
+        "  void multi() { Fn dispatch = cb, other = (dispatch(), cb); }\n"
+        "  void earlier() { Fn other = (dispatch(), cb), dispatch = cb; }\n"
+        "  void closed() { { void (*dispatch)() = cb; } dispatch(); }\n"
+        "  void ordinary() { factory(*dispatch)() = cb; dispatch(); }\n};\n"
+    ),
     "c/hide.cpp": (
         '#include "hide.h"\nvoid HD::run(void (*dispatch)()) { dispatch(); }\n'
     ),
@@ -313,3 +325,19 @@ def test_cpp_base_ctor_local_class_and_member_initializers(
     }
     assert "c.init.Seq.Start" in _callees(graph, "c.init")
     assert "c.dflt.Dflt.Begin" in _callees(graph, "c.dflt")
+
+
+@pytest.mark.parametrize("caller", ["raw", "assigned", "multi"])
+def test_cpp_pointer_hides_inherited_method_from_its_declarator(
+    graph: RecordedGraph, caller: str
+) -> None:
+    assert "c.pointers.PB.dispatch" not in _callees(graph, f"c.pointers.PD.{caller}")
+
+
+@pytest.mark.parametrize("caller", ["earlier", "closed", "ordinary"])
+def test_cpp_pointer_does_not_hide_method_outside_its_scope(
+    graph: RecordedGraph, caller: str
+) -> None:
+    assert (
+        _callees(graph, f"c.pointers.PD.{caller}")["c.pointers.PB.dispatch"] == "exact"
+    )
