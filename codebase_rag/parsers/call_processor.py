@@ -10921,6 +10921,52 @@ class CallProcessor:
                 ctx, callee[1], ctor_rel=cs.RelationshipType.REFERENCES
             )
 
+    def _js_method_variants(
+        self, ctx: _CallScanContext, call_node: Node, targets: list[str]
+    ) -> list[str]:
+        # Static and instance methods can share even a source line (#3682).
+        # Their registered modifiers separate the two sets without relying
+        # on which declaration took the unmarked name.
+        registry = self._resolver.function_registry
+        if len({registry.is_static(t) for t in targets}) < 2:
+            return targets
+        member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+        if member is None or member.type != cs.TS_MEMBER_EXPRESSION:
+            return targets
+        _, static = self._js_ts_owned_arg_static_side(
+            member, ctx.module_qn, ctx.local_var_types
+        )
+        if static is None:
+            receiver, _ = _peel_ts_getter_receiver(
+                member.child_by_field_name(cs.FIELD_OBJECT)
+            )
+            if _ts_cast_target(member) is not None or (
+                receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
+            ):
+                static = False
+            elif receiver is not None and receiver.type == cs.TS_CALL_EXPRESSION:
+                # The chain resolver knows if the previous call returned
+                # the class itself or an instance.
+                static = registry.is_static(targets[0])
+            elif receiver is not None and receiver.type == cs.TS_MEMBER_EXPRESSION:
+                name = safe_decode_text(receiver) or ""
+                root, _, path = name.partition(cs.SEPARATOR_DOT)
+                imports = self._resolver.import_processor.import_mapping.get(
+                    ctx.module_qn, {}
+                )
+                if (
+                    root not in imports
+                    or registry.get(f"{imports[root]}{cs.SEPARATOR_DOT}{path}")
+                    != NodeType.CLASS
+                ):
+                    return targets
+                static = True
+            elif receiver is not None and receiver.type == cs.TS_SUPER:
+                static = self._js_ts_is_static_context(member)
+            else:
+                return targets
+        return [t for t in targets if registry.is_static(t) == static]
+
     def _emit_resolved_callee_targets(
         self,
         ctx: _CallScanContext,
@@ -10946,6 +10992,8 @@ class CallProcessor:
             ],
             ctx.caller_qn,
         )
+        if ctx.is_js_ts and len(targets) > 1:
+            targets = self._js_method_variants(ctx, call_node, targets)
         if ctx.language in _C_FAMILY_LANGUAGES:
             targets = self._resolver.linkable_variants(
                 callee_qn, targets, ctx.module_qn

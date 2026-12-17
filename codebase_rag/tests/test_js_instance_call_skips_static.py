@@ -38,3 +38,73 @@ def test_instance_call_skips_static_and_respects_fields_and_class_calls(
     assert _calls(mock_ingestor, ".onclass") == {"m.Child.run": {"exact"}}
     assert "m.Base.run" not in _calls(mock_ingestor, ".own")
     assert not {"m.Below.run", "m.Base.run"} & set(_calls(mock_ingestor, ".shadowed"))
+
+
+@pytest.mark.parametrize("filename", ["twins.js", "twins.ts"])
+def test_calls_only_reach_the_method_on_their_side(
+    filename: str, temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Own { static run() {} run() {} }
+class Reverse { run() {} static run() {} }
+class Child extends Own { static run() {} }
+function instance() { const o = new Own(); return o.run(); }
+function onClass() { return Own.run(); }
+function other() { const r = new Reverse(); return r.run(); }
+function otherClass() { return Reverse.run(); }
+function child() { const c = new Child(); return c.run(); }
+function constructed() { return new Own().run(); }
+"""
+    _index(temp_repo, mock_ingestor, {filename: source})
+
+    assert _calls(mock_ingestor, ".instance") == {"twins.Own.run@1": {"exact"}}
+    assert _calls(mock_ingestor, ".onClass") == {"twins.Own.run": {"exact"}}
+    assert _calls(mock_ingestor, ".other") == {"twins.Reverse.run": {"exact"}}
+    assert _calls(mock_ingestor, ".otherClass") == {"twins.Reverse.run@2": {"exact"}}
+    assert _calls(mock_ingestor, ".child") == {"twins.Own.run@1": {"exact"}}
+    assert _calls(mock_ingestor, ".constructed") == {"twins.Own.run@1": {"exact"}}
+
+
+def test_import_alias_and_cast_choose_opposite_method_variants(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "lib.ts": "export class Box {\n  work() {}\n  static work() {}\n}\n",
+            "use.ts": (
+                "import { Box as B } from './lib';\n"
+                "import * as ns from './lib';\n"
+                "function qualified() { return ns.Box.work(); }\n"
+                "function cast(x: unknown) { return (x as B).work(); }\n"
+                "function staticCall() { return B.work(); }\n"
+            ),
+        },
+    )
+    assert _calls(mock_ingestor, ".cast") == {"lib.Box.work": {"exact"}}
+    assert _calls(mock_ingestor, ".staticCall") == {"lib.Box.work@3": {"exact"}}
+    assert _calls(mock_ingestor, ".qualified") == {"lib.Box.work@3": {"exact"}}
+
+
+def test_chained_receiver_preserves_class_or_instance(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Box { static run() {} run() {}
+  static make() { return new Box(); }
+  static self() { return this; }
+}
+function fromClass() { return Box.self().run(); }
+function fromInstance() { return Box.make().run(); }
+"""
+    _index(temp_repo, mock_ingestor, {"box.ts": source})
+
+    assert _calls(mock_ingestor, ".fromClass") == {
+        "box.Box.self": {"exact"},
+        "box.Box.run": {"exact"},
+    }
+    assert _calls(mock_ingestor, ".fromInstance") == {
+        "box.Box.make": {"exact"},
+        "box.Box.run@1": {"exact"},
+    }
