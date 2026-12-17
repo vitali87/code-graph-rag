@@ -379,8 +379,9 @@ class TestTheIngestorCallsArePythonsWithTheMembersOn:
     ) -> None:
         files = _corpus(iter(written_snippets()), "s")
 
-        # The corpus must not shrink unnoticed.
-        assert _assert_calls_are_pythons(files, tmp_path, written) > 35000
+        # The corpus must not shrink unnoticed. #3958's consolidation of the
+        # suite left 31,778 calls; the floor sits some 13% under them.
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 27500
 
     def test_on_generated_files(
         self, tmp_path: Path, members_on: None, written: Written
