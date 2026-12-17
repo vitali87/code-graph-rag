@@ -311,12 +311,14 @@ class _CoveredStore(_StatefulIngestor):
 
 class _ClassRecord(NamedTuple):
     """What the class pass read of one class's parents: its label, whether
-    they append to a twin's, and each parent's name and site."""
+    they append to a twin's, each parent's name and site, and each parent
+    class's name as written, as its resolver was handed it."""
 
     label: str
     append: bool
     extends: list[tuple[str, tuple[int, int, int, int] | None]]
     implements: list[tuple[str, tuple[int, int, int, int] | None]]
+    extends_written: list[str]
 
 
 type _Sited = list[tuple[str, tuple[int, int, int, int] | None]]
@@ -329,10 +331,30 @@ class _ParentRecorder:
     def __init__(self) -> None:
         self.classes: dict[str, list[_ClassRecord]] = {}
         self._read: dict[str, _Sited] = {}
+        self._heard: list[str] = []
+        self._written: dict[str, list[str]] = {}
+
+    def hearing(
+        self,
+        original: Callable[[str, str, ImportProcessor, Callable[[str, str], str]], str],
+    ) -> Callable[[str, str, ImportProcessor, Callable[[str, str], str]], str]:
+        """`resolve_js_ts_parent_class`, noting each name it is handed."""
+
+        def run(
+            parent_name: str,
+            module_qn: str,
+            import_processor: ImportProcessor,
+            resolve_to_qn: Callable[[str, str], str],
+        ) -> str:
+            self._heard.append(parent_name)
+            return original(parent_name, module_qn, import_processor, resolve_to_qn)
+
+        return run
 
     def keep(self, kind: str) -> Callable[[_Sited], None]:
         def keeping(found: _Sited) -> None:
             self._read[kind] = found
+            self._written[kind], self._heard = self._heard, []
 
         return keeping
 
@@ -347,6 +369,7 @@ class _ParentRecorder:
             registry = bound["function_registry"]
             append = registry.type_kind(class_qn) != registry.get(class_qn)
             self._read = {}
+            self._heard, self._written = [], {}
             original(*args, **kwargs)
             if bound["language"] in cs.JS_TS_LANGUAGES:
                 self.classes.setdefault(class_qn, []).append(
@@ -355,6 +378,7 @@ class _ParentRecorder:
                         append,
                         self._read.get(_EXTENDS, []),
                         self._read.get(_IMPLEMENTS, []),
+                        self._written.get(_EXTENDS, []),
                     )
                 )
 
@@ -370,6 +394,11 @@ class _ParentRecorder:
                 name,
                 _keeping(getattr(parent_extraction, name), self.keep(kind)),
             )
+        patch.setattr(
+            parent_extraction,
+            "resolve_js_ts_parent_class",
+            self.hearing(parent_extraction.resolve_js_ts_parent_class),
+        )
         patch.setattr(
             relationships,
             "create_class_relationships",
@@ -707,22 +736,38 @@ def _python_parents(found: _ClassRecord) -> _Parents:
 
 
 def _resolved(
-    parents: Sequence[JsTsParentRef], bound: Mapping[str, str], theirs: _Sited
+    parents: Sequence[JsTsParentRef],
+    bound: Mapping[str, str],
+    theirs: _Sited,
+    written: Sequence[str] = (),
 ) -> _Resolved:
     """The engine's parents with what the imports bind them to, and, for
     one they do not bind (`bound`, the module's import map), the name
     Python resolved, which only the fold can check. One they bind carries
-    its target itself, so a read that lost it differs."""
+    its target itself, so a read that lost it differs. So does an unbound
+    one the engine spells otherwise than Python's resolver was handed it
+    (`written`, as the class pass met them): `React` read for
+    `React.Component` would resolve as Python's does only by chance (#3990
+    review)."""
     names: list[str | None] = [qn for qn, _site in theirs] + [None] * len(parents)
+    spelled: list[str | None] = [*written] + [None] * len(parents)
     return [
         (
-            name
+            _unbound(parent, name, spelling)
             if parent.imported is None and parent.written not in bound
             else parent.imported,
             parent.site,
         )
-        for parent, name in zip(parents, names)
+        for parent, name, spelling in zip(parents, names, spelled)
     ]
+
+
+def _unbound(
+    parent: JsTsParentRef, name: str | None, spelling: str | None
+) -> str | None:
+    if spelling is None or parent.written == spelling:
+        return name
+    return f"{parent.written!r}, which Python read as {spelling!r}"
 
 
 def _engine_parents(
@@ -731,7 +776,12 @@ def _engine_parents(
     return (
         found.label,
         found.append,
-        _resolved(found.extends, bound, python.extends if python else []),
+        _resolved(
+            found.extends,
+            bound,
+            python.extends if python else [],
+            python.extends_written if python else [],
+        ),
         _resolved(found.implements, bound, python.implements if python else []),
     )
 
@@ -829,6 +879,35 @@ class TestTheEnginesDefinitionsArePythons:
         assert _resolved(lost, bound, python.extends) != python.extends
         assert _resolved(lost, {}, python.extends) == python.extends
         assert _assert_same(read) > 2
+
+    def test_an_unbound_parent_carries_its_written_spelling(
+        self, tmp_path: Path
+    ) -> None:
+        # No import binds `React`, so the comparison takes Python's resolved
+        # name; the engine's spelling must still be the one Python's resolver
+        # was handed, or `React` read for `React.Component` would pass
+        # (#3990 review).
+        repo = _repo(
+            tmp_path / "repo", {"w.ts": "class Widget extends React.Component {}\n"}
+        )
+        widget = f"{_PROJECT}.w.Widget"
+
+        read = Read(repo, tmp_path)
+
+        python = read.class_parents[widget][0]
+        engine = next(
+            parents
+            for _module_qn, file in read.modules()
+            for parents in file.classes
+            if parents.qualified_name == widget
+        )
+        assert python.extends_written == ["React.Component"]
+        assert [parent.written for parent in engine.extends] == ["React.Component"]
+        right = _resolved(engine.extends, {}, python.extends, python.extends_written)
+        short = [parent._replace(written="React") for parent in engine.extends]
+        wrong = _resolved(short, {}, python.extends, python.extends_written)
+        assert right == python.extends
+        assert wrong != python.extends
 
     def test_on_every_js_ts_source_the_tests_write(self, tmp_path: Path) -> None:
         snippets = written_snippets()
