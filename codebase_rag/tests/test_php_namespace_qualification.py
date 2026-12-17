@@ -388,3 +388,64 @@ function helper(): int { return 1; }
         "import target naming that namespace cannot be matched to this module "
         f"(issue #1185). map={processor.php_module_namespaces}"
     )
+
+
+@pytest.mark.parametrize(
+    ("imports", "parent", "contract"),
+    [
+        (r"use App\Base; use App\Api;", "Base", "Api"),
+        (r"use app\BASE as P; use app\API as I;", "P", "I"),
+        (r"use App\{Base as P, Api as I};", "P", "I"),
+        ("", r"\App\Base", r"\App\Api"),
+    ],
+)
+def test_php_base_and_interface_follow_declared_namespace(
+    temp_repo: Path, mock_ingestor: MagicMock, imports: str, parent: str, contract: str
+) -> None:
+    project = temp_repo / "php_bases"
+    src = project / "src"
+    src.mkdir(parents=True)
+    (src / "child.php").write_text(
+        f"<?php namespace Web; {imports} class Child extends {parent} implements {contract} {{}}",
+        encoding="utf-8",
+    )
+    (src / "library.php").write_text(
+        "<?php namespace App; class Base {} interface Api {}", encoding="utf-8"
+    )
+    (src / "decoys.php").write_text(
+        "<?php namespace Other; class Base {} interface Api {}", encoding="utf-8"
+    )
+    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
+    for rel, label, name in (
+        (cs.RelationshipType.INHERITS, cs.NodeLabel.CLASS, "Base"),
+        (cs.RelationshipType.IMPLEMENTS, cs.NodeLabel.INTERFACE, "Api"),
+    ):
+        assert [
+            (call.args[2][0], call.args[2][2])
+            for call in get_relationships(mock_ingestor, rel)
+            if call.args[0][2] == "php_bases.src.child.Child"
+        ] == [(label, f"php_bases.src.library.{name}")]
+
+
+@pytest.mark.parametrize("matches", [0, 2])
+def test_php_base_without_a_unique_declaration_stays_external(
+    temp_repo: Path, mock_ingestor: MagicMock, matches: int
+) -> None:
+    project = temp_repo / "php_unresolved"
+    project.mkdir()
+    (project / "child.php").write_text(
+        r"<?php namespace Web; use Vendor\Base; class Child extends Base {}",
+        encoding="utf-8",
+    )
+    (project / "other.php").write_text(
+        "<?php namespace Other; class Base {}", encoding="utf-8"
+    )
+    for i in range(matches):
+        (project / f"vendor{i}.php").write_text(
+            "<?php namespace Vendor; class Base {}", encoding="utf-8"
+        )
+    run_updater(project, mock_ingestor, skip_if_missing=SKIP)
+    assert [
+        (call.args[2][0], call.args[2][2])
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.INHERITS)
+    ] == [(cs.NodeLabel.EXTERNAL_MODULE, "Vendor.Base")]

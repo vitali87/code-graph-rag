@@ -13,6 +13,7 @@ from ..cpp import utils as cpp_utils
 from ..csharp import utils as csharp_utils
 from ..lean import utils as lean_utils
 from ..lean.names import lean_candidates
+from ..php.class_names import written_class_path
 from ..utils import safe_decode_text
 from .utils import find_child_by_type
 
@@ -34,7 +35,7 @@ def _node_site(node: Node | None) -> SiteSpan | None:
 def _php_base_node(node: Node) -> Node | None:
     if node.type == cs.TS_PHP_NAME and node.text:
         return node
-    if node.type == cs.TS_PHP_QUALIFIED_NAME:
+    if node.type in (cs.TS_PHP_QUALIFIED_NAME, cs.TS_PHP_RELATIVE_NAME):
         last: Node | None = None
         for child in node.children:
             if child.type == cs.TS_PHP_NAME:
@@ -46,7 +47,7 @@ def _php_base_node(node: Node) -> Node | None:
 def php_base_simple_name(node: Node) -> str | None:
     # A PHP base type is a plain `name` (`Base`) or a `qualified_name`
     # (`\Exception`, `\App\Base`) whose trailing `name` child is the simple
-    # name; cgr resolves bases by simple name.
+    # name used for its site.
     base = _php_base_node(node)
     return safe_decode_text(base) if base is not None else None
 
@@ -318,7 +319,7 @@ def _extend_other_language_parents(
     resolve_to_qn: Callable[[str, str], str],
     parent_classes: list[tuple[str, SiteSpan | None]],
 ) -> None:
-    _extend_php_parents(class_node, module_qn, resolve_to_qn, parent_classes)
+    _extend_php_parents(class_node, parent_classes)
 
     if class_node.type == cs.TS_RS_TRAIT_ITEM:
         parent_classes.extend(
@@ -358,30 +359,23 @@ def _extend_other_language_parents(
 
 def _append_php_bases(
     children: list[Node],
-    module_qn: str,
-    resolve_to_qn: Callable[[str, str], str],
     parent_classes: list[tuple[str, SiteSpan | None]],
 ) -> None:
+    # Keep the namespace path through the deferred pass. A simple name can
+    # already have a match in the wrong file as the child is parsed.
     for child in children:
         base = _php_base_node(child)
-        if base is not None and (base_name := safe_decode_text(base)):
-            parent_classes.append(
-                (resolve_to_qn(base_name, module_qn), _node_site(base))
-            )
+        if base is not None and (path := written_class_path(child)):
+            parent_classes.append((cs.SEPARATOR_DOT.join(path), _node_site(base)))
 
 
 def _extend_php_parents(
-    class_node: Node,
-    module_qn: str,
-    resolve_to_qn: Callable[[str, str], str],
-    parent_classes: list[tuple[str, SiteSpan | None]],
+    class_node: Node, parent_classes: list[tuple[str, SiteSpan | None]]
 ) -> None:
     # PHP `extends` (a class's superclass or an interface's superinterfaces)
     # is a base_clause listing `name` nodes; both are inheritance.
     if base_clause := find_child_by_type(class_node, cs.TS_PHP_BASE_CLAUSE):
-        _append_php_bases(
-            base_clause.children, module_qn, resolve_to_qn, parent_classes
-        )
+        _append_php_bases(base_clause.children, parent_classes)
 
     # A PHP `use Describes;` in a class body copies the trait's methods into
     # the class, so `$this->describe()` reaches them as a mixin's would
@@ -389,9 +383,7 @@ def _extend_php_parents(
     if body := find_child_by_type(class_node, cs.TS_PHP_DECLARATION_LIST):
         for use in body.children:
             if use.type == cs.TS_PHP_USE_DECLARATION:
-                _append_php_bases(
-                    use.children, module_qn, resolve_to_qn, parent_classes
-                )
+                _append_php_bases(use.children, parent_classes)
 
 
 def _extend_julia_parent(
@@ -1134,9 +1126,8 @@ def extract_implemented_interfaces_with_sites(
     _extend_ts_implemented_interfaces_with_sites(
         class_node, implemented_interfaces, module_qn, resolve_to_qn
     )
-    _extend_php_implemented_interfaces_with_sites(
-        class_node, implemented_interfaces, module_qn, resolve_to_qn
-    )
+    if php_impl := find_child_by_type(class_node, cs.TS_PHP_CLASS_INTERFACE_CLAUSE):
+        _append_php_bases(php_impl.children, implemented_interfaces)
     _extend_dart_implemented_interfaces_with_sites(
         class_node, implemented_interfaces, module_qn, resolve_to_qn
     )
@@ -1175,21 +1166,6 @@ def _extend_ts_implemented_interfaces_with_sites(
             interface_list.append(
                 (resolve_to_qn(name, module_qn), _node_site(type_node))
             )
-
-
-def _extend_php_implemented_interfaces_with_sites(
-    class_node: Node,
-    interface_list: list[tuple[str, SiteSpan | None]],
-    module_qn: str,
-    resolve_to_qn: Callable[[str, str], str],
-) -> None:
-    if php_impl := find_child_by_type(class_node, cs.TS_PHP_CLASS_INTERFACE_CLAUSE):
-        for child in php_impl.children:
-            base = _php_base_node(child)
-            if base is not None and (name := safe_decode_text(base)):
-                interface_list.append(
-                    (resolve_to_qn(name, module_qn), _node_site(base))
-                )
 
 
 def _extend_dart_implemented_interfaces_with_sites(

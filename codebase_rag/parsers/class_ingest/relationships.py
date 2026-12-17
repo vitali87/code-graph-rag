@@ -243,8 +243,10 @@ def _link_implemented_interfaces(
         # A deferred C# base records the interface it resolves to instead:
         # this parse-time guess drops the arity, so `: IRun<int>` named the
         # plain `IRun` beside it an implementer too (PR 2814 review).
+        # PHP likewise defers mapping a namespace path to its interface.
         if interface_implementers is not None and not (
-            defer_inherits is not None and language == cs.SupportedLanguage.CSHARP
+            defer_inherits is not None
+            and language in (cs.SupportedLanguage.CSHARP, cs.SupportedLanguage.PHP)
         ):
             interface_implementers.setdefault(interface_qn, set()).add(class_qn)
 
