@@ -17,7 +17,6 @@ import pytest
 
 from codebase_rag.embedded_graph import procedures
 from codebase_rag.embedded_graph.connection import EmbeddedConnection
-from codebase_rag.embedded_graph.types import SqlValue
 
 rust = pytest.importorskip("cgr_graph_rs")
 
@@ -49,27 +48,29 @@ def _random_graph(path: Path, seed: int) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
-@pytest.mark.parametrize("seed", [1, 2, 3])
-@pytest.mark.parametrize(("name", "args"), _PORTED)
-def test_ported_procedures_match_python(
-    tmp_path: Path, seed: int, name: str, args: list[SqlValue]
-) -> None:
-    path = tmp_path / "graph.sqlite"
-    _random_graph(path, seed)
-    with EmbeddedConnection(str(path)) as conn:
-        python = list(procedures.PROCEDURES[name].fn(conn._sqlite, args))
-    assert rust.run_procedure(str(path), name, args) == python
+def test_ported_procedures_match_python(tmp_path: Path) -> None:
+    for seed in (1, 2, 3):
+        path = tmp_path / f"graph_{seed}.sqlite"
+        _random_graph(path, seed)
+        with EmbeddedConnection(str(path)) as conn:
+            for name, args in _PORTED:
+                python = list(procedures.PROCEDURES[name].fn(conn._sqlite, args))
+                assert rust.run_procedure(str(path), name, args) == python, (
+                    seed,
+                    name,
+                    args,
+                )
 
 
-@pytest.mark.parametrize("seed", [1, 2])
-def test_reachability_matches_python(tmp_path: Path, seed: int) -> None:
-    path = tmp_path / "graph.sqlite"
-    ids = _random_graph(path, seed)
-    with EmbeddedConnection(str(path)) as conn:
-        for node in ids[:10]:
-            for name in ("graph_util.ancestors", "graph_util.descendants"):
-                python = list(procedures.PROCEDURES[name].fn(conn._sqlite, [node]))
-                assert rust.run_procedure(str(path), name, [node]) == python
+def test_reachability_matches_python(tmp_path: Path) -> None:
+    for seed in (1, 2):
+        path = tmp_path / f"reach_{seed}.sqlite"
+        ids = _random_graph(path, seed)
+        with EmbeddedConnection(str(path)) as conn:
+            for node in ids[:10]:
+                for name in ("graph_util.ancestors", "graph_util.descendants"):
+                    python = list(procedures.PROCEDURES[name].fn(conn._sqlite, [node]))
+                    assert rust.run_procedure(str(path), name, [node]) == python
 
 
 def test_unported_procedures_and_memory_graphs_stay_in_python(tmp_path) -> None:

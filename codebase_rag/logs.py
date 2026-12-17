@@ -1703,6 +1703,17 @@ GO_ENGINE_DEFINITIONS_WRITTEN = (
     "The Rust engine's Go definition rows replaced Python's: {files} files, "
     "{nodes} definitions, {relationships} relationships"
 )
+GO_ENGINE_LEFT_UNREAD = (
+    "The Rust engine could not read {count} Go file(s) of the packages this "
+    "update re-parses as the update read them (changed or unreadable in "
+    "between): they keep what the graph held, and the next update reads them "
+    "again"
+)
+GO_ENGINE_READ_APART = (
+    "The Rust engine read {count} Go file(s) other than this update read them "
+    "(changed or unreadable in between): their definition rows are the "
+    "engine's read, and the next update reads them again"
+)
 GO_ENGINE_ROWS_SOURCE_CHANGED = (
     "The Rust engine could not read {count} Go file(s) as pass 2 parsed them "
     "(changed or unreadable in between): every Go file keeps pass 2's "
@@ -1747,6 +1758,7 @@ PY_FRONTEND_FACTS = (
 PY_FRONTEND_BUDGET_DEGRADED = (
     "Jedi budget exceeded in {count} file(s); those fall back to heuristics"
 )
+PY_FRONTEND_FAILED = "Jedi Python frontend failed ({error}); using heuristics"
 GENERATED_SOURCES_REGISTERED = (
     "Indexing {count} annotation-processor generated source root(s)"
 )

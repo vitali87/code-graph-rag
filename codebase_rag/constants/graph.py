@@ -1101,14 +1101,22 @@ MILVUS_DELETE_COUNT_KEY = "delete_count"
 # delete removes. A resource-to-resource FLOWS_TO joins two shared Resource
 # nodes, so detaching the owned nodes never reaches it; the flows whose
 # `scope` names an owned node go first (issue #2746).
-CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS = (
+_CYPHER_DELETE_OWNED_FLOWS = (
     "WITH owned, [n IN owned | n.qualified_name] AS owners "
     f"OPTIONAL MATCH (:{NodeLabel.RESOURCE.value})-[rf:{RelationshipType.FLOWS_TO.value}]->"
     f"(:{NodeLabel.RESOURCE.value}) "
     "WHERE rf.scope IN owners "
     "WITH owned, collect(rf) AS flows "
     "FOREACH (r IN flows | DELETE r) "
-    "FOREACH (n IN owned | DETACH DELETE n)"
+)
+CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS = (
+    _CYPHER_DELETE_OWNED_FLOWS + "FOREACH (n IN owned | DETACH DELETE n)"
+)
+# The same with the owned nodes unwound into rows: a batch of modules owns
+# thousands, and the embedded store copies a FOREACH's whole list into every
+# row it iterates, so deleting them took time the square of their number.
+_CYPHER_DELETE_OWNED_ROWS = (
+    _CYPHER_DELETE_OWNED_FLOWS + "WITH owned UNWIND owned AS n WITH n DETACH DELETE n"
 )
 # The ownership relations a Module's subtree hangs off, walked by the
 # re-parse delete, by the inbound-edge capture that mirrors it (so the two
@@ -1140,17 +1148,16 @@ _CYPHER_OWN_MODULE = (
     "OR m.qualified_name STARTS WITH (nested.name + '.')) "
     "WITH m, nested WHERE nested IS NULL "
 )
-# This project's Module at `$path` and the subtree its re-parse delete
-# removes, bound to `c`: shared by the delete and by the read of the resource
-# flows it takes, so the two cannot disagree on what goes.
-_CYPHER_MODULE_SUBTREE = (
+# Whether the matched Module `m` is this project's, and the subtree its
+# re-parse delete removes, bound to `c`: shared by the deletes and by the
+# read of the resource flows they take, so none can disagree on what goes.
+_CYPHER_MODULE_SUBTREE_WALK = (
     # Scoped to the project: two projects in the shared graph can hold the
     # same relative path, and a path-only match would take the sibling's
     # module subtree with it. A repository-root __init__.py's module qn IS
     # the bare project name (no trailing dot), so the prefix test alone
     # would miss it.
-    "MATCH (m:Module {path: $path}) "
-    + _CYPHER_OWN_MODULE
+    _CYPHER_OWN_MODULE
     # CONTAINS_SECTION is in the walk because document headings hang off the
     # Module through it, not DEFINES; without it a re-indexed document keeps
     # every Section from its previous parse (issue #1426).
@@ -1167,12 +1174,31 @@ _CYPHER_MODULE_SUBTREE = (
     # the edited source no longer matches (issue #2536).
     + f"OPTIONAL MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(c) "
 )
+# This project's Module at `$path` and its subtree.
+_CYPHER_MODULE_SUBTREE = "MATCH (m:Module {path: $path}) " + _CYPHER_MODULE_SUBTREE_WALK
 CYPHER_DELETE_MODULE = (
     _CYPHER_MODULE_SUBTREE
     # The walk starts at length 0, so `owned` includes the module itself.
     + "WITH m, collect(DISTINCT c) AS owned "
     + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
 )
+# CYPHER_DELETE_MODULE for every module at `$paths` in one statement. A sync
+# deletes each re-parsed file's subtree before it parses any, and one
+# statement each cost a transaction, and on the embedded store a compile and
+# a commit, per file: 9 of the 47 s a sync of golang/tools took after one
+# edit, deleting 1,170 subtrees. Taking the subtrees together takes what the
+# deletes one after another take: a node one walk no longer reaches because
+# an earlier delete took the node it hung off was in that earlier subtree.
+CYPHER_DELETE_MODULES = (
+    "UNWIND $paths AS path "
+    "MATCH (m:Module {path: path}) "
+    + _CYPHER_MODULE_SUBTREE_WALK
+    + "WITH collect(DISTINCT c) AS owned "
+    + _CYPHER_DELETE_OWNED_ROWS
+)
+# How many modules one CYPHER_DELETE_MODULES statement takes at most, so a
+# server's transaction stays bounded on the largest re-parse.
+DELETE_MODULES_BATCH = 256
 # The resource flows CYPHER_DELETE_MODULE is about to take, read first: a
 # flow composed through a callee in a file the run does not re-parse cannot
 # be rebuilt from the caller alone, so the flow walk puts it back while the
@@ -1553,45 +1579,39 @@ CYPHER_AFFECTED_CALLER_PATHS = (
     "AND target.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT caller.path AS caller_path"
 )
-# The same edges with what each one ends at, for the callable-flow closure
-# (issue #3781): a holder's flow edges are written from the bindings of the
-# calls INTO its flow functions, so only the callers holding an edge into one
-# of those need re-walking, not every caller of anything in the file.
-CYPHER_FLOW_CALLER_TARGETS = (
-    "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
-    "WHERE target.path IN $paths AND caller.path IS NOT NULL "
-    "AND NOT caller.path IN $paths "
-    "AND caller.qualified_name STARTS WITH $project_prefix "
-    "AND target.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT caller.path AS caller_path, target.path AS target_path, "
-    "target.name AS target_name"
+# The same edges between two of the project's nodes with a path, for the
+# callable-flow closure (issue #3781), which reads them whole once a plan
+# (flow_reads.py): each node with a path by its id, with its path and name,
+# and each edge by the ids of its ends, which the closure joins. A holder's
+# flow edges are written from the bindings of the calls INTO its flow
+# functions, so only the callers holding an edge into one of those need
+# re-walking, not every caller of anything in the file. The other way
+# round, what an edited or deleted file reaches: it may have handed one of
+# those a callback whose flow edge starts there.
+CYPHER_FLOW_NODES = (
+    "MATCH (n) WHERE n.path IS NOT NULL "
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN id(n) AS node_id, n.path AS path, n.name AS name"
 )
-# The closure's other direction (issue #3781): what the files at $paths
-# reach, by the name and path of each node their edges end at. A file whose
-# calls changed, or that is deleted, may have handed one of those a callback
-# whose flow edge starts there.
-CYPHER_FLOW_CALLEE_TARGETS = (
+CYPHER_FLOW_REFERENCES = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
-    "WHERE caller.path IN $paths AND target.path IS NOT NULL "
-    "AND NOT target.path IN $paths "
-    "AND caller.qualified_name STARTS WITH $project_prefix "
-    "AND target.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT target.path AS target_path, target.name AS target_name"
+    "WHERE caller.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT id(caller) AS from_id, id(target) AS to_id"
 )
-# The files defining a function or method by one of $names: a call names its
-# receiver or factory by text, which the closure reads before any file is
-# parsed, so the file is found by the name (issue #3781).
-CYPHER_FLOW_DEFINITION_PATHS = (
-    "MATCH (d) WHERE (d:Function OR d:Method) AND d.name IN $names "
+# The file and name of every function or method: a call names its receiver
+# or factory by text, which the closure reads before any file is parsed, so
+# the file is found by the name (issue #3781).
+CYPHER_FLOW_DEFINITIONS = (
+    "MATCH (d) WHERE (d:Function OR d:Method) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.path AS path, d.name AS name"
 )
-# Functions, methods or classes named one of $names: used when deciding whether
-# an edited call site hands a callable (including a class whose invocation
-# emits INSTANTIATES) to a receiver (PR #3812 review).
-CYPHER_FLOW_CALLABLE_NAMES = (
-    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) AND d.name IN $names "
+# The name of every function, method or class: whether an edited call site
+# hands a callable (including a class whose invocation emits INSTANTIATES)
+# to a receiver (PR #3812 review).
+CYPHER_FLOW_CALLABLES = (
+    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.name AS name"
@@ -1641,15 +1661,12 @@ CYPHER_INTERFACE_BOUNDARY_EDGES = (
     "inner.qualified_name AS target_qn"
 )
 CYPHER_PARAM_CALLERS = "callers"
-# The re-indexed files that hold a function invoking a callable another file
-# hands it (issue #2531). The flow edge `run -> on_done` starts in such a
-# file, so its re-parse drops the edge, and only the parse of the file that
-# passed `on_done` (directly, or through functions that forward it) writes
-# it back: whatever its fingerprint says, every dependent re-parses.
+# A callback edge starts at the invoking symbol, but the file passing
+# the callback writes it. A stable module can keep its other callers.
 CYPHER_INTERFACE_FLOW_SOURCE_PATHS = (
     "MATCH (fn)-[flow:CALLS]->() "
     "WHERE fn.path IN $paths AND flow.via_param IS NOT NULL "
-    "RETURN DISTINCT fn.path AS path"
+    "RETURN DISTINCT fn.path AS path, fn.qualified_name AS qualified_name"
 )
 KEY_INBOUND = "inbound"
 # Documents holding a link to a file that did not exist when they were parsed
@@ -1753,15 +1770,21 @@ CYPHER_PARAM_PREFIXES = "prefixes"
 # SET, not merge, so a name that now resolves is gone from the list (issue
 # #1568); after a flush, so the Module nodes of a first build exist to
 # match. Two shapes because a parameter value is a scalar or a list of
-# strings: the modules with nothing unresolved (most of them) in one
-# statement, and one statement per module that recorded names.
+# strings: the modules with nothing unresolved in one statement, and those
+# that recorded names in another, each module's names joined into one
+# string by a `$separator` none of them holds, which its row splits again.
+# One statement a module cost a compile and a commit each on the embedded
+# store, for the 1,526 of golang/tools' 2,049 modules that hold one.
 CYPHER_CLEAR_UNRESOLVED_REFERENCES = (
     "UNWIND $qns AS qn MATCH (m:Module {qualified_name: qn}) "
     "SET m.unresolved_references = []"
 )
 CYPHER_SET_UNRESOLVED_REFERENCES = (
-    "MATCH (m:Module {qualified_name: $qn}) SET m.unresolved_references = $names"
+    "UNWIND range(0, size($qns) - 1) AS i "
+    "MATCH (m:Module {qualified_name: $qns[i]}) "
+    "SET m.unresolved_references = split($names[i], $separator)"
 )
+CYPHER_PARAM_SEPARATOR = "separator"
 CYPHER_ALL_INHERITS = (
     "MATCH (child)-[r:INHERITS]->(base) "
     "WHERE child.qualified_name IS NOT NULL AND base.qualified_name IS NOT NULL "
