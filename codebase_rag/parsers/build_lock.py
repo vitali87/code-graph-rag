@@ -11,6 +11,11 @@ nothing ever needs reclaiming.
 Only a lock another process holds is waited for. One that cannot be created
 (no permission, a read-only file system, a path component that is a file)
 stays that way for every retry, so it fails at once (issue #3794).
+
+A wait that runs out, and a build that does, are told apart from every other
+way there is no artifact: time running out says nothing of the next run's,
+which the Go frontend's caller reads to have the next run read again what
+this one could only link by name (#1462).
 """
 
 import os
@@ -20,6 +25,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 from loguru import logger
 
@@ -37,6 +43,30 @@ class BuildLock:
 
     def __init__(self, fd: int) -> None:
         self.fd = fd
+
+
+class LockWait(NamedTuple):
+    """How a wait for the build lock ended."""
+
+    # The lock, held, or None: another worker produced the artifact
+    # meanwhile, or, after one warning, the lock cannot be created or the
+    # tries ran out.
+    held: BuildLock | None
+    # Whether the tries ran out, another holder keeping the lock throughout:
+    # its build may well be done by the next run, where a lock that cannot
+    # be created stays so.
+    timed_out: bool = False
+
+
+class CachedArtifact(NamedTuple):
+    """What `build_cached_artifact` found."""
+
+    # The artifact, fresh, or None after one warning.
+    path: Path | None
+    # Whether None is down to time running out, the wait for the lock's or
+    # the build's: that says nothing of whether the artifact builds, so the
+    # next run tries again, where every other cause holds for it too.
+    timed_out: bool = False
 
 
 def _try_lock(fd: int) -> bool:
@@ -131,17 +161,18 @@ def _open_lock_file(lock: Path) -> int | None:
     return os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
 
 
-def acquire_build_lock(
+def wait_for_build_lock(
     lock: Path,
     artifact_fresh: Callable[[], bool],
     tries: int,
     poll_seconds: float,
-) -> BuildLock | None:
+) -> LockWait:
     """Take the build lock, polling until it frees or the artifact appears.
 
-    Returns the held lock (caller must release_build_lock), or None when
-    another worker already produced a fresh artifact, and, after one
-    warning, when the lock cannot be created or the tries ran out.
+    The held lock (caller must release_build_lock), or none when another
+    worker already produced a fresh artifact, and, after one warning, when
+    the lock cannot be created or the tries ran out; `timed_out` tells the
+    last apart, the one a later run may well find otherwise.
     """
     fd: int | None = None
     try:
@@ -152,22 +183,33 @@ def acquire_build_lock(
                     fd = _open_lock_file(lock)
                 except OSError as error:
                     logger.warning(ls.FRONTEND_BUILD_LOCK_UNUSABLE.format(error=error))
-                    return None
+                    return LockWait(None)
             if fd is not None and _try_lock(fd):
                 handle, fd = BuildLock(fd), None
-                return handle
+                return LockWait(handle)
             time.sleep(poll_seconds)
             if artifact_fresh():
-                return None
+                return LockWait(None)
         logger.warning(
             ls.FRONTEND_BUILD_LOCK_TIMED_OUT.format(
                 lock=lock, seconds=tries * poll_seconds
             )
         )
-        return None
+        return LockWait(None, timed_out=True)
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def acquire_build_lock(
+    lock: Path,
+    artifact_fresh: Callable[[], bool],
+    tries: int,
+    poll_seconds: float,
+) -> BuildLock | None:
+    """The lock `wait_for_build_lock` takes, held (caller must
+    release_build_lock), or None."""
+    return wait_for_build_lock(lock, artifact_fresh, tries, poll_seconds).held
 
 
 def release_build_lock(handle: BuildLock | None) -> None:
@@ -198,35 +240,39 @@ def build_cached_artifact(
     cache: Path,
     artifact: Path,
     artifact_fresh: Callable[[], bool],
-    compile_tool: Callable[[], bool],
+    compile_tool: Callable[[], bool | None],
     lock_name: str,
     tries: int,
     poll_seconds: float,
-) -> Path | None:
+) -> CachedArtifact:
     """Produce `artifact` under `cache`, at most once across parallel workers.
 
     Shared by every semantic frontend: they differ only in what the artifact
-    is (a binary, a dll, a class output dir) and how it compiles. Returns the
-    artifact when it is fresh afterwards, else None, after one warning, so
-    the caller can fall back to tree-sitter.
+    is (a binary, a dll, a class output dir) and how it compiles. The
+    artifact when it is fresh afterwards, else none, after one warning, so
+    the caller can fall back to tree-sitter. `compile_tool` answers whether
+    it built, or None when it ran out of time.
     """
     if artifact_fresh():
-        return artifact
-    handle = acquire_build_lock(cache / lock_name, artifact_fresh, tries, poll_seconds)
-    if handle is None:
-        return artifact if artifact_fresh() else None
+        return CachedArtifact(artifact)
+    wait = wait_for_build_lock(cache / lock_name, artifact_fresh, tries, poll_seconds)
+    if wait.held is None:
+        if artifact_fresh():
+            return CachedArtifact(artifact)
+        return CachedArtifact(None, timed_out=wait.timed_out)
     try:
-        if not artifact_fresh() and not compile_tool():
-            return None
+        built = True if artifact_fresh() else compile_tool()
     finally:
-        release_build_lock(handle)
+        release_build_lock(wait.held)
+    if not built:
+        return CachedArtifact(None, timed_out=built is None)
     if artifact_fresh():
-        return artifact
+        return CachedArtifact(artifact)
     # The build reported success, so neither it nor the lock has said why
     # there is no tool: a build that wrote elsewhere, or clocks that make
     # what it wrote older than its sources (PR #3800 review).
     logger.warning(ls.FRONTEND_BUILD_ARTIFACT_STALE.format(artifact=artifact))
-    return None
+    return CachedArtifact(None)
 
 
 def toolchain_runs(binary: str, timeout: float, probe_arg: str = "-version") -> bool:

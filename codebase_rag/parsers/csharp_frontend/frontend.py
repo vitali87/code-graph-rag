@@ -267,7 +267,7 @@ def _build_tool(dotnet: str) -> Path | None:
         _BUILD_LOCK,
         _LOCK_TRIES,
         _LOCK_POLL_SECONDS,
-    )
+    ).path
 
 
 def _restore(dotnet: str, project: Path) -> None:

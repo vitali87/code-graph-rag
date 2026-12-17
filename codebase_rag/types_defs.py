@@ -2201,13 +2201,20 @@ AfterWrite = Callable[[list[str]], Awaitable[str]]
 
 
 class ReingestReport(NamedTuple):
-    """What one GraphUpdater.reingest() call touched (issue #1524)."""
+    """What one GraphUpdater.reingest() call touched (issue #1524).
+
+    `deferred` names the Go files the call left as the graph held them, as
+    the Rust engine's read of their package ahead of the re-parse was not
+    the bytes the call re-parses; each is marked for the next sync, and a
+    caller that can re-ingests it again once it reads alike (#3988 review).
+    """
 
     reparsed: tuple[str, ...]
     affected: tuple[str, ...]
     removed: tuple[str, ...]
     skipped: tuple[str, ...]
     elapsed_ms: float
+    deferred: tuple[str, ...] = ()
 
 
 class RelationshipSchema(NamedTuple):

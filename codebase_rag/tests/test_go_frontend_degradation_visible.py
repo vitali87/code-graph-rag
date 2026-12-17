@@ -19,7 +19,11 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
+from collections.abc import Callable, Generator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,9 +33,21 @@ from codebase_rag import cli
 from codebase_rag import constants as cs
 from codebase_rag import logs as ls
 from codebase_rag.config import settings
-from codebase_rag.go_type_checker import engine_go_run, go_type_event_text
-from codebase_rag.parsers.go_frontend import GoSemanticFacts
-from codebase_rag.tests.fake_go_toolchain import FakeGo, needs_posix
+from codebase_rag.go_type_checker import (
+    engine_go_facts,
+    engine_go_run,
+    go_type_event_text,
+)
+from codebase_rag.parsers.frontends import go as go_adapter
+from codebase_rag.parsers.go_frontend import GoSemanticFacts, frontend
+from codebase_rag.tests.fake_go_toolchain import (
+    BUILD_FAILS,
+    BUILD_OK,
+    FLOOR,
+    FakeGo,
+    needs_posix,
+)
+from codebase_rag.tests.test_engine_go_types import _held_lock
 from codebase_rag.tests.test_engine_merge import _warnings
 from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_same
 
@@ -328,6 +344,57 @@ class _Degraded(NamedTuple):
     fresh: Synced
 
 
+@contextmanager
+def _while_present(path: Path) -> Generator[None]:
+    """`path` there meanwhile."""
+    path.touch()
+    try:
+        yield
+    finally:
+        path.unlink()
+
+
+# The file each sync or re-ingest edits, beside the pair.
+_EDITED = "q/q.go"
+
+
+def _checker_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: str,
+    off_in: str,
+    off: Callable[[], AbstractContextManager[None]],
+    sources: Mapping[str, str] = _SOURCES,
+) -> _Degraded:
+    """The repository of `sources` indexed under `spec` with the type
+    checker, which `off` keeps from answering for the fresh index (`off_in`
+    "index"), or, after an edit beside the pair, for a sync ("sync") or a
+    re-ingest of the edited file ("reingest"); and a fresh index of the
+    repository it left, the type checker back."""
+    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+    repo = tmp_path / "repo"
+    for rel, text in sources.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
+    scratch = tmp_path / "synced"
+    if off_in == "index":
+        made: list[Synced] = []
+        with off():
+            warned = _warnings(lambda: made.append(Synced(repo, scratch, spec)))
+        (synced,) = made
+    else:
+        synced = Synced(repo, scratch, spec)
+        (repo / _EDITED).write_text(
+            sources[_EDITED] + "\nfunc R() int { return 2 }\n",
+            encoding=cs.ENCODING_UTF8,
+        )
+        run = synced.run if off_in == "sync" else lambda: synced.reingest([_EDITED], [])
+        with off():
+            warned = _warnings(run)
+    fresh = Synced(repo, tmp_path / "fresh", spec)
+    return _Degraded(synced, warned, fresh)
+
+
 def _degraded(
     tmp_path: Path,
     fake_go: FakeGo,
@@ -339,31 +406,27 @@ def _degraded(
     helper killed in the fresh index (`killed_in` "index"), or after an
     edit beside the pair in a sync ("sync") or a re-ingest of the edited
     file ("reingest")."""
-    monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
     killed = _killable_helper(fake_go)
-    repo = tmp_path / "repo"
-    for rel, text in _SOURCES.items():
-        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-        (repo / rel).write_text(text, encoding=cs.ENCODING_UTF8)
-    if killed_in == "index":
-        killed.touch()
-        made: list[Synced] = []
-        warned = _warnings(lambda: made.append(Synced(repo, tmp_path / "synced", spec)))
-        (synced,) = made
-    else:
-        synced = Synced(repo, tmp_path / "synced", spec)
-        killed.touch()
-        (repo / "q/q.go").write_text(
-            _SOURCES["q/q.go"] + "\nfunc R() int { return 2 }\n",
-            encoding=cs.ENCODING_UTF8,
+    return _checker_off(
+        tmp_path, monkeypatch, spec, killed_in, lambda: _while_present(killed)
+    )
+
+
+def _hashes(synced: Synced) -> dict[str, str]:
+    """The hash cache the run published."""
+    cache = synced.scratch / "state" / cs.HASH_CACHE_FILENAME
+    return json.loads(cache.read_text(encoding=cs.ENCODING_UTF8))
+
+
+def _summary(monkeypatch: pytest.MonkeyPatch, modules: tuple[str, ...]) -> list[str]:
+    """What the sync summary prints of `modules`."""
+    printed: list[str] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            cli.app_context.console, "print", lambda *a, **k: printed.append(str(a[0]))
         )
-        if killed_in == "sync":
-            warned = _warnings(synced.run)
-        else:
-            warned = _warnings(lambda: synced.reingest(["q/q.go"], []))
-    killed.unlink()
-    fresh = Synced(repo, tmp_path / "fresh", spec)
-    return _Degraded(synced, warned, fresh)
+        cli._report_go_types_degraded(modules)
+    return printed
 
 
 _SPECS = pytest.mark.parametrize("spec", ["go=python", "go=rust"])
@@ -413,11 +476,7 @@ class TestAModuleWhoseTypeCheckDidNotFinish:
     ) -> None:
         degraded = _degraded(tmp_path, fake_go, monkeypatch, spec, killed_in)
 
-        hashes = json.loads(
-            (tmp_path / "synced" / "state" / cs.HASH_CACHE_FILENAME).read_text(
-                encoding=cs.ENCODING_UTF8
-            )
-        )
+        hashes = _hashes(degraded.synced)
         assert {rel: hashes[rel] for rel in _GO_FILES} == dict.fromkeys(
             _GO_FILES, cs.HASH_CACHE_UNREADABLE
         )
@@ -431,17 +490,263 @@ class TestAModuleWhoseTypeCheckDidNotFinish:
     def test_the_sync_summary_names_the_modules(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        printed: list[str] = []
-        monkeypatch.setattr(
-            cli.app_context.console, "print", lambda *a, **k: printed.append(str(a[0]))
-        )
-
-        cli._report_go_types_degraded(())
-        assert printed == []
-        cli._report_go_types_degraded((".", "gopls"))
+        assert _summary(monkeypatch, ()) == []
+        printed = _summary(monkeypatch, (".", "gopls"))
 
         assert len(printed) == 1
         assert (
             cs.CLI_MSG_GO_TYPES_DEGRADED.format(count=2, modules="., gopls")
             in printed[0]
         )
+
+
+# The type checker off for the whole run, not one module: the helper's
+# build ran out of time, or the wait for its build lock did, which another
+# cgr holds while it builds the helper (five minutes each by default, on a
+# loaded machine). Neither is remembered, so the next run builds the
+# helper again; every module the run linked by name has to be read again
+# by it, as a module whose own run ran out is. Two modules, so the record
+# names each: the repository's own and `sub`.
+_TWO_MODULES = {
+    **_SOURCES,
+    "sub/go.mod": "module example.com/sub\n\ngo 1.22\n",
+    "sub/s.go": "package sub\n\nfunc S() int { return 1 }\n",
+}
+_TWO_MODULES_GO_FILES = (*_GO_FILES, "sub/s.go")
+_SUB_ANSWER = json.dumps({"calls": [], "checked": ["s.go"]})
+# The files in the fake's folder that make its build of the helper hang,
+# or fail, while they exist.
+_HANG = "hang"
+_FAIL = "fail"
+# A Go just below the helper's floor.
+_OLD_GO = "go1.27.1"
+
+
+def _built_helper(fake_go: FakeGo, version: str = FLOOR) -> None:
+    """The fake `go`, at `version`, builds the helper, unless `_HANG`
+    exists, when the build never ends, or `_FAIL` does, when it fails. The
+    helper answers `_PROVEN` for the repository's own module, and nothing
+    for `sub`."""
+    folder = fake_go.folder
+    (folder / "proven.json").write_text(_PROVEN, encoding=cs.ENCODING_UTF8)
+    fake_go.set(
+        version=version,
+        build=(
+            f'if [ -e "$fake/{_HANG}" ]; then exec sleep 60; fi\n'
+            f'if [ -e "$fake/{_FAIL}" ]; then {BUILD_FAILS}fi\n{BUILD_OK}'
+        ),
+        helper=(
+            f"case \"$1\" in\n*/sub) echo '{_SUB_ANSWER}' ;;\n"
+            f'*) cat "{folder}/proven.json" ;;\nesac\n'
+        ),
+    )
+
+
+def _quick(
+    patch: pytest.MonkeyPatch,
+    constants: Mapping[str, float],
+    limits: dict[str, float | int],
+) -> None:
+    """Python's driver given `constants`, and the engine's `limits`, the
+    same short wait on either side, until `patch` is undone."""
+    for name, value in constants.items():
+        patch.setattr(frontend, name, value)
+    patch.setattr(
+        go_adapter,
+        "engine_go_facts",
+        lambda repo, ignored: engine_go_facts(repo, ignored, limits=limits),
+    )
+
+
+@contextmanager
+def _build_runs_out(fake_go: FakeGo) -> Generator[None]:
+    """No helper in the cache, and a build of it that never ends, given a
+    second."""
+    with pytest.MonkeyPatch.context() as patch:
+        _quick(patch, {"_BUILD_TIMEOUT": 1}, {"build_timeout": 1})
+        shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+        with _while_present(fake_go.folder / _HANG):
+            yield
+
+
+@contextmanager
+def _lock_wait_runs_out(_fake_go: FakeGo) -> Generator[None]:
+    """No helper in the cache, and its build lock held throughout, as a cgr
+    building the helper holds it, past three short tries."""
+    with pytest.MonkeyPatch.context() as patch:
+        _quick(
+            patch,
+            {"_LOCK_TRIES": 3, "_LOCK_POLL_SECONDS": 0.01},
+            {"lock_tries": 3, "lock_poll": 0.01},
+        )
+        shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+        with _held_lock():
+            yield
+
+
+_RUNS_OUT = {
+    "the helper's build": _build_runs_out,
+    "the wait for its build lock": _lock_wait_runs_out,
+}
+_OFF_IN = pytest.mark.parametrize("off_in", ["index", "sync", "reingest"])
+
+
+class TestATypeCheckThatRanOutOfTimeForTheWholeRun:
+    """A run whose helper's build, or whose wait for the build lock, ran
+    out of time has no type checker for any module, and links each by name
+    and arity alone. Time running out says nothing of the next run's, so
+    the run records every module as degraded: it warns, names them in its
+    report and marks their files in the hash cache, and the next run reads
+    them again with the type checker and leaves what a fresh index does.
+    Recorded for none, as it was, the heuristic links stayed until an edit
+    touched each file, across the whole repository."""
+
+    @_SPECS
+    @_OFF_IN
+    @pytest.mark.parametrize("runs_out", sorted(_RUNS_OUT))
+    def test_every_module_is_named_marked_and_read_again(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        off_in: str,
+        runs_out: str,
+    ) -> None:
+        _built_helper(fake_go)
+
+        degraded = _checker_off(
+            tmp_path,
+            monkeypatch,
+            spec,
+            off_in,
+            lambda: _RUNS_OUT[runs_out](fake_go),
+            _TWO_MODULES,
+        )
+
+        assert _implements_lines(degraded.fresh) == [_PROVEN_LINE]
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+        hashes = _hashes(degraded.synced)
+        assert {rel: hashes[rel] for rel in _TWO_MODULES_GO_FILES} == dict.fromkeys(
+            _TWO_MODULES_GO_FILES, cs.HASH_CACHE_UNREADABLE
+        )
+        assert degraded.synced.held is not None
+        assert degraded.synced.held.go_types_degraded == (".", "sub")
+        expected = ls.GO_FRONTEND_DEGRADED_RETRY.format(modules="., sub", count=4)
+        assert any(expected in line for line in degraded.warned), degraded.warned
+        [printed] = _summary(monkeypatch, degraded.synced.held.go_types_degraded)
+        assert cs.CLI_MSG_GO_TYPES_DEGRADED.format(count=2, modules="., sub") in printed
+
+        degraded.synced.run()
+
+        assert not degraded.synced.held.go_types_degraded
+        _assert_same(
+            degraded.fresh.graph, degraded.synced.graph, "graph against a fresh index"
+        )
+
+
+@contextmanager
+def _no_go(_fake_go: FakeGo) -> Generator[None]:
+    """No `go` on PATH, the fake's or any other."""
+    folders = os.environ["PATH"].split(os.pathsep)
+    kept = [
+        folder
+        for folder in folders
+        if shutil.which(cs.GO_TOOLCHAIN_COMMAND, path=folder) is None
+    ]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PATH", os.pathsep.join(kept))
+        yield
+
+
+@contextmanager
+def _old_go(fake_go: FakeGo) -> Generator[None]:
+    """A `go` below the helper's floor."""
+    _built_helper(fake_go, version=_OLD_GO)
+    try:
+        yield
+    finally:
+        _built_helper(fake_go)
+
+
+@contextmanager
+def _failed_build(fake_go: FakeGo) -> Generator[None]:
+    """No helper in the cache, and a build of it that fails."""
+    shutil.rmtree(frontend._cache_dir(), ignore_errors=True)
+    with _while_present(fake_go.folder / _FAIL):
+        yield
+
+
+@contextmanager
+def _unusable_lock(_fake_go: FakeGo) -> Generator[None]:
+    """A file where the helper's cache must be, so its build lock cannot be
+    made."""
+    cache = frontend._cache_dir()
+    shutil.rmtree(cache, ignore_errors=True)
+    with _while_present(cache):
+        yield
+
+
+class _Configuration(NamedTuple):
+    """A state that keeps the type checker off for a whole run, and the
+    warning the run gives of it."""
+
+    off: Callable[[FakeGo], AbstractContextManager[None]]
+    warning: str
+
+
+def _opening(template: str) -> str:
+    return template.split("{", 1)[0]
+
+
+_CONFIGURATIONS = {
+    "no go toolchain": _Configuration(_no_go, ls.GO_FRONTEND_UNAVAILABLE),
+    "a go below the floor": _Configuration(
+        _old_go,
+        ls.GO_FRONTEND_TOOLCHAIN_TOO_OLD.format(
+            required=FLOOR.removeprefix("go"), found=_OLD_GO.removeprefix("go")
+        ),
+    ),
+    "a failed build": _Configuration(
+        _failed_build, _opening(ls.GO_FRONTEND_BUILD_FAILED)
+    ),
+    "a lock that cannot be made": _Configuration(
+        _unusable_lock, _opening(ls.FRONTEND_BUILD_LOCK_UNUSABLE)
+    ),
+}
+
+
+class TestATypeCheckOffForAReasonTheNextRunMeetsAgain:
+    """A missing toolchain, a Go below the helper's floor, a build that
+    failed (remembered for an hour) and a cache whose build lock cannot be
+    made each keep the type checker off for every run until the user
+    changes something. Marking every Go file for each of those runs would
+    re-read the whole repository's Go on every sync and change nothing, so
+    the run warns as it did and marks none, and the next run is in sync.
+    The toolchain the parser fingerprint holds (`GO_VERSION`) is what reads
+    everything again once one is installed or upgraded."""
+
+    @_SPECS
+    @pytest.mark.parametrize("configuration", sorted(_CONFIGURATIONS))
+    def test_no_file_is_marked(
+        self,
+        tmp_path: Path,
+        fake_go: FakeGo,
+        monkeypatch: pytest.MonkeyPatch,
+        spec: str,
+        configuration: str,
+    ) -> None:
+        _built_helper(fake_go)
+        off, warning = _CONFIGURATIONS[configuration]
+
+        degraded = _checker_off(
+            tmp_path, monkeypatch, spec, "sync", lambda: off(fake_go), _TWO_MODULES
+        )
+
+        assert any(warning in line for line in degraded.warned), degraded.warned
+        assert _implements_lines(degraded.synced) == [_GUESSED_LINE]
+        assert cs.HASH_CACHE_UNREADABLE not in _hashes(degraded.synced).values()
+        assert degraded.synced.held is not None
+        assert degraded.synced.held.go_types_degraded == ()
+        retry = _opening(ls.GO_FRONTEND_DEGRADED_RETRY)
+        assert not any(retry in line for line in degraded.warned), degraded.warned

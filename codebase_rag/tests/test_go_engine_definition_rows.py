@@ -1008,12 +1008,15 @@ class TestTheRunWritesTheEnginesRows:
             registered: list[str | None] = []
 
             def stopped_at_the_second(
-                self: GraphUpdater, filepath: Path, key: str | None
+                self: GraphUpdater,
+                filepath: Path,
+                key: str | None,
+                digest: str | None,
             ) -> bool:
                 if self is updater and registered:
                     raise _Stopped
                 registered.append(key)
-                return real(self, filepath, key)
+                return real(self, filepath, key, digest)
 
             monkeypatch.setattr(
                 GraphUpdater, "_register_go_slot", stopped_at_the_second

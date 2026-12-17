@@ -36,6 +36,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
+from watchdog.events import FileModifiedEvent
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, go_engine, graph_updater, index_engine
@@ -45,15 +46,18 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.go import utils as go_utils
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.fake_go_toolchain import needs_go_type_checker
 from codebase_rag.tests.test_go_engine_calls import _out_of_reach_at_stage_7
 from codebase_rag.tests.test_go_engine_index import _embedded_graph
+from codebase_rag.tests.test_realtime_debounce import ManualTimer
 from codebase_rag.trace.ingest import write_trace_edge
 from codebase_rag.trace.resolution import ResolvedFrame
 from codebase_rag.types_defs import GoCallParts, ReingestReport, ResultRow
+from codebase_rag.watch import CodeChangeEventHandler
 
 L = cs.SupportedLanguage
 _PROJECT = "demo"
@@ -818,6 +822,10 @@ def _out_of_reach_at_stage_6(
     monkeypatch.setattr(GraphUpdater, "_read_go_ahead", out_of_reach)
 
 
+class _Stopped(BaseException):
+    """A stop no per-file handler takes, as Ctrl+C's KeyboardInterrupt."""
+
+
 def _observe(
     ingestor: IngestorProtocol,
     repo: Path,
@@ -884,6 +892,30 @@ def _observed_r_calls_m(graph: list[str]) -> list[str]:
     ]
 
 
+# `cmd.Main -> app.Client -> svc.Service`, a package each.
+_SERVICE_CHAIN = {
+    "svc/service.go": "package svc\n\nfunc Service() int { return 1 }\n",
+    "app/client.go": (
+        'package app\n\nimport "example.com/m/svc"\n\n'
+        "func Client() int { return svc.Service() }\n"
+    ),
+    "cmd/main.go": (
+        'package cmd\n\nimport "example.com/m/app"\n\n'
+        "func Main() int { return app.Client() }\n"
+    ),
+}
+
+
+def _static_calls(graph: list[str]) -> set[tuple[str, str]]:
+    """The caller and callee of each CALLS edge in `graph` a static pass
+    wrote."""
+    return {
+        (fields[3], fields[5])
+        for fields in (line.split("\t") for line in graph)
+        if fields[:2] == ["E", "CALLS"] and '"dynamic":true' not in fields[6]
+    }
+
+
 def _hash_cache(state: Path) -> dict[str, str]:
     return json.loads(
         (state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
@@ -946,24 +978,128 @@ class TestAFileOutOfReachAfterItsParse:
         # Out of reach when the engine read it ahead, `p/m.go` is back when
         # the re-ingest reads it, but no rows wrote its definitions back: the
         # report leaves it out, as it does a file it could not read, and the
-        # hash cache marks it for the next sync. `q/q.go`, whose rows the
-        # engine wrote, is reported re-parsed though it is marked too.
+        # hash cache marks it for the next sync. So it does `q/q.go`, which
+        # imports p and is left alone with it. `z/z.go`, which imports
+        # nothing of p and whose rows the engine wrote, is reported
+        # re-parsed though it is marked too.
         files, edit = SYNC_CORNERS["method_beside_its_type"]
         repo = _repo(tmp_path / "repo", files)
         rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
         _write(repo, edit)
         _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
 
-        report = rust.reingest(["p/m.go", "q/q.go"], [])
+        report = rust.reingest(["p/m.go", "q/q.go", "z/z.go"], [])
 
         assert "p/m.go" not in report.reparsed
-        assert "q/q.go" in report.reparsed
+        assert "q/q.go" not in report.reparsed
+        assert "z/z.go" in report.reparsed
         hashes = json.loads(
             (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
                 encoding=cs.ENCODING_UTF8
             )
         )
         assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+        assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_a_caller_in_another_package_keeps_its_edge_into_a_package_left_alone(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The run edits svc and app, which calls `svc.Service`, and cmd,
+        # which calls `app.Client`. Out of reach when the engine reads it
+        # ahead, svc is left alone, and the index holds nothing of it: app,
+        # re-parsed, would lose its edge into `Service`, which the graph
+        # still holds, and cmd its edge into `Client` once app is left alone
+        # too. Each package importing one left alone is left alone with it,
+        # its edges kept, and the next sync leaves what a fresh index does.
+        repo = _repo(tmp_path / "repo", _SERVICE_CHAIN)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        kept = {
+            (f'"{_PROJECT}.app.client.Client"', f'"{_PROJECT}.svc.service.Service"'),
+            (f'"{_PROJECT}.cmd.main.Main"', f'"{_PROJECT}.app.client.Client"'),
+        }
+        assert kept <= _static_calls(rust.graph)
+        _write(
+            repo,
+            {
+                path: text.replace("\nfunc ", "\n// edited\nfunc ", 1)
+                for path, text in _SERVICE_CHAIN.items()
+            },
+        )
+        _out_of_reach_at_stage_6(monkeypatch, repo / "svc" / "service.go")
+
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest(sorted(_SERVICE_CHAIN), [])
+
+        assert kept <= _static_calls(rust.graph)
+        hashes = _hash_cache(tmp_path / "rust" / "state")
+        assert {path: hashes[path] for path in _SERVICE_CHAIN} == dict.fromkeys(
+            _SERVICE_CHAIN, cs.HASH_CACHE_UNREADABLE
+        )
+
+        rust.run()
+
+        assert kept <= _static_calls(rust.graph)
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_the_watcher_re_ingests_what_a_re_ingest_deferred(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The watcher's re-ingest of `p/m.go` finds it out of reach when the
+        # engine reads it ahead: it leaves p, and q, which imports it, as the
+        # graph held them, and reports them deferred. The watcher queues each
+        # again; the read alike by then, the first retry applies the edit and
+        # the rest are dropped, and the graph is a fresh index's.
+        files, edit = SYNC_CORNERS["method_beside_its_type"]
+        repo = _repo(tmp_path / "repo", files)
+        ManualTimer.reset()
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            handler = CodeChangeEventHandler(
+                rust.held, debounce_seconds=0, timer_factory=ManualTimer
+            )
+            _write(repo, edit)
+            _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
+
+            handler.dispatch(FileModifiedEvent(str(repo / "p" / "m.go")))
+
+            assert sorted(retry.args[0] for retry in ManualTimer.pending) == [
+                str(Path(key)) for key in ("p/i.go", "p/m.go", "p/t.go", "q/q.go")
+            ]
+            assert ManualTimer.fire_all() == 1
+            assert ManualTimer.pending == []
+            graph = _stored(rust.held.ingestor, repo)
+        ManualTimer.reset()
+
+        fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
+        _assert_same(fresh.graph, graph, "graph against a fresh index")
+
+    def test_the_imports_that_leave_a_package_alone_are_read_in_every_form(
+        self,
+    ) -> None:
+        # A single import, a parenthesised list, an alias, a dot import, a
+        # blank one and a raw string all name the package they import.
+        parsers, _queries = load_parsers()
+        if L.GO not in parsers:
+            pytest.skip("go parser not available")
+        source = (
+            'package q\n\nimport "example.com/m/a"\n\nimport (\n'
+            '\t"fmt"\n\tb "example.com/m/b"\n\t. "example.com/m/c"\n'
+            '\t_ "example.com/m/d"\n\t`example.com/m/e`\n)\n\nfunc Q() {}\n'
+        )
+        root = parsers[L.GO].parse(source.encode()).root_node
+
+        assert go_utils.import_paths(root) == [
+            "example.com/m/a",
+            "fmt",
+            "example.com/m/b",
+            "example.com/m/c",
+            "example.com/m/d",
+            "example.com/m/e",
+        ]
 
     def test_a_reingest_of_a_go_file_the_walk_cannot_list_writes_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1486,6 +1622,142 @@ class TestARaisingReingest:
             and f'"{_PROJECT}.p.m.M"' in line
             and '"dynamic":true' in line
             for line in graph
+        )
+
+
+def _stopped_once_registered(
+    stopping: pytest.MonkeyPatch, own_state: Path, rel_path: str
+) -> list[str]:
+    """Stop the run whose state is `own_state`, as by Ctrl+C, which no
+    per-file handler takes, once the place of `rel_path` in pass 2 has
+    registered its definitions, before the place returns; the list names the
+    file once it has. Only that run's: `--engine-mode both` applies the run
+    again to its scratch graphs."""
+    real_slot = GraphUpdater._register_go_slot
+    real_register = go_engine.register_slot
+    ours: list[bool] = []
+    stopped: list[str] = []
+
+    def own_slot(
+        updater: GraphUpdater, filepath: Path, key: str | None, digest: str | None
+    ) -> bool:
+        ours[:] = [updater._state_dir == own_state]
+        try:
+            return real_slot(updater, filepath, key, digest)
+        finally:
+            ours[:] = []
+
+    def stopped_once(
+        module_qn: str,
+        registered: str,
+        definitions: Sequence[go_engine.GoSlotDefinition],
+        into: go_engine.GoSlotRegistries,
+    ) -> None:
+        real_register(module_qn, registered, definitions, into)
+        if any(ours) and registered == rel_path and not stopped:
+            stopped.append(registered)
+            raise _Stopped
+
+    stopping.setattr(GraphUpdater, "_register_go_slot", own_slot)
+    stopping.setattr(go_engine, "register_slot", stopped_once)
+    return stopped
+
+
+def _stored(ingestor: IngestorProtocol, repo: Path) -> list[str]:
+    """What `ingestor` holds once its queue is flushed, as lines."""
+    assert isinstance(ingestor, MemgraphIngestor)
+    ingestor.flush_all()
+    return canonical(json.loads(json.dumps(ingestor.export_graph_to_dict())), repo)
+
+
+def _holds_m(graph: list[str]) -> bool:
+    return any(
+        line.startswith(f"N\t{cs.NodeLabel.FUNCTION}\t")
+        and f'"{_PROJECT}.p.m.M"' in line
+        for line in graph
+    )
+
+
+@pytest.mark.usefixtures("go_previewed")
+class TestAStopAsAGoFileRegisters:
+    """A run or a re-ingest stopped once a Go file's place in pass 2 has
+    registered its definitions, before the place returns: the file was due
+    for its rows before anything of it was registered, so it is written on
+    the way out (#3988 review)."""
+
+    def test_a_sync_writes_its_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _repo(tmp_path / "repo", {_M_FILE: _M_SOURCE})
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            ingestor = rust.held.ingestor
+            _write(repo, {_M_FILE: _M_EDITED})
+
+            with monkeypatch.context() as stopping:
+                stopped = _stopped_once_registered(
+                    stopping, tmp_path / "rust" / "state", _M_FILE
+                )
+                with pytest.raises(_Stopped):
+                    rust.run()
+
+            assert stopped == [_M_FILE]
+            assert _holds_m(_stored(ingestor, repo))
+
+            rust.run()
+
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_a_reingest_writes_its_rows_and_carries_the_runtime_observations(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A trace saw `a.R` call `p.M`, which no static pass sees, so the
+        # re-ingest of `p/m.go` re-parses `a/a.go`, its caller, too, which
+        # registers first. Written on the way out, `M` is there for the
+        # observation, which lives in the graph alone and went with `M`'s
+        # old node, to be carried over.
+        repo = _repo(
+            tmp_path / "repo",
+            {_M_FILE: _M_SOURCE, "a/a.go": "package a\n\nfunc R() {}\n"},
+        )
+        observed = (f'"{_PROJECT}.a.a.R"', f'"{_PROJECT}.p.m.M"')
+
+        def observations(graph: list[str]) -> list[str]:
+            return [
+                line
+                for line in graph
+                if line.startswith("E\tCALLS\t")
+                and (line.split("\t")[3], line.split("\t")[5]) == observed
+                and '"dynamic":true' in line
+            ]
+
+        with ExitStack() as held_open:
+            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
+            assert rust.held is not None
+            ingestor = rust.held.ingestor
+            _observe(ingestor, repo, "a.a.R", "p.m.M")
+            _write(repo, {_M_FILE: _M_EDITED})
+
+            with monkeypatch.context() as stopping:
+                stopped = _stopped_once_registered(
+                    stopping, tmp_path / "rust" / "state", _M_FILE
+                )
+                with pytest.raises(_Stopped):
+                    rust.reingest([_M_FILE], [])
+
+            assert stopped == [_M_FILE]
+            graph = _stored(ingestor, repo)
+            assert _holds_m(graph)
+            assert len(observations(graph)) == 1
+
+            rust.run()
+
+        carried = observations(rust.graph)
+        assert len(carried) == 1
+        fresh = Synced(repo, tmp_path / "fresh", f"{L.GO}=rust")
+        _assert_same(
+            fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
 
 

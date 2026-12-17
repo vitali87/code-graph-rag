@@ -139,7 +139,7 @@ from .parsers.frontends import (
 from .parsers.frontends.go import GoFrontend
 from .parsers.frontends.protocol import QueryCall
 from .parsers.go import interfaces as go_ifaces
-from .parsers.go import read_package_clause
+from .parsers.go import read_package_clause, resolve_go_import_path
 from .parsers.go import utils as go_utils
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.go_frontend import find_go_module
@@ -7947,6 +7947,7 @@ class GraphUpdater:
         recorded = self.factory.import_processor.unresolved_references
         cleared: list[str] = []
         pending: list[tuple[str, list[str]]] = []
+        owed: list[str] = []
         for (
             module_qn,
             path,
@@ -7957,6 +7958,7 @@ class GraphUpdater:
                 continue
             if key not in self._reparsed_file_keys:
                 continue
+            owed.append(key)
             names = sorted(recorded.get(module_qn, ()))
             if names:
                 pending.append((module_qn, names))
@@ -7968,16 +7970,29 @@ class GraphUpdater:
             self._update_unresolved_reference_nodes(cleared, pending)
             return
         self.ingestor.flush_all()
+        if not self._set_unresolved_references(self.ingestor, cleared, pending):
+            # Every module's list goes in one statement, so a write that
+            # fails leaves none of them: a waiter whose list is gone is never
+            # offered the name it waits on. The files are read again by the
+            # next run, which writes their lists again (#3988 review).
+            self._mark_unreadable_for_retry(sorted(owed))
+
+    @staticmethod
+    def _set_unresolved_references(
+        store: QueryProtocol, cleared: list[str], pending: list[tuple[str, list[str]]]
+    ) -> bool:
+        """Clear the lists of `cleared` and set those of `pending` in `store`;
+        False, with a warning, where the store refused either write."""
         try:
             if cleared:
-                self.ingestor.execute_write(
+                store.execute_write(
                     cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES, {cs.KEY_QNS: cleared}
                 )
             if pending:
                 separator = _absent_character(
                     name for _qn, names in pending for name in names
                 )
-                self.ingestor.execute_write(
+                store.execute_write(
                     cs.CYPHER_SET_UNRESOLVED_REFERENCES,
                     {
                         cs.KEY_QNS: [qn for qn, _names in pending],
@@ -7989,6 +8004,8 @@ class GraphUpdater:
                 )
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="unresolved references write")
+            return False
+        return True
 
     def _update_unresolved_reference_nodes(
         self, cleared: list[str], pending: list[tuple[str, list[str]]]
@@ -11745,6 +11762,7 @@ class GraphUpdater:
             digest = _md5_hex(file_bytes)
         # The facts gate keeps the file's place in each list even where pass
         # 2 queues nothing: the engine's go there.
+        slotted = engine_facts and self._go_slots is not None
         with (
             self._go_rows.holding(engine_rows, key),
             self._go_facts.holding(self._go_pending, key, engine_facts),
@@ -11752,13 +11770,14 @@ class GraphUpdater:
             # Where the engine read the Go files ahead, pass 2 reads none: the
             # file's place in the walk registers what pass 2 would.
             parsed = (
-                self._register_go_slot(filepath, key)
-                if engine_facts and self._go_slots is not None
+                self._register_go_slot(filepath, key, digest)
+                if slotted
                 else self._parse_definitions(filepath, language, file_bytes, pre_parsed)
             )
         if parsed:
             self._parsed_files.append((filepath, language))
-            if engine_rows:
+            # A slot's file is due for its rows before it registers anything.
+            if engine_rows and not slotted:
                 self._go_rows_files.append((filepath, digest))
         # A file pass 2 failed on keeps what it wrote and queued, as on
         # Python: the engine writes no rows for it.
@@ -11792,18 +11811,27 @@ class GraphUpdater:
         for them."""
         return set(self._go_left_alone)
 
-    def _register_go_slot(self, filepath: Path, key: str | None) -> bool:
+    def _register_go_slot(
+        self, filepath: Path, key: str | None, digest: str | None
+    ) -> bool:
         """Register a Go file at its place in pass 2 from what the engine read
         of it ahead (`_read_go_ahead`): its module under the name pass 2 gives
         it, and its definitions as pass 2 registers them
         (`go_engine.register_slot`), so the files after it name theirs as
         they would with Go on Python. False for one the engine could not read,
         which its index names, as pass 2 parses nothing of a file it cannot
-        read."""
+        read.
+
+        The file is due for its rows, with `digest`, the md5 of the bytes the
+        run read of it, before anything of it is registered: a run stopped in
+        between, as by Ctrl+C, writes on its way out the rows of every file
+        it registered a definition of (`_write_go_rows_on_the_way_out`), and
+        a re-ingest's carry finds the runtime observations' ends there."""
         definitions = None if self._go_slots is None else self._go_slots.get(key or "")
         if definitions is None:
             self._go_left_alone.add(key or "")
             return False
+        self._go_rows_files.append((filepath, digest))
         dp = self.factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
         dp.module_qn_to_file_path[module_qn] = filepath
@@ -11869,9 +11897,11 @@ class GraphUpdater:
         change scan, a re-ingest's source read), holds for it: a file's
         declarations place what the other files of its package hang off them
         (a method on a type of another file, the package's fold), so the
-        package is left alone as one (`_leave_go_packages_read_apart_alone`).
-        With `held`, the files the graph holds, only the packages one of them
-        is in. None on a run whose engine read no Go file ahead."""
+        package is left alone as one (`_leave_go_packages_read_apart_alone`),
+        and so is every package of the run's that imports one left alone
+        (`_with_go_importers`). With `held`, the files the graph holds, only
+        the packages one of them is in. None on a run whose engine read no
+        Go file ahead."""
         if self._go_slots is None or self._go_read is None:
             return set()
         rows = self._go_read_rows
@@ -11885,7 +11915,50 @@ class GraphUpdater:
         folders = {posixpath.dirname(key) for key in apart}
         if held is not None:
             folders &= {posixpath.dirname(key) for key in held}
+        folders = self._with_go_importers(folders, hashed)
         return {key for key in rows if posixpath.dirname(key) in folders}
+
+    def _with_go_importers(
+        self, folders: set[str], hashed: Mapping[str, bytes]
+    ) -> set[str]:
+        """`folders`, the Go packages the run leaves alone, with each folder
+        of a Go file it re-parses that imports one of them, until no more
+        does. The index folds nothing of a package left alone, while the
+        graph keeps what it held of it: a file of another package re-parsed
+        now would lose the edges it holds into it, a call or a type it
+        embeds or implements, which no edge the run captures puts back
+        (#3988 review). Left alone, its package keeps them, and the next run
+        re-parses it with the rest. The imports are those of `hashed`, the
+        bytes the run re-parses, so a call an edit adds counts too."""
+        parser = self.parsers.get(cs.SupportedLanguage.GO)
+        if not folders or parser is None:
+            return folders
+        module_paths = self.factory.import_processor.go_module_paths
+        imported: defaultdict[str, set[str]] = defaultdict(set)
+        for key in self._go_read_rows:
+            folder = posixpath.dirname(key)
+            if folder in folders or (source := hashed.get(key)) is None:
+                continue
+            imported[folder].update(
+                package
+                for path in go_utils.import_paths(parser.parse(source).root_node)
+                if (package := resolve_go_import_path(module_paths, path)) is not None
+            )
+        left = set(folders)
+        more = left
+        while more:
+            # As the import map names a package: its folder from the root,
+            # dotted.
+            dotted = {
+                folder.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT) for folder in left
+            }
+            more = {
+                folder
+                for folder, packages in imported.items()
+                if folder not in left and not packages.isdisjoint(dotted)
+            }
+            left |= more
+        return left
 
     def _leave_go_packages_read_apart_alone(
         self, scan: _FileScan, reindexed_keys: list[str]
@@ -13987,6 +14060,9 @@ class GraphUpdater:
             removed=tuple(sorted(gone)),
             skipped=tuple(sorted(skipped)),
             elapsed_ms=(time.perf_counter() - started) * 1000.0,
+            # Left as the graph held them: a caller that re-ingests them once
+            # the engine reads them alike need not wait for the next sync.
+            deferred=tuple(sorted(self._go_unread_ahead())),
         )
         self._warn_missing_grammars()
         self.ast_grep_tier.warn_unparsed()
