@@ -140,10 +140,18 @@ def _record_site(
         OSError,
         EOFError,
         KeyError,
-    ):
+        AttributeError,
+    ) as error:
         # EOFError/OSError: another process raced jedi's on-disk parser cache.
         # KeyError: parso evicted a module jedi still looks up (issue #3290).
-        # A lost site degrades to the heuristics.
+        # Jedi can ask a typeshed pseudo-class for a missing list_type_vars (#4029).
+        logger.debug(
+            ls.PY_FRONTEND_SITE_FAILED,
+            path=rel_file,
+            line=line,
+            column=char_col,
+            error=error,
+        )
         return
     target = _single_resolvable_target(names)
     if target is None:
