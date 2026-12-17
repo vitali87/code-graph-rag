@@ -51,7 +51,9 @@ _PY_BRANCHING = frozenset(
 
 
 def python_bound_target(node: Node) -> Node | None:
-    """The name an assignment (`f = ...`) or a `with ... as f` alias binds."""
+    """The target of an assignment, a walrus or a `with ... as f` alias."""
+    if node.type == cs.TS_PY_NAMED_EXPRESSION:
+        return node.child_by_field_name(cs.TS_FIELD_NAME)
     if node.type == cs.TS_PY_ASSIGNMENT:
         return node.child_by_field_name(cs.TS_FIELD_LEFT)
     if node.type == cs.TS_PY_AS_PATTERN:
@@ -69,20 +71,15 @@ def python_binding_from_node(
     ctor_by_name: dict[str, HandleConstructor],
     handles: dict[str, HandleBinding],
 ) -> tuple[str, HandleBinding] | None:
-    # Both `f = open(...)` (assignment) and `with open(...) as f:` (as_pattern)
-    # bind a handle var to a constructor call.
     if node.type == cs.TS_PY_ASSIGNMENT:
-        target = node.child_by_field_name(cs.TS_FIELD_LEFT)
         call = node.child_by_field_name(cs.TS_FIELD_RIGHT)
+    elif node.type == cs.TS_PY_NAMED_EXPRESSION:
+        call = node.child_by_field_name(cs.FIELD_VALUE)
     elif node.type == cs.TS_PY_AS_PATTERN:
         call = next((c for c in node.children if c.type == cs.TS_PY_CALL), None)
-        alias = next(
-            (c for c in node.children if c.type == cs.TS_PY_AS_PATTERN_TARGET),
-            None,
-        )
-        target = alias.children[0] if alias and alias.children else None
     else:
         return None
+    target = python_bound_target(node)
     # `f = open(...)` binds a plain name; `self.f = open(...)` binds an
     # attribute: keep the full dotted text ("self.f") as the handle key so a
     # later `self.f.write(...)` resolves against it.

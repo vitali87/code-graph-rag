@@ -354,3 +354,63 @@ def test_rebound_or_replaced_handles_emit_no_stale_flows(
         ("resource::ENV::SWAP_TOKEN", "resource::FILE::/tmp/first.txt"),
     ):
         assert pair not in review_flows, pair
+
+
+def test_walrus_replaces_handles_only_on_paths_that_evaluate_it(
+    temp_repo: Path,
+) -> None:
+    flows = _flows(
+        temp_repo,
+        """\
+import io
+import os
+
+def replace(flag):
+    f = open("/tmp/old", "w")
+    if (f := io.StringIO()):
+        f.write(os.getenv("MEMORY"))
+    if (f := open("/tmp/new", "w")):
+        f.write(os.getenv("NEW"))
+    flag and (f := io.StringIO())
+    f.write(os.getenv("AFTER"))
+""",
+    )
+    assert ("resource::ENV::MEMORY", "resource::FILE::/tmp/old") not in flows
+    assert ("resource::ENV::NEW", "resource::FILE::/tmp/old") not in flows
+    assert ("resource::ENV::NEW", "resource::FILE::/tmp/new") in flows
+    assert ("resource::ENV::AFTER", "resource::FILE::/tmp/new") in flows
+
+
+@pytest.mark.parametrize("target", ["f", "i, f", "i, (f, *rest)"])
+def test_loop_target_replaces_handle_on_every_iteration_but_not_on_skip(
+    temp_repo: Path, target: str
+) -> None:
+    flows = _flows(
+        temp_repo,
+        f"""\
+import os
+
+def loop(buffers):
+    f = open("/tmp/out", "w")
+    for {target} in buffers:
+        f.write(os.getenv("INSIDE"))
+        f = open("/tmp/next", "w")
+    f.write(os.getenv("AFTER"))
+""",
+    )
+    for path in ("/tmp/out", "/tmp/next"):
+        assert ("resource::ENV::INSIDE", f"resource::FILE::{path}") not in flows
+        assert ("resource::ENV::AFTER", f"resource::FILE::{path}") in flows
+
+
+def test_walrus_reads_the_handle_before_rebinding(temp_repo: Path) -> None:
+    flows = _flows(
+        temp_repo,
+        """\
+def read_once():
+    handle = open("/tmp/input")
+    if (handle := handle.read()):
+        print(handle)
+""",
+    )
+    assert ("resource::FILE::/tmp/input", STDOUT) in flows
