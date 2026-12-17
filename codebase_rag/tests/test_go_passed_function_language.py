@@ -240,48 +240,39 @@ REFERENCES = str(cs.RelationshipType.REFERENCES)
 
 
 def test_a_passed_local_named_like_its_function_is_a_guess(edges: Edges) -> None:
-    # `len(authors)` and `kept := names` pass the parameter. The name trie
-    # still finds the function, but only as a guess, as the call path labels
-    # a call through a local (#2571).
+    # `len(authors)` and `kept := names` pass the parameter (heuristic);
+    # unshadowed `Use` stays exact; table entry shadowed by param is heuristic
+    # while unshadowed table entry stays exact.
     assert edges[(CALLS, AUTHORS, AUTHORS)] == {cs.EdgeResolution.HEURISTIC}, edges
     assert edges[(REFERENCES, NAMES, NAMES)] == {cs.EdgeResolution.HEURISTIC}, edges
-
-
-def test_the_function_itself_is_still_called_exactly(edges: Edges) -> None:
-    # The negative of the rule: from `Use`, where no local hides them.
     use = "proj.local.local.Use"
     assert edges[(CALLS, use, AUTHORS)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(CALLS, use, NAMES)] == {cs.EdgeResolution.EXACT}, edges
+    table_param = "proj.sorted.sorted.TableParam"
+    table_pkg = "proj.sorted.sorted.TablePkg"
+    assert edges[(CALLS, table_param, HANDLER_QN)] == {cs.EdgeResolution.HEURISTIC}, (
+        edges
+    )
+    assert edges[(CALLS, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
 
 
 def test_a_passed_function_of_a_sibling_file_is_exact(edges: Edges) -> None:
-    # `sort.Slice(xs, handler)` and `less := handler` name the package's
-    # `handler` in handler.go, not other's, as the call `handler(1, 2)` does.
+    # Sibling-file function passed by name or assigned, plus direct call after
+    # the pass, all bind exact and never hit the decoy package.
     use, keep = "proj.sorted.sorted.Use", "proj.sorted.sorted.Keep"
+    direct = "proj.sorted.sorted.Direct"
     assert edges[(CALLS, use, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(REFERENCES, keep, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
+    assert edges[(CALLS, direct, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
     assert not any(callee == DECOY_QN for _, _, callee in edges), edges
 
 
-def test_a_call_after_the_pass_keeps_its_own_verdict(edges: Edges) -> None:
-    # `handler(1, 2)` in the file that passed `handler` above it: the
-    # resolver's cache must not hand the call the pass's answer.
-    direct = "proj.sorted.sorted.Direct"
-    assert edges[(CALLS, direct, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
-
-
 def test_a_passed_bare_name_in_a_method_is_not_the_method(edges: Edges) -> None:
-    # `fmt.Println(format)` and `shown := format` inside `T.Printf` pass its
-    # parameter: no edge to the method `T.format` (#3783).
+    # Bare `format` inside `T.Printf` passes its parameter (no edge to
+    # `T.format`), whereas `t.format` reaches the method via selector.
     printf = "proj.printer.printer.T.Printf"
-    assert not any(caller == printf for _, caller, _ in edges), edges
-
-
-def test_a_passed_method_value_is_reached_through_its_selector(
-    edges: Edges,
-) -> None:
-    # The negative of the rule: `t.format` names the method.
     bound = "proj.printer.printer.T.Bound"
+    assert not any(caller == printf for _, caller, _ in edges), edges
     assert edges[(CALLS, bound, FORMAT)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(REFERENCES, bound, FORMAT)] == {cs.EdgeResolution.EXACT}, edges
 
@@ -307,49 +298,29 @@ def test_the_cache_keeps_answers_with_and_without_a_language_apart(
     assert resolver.last_resolution == cs.EdgeResolution.EXACT
 
 
-@pytest.mark.parametrize("caller", ["Before", "After"])
 def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
-    edges: Edges, caller: str
-) -> None:
-    # `sort.Slice(xs, helper)` and `kept := helper` before an inner block's
-    # `helper := 1`, or after it closes: no local `helper` is in scope there,
-    # so each names the package's `helper`, as a call there would. Resolved
-    # with no position, the site counted as inside the block.
-    caller_qn = f"{SHADOW_QN}.{caller}"
-    assert edges[(CALLS, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, edges
-    assert edges[(REFERENCES, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, edges
-
-
-def test_a_name_passed_to_a_first_party_callee_after_the_block_is_exact(
-    edges: Edges,
-) -> None:
-    # `run(helper)` after the block: the edge from `run`, which invokes its
-    # parameter, carries the pass's verdict.
-    run = f"{SHADOW_QN}.run"
-    assert edges[(CALLS, run, HELPER)] == {cs.EdgeResolution.EXACT}, edges
-
-
-def test_a_passed_name_inside_the_block_of_its_local_is_a_guess(
-    edges: Edges,
-) -> None:
-    # The negative: inside the block, `sort.Slice(xs, helper)` passes the
-    # local closure, so the package function is only the name trie's guess.
-    inside = f"{SHADOW_QN}.Inside"
-    assert edges[(CALLS, inside, HELPER)] == {cs.EdgeResolution.HEURISTIC}, edges
-
-
-def test_a_factory_bound_after_the_block_of_its_local_keeps_its_call(
     indexed: Indexed,
 ) -> None:
-    # `f := factory(); f(1, 2)` after an inner block's `factory := 1` binds
-    # the package's `factory` exactly, so the call through `f` is kept for
-    # the finalize and resolves to the returned `helper` (issue #3834).
-    # The kept call is read through the one edge it yields, as the graph
-    # shows it on whichever engine walks Go's calls: under the Go preview
-    # the Rust engine keeps the record and Python's stays empty. The
-    # finalize writes that edge with its verdict alone, at no call site; a
-    # dropped call leaves `Alias` no edge to `helper` at all.
+    # Passed name before/after a shadowing inner block (including first-party
+    # callee `run(helper)`, factory call `f := factory(); f(1, 2)`, and table
+    # entries) stays exact outside shadowing scopes and heuristic inside them.
     _, edges, ingestor = indexed
+    for caller in ("Before", "After"):
+        caller_qn = f"{SHADOW_QN}.{caller}"
+        assert edges[(CALLS, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, (
+            caller,
+            edges,
+        )
+        assert edges[(REFERENCES, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, (
+            caller,
+            edges,
+        )
+    assert edges[(CALLS, f"{SHADOW_QN}.run", HELPER)] == {cs.EdgeResolution.EXACT}, (
+        edges
+    )
+    assert edges[(CALLS, f"{SHADOW_QN}.Inside", HELPER)] == {
+        cs.EdgeResolution.HEURISTIC
+    }, edges
     alias, factory = f"{SHADOW_QN}.Alias", f"{SHADOW_QN}.factory"
     assert edges[(CALLS, alias, factory)] == {cs.EdgeResolution.EXACT}, edges
     kept = [
@@ -358,12 +329,6 @@ def test_a_factory_bound_after_the_block_of_its_local_keeps_its_call(
         if (str(c.args[0][2]), str(c.args[2][2])) == (alias, HELPER)
     ]
     assert kept == [{cs.KEY_RESOLUTION: cs.EdgeResolution.EXACT}], kept
-
-
-def test_a_go_table_entry_shadowed_by_a_local_is_a_guess(edges: Edges) -> None:
-    # `[]func(int, int) bool{handler}` inside `TableParam` stores its parameter,
-    # so the sibling-file package function is only a heuristic guess; in
-    # `TablePkg`, with no shadowing local, it stays exact.
     table_param = "proj.sorted.sorted.TableParam"
     table_pkg = "proj.sorted.sorted.TablePkg"
     assert edges[(CALLS, table_param, HANDLER_QN)] == {cs.EdgeResolution.HEURISTIC}, (

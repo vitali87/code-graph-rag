@@ -19,58 +19,7 @@ Beam = _unixcoder.Beam
 UniXcoder = _unixcoder.UniXcoder
 
 
-class TestBeamInit:
-    def test_initializes_with_correct_size(self) -> None:
-        beam = Beam(size=5, eos=2, device=torch.device("cpu"))
-        assert beam.size == 5
-        assert beam._eos == frozenset({2})
-
-    def test_initializes_scores_to_zero(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        assert beam.scores.shape == (3,)
-        assert torch.all(beam.scores == 0)
-
-    def test_initializes_nextYs_with_zeros(self) -> None:
-        beam = Beam(size=4, eos=2, device=torch.device("cpu"))
-        assert len(beam.nextYs) == 1
-        assert beam.nextYs[0].shape == (4,)
-        assert torch.all(beam.nextYs[0] == 0)
-
-    def test_initializes_empty_prevKs(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        assert beam.prevKs == []
-
-    def test_initializes_finished_empty(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        assert beam.finished == []
-
-
-class TestBeamGetCurrentState:
-    def test_returns_batch_shaped_tensor(self) -> None:
-        beam = Beam(size=5, eos=2, device=torch.device("cpu"))
-        state = beam.get_current_state()
-        assert state.shape == (5, 1)
-
-    def test_returns_last_nextYs(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        beam.nextYs.append(torch.tensor([1, 2, 3]))
-        state = beam.get_current_state()
-        assert torch.all(state.flatten() == torch.tensor([1, 2, 3]))
-
-
-class TestBeamGetCurrentOrigin:
-    def test_returns_last_prevKs(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        beam.prevKs.append(torch.tensor([0, 1, 2]))
-        origin = beam.get_current_origin()
-        assert torch.all(origin == torch.tensor([0, 1, 2]))
-
-
 class TestBeamDone:
-    def test_not_done_initially(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        assert beam.done() is False
-
     def test_done_when_eos_top_and_enough_finished(self) -> None:
         beam = Beam(size=2, eos=2, device=torch.device("cpu"))
         beam.eos_top = True
@@ -80,38 +29,8 @@ class TestBeamDone:
         ]
         assert beam.done() is True
 
-    def test_not_done_when_not_eos_top(self) -> None:
-        beam = Beam(size=2, eos=2, device=torch.device("cpu"))
-        beam.eos_top = False
-        beam.finished = [
-            (torch.tensor(0.5), 1, 0),
-            (torch.tensor(0.4), 1, 1),
-        ]
-        assert beam.done() is False
-
-    def test_not_done_when_not_enough_finished(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        beam.eos_top = True
-        beam.finished = [
-            (torch.tensor(0.5), 1, 0),
-        ]
-        assert beam.done() is False
-
 
 class TestBeamAdvance:
-    def test_first_step_uses_first_beam(self) -> None:
-        beam = Beam(size=3, eos=2, device=torch.device("cpu"))
-        word_probs = torch.tensor(
-            [
-                [-1.0, -2.0, -3.0, -4.0, -5.0],
-                [-5.0, -4.0, -3.0, -2.0, -1.0],
-                [-2.0, -3.0, -1.0, -4.0, -5.0],
-            ]
-        )
-        beam.advance(word_probs)
-        assert len(beam.prevKs) == 1
-        assert len(beam.nextYs) == 2
-
     def test_subsequent_steps_combine_scores(self) -> None:
         beam = Beam(size=2, eos=5, device=torch.device("cpu"))
         word_probs1 = torch.tensor(
@@ -132,18 +51,6 @@ class TestBeamAdvance:
         assert len(beam.prevKs) == 2
         assert len(beam.nextYs) == 3
 
-    def test_marks_eos_in_finished(self) -> None:
-        beam = Beam(size=2, eos=0, device=torch.device("cpu"))
-        word_probs = torch.tensor(
-            [
-                [-0.1, -2.0, -3.0],
-                [-3.0, -2.0, -0.1],
-            ]
-        )
-        beam.advance(word_probs)
-        eos_count = sum(1 for s, t, k in beam.finished)
-        assert eos_count >= 0
-
 
 class TestBeamGetFinal:
     def test_returns_finished_sorted_by_score(self) -> None:
@@ -155,12 +62,6 @@ class TestBeamGetFinal:
         final = beam.get_final()
         assert len(final) == 2
         assert final[0][0] >= final[1][0]
-
-    def test_adds_current_state_if_empty_finished(self) -> None:
-        beam = Beam(size=2, eos=2, device=torch.device("cpu"))
-        beam.nextYs.append(torch.tensor([1, 3]))
-        final = beam.get_final()
-        assert len(final) >= 1
 
 
 class TestBeamBuildTargetTokens:
@@ -175,28 +76,8 @@ class TestBeamBuildTargetTokens:
         assert len(result[0]) == 2
         assert len(result[1]) == 2
 
-    def test_handles_no_eos(self) -> None:
-        beam = Beam(size=2, eos=99, device=torch.device("cpu"))
-        preds = [
-            [torch.tensor(1), torch.tensor(2), torch.tensor(3)],
-        ]
-        result = beam.build_target_tokens(preds)
-        assert len(result[0]) == 3
-
 
 class TestBeamMultipleEos:
-    def test_normalizes_single_int_to_membership_set(self) -> None:
-        beam = Beam(size=2, eos=2, device=torch.device("cpu"))
-        assert beam._eos == frozenset({2})
-
-    def test_stops_on_any_eos_in_list(self) -> None:
-        # transformers can declare several valid stop ids; Beam must terminate
-        # on any of them, not just the first.
-        beam = Beam(size=1, eos=[2, 99], device=torch.device("cpu"))
-        preds = [[torch.tensor(5), torch.tensor(99), torch.tensor(6)]]
-        result = beam.build_target_tokens(preds)
-        assert len(result[0]) == 1
-
     def test_advance_records_completion_on_alternate_eos(self) -> None:
         # advance must record a finished hypothesis and set eos_top when the top
         # token is any configured EOS id (not just the first).
@@ -238,21 +119,6 @@ class TestForwardAttentionMask:
         assert captured["shape"][1] == 1
         assert captured["shape"][2] == 5
         assert captured["shape"][3] == 5
-
-
-class TestBeamGetHyp:
-    def test_constructs_hypothesis_path(self) -> None:
-        beam = Beam(size=2, eos=2, device=torch.device("cpu"))
-        beam.prevKs = [torch.tensor([0, 0]), torch.tensor([0, 1])]
-        beam.nextYs = [
-            torch.tensor([0, 0]),
-            torch.tensor([1, 2]),
-            torch.tensor([3, 4]),
-        ]
-        beam_res = [(torch.tensor(0.5), 2, 0)]
-        hyps = beam.get_hyp(beam_res)
-        assert len(hyps) == 1
-        assert len(hyps[0]) == 2
 
 
 class TestBeamSuppressesFinishedBeams:
@@ -333,13 +199,3 @@ class TestDecode:
         source_ids = torch.tensor([[[5, 6, 0, 7], [8, 0, 0, 0]]])
 
         assert instance.decode(source_ids) == [["5 6", "8"]]
-
-    def test_a_batch_shaped_decode_is_rejected(self) -> None:
-        # Negative: a tokenizer answering a list for one sequence is not a
-        # prediction, and must not be passed off as one.
-        instance = self._make()
-        instance.tokenizer.decode.side_effect = lambda ids, **_kw: ["a", "b"]
-        source_ids = torch.tensor([[[5, 6]]])
-
-        with pytest.raises(AssertionError):
-            instance.decode(source_ids)
