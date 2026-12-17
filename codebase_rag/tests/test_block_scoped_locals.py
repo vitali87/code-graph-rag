@@ -503,8 +503,8 @@ def test_a_java_reassignment_retypes_its_variable_from_there_on(
 
     assert edges[12] == _exact("Circle.area()")
     assert edges[14] == _exact("Square.area()")
-    # Assigned in a branch: a Square from the assignment to the block's end.
-    assert edges[21] == _exact("Square.area()")
+    # Either branch can reach the join. Neither class is certain.
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(21, ()))
     assert edges[25] == _exact("Square.area()")
 
 
@@ -636,9 +636,8 @@ def test_an_assignment_in_a_callback_does_not_retype_the_outer_local(
 def test_a_js_reassignment_from_a_call_keeps_the_type(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    # A call's value is not typed, whatever the callee is declared to return
-    # (`make(): B`) or not (`other()`): `x` keeps its A, as on main, until a
-    # `new` gives it a type it surely has.
+    # A typed factory gives x its B. The opaque call then leaves only x's
+    # declared A until a new expression provides a concrete type.
     source = (
         "class A { m(): number { return 1; } }\n"
         "class B extends A { m(): number { return 2; } }\n"
@@ -668,7 +667,7 @@ def test_a_js_reassignment_from_a_call_keeps_the_type(
 
     edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
 
-    assert edges[13] == _exact("A.m")
+    assert edges[13] == _exact("B.m")
     assert edges[15] == _exact("A.m")
     assert edges[17] == _exact("B.m")
     assert edges[21] == _exact("C.m")
@@ -677,8 +676,8 @@ def test_a_js_reassignment_from_a_call_keeps_the_type(
 def test_a_js_reassignment_from_a_local_factory_keeps_the_type(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    # A call through the function's own `const make`, annotated or not, is
-    # not typed either: `x` keeps its A, as on main.
+    # The local make returns B. A write to a different make in a later
+    # block cannot change this call.
     source = (
         "class A { m(): number { return 1; } }\n"
         "class B extends A { m(): number { return 2; } }\n"
@@ -697,15 +696,13 @@ def test_a_js_reassignment_from_a_local_factory_keeps_the_type(
 
     edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
 
-    assert edges[9] == _exact("A.m")
+    assert edges[9] == _exact("B.m")
 
 
 def test_a_js_reassignment_from_a_method_call_keeps_the_type(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    # Method and function calls returning arrays (`Factory.make(): B[]`,
-    # `makeAll(): B[]`) or a class (`Factory.one(): B`) leave the variable
-    # as it was: the loops and the call still read A, as on main.
+    # Read both array and scalar return types from the called factories.
     source = (
         "class A { m(): number { return 1; } }\n"
         "class B { m(): number { return 2; } }\n"
@@ -742,9 +739,9 @@ def test_a_js_reassignment_from_a_method_call_keeps_the_type(
 
     edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
 
-    assert edges[15] == _exact("A.m")
-    assert edges[19] == _exact("A.m")
-    assert edges[21] == _exact("A.m")
+    assert edges[15] == _exact("B.m")
+    assert edges[19] == _exact("B.m")
+    assert edges[21] == _exact("B.m")
     assert edges[28] == {("C.m", cs.EdgeResolution.EXACT.value)}
 
 
@@ -1226,3 +1223,325 @@ def test_a_java_shadowing_var_reads_a_shadowing_loop_variable_over_a_capture(
     assert edges[14] == _exact("Source.read()")
     assert edges[15] == _exact("Other.read()")
     assert edges[18] == _exact("Item.read()")
+
+
+def test_a_write_cannot_reach_the_other_arm_or_decide_a_join(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class A { m() {} }
+class B { m() {} }
+class C { m() {} }
+export function run(flag: boolean) {
+  let x = new A();
+  if (flag) {
+    x = new B();
+    x.m();
+  } else {
+    x.m();
+  }
+  x.m();
+  x = new C();
+  x.m();
+}
+"""
+    edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
+    assert edges[8] == _exact("B.m")
+    assert edges[10] == _exact("A.m")
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(12, ()))
+    assert edges[14] == _exact("C.m")
+
+
+def test_hoisted_var_writes_belong_to_the_function_before_the_initializer(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class A { m() {} }
+class B { m() {} }
+class C { m() {} }
+export function run() {
+  { let x = new C(); }
+  x = new B();
+  x.m();
+  var x = new A();
+  x.m();
+}
+"""
+    edges = _index(temp_repo, {"run.js": source}, mock_ingestor)
+    assert edges[7] == _exact("B.m")
+    assert edges[9] == _exact("A.m")
+
+
+def test_crossed_loop_names_read_the_outer_container(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class A { m() {} }
+class B { m() {} }
+export function run() {
+  const xs: A[] = [new A()];
+  const ys: B[] = [new B()];
+  for (const xs of ys) { xs.m(); }
+  for (const ys of xs) { ys.m(); }
+}
+"""
+    edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
+    assert edges[6] == _exact("B.m")
+    assert edges[7] == _exact("A.m")
+
+
+def test_factory_writes_follow_the_binding_at_the_call_site(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """import { create } from "./api";
+class A { m() {} }
+class B { m() {} }
+class C { m() {} }
+export function run() {
+  let x = new A();
+  let make = function () { return new B(); };
+  x = make();
+  x.m();
+  { let make = () => new A(); make = () => new B(); }
+  make = () => new C();
+  x = make();
+  x.m();
+  { function create() { return new B(); } }
+  x = create();
+  x.m();
+  x = nested();
+  x.m();
+  function nested() { return new B(); }
+}
+"""
+    api = "class Remote { m() {} }\nexport function create() { return new Remote(); }\n"
+    edges = _index(temp_repo, {"run.ts": source, "api.ts": api}, mock_ingestor)
+    assert edges[9] == _exact("B.m")
+    assert edges[13] == _exact("C.m")
+    assert edges[16] == _exact("Remote.m")
+    assert edges[18] == _exact("B.m")
+
+
+def test_a_local_factory_and_method_type_returns_in_their_own_scope(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class A { m() {} }
+class B { m() {} }
+class Maker { static build() { return new A(); } }
+export function run() {
+  class B { m() {} }
+  class Maker {
+    static build() { return new B(); }
+    next(): B { return new B(); }
+  }
+  const create = (): B => new B();
+  let x = new A();
+  x = create();
+  x.m();
+  x = Maker.build();
+  x.m();
+  const maker = new Maker();
+  x = maker.next();
+  x.m();
+}
+"""
+    _index(temp_repo, {"run.ts": source}, mock_ingestor)
+    assert {
+        (line, qn.removeprefix(f"{temp_repo.name}."))
+        for _, qn, line, _ in _call_rows(mock_ingestor)
+        if qn.endswith(".m")
+    } == {(line, "run.run.B.m") for line in (13, 15, 18)}
+
+
+def test_factory_return_types_include_interfaces_and_element_types(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """interface Item { m(): void; }
+class A { m() {} }
+function make(): Item { return new A(); }
+const many = (): Item[] => [new A()];
+export function run() {
+  let x = new A();
+  x = make();
+  x.m();
+  let xs: A[] = [];
+  xs = many();
+  for (const y of xs) { y.m(); }
+}
+"""
+    edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
+    assert edges[8] == _exact("Item.m")
+    assert edges[11] == _exact("Item.m")
+
+
+def test_go_shadowed_initializer_chain_has_constant_stack_depth(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(
+        temp_repo,
+        {
+            "a.go": """package main
+type A struct{}
+type B struct{}
+func (A) Next() B { return B{} }
+func (B) Next() A { return A{} }
+"""
+        },
+    )
+    updater = create_and_run_updater(temp_repo, mock_ingestor)
+    depth = 401
+    source = (
+        "package main\nfunc Run() { x := A{}\n"
+        + "{ x := x.Next()\n" * depth
+        + "}\n" * (depth + 1)
+    )
+    parsers, _ = load_parsers()
+    tree = parsers[cs.SupportedLanguage.GO].parse(source.encode())
+    function = tree.root_node.named_children[-1]
+    spans = updater.factory.type_inference.collect_go_span_bindings(
+        function, f"{updater.project_name}.a", {}
+    )
+    assert len(spans) == depth + 1
+    assert [span[-1].rsplit(".", 1)[-1] for span in sorted(spans)] == ["A", "B"] * 201
+
+
+def test_loop_initializers_do_not_recurse_through_caller_names(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _write(temp_repo, {"a.ts": "class A {}\nclass B {}\n"})
+    updater = create_and_run_updater(temp_repo, mock_ingestor)
+    depth = 501
+    source = (
+        "function f() {\n"
+        + "".join(f"{{ let v{i} = new B(); }}\n" for i in range(depth, 0, -1))
+        + "".join(f"for (const v{i} of v{i - 1}) {{\n" for i in range(1, depth + 1))
+        + "}\n" * (depth + 1)
+    )
+    parsers, _ = load_parsers()
+    tree = parsers[cs.SupportedLanguage.TS].parse(source.encode())
+    module = f"{updater.project_name}.a"
+    container = cs.JS_LIST_TYPE_PREFIX * depth + f"{module}.A" + "]" * depth
+    spans = (
+        updater.factory.type_inference.js_type_inference.collect_scoped_declarations(
+            tree.root_node.named_children[0],
+            module,
+            cs.SupportedLanguage.TS,
+            {"v0": container},
+        )
+    )
+    assert any(
+        name == f"v{depth}" and typed == f"{module}.A" for _, _, name, typed in spans
+    )
+
+
+def test_local_parameters_and_hoisted_factories_hide_outer_functions(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class A { m() {} }
+class B { m() {} }
+class C { m() {} }
+function make() { return new B(); }
+export function param(make: () => unknown) {
+  let x = new A();
+  x = make();
+  x.m();
+  return new C();
+}
+export function hoisted() {
+  let x = new A();
+  make = () => new C();
+  x = make();
+  x.m();
+  var make = () => new B();
+  x = make();
+  x.m();
+}
+export function generate() {
+  function* make() { return new B(); }
+  let x = new A();
+  x = make();
+  x.m();
+}
+"""
+    edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
+    for line in (8, 24):
+        assert not any(
+            r == cs.EdgeResolution.EXACT.value for _, r in edges.get(line, ())
+        )
+    assert edges[15] == _exact("C.m")
+    assert edges[18] == _exact("B.m")
+
+
+def test_a_factory_replaced_in_the_other_branch_does_not_reach_the_call(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class A { m() {} }
+class B { m() {} }
+class C { m() {} }
+export function run(flag: boolean) {
+  let make = () => new B();
+  let x = new A();
+  if (flag) {
+    make = () => new C();
+    x = make();
+    x.m();
+  } else {
+    x = make();
+    x.m();
+  }
+  x = make();
+  x.m();
+}
+"""
+    edges = _index(temp_repo, {"run.ts": source}, mock_ingestor)
+    assert edges[10] == _exact("C.m")
+    assert edges[13] == _exact("B.m")
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(16, ()))
+
+
+def test_java_branch_write_does_not_change_the_other_branch(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """package app;
+class A { int m() { return 1; } }
+class B extends A { int m() { return 2; } }
+class Main {
+  void run(boolean flag) {
+    A x = new A();
+    if (flag) {
+      x = new B();
+      x.m();
+    } else {
+      x.m();
+    }
+    x.m();
+    A y = new A();
+    if (flag) y = new A();
+    y.m();
+  }
+}
+"""
+    edges = _index(temp_repo, {_JAVA_MAIN_PATH: source}, mock_ingestor)
+    assert edges[9] == _exact("B.m()")
+    assert edges[11] == _exact("A.m()")
+    assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(13, ()))
+    assert edges[16] == _exact("A.m()")
+
+
+def test_factory_write_is_the_first_type_and_a_same_type_branch_preserves_it(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class A { m() {} }
+class B { m() {} }
+function make() { return new B(); }
+export function run(flag) {
+  let x;
+  x = make();
+  x.m();
+  if (flag) x = new B();
+  x.m();
+  y = make();
+  y.m();
+  var y;
+}
+"""
+    edges = _index(temp_repo, {"run.js": source}, mock_ingestor)
+    for line in (7, 9, 11):
+        assert edges[line] == _exact("B.m")

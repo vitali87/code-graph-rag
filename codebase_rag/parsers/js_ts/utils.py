@@ -886,9 +886,7 @@ def mark_js_ts_object_binding(
 def analyze_return_expression(expr_node: Node, method_qn: str) -> str | None:
     match expr_node.type:
         case cs.TS_NEW_EXPRESSION:
-            if class_name := extract_constructor_name(expr_node):
-                return _extract_class_qn(method_qn) or class_name
-            return None
+            return extract_constructor_name(expr_node)
 
         case cs.TS_THIS:
             return _extract_class_qn(method_qn)

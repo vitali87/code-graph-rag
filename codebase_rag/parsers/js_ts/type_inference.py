@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from functools import cache, lru_cache, partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
 from tree_sitter import Node, QueryCursor
@@ -21,9 +21,11 @@ from ...types_defs import (
 from ..utils import (
     conflicting_declaration_spans,
     get_cached_query,
+    local_write_spans,
     safe_decode_text,
     sorted_captures,
     unparenthesized,
+    write_reach,
 )
 from . import utils as ut
 
@@ -91,18 +93,34 @@ _OwnAnnotations = dict[tuple[tuple[int, int], str], str | None]
 _PlainWrite = tuple[str, int, str | None]
 
 
+class _BindingEvent(NamedTuple):
+    site: int
+    end: int
+    name: str
+    node: ASTNode
+    write: bool
+
+
 @dataclass(slots=True)
 class _ScopedNames:
-    # One caller's declarations and assignments of each name, and the span
-    # bindings worked out so far; `busy` holds the names being worked out, so
-    # `for (const items of items)` reads the flat map rather than itself.
     found: dict[str, list[tuple[int, int, ASTNode]]]
     assigned: dict[str, list[tuple[ASTNode, ASTNode]]]
     module_qn: str
-    language: cs.SupportedLanguage | None
+    language: cs.SupportedLanguage
     local_var_types: Mapping[str, str]
-    spans: dict[str, list[SpanBinding]] = dataclass_field(default_factory=dict)
-    busy: set[str] = dataclass_field(default_factory=set)
+    spans: dict[str, list[tuple[int, int, str | None]]] = dataclass_field(
+        default_factory=dict
+    )
+
+    def type_at(self, name: str, site: int) -> str | None:
+        held = [span for span in self.spans.get(name, ()) if span[0] <= site < span[1]]
+        if not held:
+            return self.local_var_types.get(name)
+        return min(held, key=lambda span: span[1] - span[0])[2]
+
+    def binding(self, name: str, site: int) -> ASTNode | None:
+        held = [span for span in self.found.get(name, ()) if span[0] <= site < span[1]]
+        return min(held, key=lambda span: span[1] - span[0])[2] if held else None
 
 
 if TYPE_CHECKING:
@@ -182,7 +200,7 @@ def _declared_function(node: ASTNode) -> tuple[str, ASTNode] | None:
     if (
         name_node is None
         or value_node is None
-        or value_node.type != cs.TS_ARROW_FUNCTION
+        or value_node.type not in cs.JS_PAIR_FUNCTION_VALUE_TYPES
     ):
         return None
     name = safe_decode_text(name_node)
@@ -331,6 +349,7 @@ class JsTypeInferenceEngine:
         "function_registry",
         "project_name",
         "_find_method_ast_node",
+        "_callable_result",
         "_queries",
         "_binding_root",
         "_binding_module_strict",
@@ -344,11 +363,13 @@ class JsTypeInferenceEngine:
         project_name: str,
         find_method_ast_node_func: Callable[[str], ASTNode | None],
         queries: Mapping[cs.SupportedLanguage, LanguageQueries] | None = None,
+        callable_result: Callable[[str, bool], str | None] | None = None,
     ):
         self.import_processor = import_processor
         self.function_registry = function_registry
         self.project_name = project_name
         self._find_method_ast_node = find_method_ast_node_func
+        self._callable_result = callable_result
         self._queries = queries
         # Binding indexes of the callables in ONE parsed file. Holding that
         # file's root keeps its tree alive, so a node id can never be
@@ -695,24 +716,10 @@ class JsTypeInferenceEngine:
         language: cs.SupportedLanguage | None,
         local_var_types: Mapping[str, str],
     ) -> list[SpanBinding]:
-        """Each declaration of a name the caller declares more than once, as
-        a binding over the part of the body where the name reads it (issue
-        #3332).
+        """Overlay the types of the declarations and writes visible at each call.
 
-        The flat map keeps one type per name, so a `const op` in each
-        `switch` case typed every `op.applyTo()` as one case's class. A
-        declaration holds from its own end to the end of its scope: a
-        `let`/`const` its block, a `var` its callable, a loop or catch
-        binding its statement; a parameter holds over its whole callable.
-        Where several hold, the call processor takes the narrowest, which is
-        the innermost scope's, and of two `var`s of one callable the later.
-        Nested callables are walked too, since their calls are this caller's
-        (an anonymous callback is not a caller of its own). An assignment of
-        a `new` (`s = new Square()`) retypes its variable from there to the
-        end of its scope, or of the nested function it is written in,
-        whichever comes first; one of any other value leaves the type as it
-        was. A name declared once, or always with one type, keeps the flat
-        map's type everywhere.
+        Walk callback bodies too. A write to an outer name in a callback
+        can affect later reads inside it, but the callback need never run.
         """
         found: dict[str, list[tuple[int, int, ASTNode]]] = {}
         assigned: dict[str, list[tuple[ASTNode, ASTNode]]] = {}
@@ -740,79 +747,76 @@ class JsTypeInferenceEngine:
                 for child in reversed(node.named_children)
                 if child.named_child_count > 0
             )
-        names = _ScopedNames(found, assigned, module_qn, language, local_var_types)
-        return [
-            binding
-            for name, declarations in found.items()
-            if len(declarations) > 1
-            for binding in self._scoped_spans(name, names)
-        ]
+        names = _ScopedNames(
+            found,
+            assigned,
+            module_qn,
+            language or cs.SupportedLanguage.JS,
+            local_var_types,
+        )
+        return self._scoped_spans(names)
 
-    def _scoped_spans(self, name: str, names: _ScopedNames) -> list[SpanBinding]:
-        if (spans := names.spans.get(name)) is not None:
-            return spans
-        names.busy.add(name)
-        spans = conflicting_declaration_spans(
-            name,
-            [
-                (
-                    start,
-                    end,
-                    self._scoped_declaration_type(
-                        node,
-                        name,
-                        names.module_qn,
-                        names.language,
-                        self._scoped_view(node, names),
-                    ),
-                )
-                for start, end, node in names.found[name]
-            ],
-            [
-                (
-                    assignment.end_byte,
-                    owner.end_byte,
-                    self._assigned_value_type(assignment, names),
-                )
-                for assignment, owner in names.assigned.get(name, ())
-            ],
-        )
-        names.busy.discard(name)
-        names.spans[name] = spans
-        return spans
-
-    def _scoped_view(self, node: ASTNode, names: _ScopedNames) -> Mapping[str, str]:
-        # `for (const x of items)` walks the `items` declared where the loop
-        # is, not whichever one the flat map kept.
-        right = (
-            node.child_by_field_name(cs.FIELD_RIGHT)
-            if node.type == cs.TS_JS_FOR_IN_STATEMENT
-            else None
-        )
-        iterable = (
-            safe_decode_text(right)
-            if right is not None and right.type == cs.TS_IDENTIFIER
-            else None
-        )
-        if (
-            right is None
-            or not iterable
-            or iterable in names.busy
-            or len(names.found.get(iterable, ())) < 2
-        ):
-            return names.local_var_types
-        held = [
-            (end - start, type_name)
-            for start, end, _name, type_name in self._scoped_spans(iterable, names)
-            if start <= right.start_byte < end
+    def _scoped_spans(self, names: _ScopedNames) -> list[SpanBinding]:
+        # Evaluate the declarations in scope-start order. A loop reads the
+        # container in scope at its header, even when another loop binds
+        # that same name. No recursion through a chain of containers (#3647).
+        events = [
+            _BindingEvent(start, end, name, node, False)
+            for name, declarations in names.found.items()
+            for start, end, node in declarations
         ]
-        if not held:
-            return names.local_var_types
-        type_name = min(held)[1]
-        view = {k: v for k, v in names.local_var_types.items() if k != iterable}
-        if type_name:
-            view[iterable] = type_name
-        return view
+        events.extend(
+            _BindingEvent(node.end_byte, owner.end_byte, name, node, True)
+            for name, assignments in names.assigned.items()
+            for node, owner in assignments
+            if name in names.found
+        )
+        declarations: dict[str, list[tuple[int, int, str | None]]] = {}
+        for event in sorted(events, key=lambda ev: (ev.site, ev.write)):
+            name = event.name
+            held = names.spans.setdefault(name, [])
+            if event.write:
+                value_type = self._assigned_value_type(event.node, names)
+                if value_type and value_type == names.type_at(
+                    name, event.node.start_byte
+                ):
+                    continue
+                held.extend(
+                    local_write_spans(
+                        declarations.get(name, ()),
+                        event.node,
+                        event.end,
+                        value_type,
+                    )
+                )
+                continue
+            # A hoisted var owns writes even before its initializer runs.
+            typed = (
+                None
+                if event.site < event.node.start_byte
+                else self._scoped_declaration_type(event.node, name, names)
+            )
+            if typed is None and name in names.assigned:
+                typed = cs.UNTYPED_SPAN_BINDING
+            span = (event.site, event.end, typed)
+            declarations.setdefault(name, []).append(span)
+            held.append(span)
+        bindings: list[SpanBinding] = []
+        for name, spans in names.spans.items():
+            # A single loop binding can still differ from the flat map
+            # when its container was reassigned before the loop.
+            if (
+                len(spans) == 1
+                and names.found[name][0][2].type == cs.TS_JS_FOR_IN_STATEMENT
+            ):
+                start, end, typed = spans[0]
+                if typed and typed != names.local_var_types.get(name):
+                    bindings.append((start, end, name, typed))
+                continue
+            bindings.extend(
+                conflicting_declaration_spans(name, spans, include_uncertain=True)
+            )
+        return bindings
 
     def _scoped_parameters(
         self,
@@ -839,6 +843,16 @@ class JsTypeInferenceEngine:
         ):
             names = self._js_binding_names(target)
             span = (node.end_byte, self._js_declarator_span(node, owner)[1])
+            if (
+                node.parent is not None
+                and node.parent.type == cs.TS_VARIABLE_DECLARATION
+            ):
+                for name in names:
+                    found.setdefault(name, []).append(
+                        (owner.start_byte, owner.end_byte, node)
+                    )
+                if node.child_by_field_name(cs.FIELD_VALUE) is None:
+                    return
         elif node.type == cs.TS_JS_FOR_IN_STATEMENT and (
             (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None
             and (loop := self._js_loop_span(node, owner)) is not None
@@ -856,45 +870,166 @@ class JsTypeInferenceEngine:
             found.setdefault(name, []).append((span[0], span[1], node))
 
     def _scoped_declaration_type(
-        self,
-        node: ASTNode,
-        name: str,
-        module_qn: str,
-        language: cs.SupportedLanguage | None,
-        local_var_types: Mapping[str, str],
+        self, node: ASTNode, name: str, names: _ScopedNames
     ) -> str | None:
-        # Typed as the flat map types the same declaration; a destructured
-        # name or a catch binding has no type it can read.
         match node.type:
             case cs.TS_VARIABLE_DECLARATOR:
                 target = node.child_by_field_name(cs.FIELD_NAME)
                 if target is None or target.type != cs.TS_IDENTIFIER:
                     return None
-                return self._declarator_type(node, module_qn, language)
+                value = node.child_by_field_name(cs.FIELD_VALUE)
+                if value is not None and value.type == cs.TS_NEW_EXPRESSION:
+                    return self._constructed_class(
+                        value, names.module_qn, names.language
+                    )
+                return self._declarator_type(node, names.module_qn, names.language)
             case cs.TS_JS_FOR_IN_STATEMENT:
                 binding = self._for_of_binding(node)
                 if binding is None:
                     return None
-                return self._for_of_element_type(binding[1], local_var_types, module_qn)
+                right = binding[1]
+                if right.type == cs.TS_IDENTIFIER and (
+                    container := safe_decode_text(right)
+                ):
+                    return _container_element(
+                        names.type_at(container, right.start_byte)
+                    )
+                return self._for_of_element_type(
+                    right, names.local_var_types, names.module_qn
+                )
             case cs.TS_JS_CATCH_CLAUSE:
                 return None
             case _:
-                return self._interface_parameter_types(node, module_qn).get(name)
+                return self._interface_parameter_types(node, names.module_qn).get(name)
 
     def _assigned_value_type(
         self, assignment: ASTNode, names: _ScopedNames
     ) -> str | None:
-        # What `x = value` surely makes `x`: the class a `new` constructs. A
-        # call's value is left untyped, so `x` keeps the type it had, as on
-        # main: what a factory, method or callable value returns is read by
-        # guesses that a different declaration in scope, a replaced binding
-        # or an interface can each defeat (#3647).
-        value = assignment.child_by_field_name(cs.FIELD_RIGHT)
-        if value is None or value.type != cs.TS_NEW_EXPRESSION:
+        value = unparenthesized(assignment.child_by_field_name(cs.FIELD_RIGHT))
+        if value is None:
             return None
-        return self._infer_js_variable_type_from_value(
-            value, names.module_qn, names.language
+        if value.type == cs.TS_NEW_EXPRESSION:
+            return self._constructed_class(value, names.module_qn, names.language)
+        if value.type != cs.TS_CALL_EXPRESSION:
+            return None
+        result = self._scoped_call_result(value, names)
+        if result is not None:
+            return result
+        # An opaque call cannot justify carrying a previous concrete write
+        # through it. The variable's own annotation still applies.
+        target = safe_decode_text(assignment.child_by_field_name(cs.FIELD_LEFT))
+        declaration = names.binding(target, assignment.start_byte) if target else None
+        if declaration is not None and (
+            annotation := declaration.child_by_field_name(cs.FIELD_TYPE)
+        ):
+            return self._annotation_type(annotation, names.module_qn)
+        return cs.UNTYPED_SPAN_BINDING
+
+    def _scoped_call_result(self, call: ASTNode, names: _ScopedNames) -> str | None:
+        callee = call.child_by_field_name(cs.FIELD_FUNCTION)
+        if callee is None:
+            return None
+        if callee.type == cs.TS_MEMBER_EXPRESSION:
+            return self._scoped_method_result(callee, names)
+        if callee.type != cs.TS_IDENTIFIER or not (name := safe_decode_text(callee)):
+            return None
+        target = self._factory_at(callee, name, names)
+        if target is not None:
+            if target.type in (
+                cs.TS_GENERATOR_FUNCTION,
+                cs.TS_GENERATOR_FUNCTION_DECLARATION,
+            ):
+                return cs.UNTYPED_SPAN_BINDING
+            if target.type not in cs.JS_TS_CALLABLE_CLOSURE_TYPES:
+                return None
+            return self._chain_return_type(target, names.module_qn, names.language)
+        if self._js_bound_by_enclosing_callable(callee, name, names.language):
+            return None
+        imported = self.import_processor.import_mapping.get(names.module_qn, {}).get(
+            name
         )
+        if imported and self._callable_result:
+            return self._callable_result(imported, False)
+        return None
+
+    def _factory_at(
+        self, site: ASTNode, name: str, names: _ScopedNames
+    ) -> ASTNode | None:
+        # A local function is hoisted, but a variable's initializer and any
+        # subsequent replacement run at their own sites. Only writes to this
+        # binding in an enclosing callable reach the call.
+        binding = names.binding(name, site.start_byte)
+        declared = ut.enclosing_value_declaration(site, name)
+        if declared is not None and declared.type in _JS_HOISTED_DECLARATIONS:
+            block = ut.declaring_block(declared)
+            if not self._js_bound_by_enclosing_callable(
+                site, name, names.language, block
+            ):
+                binding = declared
+        target = binding if binding == declared else None
+        if binding is not None and binding.type == cs.TS_VARIABLE_DECLARATOR:
+            target = (
+                binding.child_by_field_name(cs.FIELD_VALUE)
+                if binding.end_byte <= site.start_byte
+                else None
+            )
+        elif binding is None and not self._js_bound_by_enclosing_callable(
+            site, name, names.language
+        ):
+            target = next(
+                (
+                    fn
+                    for fn in _function_declarations(_tree_root(site)).get(name, ())
+                    if ut.declaring_block(fn) is None
+                ),
+                None,
+            )
+        for assignment, owner in names.assigned.get(name, ()):
+            if not assignment.end_byte <= site.start_byte < owner.end_byte:
+                continue
+            if names.binding(name, assignment.start_byte) != binding:
+                continue
+            if (
+                binding is not None
+                and binding.type == cs.TS_VARIABLE_DECLARATOR
+                and assignment.end_byte < binding.end_byte <= site.start_byte
+                and binding.child_by_field_name(cs.FIELD_VALUE) is not None
+            ):
+                continue
+            for start, end, certain in write_reach(assignment, owner.end_byte):
+                if start <= site.start_byte < end:
+                    target = (
+                        assignment.child_by_field_name(cs.FIELD_RIGHT)
+                        if certain
+                        else None
+                    )
+                    break
+        return unparenthesized(target)
+
+    def _scoped_method_result(self, callee: ASTNode, names: _ScopedNames) -> str | None:
+        receiver = callee.child_by_field_name(cs.FIELD_OBJECT)
+        member = safe_decode_text(callee.child_by_field_name(cs.FIELD_PROPERTY))
+        if receiver is None or receiver.type != cs.TS_IDENTIFIER or not member:
+            return None
+        name = safe_decode_text(receiver)
+        if not name:
+            return None
+        declared = ut.enclosing_value_declaration(receiver, name)
+        if declared is not None and declared.type in _JS_CLASS_NODE_TYPES:
+            class_qn = self._declared_class_qn(declared, names.module_qn)
+            static = True
+        elif names.binding(name, receiver.start_byte) is not None:
+            class_qn = names.type_at(name, receiver.start_byte)
+            static = False
+        else:
+            if self._js_bound_by_enclosing_callable(receiver, name, names.language):
+                return None
+            class_qn = self._resolve_js_class_name(name, names.module_qn)
+            static = True
+        if not class_qn or self._callable_result is None:
+            return None
+        result = self._callable_result(f"{class_qn}{cs.SEPARATOR_DOT}{member}", static)
+        return class_qn if result == cs.JS_RECEIVER_INSTANCE else result
 
     def _first_party_interface_qn(self, type_name: str, module_qn: str) -> str | None:
         # An import names the symbol or its module, so both spellings are tried
@@ -983,7 +1118,7 @@ class JsTypeInferenceEngine:
             name = safe_decode_text(node)
             if not name:
                 return None
-            return self._resolve_js_class_name(name, module_qn) or name
+            return self._scoped_class(node, name, module_qn) or name
         if node.type == cs.TS_NESTED_TYPE_IDENTIFIER:
             return safe_decode_text(node)
         return None
@@ -1125,7 +1260,7 @@ class JsTypeInferenceEngine:
             fn_qn = f"{module_qn}{cs.SEPARATOR_DOT}{callee}"
             return self._annotated_return_type_of(
                 fn_node, module_qn
-            ) or self._analyze_return_statements(fn_node, fn_qn)
+            ) or self._analyze_return_statements(fn_node, fn_qn, module_qn)
         if func_node.type == cs.TS_MEMBER_EXPRESSION and (
             method_call := ut.extract_method_call(func_node)
         ):
@@ -1301,7 +1436,9 @@ class JsTypeInferenceEngine:
         letting the module-level class of that name stand in."""
         declaration = ut.enclosing_type_declaration(site, name)
         if declaration is None:
-            return self._resolve_js_class_name(name, module_qn)
+            return self._first_party_interface_qn(
+                name, module_qn
+            ) or self._resolve_js_class_name(name, module_qn)
         return self._declared_class_qn(declaration, module_qn)
 
     @staticmethod
@@ -1443,9 +1580,10 @@ class JsTypeInferenceEngine:
 
         # A declared return annotation is the cheapest, most reliable source;
         # body analysis is the fallback (issue #1303).
+        factory_module = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
         return_type = self._annotated_return_type_of(
-            method_node, module_qn
-        ) or self._analyze_return_statements(method_node, method_qn)
+            method_node, factory_module
+        ) or self._analyze_return_statements(method_node, method_qn, factory_module)
         logger.debug(
             ls.JS_RETURN_ANALYZED, method_qn=method_qn, return_type=return_type
         )
@@ -1485,7 +1623,7 @@ class JsTypeInferenceEngine:
         return None
 
     def _analyze_return_statements(
-        self, method_node: ASTNode, method_qn: str
+        self, method_node: ASTNode, method_qn: str, module_qn: str
     ) -> str | None:
         return_nodes: list[ASTNode] = []
         ut.find_return_statements(method_node, return_nodes, self._get_language_obj())
@@ -1509,7 +1647,7 @@ class JsTypeInferenceEngine:
             ):
                 continue
             if inferred := self._return_node_type(
-                return_node, method_qn, owner_is_method, ctor_index
+                return_node, method_qn, module_qn, owner_is_method, ctor_index
             ):
                 return inferred
 
@@ -1519,6 +1657,7 @@ class JsTypeInferenceEngine:
         self,
         return_node: ASTNode,
         method_qn: str,
+        module_qn: str,
         owner_is_method: bool,
         ctor_index: Callable[[], _CtorBindingIndex],
     ) -> str | None:
@@ -1527,6 +1666,11 @@ class JsTypeInferenceEngine:
                 continue
 
             if inferred_type := ut.analyze_return_expression(child, method_qn):
+                if child.type == cs.TS_NEW_EXPRESSION:
+                    return (
+                        self._scoped_class(child, inferred_type, module_qn)
+                        or inferred_type
+                    )
                 return inferred_type
 
             if not owner_is_method:
@@ -1546,7 +1690,7 @@ class JsTypeInferenceEngine:
             if child.type != cs.TS_IDENTIFIER or not (name := safe_decode_text(child)):
                 continue
             if resolved := self._constructed_return_type(
-                name, child.start_byte, ctor_index(), method_qn
+                name, child.start_byte, ctor_index(), module_qn
             ):
                 return resolved
         return None
@@ -1556,7 +1700,7 @@ class JsTypeInferenceEngine:
         name: str,
         start_byte: int,
         ctor_index: _CtorBindingIndex,
-        method_qn: str,
+        module_qn: str,
     ) -> str | None:
         constructed = self._js_constructed_for(name, start_byte, ctor_index)
         if constructed is None:
@@ -1564,20 +1708,7 @@ class JsTypeInferenceEngine:
         ctor = ut.extract_constructor_name(constructed)
         if not ctor:
             return None
-        own_qn = ut.analyze_return_expression(constructed, method_qn)
-        own_leaf = own_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1] if own_qn else None
-        # analyze_return_expression resolves a NEW to the method's OWN class;
-        # keep that qn precision only when the constructed class IS the own
-        # class. Otherwise resolve the constructed class in the FACTORY'S
-        # module (where the construction names it), falling back to the bare
-        # name.
-        if ctor == own_leaf:
-            return own_qn
-        if own_qn and cs.SEPARATOR_DOT in own_qn:
-            factory_module = own_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
-            if resolved := self._resolve_js_class_name(ctor, factory_module):
-                return resolved
-        return ctor
+        return self._scoped_class(constructed, ctor, module_qn) or ctor
 
     @staticmethod
     def _return_belongs_to(return_node: ASTNode, method_node: ASTNode) -> bool:
