@@ -1,0 +1,9 @@
+> tools/call get_function_source {"node_id": "<node_id:zustand.src.vanilla.createStore>"}
+isError: false
+--- text
+Source code for node ID <node_id>:
+
+```
+export const createStore = ((createState) =>
+  createState ? createStoreImpl(createState) : createStoreImpl) as CreateStore
+```
