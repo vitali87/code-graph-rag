@@ -1350,10 +1350,18 @@ def _php_use_clause_binding(clause: Node, prefix: str = "") -> tuple[str, str] |
         None,
     )
     if qn_node is not None:
-        imported_path = safe_decode_with_fallback(qn_node)
-        if not imported_path:
+        # A leading separator makes a name absolute. It adds no namespace
+        # component, and `use \Foo` has no module prefix, just like `use Foo`.
+        imported_path = safe_decode_with_fallback(qn_node).lstrip(
+            cs.PHP_NAMESPACE_SEPARATOR
+        )
+        if not imported_path or (
+            not prefix and cs.PHP_NAMESPACE_SEPARATOR not in imported_path
+        ):
             return None
-        imported_path = imported_path.replace("\\", cs.SEPARATOR_DOT)
+        imported_path = imported_path.replace(
+            cs.PHP_NAMESPACE_SEPARATOR, cs.SEPARATOR_DOT
+        )
     elif prefix:
         alias_node = clause.child_by_field_name(cs.FIELD_ALIAS)
         alias_at = alias_node.start_byte if alias_node is not None else None
