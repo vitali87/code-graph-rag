@@ -925,6 +925,17 @@ def _observed_r_calls_m(graph: list[str]) -> list[str]:
     ]
 
 
+def _run_hands(graph: list[str]) -> list[str]:
+    """The functions, under the project, `it.Run`'s flow edges in `graph`
+    reach: those it is handed (`_CALLBACK_CHANGED`)."""
+    run = f'"{_PROJECT}.it.it.Run"'
+    return sorted(
+        fields[5].strip('"').removeprefix(f"{_PROJECT}.")
+        for fields in (line.split("\t") for line in graph)
+        if fields[:2] == ["E", "CALLS"] and fields[3] == run
+    )
+
+
 def _hash_cache(state: Path) -> dict[str, str]:
     return json.loads(
         (state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
@@ -1312,6 +1323,50 @@ class TestAFileOutOfReachAfterItsParse:
         _assert_same(
             fresh.graph, [line for line in rust.graph if line not in carried], "graph"
         )
+
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_a_callback_saved_as_the_engine_reads_ahead_moves_on_the_retry(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The run plans from a comment added to c.go, which moves no code, so
+        # Run's file stays out of its re-parse (`go_call_sites`). The version
+        # handing Run `h.New` is saved before the engine reads c.go ahead, and
+        # stays. Had the run written that read, Main would hold its new
+        # anchor and its edge to `h.New`, Run its edge to `h.Old`, and the
+        # retry would find no code of Main's moved to bring Run's file in.
+        # The read is apart from the bytes the plan was made from, so the run
+        # leaves c's package alone and writes nothing of it; the retry reads
+        # the save against what the graph kept, re-parses Run's file with
+        # c.go, and trades `Run -> Old` for the `Run -> New` a fresh index
+        # writes (CodeRabbit on PR #3986).
+        files, edit = _CALLBACK_CHANGED
+        caller = "c/c.go"
+        commented = _CALLER_OF_RUN.replace(
+            "func Main", "// Main runs h.Old.\nfunc Main"
+        )
+        repo = _repo(tmp_path / "repo", files)
+        state = tmp_path / "rust" / "state"
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        indexed = rust.graph
+        assert _run_hands(indexed) == ["h.h.Old"]
+        _write(repo, {caller: commented})
+        _out_of_reach_at_stage_6(
+            monkeypatch, repo / caller, back=False, instead=edit[caller]
+        )
+
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest([caller], [])
+
+        _assert_same(indexed, rust.graph, "graph after the run left c alone")
+        assert _hash_cache(state)[caller] == cs.HASH_CACHE_UNREADABLE
+
+        rust.run()
+
+        assert _run_hands(rust.graph) == ["h.h.New"]
+        assert _hash_cache(state)[caller] != cs.HASH_CACHE_UNREADABLE
+        _assert_fresh(rust, tmp_path / "fresh")
 
     def test_a_caller_whose_edge_meets_a_target_of_another_kind_is_read_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
