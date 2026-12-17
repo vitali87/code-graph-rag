@@ -687,3 +687,28 @@ def test_reingesting_only_the_caller_types_the_target_like_a_clean_index(
         f"{PROJECT}.managers.Pool.__enter__": EXACT,
         f"{PROJECT}.managers.Pool.__exit__": EXACT,
     }
+
+
+def test_package_constructor_after_function_local_import(tmp_path: Path) -> None:
+    calls, types_of = _analyze(
+        tmp_path,
+        "def shadow(pkg):\n"
+        "    client = pkg.Client()\n"
+        "    client.send('request')\n"
+        "def package_only():\n"
+        "    import pkg\n"
+        "    client = pkg.Client()\n"
+        "    client.send('request')\n\n"
+        "def with_submodule():\n"
+        "    import pkg\n"
+        "    import pkg._api\n"
+        "    client = pkg.Client()\n"
+        "    client.send('request')\n",
+        managers=False,
+    )
+    assert types_of("shadow")["client"] == "pkg.Client"
+    assert f"{CLIENT}.send" not in calls.get("shadow", {})
+    for name in ("package_only", "with_submodule"):
+        assert types_of(name)["client"] == CLIENT
+        assert calls[name].get(f"{CLIENT}.send") == EXACT
+        assert API_SEND not in calls[name]
