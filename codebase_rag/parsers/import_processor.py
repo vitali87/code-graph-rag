@@ -7041,8 +7041,20 @@ class ImportProcessor:
             import_path, current_module, require
         ).module_qn
 
+    def _js_workspace_import_uncached(
+        self, import_path: str, require: bool, conditions: frozenset[str]
+    ) -> str | None:
+        return resolve_js_workspace_import(
+            self.js_workspace_packages, import_path, self.repo_path, require, conditions
+        )
+
     def _resolve_js_bare_import_target(
-        self, import_path: str, current_module: str, require: bool
+        self,
+        import_path: str,
+        current_module: str,
+        require: bool,
+        *,
+        cached: bool = True,
     ) -> JsImportTarget:
         if aliased := self._ts_alias_module_qn(import_path):
             return JsImportTarget(aliased, False)
@@ -7050,7 +7062,17 @@ class ImportProcessor:
         # which the workspace mapping stands in for.
         if based := self._js_base_url_module_qn(import_path, current_module):
             return JsImportTarget(based, False)
-        if workspace := self._map_js_workspace_import(
+        # A reader beside the import pass (the Rust engine's preview) reads
+        # files after pass 2 did, so it can meet a specifier pass 2 never
+        # looked up; a miss it cached would outlive the file being made, and
+        # the next run of a retained updater would bind the name as external
+        # (#3990 review). It looks the package up afresh.
+        lookup = (
+            self._map_js_workspace_import
+            if cached
+            else self._js_workspace_import_uncached
+        )
+        if workspace := lookup(
             import_path,
             require,
             self._js_governing_custom_conditions(current_module),
@@ -7074,7 +7096,7 @@ class ImportProcessor:
     ) -> JsImportTarget:
         if not import_path.startswith(cs.PATH_CURRENT_DIR):
             return self._resolve_js_bare_import_target(
-                import_path, current_module, require
+                import_path, current_module, require, cached=mark_missing
             )
         parts = self._js_relative_target_parts(import_path, current_module)
         # An explicit extension (`./fmt.js`) names a file, never a directory.

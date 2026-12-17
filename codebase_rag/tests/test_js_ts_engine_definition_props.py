@@ -1083,6 +1083,7 @@ class TestThePreviewReadsBesidePass2:
         assert all(file is not None for file in read)
         assert _nodes(preview_store) == _nodes(python_store)
         assert preview_store.edge_props == python_store.edge_props
+        assert preview_store.keyed_edges == python_store.keyed_edges
 
     def test_a_file_made_before_the_read_leaves_pythons_resolution_as_it_was(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1124,6 +1125,7 @@ class TestThePreviewReadsBesidePass2:
         assert preview_run.factory.import_processor._js_missing_file_modules == missing
         assert _nodes(preview_store) == _nodes(python_store)
         assert preview_store.edge_props == python_store.edge_props
+        assert preview_store.keyed_edges == python_store.keyed_edges
 
     def test_a_reingest_reads_the_files_it_re_parses(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1168,6 +1170,36 @@ class TestThePreviewReadsBesidePass2:
         files = updater.js_ts_engine_files
         assert files is not None
         assert [file.path for file in files if file is not None] == ["a.js"]
+
+    def test_a_workspace_miss_the_preview_meets_is_not_kept(
+        self, tmp_path: Path, no_engine_preview: None
+    ) -> None:
+        # The preview reads files after pass 2 did, so it can look up a
+        # workspace specifier pass 2 never met. Its miss must not stay in the
+        # import pass's cache: once the file is made, the next run of the
+        # same updater binds the name to it (#3990 review).
+        repo = _repo(
+            tmp_path / "repo",
+            {
+                "packages/pkg/package.json": '{"name": "@demo/pkg"}',
+                "packages/pkg/index.js": "export const index = 1;\n",
+                "app.js": "export const app = 1;\n",
+            },
+        )
+        updater, _store = _index(repo, tmp_path / "state", L.PYTHON)
+        imports = updater.factory.import_processor
+        importer = f"{_PROJECT}.app"
+
+        [(preview_target, _package, _missing)] = js_ts_engine._resolve(
+            imports, [(importer, "@demo/pkg/sub", False)]
+        )
+        (repo / "packages/pkg/sub.js").write_text(
+            "export const x = 1;\n", encoding="utf-8"
+        )
+        target = imports._resolve_js_import_target("@demo/pkg/sub", importer)
+
+        assert preview_target == "@demo.pkg.sub"
+        assert target.module_qn == f"{_PROJECT}.packages.pkg.sub"
 
     def test_a_run_without_it_reads_nothing(
         self, tmp_path: Path, no_engine_preview: None
