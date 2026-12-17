@@ -792,38 +792,50 @@ def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
     # spellings of an entry are kept, so a base created later under the one
     # TypeScript would pick is a change to the rules too.
     keys: set[str] = set()
-    pending = _find_tsconfig_files(repo_path)
-    seen: set[Path] = set()
-    while pending:
-        cfg = pending.pop()
-        if cfg in seen or not (data := _load_jsonc(cfg)):
-            continue
-        seen.add(cfg)
+    for cfg, data in _tsconfig_chains(_find_tsconfig_files(repo_path), repo_path):
         for written in _tsconfig_extends_entries(data, cfg):
             keys.update(
                 candidate.relative_to(repo_path).as_posix()
                 for candidate in (written, _with_tsconfig_extension(written))
                 if candidate.is_relative_to(repo_path)
             )
-        pending.extend(_tsconfig_extends(data, cfg, repo_path))
     return frozenset(keys)
 
 
-def _tsconfig_base_url(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> str | None:
+def _tsconfig_chains(
+    roots: Sequence[Path], repo_path: Path
+) -> Iterator[tuple[Path, dict]]:
+    # Each of `roots` and every config its `extends` chain reaches, with what
+    # it holds, in the order TypeScript lets them set an option: a root, then
+    # its bases depth first, the last-listed first. A file is read once, as
+    # the file its path resolves to: folder links can spell one base ever
+    # longer (`a/base.json`, `a/b/base.json` with `a` and `b` linking to
+    # `.`), and following each spelling doubled the walk at every level until
+    # the system refused to follow more links (#3983 review). The path is
+    # yielded as written, since prefixes are derived from it.
+    seen: set[str] = set()
+    pending = list(reversed(roots))
+    while pending:
+        cfg = pending.pop()
+        identity = os.path.realpath(cfg)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if data := _load_jsonc(cfg):
+            yield cfg, data
+            pending.extend(reversed(_tsconfig_extends(data, cfg, repo_path)))
+
+
+def _tsconfig_base_url(cfg: Path, repo_path: Path) -> str | None:
     # The repo-relative prefix `cfg`'s effective `baseUrl` names: its own, or
     # one inherited through `extends`, which TypeScript resolves against the
     # config that declares it (an app extending the root `tsconfig.base.json`).
-    data = _load_jsonc(cfg) if cfg not in seen else None
-    if not data:
-        return None
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
-        return _tsconfig_dir_prefix(cfg, repo_path) + _tsconfig_base_prefix(options)
-    for parent in _tsconfig_extends(data, cfg, repo_path):
-        if (base := _tsconfig_base_url(parent, repo_path, seen | {cfg})) is not None:
-            return base
+    for config, data in _tsconfig_chains([cfg], repo_path):
+        options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
+        if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
+            return _tsconfig_dir_prefix(config, repo_path) + _tsconfig_base_prefix(
+                options
+            )
     return None
 
 
@@ -850,24 +862,16 @@ def _dotted_dir(directory: str) -> str:
     return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 
 
-def _tsconfig_custom_conditions(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> frozenset[str] | None:
+def _tsconfig_custom_conditions(cfg: Path, repo_path: Path) -> frozenset[str] | None:
     # `cfg`'s effective `customConditions`: its own list, or one inherited
     # through `extends`. An array option is replaced, not merged, by the
     # config that sets it. None when no config in the chain declares one.
-    data = _load_jsonc(cfg) if cfg not in seen else None
-    if not data:
-        return None
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and isinstance(
-        declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
-    ):
-        return frozenset(c for c in declared if isinstance(c, str))
-    for parent in _tsconfig_extends(data, cfg, repo_path):
-        inherited = _tsconfig_custom_conditions(parent, repo_path, seen | {cfg})
-        if inherited is not None:
-            return inherited
+    for _config, data in _tsconfig_chains([cfg], repo_path):
+        options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
+        if isinstance(options, dict) and isinstance(
+            declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
+        ):
+            return frozenset(c for c in declared if isinstance(c, str))
     return None
 
 

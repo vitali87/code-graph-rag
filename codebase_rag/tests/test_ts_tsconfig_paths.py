@@ -1,14 +1,18 @@
+import json
+import os
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers import import_processor as ip
 from codebase_rag.parsers.import_processor import (
     _find_tsconfig_files,
     _tsconfig_extends,
 )
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
+from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _capture
 
 
@@ -143,3 +147,123 @@ def test_an_extends_into_a_folder_cgr_may_not_enter_is_not_followed(
     assert _tsconfig_extends(data, cfg, tmp_path) == [base]
     with entry_denied(base.parent):
         assert _tsconfig_extends(data, cfg, tmp_path) == []
+
+
+def _write_configs(root: Path, configs: dict[str, dict[str, JsonValue]]) -> None:
+    for rel, value in configs.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+
+
+# How a chain settles `baseUrl` and `customConditions`: the config's own
+# value, else its bases', the last-listed first and each with its own bases
+# before the next; a base that names its extender back ends there.
+_CHAINS = {
+    "extension-left-off": (
+        {
+            "tsconfig.json": {"extends": "./configs/base"},
+            "configs/base.json": {
+                "compilerOptions": {"baseUrl": "../src", "customConditions": ["dev"]}
+            },
+        },
+        "configs/../src/",
+        {"dev"},
+        {"configs/base", "configs/base.json"},
+    ),
+    "last-listed-and-its-bases-first": (
+        {
+            "tsconfig.json": {"extends": ["./one.json", "./two.json"]},
+            "one.json": {
+                "compilerOptions": {"baseUrl": "one", "customConditions": ["one"]}
+            },
+            "two.json": {
+                "extends": "./three.json",
+                "compilerOptions": {"baseUrl": "two"},
+            },
+            "three.json": {"compilerOptions": {"customConditions": ["three"]}},
+        },
+        "two/",
+        {"three"},
+        {
+            "one.json",
+            "one.json.json",
+            "two.json",
+            "two.json.json",
+            "three.json",
+            "three.json.json",
+        },
+    ),
+    "base-naming-its-extender": (
+        {
+            "tsconfig.json": {"extends": "./base.json"},
+            "base.json": {
+                "extends": "./tsconfig.json",
+                "compilerOptions": {"baseUrl": "src"},
+            },
+        },
+        "src/",
+        set(),
+        {"base.json", "base.json.json", "tsconfig.json", "tsconfig.json.json"},
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("configs", "base_url", "conditions", "extended"),
+    list(_CHAINS.values()),
+    ids=list(_CHAINS),
+)
+def test_an_extends_chain_settles_the_rules_as_typescript_does(
+    tmp_path: Path,
+    configs: dict[str, dict[str, JsonValue]],
+    base_url: str,
+    conditions: set[str],
+    extended: set[str],
+) -> None:
+    _write_configs(tmp_path, configs)
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert dict(index.base_urls)[""] == base_url
+    assert dict(index.custom_conditions)[""] == conditions
+    assert index.extended_keys == extended
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_an_extends_chain_through_folder_links_reads_each_config_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `a` and `b` both link to the root, so `./a/base.json` and
+    # `./b/base.json` name one file, which names itself the same two ways.
+    # Followed by how each path is spelt, the chain doubled at every level
+    # until the system refused to follow more links (#3983 review).
+    config: dict[str, JsonValue] = {
+        "compilerOptions": {"baseUrl": "src", "customConditions": []},
+        "extends": ["./a/base.json", "./b/base.json"],
+    }
+    _write_configs(tmp_path, {"tsconfig.json": config, "base.json": config})
+    for name in ("a", "b"):
+        (tmp_path / name).symlink_to(".", target_is_directory=True)
+    # Each config the search finds is read for its own rules, its `baseUrl`
+    # and its `customConditions`, which it declares itself, and the files its
+    # `extends` names, the two on disk, are read once each for their keys.
+    found = len(_find_tsconfig_files(tmp_path))
+    limit = 3 * found + 2
+    reads: list[Path] = []
+    load = ip._load_jsonc
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        if len(reads) > limit:
+            pytest.fail(f"{len(reads)} config reads, past {limit}: {path}")
+        return load(path)
+
+    monkeypatch.setattr(ip, "_load_jsonc", counted)
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert dict(index.base_urls)[""] == "src/"
+    assert dict(index.custom_conditions)[""] == frozenset()
+    # The spellings the root config writes, which a sync compares edits with.
+    assert {"a/base.json", "b/base.json"} <= index.extended_keys
