@@ -501,27 +501,6 @@ class JsTsModuleSystemMixin:
                 target = loc.qualified_name
         return target
 
-    def record_commonjs_direct_export(
-        self,
-        root_node: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
-    ) -> None:
-        """Remember the function `module.exports = function ...` makes an
-        unchanged module, without registering it or writing it again.
-
-        Pass 2 records it as it ingests the module. An incremental run parses
-        only the changed files and reads the others' definitions back from
-        the graph, so it calls this for each unchanged module a re-parsed file
-        imports from: `const f = require("./m"); f()` resolves through it.
-        """
-        target = self.commonjs_direct_export_target(
-            root_node, module_qn, language, queries
-        )
-        if target is not None:
-            self.import_processor.commonjs_direct_exports[module_qn] = target
-
     def _finalise_direct_module_exports(
         self, module_qn: str, pending: list[tuple[ASTNode, bool]]
     ) -> None:
@@ -554,6 +533,27 @@ class JsTsModuleSystemMixin:
                 self.import_processor.commonjs_direct_exports[module_qn] = (
                     loc.qualified_name
                 )
+
+    def record_commonjs_direct_export(
+        self,
+        root_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+    ) -> None:
+        """Remember the function `module.exports = function ...` makes an
+        unchanged module, without registering it or writing it again.
+
+        Pass 2 records it as it ingests the module. An incremental run parses
+        only the changed files and reads the others' definitions back from
+        the graph, so it calls this for each unchanged module a re-parsed file
+        imports from: `const f = require("./m"); f()` resolves through it.
+        """
+        target = self.commonjs_direct_export_target(
+            root_node, module_qn, language, queries
+        )
+        if target is not None:
+            self.import_processor.commonjs_direct_exports[module_qn] = target
 
     def record_esm_default_export(self, root_node: ASTNode, module_qn: str) -> None:
         """Remember which definition the module's `export default` names.
