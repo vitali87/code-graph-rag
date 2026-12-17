@@ -567,6 +567,15 @@ class DefinitionProcessor(
             return python
         return self.module_plan.name(relative_path.as_posix(), file_path, python)
 
+    def file_module_qn(self, file_path: Path) -> str:
+        """The module name a file's parse takes now, by the run's plan where
+        it has one (`_module_qn`): a Go file read by the Rust engine takes it
+        at its place in pass 2 without being parsed (go_engine.py), so the
+        plan compares and falls back on its name as on every other."""
+        return self._module_qn(
+            cached_relative_path(file_path, self.repo_path), file_path
+        )
+
     def _disambiguate_module_qn(self, module_qn: str, file_path: Path) -> str:
         # A notebook always carries its extension (`proj.analysis.ipynb`). No
         # import can load it, so the bare name belongs to `analysis.py` or the

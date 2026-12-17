@@ -332,8 +332,10 @@ type RawGoCaller = tuple[
     list[tuple[tuple[int, int, str], tuple[str, str] | None, str]],
 ]
 # One Go file's stage 7 as `Engine.go_calls` hands it back: `GoFileCalls`'
-# fields in order, its callers raw.
-type RawGoFileCalls = tuple[str, str, list[GoCallRow], list[str], list[RawGoCaller]]
+# fields in order, its callers raw, then the md5 of the bytes it read.
+type RawGoFileCalls = tuple[
+    str, str, list[GoCallRow], list[str], list[RawGoCaller], str | None
+]
 # One thing the driver has to say: the `logs.py` template it names, the
 # level Python logs it at, and the template's fields.
 type RawGoTypeEvent = tuple[str, str, dict[str, str | int | None]]
@@ -393,6 +395,21 @@ type RawGoDefinitionFacts = tuple[
         list[RawGoImport],
     ],
     tuple[list[RawGoTypeFact], list[RawGoMemberType]],
+]
+# A definition pass 2 registers of a Go file, in its order, as
+# `GoReadHandle.go_definitions` hands it back: `(name, scope parts, label,
+# line, column, container, per file)`, its container the place of an
+# earlier definition of the file, or None for the module.
+type RawGoSlotDefinition = tuple[str, list[str], str, int, int, int | None, bool]
+# What `GoIndexHandle.go_records` hands back: each location `((module, line,
+# column), (label, qn, container or None))`, each single result's type
+# `(natural name, type)`, each struct's fields `(qn, [(field, type), ...])`
+# and each callable's invoked parameters `(qn, [(parameter, place), ...])`.
+type RawGoRecords = tuple[
+    list[tuple[tuple[str, int, int], tuple[str, str, str | None]]],
+    list[tuple[str, str]],
+    list[tuple[str, list[tuple[str, str]]]],
+    list[tuple[str, list[tuple[str, int]]]],
 ]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
@@ -496,8 +513,8 @@ class GoIndexHandle(Protocol):
         case_table: Sequence[tuple[str, str]] | None = None,
     ) -> list[RawGoDefinitionRows]: ...
 
-    # The md5 of the bytes each of the same files' rows were read from, as
-    # lowercase hex; None for one read for no rows.
+    # The md5 of the bytes the index read each Go file of `paths` from, as
+    # lowercase hex; None for one it did not read.
     def go_read_digests(self, paths: Sequence[str]) -> list[str | None]: ...
 
     # The same files' type facts, import sites and members' types, as pass 2
@@ -506,6 +523,25 @@ class GoIndexHandle(Protocol):
     def go_definition_facts(
         self, paths: Sequence[str]
     ) -> list[RawGoDefinitionFacts]: ...
+
+    # What pass 2 and stage 6 record of Go's definitions besides the
+    # registry: their locations, single results' types, structs' fields and
+    # callables' invoked parameters (`RawGoRecords`).
+    def go_records(self) -> RawGoRecords: ...
+
+
+class GoReadHandle(Protocol):
+    """A run's Go files `Engine.go_read` read before pass 2, held for
+    `Engine.go_index` to fold at stage 6. Meanwhile it hands back what pass
+    2 registers of each file."""
+
+    def go_definitions(
+        self, paths: Sequence[str]
+    ) -> list[list[RawGoSlotDefinition] | None]: ...
+
+    # The md5 of the bytes the read read of each file, None for one it could
+    # not read or does not hold.
+    def go_digests(self, paths: Sequence[str]) -> list[str | None]: ...
 
 
 class Engine(Protocol):
@@ -648,8 +684,8 @@ class Engine(Protocol):
     # are never a modifier are `GO_DEFINITION_NAMES`, and those the
     # relationship rows carry `GO_DEFINITION_ROW_NAMES`. With `rows_paths`,
     # only the Go files of those paths are read for their rows, which with
-    # `parameters` and `fields` hold each callable's parameters and each
-    # struct's fields too; the names those and the pending facts carry, and
+    # `members`, `(parameters, fields)`, hold each callable's parameters and
+    # each struct's fields too; the names those and the pending facts carry, and
     # the node kinds of other languages' annotations no Go tree holds, are
     # `GO_DEFINITION_FACT_NAMES`.
     GO_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[str]]
@@ -669,9 +705,22 @@ class Engine(Protocol):
         held: Sequence[RawHeldName] | None = None,
         rules: TreeRules | None = None,
         rows_paths: Sequence[str] | None = None,
-        parameters: bool = False,
-        fields: bool = False,
+        members: tuple[bool, bool] = (False, False),
+        read: GoReadHandle | None = None,
     ) -> RawGoIndex: ...
+
+    # The run's Go files read and extracted on the pool before pass 2, for
+    # `go_index` to fold at stage 6 (`read`), with the rows `rules` and the
+    # members `(parameters, fields)` ask for, for the files of
+    # `rows_paths`.
+    def go_read(
+        self,
+        root: Path,
+        paths: Sequence[str],
+        rules: TreeRules | None = None,
+        rows_paths: Sequence[str] | None = None,
+        members: tuple[bool, bool] = (False, False),
+    ) -> GoReadHandle: ...
 
     # JavaScript, TypeScript and TSX (phase 4, step 4a; js_ts_engine.py):
     # each file `(path from the root, language, module name)` read under
@@ -732,8 +781,9 @@ class Engine(Protocol):
     # Go's calls (phase 3, step 7; go_engine.py): stage 7 on the index the
     # link ran on, for the run's Go files in walk order, given the type
     # checker's exact and external call sites and the files it checked;
-    # last, the paths it could not read again. With `io` (step 9), each
-    # file's callers as the I/O group's walks read them.
+    # then the paths it could not read again, and last those it read again
+    # as other bytes than the index was read from, left out. With `io` (step
+    # 9), each file's callers as the I/O group's walks read them.
     def go_calls(
         self,
         index: GoIndexHandle,
@@ -742,7 +792,7 @@ class Engine(Protocol):
         externals: Sequence[tuple[str, int, int, str]],
         checked: Sequence[str],
         io: bool = False,
-    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str]]: ...
+    ) -> tuple[list[RawGoFileCalls], list[GoCallRow], list[str], list[str]]: ...
 
     # Go's same-folder rule (phase 3, step 8; go_engine.py): the walked
     # files a sync re-parses beside its changed Go files and the method
