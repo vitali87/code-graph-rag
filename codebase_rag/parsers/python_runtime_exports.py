@@ -58,6 +58,14 @@ _TARGET_CONTAINERS = frozenset(
         cs.TS_PY_AS_PATTERN_TARGET,
     }
 )
+_NO_PRE_ABORT_STMTS = frozenset(
+    {
+        cs.TS_PY_TRY_STATEMENT,
+        cs.TS_PY_BREAK_STATEMENT,
+        cs.TS_PY_CONTINUE_STATEMENT,
+        "pass_statement",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,7 +325,7 @@ def _eval_statements(
     for stmt in statements:
         if not current:
             break
-        if flow.aborts is not None:
+        if flow.aborts is not None and stmt.type not in _NO_PRE_ABORT_STMTS:
             flow.aborts.extend(_clone_paths(current))
         current = _eval_statement(stmt, current, ctx, flow)
     return current
@@ -641,6 +649,49 @@ def _eval_if_statement(
     return _merge_paths(outcomes)
 
 
+def _has_bare_except(excepts: Sequence[Node]) -> bool:
+    return any(
+        clause.child_by_field_name(cs.FIELD_VALUE) is None
+        and all(ch.type == cs.TS_PY_BLOCK for ch in clause.named_children)
+        for clause in excepts
+    )
+
+
+def _pending_finally_flow(outer_flow: _FlowCollectors) -> _FlowCollectors:
+    return _FlowCollectors(
+        aborts=[],
+        breaks=[] if outer_flow.breaks is not None else None,
+        continues=[] if outer_flow.continues is not None else None,
+    )
+
+
+def _apply_finally(
+    finally_body: Node,
+    normal: list[RuntimePath],
+    pending: _FlowCollectors,
+    ctx: _EvalCtx,
+    outer_flow: _FlowCollectors,
+) -> list[RuntimePath]:
+    result = _eval_block(finally_body, normal, ctx, outer_flow) if normal else []
+    if pending.breaks and outer_flow.breaks is not None:
+        after_break = _eval_block(
+            finally_body, _merge_paths(pending.breaks), ctx, outer_flow
+        )
+        outer_flow.breaks.extend(after_break)
+    if pending.continues and outer_flow.continues is not None:
+        after_continue = _eval_block(
+            finally_body, _merge_paths(pending.continues), ctx, outer_flow
+        )
+        outer_flow.continues.extend(after_continue)
+    if pending.aborts:
+        after_abort = _eval_block(
+            finally_body, _merge_paths(pending.aborts), ctx, outer_flow
+        )
+        if outer_flow.aborts is not None:
+            outer_flow.aborts.extend(after_abort)
+    return result
+
+
 def _eval_try_statement(
     stmt: Node,
     paths: list[RuntimePath],
@@ -653,32 +704,40 @@ def _eval_try_statement(
     else_clause = next(
         (ch for ch in stmt.named_children if ch.type == cs.TS_PY_ELSE_CLAUSE), None
     )
-    finally_clause = next(
-        (ch for ch in stmt.named_children if ch.type == cs.TS_PY_FINALLY_CLAUSE), None
+    finally_body = _child_block(
+        next(
+            (ch for ch in stmt.named_children if ch.type == cs.TS_PY_FINALLY_CLAUSE),
+            None,
+        )
     )
+    inner_flow = _pending_finally_flow(flow) if finally_body is not None else flow
 
     try_aborts: list[RuntimePath] = []
     try_flow = _FlowCollectors(
-        aborts=try_aborts, breaks=flow.breaks, continues=flow.continues
+        aborts=try_aborts, breaks=inner_flow.breaks, continues=inner_flow.continues
     )
     normal_paths = _eval_block(body, _clone_paths(before), ctx, try_flow)
     exc_entry = _merge_paths(try_aborts or before)
 
     outcomes: list[RuntimePath] = []
     if normal_paths:
-        outcomes.extend(_eval_block(_child_block(else_clause), normal_paths, ctx, flow))
+        outcomes.extend(
+            _eval_block(_child_block(else_clause), normal_paths, ctx, inner_flow)
+        )
 
     for clause in excepts:
         exc_paths = _clone_paths(exc_entry)
         for path in exc_paths:
             _tombstone_except_alias(clause, path)
-        outcomes.extend(_eval_block(_child_block(clause), exc_paths, ctx, flow))
+        outcomes.extend(_eval_block(_child_block(clause), exc_paths, ctx, inner_flow))
 
-    if not excepts and flow.aborts is not None:
-        flow.aborts.extend(_clone_paths(exc_entry))
+    if inner_flow.aborts is not None and not _has_bare_except(excepts):
+        inner_flow.aborts.extend(_clone_paths(exc_entry))
 
     joined = _merge_paths(outcomes)
-    return _eval_block(_child_block(finally_clause), joined, ctx, flow)
+    if finally_body is None:
+        return joined
+    return _apply_finally(finally_body, joined, inner_flow, ctx, flow)
 
 
 def _tombstone_except_alias(clause: Node, state: RuntimePath) -> None:
@@ -784,6 +843,22 @@ def _tombstone_with_aliases(node: Node, state: RuntimePath) -> None:
             stack.extend(current.named_children)
 
 
+def _prepare_loop_iter_paths(
+    paths: Sequence[RuntimePath],
+    header: Node | None,
+    target: Node | None,
+    *,
+    is_for: bool,
+) -> list[RuntimePath]:
+    iter_paths = _clone_paths(paths)
+    for path in iter_paths:
+        if not is_for:
+            _tombstone_walrus(header, path)
+        if target is not None:
+            _tombstone_target_names(target, path)
+    return iter_paths
+
+
 def _eval_loop_statement(
     stmt: Node,
     paths: list[RuntimePath],
@@ -806,12 +881,7 @@ def _eval_loop_statement(
     converged = False
 
     for _ in range(_MAX_LOOP_ITERS):
-        iter_paths = _clone_paths(current)
-        for path in iter_paths:
-            if not is_for:
-                _tombstone_walrus(header, path)
-            if target is not None:
-                _tombstone_target_names(target, path)
+        iter_paths = _prepare_loop_iter_paths(current, header, target, is_for=is_for)
         iter_continues: list[RuntimePath] = []
         loop_flow = _FlowCollectors(
             aborts=flow.aborts, breaks=loop_breaks, continues=iter_continues

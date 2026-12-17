@@ -1150,3 +1150,140 @@ class TestPythonPackageReexportCalls:
                 cs.EdgeResolution.EXACT,
             )
         ]
+
+    @pytest.mark.parametrize("transfer", ["break", "continue"])
+    def test_try_finally_runs_before_loop_transfer(
+        self, tmp_path: Path, transfer: str
+    ) -> None:
+        base_files = {
+            "net/deep/__init__.py": "",
+            "net/deep/a.py": "def build():\n    return 1\n",
+            "net/deep/b.py": "def impl():\n    return 2\n",
+            "net/deep/c.py": "def other():\n    return 3\n",
+            "use.py": "import net\n\ndef start():\n    return net.run()\n",
+        }
+        variants = {
+            "try_body": (
+                "from .deep.a import build as run\n"
+                "for _ in range(1):\n"
+                "    try:\n"
+                f"        {transfer}\n"
+                "    finally:\n"
+                "        from .deep.b import impl as run\n"
+            ),
+            "handler_and_else": (
+                "from .deep.a import build as run\n"
+                "for _ in range(1):\n"
+                "    try:\n"
+                "        from .deep.c import other\n"
+                "    except ImportError:\n"
+                f"        {transfer}\n"
+                "    else:\n"
+                f"        {transfer}\n"
+                "    finally:\n"
+                "        from .deep.b import impl as run\n"
+            ),
+        }
+        for case, init_src in variants.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {**base_files, "net/__init__.py": init_src},
+            )
+            assert not any(
+                target == "proj.net.deep.a.build" and res == cs.EdgeResolution.EXACT
+                for _, _, target, res in edges
+            ), (case, transfer, edges)
+
+        settled = _index_edges(
+            tmp_path / "settled_after_loop",
+            {
+                **base_files,
+                "net/__init__.py": (
+                    variants["try_body"] + "from .deep.b import impl as run\n"
+                ),
+            },
+        )
+        assert settled == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.b.impl",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+    def test_try_finally_runs_before_escaping_exception_and_supersedes_transfer(
+        self, tmp_path: Path
+    ) -> None:
+        base_files = {
+            "net/deep/__init__.py": "",
+            "net/deep/a.py": "def build():\n    return 1\n",
+            "net/deep/b.py": "def impl():\n    return 2\n",
+            "use.py": "import net\n\ndef start():\n    return net.run()\n",
+        }
+        variants = {
+            "escaping_exception": (
+                "from .deep.a import build as run\n"
+                "try:\n"
+                "    try:\n"
+                "        raise ImportError\n"
+                "    finally:\n"
+                "        from .deep.b import impl as run\n"
+                "except ImportError:\n"
+                "    pass\n"
+            ),
+            "finally_break_supersedes_continue": (
+                "from .deep.a import build as run\n"
+                "for _ in range(2):\n"
+                "    try:\n"
+                "        continue\n"
+                "    finally:\n"
+                "        from .deep.b import impl as run\n"
+                "        break\n"
+                "else:\n"
+                "    from .deep.a import build as run\n"
+            ),
+            "finally_break_supersedes_raise": (
+                "from .deep.a import build as run\n"
+                "for _ in range(1):\n"
+                "    try:\n"
+                "        raise ImportError\n"
+                "    finally:\n"
+                "        from .deep.b import impl as run\n"
+                "        break\n"
+                "else:\n"
+                "    from .deep.a import build as run\n"
+            ),
+        }
+        for case, init_src in variants.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {**base_files, "net/__init__.py": init_src},
+            )
+            assert not any(
+                target == "proj.net.deep.a.build" and res == cs.EdgeResolution.EXACT
+                for _, _, target, res in edges
+            ), (case, edges)
+
+        superseded_break = _index_edges(
+            tmp_path / "finally_continue_supersedes_break",
+            {
+                **base_files,
+                "net/__init__.py": (
+                    "from .deep.a import build as run\n"
+                    "from .deep.a import build as seen\n"
+                    "for _ in range(2):\n"
+                    "    seen = run\n"
+                    "    try:\n"
+                    "        break\n"
+                    "    finally:\n"
+                    "        from .deep.b import impl as run\n"
+                    "        continue\n"
+                ),
+                "use.py": "import net\n\ndef start():\n    return net.seen()\n",
+            },
+        )
+        assert not any(
+            target == "proj.net.deep.a.build" and res == cs.EdgeResolution.EXACT
+            for _, _, target, res in superseded_break
+        ), superseded_break
