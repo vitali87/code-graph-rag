@@ -3957,10 +3957,14 @@ class GraphUpdater:
         )
         if language in cs.JS_TS_LANGUAGES:
             # A default import resolves through its module's recorded
-            # `export default`, which only Pass 2 records; an unchanged
-            # exporter has its definitions read back from the graph by now.
-            self.factory.definition_processor.record_esm_default_export(
-                entry[0], module_qn
+            # `export default`, and a whole-module require through its
+            # `module.exports = function`, which only Pass 2 records; an
+            # unchanged exporter has its definitions read back from the
+            # graph by now.
+            dp = self.factory.definition_processor
+            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_commonjs_direct_export(
+                entry[0], module_qn, language, self.queries
             )
         return True
 
@@ -11011,20 +11015,27 @@ class GraphUpdater:
         partners: NamePartners,
     ) -> set[Path]:
         """Drop the state of every re-parsed file the Go name rules paired,
-        before any of them parses; the paths dropped.
+        and of every re-parsed file sharing a name with another, before any
+        of them parses; the paths dropped.
 
         The loop drops a file's state only on reaching it, so a reused
         updater still held what a file later in walk order registered last
         run while an earlier one registered: `Core.cs` added beside an
         indexed `Core/Util.go` found the Go function's old `Helper` in place
         and took its `@line` variant, where a fresh index names the class
-        first.
+        first. The pairs the rules find start from the files the run edits;
+        a tsconfig edit re-parses every JS/TS module as a waiter, and
+        `Core.ts`'s `namespace Util { interface Helper }` met
+        `Core/Util.ts`'s old `function Helper` the same way (#3983 review).
         """
-        if not partners.entangled:
+        entangled = partners.entangled | partners.among(
+            [file_key for _path, file_key, _new, _bytes in entries]
+        )
+        if not entangled:
             return set()
         cleared: set[Path] = set()
         for filepath, file_key, is_new, _bytes in entries:
-            if file_key in partners.entangled:
+            if file_key in entangled:
                 self._clear_state_before_reparse(filepath, is_new)
                 cleared.add(filepath)
         return cleared
