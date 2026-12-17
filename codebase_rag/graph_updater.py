@@ -3356,6 +3356,15 @@ class GraphUpdater:
         target alone."""
         return cs.JS_TS_LANGUAGES <= self.rust_languages and self._single_file is None
 
+    def _reingest_walk(self) -> list[tuple[Path, str]] | None:
+        """The repository's walk for a re-ingest that reads every walked file
+        at stage 6, as a run does: one whose Go index is the engine's, or
+        whose JS/TS files the preview folds, each whatever the other's
+        engine (#3992 review). None for any other."""
+        if self._go_on_the_engine() or self._js_ts_on_the_engine():
+            return self._walked_files()
+        return None
+
     def _read_js_ts_on_the_engine(self) -> None:
         """Under a preview that puts JavaScript, TypeScript and TSX on Rust,
         have the engine read every JS/TS file of the run's walk and fold them
@@ -13194,13 +13203,13 @@ class GraphUpdater:
                 {**present, **survivors, **named}, gone, created=created, stable=held
             )
             affected.update(named)
-            # The repository's walk when Go's index is the engine's: it reads
-            # every walked Go file, as a run does, and its same-folder rule
-            # names the files beside the changed ones from it.
-            walked = self._walked_files() if self._go_on_the_engine() else None
+            # Go's same-folder rule names the files beside the changed ones
+            # from the walk when Go's index is the engine's.
+            walked = self._reingest_walk()
+            go_walked = walked if self._go_on_the_engine() else None
             affected.update(
                 self._reingest_go_package_files(
-                    {*present, *gone, *survivors, *affected}, walked
+                    {*present, *gone, *survivors, *affected}, go_walked
                 )
             )
             affected.update(
@@ -13244,7 +13253,7 @@ class GraphUpdater:
         # Go's part of the re-ingest is the engine's, as a run's is: its index
         # of every walked Go file at stage 6, its link, and its calls of the
         # re-parsed ones (go_engine.py).
-        self._go_engine_files = walked
+        self._go_engine_files = go_walked
         self._js_ts_engine_walk = walked if self._js_ts_on_the_engine() else None
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving

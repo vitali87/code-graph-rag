@@ -1760,14 +1760,14 @@ class TestThePreviewReadsBesidePass2:
         assert preview_store.edge_props == python_store.edge_props
         assert preview_store.keyed_edges == python_store.keyed_edges
 
-    def test_a_reingest_reads_no_file_an_earlier_run_parsed(
+    def test_a_reingest_folds_its_walk_whatever_engine_go_is_on(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A retained updater keeps every file an earlier run parsed in
-        # `_parsed_files`; a one-file re-ingest must not hand them to the
-        # engine again (#3989 review). The fold reads a re-ingest's walk,
-        # which a re-ingest makes only beside Go's index until the engine
-        # writes JS/TS's rows, so this one reads nothing.
+        # A re-ingest folds the repository's walk as a run does with JS/TS on
+        # Rust and Go kept on Python: Go's engine does not decide whether the
+        # comparison is made (#3992 review). The walk is what is on disk now,
+        # never what an earlier run of a retained updater parsed
+        # (`_parsed_files`, #3989 review): `b.js`, deleted since, is not read.
         repo = _repo(
             tmp_path / "repo",
             {
@@ -1778,9 +1778,13 @@ class TestThePreviewReadsBesidePass2:
         )
         monkeypatch.setattr(index_engine, "PREVIEW", cs.JS_TS_LANGUAGES)
         selection = ",".join(
-            f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)
+            [
+                *(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES)),
+                f"{L.GO}=python",
+            ]
         )
         updater, _store = _index(repo, tmp_path / "state", selection)
+        assert cs.SupportedLanguage.GO not in updater.rust_languages
         assert updater.js_ts_engine_files is not None
         assert len(updater.js_ts_engine_files) == 3
         fold = js_ts_engine.js_ts_index
@@ -1798,16 +1802,24 @@ class TestThePreviewReadsBesidePass2:
             return run
 
         monkeypatch.setattr(js_ts_engine, "js_ts_index", recording(fold))
+        (repo / "b.js").unlink()
         (repo / "a.js").write_text(
             "export function a() { return 1; }\n", encoding="utf-8"
         )
 
         updater.reingest([repo / "a.js"])
 
-        # Nor does the fresh replica `--engine-mode both` re-ingests for the
-        # comparison.
-        assert claimed == []
-        assert updater.js_ts_engine_files is None
+        # Under `--engine-mode both` a fresh replica re-ingests the same file
+        # for the comparison, so the fold may be asked more than once, each
+        # time for the same walk.
+        assert claimed
+        assert all(paths == ["a.js", "c.ts"] for paths in claimed), claimed
+        files = updater.js_ts_engine_files
+        assert files is not None
+        assert sorted(file.path for file in files if file is not None) == [
+            "a.js",
+            "c.ts",
+        ]
 
     def test_a_workspace_miss_the_preview_meets_is_not_kept(
         self, tmp_path: Path, no_engine_preview: None

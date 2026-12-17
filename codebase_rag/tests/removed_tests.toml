@@ -92980,3 +92980,9 @@ test = "codebase_rag/tests/unit/test_rust_cpp_flow_unit.py::test_rust_untainted_
 replaced_by = ["codebase_rag/tests/test_flow_edges.py::test_basic_resource_flow_taint_kill_and_capture_controls"]
 reason = "Unit-subdir Rust/C++ flow tests covered by end-to-end flow and libc I/O suites."
 pull_request = 3958
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_reads_no_file_an_earlier_run_parsed"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"]
+reason = "Checked that a re-ingest of a retained updater handed the engine none of the files an earlier run parsed, which held because a re-ingest made the fold's walk only beside Go's index. A re-ingest now folds the repository's walk whenever the JS/TS preview is on, whatever Go runs on (#3992 review): the replacement keeps Go on Python, deletes a file the earlier run parsed, and checks that each fold is handed the walk on disk alone, never that file."
+pull_request = 3992
