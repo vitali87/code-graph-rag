@@ -1804,6 +1804,8 @@ class TestThePreviewReadsBesidePass2:
 
         updater.reingest([repo / "a.js"])
 
+        # Nor does the fresh replica `--engine-mode both` re-ingests for the
+        # comparison.
         assert claimed == []
         assert updater.js_ts_engine_files is None
 
