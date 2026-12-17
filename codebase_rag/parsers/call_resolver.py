@@ -1121,10 +1121,20 @@ class CallResolver:
         return local is not None and call.call_name in local
 
     def _is_js_parameter_name(self, call: _CallSite) -> bool:
-        if not call.caller_qn or cs.SEPARATOR_DOT in call.call_name:
+        if not call.caller_qn or not (
+            params := self.js_parameter_names.get(call.caller_qn)
+        ):
             return False
-        params = self.js_parameter_names.get(call.caller_qn)
-        return params is not None and call.call_name in params
+        head, dot, _ = call.call_name.partition(cs.SEPARATOR_DOT)
+        if head not in params:
+            return False
+        if not dot:
+            return True
+        # A parameter hides an imported namespace for this caller only.
+        # A known local type can still resolve the member on its own.
+        return head in self.import_processor.import_mapping.get(
+            call.module_qn, {}
+        ) and not (call.local_var_types and head in call.local_var_types)
 
     def _receiver_is_untyped_shadow(
         self,
