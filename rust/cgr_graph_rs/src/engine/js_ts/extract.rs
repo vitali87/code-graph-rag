@@ -1,0 +1,1226 @@
+//! Stage 4 for one JS/TS file (docs/reports/PHASE4_JSTS.md, section 3):
+//! what pass 2 registers from it up to its module extras, read off its tree
+//! as the definition processor reads it.
+//!
+//! Python finds a file's definitions with a query, which matches a node of
+//! the listed kinds anywhere in the tree, inside one the parser recovered
+//! from an error too, and sorts the matches by start and end byte. The
+//! function query captures every function declaration, generator, function
+//! expression, arrow and method definition, and for TypeScript and TSX
+//! every function signature, an interface's method signatures and a class
+//! body's abstract ones; the class query every class declaration and
+//! expression, and for TypeScript and TSX every abstract class, enum,
+//! interface, type alias and namespace (`internal_module`). The walk here
+//! visits every node the same way, with a stack of its own, so no nesting
+//! can overflow a worker's. Pass 2 then registers, file by file:
+//!
+//! - TypeScript's overloads folded (`folded_overload_signatures`): a
+//!   signature beside its implementation, or after another of its own, is
+//!   no definition;
+//! - the functions (`_ingest_all_functions`): each capture but a class's
+//!   member, named by the FQN walk when its own node names it
+//!   (`_try_unified_fqn_resolution`: a function declaration, a method
+//!   definition), else by its `name` field or the binding it is the value of
+//!   under the functions and classes around it
+//!   (`_resolve_generic_function`). A capture with no name at all is held
+//!   back to the end of the file, where only those no later pass names
+//!   register; that flush, like the later passes, is the next slice's;
+//! - the classes (`_process_class_node`), each followed by its members
+//!   (`_ingest_class_methods`): the captures inside its body with no class
+//!   or bodied function between, an overloaded interface or abstract
+//!   member's first signature only.
+//!
+//! Every name goes through the file's registrations as
+//! `register_unique_qn` hands it out (`Names`): the first takes the plain
+//! name, a later one `@line`, then `@line_column`, and a type and a value of
+//! one name keep it both (TypeScript's declaration spaces).
+
+use std::collections::{HashMap, HashSet};
+
+use tree_sitter::Node;
+
+use super::exports::Exports;
+use super::extras::{self, Extras};
+use super::parents;
+use super::props::{
+    self, overloads, Reader, IS_BODY_SCOPED_NAME, IS_OBJECT_MEMBER, OBJECT_BINDING,
+};
+use super::syntax as sx;
+use super::{docs, Grammar, WalkRules};
+use crate::engine::go::extract::{children, named_children, text};
+use crate::engine::go::props::{NodeRow, Properties, Value, MODULE};
+use crate::trees::interface::interface_fingerprint;
+
+/// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
+const DOT: &str = ".";
+/// Before a variant's line (`cs.DUP_QN_MARKER`) and its column
+/// (`cs.DUP_QN_COLUMN_MARKER`).
+const DUP_MARKER: &str = "@";
+const COLUMN_MARKER: &str = "_";
+/// The name Python gives a class expression with no binding
+/// (`cs.PREFIX_ANONYMOUS`).
+const ANONYMOUS: &str = "anonymous_";
+/// What brackets a computed member name (`cs.JS_COMPUTED_NAME_PREFIX`,
+/// `cs.JS_COMPUTED_NAME_SUFFIX`), which keeps its dots.
+const COMPUTED_OPEN: char = '[';
+const COMPUTED_CLOSE: char = ']';
+/// What an invoked function's position name opens with
+/// (`cs.PREFIX_IIFE`, `cs.PREFIX_ARROW`, `cs.PREFIX_FUNC` and
+/// `cs.PREFIX_IIFE_DIRECT`).
+const IIFE: &str = "iife_";
+const IIFE_ARROW: &str = "arrow";
+const IIFE_FUNCTION: &str = "func";
+const IIFE_DIRECT: &str = "iife_direct_";
+/// The name of a default export's value (`cs.JS_DEFAULT_EXPORT_NAME`).
+const DEFAULT_EXPORT: &str = "default";
+
+/// The function query's node kinds (`JS_TS_FUNCTION_NODES`).
+const FUNCTIONS: [&str; 6] = [
+    sx::FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION,
+    sx::FUNCTION_EXPRESSION,
+    sx::ARROW_FUNCTION,
+    sx::METHOD_DEFINITION,
+];
+/// The specs' function node types: the query's, and TypeScript's
+/// signatures, which only its grammars hold (`_TS_FUNCTION_NODE_TYPES`).
+const FUNCTION_TYPES: [&str; 7] = [
+    sx::FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION_DECLARATION,
+    sx::GENERATOR_FUNCTION,
+    sx::FUNCTION_EXPRESSION,
+    sx::ARROW_FUNCTION,
+    sx::METHOD_DEFINITION,
+    sx::FUNCTION_SIGNATURE,
+];
+/// The specs' class node types (`JS_TS_CLASS_NODES`, and
+/// `_TS_CLASS_NODE_TYPES`'s, which only TypeScript's grammars hold).
+const CLASSES: [&str; 7] = [
+    sx::CLASS_DECLARATION,
+    sx::CLASS,
+    sx::ABSTRACT_CLASS_DECLARATION,
+    sx::ENUM_DECLARATION,
+    sx::INTERFACE_DECLARATION,
+    sx::TYPE_ALIAS_DECLARATION,
+    sx::INTERNAL_MODULE,
+];
+/// The nodes the FQN walk takes a name from (`FQN_JS_SCOPE_TYPES`,
+/// `FQN_TS_SCOPE_TYPES`), of which `_js_get_name` names these alone.
+const NAMED_SCOPES: [&str; 5] = [
+    sx::CLASS_DECLARATION,
+    sx::CLASS,
+    sx::FUNCTION_DECLARATION,
+    sx::METHOD_DEFINITION,
+    sx::INTERNAL_MODULE,
+];
+/// The members repeated per overload (`TS_BODILESS_METHOD_TYPES`).
+const BODILESS_MEMBERS: [&str; 2] = [sx::METHOD_SIGNATURE, sx::ABSTRACT_METHOD_SIGNATURE];
+/// Wrappers a value is bound through (`_BINDING_WRAPPER_TYPES`).
+const BINDING_WRAPPERS: [&str; 4] = [
+    sx::PARENTHESIZED_EXPRESSION,
+    sx::AS_EXPRESSION,
+    sx::SATISFIES_EXPRESSION,
+    sx::NON_NULL_EXPRESSION,
+];
+/// Wrappers an object literal sits in (`_OBJECT_LITERAL_WRAPPERS`).
+const OBJECT_WRAPPERS: [&str; 3] = [
+    sx::AS_EXPRESSION,
+    sx::SATISFIES_EXPRESSION,
+    sx::PARENTHESIZED_EXPRESSION,
+];
+/// Writes to a plain name (`_WRITES`), and the patterns a write's target
+/// spells names in (`_WRITE_PATTERNS`).
+const WRITES: [&str; 2] = [
+    sx::ASSIGNMENT_EXPRESSION,
+    sx::AUGMENTED_ASSIGNMENT_EXPRESSION,
+];
+const WRITE_PATTERNS: [&str; 7] = [
+    sx::OBJECT_PATTERN,
+    sx::ARRAY_PATTERN,
+    sx::PAIR_PATTERN,
+    sx::REST_PATTERN,
+    sx::ASSIGNMENT_PATTERN,
+    sx::OBJECT_ASSIGNMENT_PATTERN,
+    sx::PARENTHESIZED_EXPRESSION,
+];
+
+pub(super) fn kind_in(node: Node<'_>, kinds: &[&str]) -> bool {
+    kinds.contains(&node.kind())
+}
+
+pub(super) fn same(a: Node<'_>, b: Node<'_>) -> bool {
+    a.id() == b.id()
+}
+
+/// Whether `child` is the node `parent`'s `field` holds.
+pub(super) fn holds(parent: Node<'_>, field: &str, child: Node<'_>) -> bool {
+    parent
+        .child_by_field_name(field)
+        .is_some_and(|held| same(held, child))
+}
+
+/// `safe_decode_text(node)`: the node's text, empty when it spans nothing.
+fn decoded(node: Option<Node<'_>>, source: &[u8]) -> Option<String> {
+    node.map(|node| text(node, source))
+}
+
+/// The `name` field's text when it has any (`name_node and name_node.text`).
+pub(super) fn own_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    decoded(node.child_by_field_name(sx::FIELD_NAME), source).filter(|name| !name.is_empty())
+}
+
+/// What a definition registers as: `NodeType`'s values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Function,
+    Method,
+    Class,
+    Interface,
+    Enum,
+    Type,
+}
+
+impl Kind {
+    /// The node label it is written as (`NodeType`'s value).
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Function => "Function",
+            Kind::Method => "Method",
+            Kind::Class => "Class",
+            Kind::Interface => "Interface",
+            Kind::Enum => "Enum",
+            Kind::Type => "Type",
+        }
+    }
+
+    /// Whether it lives in TypeScript's type declaration space
+    /// (`TYPE_SPACE_KINDS`).
+    fn is_type_space(self) -> bool {
+        matches!(self, Kind::Interface | Kind::Type)
+    }
+
+    /// `determine_node_type` for a class capture.
+    fn of_class(node: Node<'_>) -> Kind {
+        match node.kind() {
+            sx::INTERFACE_DECLARATION => Kind::Interface,
+            sx::ENUM_DECLARATION => Kind::Enum,
+            sx::TYPE_ALIAS_DECLARATION => Kind::Type,
+            _ => Kind::Class,
+        }
+    }
+}
+
+/// The file's registrations, as the function registry hands names out to
+/// them (`register_unique_qn`) and records them (`insert`).
+#[derive(Default)]
+pub struct Names {
+    entries: HashMap<String, Kind>,
+    /// A name a type and a value both hold, by the type's kind
+    /// (`_type_twins`).
+    twins: HashMap<String, Kind>,
+    /// `natural@line` -> the column that first claimed that line.
+    variant_columns: HashMap<String, usize>,
+}
+
+impl Names {
+    /// `register_unique_qn(natural, line, column, kind)` then
+    /// `registry[name] = kind`: the name the definition takes.
+    pub fn register(&mut self, natural: &str, line: usize, column: usize, kind: Kind) -> String {
+        let name = self.unique(natural, line, column, Some(kind));
+        self.insert(&name, kind);
+        name
+    }
+
+    /// `register_unique_qn(natural, line, column)` with no kind, as the
+    /// module extras call it but for assignment arrows, then
+    /// `registry[name] = FUNCTION`: a type of the name does not let it keep
+    /// the plain one.
+    pub fn register_function(&mut self, natural: &str, line: usize, column: usize) -> String {
+        let name = self.unique(natural, line, column, None);
+        self.insert(&name, Kind::Function);
+        name
+    }
+
+    /// `name in function_registry`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
+    /// Whether a type and a value both hold `name`, so that the type space
+    /// reads another kind than the registry's entry (`type_kind(qn) !=
+    /// get(qn)`).
+    pub fn is_twin(&self, name: &str) -> bool {
+        self.twins
+            .get(name)
+            .is_some_and(|twin| self.entries.get(name) != Some(twin))
+    }
+
+    fn unique(&mut self, natural: &str, line: usize, column: usize, kind: Option<Kind>) -> String {
+        if !self.entries.contains_key(natural)
+            || kind.is_some_and(|kind| self.claim_other_space(natural, kind))
+        {
+            return natural.to_owned();
+        }
+        let variant = format!("{natural}{DUP_MARKER}{line}");
+        let claimed = *self
+            .variant_columns
+            .entry(variant.clone())
+            .or_insert(column);
+        if claimed == column {
+            variant
+        } else {
+            format!("{variant}{COLUMN_MARKER}{column}")
+        }
+    }
+
+    /// `claim_other_space`: a type sharing a value's name, or a value a
+    /// type's, keeps it.
+    fn claim_other_space(&mut self, natural: &str, kind: Kind) -> bool {
+        let Some(held) = self.entries.get(natural).copied() else {
+            return false;
+        };
+        if self.twins.contains_key(natural) || kind.is_type_space() == held.is_type_space() {
+            return false;
+        }
+        let twin = if kind.is_type_space() { kind } else { held };
+        self.twins.insert(natural.to_owned(), twin);
+        true
+    }
+
+    /// `insert`: the value keeps the entry a type twin registers under.
+    fn insert(&mut self, name: &str, kind: Kind) {
+        if let Some(held) = self.entries.get(name) {
+            if *held != kind && self.twins.get(name) == Some(&kind) {
+                return;
+            }
+        }
+        self.entries.insert(name.to_owned(), kind);
+    }
+}
+
+/// The function and class captures, each sorted by start and end byte as
+/// `sorted_captures` sorts them.
+pub struct Captures<'t> {
+    pub functions: Vec<Node<'t>>,
+    pub classes: Vec<Node<'t>>,
+}
+
+impl<'t> Captures<'t> {
+    pub fn of(root: Node<'t>, grammar: Grammar) -> Self {
+        let mut functions = Vec::new();
+        let mut classes = Vec::new();
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if node.is_named() {
+                if is_function_capture(node, grammar) {
+                    functions.push(node);
+                }
+                if kind_in(node, &CLASSES) {
+                    classes.push(node);
+                }
+            }
+            let mut found = children(node);
+            found.reverse();
+            pending.extend(found);
+        }
+        functions.sort_by_key(|node| (node.start_byte(), node.end_byte()));
+        classes.sort_by_key(|node| (node.start_byte(), node.end_byte()));
+        Captures { functions, classes }
+    }
+}
+
+/// Whether the function query captures `node` (`_TS_FUNCTION_QUERY` for
+/// TypeScript and TSX: a member signature only where it is one).
+fn is_function_capture(node: Node<'_>, grammar: Grammar) -> bool {
+    if kind_in(node, &FUNCTIONS) {
+        return true;
+    }
+    if !grammar.is_typescript() {
+        return false;
+    }
+    let parent = node.parent().map(|parent| parent.kind());
+    match node.kind() {
+        sx::FUNCTION_SIGNATURE => true,
+        sx::METHOD_SIGNATURE => parent == Some(sx::INTERFACE_BODY),
+        sx::ABSTRACT_METHOD_SIGNATURE => parent == Some(sx::CLASS_BODY),
+        _ => false,
+    }
+}
+
+/// A function type that holds a body, where a member's class stops
+/// reaching it.
+fn is_bodied_function(node: Node<'_>) -> bool {
+    kind_in(node, &FUNCTION_TYPES) && node.child_by_field_name(sx::FIELD_BODY).is_some()
+}
+
+/// `is_method_node`: a class comes before the module or a bodied function
+/// on the way up.
+fn is_method_node(node: Node<'_>) -> bool {
+    let mut current = node.parent();
+    while let Some(here) = current {
+        if here.kind() == sx::PROGRAM {
+            return false;
+        }
+        if kind_in(here, &CLASSES) {
+            return true;
+        }
+        if is_bodied_function(here) {
+            return false;
+        }
+        current = here.parent();
+    }
+    false
+}
+
+/// `_method_belongs_directly`: no class or bodied function between a
+/// member and its class.
+fn belongs_directly(member: Node<'_>, class: Node<'_>) -> bool {
+    let mut current = member.parent();
+    while let Some(here) = current {
+        if same(here, class) {
+            return true;
+        }
+        if kind_in(here, &CLASSES) || is_bodied_function(here) {
+            return false;
+        }
+        current = here.parent();
+    }
+    false
+}
+
+/// `_value_binding_name`: the declarator's or field's name a value is
+/// bound to, through its wrappers.
+fn value_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let mut node = node;
+    let mut parent = node.parent();
+    while let Some(wrapper) = parent.filter(|parent| kind_in(*parent, &BINDING_WRAPPERS)) {
+        node = wrapper;
+        parent = wrapper.parent();
+    }
+    let parent = parent?;
+    if !holds(parent, sx::FIELD_VALUE, node) {
+        return None;
+    }
+    let name = parent
+        .child_by_field_name(sx::FIELD_NAME)
+        .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
+    Some(text(name, source))
+}
+
+/// `arrow_binding_name`.
+pub(super) fn arrow_binding_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let bound = matches!(
+        node.kind(),
+        sx::ARROW_FUNCTION | sx::FUNCTION_EXPRESSION | sx::GENERATOR_FUNCTION
+    );
+    bound.then(|| value_binding_name(node, source)).flatten()
+}
+
+/// `_is_default_export_value`: the value of an `export default`.
+fn is_default_export_value(node: Node<'_>) -> bool {
+    let mut node = node;
+    let mut parent = node.parent();
+    while let Some(wrapper) = parent.filter(|parent| kind_in(*parent, &BINDING_WRAPPERS)) {
+        node = wrapper;
+        parent = wrapper.parent();
+    }
+    parent.is_some_and(|parent| {
+        parent.kind() == sx::EXPORT_STATEMENT
+            && holds(parent, sx::FIELD_VALUE, node)
+            && children(parent)
+                .iter()
+                .any(|child| child.kind() == sx::DEFAULT)
+    })
+}
+
+/// `class_binding_name`: a class expression's own name, its binding's, the
+/// default export's, or its position's.
+fn class_binding_name(class: Node<'_>, source: &[u8]) -> String {
+    if let Some(name) = own_name(class, source) {
+        return name;
+    }
+    if let Some(bound) = value_binding_name(class, source) {
+        return bound;
+    }
+    if is_default_export_value(class) {
+        return DEFAULT_EXPORT.to_owned();
+    }
+    let start = class.start_position();
+    format!("{ANONYMOUS}{}_{}", start.row, start.column)
+}
+
+/// `_js_get_name`: the name the FQN walk reads off a node, empty included.
+fn js_get_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    match node.kind() {
+        sx::CLASS => Some(class_binding_name(node, source)),
+        sx::FUNCTION_DECLARATION
+        | sx::CLASS_DECLARATION
+        | sx::METHOD_DEFINITION
+        | sx::INTERNAL_MODULE => own_name(node, source),
+        _ => None,
+    }
+}
+
+/// `scoped_name_parts(start, JS)`: the names of the named scopes from
+/// `start` out, outermost first.
+fn scoped_name_parts(start: Option<Node<'_>>, source: &[u8]) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = start;
+    while let Some(here) = current {
+        if kind_in(here, &NAMED_SCOPES) {
+            if let Some(name) = js_get_name(here, source).filter(|name| !name.is_empty()) {
+                parts.push(name);
+            }
+        }
+        current = here.parent();
+    }
+    parts.reverse();
+    parts
+}
+
+/// `module_qn.part.part.name`.
+pub(super) fn qualified(module_qn: &str, parts: &[String], name: &str) -> String {
+    let mut joined = String::from(module_qn);
+    for part in parts.iter().map(String::as_str).chain([name]) {
+        joined.push_str(DOT);
+        joined.push_str(part);
+    }
+    joined
+}
+
+/// A definition's natural qualified name and the name it registers under.
+pub struct Identity {
+    pub qualified_name: String,
+    pub name: String,
+}
+
+/// `_resolve_function_identity` for a named function; None for one with no
+/// name, which pass 2 holds back for its end-of-file flush.
+fn function_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Option<Identity> {
+    if let Some(name) = js_get_name(node, source).filter(|name| !name.is_empty()) {
+        let parts = scoped_name_parts(node.parent(), source);
+        let qualified_name = qualified(module_qn, &parts, &name);
+        let simple = if name.starts_with(COMPUTED_OPEN) && name.ends_with(COMPUTED_CLOSE) {
+            name
+        } else {
+            qualified_name
+                .rsplit(DOT)
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        return Some(Identity {
+            qualified_name,
+            name: simple,
+        });
+    }
+    let name = function_name(node, source).filter(|name| !name.is_empty())?;
+    let qualified_name = nested_parts(node, source).map_or_else(
+        || qualified(module_qn, &[], &name),
+        |parts| qualified(module_qn, &parts, &name),
+    );
+    Some(Identity {
+        qualified_name,
+        name,
+    })
+}
+
+/// `_extract_function_name`: the `name` field's text, else the binding's.
+fn function_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    own_name(node, source).or_else(|| arrow_binding_name(node, source))
+}
+
+/// `_get_name_from_function_ancestor`.
+fn ancestor_function_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    own_name(node, source).or_else(|| function_name(node, source))
+}
+
+/// `_is_nested_within_class_member`: a member or function between `node`
+/// and its class.
+fn nested_within_member(node: Node<'_>, class: Node<'_>) -> bool {
+    let mut current = node.parent();
+    while let Some(here) = current.filter(|here| !same(*here, class)) {
+        if here.kind() == sx::METHOD_DEFINITION || kind_in(here, &FUNCTION_TYPES) {
+            return true;
+        }
+        current = here.parent();
+    }
+    false
+}
+
+/// `_collect_ancestor_path_parts`: the names of the functions and classes
+/// around a function, outermost first; None when it is a class's own member,
+/// whose name is then the module's.
+fn nested_parts(node: Node<'_>, source: &[u8]) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut current = node.parent();
+    while let Some(here) = current.filter(|here| here.kind() != sx::PROGRAM) {
+        let part = if kind_in(here, &FUNCTION_TYPES) {
+            ancestor_function_name(here, source)
+        } else if kind_in(here, &CLASSES) {
+            if !nested_within_member(node, here) {
+                return None;
+            }
+            own_name(here, source)
+                .or_else(|| (here.kind() == sx::CLASS).then(|| class_binding_name(here, source)))
+        } else {
+            None
+        };
+        parts.extend(part);
+        current = here.parent();
+    }
+    parts.reverse();
+    Some(parts)
+}
+
+/// `resolve_class_identity`: the FQN walk's name for a class declaration,
+/// class expression or namespace, else the `name` field (or the declarator
+/// a class is bound by) under the classes around it.
+fn class_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Option<Identity> {
+    if let Some(name) = js_get_name(node, source).filter(|name| !name.is_empty()) {
+        let parts = scoped_name_parts(node.parent(), source);
+        return Some(Identity {
+            qualified_name: qualified(module_qn, &parts, &name),
+            name,
+        });
+    }
+    let name = class_name(node, source)?;
+    let parts = class_path(node, source);
+    Some(Identity {
+        qualified_name: qualified(module_qn, &parts, &name),
+        name,
+    })
+}
+
+/// `extract_class_name`: the `name` field's text, else the first named
+/// identifier of a declarator around the class.
+fn class_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if let Some(name) = own_name(node, source) {
+        return Some(name);
+    }
+    let mut current = node.parent();
+    while let Some(here) = current {
+        if here.kind() == sx::VARIABLE_DECLARATOR {
+            let named = children(here)
+                .into_iter()
+                .filter(|child| child.kind() == sx::IDENTIFIER)
+                .map(|child| text(child, source))
+                .find(|name| !name.is_empty());
+            if named.is_some() {
+                return named;
+            }
+        }
+        current = here.parent();
+    }
+    None
+}
+
+/// `build_module_path` with the classes: the `name` field of each class
+/// type around a declaration, outermost first.
+fn class_path(node: Node<'_>, source: &[u8]) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = node.parent();
+    while let Some(here) = current {
+        if kind_in(here, &CLASSES) {
+            parts.extend(decoded(here.child_by_field_name(sx::FIELD_NAME), source));
+        }
+        current = here.parent();
+    }
+    parts.reverse();
+    parts
+}
+
+/// `_resolve_method_name` for JS/TS: the `name` field's text, else the
+/// field or declarator an arrow or function expression is the value of.
+fn member_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if let Some(name) = node.child_by_field_name(sx::FIELD_NAME) {
+        return Some(text(name, source));
+    }
+    if node.kind() != sx::ARROW_FUNCTION && node.kind() != sx::FUNCTION_EXPRESSION {
+        return None;
+    }
+    let parent = node.parent()?;
+    if !holds(parent, sx::FIELD_VALUE, node) {
+        return None;
+    }
+    let name = parent
+        .child_by_field_name(sx::FIELD_NAME)
+        .filter(|name| name.kind() == sx::IDENTIFIER || name.kind() == sx::PROPERTY_IDENTIFIER)?;
+    Some(text(name, source))
+}
+
+/// `repeats_member_signature`: an overloaded interface or abstract member's
+/// signature after its first.
+fn repeats_member_signature(member: Node<'_>, source: &[u8], seen: &mut HashSet<String>) -> bool {
+    if !kind_in(member, &BODILESS_MEMBERS) {
+        return false;
+    }
+    let Some(name) = decoded(member.child_by_field_name(sx::FIELD_NAME), source) else {
+        return false;
+    };
+    !seen.insert(name)
+}
+
+// --------------------------------------------------- an object's members
+
+/// `is_object_literal_method`: a method written in an object literal.
+pub(super) fn is_object_literal_method(node: Node<'_>) -> bool {
+    node.kind() == sx::METHOD_DEFINITION
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == sx::OBJECT)
+}
+
+/// `_member_key`: the key a member of an object literal names, a quoted
+/// key by what it spells.
+fn member_key(member: Node<'_>, source: &[u8]) -> Option<String> {
+    if member.kind() == sx::SHORTHAND_PROPERTY_IDENTIFIER {
+        return Some(text(member, source));
+    }
+    let field = if member.kind() == sx::PAIR {
+        sx::FIELD_KEY
+    } else {
+        sx::FIELD_NAME
+    };
+    let key = member.child_by_field_name(field)?;
+    let key = if key.kind() == sx::STRING {
+        named_children(key)
+            .into_iter()
+            .find(|child| child.kind() == sx::STRING_FRAGMENT)
+            .unwrap_or(key)
+    } else {
+        key
+    };
+    Some(text(key, source))
+}
+
+/// `_computed_key`.
+fn computed_key(member: Node<'_>) -> bool {
+    let field = if member.kind() == sx::PAIR {
+        sx::FIELD_KEY
+    } else {
+        sx::FIELD_NAME
+    };
+    member
+        .child_by_field_name(field)
+        .is_some_and(|key| key.kind() == sx::COMPUTED_PROPERTY_NAME)
+}
+
+/// `_overridden_later` for every member of `object` at once: the ids of
+/// those a later spread, same key or computed key may replace the value
+/// of. Read from the last member back, so the object is walked once
+/// rather than once per member, which a literal of many members would pay
+/// the square of.
+fn overridden_members(object: Node<'_>, source: &[u8]) -> HashSet<usize> {
+    let mut overridden = HashSet::new();
+    let mut later_keys = HashSet::new();
+    let mut later_wildcard = false;
+    for child in named_children(object).into_iter().rev() {
+        let key = member_key(child, source);
+        if later_wildcard || key.as_ref().is_some_and(|key| later_keys.contains(key)) {
+            overridden.insert(child.id());
+        }
+        later_wildcard |= child.kind() == sx::SPREAD_ELEMENT || computed_key(child);
+        later_keys.extend(key);
+    }
+    overridden
+}
+
+/// `_written_names`: the plain names a write's target spells.
+fn written_names(target: Node<'_>, source: &[u8], names: &mut HashSet<String>) {
+    let mut pending = vec![target];
+    while let Some(node) = pending.pop() {
+        if node.kind() == sx::IDENTIFIER || node.kind() == sx::SHORTHAND_PROPERTY_IDENTIFIER_PATTERN
+        {
+            names.insert(text(node, source));
+        } else if kind_in(node, &WRITE_PATTERNS) {
+            pending.extend(named_children(node));
+        }
+    }
+}
+
+/// `_file_written_names`: every plain name the file writes.
+fn file_written_names(root: Node<'_>, source: &[u8]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        let target = if kind_in(node, &WRITES) || node.kind() == sx::FOR_IN_STATEMENT {
+            node.child_by_field_name(sx::FIELD_LEFT)
+        } else if node.kind() == sx::UPDATE_EXPRESSION {
+            node.child_by_field_name(sx::FIELD_ARGUMENT)
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            written_names(target, source, &mut names);
+        }
+        pending.extend(named_children(node));
+    }
+    names
+}
+
+/// What the object-member marks read of the file once: the names it
+/// writes, made the first time a member asks, and each object literal's
+/// overridden members, made the first time one of its members asks.
+pub struct FileWrites<'t> {
+    root: Node<'t>,
+    names: Option<HashSet<String>>,
+    overridden: HashMap<usize, HashSet<usize>>,
+}
+
+impl<'t> FileWrites<'t> {
+    pub(super) fn new(root: Node<'t>) -> Self {
+        FileWrites {
+            root,
+            names: None,
+            overridden: HashMap::new(),
+        }
+    }
+
+    fn written(&mut self, name: &str, source: &[u8]) -> bool {
+        let root = self.root;
+        self.names
+            .get_or_insert_with(|| file_written_names(root, source))
+            .contains(name)
+    }
+
+    /// `_overridden_later`: a later spread, same key or computed key of
+    /// `object` may replace `member`'s value.
+    fn overridden_later(&mut self, object: Node<'_>, member: Node<'_>, source: &[u8]) -> bool {
+        self.overridden
+            .entry(object.id())
+            .or_insert_with(|| overridden_members(object, source))
+            .contains(&member.id())
+    }
+}
+
+/// `_object_holder_name`: the declarator, never written again unless
+/// `const`, or the default export an object literal is the value of.
+fn object_holder_name(
+    object: Node<'_>,
+    source: &[u8],
+    writes: &mut FileWrites<'_>,
+) -> Option<String> {
+    let mut holder = object.parent()?;
+    while kind_in(holder, &OBJECT_WRAPPERS) {
+        holder = holder.parent()?;
+    }
+    if holder.kind() == sx::VARIABLE_DECLARATOR {
+        let name = holder
+            .child_by_field_name(sx::FIELD_NAME)
+            .filter(|name| name.kind() == sx::IDENTIFIER)
+            .map(|name| text(name, source))
+            .filter(|name| !name.is_empty())?;
+        let constant = holder
+            .parent()
+            .and_then(|declaration| declaration.child_by_field_name(sx::FIELD_KIND))
+            .is_some_and(|kind| kind.kind() == sx::CONST);
+        return (constant || !writes.written(&name, source)).then_some(name);
+    }
+    let default_export = holder.kind() == sx::EXPORT_STATEMENT
+        && children(holder)
+            .iter()
+            .any(|child| child.kind() == sx::DEFAULT);
+    default_export.then(|| DEFAULT_EXPORT.to_owned())
+}
+
+/// `object_literal_binding`: the name an object literal holding the
+/// function is bound to.
+fn object_literal_binding(
+    node: Node<'_>,
+    source: &[u8],
+    writes: &mut FileWrites<'_>,
+) -> Option<String> {
+    let mut member = node;
+    let mut object = node.parent()?;
+    if object.kind() == sx::PAIR {
+        if !holds(object, sx::FIELD_VALUE, node) {
+            return None;
+        }
+        member = object;
+        object = object.parent()?;
+    }
+    if object.kind() != sx::OBJECT || writes.overridden_later(object, member, source) {
+        return None;
+    }
+    object_holder_name(object, source, writes)
+}
+
+/// `object_binding_qn`: the binding's name in the scope the member
+/// registered in.
+fn object_binding_qn(
+    node: Node<'_>,
+    member_qn: &str,
+    source: &[u8],
+    writes: &mut FileWrites<'_>,
+) -> Option<String> {
+    let binding = object_literal_binding(node, source, writes)?;
+    let natural = member_qn.split(DUP_MARKER).next().unwrap_or(member_qn);
+    let (scope, _) = natural.rsplit_once(DOT)?;
+    Some(format!("{scope}{DOT}{binding}"))
+}
+
+/// `_holds_module_export`: `export default (function f ...)`,
+/// `module.exports = ...` and `exports = ...`.
+fn holds_module_export(holder: Node<'_>, value: Node<'_>, source: &[u8]) -> bool {
+    if holder.kind() == sx::EXPORT_STATEMENT {
+        return true;
+    }
+    let Some(target) = assignment_target(holder, value) else {
+        return false;
+    };
+    match target.kind() {
+        sx::IDENTIFIER => text(target, source) == "exports",
+        sx::MEMBER_EXPRESSION => {
+            let owner = decoded(target.child_by_field_name(sx::FIELD_OBJECT), source);
+            let member = decoded(target.child_by_field_name(sx::FIELD_PROPERTY), source);
+            owner.as_deref() == Some("module") && member.as_deref() == Some("exports")
+        }
+        _ => false,
+    }
+}
+
+/// `_assignment_target`: the left side of the assignment `value` is the
+/// right side of.
+fn assignment_target<'t>(holder: Node<'t>, value: Node<'t>) -> Option<Node<'t>> {
+    if holder.kind() != sx::ASSIGNMENT_EXPRESSION || !holds(holder, sx::FIELD_RIGHT, value) {
+        return None;
+    }
+    holder.child_by_field_name(sx::FIELD_LEFT)
+}
+
+/// `_stored_under_name`: the key, assignment target or binding a value is
+/// stored under.
+fn stored_under_name(holder: Node<'_>, value: Node<'_>, source: &[u8]) -> Option<String> {
+    if holder.kind() == sx::PAIR {
+        let key = holder.child_by_field_name(sx::FIELD_KEY)?;
+        if !holds(holder, sx::FIELD_VALUE, value) {
+            return None;
+        }
+        return Some(text(key, source));
+    }
+    if holder.kind() == sx::ASSIGNMENT_EXPRESSION {
+        let target = assignment_target(holder, value).map(|target| {
+            if target.kind() == sx::MEMBER_EXPRESSION {
+                target.child_by_field_name(sx::FIELD_PROPERTY)
+            } else {
+                Some(target)
+            }
+        });
+        return decoded(target.flatten(), source);
+    }
+    value_binding_name(value, source)
+}
+
+/// `name_is_body_scoped`: a named function expression stored under another
+/// name, or none, whose name only its own body can call.
+fn name_is_body_scoped(node: Node<'_>, source: &[u8]) -> bool {
+    if node.kind() != sx::FUNCTION_EXPRESSION && node.kind() != sx::GENERATOR_FUNCTION {
+        return false;
+    }
+    let Some(name) = node.child_by_field_name(sx::FIELD_NAME) else {
+        return false;
+    };
+    let mut value = node;
+    let mut holder = node.parent();
+    while let Some(wrapper) = holder.filter(|holder| kind_in(*holder, &BINDING_WRAPPERS)) {
+        value = wrapper;
+        holder = wrapper.parent();
+    }
+    let Some(holder) = holder else {
+        return true;
+    };
+    if holds_module_export(holder, value, source) {
+        return false;
+    }
+    Some(text(name, source)) != stored_under_name(holder, value, source)
+}
+
+/// `_mark_object_member`: an object member's mark, and the binding its
+/// object is reached through when it has one.
+pub(super) fn object_member_marks(
+    node: Node<'_>,
+    qualified_name: &str,
+    source: &[u8],
+    writes: &mut FileWrites<'_>,
+    properties: &mut Properties,
+) {
+    properties.push((IS_OBJECT_MEMBER, Value::Bool(true)));
+    if let Some(binding) = object_binding_qn(node, qualified_name, source, writes) {
+        properties.push((OBJECT_BINDING, Value::Text(binding)));
+    }
+}
+
+/// `_mark_js_ts_name_scope`: an object member's marks and a body-scoped
+/// name's.
+pub(super) fn name_scope(
+    node: Node<'_>,
+    qualified_name: &str,
+    source: &[u8],
+    writes: &mut FileWrites<'_>,
+    properties: &mut Properties,
+) {
+    if is_object_literal_method(node) {
+        object_member_marks(node, qualified_name, source, writes, properties);
+    }
+    if name_is_body_scoped(node, source) {
+        properties.push((IS_BODY_SCOPED_NAME, Value::Bool(true)));
+    }
+}
+
+// ------------------------------------------------------------------ a file
+
+/// Where a function the file registered starts: its line from 1 and its
+/// byte column (`function_span_key` within one module).
+pub type Span = (usize, usize);
+
+/// A node's span key.
+pub fn span(node: Node<'_>) -> Span {
+    let start = node.start_position();
+    (start.row + 1, start.column)
+}
+
+/// Where a function the file registered landed (`FunctionLocation`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub kind: Kind,
+    pub qualified_name: String,
+}
+
+/// `_generate_anonymous_function_name`: a function no pass names is known
+/// by its position, an invoked one by how it is invoked.
+fn anonymous_name(node: Node<'_>) -> String {
+    let start = node.start_position();
+    let at = format!("{}_{}", start.row, start.column);
+    let parent = node.parent();
+    if let Some(parent) = parent.filter(|parent| parent.kind() == sx::PARENTHESIZED_EXPRESSION) {
+        let invoked = parent.parent().is_some_and(|call| {
+            call.kind() == sx::CALL_EXPRESSION && holds(call, sx::FIELD_FUNCTION, parent)
+        });
+        if invoked {
+            let shape = if node.kind() == sx::ARROW_FUNCTION {
+                IIFE_ARROW
+            } else {
+                IIFE_FUNCTION
+            };
+            return format!("{IIFE}{shape}_{at}");
+        }
+    }
+    let called = parent.is_some_and(|call| {
+        call.kind() == sx::CALL_EXPRESSION && holds(call, sx::FIELD_FUNCTION, node)
+    });
+    if called {
+        format!("{IIFE_DIRECT}{at}")
+    } else {
+        format!("{ANONYMOUS}{at}")
+    }
+}
+
+/// `_resolve_generic_function` for a function with no name: its position's
+/// name under the functions and classes around it.
+fn anonymous_identity(node: Node<'_>, source: &[u8], module_qn: &str) -> Identity {
+    let name = anonymous_name(node);
+    let qualified_name = nested_parts(node, source).map_or_else(
+        || qualified(module_qn, &[], &name),
+        |parts| qualified(module_qn, &parts, &name),
+    );
+    Identity {
+        qualified_name,
+        name,
+    }
+}
+
+/// What pass 2 keeps while it registers one file: the file's
+/// registrations, where each function landed, its rows so far, and the
+/// functions with no name the function pass held back.
+pub struct File<'r, 't> {
+    pub root: Node<'t>,
+    pub module_qn: &'r str,
+    pub reader: Reader<'r, 't>,
+    pub names: Names,
+    pub locations: HashMap<Span, Location>,
+    pub rows: Vec<NodeRow>,
+    pub writes: FileWrites<'t>,
+    pub deferred: Vec<(Node<'t>, Identity)>,
+    pub classes: Vec<parents::ClassParents>,
+}
+
+impl File<'_, '_> {
+    /// `function_locations[span] = location`.
+    pub fn locate(&mut self, node: Node<'_>, kind: Kind, qualified_name: &str) {
+        self.locations.insert(
+            span(node),
+            Location {
+                kind,
+                qualified_name: qualified_name.to_owned(),
+            },
+        );
+    }
+}
+
+/// What the engine extracts of one file: its rows in pass 2's order, the
+/// tables the module extras fill, and each class's parents.
+pub struct Extracted {
+    pub rows: Vec<NodeRow>,
+    pub extras: Extras,
+    pub classes: Vec<parents::ClassParents>,
+}
+
+/// One file's rows in pass 2's order: its Module's, then each function's,
+/// then each class's followed by its members', then the module extras',
+/// under the names its registrations give them.
+pub fn extract(
+    root: Node<'_>,
+    source: &[u8],
+    grammar: Grammar,
+    path: &str,
+    module_qn: &str,
+    rules: &WalkRules<'_>,
+) -> Extracted {
+    let interface = rules
+        .interface(grammar)
+        .map(|(language, interface, scopes)| {
+            interface_fingerprint(root, source, language, interface, scopes)
+        });
+    let module = props::module(path, docs::module_docstring(root, source), interface);
+    let mut file = File {
+        root,
+        module_qn,
+        reader: Reader {
+            grammar,
+            source,
+            rules: rules.trees,
+            siblings: docs::SiblingIndex::default(),
+            exports: Exports::new(root, source),
+        },
+        names: Names::default(),
+        locations: HashMap::new(),
+        rows: vec![NodeRow::new(MODULE, module_qn, module)],
+        writes: FileWrites::new(root),
+        deferred: Vec::new(),
+        classes: Vec::new(),
+    };
+    let captures = Captures::of(root, grammar);
+    let folded = if grammar.is_typescript() {
+        overloads::folded(&captures.functions, source)
+    } else {
+        HashSet::new()
+    };
+    functions(&mut file, &captures, &folded);
+    for class in &captures.classes {
+        let Some(identity) = class_identity(*class, source, module_qn) else {
+            continue;
+        };
+        let kind = Kind::of_class(*class);
+        let start = class.start_position();
+        let name = file
+            .names
+            .register(&identity.qualified_name, start.row + 1, start.column, kind);
+        let properties = props::declaration(*class, &identity.name, &file.reader);
+        file.rows
+            .push(NodeRow::new(kind.label(), &name, properties));
+        parents::record(&mut file, *class, &name, kind);
+        members(&mut file, *class, &name, &captures.functions, &folded);
+    }
+    let extras = extras::module_extras(&mut file);
+    Extracted {
+        rows: file.rows,
+        extras,
+        classes: file.classes,
+    }
+}
+
+/// `_ingest_all_functions`: each capture but a class's member and a folded
+/// overload, named and registered, or held back for the end of the file
+/// when it has no name.
+fn functions<'t>(file: &mut File<'_, 't>, captures: &Captures<'t>, folded: &HashSet<usize>) {
+    let source = file.reader.source;
+    let has_classes = !captures.classes.is_empty();
+    for node in &captures.functions {
+        if (has_classes && is_method_node(*node)) || folded.contains(&node.start_byte()) {
+            continue;
+        }
+        let Some(identity) = function_identity(*node, source, file.module_qn) else {
+            let identity = anonymous_identity(*node, source, file.module_qn);
+            file.deferred.push((*node, identity));
+            continue;
+        };
+        register_function(file, *node, &identity);
+    }
+}
+
+/// `_register_function` for JS/TS: the name the registry hands out, the
+/// function pass's properties and name-scope marks, and the location.
+pub(super) fn register_function<'t>(file: &mut File<'_, 't>, node: Node<'t>, identity: &Identity) {
+    let start = node.start_position();
+    let name = file.names.register(
+        &identity.qualified_name,
+        start.row + 1,
+        start.column,
+        Kind::Function,
+    );
+    let mut properties = props::function(node, &identity.name, &file.reader);
+    name_scope(
+        node,
+        &name,
+        file.reader.source,
+        &mut file.writes,
+        &mut properties,
+    );
+    file.rows
+        .push(NodeRow::new(Kind::Function.label(), &name, properties));
+    file.locate(node, Kind::Function, &name);
+}
+
+/// The captures that start and end inside `body`. The captures are sorted
+/// by their start, so the body's are one run of them, found by halving:
+/// reading every capture of the file for each class costs a file of many
+/// classes the square of their number.
+pub(super) fn body_captures<'c, 't>(
+    body: Node<'t>,
+    functions: &'c [Node<'t>],
+) -> impl Iterator<Item = &'c Node<'t>> {
+    let (start, end) = (body.start_byte(), body.end_byte());
+    let first = functions.partition_point(|node| node.start_byte() < start);
+    let last = functions.partition_point(|node| node.start_byte() <= end);
+    functions[first..last]
+        .iter()
+        .filter(move |node| node.end_byte() <= end)
+}
+
+/// `_ingest_class_methods`: each member of the class's body that belongs
+/// to it directly, registered under the class's name and located there.
+fn members<'t>(
+    file: &mut File<'_, 't>,
+    class: Node<'t>,
+    class_qn: &str,
+    functions: &[Node<'t>],
+    folded: &HashSet<usize>,
+) {
+    let Some(body) = class.child_by_field_name(sx::FIELD_BODY) else {
+        return;
+    };
+    let source = file.reader.source;
+    let mut seen = HashSet::new();
+    for member in body_captures(body, functions) {
+        if folded.contains(&member.start_byte())
+            || !belongs_directly(*member, class)
+            || repeats_member_signature(*member, source, &mut seen)
+        {
+            continue;
+        }
+        let Some(member_name) = member_name(*member, source) else {
+            continue;
+        };
+        let start = member.start_position();
+        let natural = format!("{class_qn}{DOT}{member_name}");
+        let name = file
+            .names
+            .register(&natural, start.row + 1, start.column, Kind::Method);
+        let properties: Properties = props::method(*member, &member_name, &file.reader);
+        file.rows
+            .push(NodeRow::new(Kind::Method.label(), &name, properties));
+        file.locate(*member, Kind::Method, &name);
+    }
+}

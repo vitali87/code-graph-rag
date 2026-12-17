@@ -425,6 +425,43 @@ type RawGoLink = tuple[
 ]
 
 
+# `Engine.js_ts_read`: for each file it read, its path from the root, the md5
+# of the bytes read, its rows `(label, qualified name, properties)`, the
+# module extras' tables `(direct export, load calls, default export,
+# prototype links)` and each class's parents `(name, label, append, extends,
+# implements)`, each parent `(as written, site, what the module's imports bind
+# it to)`.
+type RawSite = tuple[int, int, int, int]
+type RawJsTsExtras = tuple[
+    str | None,
+    list[tuple[str, str]],
+    str | None,
+    list[tuple[str, str, RawSite]],
+]
+type RawJsTsParent = tuple[str, RawSite, str | None]
+type RawJsTsClass = tuple[str, str, bool, list[RawJsTsParent], list[RawJsTsParent]]
+# A module's import tables: the map, each binding's site `(local, site,
+# alias, imported)`, the bare and package imports, the side-effect imports
+# `(target, site)`, the unresolved specifiers and the missing patterns' edges.
+type RawJsTsImports = tuple[
+    list[tuple[str, str]],
+    list[tuple[str, RawSite, str | None, str | None]],
+    list[str],
+    list[str],
+    list[tuple[str, RawSite]],
+    list[str],
+    list[str],
+]
+type RawJsTsFile = tuple[
+    str,
+    str,
+    list[RawGoDefinitionRow],
+    RawJsTsExtras,
+    list[RawJsTsClass],
+    RawJsTsImports | None,
+]
+
+
 class GoIndexHandle(Protocol):
     """The Go project index `Engine.go_index` read, held for
     `Engine.go_link` at stage 6. Read with the tree walks' rules, it hands
@@ -655,6 +692,26 @@ class Engine(Protocol):
         rows_paths: Sequence[str] | None = None,
         members: tuple[bool, bool] = (False, False),
     ) -> GoReadHandle: ...
+
+    # JavaScript, TypeScript and TSX (phase 4, step 4a; js_ts_engine.py):
+    # each file `(path from the root, language, module name)` read under
+    # `root` and summarised as pass 2 registers it; None for one it could
+    # not read or parse. `JS_TS_DEFINITION_NAMES` holds the graph's names
+    # its rows carry beyond Go's and each language's highlights query.
+    JS_TS_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[tuple[str, str]]]
+    JS_TS_QUERIES: list[tuple[str, str]]
+    JS_TS_NODE_KINDS: list[str]
+    JS_TS_TOKENS: list[str]
+    JS_TS_FIELDS: list[str]
+
+    def js_ts_read(
+        self,
+        root: Path,
+        claims: Sequence[tuple[str, str, str]],
+        rules: TreeRules,
+        resolve: Callable[[list[tuple[str, str, bool]]], list[tuple[str, bool, bool]]]
+        | None = None,
+    ) -> list[RawJsTsFile | None]: ...
 
     # Go's interfaces (phase 3, step 6; go_engine.py): the type checker's
     # join and the interface link at stage 6, on the index `go_index` read,
