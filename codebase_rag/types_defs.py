@@ -150,6 +150,10 @@ type CypherParams = Mapping[str, CypherParamValue]
 
 type SimpleName = str
 type QualifiedName = str
+# The workspace lookups a reader beside the import pass made in one batch of
+# its requests (`ImportProcessor._js_workspace_import_in_batch`), by
+# specifier, `require` and the importer's custom conditions.
+type JsWorkspaceMemo = dict[tuple[str, bool, frozenset[str]], str | None]
 type SimpleNameLookup = defaultdict[SimpleName, set[QualifiedName]]
 
 NodeIdentifier = tuple[NodeLabel | str, str, str | None]
@@ -1104,6 +1108,137 @@ class GoDefinitionFile(NamedTuple):
     rows: Sequence[GoDefinitionRow]
 
 
+class JsTsClaim(NamedTuple):
+    """A JS/TS file the Rust engine reads (docs/reports/PHASE4_JSTS.md,
+    section 3, stage 4): its path from the root, the language it is read as
+    and the module name the run gave it."""
+
+    path: str
+    language: str
+    module_qn: str
+
+
+class JsTsPrototypeLink(NamedTuple):
+    """A prototype link a JS/TS file writes (`Child.prototype =
+    Object.create(Parent.prototype)`): both constructors' qualified names and
+    where the parent is written."""
+
+    child: str
+    parent: str
+    site: tuple[int, int, int, int]
+
+
+class JsTsExtras(NamedTuple):
+    """The tables pass 2's module extras fill for one JS/TS file: the
+    definition a direct `module.exports = function ...` exports, the label
+    and name of each one an invoked direct export calls at load, the
+    definition the ESM default export names, and the prototype links."""
+
+    direct_export: str | None
+    load_calls: Sequence[tuple[str, str]]
+    default_export: str | None
+    prototype_links: Sequence[JsTsPrototypeLink]
+
+
+class JsTsParentRef(NamedTuple):
+    """A JS/TS class's parent as written, where, and what the module's
+    imports bind that name to, when they bind it and were resolved; any
+    other parent is resolved against the registry as the walk stands."""
+
+    written: str
+    site: tuple[int, int, int, int]
+    imported: str | None
+
+
+class JsTsClassParents(NamedTuple):
+    """One JS/TS class's parents as the class pass reads them: its name and
+    label, whether its `extends` add to a same-named TypeScript twin's, and
+    its `extends` and `implements` as written."""
+
+    qualified_name: str
+    label: str
+    append: bool
+    extends: Sequence[JsTsParentRef]
+    implements: Sequence[JsTsParentRef]
+
+
+class JsTsImports(NamedTuple):
+    """One JS/TS module's import tables as the import processor fills them:
+    its import map, each binding's site, the names it imports from a
+    non-standard scheme and from a workspace package, its side-effect
+    imports with their sites, the relative specifiers naming no file, and
+    the IMPORTS edges the CommonJS destructuring fallback defers."""
+
+    mapping: dict[str, str]
+    sites: dict[str, PropertyDict]
+    bare: frozenset[str]
+    package: frozenset[str]
+    side_effects: Sequence[tuple[str, PropertyDict]]
+    unresolved: Sequence[str]
+    missing: Sequence[str]
+
+
+class JsTsDefinitionFile(NamedTuple):
+    """What the Rust engine reads of a JS/TS file: its path from the root,
+    the md5 of the bytes it read, as lowercase hex, its node rows in pass
+    2's order, the Module's first, each as `GoDefinitionRow` holds a Go
+    node's, the module extras' tables, each class's parents, and its import
+    tables when the read was given the import processor to resolve them."""
+
+    path: str
+    digest: str
+    rows: Sequence[GoDefinitionRow]
+    extras: JsTsExtras
+    classes: Sequence[JsTsClassParents]
+    imports: JsTsImports | None
+
+
+class JsTsExport(NamedTuple):
+    """What a name a JS/TS module exports stands for: the binding, and
+    whether that is one of the module's own (`local`), another module's
+    export (`reexport`) or a whole module (`namespace`)."""
+
+    target: str
+    kind: str
+
+
+class JsTsFoldedFile(NamedTuple):
+    """One JS/TS file as the Rust engine's fold registered it: the module the
+    claims named, what it read of the file under that name, each class's
+    `extends` and `implements` as the class pass resolved them, the
+    module's export table, the Symbol constants it mints by name, the start
+    bytes of its folded overload signatures (TypeScript's alone), and
+    whether the fold read it again over the project's registry, a name it
+    asked about being taken before it."""
+
+    module_qn: str
+    file: JsTsDefinitionFile
+    bases: Sequence[tuple[Sequence[str], Sequence[str]]]
+    exports: Mapping[str, JsTsExport]
+    symbols: frozenset[str]
+    overloads: frozenset[int] | None
+    reread: bool
+
+
+class JsTsIndexParts(NamedTuple):
+    """The Rust engine's JS/TS index (docs/reports/PHASE4_JSTS.md, section
+    3): every module the run's claims name, by qualified name, with its path
+    from the root; each JS/TS file folded, in walk order; each definition
+    the JS/TS files registered, in order; the label each name's entry holds;
+    each simple name with the JS/TS definitions it finds; each class's
+    parents; the project index hand-off's JS/TS sections as the engine
+    writes them; and the JS/TS files it could not read."""
+
+    modules: Mapping[str, str]
+    files: Sequence[JsTsFoldedFile]
+    definitions: Sequence[EngineDefinition]
+    labels: Mapping[str, NodeType]
+    simple_names: Mapping[str, frozenset[str]]
+    parents: Mapping[str, Sequence[str]]
+    index_text: str
+    unreadable: tuple[str, ...]
+
+
 class GoDefinitionLink(NamedTuple):
     """A relationship row the Rust engine builds for a Go file: what
     contains its Module or one of its definitions, or declares one of its
@@ -1196,6 +1331,16 @@ class JsProjectIndex(NamedTuple):
     packages: Iterable[tuple[str, Path]]
     tsconfigs: Iterable[TsconfigRules]
     overloads: Mapping[str, frozenset[int]]
+
+
+class JsTsModuleTables(NamedTuple):
+    """The JS/TS tables pass 2 fills for each module it parses, keyed by
+    module: its ESM default export, its CommonJS whole-module export and the
+    start bytes of its folded overload signatures."""
+
+    default_exports: dict[str, str]
+    commonjs_exports: dict[str, str]
+    overloads: dict[str, frozenset[int]]
 
 
 class ProjectIndex(NamedTuple):

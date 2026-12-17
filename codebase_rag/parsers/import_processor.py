@@ -6,7 +6,7 @@ import tomllib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from enum import Enum, auto
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import NamedTuple, Self
 
@@ -29,6 +29,7 @@ from ..types_defs import (
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
     JavaStaticImport,
+    JsWorkspaceMemo,
     LanguageFamily,
     LanguageQueries,
     PropertyDict,
@@ -7041,8 +7042,35 @@ class ImportProcessor:
             import_path, current_module, require
         ).module_qn
 
+    def _js_workspace_import_in_batch(
+        self,
+        memo: JsWorkspaceMemo,
+        import_path: str,
+        require: bool,
+        conditions: frozenset[str],
+    ) -> str | None:
+        # Kept in `memo`, one batch of a reader's requests, never in pass 2's
+        # cache: a rows-only sync asks for one package from every importer,
+        # and each lookup reads and parses the manifest again (#4003 review).
+        key = (import_path, require, conditions)
+        if key not in memo:
+            memo[key] = resolve_js_workspace_import(
+                self.js_workspace_packages,
+                import_path,
+                self.repo_path,
+                require,
+                conditions,
+            )
+        return memo[key]
+
     def _resolve_js_bare_import_target(
-        self, import_path: str, current_module: str, require: bool
+        self,
+        import_path: str,
+        current_module: str,
+        require: bool,
+        *,
+        cached: bool = True,
+        workspace_memo: JsWorkspaceMemo | None = None,
     ) -> JsImportTarget:
         if aliased := self._ts_alias_module_qn(import_path):
             return JsImportTarget(aliased, False)
@@ -7050,7 +7078,21 @@ class ImportProcessor:
         # which the workspace mapping stands in for.
         if based := self._js_base_url_module_qn(import_path, current_module):
             return JsImportTarget(based, False)
-        if workspace := self._map_js_workspace_import(
+        # A reader beside the import pass (the Rust engine's preview) reads
+        # files after pass 2 did, so it can meet a specifier pass 2 never
+        # looked up; a miss it cached would outlive the file being made, and
+        # the next run of a retained updater would bind the name as external
+        # (#3990 review). It looks the package up afresh, once per batch of
+        # its requests when it hands one in (`workspace_memo`).
+        lookup = (
+            self._map_js_workspace_import
+            if cached
+            else partial(
+                self._js_workspace_import_in_batch,
+                {} if workspace_memo is None else workspace_memo,
+            )
+        )
+        if workspace := lookup(
             import_path,
             require,
             self._js_governing_custom_conditions(current_module),
@@ -7065,17 +7107,33 @@ class ImportProcessor:
         )
 
     def _resolve_js_import_target(
-        self, import_path: str, current_module: str, require: bool = False
+        self,
+        import_path: str,
+        current_module: str,
+        require: bool = False,
+        *,
+        mark_missing: bool = True,
+        workspace_memo: JsWorkspaceMemo | None = None,
     ) -> JsImportTarget:
         if not import_path.startswith(cs.PATH_CURRENT_DIR):
             return self._resolve_js_bare_import_target(
-                import_path, current_module, require
+                import_path,
+                current_module,
+                require,
+                cached=mark_missing,
+                workspace_memo=workspace_memo,
             )
         parts = self._js_relative_target_parts(import_path, current_module)
         # An explicit extension (`./fmt.js`) names a file, never a directory.
         if self._strip_js_extension(import_path) == import_path:
             return JsImportTarget(self._js_directory_index_qn(parts), False)
         module_qn = cs.SEPARATOR_DOT.join(parts)
+        if not mark_missing:
+            # A reader beside the import pass (the Rust engine's preview)
+            # leaves the marks call resolution reads as that pass left them:
+            # a file made since would clear one, and a call through the
+            # specifier would then reach the directory's index.
+            return JsImportTarget(module_qn, False)
         if self._js_names_directory_only(parts):
             self._js_missing_file_modules.add(module_qn)
         else:
@@ -7321,6 +7379,11 @@ class ImportProcessor:
                 )
 
     def _parse_js_reexport(self, export_node: Node, current_module: str) -> str | None:
+        # Only `export ... from "./x"` names a module, in its `source` field:
+        # the string of `export default "./x"` or `export = "./x"` is the
+        # value exported, and must not wait on a `./x` file.
+        if export_node.child_by_field_name(cs.FIELD_SOURCE) is None:
+            return None
         source = self._js_statement_source(export_node, current_module)
         source_module = source[1].module_qn if source is not None else None
         if not source_module:

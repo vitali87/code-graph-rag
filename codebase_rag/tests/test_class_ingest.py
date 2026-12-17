@@ -299,3 +299,36 @@ def test_class_ingest_resolution_helpers(
     assert dp._get_node_type_for_inheritance("my.module.BaseClass") == "Class"
     assert dp._get_node_type_for_inheritance("my.module.IInterface") == "Interface"
     assert dp._get_node_type_for_inheritance("unknown.SomeClass") == "Class"
+
+
+_MIXIN_SOURCE = (
+    "class Base {}\n"
+    "function Timestamped(B) { return class extends B {}; }\n"
+    "function Activatable(B) { return class extends B {}; }\n"
+    "class User extends Timestamped(Activatable(Base)) {}\n"
+)
+
+
+def test_a_mixin_call_gives_typescript_the_parents_it_gives_javascript(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # `class User extends Timestamped(Activatable(Base))`: JavaScript reads
+    # the classes among the mixin call's arguments as the parents. TypeScript
+    # wraps the same expression in an `extends_clause`, which once read only
+    # a plain name there and left User with no parent at all.
+    project = temp_repo / "mixed"
+    project.mkdir()
+    (project / "a.js").write_text(_MIXIN_SOURCE, encoding="utf-8")
+    (project / "b.ts").write_text(_MIXIN_SOURCE, encoding="utf-8")
+    run_updater(project, mock_ingestor, skip_if_missing="typescript")
+
+    inherits = {
+        (str(call.args[0][2]), str(call.args[2][2]))
+        for call in get_relationships(mock_ingestor, "INHERITS")
+        if str(call.args[0][2]).endswith(".User")
+    }
+
+    assert inherits == {
+        ("mixed.a.User", "mixed.a.Base"),
+        ("mixed.b.User", "mixed.b.Base"),
+    }
