@@ -296,6 +296,40 @@ fn converging_paths_that_lead_back_to_the_root_are_walked_once_each() {
 }
 
 #[test]
+fn a_chain_of_diamonds_whose_last_layer_re_exports_the_first_is_walked_once_each() {
+    // Each layer's barrel re-exports two barrels that both re-export the
+    // next layer's, and the last re-exports the first and the definition
+    // (review on #4003). The edge back to the first barrel cuts every walk
+    // below it, so none is settled; each is taken again on the second path
+    // to it. Walked again instead, each diamond doubles the walks of the
+    // last barrel: 2^30 for these.
+    const DIAMONDS: usize = 30;
+    let mut graph = Graph::default();
+    for k in 0..DIAMONDS {
+        let next = format!("proj.l{}", k + 1);
+        for side in ["a", "b"] {
+            let through = format!("proj.{side}{k}");
+            graph.star(&format!("proj.l{k}"), &through);
+            graph.star(&through, &next);
+        }
+    }
+    let last = format!("proj.l{DIAMONDS}");
+    graph.star(&last, "proj.l0");
+    graph.star(&last, "proj.def");
+    graph.class("proj.def", "Base");
+
+    // `l{k}`, `a{k}` and `b{k}` per layer and the last, once each; for a
+    // name no barrel exports, the definition's module too.
+    let barrels = 3 * DIAMONDS + 1;
+    assert_eq!(
+        graph.walked("proj.l0.Base"),
+        ("proj.def.Base".to_owned(), barrels)
+    );
+    let missing = ("proj.l0.Other".to_owned(), barrels + 1);
+    assert_eq!(graph.walked("proj.l0.Other"), missing);
+}
+
+#[test]
 fn a_long_cycle_keeps_one_copy_of_its_steps() {
     // `m0` re-exports `m1.X`, and so on round to `m0`: every step is cut by
     // the cycle. Each keeping a copy of the steps after it, one lookup held
