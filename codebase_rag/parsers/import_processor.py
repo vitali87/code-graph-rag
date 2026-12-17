@@ -767,16 +767,23 @@ def _tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
     return parent.relative_to(repo_path).as_posix() + cs.SEPARATOR_SLASH
 
 
-def _tsconfig_extends_entries(data: dict, cfg: Path) -> list[Path]:
+def _tsconfig_extends_entries(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     # Each `extends` entry of `cfg` as the path it is written as, last (most
     # overriding) first. A package-shipped base (`@tsconfig/node20`) lives in
-    # node_modules, which is never indexed, so only relative entries count.
+    # node_modules, which is never indexed, so only relative entries count,
+    # and of those only the ones inside the repository: no base out of it is
+    # read, and the root (`../..` from `/tmp/project`) has no file name to
+    # add `.json` to, which raised while a sync read the rules (#3983
+    # review). A path strictly inside the repository always has one.
     raw = data.get(cs.TS_EXTENDS_KEY)
     entries = raw if isinstance(raw, list) else [raw]
-    return [
+    written = (
         Path(os.path.normpath(cfg.parent / entry))
         for entry in reversed(entries)
         if isinstance(entry, str) and entry.startswith(cs.PATH_CURRENT_DIR)
+    )
+    return [
+        path for path in written if path != repo_path and path.is_relative_to(repo_path)
     ]
 
 
@@ -789,12 +796,12 @@ def _with_tsconfig_extension(path: Path) -> Path:
 def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     # The in-repo configs `cfg` extends, last (most overriding) first.
     found: list[Path] = []
-    for target in _tsconfig_extends_entries(data, cfg):
+    for target in _tsconfig_extends_entries(data, cfg, repo_path):
         # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
         # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
         if not is_regular_file(target):
             target = _with_tsconfig_extension(target)
-        if is_regular_file(target) and target.is_relative_to(repo_path):
+        if is_regular_file(target):
             found.append(target)
     return found
 
@@ -841,7 +848,8 @@ class _ConfigReader:
             identity = os.path.realpath(current)
             if current in visited or (
                 identity in held
-                and _config_place(current, identity, held[identity]) in above
+                and _config_place(current, identity, held[identity], self.repo_path)
+                in above
             ):
                 continue
             if len(visited) >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
@@ -852,7 +860,7 @@ class _ConfigReader:
             if data := self.load(current, cfg):
                 held[identity] = data
                 yield current, data
-                below = above | {_config_place(current, identity, data)}
+                below = above | {_config_place(current, identity, data, self.repo_path)}
                 pending.extend(
                     (base, below)
                     for base in reversed(
@@ -869,12 +877,14 @@ class _ConfigPlace(NamedTuple):
     bases: tuple[str, ...]
 
 
-def _config_place(path: Path, identity: str, data: dict) -> _ConfigPlace:
+def _config_place(
+    path: Path, identity: str, data: dict, repo_path: Path
+) -> _ConfigPlace:
     return _ConfigPlace(
         identity,
         tuple(
             _physical_path(written)
-            for entry in _tsconfig_extends_entries(data, path)
+            for entry in _tsconfig_extends_entries(data, path, repo_path)
             for written in (entry, _with_tsconfig_extension(entry))
         ),
     )
@@ -921,7 +931,7 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
             if not _is_js_resolution_config(key)
         )
         for cfg, data in reader.chain(found):
-            for written in _tsconfig_extends_entries(data, cfg):
+            for written in _tsconfig_extends_entries(data, cfg, repo_path):
                 for candidate in (written, _with_tsconfig_extension(written)):
                     keys.update(_tsconfig_keys(candidate, repo_path, real_root))
     return frozenset(keys)

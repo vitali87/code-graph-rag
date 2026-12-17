@@ -32,7 +32,7 @@ from codebase_rag.tests.test_incremental_deleted_dependents import (
     _materialise,
     _snapshot,
 )
-from codebase_rag.tests.test_ts_tsconfig_paths import _link
+from codebase_rag.tests.test_ts_tsconfig_paths import _TO_THE_FILESYSTEM_ROOT, _link
 from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _StatefulIngestor
 
@@ -123,6 +123,19 @@ _CHANGES = {
     ),
     "extended-base-url-edited": _ConfigChange(
         _EXTENDED, "configs/base.json", _base_url("one"), _base_url("two")
+    ),
+    # The base is created beside an entry naming the filesystem root, which
+    # raised while the rules were read (#3983 review).
+    "extended-base-created-beside-an-entry-out-of-the-repository": _ConfigChange(
+        {
+            **_EXTENDED,
+            "tsconfig.json": _json(
+                {"extends": ["./configs/base", _TO_THE_FILESYSTEM_ROOT]}
+            ),
+        },
+        "configs/base.json",
+        None,
+        _base_url("one"),
     ),
     "workspace-renamed-away": _ConfigChange(
         _WORKSPACE,

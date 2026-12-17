@@ -230,6 +230,47 @@ def test_an_extends_chain_settles_the_rules_as_typescript_does(
     assert index.extended_keys == extended
 
 
+# More `..` than any temporary folder is deep: normalised, the entry names the
+# filesystem root, which has no file name to add `.json` to.
+_TO_THE_FILESYSTEM_ROOT = "/".join([os.pardir] * 64)
+
+
+@pytest.mark.parametrize(
+    "outside",
+    [_TO_THE_FILESYSTEM_ROOT, "..", "../outside/base"],
+    ids=["filesystem-root", "repository-parent", "beside-the-repository"],
+)
+def test_an_extends_entry_out_of_the_repository_is_dropped_and_an_absent_base_kept(
+    tmp_path: Path, outside: str
+) -> None:
+    # Making `/.json` of the root raised ValueError while the rules were
+    # read, so a sync stopped before any import was parsed. An entry out of
+    # the repository names no base cgr reads; an absent one in it is still
+    # watched, so creating it reads the rules again (#3983 review).
+    root = tmp_path / "proj"
+    config: dict[str, JsonValue] = {
+        "compilerOptions": {"baseUrl": "src"},
+        "extends": ["./configs/base", outside],
+    }
+    web: dict[str, JsonValue] = {
+        **config,
+        "extends": ["./configs/base", f"{os.pardir}/{outside}"],
+    }
+    _write_configs(root, {"tsconfig.json": config, "web/tsconfig.json": web})
+
+    index = ip._load_tsconfig_index(root)
+
+    assert dict(index.base_urls) == {"": "src/", "web.": "web/src/"}
+    assert dict(index.custom_conditions) == {"": frozenset(), "web/": frozenset()}
+    assert index.extended_keys == {
+        "configs/base",
+        "configs/base.json",
+        "web/configs/base",
+        "web/configs/base.json",
+    }
+    assert _tsconfig_extends(config, root / "tsconfig.json", root) == []
+
+
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
 def test_an_extends_chain_through_folder_links_reads_each_config_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
