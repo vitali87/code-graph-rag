@@ -1150,10 +1150,12 @@ class TestThePreviewReadsBesidePass2:
         claimed: list[list[str]] = []
 
         def spy(
-            repo_path: Path, claims: Sequence[JsTsClaim]
+            repo_path: Path,
+            claims: Sequence[JsTsClaim],
+            imports: ImportProcessor | None = None,
         ) -> list[JsTsDefinitionFile | None]:
             claimed.append(sorted(claim.path for claim in claims))
-            return read(repo_path, claims)
+            return read(repo_path, claims, imports)
 
         monkeypatch.setattr(js_ts_engine, "js_ts_read", spy)
         (repo / "a.js").write_text(
