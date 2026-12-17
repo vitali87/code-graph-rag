@@ -126,6 +126,16 @@ FILES = {
         "class FD : public FB {\n public:\n"
         "  void (*dispatch)();\n  void run() { dispatch(); }\n};\n"
     ),
+    "c/selection.h": (
+        "struct Left { void ping() {} };\n"
+        "struct Right { void ping() {} };\n"
+        "struct Pick : Left, Right { using Right::ping; void run(); };\n"
+        "struct Reverse : Left, Right { using Left::ping; void run() { ping(); } };\n"
+        "struct Both : Left, Right { using Left::ping; using Right::ping;\n"
+        "  void run() { ping(); } };\n"
+        "struct Neither : Left, Right { void run() { ping(); } };\n"
+    ),
+    "c/selection.cpp": '#include "selection.h"\nvoid Pick::run() { ping(); }\n',
     "c/pointers.cpp": (
         "class PB { public: static void dispatch() {} };\n"
         "void cb() {}\nusing Fn = void (*)();\n"
@@ -341,3 +351,12 @@ def test_cpp_pointer_does_not_hide_method_outside_its_scope(
     assert (
         _callees(graph, f"c.pointers.PD.{caller}")["c.pointers.PB.dispatch"] == "exact"
     )
+
+
+def test_cpp_class_using_selects_one_base_for_a_bare_call(graph: RecordedGraph) -> None:
+    for caller, base in (("Pick", "Right"), ("Reverse", "Left")):
+        assert _callees(graph, f"c.selection.h.{caller}.run") == {
+            f"c.selection.h.{base}.ping": "exact"
+        }
+    for caller in ("Both", "Neither"):
+        assert not _callees(graph, f"c.selection.h.{caller}.run")
