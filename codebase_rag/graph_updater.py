@@ -1740,6 +1740,14 @@ class _FileScan:
         return cs.ReparseReason.CHANGED
 
 
+def _mark_unread_in_scan(scan: _FileScan, key: str, path: Path) -> None:
+    # Left unparsed, its subtree stays, and the mark has the next run read it
+    # again: an unchanged hash would let that run skip it for good.
+    scan.unreadable_keys.add(key)
+    if not _vanished(path):
+        scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
+
+
 @dataclass
 class _PruneTally:
     """What `_prune_orphan_nodes` leaves for after its per-label sweeps."""
@@ -10459,9 +10467,7 @@ class GraphUpdater:
             # good (CodeRabbit, PR #2248).
             if caller_key in self._forgotten_flux_claims:
                 self._restore_unreadable_flux_claims({caller_key})
-            scan.unreadable_keys.add(caller_key)
-            if not _vanished(caller_path):
-                scan.new_hashes[caller_key] = cs.HASH_CACHE_UNREADABLE
+            _mark_unread_in_scan(scan, caller_key, caller_path)
             return None
 
     def _queue_affected_callers(
@@ -10529,7 +10535,14 @@ class GraphUpdater:
             path = eligible_by_key.get(key)
             if path is None or not path.is_file():
                 return None
-            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
+            try:
+                raw = _read_planned_bytes(planned_bytes, key, path)
+            except OSError:
+                if not self._changes_only_js_config({*edited, *deleted_keys}):
+                    raise
+                _mark_unread_in_scan(scan, key, path)
+                return None
+            if raw is None:
                 return None
             return path, self._delombok_overlay.get(key, raw)
 
@@ -12673,7 +12686,14 @@ class GraphUpdater:
         def read(key: str) -> tuple[Path, bytes] | None:
             if (path := self._member_file_on_disk(key)) is None:
                 return None
-            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
+            try:
+                raw = _read_planned_bytes(planned_bytes, key, path)
+            except OSError:
+                if not self._changes_only_js_config({*present, *gone}):
+                    raise
+                self._mark_unreadable_for_retry([key])
+                return None
+            if raw is None:
                 return None
             return path, self._delombok_overlay.get(key, raw)
 
@@ -12768,6 +12788,23 @@ class GraphUpdater:
                 affected[key] = self.repo_path / key
         return affected
 
+    def _changes_only_js_config(self, keys: Collection[str]) -> bool:
+        """Whether every file a sync changes is one the JS/TS resolution rules
+        are read from.
+
+        The flow planning of a re-parse reads unchanged files for the facts
+        its call sites need, and one there but unreadable aborts the sync
+        before any delete, so a changed call site never commits without the
+        callback edge it hands on (CodeRabbit, PR #3812). A config edit
+        changes no call site: every flow input is unchanged, so one it cannot
+        read is left for the next sync, marked, as an unreadable waiter is,
+        and the edit applies (#3983 review).
+        """
+        import_processor = self.factory.import_processor
+        return bool(keys) and all(
+            import_processor.reads_js_resolution_config(key) for key in keys
+        )
+
     def _pinned_config_waiter(self, key: str, path: Path) -> bool:
         """Whether a file a config edit re-parses can be read, its bytes
         pinned for the re-ingest if so.
@@ -12781,9 +12818,15 @@ class GraphUpdater:
         try:
             data = _read_planned_bytes(self._reingest_pinned_sources, key, path)
         except OSError:
-            self._mark_unreadable_for_retry([key])
-            return False
-        return data is not None
+            data = None
+        if data is not None:
+            return True
+        # Gone between the graph naming it and its read is marked too: back
+        # with the same bytes before the next sync, its unchanged hash would
+        # keep the links the old rules gave it; gone for good, the next sync
+        # deletes it as it would anyway.
+        self._mark_unreadable_for_retry([key])
+        return False
 
     def _retry_unread_js_configs(self) -> None:
         """Mark for the next sync the JS/TS config files the rules in use
@@ -12802,7 +12845,8 @@ class GraphUpdater:
         import_processor.reset_js_resolution_rules()
         # A run marks only files its walk hashed: a name its cache does not
         # hold reads as deleted next time. A re-ingest's cache keeps that rule
-        # itself (`_reingest_update_hashes`).
+        # itself (`_reingest_update_hashes`). A base the walk never hashes
+        # comes with the found config whose chain reached it, which is marked.
         if self._pending_hash_cache is not None:
             unread = unread & self._pending_hash_cache[1].keys()
         self._mark_unreadable_for_retry(sorted(unread))

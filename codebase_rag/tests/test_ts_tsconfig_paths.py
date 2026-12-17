@@ -340,3 +340,31 @@ def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
     assert dict(index.base_urls)[""] == "src/"
     assert dict(index.custom_conditions)[""] == {"root"}
     assert {"common.json", "x/common.json"} <= index.extended_keys
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_config_met_again_through_a_link_elsewhere_is_read_there(
+    tmp_path: Path,
+) -> None:
+    # `x/d` links to `c`, so `b.json`'s `./x/d/config.json` is the config
+    # already above it in the chain; read from `x/d/`, though, its
+    # `../b.json` names `x/b.json`, not the root's. Taken for a cycle, the
+    # walk lost the options `x/b.json` sets (#3983 review).
+    _write_configs(
+        tmp_path,
+        {
+            "tsconfig.json": {"extends": "./c/config.json"},
+            "c/config.json": {"extends": "../b.json"},
+            "b.json": {"extends": "./x/d/config.json"},
+            "x/b.json": {
+                "compilerOptions": {"baseUrl": "src", "customConditions": ["dev"]}
+            },
+        },
+    )
+    _link(tmp_path, {"x/d": "../c"})
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert dict(index.base_urls)[""] == "x/src/"
+    assert dict(index.custom_conditions)[""] == {"dev"}
+    assert "x/b.json" in index.extended_keys

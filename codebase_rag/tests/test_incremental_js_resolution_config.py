@@ -26,6 +26,7 @@ from codebase_rag.checkout_state import state_file
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
+from codebase_rag.parsers.js_ts.module_paths import JsWorkspace
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     Snapshot,
     _materialise,
@@ -357,18 +358,18 @@ class _Reads(NamedTuple):
 def counted_reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     reads = _Reads([], [])
     find_tsconfigs = ip._find_tsconfig_files
-    discover_packages = ip.discover_js_workspace_packages
+    discover_workspace = ip.discover_js_workspace
 
     def counted_find(repo_path: Path) -> list[Path]:
         reads.tsconfig_searches.append(repo_path)
         return find_tsconfigs(repo_path)
 
-    def counted_discover(repo_path: Path) -> list[tuple[str, Path]]:
+    def counted_discover(repo_path: Path) -> JsWorkspace:
         reads.workspace_walks.append(repo_path)
-        return discover_packages(repo_path)
+        return discover_workspace(repo_path)
 
     monkeypatch.setattr(ip, "_find_tsconfig_files", counted_find)
-    monkeypatch.setattr(ip, "discover_js_workspace_packages", counted_discover)
+    monkeypatch.setattr(ip, "discover_js_workspace", counted_discover)
     return reads
 
 
@@ -593,3 +594,157 @@ def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
     import_processor = _updater(_StatefulIngestor(), root).factory.import_processor
     assert import_processor.reads_js_resolution_config(f"c{depth}.json")
     assert not import_processor.reads_js_resolution_config("src/app.ts")
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+def test_a_base_outside_the_walk_unreadable_while_the_rules_are_read_is_retried(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # The base the root config extends sits under `node_modules`, which the
+    # walk never hashes, so marking it for retry marked nothing, and the next
+    # sync found the graph in sync with `app.ts` short of its import. The
+    # found config whose chain reached it is marked instead (#3983 review).
+    root = temp_repo / "proj"
+    base = "node_modules/shared/base.json"
+    files = {
+        **{rel: text for rel, text in _EXTENDED.items() if rel != "tsconfig.json"},
+        "tsconfig.json": _json({"extends": f"./{base}"}),
+        base: _json({"compilerOptions": {"baseUrl": "../../src/one"}}),
+    }
+    _materialise(root, {**files, "web/tsconfig.json": _json({})})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    web = _json({"compilerOptions": {"baseUrl": "."}})
+    _write_after_cache(root, "web/tsconfig.json", web)
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", _unreadable(Path.read_text, root / base))
+        _sync(lambda: updater, mode, "web/tsconfig.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "web/tsconfig.json": web})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+# `a.ts` calls the closure `b.ts`'s `make` returns, so the flow planning of a
+# re-parse of `a.ts` reads `b.ts` for the closure's facts.
+_CLOSURE_FACTORY = {
+    "src/b.ts": (
+        "export function make(): (fn: () => number) => number {\n"
+        "  return (fn) => fn()\n}\n"
+    ),
+    "src/a.ts": (
+        "import { make } from './b'\n\n"
+        "export function cb(): number {\n  return 1\n}\n\n"
+        "export function go(): number {\n  const f = make()\n  return f(cb)\n}\n"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _SYNC_MODES, ids=[f"{u}-{m}" for u, m in _SYNC_MODES]
+)
+def test_a_config_sync_leaves_a_flow_input_it_cannot_read_for_the_next_sync(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # A config edit changes no flow input, yet the planning of the waiters'
+    # re-parse read `b.ts` for the closure `a.ts` calls, and one unreadable
+    # for that moment aborted the whole sync. It is left for the next sync,
+    # marked, as an unreadable waiter is (#3983 review).
+    root = temp_repo / "proj"
+    files = {**_ALIASED, **_CLOSURE_FACTORY}
+    _materialise(root, {**files, "tsconfig.json": _alias_to("one")})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    _write_after_cache(root, "tsconfig.json", _alias_to("two"))
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Path, "read_bytes", _unreadable(Path.read_bytes, root / "src/b.ts")
+        )
+        _sync(lambda: updater, mode, "tsconfig.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "tsconfig.json": _alias_to("two")})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+@pytest.mark.parametrize("updater_kind", ["held", "fresh"])
+def test_a_config_reingest_marks_a_waiter_gone_while_it_plans(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str
+) -> None:
+    # `other.ts` goes between the graph naming it a waiter and its read, and
+    # comes back unchanged before the next sync, whose hash check then took
+    # it for current, links from the old rules and all (#3983 review).
+    root = temp_repo / "proj"
+    other = root / "src/other.ts"
+    files = {**_ALIASED, "src/other.ts": _ALIASED["src/app.ts"]}
+    _materialise(root, {**files, "tsconfig.json": _alias_to("one")})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    _write_after_cache(root, "tsconfig.json", _alias_to("two"))
+    updater = held if updater_kind == "held" else _updater(store, root)
+    read_bytes = Path.read_bytes
+
+    def gone_once_read(self: Path) -> bytes:
+        if os.path.realpath(self) == os.path.realpath(other) and other.exists():
+            other.unlink()
+            raise FileNotFoundError(f"{other.name} is gone for now")
+        return read_bytes(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", gone_once_read)
+        report = updater.reingest(["tsconfig.json"])
+    other.write_text(files["src/other.ts"], encoding="utf-8")
+
+    assert "src/other.ts" not in report.affected
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "tsconfig.json": _alias_to("two")})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+_WORKSPACE_PAIR = {
+    **_WORKSPACE,
+    "packages/a/package.json": _json({"name": "@acme/a"}),
+    "packages/b/src/index.ts": _run(2),
+}
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+def test_a_package_json_unreadable_while_the_rules_are_read_is_read_by_the_next_sync(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # Renaming package `b` reads every package.json again. Package `a`'s,
+    # unchanged but unreadable for that moment, read as no package, so
+    # `main.ts` lost its import of `@acme/a` under a hash that called it
+    # current, and a held updater kept the map without it (#3983 review).
+    root = temp_repo / "proj"
+    files = dict(_WORKSPACE_PAIR)
+    _materialise(root, {**files, "packages/b/package.json": _json({"name": "@acme/b"})})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    renamed = _json({"name": "@acme/renamed"})
+    _write_after_cache(root, "packages/b/package.json", renamed)
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Path,
+            "read_text",
+            _unreadable(Path.read_text, root / "packages/a/package.json"),
+        )
+        _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "packages/b/package.json": renamed})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
