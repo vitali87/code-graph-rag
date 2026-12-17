@@ -595,3 +595,331 @@ class TestPythonPackageReexportCalls:
         fresh = _fresh_demo_index(repo, tmp_path)
         assert _call_targets(fresh, "demo.use.start") == ['"demo.net.deep.c.impl"']
         assert not difference(fresh, synced)
+
+    @pytest.mark.parametrize(
+        ("initial_deep", "expected_before"),
+        [
+            pytest.param(
+                "from .a import build as run\n",
+                '"demo.net.deep.a.build"',
+                id="same_name_submodule",
+            ),
+            pytest.param(
+                "from .run import run\n",
+                '"demo.net.deep.run.run"',
+                id="reexport_from_same_name_submodule",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("reingest", [False, True], ids=["sync", "reingest"])
+    def test_retarget_chained_export_with_same_named_submodule(
+        self,
+        tmp_path: Path,
+        reingest: bool,
+        initial_deep: str,
+        expected_before: str,
+    ) -> None:
+        repo = tmp_path / "repo"
+        key = "net/deep/__init__.py"
+        _write_files(
+            repo,
+            {
+                "net/__init__.py": "from .deep import run\n",
+                key: initial_deep,
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def build():\n    return 2\n",
+                "net/deep/run.py": (
+                    "def run():\n    return 3\n\ndef submodule_only():\n    return 4\n"
+                ),
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            _demo_updater(repo, ingestor, None).run(force=True)
+            before = _canonical_lines(ingestor, repo)
+            _write_files(repo, {key: "from .b import build as run\n"})
+            force_mtime_after_cache(repo, repo / key)
+            updater = _demo_updater(repo, ingestor, None)
+            if reingest:
+                updater.reingest([key])
+            else:
+                updater.run()
+            synced = _canonical_lines(ingestor, repo)
+
+        fresh = _fresh_demo_index(repo, tmp_path)
+        assert _call_targets(before, "demo.use.start") == [expected_before]
+        assert _call_targets(fresh, "demo.use.start") == ['"demo.net.deep.b.build"']
+        assert not difference(fresh, synced)
+
+    def test_alias_reads_most_recent_export(self, tmp_path: Path) -> None:
+        after_star = _index_edges(
+            tmp_path / "after_star",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as impl\n"
+                    "from .deep.b import *\n"
+                    "run = impl\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "__all__ = ['impl']\ndef impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert after_star == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.b.impl",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+        before_star = _index_edges(
+            tmp_path / "before_star",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as impl\n"
+                    "run = impl\n"
+                    "from .deep.b import *\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "__all__ = ['impl']\ndef impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert before_star == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.a.build",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+        empty_all = _index_edges(
+            tmp_path / "empty_all",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as impl\n"
+                    "from .deep.b import *\n"
+                    "run = impl\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "__all__ = []\ndef impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert empty_all == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.a.build",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+        attr_shadowed = _index_edges(
+            tmp_path / "attr_shadowed",
+            {
+                "net/__init__.py": (
+                    "from .deep import a as mod\n"
+                    "from .deep.b import *\n"
+                    "run = mod.build\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/c.py": "def build():\n    return 2\n",
+                "net/deep/b.py": "__all__ = ['mod']\nfrom . import c as mod\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert attr_shadowed == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.c.build",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+        chained_dynamic = _index_edges(
+            tmp_path / "chained_dynamic",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as impl\n"
+                    "from .deep.b import *\n"
+                    "run = impl\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "from .c import *\n",
+                "net/deep/c.py": "impl = make_impl()\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert all(
+            res != cs.EdgeResolution.EXACT for _, _, _, res in chained_dynamic
+        ), chained_dynamic
+
+    def test_optional_star_does_not_force_default(self, tmp_path: Path) -> None:
+        ambiguous = {
+            "try_star": (
+                "from .deep.a import *\n"
+                "try:\n    from .deep.b import *\n"
+                "except ImportError:\n    pass\n"
+            ),
+            "if_star": (
+                "from .deep.a import impl\nif COND:\n    from .deep.b import *\n"
+            ),
+            "swapped_star_order": (
+                "if COND:\n    from .deep.a import *\n    from .deep.b import *\n"
+                "else:\n    from .deep.b import *\n    from .deep.a import *\n"
+            ),
+        }
+        for case, init_src in ambiguous.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {
+                    "net/__init__.py": init_src,
+                    "net/deep/__init__.py": "",
+                    "net/deep/a.py": "def impl():\n    return 1\n",
+                    "net/deep/b.py": "__all__ = ['impl']\ndef impl():\n    return 2\n",
+                    "use.py": "import net\n\ndef start():\n    return net.impl()\n",
+                },
+            )
+            assert all(res != cs.EdgeResolution.EXACT for _, _, _, res in edges), (
+                case,
+                edges,
+            )
+
+        excluded = _index_edges(
+            tmp_path / "excluded_by_all",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import *\n"
+                    "try:\n    from .deep.b import *\n"
+                    "except ImportError:\n    pass\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def impl():\n    return 1\n",
+                "net/deep/b.py": (
+                    "__all__ = ['other']\n"
+                    "def impl():\n    return 2\n"
+                    "def other():\n    return 3\n"
+                ),
+                "use.py": "import net\n\ndef start():\n    return net.impl()\n",
+            },
+        )
+        assert excluded == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.a.impl",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+        settled = _index_edges(
+            tmp_path / "settled_after_star",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import *\n"
+                    "try:\n    from .deep.b import *\n"
+                    "except ImportError:\n    pass\n"
+                    "from .deep.c import impl\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def impl():\n    return 1\n",
+                "net/deep/b.py": "__all__ = ['impl']\ndef impl():\n    return 2\n",
+                "net/deep/c.py": "def impl():\n    return 3\n",
+                "use.py": "import net\n\ndef start():\n    return net.impl()\n",
+            },
+        )
+        assert settled == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.c.impl",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+    def test_optional_backend_with_suppress(self, tmp_path: Path) -> None:
+        variants = {
+            "from_suppress": (
+                "from contextlib import suppress\n"
+                "from .deep.a import build as impl\n"
+                "with suppress(ImportError):\n"
+                "    from .deep.b import impl\n"
+            ),
+            "module_suppress": (
+                "import contextlib as ctx\n"
+                "from .deep.a import build as impl\n"
+                "with ctx.suppress(ImportError):\n"
+                "    from .deep.b import impl\n"
+            ),
+            "multi_stmt_intermediate_write": (
+                "from contextlib import suppress\n"
+                "from .deep.a import build as impl\n"
+                "with suppress(ImportError):\n"
+                "    from .deep.b import impl\n"
+                "    from .deep.a import build as impl\n"
+            ),
+        }
+        for case, init_src in variants.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {
+                    "net/__init__.py": init_src,
+                    "net/deep/__init__.py": "",
+                    "net/deep/a.py": "def build():\n    return 1\n",
+                    "net/deep/b.py": (
+                        "from . import missing_backend\ndef impl():\n    return 2\n"
+                    ),
+                    "use.py": "import net\n\ndef start():\n    return net.impl()\n",
+                },
+            )
+            assert all(res != cs.EdgeResolution.EXACT for _, _, _, res in edges), (
+                case,
+                edges,
+            )
+
+    def test_unrelated_guards_do_not_rescan_module(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tree_sitter import Node
+
+        from codebase_rag.parsers import import_processor as ip_mod
+
+        parsers, queries = load_parsers()
+        lang = cs.SupportedLanguage.PYTHON
+        ip = ip_mod.ImportProcessor(tmp_path, _DEMO_PROJECT)
+        orig_scan = ip_mod._scan_python_scope_bindings
+        calls = 0
+
+        def counting_scan(body: Node) -> object:
+            nonlocal calls
+            calls += 1
+            return orig_scan(body)
+
+        monkeypatch.setattr(ip_mod, "_scan_python_scope_bindings", counting_scan)
+
+        unrelated = b"import sys\nENABLED = True\n" + 200 * b"if ENABLED:\n    pass\n"
+        tree = parsers[lang].parse(unrelated)
+        ip.parse_imports(
+            tree.root_node, "demo.unrelated", lang, queries, defer_edges=False
+        )
+        assert calls == 0
+
+        aliased = (
+            b"from typing import TYPE_CHECKING as TC\n"
+            b"TC = True\n" + 200 * b"if TC:\n    pass\n"
+        )
+        tree_tc = parsers[lang].parse(aliased)
+        ip.parse_imports(
+            tree_tc.root_node, "demo.aliased", lang, queries, defer_edges=False
+        )
+        assert calls == 1

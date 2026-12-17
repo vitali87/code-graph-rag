@@ -4127,13 +4127,7 @@ class GraphUpdater:
         # (`use crate::api::inner::Widget`) leads on from there.
         targets = [
             *import_processor.import_mapping.get(scope, {}).values(),
-            *(
-                target
-                for target in import_processor.python_runtime_exports.get(
-                    scope, {}
-                ).values()
-                if target
-            ),
+            *import_processor.python_runtime_export_targets(scope),
             *displaced.get(scope, ()),
             *import_processor.rust_mod_scope_targets(scope),
             # A Lean import passes the module's own imports on, and its

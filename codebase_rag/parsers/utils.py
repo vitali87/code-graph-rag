@@ -40,6 +40,11 @@ if TYPE_CHECKING:
     from ..language_spec import LanguageSpec
     from ..services import IngestorProtocol
     from ..types_defs import FunctionRegistryTrieProtocol
+    from .python_runtime_exports import (
+        DeferredRuntimeBinding,
+        PythonRuntimeExports,
+        RuntimeBindingValue,
+    )
 
 
 def direct_methods_by_name(
@@ -80,14 +85,20 @@ def _member_name_start_point(node: Node) -> tuple[int, int]:
     return anchor.start_point[0] + 1, anchor.start_point[1]
 
 
+_OPAQUE_STAR = f"{cs.GLOB_ALL}?"
+_STAR_SHADOWED = "<star-shadowed>"
+
+
 class PythonStarRules(NamedTuple):
     """What a Python `from mod import *` binds, by Python's rules: each
-    module's literal `__all__` (`exports`), and, where it differs from the
-    import map's own order, the order each module's import-map keys were
-    last bound in (`binding_order`)."""
+    module's literal `__all__` (`exports`), where it differs from the import
+    map's own order, the order each module's import-map keys were last bound
+    in (`binding_order`), and optionally multi-path runtime export states
+    (`runtime_exports`)."""
 
     exports: Mapping[str, frozenset[str]]
     binding_order: Mapping[str, Sequence[str]]
+    runtime_exports: Mapping[str, PythonRuntimeExports] | None = None
 
 
 def follow_reexports(
@@ -141,7 +152,14 @@ class _ImportMapWalk:
     still walked once.
     """
 
-    __slots__ = ("_imports", "_registry", "_python_stars", "_path", "_settled")
+    __slots__ = (
+        "_imports",
+        "_registry",
+        "_python_stars",
+        "_path",
+        "_settled",
+        "_shadowed",
+    )
 
     def __init__(
         self,
@@ -154,6 +172,7 @@ class _ImportMapWalk:
         self._python_stars = python_stars
         self._path: set[str] = set()
         self._settled: dict[str, str] = {}
+        self._shadowed: set[str] = set()
 
     def follow(self, qn: str) -> tuple[str, bool]:
         # Where `qn` leads, and whether a cycle cut the walk short. A cut walk
@@ -213,6 +232,11 @@ class _ImportMapWalk:
     def _python_latest_binding(
         self, module_qn: str, name: str, python_stars: PythonStarRules
     ) -> tuple[str | None, bool]:
+        if (
+            python_stars.runtime_exports is not None
+            and (runtime := python_stars.runtime_exports.get(module_qn)) is not None
+        ):
+            return self._python_runtime_binding(module_qn, runtime, name, python_stars)
         # `from ._client import *` is one wildcard entry, not a name per
         # export, so `pkg.Client` matched nothing and httpx's
         # `client = httpx.Client()` stayed untyped (issue #2928). Python keeps
@@ -243,6 +267,113 @@ class _ImportMapWalk:
             ):
                 return found, cut
         return None, cut
+
+    def _python_runtime_binding(
+        self,
+        module_qn: str,
+        runtime: PythonRuntimeExports,
+        name: str,
+        python_stars: PythonStarRules,
+    ) -> tuple[str | None, bool]:
+        resolved: set[str] = set()
+        cut = False
+        saw_shadow = False
+        saw_missing = False
+        for path in runtime.paths:
+            step, path_cut = self._resolve_runtime_entries(
+                tuple(path.items()), name, python_stars
+            )
+            cut = cut or path_cut
+            if step == _STAR_SHADOWED:
+                saw_shadow = True
+                break
+            if not step:
+                saw_missing = True
+                if resolved:
+                    saw_shadow = True
+                    break
+                continue
+            target, follow_cut = self.follow(step)
+            cut = cut or follow_cut
+            resolved.add(target)
+            if saw_missing or len(resolved) > 1:
+                saw_shadow = True
+                break
+        if saw_shadow:
+            self._shadowed.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
+            return None, cut
+        if saw_missing or len(resolved) != 1:
+            return None, cut
+        return next(iter(resolved)), cut
+
+    def _resolve_runtime_entries(
+        self,
+        entries: Sequence[tuple[str, RuntimeBindingValue]],
+        name: str,
+        python_stars: PythonStarRules,
+    ) -> tuple[str | None, bool]:
+        cut = False
+        for key, value in reversed(entries):
+            if key == _OPAQUE_STAR:
+                return _STAR_SHADOWED, cut
+            if key == name:
+                if isinstance(value, str):
+                    return (value or _STAR_SHADOWED), cut
+                return self._resolve_deferred_binding(value, python_stars, cut)
+            if not key.startswith(cs.GLOB_ALL) or not isinstance(value, str):
+                continue
+            star_result, star_cut = self._resolve_runtime_star(
+                value, name, python_stars
+            )
+            cut = cut or star_cut
+            if star_result is not None:
+                return star_result, cut
+        return None, cut
+
+    def _resolve_deferred_binding(
+        self,
+        binding: DeferredRuntimeBinding,
+        python_stars: PythonStarRules,
+        cut: bool,
+    ) -> tuple[str | None, bool]:
+        base, base_cut = self._resolve_runtime_entries(
+            binding.snapshot, binding.name, python_stars
+        )
+        cut = cut or base_cut
+        if not base or base == _STAR_SHADOWED:
+            return _STAR_SHADOWED, cut
+        if binding.attr is None:
+            return base, cut
+        followed_base, follow_cut = self.follow(base)
+        return (
+            f"{followed_base}{cs.SEPARATOR_DOT}{binding.attr}",
+            cut or follow_cut,
+        )
+
+    def _resolve_runtime_star(
+        self, target: str, name: str, python_stars: PythonStarRules
+    ) -> tuple[str | None, bool]:
+        binds = _star_binds(target, name, python_stars.exports)
+        if binds is False:
+            return None, False
+        source_name = f"{target}{cs.SEPARATOR_DOT}{name}"
+        found, branch_cut = self.follow(source_name)
+        if (
+            binds
+            or found in self._registry
+            or (found != source_name and not branch_cut)
+        ):
+            return found, branch_cut
+        target_runtime = (
+            python_stars.runtime_exports.get(target)
+            if python_stars.runtime_exports is not None
+            else None
+        )
+        if source_name in self._shadowed or (
+            target_runtime is not None and target_runtime.may_bind_name(name)
+        ):
+            return _STAR_SHADOWED, branch_cut
+        return None, branch_cut
 
 
 _MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.LEAN}

@@ -3,8 +3,10 @@ import posixpath
 import re
 import threading
 import tomllib
+from bisect import bisect_left
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -93,7 +95,10 @@ from .lean import utils as lean_utils
 from .lean.names import LeanNames
 from .lua import utils as lua_utils
 from .php.namespaces import declared_namespace
-from .python_runtime_exports import eval_python_runtime_exports
+from .python_runtime_exports import (
+    PythonRuntimeExports,
+    eval_python_runtime_exports,
+)
 from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
 from .rs import cargo_semver
 from .rs import utils as rs_utils
@@ -747,32 +752,42 @@ def _is_conditional_import_node(import_node: Node) -> bool:
     return False
 
 
-def _is_negated_type_checking_test(condition: Node | None) -> bool:
+def _is_negated_type_checking_test(
+    condition: Node | None,
+    guard_index: "_PythonTypingGuardIndex | None" = None,
+) -> bool:
     unwrapped = unparenthesized(condition)
     if unwrapped is None or unwrapped.type != cs.TS_PY_NOT_OPERATOR:
         return False
     operand = unwrapped.child_by_field_name(cs.TS_FIELD_ARGUMENT)
-    return _is_type_checking_test(operand)
+    return _is_type_checking_test(operand, guard_index)
 
 
-def _is_dead_type_checking_branch(parent: Node, branch: Node) -> bool:
+def _is_dead_type_checking_branch(
+    parent: Node,
+    branch: Node,
+    guard_index: "_PythonTypingGuardIndex | None" = None,
+) -> bool:
     if parent.type == cs.TS_PY_IF_STATEMENT:
         condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
         if branch == parent.child_by_field_name(cs.TS_FIELD_CONSEQUENCE):
-            return _is_type_checking_test(condition)
+            return _is_type_checking_test(condition, guard_index)
         return branch.type in (
             cs.TS_PY_ELIF_CLAUSE,
             cs.TS_PY_ELSE_CLAUSE,
-        ) and _is_negated_type_checking_test(condition)
+        ) and _is_negated_type_checking_test(condition, guard_index)
     if parent.type == cs.TS_PY_ELIF_CLAUSE:
         condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
         return branch == parent.child_by_field_name(
             cs.TS_FIELD_CONSEQUENCE
-        ) and _is_type_checking_test(condition)
+        ) and _is_type_checking_test(condition, guard_index)
     return False
 
 
-def _python_import_scope(import_node: Node) -> cs.ImportScope | None:
+def _python_import_scope(
+    import_node: Node,
+    guard_index: "_PythonTypingGuardIndex | None" = None,
+) -> cs.ImportScope | None:
     """Why a Python import does not run when its module is imported, or None
     when it does.
 
@@ -787,14 +802,17 @@ def _python_import_scope(import_node: Node) -> cs.ImportScope | None:
     while current is not None:
         if current.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
             return cs.ImportScope.FUNCTION
-        if _is_dead_type_checking_branch(current, child):
+        if _is_dead_type_checking_branch(current, child, guard_index):
             return cs.ImportScope.TYPE_CHECKING_BLOCK
         child = current
         current = current.parent
     return None
 
 
-def _is_type_checking_test(condition: Node | None) -> bool:
+def _is_type_checking_test(
+    condition: Node | None,
+    guard_index: "_PythonTypingGuardIndex | None" = None,
+) -> bool:
     # `TYPE_CHECKING`, an alias imported from `typing`/`typing_extensions`
     # (`from typing import TYPE_CHECKING as TC`), or `typing`'s under any name
     # the module imports it as (`typing.TYPE_CHECKING`, `t.TYPE_CHECKING` after
@@ -808,12 +826,8 @@ def _is_type_checking_test(condition: Node | None) -> bool:
         name = safe_decode_text(unwrapped)
         if not name:
             return False
-        bound = _python_module_bound_at(unwrapped, name)
-        if name == cs.PY_TYPE_CHECKING:
-            # Only typing's, or a module's own `TYPE_CHECKING = False`: one set
-            # to True runs its imports at import time (bot review on PR #2728).
-            return bound <= _PY_FALSE_TYPE_CHECKING
-        return bool(bound) and bound <= _PY_TYPING_FLAG_BINDINGS
+        index = guard_index or _PythonTypingGuardIndex.for_node(unwrapped)
+        return index.is_flag_name_false_at(unwrapped, name)
     if unwrapped.type == cs.TS_PY_ATTRIBUTE:
         attr = safe_decode_text(unwrapped.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE))
         obj = unparenthesized(unwrapped.child_by_field_name(cs.FIELD_OBJECT))
@@ -824,10 +838,10 @@ def _is_type_checking_test(condition: Node | None) -> bool:
         ):
             return False
         head = safe_decode_text(obj)
-        return (
-            bool(head)
-            and _python_module_bound_at(unwrapped, head) <= _PY_TYPING_MODULES
-        )
+        if not head:
+            return False
+        index = guard_index or _PythonTypingGuardIndex.for_node(unwrapped)
+        return index.is_module_typing_at(unwrapped, head)
     return False
 
 
@@ -847,7 +861,6 @@ _PY_FALSE_TYPE_CHECKING = frozenset(
 )
 
 
-_UNBOUND = "<unbound>"
 # Statements whose body may not run, so a binding inside one may not be the
 # active one at a later guard.
 _PY_BRANCHING = frozenset(
@@ -859,74 +872,192 @@ _PY_BRANCHING = frozenset(
         cs.TS_PY_MATCH_STATEMENT,
     }
 )
+_PY_SCOPE_CONTAINERS = frozenset(
+    {
+        cs.TS_PY_BLOCK,
+        cs.TS_PY_IF_STATEMENT,
+        cs.TS_PY_ELIF_CLAUSE,
+        cs.TS_PY_ELSE_CLAUSE,
+        cs.TS_PY_TRY_STATEMENT,
+        cs.TS_PY_EXCEPT_CLAUSE,
+        "except_group_clause",
+        cs.TS_PY_FINALLY_CLAUSE,
+        cs.TS_PY_WITH_STATEMENT,
+        cs.TS_PY_FOR_STATEMENT,
+        cs.TS_PY_WHILE_STATEMENT,
+        cs.TS_PY_MATCH_STATEMENT,
+        cs.TS_PY_CASE_CLAUSE,
+    }
+)
 _PY_DEFINITIONS = frozenset({cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_CLASS_DEFINITION})
 
 
-def _python_module_bound_at(node: Node, name: str) -> frozenset[str | None]:
-    # What `name` may name at `node`: the module an import bound it to
-    # (`import typing as t`, `import typing`), or None for a binding of
-    # anything else (`import settings as t`, `class t:`), for every binding
-    # that may be the active one there (bot review on PR #2728). The nearest
-    # namespace binding the name decides: the class body the guard runs in,
-    # then the module. A name nothing binds is taken at its word.
-    scope = node.parent
-    while scope is not None:
-        if scope.type == cs.TS_PY_CLASS_DEFINITION:
-            body = scope.child_by_field_name(cs.FIELD_BODY)
-        elif scope.parent is None:
-            body = scope
-        else:
-            body = None
-        if body is not None and (
-            bound := _python_active_bindings(body, name, node.start_byte)
-        ):
+@dataclass(frozen=True, slots=True)
+class _ScopeBindingTable:
+    """Source-ordered active-binding index for typing-relevant names in one scope."""
+
+    candidate_flags: frozenset[str]
+    tables: Mapping[str, tuple[tuple[int, ...], tuple[frozenset[str | None], ...]]]
+
+    def bound_before(self, name: str, before: int) -> frozenset[str | None] | None:
+        table = self.tables.get(name)
+        if table is None:
+            return None
+        positions, snapshots = table
+        idx = bisect_left(positions, before) - 1
+        return snapshots[idx] if idx >= 0 else None
+
+
+@dataclass(slots=True)
+class _PythonTypingGuardIndex:
+    """Per-module linear-scan cache of typing-guard bindings (avoids O(N^2) walks)."""
+
+    root: Node
+    _known_flags: frozenset[str] | None = None
+    _known_modules: frozenset[str] | None = None
+    _scopes: dict[int, _ScopeBindingTable] = field(default_factory=dict)
+
+    @classmethod
+    def for_node(cls, node: Node) -> Self:
+        root = node
+        while root.parent is not None:
+            root = root.parent
+        return cls(root)
+
+    @classmethod
+    def from_imports(cls, root: Node, import_nodes: Sequence[Node]) -> Self:
+        flags = {cs.PY_TYPE_CHECKING}
+        modules = set(_PY_TYPING_MODULES)
+        for stmt in import_nodes:
+            for name, bound in _collect_statement_bindings(stmt):
+                if bound in _PY_TYPING_FLAG_BINDINGS:
+                    flags.add(name)
+                elif bound in _PY_TYPING_MODULES:
+                    modules.add(name)
+        return cls(root, frozenset(flags), frozenset(modules))
+
+    def _scope_table(self, body: Node) -> _ScopeBindingTable:
+        key = body.id
+        if (cached := self._scopes.get(key)) is not None:
+            return cached
+        table = _scan_python_scope_bindings(body)
+        self._scopes[key] = table
+        return table
+
+    def _enclosing_class_bodies(self, node: Node) -> list[Node]:
+        bodies: list[Node] = []
+        scope = node.parent
+        while scope is not None:
+            if scope.type == cs.TS_PY_CLASS_DEFINITION and (
+                body := scope.child_by_field_name(cs.FIELD_BODY)
+            ):
+                bodies.append(body)
+            scope = scope.parent
+        return bodies
+
+    def bound_at(self, node: Node, name: str) -> frozenset[str | None]:
+        before = node.start_byte
+        for body in self._enclosing_class_bodies(node):
+            if (
+                bound := self._scope_table(body).bound_before(name, before)
+            ) is not None:
+                return bound
+        if (
+            bound := self._scope_table(self.root).bound_before(name, before)
+        ) is not None:
             return bound
-        scope = scope.parent
-    return frozenset({name})
+        return frozenset({name})
+
+    def is_module_typing_at(self, node: Node, head: str) -> bool:
+        if self._known_modules is not None and head not in self._known_modules:
+            return False
+        return self.bound_at(node, head) <= _PY_TYPING_MODULES
+
+    def is_flag_name_false_at(self, node: Node, name: str) -> bool:
+        if self._known_flags is not None and name not in self._known_flags:
+            return False
+        if self._known_flags is None:
+            class_bodies = self._enclosing_class_bodies(node)
+            if not any(
+                name in self._scope_table(body).candidate_flags
+                for body in (*class_bodies, self.root)
+            ):
+                return False
+        bound = self.bound_at(node, name)
+        if name == cs.PY_TYPE_CHECKING:
+            return bound <= _PY_FALSE_TYPE_CHECKING
+        return bool(bound) and bound <= _PY_TYPING_FLAG_BINDINGS
+
+    def is_type_checking(self, condition: Node | None) -> bool:
+        return _is_type_checking_test(condition, self)
+
+    def is_negated_type_checking(self, condition: Node | None) -> bool:
+        return _is_negated_type_checking_test(condition, self)
 
 
-def _python_active_bindings(
-    body: Node, name: str, before: int
-) -> frozenset[str | None]:
-    # The bindings of `name` in one namespace's body that may be active at
-    # `before`, in source order: an unconditional one replaces those before
-    # it, one under a branch (`if`, `try`, a loop) joins them.
+def _scan_python_scope_bindings(body: Node) -> _ScopeBindingTable:
+    """Walk one scope body once and index typing-relevant bindings by byte offset."""
+    events: dict[str, list[tuple[int, bool, str | None]]] = {}
+    stack: list[tuple[Node, bool]] = [
+        (child, False) for child in reversed(body.named_children)
+    ]
+    while stack:
+        stmt, branched = stack.pop()
+        if (definition := _python_definition(stmt)) is not None:
+            if def_name := safe_decode_text(
+                definition.child_by_field_name(cs.TS_FIELD_NAME)
+            ):
+                events.setdefault(def_name, []).append(
+                    (stmt.start_byte, branched, None)
+                )
+            continue
+        for name, bound in _collect_statement_bindings(stmt):
+            events.setdefault(name, []).append((stmt.start_byte, branched, bound))
+        if stmt.type in _PY_SCOPE_CONTAINERS:
+            inner = branched or stmt.type in _PY_BRANCHING
+            stack.extend((child, inner) for child in reversed(stmt.named_children))
+
+    candidate_flags, candidate_modules = _candidate_typing_names(events)
+    tables = {
+        name: _build_active_table(events[name])
+        for name in (candidate_flags | candidate_modules)
+        if name in events
+    }
+    return _ScopeBindingTable(frozenset(candidate_flags), tables)
+
+
+def _candidate_typing_names(
+    events: Mapping[str, Sequence[tuple[int, bool, str | None]]],
+) -> tuple[set[str], set[str]]:
+    candidate_flags = {cs.PY_TYPE_CHECKING}
+    candidate_modules = set(_PY_TYPING_MODULES)
+    for name, entries in events.items():
+        for _start, _branched, bound in entries:
+            if bound in _PY_TYPING_FLAG_BINDINGS:
+                candidate_flags.add(name)
+            elif bound in _PY_TYPING_MODULES:
+                candidate_modules.add(name)
+    return candidate_flags, candidate_modules
+
+
+def _build_active_table(
+    entries: list[tuple[int, bool, str | None]],
+) -> tuple[tuple[int, ...], tuple[frozenset[str | None], ...]]:
+    entries.sort(key=lambda entry: entry[0])
+    positions: list[int] = []
+    snapshots: list[frozenset[str | None]] = []
     active: set[str | None] = set()
-    for _start, branched, bound in sorted(
-        _python_bindings_before(body, name, before), key=lambda entry: entry[0]
-    ):
+    for start, branched, bound in entries:
         if not branched:
             active.clear()
         active.add(bound)
-    return frozenset(active)
-
-
-def _python_bindings_before(
-    body: Node, name: str, before: int
-) -> list[tuple[int, bool, str | None]]:
-    # Every binding of `name` in one namespace's body that starts before
-    # `before`: (start, whether a branch holds it, what it binds). A nested
-    # function or class binds its own name; its body is not read.
-    found: list[tuple[int, bool, str | None]] = []
-    stack = [(child, False) for child in body.named_children]
-    while stack:
-        stmt, branched = stack.pop()
-        if stmt.start_byte >= before:
-            continue
-        definition = _python_definition(stmt)
-        if definition is not None:
-            if (
-                safe_decode_text(definition.child_by_field_name(cs.TS_FIELD_NAME))
-                == name
-            ):
-                found.append((stmt.start_byte, branched, None))
-            continue
-        bound = _python_statement_binding(stmt, name)
-        if bound != _UNBOUND:
-            found.append((stmt.start_byte, branched, bound))
-        inner = branched or stmt.type in _PY_BRANCHING
-        stack.extend((child, inner) for child in stmt.named_children)
-    return found
+        frozen = frozenset(active)
+        if positions and positions[-1] == start:
+            snapshots[-1] = frozen
+        else:
+            positions.append(start)
+            snapshots.append(frozen)
+    return tuple(positions), tuple(snapshots)
 
 
 def _python_definition(stmt: Node) -> Node | None:
@@ -938,80 +1069,108 @@ def _python_definition(stmt: Node) -> Node | None:
     return definition if definition.type in _PY_DEFINITIONS else None
 
 
-def _python_statement_binding(stmt: Node, name: str) -> str | None:
-    # What a statement binds `name` to: the module an `import` names, the
-    # `module.member` a `from module import member` takes, `=<value>` for an
-    # assignment; `_UNBOUND` when the statement does not bind `name`.
-    if stmt.type == cs.TS_PY_IMPORT_STATEMENT:
-        return _python_import_binding(stmt, name)
-    if stmt.type == cs.TS_PY_IMPORT_FROM_STATEMENT:
-        return _python_import_from_binding(stmt, name)
-    if stmt.type == cs.TS_PY_EXPRESSION_STATEMENT:
-        return _python_assignment_binding(stmt, name)
-    return _UNBOUND
+def _collect_statement_bindings(stmt: Node) -> list[tuple[str, str | None]]:
+    stmt_type = stmt.type
+    if stmt_type == cs.TS_PY_IMPORT_STATEMENT:
+        return _collect_python_import_bindings(stmt)
+    if stmt_type == cs.TS_PY_IMPORT_FROM_STATEMENT:
+        return _collect_python_import_from_bindings(stmt)
+    if stmt_type == cs.TS_PY_EXPRESSION_STATEMENT:
+        return _collect_python_assignment_bindings(stmt)
+    if stmt_type == cs.TS_PY_DELETE_STATEMENT:
+        return [
+            (name, None)
+            for child in stmt.named_children
+            if (unwrapped := unparenthesized(child)) is not None
+            and unwrapped.type == cs.TS_PY_IDENTIFIER
+            and (name := safe_decode_text(unwrapped))
+        ]
+    return []
 
 
-def _python_import_binding(stmt: Node, name: str) -> str | None:
-    # `import module as name` binds the module; `import name.sub` binds
-    # `name` itself.
-    bound: str | None = _UNBOUND
+def _collect_python_import_bindings(stmt: Node) -> list[tuple[str, str | None]]:
+    found: list[tuple[str, str | None]] = []
     for child in stmt.named_children:
         if child.type == cs.TS_ALIASED_IMPORT:
             alias = safe_decode_text(child.child_by_field_name(cs.FIELD_ALIAS))
-            if alias == name:
-                bound = safe_decode_text(child.child_by_field_name(cs.TS_FIELD_NAME))
+            if alias:
+                found.append(
+                    (
+                        alias,
+                        safe_decode_text(child.child_by_field_name(cs.TS_FIELD_NAME)),
+                    )
+                )
         elif child.type == cs.TS_DOTTED_NAME:
             module = safe_decode_text(child)
-            if module and module.split(cs.SEPARATOR_DOT, 1)[0] == name:
-                bound = name
-    return bound
+            if module:
+                head = module.split(cs.SEPARATOR_DOT, 1)[0]
+                found.append((head, head))
+    return found
 
 
-def _python_import_from_binding(stmt: Node, name: str) -> str | None:
-    # `from module import member [as name]` binds `module.member`.
+def _collect_python_import_from_bindings(stmt: Node) -> list[tuple[str, str | None]]:
     module = safe_decode_text(stmt.child_by_field_name(cs.FIELD_MODULE_NAME))
-    bound: str | None = _UNBOUND
+    found: list[tuple[str, str | None]] = []
     for child in stmt.children_by_field_name(cs.TS_FIELD_NAME):
         member = child.child_by_field_name(cs.TS_FIELD_NAME) or child
         target = child.child_by_field_name(cs.FIELD_ALIAS) or child
-        if safe_decode_text(target) == name:
-            bound = f"{module}{cs.SEPARATOR_DOT}{safe_decode_text(member)}"
-    return bound
+        if target_name := safe_decode_text(target):
+            found.append(
+                (target_name, f"{module}{cs.SEPARATOR_DOT}{safe_decode_text(member)}")
+            )
+    return found
 
 
-def _python_assignment_binding(stmt: Node, name: str) -> str | None:
-    # `name = <value>` binds `=<value>`; the last assignment to `name` wins.
-    bound: str | None = _UNBOUND
+def _collect_python_assignment_bindings(stmt: Node) -> list[tuple[str, str | None]]:
+    found: list[tuple[str, str | None]] = []
     for child in stmt.named_children:
-        if child.type == cs.TS_PY_ASSIGNMENT and (
-            (written := _python_assigned_value(child, name)) != _UNBOUND
-        ):
-            bound = written
-    return bound
+        if child.type == cs.TS_PY_ASSIGNMENT:
+            found.extend(_collect_single_assignment_bindings(child))
+    return found
 
 
-def _python_assigned_value(assignment: Node, name: str) -> str:
-    # `=<value>` for what one assignment writes to `name`, `_UNBOUND` when it
-    # writes none. An unpacking (`TYPE_CHECKING, DEBUG = True, False`) writes
-    # the value at the name's position, or the whole value when nothing
-    # pairs them (bot review on PR #2728).
-    left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
-    right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
-    if safe_decode_text(left) == name:
-        return f"={safe_decode_text(right)}"
-    if left is None or left.type not in cs.PY_UNPACKING_TARGET_TYPES:
-        return _UNBOUND
+def _collect_single_assignment_bindings(
+    assignment: Node,
+) -> list[tuple[str, str | None]]:
+    targets: list[Node] = []
+    rhs: Node | None = assignment
+    while rhs is not None and rhs.type == cs.TS_PY_ASSIGNMENT:
+        left = rhs.child_by_field_name(cs.TS_FIELD_LEFT)
+        nxt = rhs.child_by_field_name(cs.TS_FIELD_RIGHT)
+        if nxt is None:
+            return []
+        if left is not None:
+            targets.append(left)
+        rhs = nxt
+    if not targets or rhs is None:
+        return []
+    found: list[tuple[str, str | None]] = []
+    for left in targets:
+        found.extend(_collect_target_assignment_bindings(left, rhs))
+    return found
+
+
+def _collect_target_assignment_bindings(
+    left: Node, right: Node
+) -> list[tuple[str, str | None]]:
+    unwrapped = unparenthesized(left)
+    if (
+        unwrapped is not None
+        and unwrapped.type == cs.TS_PY_IDENTIFIER
+        and (name := safe_decode_text(unwrapped))
+    ):
+        return [(name, f"={safe_decode_text(right)}")]
+    if left.type not in cs.PY_UNPACKING_TARGET_TYPES:
+        return []
     targets = left.named_children
-    at = [i for i, target in enumerate(targets) if safe_decode_text(target) == name]
-    if not at:
-        return _UNBOUND
-    values = (
-        right.named_children
-        if right is not None and right.type in cs.PY_UNPACKING_VALUE_TYPES
-        else []
-    )
-    value = values[at[-1]] if len(values) == len(targets) else right
-    return f"={safe_decode_text(value)}"
+    values = right.named_children if right.type in cs.PY_UNPACKING_VALUE_TYPES else []
+    paired = len(values) == len(targets)
+    found: list[tuple[str, str | None]] = []
+    for idx, target in enumerate(targets):
+        if name := safe_decode_text(target):
+            value_node = values[idx] if paired else right
+            found.append((name, f"={safe_decode_text(value_node)}"))
+    return found
 
 
 def _same_module(
@@ -2087,6 +2246,7 @@ class ImportProcessor:
         "python_module_all",
         "python_binding_order",
         "python_runtime_exports",
+        "python_runtime_export_states",
         "php_function_imports",
         "php_const_imports",
         "php_module_namespaces",
@@ -2222,6 +2382,7 @@ class ImportProcessor:
         self.python_binding_order: dict[str, tuple[str, ...]] = {}
         # Python module-namespace runtime imports in last-bound source order (excludes function/class/TYPE_CHECKING imports).
         self.python_runtime_exports: dict[str, dict[str, str]] = {}
+        self.python_runtime_export_states: dict[str, PythonRuntimeExports] = {}
         # Lazy C++ repo-wide file map, built on first `#include`.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
@@ -2667,6 +2828,7 @@ class ImportProcessor:
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
         self.python_runtime_exports.pop(module_qn, None)
+        self.python_runtime_export_states.pop(module_qn, None)
         self._python_deferred_modules.discard(module_qn)
         # A re-parse re-derives these from the current source, so the previous
         # run's specifiers must not survive: an import the edit removed, or one
@@ -3414,12 +3576,17 @@ class ImportProcessor:
         if self.ingestor is None or not deferred_py_modules:
             return
         for module_qn in sorted(deferred_py_modules):
-            runtime = self.python_runtime_exports.get(module_qn)
-            if not runtime:
+            state = self.python_runtime_export_states.get(module_qn)
+            bindings = (
+                state.all_target_bindings()
+                if state is not None
+                else list(self.python_runtime_exports.get(module_qn, {}).items())
+            )
+            if not bindings:
                 continue
             covered = emitted_edges.get(module_qn, set())
             extra = self._uncovered_python_runtime_deps(
-                module_qn, runtime, covered, known_module_paths, verify_tables
+                module_qn, bindings, covered, known_module_paths, verify_tables
             )
             if extra:
                 self.ingestor.ensure_node_batch(
@@ -3433,7 +3600,7 @@ class ImportProcessor:
     def _uncovered_python_runtime_deps(
         self,
         module_qn: str,
-        runtime: Mapping[str, str],
+        bindings: Sequence[tuple[str, str]],
         covered: set[tuple[str, str | None, str | None]],
         known_module_paths: dict[str, str],
         verify_tables: tuple[
@@ -3443,21 +3610,21 @@ class ImportProcessor:
         ],
     ) -> set[str]:
         extra: set[str] = set()
-        for key, target in runtime.items():
+        for key, target in bindings:
             if not target:
                 continue
-            dep = self._resolve_python_runtime_dep(
+            for target_mod, alias, imported_name in self._resolve_python_runtime_deps(
                 key, target, known_module_paths, verify_tables
-            )
-            if dep is None:
-                continue
-            target_mod, alias, imported_name = dep
-            if target_mod == module_qn or (target_mod, alias, imported_name) in covered:
-                continue
-            extra.add(f"{alias or ''}|{imported_name or ''}|{target_mod}")
+            ):
+                if (
+                    target_mod == module_qn
+                    or (target_mod, alias, imported_name) in covered
+                ):
+                    continue
+                extra.add(f"{alias or ''}|{imported_name or ''}|{target_mod}")
         return extra
 
-    def _resolve_python_runtime_dep(
+    def _resolve_python_runtime_deps(
         self,
         key: str,
         target: str,
@@ -3467,7 +3634,7 @@ class ImportProcessor:
             StemSiblingModules,
             tuple[dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]],
         ],
-    ) -> tuple[str, str | None, str | None] | None:
+    ) -> list[tuple[str, str | None, str | None]]:
         module_aliases, siblings, suffix_index = verify_tables
         if key.startswith(cs.GLOB_ALL):
             target_mod = self._verify_internal_import_target(
@@ -3479,10 +3646,11 @@ class ImportProcessor:
                 suffix_index,
             )
             return (
-                (target_mod, None, cs.IMPORTED_NAME_WILDCARD)
+                [(target_mod, None, cs.IMPORTED_NAME_WILDCARD)]
                 if target_mod is not None
-                else None
+                else []
             )
+        deps: list[tuple[str, str | None, str | None]] = []
         if direct := self._verify_internal_import_target(
             target,
             known_module_paths,
@@ -3491,19 +3659,23 @@ class ImportProcessor:
             siblings,
             suffix_index,
         ):
-            return direct, key, None
+            deps.append((direct, key, None))
+        # Even when `pkg.name` verifies as a submodule (`pkg/name.py`),
+        # `from .pkg import name` binds `pkg.__init__`'s attribute first, so
+        # preserve `(parent_mod, key, member)` as an invalidation dependency too.
         parent, sep, member = target.rpartition(cs.SEPARATOR_DOT)
-        if not sep:
-            return None
-        target_mod = self._verify_internal_import_target(
-            parent,
-            known_module_paths,
-            module_aliases,
-            cs.SupportedLanguage.PYTHON,
-            siblings,
-            suffix_index,
-        )
-        return (target_mod, key, member) if target_mod is not None else None
+        if sep and (
+            parent_mod := self._verify_internal_import_target(
+                parent,
+                known_module_paths,
+                module_aliases,
+                cs.SupportedLanguage.PYTHON,
+                siblings,
+                suffix_index,
+            )
+        ):
+            deps.append((parent_mod, key, member))
+        return deps
 
     def record_resolved_cross_module_use(
         self, importing_module_qn: str, target_module_qn: str
@@ -4089,6 +4261,15 @@ class ImportProcessor:
         module_paths: Mapping[str, Path],
         siblings: StemSiblingModules,
     ) -> None:
+        if (state := self.python_runtime_export_states.get(importer)) is not None:
+            repointed = state.repoint(
+                lambda full_name: self._own_language_target(
+                    full_name, family, module_paths, siblings
+                )
+            )
+            self.python_runtime_export_states[importer] = repointed
+            self.python_runtime_exports[importer] = repointed.flat_bindings()
+            return
         runtime = self.python_runtime_exports.get(importer)
         if not runtime:
             return
@@ -4536,10 +4717,19 @@ class ImportProcessor:
             cs.CAPTURE_IMPORT_FROM, []
         )
         self._python_displaced_eager_imports.pop(module_qn, None)
+        guard_index = (
+            _PythonTypingGuardIndex.from_imports(root_node, all_imports)
+            if root_node is not None
+            else None
+        )
         imports_by_start: dict[tuple[int, int], list[tuple[str, str]]] = {}
         for import_node in all_imports:
-            self._process_python_import_node(import_node, module_qn, imports_by_start)
-        self._set_python_runtime_exports(module_qn, root_node, imports_by_start)
+            self._process_python_import_node(
+                import_node, module_qn, imports_by_start, guard_index
+            )
+        self._set_python_runtime_exports(
+            module_qn, root_node, imports_by_start, guard_index
+        )
         self._record_python_binding_order(module_qn)
 
     def _process_python_import_node(
@@ -4547,6 +4737,7 @@ class ImportProcessor:
         import_node: Node,
         module_qn: str,
         imports_by_start: dict[tuple[int, int], list[tuple[str, str]]],
+        guard_index: _PythonTypingGuardIndex | None = None,
     ) -> None:
         before = dict(self.import_mapping[module_qn])
         sites_before = dict(self._import_sites.get(module_qn, {}))
@@ -4558,7 +4749,7 @@ class ImportProcessor:
             new_names = self.import_mapping[module_qn].keys() - before.keys()
             if new_names:
                 self.conditional_imports.setdefault(module_qn, set()).update(new_names)
-        self._mark_import_scope(import_node, module_qn)
+        self._mark_import_scope(import_node, module_qn, guard_index)
         self._collect_python_statement_imports(import_node, module_qn, imports_by_start)
         self._keep_displaced_eager_import(module_qn, before, sites_before)
         self._record_python_rebinds(module_qn, before)
@@ -4568,20 +4759,38 @@ class ImportProcessor:
         module_qn: str,
         root_node: Node | None,
         imports_by_start: dict[tuple[int, int], list[tuple[str, str]]],
+        guard_index: _PythonTypingGuardIndex | None = None,
     ) -> None:
         if root_node is not None:
-            self.python_runtime_exports[module_qn] = eval_python_runtime_exports(
+            index = guard_index or _PythonTypingGuardIndex(root_node)
+            state = eval_python_runtime_exports(
                 root_node,
                 imports_by_start,
-                _is_type_checking_test,
-                _is_negated_type_checking_test,
+                index.is_type_checking,
+                index.is_negated_type_checking,
             )
+            self.python_runtime_export_states[module_qn] = state
+            self.python_runtime_exports[module_qn] = state.flat_bindings()
             return
-        self.python_runtime_exports[module_qn] = {
+        flat = {
             key: target
             for start in sorted(imports_by_start)
             for key, target in imports_by_start[start]
         }
+        self.python_runtime_export_states[module_qn] = PythonRuntimeExports.from_flat(
+            flat
+        )
+        self.python_runtime_exports[module_qn] = flat
+
+    def python_runtime_export_targets(self, module_qn: str) -> list[str]:
+        """All non-empty target qualified names referenced by `module_qn`'s runtime exports."""
+        if (state := self.python_runtime_export_states.get(module_qn)) is not None:
+            return [target for _, target in state.all_target_bindings() if target]
+        return [
+            target
+            for target in self.python_runtime_exports.get(module_qn, {}).values()
+            if target
+        ]
 
     def _collect_python_statement_imports(
         self,
@@ -4613,12 +4822,19 @@ class ImportProcessor:
 
     @property
     def python_runtime_star_rules(self) -> PythonStarRules:
-        return PythonStarRules(self.python_module_all, {})
+        return PythonStarRules(
+            self.python_module_all, {}, self.python_runtime_export_states
+        )
 
-    def _mark_import_scope(self, import_node: Node, module_qn: str) -> None:
+    def _mark_import_scope(
+        self,
+        import_node: Node,
+        module_qn: str,
+        guard_index: _PythonTypingGuardIndex | None = None,
+    ) -> None:
         """Tag the sites this statement recorded with why it does not run at
         import time, so the IMPORTS edges they become say so too."""
-        scope = _python_import_scope(import_node)
+        scope = _python_import_scope(import_node, guard_index)
         if scope is None:
             return
         start = (import_node.start_point[0] + 1, import_node.start_point[1])
