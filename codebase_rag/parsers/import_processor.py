@@ -940,7 +940,7 @@ class _PythonTypingGuardIndex:
         key = body.id
         if (cached := self._scopes.get(key)) is not None:
             return cached
-        table = _scan_python_scope_bindings(body)
+        table = _scan_python_scope_bindings(body, track_all=(key != self.root.id))
         self._scopes[key] = table
         return table
 
@@ -995,7 +995,9 @@ class _PythonTypingGuardIndex:
         return _is_negated_type_checking_test(condition, self)
 
 
-def _scan_python_scope_bindings(body: Node) -> _ScopeBindingTable:
+def _scan_python_scope_bindings(
+    body: Node, *, track_all: bool = False
+) -> _ScopeBindingTable:
     """Walk one scope body once and index typing-relevant bindings by byte offset."""
     events: dict[str, list[tuple[int, bool, str | None]]] = {}
     stack: list[tuple[Node, bool]] = [
@@ -1018,10 +1020,9 @@ def _scan_python_scope_bindings(body: Node) -> _ScopeBindingTable:
             stack.extend((child, inner) for child in reversed(stmt.named_children))
 
     candidate_flags, candidate_modules = _candidate_typing_names(events)
+    tracked = set(events) if track_all else (candidate_flags | candidate_modules)
     tables = {
-        name: _build_active_table(events[name])
-        for name in (candidate_flags | candidate_modules)
-        if name in events
+        name: _build_active_table(events[name]) for name in tracked if name in events
     }
     return _ScopeBindingTable(frozenset(candidate_flags), tables)
 
@@ -2247,6 +2248,7 @@ class ImportProcessor:
         "python_binding_order",
         "python_runtime_exports",
         "python_runtime_export_states",
+        "_active_py_stmt_imports",
         "php_function_imports",
         "php_const_imports",
         "php_module_namespaces",
@@ -2383,6 +2385,7 @@ class ImportProcessor:
         # Python module-namespace runtime imports in last-bound source order (excludes function/class/TYPE_CHECKING imports).
         self.python_runtime_exports: dict[str, dict[str, str]] = {}
         self.python_runtime_export_states: dict[str, PythonRuntimeExports] = {}
+        self._active_py_stmt_imports: list[tuple[str, str]] | None = None
         # Lazy C++ repo-wide file map, built on first `#include`.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
@@ -4741,16 +4744,23 @@ class ImportProcessor:
     ) -> None:
         before = dict(self.import_mapping[module_qn])
         sites_before = dict(self._import_sites.get(module_qn, {}))
-        if import_node.type == cs.TS_PY_IMPORT_STATEMENT:
-            self._handle_python_import_statement(import_node, module_qn)
-        elif import_node.type == cs.TS_PY_IMPORT_FROM_STATEMENT:
-            self._handle_python_import_from_statement(import_node, module_qn)
+        stmt_items: list[tuple[str, str]] = []
+        self._active_py_stmt_imports = stmt_items
+        try:
+            if import_node.type == cs.TS_PY_IMPORT_STATEMENT:
+                self._handle_python_import_statement(import_node, module_qn)
+            elif import_node.type == cs.TS_PY_IMPORT_FROM_STATEMENT:
+                self._handle_python_import_from_statement(import_node, module_qn)
+        finally:
+            self._active_py_stmt_imports = None
         if _is_conditional_import_node(import_node):
             new_names = self.import_mapping[module_qn].keys() - before.keys()
             if new_names:
                 self.conditional_imports.setdefault(module_qn, set()).update(new_names)
         self._mark_import_scope(import_node, module_qn, guard_index)
-        self._collect_python_statement_imports(import_node, module_qn, imports_by_start)
+        if stmt_items:
+            start = (import_node.start_point[0] + 1, import_node.start_point[1])
+            imports_by_start.setdefault(start, []).extend(stmt_items)
         self._keep_displaced_eager_import(module_qn, before, sites_before)
         self._record_python_rebinds(module_qn, before)
 
@@ -4791,22 +4801,6 @@ class ImportProcessor:
             for target in self.python_runtime_exports.get(module_qn, {}).values()
             if target
         ]
-
-    def _collect_python_statement_imports(
-        self,
-        import_node: Node,
-        module_qn: str,
-        imports_by_start: dict[tuple[int, int], list[tuple[str, str]]],
-    ) -> None:
-        start = (import_node.start_point[0] + 1, import_node.start_point[1])
-        mapping = self.import_mapping.get(module_qn, {})
-        recorded = imports_by_start.setdefault(start, [])
-        for key, site in self._import_sites.get(module_qn, {}).items():
-            if (
-                site.get(cs.KEY_LINE),
-                site.get(cs.KEY_COL),
-            ) == start and key in mapping:
-                recorded.append((key, mapping[key]))
 
     def _record_python_binding_order(self, module_qn: str) -> None:
         # Each key's import site is the statement that bound it last.
@@ -4902,6 +4896,8 @@ class ImportProcessor:
         local_name = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, local_name)
         self.import_mapping[module_qn][local_name] = full_name
+        if self._active_py_stmt_imports is not None:
+            self._active_py_stmt_imports.append((local_name, full_name))
         self._record_import_site(module_qn, local_name, child.parent)
         logger.debug("  Import: {local} -> {full}", local=local_name, full=full_name)
 
@@ -4919,6 +4915,8 @@ class ImportProcessor:
         top_level = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, top_level)
         self.import_mapping[module_qn][alias] = full_name
+        if self._active_py_stmt_imports is not None:
+            self._active_py_stmt_imports.append((alias, full_name))
         self._record_import_site(module_qn, alias, child.parent)
         logger.debug("  Aliased import: {alias} -> {full}", alias=alias, full=full_name)
 
@@ -6622,6 +6620,8 @@ class ImportProcessor:
         if is_wildcard:
             wildcard_key = f"*{base_module}"
             self.import_mapping[module_qn][wildcard_key] = base_module
+            if self._active_py_stmt_imports is not None:
+                self._active_py_stmt_imports.append((wildcard_key, base_module))
             self._record_import_site(
                 module_qn, wildcard_key, import_node, cs.IMPORTED_NAME_WILDCARD
             )
@@ -6631,6 +6631,8 @@ class ImportProcessor:
         for local_name, original_name in imported_items:
             full_name = f"{base_module}{cs.SEPARATOR_DOT}{original_name}"
             self.import_mapping[module_qn][local_name] = full_name
+            if self._active_py_stmt_imports is not None:
+                self._active_py_stmt_imports.append((local_name, full_name))
             self._record_import_site(module_qn, local_name, import_node, original_name)
             logger.debug(
                 "  From import: {local} -> {full}", local=local_name, full=full_name

@@ -195,6 +195,8 @@ class _ImportMapWalk:
                 break
             current = following
         self._path.difference_update(entered)
+        if current in self._shadowed:
+            self._shadowed.update(entered)
         if not cut:
             self._settled.update(dict.fromkeys(entered, current))
         return current, cut
@@ -275,11 +277,48 @@ class _ImportMapWalk:
         name: str,
         python_stars: PythonStarRules,
     ) -> tuple[str | None, bool]:
-        resolved: set[str] = set()
+        if len(runtime.paths) == 1:
+            return self._python_single_path_binding(
+                module_qn, runtime.paths[0], name, python_stars
+            )
+        steps, cut, saw_shadow, saw_missing = self._collect_runtime_path_steps(
+            runtime.paths, name, python_stars
+        )
+        if saw_shadow:
+            self._shadowed.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
+            return None, cut
+        if saw_missing or not steps:
+            return None, cut
+        if len(steps) == 1:
+            return next(iter(steps)), cut
+        return self._resolve_diverging_steps(module_qn, name, steps, cut)
+
+    def _python_single_path_binding(
+        self,
+        module_qn: str,
+        path: Mapping[str, RuntimeBindingValue],
+        name: str,
+        python_stars: PythonStarRules,
+    ) -> tuple[str | None, bool]:
+        step, cut = self._resolve_runtime_entries(
+            tuple(path.items()), name, python_stars
+        )
+        if step == _STAR_SHADOWED:
+            self._shadowed.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
+            return None, cut
+        return (step or None), cut
+
+    def _collect_runtime_path_steps(
+        self,
+        paths: Sequence[Mapping[str, RuntimeBindingValue]],
+        name: str,
+        python_stars: PythonStarRules,
+    ) -> tuple[set[str], bool, bool, bool]:
+        steps: set[str] = set()
         cut = False
         saw_shadow = False
         saw_missing = False
-        for path in runtime.paths:
+        for path in paths:
             step, path_cut = self._resolve_runtime_entries(
                 tuple(path.items()), name, python_stars
             )
@@ -289,21 +328,27 @@ class _ImportMapWalk:
                 break
             if not step:
                 saw_missing = True
-                if resolved:
+                if steps:
                     saw_shadow = True
                     break
                 continue
+            steps.add(step)
+            if saw_missing:
+                saw_shadow = True
+                break
+        return steps, cut, saw_shadow, saw_missing
+
+    def _resolve_diverging_steps(
+        self, module_qn: str, name: str, steps: set[str], cut: bool
+    ) -> tuple[str | None, bool]:
+        resolved: set[str] = set()
+        for step in steps:
             target, follow_cut = self.follow(step)
             cut = cut or follow_cut
             resolved.add(target)
-            if saw_missing or len(resolved) > 1:
-                saw_shadow = True
-                break
-        if saw_shadow:
-            self._shadowed.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
-            return None, cut
-        if saw_missing or len(resolved) != 1:
-            return None, cut
+            if len(resolved) > 1:
+                self._shadowed.add(f"{module_qn}{cs.SEPARATOR_DOT}{name}")
+                return None, cut
         return next(iter(resolved)), cut
 
     def _resolve_runtime_entries(

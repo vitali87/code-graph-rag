@@ -12,8 +12,8 @@ Each live execution path maps an exported name to:
   cannot resurrect it), or
 - a `DeferredRuntimeBinding` when an alias assignment (`run = impl` or
   `run = mod.attr`) reads a name that a preceding wildcard import may have
-  replaced (resolved against that snapshot once all modules' `__all__` and
-  definitions are known).
+  replaced (pruned to only `name`'s binding and wildcards after it, so every
+  deferred binding has out-degree <= 1 into earlier deferred bindings).
 
 Wildcard keys (`*<module_qn>`) preserve source order on each live path, and
 live paths with distinct wildcard sequences or pre-star key epochs stay
@@ -34,6 +34,7 @@ from .utils import safe_decode_text, unparenthesized
 _UNKNOWN = ""
 OPAQUE_STAR = f"{cs.GLOB_ALL}?"
 _MAX_LIVE_PATHS = 16
+_MAX_LOOP_ITERS = 8
 _CONTEXTLIB_SUPPRESS = "contextlib.suppress"
 _CONTEXTLIB_STAR = f"{cs.GLOB_ALL}contextlib"
 _SCOPED_NODES = frozenset(
@@ -99,11 +100,12 @@ class PythonRuntimeExports:
     def all_target_bindings(self) -> list[tuple[str, str]]:
         """Every `(key, target_qn)` dependency reachable on any live path."""
         seen: set[tuple[str, str]] = set()
+        visited_deferred: set[tuple[str, int]] = set()
         for path in self.paths:
             for key, value in path.items():
                 if key == OPAQUE_STAR:
                     continue
-                _collect_binding_deps(key, value, seen)
+                _collect_binding_deps(key, value, seen, visited_deferred)
         return sorted(seen)
 
     def may_bind_name(self, name: str) -> bool:
@@ -111,8 +113,13 @@ class PythonRuntimeExports:
         return any(name in path or OPAQUE_STAR in path for path in self.paths)
 
     def repoint(self, repoint_fn: Callable[[str], str]) -> PythonRuntimeExports:
-        """Apply `repoint_fn` to every target string in all paths and snapshots."""
-        updated = tuple(_repoint_path(path, repoint_fn) for path in self.paths)
+        """Apply `repoint_fn` to every target string, preserving shared bindings."""
+        binding_memo: dict[int, DeferredRuntimeBinding] = {}
+        str_memo: dict[str, str] = {}
+        updated = tuple(
+            _repoint_path(path, repoint_fn, binding_memo, str_memo)
+            for path in self.paths
+        )
         return PythonRuntimeExports(updated)
 
 
@@ -121,6 +128,13 @@ class _EvalCtx:
     imports_by_start: Mapping[tuple[int, int], Sequence[tuple[str, str]]]
     is_type_checking: Callable[[Node | None], bool]
     is_negated_type_checking: Callable[[Node | None], bool]
+
+
+@dataclass(slots=True)
+class _FlowCollectors:
+    aborts: list[RuntimePath] | None = None
+    breaks: list[RuntimePath] | None = None
+    continues: list[RuntimePath] | None = None
 
 
 def eval_python_runtime_exports(
@@ -132,7 +146,7 @@ def eval_python_runtime_exports(
     """Compute the module-namespace runtime bindings of `root_node`."""
     ctx = _EvalCtx(imports_by_start, is_type_checking, is_negated_type_checking)
     initial: list[RuntimePath] = [{}]
-    live = _eval_statements(root_node.named_children, initial, ctx, None)
+    live = _eval_statements(root_node.named_children, initial, ctx, _FlowCollectors())
     if not live:
         return PythonRuntimeExports(({},))
     return PythonRuntimeExports(tuple(live))
@@ -142,24 +156,32 @@ def _collect_binding_deps(
     key: str,
     value: RuntimeBindingValue,
     out: set[tuple[str, str]],
+    visited_deferred: set[tuple[str, int]],
 ) -> None:
     if isinstance(value, str):
         if value:
             out.add((key, value))
         return
-    _collect_deferred_deps(key, value, out)
+    _collect_deferred_deps(key, value, out, visited_deferred)
 
 
 def _collect_deferred_deps(
     alias_key: str,
     binding: DeferredRuntimeBinding,
     out: set[tuple[str, str]],
+    visited_deferred: set[tuple[str, int]],
 ) -> None:
+    visit_key = (alias_key, id(binding))
+    if visit_key in visited_deferred:
+        return
+    visited_deferred.add(visit_key)
     for snap_key, snap_val in reversed(binding.snapshot):
         if snap_key == OPAQUE_STAR:
             return
         if snap_key == binding.name:
-            _collect_deferred_base_dep(alias_key, snap_val, binding.attr, out)
+            _collect_deferred_base_dep(
+                alias_key, snap_val, binding.attr, out, visited_deferred
+            )
             return
         if snap_key.startswith(cs.GLOB_ALL) and isinstance(snap_val, str) and snap_val:
             out.add((alias_key, f"{snap_val}{cs.SEPARATOR_DOT}{binding.name}"))
@@ -170,6 +192,7 @@ def _collect_deferred_base_dep(
     snap_val: RuntimeBindingValue,
     attr: str | None,
     out: set[tuple[str, str]],
+    visited_deferred: set[tuple[str, int]],
 ) -> None:
     if isinstance(snap_val, str):
         if not snap_val:
@@ -177,37 +200,79 @@ def _collect_deferred_base_dep(
         target = f"{snap_val}{cs.SEPARATOR_DOT}{attr}" if attr else snap_val
         out.add((alias_key, target))
         return
-    _collect_deferred_deps(alias_key, snap_val, out)
+    _collect_deferred_deps(alias_key, snap_val, out, visited_deferred)
+
+
+def _repoint_str(
+    value: str, repoint_fn: Callable[[str], str], str_memo: dict[str, str]
+) -> str:
+    if not value:
+        return value
+    if (cached := str_memo.get(value)) is not None:
+        return cached
+    repointed = repoint_fn(value)
+    str_memo[value] = repointed
+    return repointed
 
 
 def _repoint_value(
-    value: RuntimeBindingValue, repoint_fn: Callable[[str], str]
+    value: RuntimeBindingValue,
+    repoint_fn: Callable[[str], str],
+    binding_memo: dict[int, DeferredRuntimeBinding],
+    str_memo: dict[str, str],
 ) -> RuntimeBindingValue:
     if isinstance(value, str):
-        return repoint_fn(value) if value else value
+        return _repoint_str(value, repoint_fn, str_memo)
+    key = id(value)
+    if (cached := binding_memo.get(key)) is not None:
+        return cached
     repointed_snap = tuple(
-        (snap_key, _repoint_value(snap_val, repoint_fn))
+        _repoint_snapshot_entry(snap_key, snap_val, repoint_fn, binding_memo, str_memo)
         for snap_key, snap_val in value.snapshot
     )
-    return DeferredRuntimeBinding(repointed_snap, value.name, value.attr)
+    rebuilt = DeferredRuntimeBinding(repointed_snap, value.name, value.attr)
+    binding_memo[key] = rebuilt
+    return rebuilt
 
 
-def _repoint_path(path: RuntimePath, repoint_fn: Callable[[str], str]) -> RuntimePath:
+def _repoint_snapshot_entry(
+    snap_key: str,
+    snap_val: RuntimeBindingValue,
+    repoint_fn: Callable[[str], str],
+    binding_memo: dict[int, DeferredRuntimeBinding],
+    str_memo: dict[str, str],
+) -> tuple[str, RuntimeBindingValue]:
+    if snap_key == OPAQUE_STAR:
+        return snap_key, snap_val
+    new_val = _repoint_value(snap_val, repoint_fn, binding_memo, str_memo)
+    if snap_key.startswith(cs.GLOB_ALL) and isinstance(new_val, str) and new_val:
+        return f"{cs.GLOB_ALL}{new_val}", new_val
+    return snap_key, new_val
+
+
+def _repoint_path(
+    path: RuntimePath,
+    repoint_fn: Callable[[str], str],
+    binding_memo: dict[int, DeferredRuntimeBinding],
+    str_memo: dict[str, str],
+) -> RuntimePath:
     updated: RuntimePath = {}
     for key, value in path.items():
-        if key == OPAQUE_STAR:
-            updated[key] = value
-            continue
-        new_value = _repoint_value(value, repoint_fn)
-        if key.startswith(cs.GLOB_ALL) and isinstance(new_value, str) and new_value:
-            updated[f"{cs.GLOB_ALL}{new_value}"] = new_value
-        else:
-            updated[key] = new_value
+        new_key, new_val = _repoint_snapshot_entry(
+            key, value, repoint_fn, binding_memo, str_memo
+        )
+        updated[new_key] = new_val
     return updated
 
 
 def _clone_paths(paths: Sequence[RuntimePath]) -> list[RuntimePath]:
     return [dict(path) for path in paths]
+
+
+def _paths_equal(left: Sequence[RuntimePath], right: Sequence[RuntimePath]) -> bool:
+    return len(left) == len(right) and all(
+        a == b and tuple(a) == tuple(b) for a, b in zip(left, right, strict=True)
+    )
 
 
 def _bind(state: RuntimePath, key: str, target: RuntimeBindingValue) -> None:
@@ -235,45 +300,64 @@ def _eval_block(
     block: Node | None,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     if block is None or not paths:
         return paths
-    return _eval_statements(block.named_children, paths, ctx, aborts)
+    return _eval_statements(block.named_children, paths, ctx, flow)
 
 
 def _eval_statements(
     statements: Sequence[Node],
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     current = paths
     for stmt in statements:
         if not current:
             break
-        if aborts is not None:
-            aborts.extend(_clone_paths(current))
-        current = _eval_statement(stmt, current, ctx, aborts)
+        if flow.aborts is not None:
+            flow.aborts.extend(_clone_paths(current))
+        current = _eval_statement(stmt, current, ctx, flow)
     return current
+
+
+def _eval_import_statement(
+    stmt: Node,
+    paths: list[RuntimePath],
+    ctx: _EvalCtx,
+    flow: _FlowCollectors,
+) -> list[RuntimePath]:
+    start = (stmt.start_point[0] + 1, stmt.start_point[1])
+    entries = ctx.imports_by_start.get(start, ())
+    for idx, (key, target) in enumerate(entries):
+        if flow.aborts is not None and idx > 0:
+            flow.aborts.extend(_clone_paths(paths))
+        for path in paths:
+            _bind(path, key, target)
+    return paths
 
 
 def _eval_statement(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     stmt_type = stmt.type
     if stmt_type == cs.TS_PY_RAISE_STATEMENT:
         return []
+    if stmt_type == cs.TS_PY_BREAK_STATEMENT:
+        if flow.breaks is not None:
+            flow.breaks.extend(_clone_paths(paths))
+        return []
+    if stmt_type == cs.TS_PY_CONTINUE_STATEMENT:
+        if flow.continues is not None:
+            flow.continues.extend(_clone_paths(paths))
+        return []
     if stmt_type in (cs.TS_PY_IMPORT_STATEMENT, cs.TS_PY_IMPORT_FROM_STATEMENT):
-        start = (stmt.start_point[0] + 1, stmt.start_point[1])
-        entries = ctx.imports_by_start.get(start, ())
-        for path in paths:
-            for key, target in entries:
-                _bind(path, key, target)
-        return paths
+        return _eval_import_statement(stmt, paths, ctx, flow)
     if stmt_type in (
         cs.TS_PY_FUNCTION_DEFINITION,
         cs.TS_PY_CLASS_DEFINITION,
@@ -296,18 +380,18 @@ def _eval_statement(
         for path in paths:
             _tombstone_target_names(left, path)
         return paths
-    return _eval_compound_statement(stmt, paths, ctx, aborts)
+    return _eval_compound_statement(stmt, paths, ctx, flow)
 
 
 def _eval_compound_statement(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     handler = _COMPOUND_HANDLERS.get(stmt.type)
     if handler is not None:
-        return handler(stmt, paths, ctx, aborts)
+        return handler(stmt, paths, ctx, flow)
     for path in paths:
         _tombstone_walrus(stmt, path)
     return paths
@@ -416,6 +500,21 @@ def _wildcard_after_name(
     return has_star, has_opaque
 
 
+def _pruned_snapshot(
+    name: str, state: Mapping[str, RuntimeBindingValue]
+) -> tuple[tuple[str, RuntimeBindingValue], ...]:
+    """Keep only `name`'s explicit binding (if any) and wildcards bound after it."""
+    entries: list[tuple[str, RuntimeBindingValue]] = []
+    for key, value in reversed(tuple(state.items())):
+        if key == name:
+            entries.append((key, value))
+            break
+        if key.startswith(cs.GLOB_ALL):
+            entries.append((key, value))
+    entries.reverse()
+    return tuple(entries)
+
+
 def _resolve_identifier_rhs(
     name: str, state: Mapping[str, RuntimeBindingValue]
 ) -> RuntimeBindingValue | None:
@@ -423,7 +522,7 @@ def _resolve_identifier_rhs(
     if has_opaque:
         return None
     if has_star:
-        return DeferredRuntimeBinding(tuple(state.items()), name)
+        return DeferredRuntimeBinding(_pruned_snapshot(name, state), name)
     return state.get(name) or None
 
 
@@ -523,20 +622,20 @@ def _eval_if_statement(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     arms = _runtime_if_arms(stmt, ctx)
     if not arms:
         return paths
     if len(arms) == 1 and arms[0][2]:
-        return _eval_block(arms[0][1], paths, ctx, aborts)
+        return _eval_block(arms[0][1], paths, ctx, flow)
     before = _clone_paths(paths)
     outcomes: list[RuntimePath] = []
     for cond, body, is_guaranteed in arms:
         if not is_guaranteed:
             for path in before:
                 _tombstone_walrus(cond, path)
-        outcomes.extend(_eval_block(body, _clone_paths(before), ctx, aborts))
+        outcomes.extend(_eval_block(body, _clone_paths(before), ctx, flow))
     if not arms[-1][2]:
         outcomes.extend(_clone_paths(before))
     return _merge_paths(outcomes)
@@ -546,7 +645,7 @@ def _eval_try_statement(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     before = _clone_paths(paths)
     body = stmt.child_by_field_name(cs.FIELD_BODY)
@@ -559,25 +658,27 @@ def _eval_try_statement(
     )
 
     try_aborts: list[RuntimePath] = []
-    normal_paths = _eval_block(body, _clone_paths(before), ctx, try_aborts)
+    try_flow = _FlowCollectors(
+        aborts=try_aborts, breaks=flow.breaks, continues=flow.continues
+    )
+    normal_paths = _eval_block(body, _clone_paths(before), ctx, try_flow)
     exc_entry = _merge_paths(try_aborts or before)
 
     outcomes: list[RuntimePath] = []
     if normal_paths:
-        else_body = _child_block(else_clause)
-        outcomes.extend(_eval_block(else_body, normal_paths, ctx, aborts))
+        outcomes.extend(_eval_block(_child_block(else_clause), normal_paths, ctx, flow))
 
     for clause in excepts:
         exc_paths = _clone_paths(exc_entry)
         for path in exc_paths:
             _tombstone_except_alias(clause, path)
-        outcomes.extend(_eval_block(_child_block(clause), exc_paths, ctx, aborts))
+        outcomes.extend(_eval_block(_child_block(clause), exc_paths, ctx, flow))
 
-    if not excepts and aborts is not None:
-        aborts.extend(_clone_paths(exc_entry))
+    if not excepts and flow.aborts is not None:
+        flow.aborts.extend(_clone_paths(exc_entry))
 
     joined = _merge_paths(outcomes)
-    return _eval_block(_child_block(finally_clause), joined, ctx, aborts)
+    return _eval_block(_child_block(finally_clause), joined, ctx, flow)
 
 
 def _tombstone_except_alias(clause: Node, state: RuntimePath) -> None:
@@ -646,7 +747,7 @@ def _eval_with_statement(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     body = stmt.child_by_field_name(cs.FIELD_BODY)
     plain: list[RuntimePath] = []
@@ -659,12 +760,15 @@ def _eval_with_statement(
 
     outcomes: list[RuntimePath] = []
     if plain:
-        outcomes.extend(_eval_block(body, plain, ctx, aborts))
+        outcomes.extend(_eval_block(body, plain, ctx, flow))
     if suppressing:
         suppress_aborts: list[RuntimePath] = []
-        normal = _eval_block(body, _clone_paths(suppressing), ctx, suppress_aborts)
-        if aborts is not None:
-            aborts.extend(_clone_paths(suppress_aborts))
+        suppress_flow = _FlowCollectors(
+            aborts=suppress_aborts, breaks=flow.breaks, continues=flow.continues
+        )
+        normal = _eval_block(body, _clone_paths(suppressing), ctx, suppress_flow)
+        if flow.aborts is not None:
+            flow.aborts.extend(_clone_paths(suppress_aborts))
         outcomes.extend(normal)
         outcomes.extend(suppress_aborts or suppressing)
     return _merge_paths(outcomes)
@@ -684,40 +788,136 @@ def _eval_loop_statement(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
+    is_for = stmt.type == cs.TS_PY_FOR_STATEMENT
     header = (
         stmt.child_by_field_name(cs.TS_FIELD_RIGHT)
-        if stmt.type == cs.TS_PY_FOR_STATEMENT
+        if is_for
         else stmt.child_by_field_name(cs.TS_FIELD_CONDITION)
     )
-    for path in paths:
+    target = stmt.child_by_field_name(cs.TS_FIELD_LEFT) if is_for else None
+    body = stmt.child_by_field_name(cs.FIELD_BODY)
+
+    current = _clone_paths(paths)
+    for path in current:
         _tombstone_walrus(header, path)
-    before = _clone_paths(paths)
-    loop_paths = _clone_paths(before)
-    if stmt.type == cs.TS_PY_FOR_STATEMENT:
-        target = stmt.child_by_field_name(cs.TS_FIELD_LEFT)
-        for path in loop_paths:
-            _tombstone_target_names(target, path)
-    loop_paths = _eval_block(
-        stmt.child_by_field_name(cs.FIELD_BODY), loop_paths, ctx, aborts
-    )
-    outcomes = [*_clone_paths(before), *loop_paths]
+    loop_breaks: list[RuntimePath] = []
+    converged = False
+
+    for _ in range(_MAX_LOOP_ITERS):
+        iter_paths = _clone_paths(current)
+        for path in iter_paths:
+            if not is_for:
+                _tombstone_walrus(header, path)
+            if target is not None:
+                _tombstone_target_names(target, path)
+        iter_continues: list[RuntimePath] = []
+        loop_flow = _FlowCollectors(
+            aborts=flow.aborts, breaks=loop_breaks, continues=iter_continues
+        )
+        body_exit = _eval_block(body, iter_paths, ctx, loop_flow)
+        merged = _merge_paths([*current, *body_exit, *iter_continues])
+        if _paths_equal(merged, current):
+            converged = True
+            break
+        current = merged
+
+    if not converged:
+        _invalidate_loop_writes(body, current, ctx)
+
     else_clause = next(
         (ch for ch in stmt.named_children if ch.type == cs.TS_PY_ELSE_CLAUSE), None
     )
-    if else_clause is not None:
-        else_body = else_clause.child_by_field_name(cs.FIELD_BODY)
-        outcomes.extend(_eval_block(else_body, _clone_paths(before), ctx, aborts))
-        outcomes.extend(_eval_block(else_body, _clone_paths(loop_paths), ctx, aborts))
-    return _merge_paths(outcomes)
+    if else_clause is None:
+        return _merge_paths([*current, *loop_breaks])
+    else_paths = _eval_block(
+        else_clause.child_by_field_name(cs.FIELD_BODY),
+        _clone_paths(current),
+        ctx,
+        flow,
+    )
+    return _merge_paths([*else_paths, *loop_breaks])
+
+
+def _invalidate_loop_writes(
+    body: Node | None, paths: list[RuntimePath], ctx: _EvalCtx
+) -> None:
+    """Conservative fallback when a loop does not reach fixed point in `_MAX_LOOP_ITERS`."""
+    if body is None:
+        return
+    written: set[str] = set()
+    has_star = _collect_written_names(body, written, ctx)
+    for path in paths:
+        if has_star:
+            _bind(path, OPAQUE_STAR, _UNKNOWN)
+        for name in sorted(written):
+            _tombstone(path, name)
+
+
+def _collect_written_names(node: Node, out: set[str], ctx: _EvalCtx) -> bool:
+    has_star = False
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type in _SCOPED_NODES:
+            if def_name := safe_decode_text(
+                current.child_by_field_name(cs.TS_FIELD_NAME)
+            ):
+                out.add(def_name)
+            continue
+        has_star = _record_node_writes(current, out, ctx) or has_star
+        stack.extend(current.named_children)
+    return has_star
+
+
+def _record_node_writes(node: Node, out: set[str], ctx: _EvalCtx) -> bool:
+    node_type = node.type
+    if node_type in (cs.TS_PY_IMPORT_STATEMENT, cs.TS_PY_IMPORT_FROM_STATEMENT):
+        start = (node.start_point[0] + 1, node.start_point[1])
+        has_star = False
+        for key, _ in ctx.imports_by_start.get(start, ()):
+            if key.startswith(cs.GLOB_ALL):
+                has_star = True
+            else:
+                out.add(key)
+        return has_star
+    if node_type in (
+        cs.TS_PY_ASSIGNMENT,
+        cs.TS_PY_AUGMENTED_ASSIGNMENT,
+        cs.TS_PY_FOR_STATEMENT,
+        cs.TS_PY_TYPE_ALIAS_STATEMENT,
+    ):
+        _collect_target_ids(node.child_by_field_name(cs.TS_FIELD_LEFT), out)
+    elif node_type == cs.TS_PY_DELETE_STATEMENT:
+        for child in node.named_children:
+            _collect_target_ids(child, out)
+    elif node_type == cs.TS_PY_NAMED_EXPRESSION:
+        if name := safe_decode_text(node.child_by_field_name(cs.TS_FIELD_NAME)):
+            out.add(name)
+    elif node_type == cs.TS_PY_AS_PATTERN:
+        _collect_target_ids(node.child_by_field_name(cs.FIELD_ALIAS), out)
+    return False
+
+
+def _collect_target_ids(node: Node | None, out: set[str]) -> None:
+    if node is None:
+        return
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type == cs.TS_PY_IDENTIFIER:
+            if name := safe_decode_text(current):
+                out.add(name)
+        elif current.type in _TARGET_CONTAINERS:
+            stack.extend(current.named_children)
 
 
 def _eval_match_statement(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
-    aborts: list[RuntimePath] | None,
+    flow: _FlowCollectors,
 ) -> list[RuntimePath]:
     from .py.patterns import case_always_matches
 
@@ -737,7 +937,7 @@ def _eval_match_statement(
         for path in arm_paths:
             _tombstone_case_captures(arm, path)
         consequence = arm.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
-        outcomes.extend(_eval_block(consequence, arm_paths, ctx, aborts))
+        outcomes.extend(_eval_block(consequence, arm_paths, ctx, flow))
         if case_always_matches(arm):
             exhaustive = True
             break
@@ -885,7 +1085,7 @@ def _merge_paths(paths: Sequence[RuntimePath]) -> list[RuntimePath]:
 _COMPOUND_HANDLERS: Mapping[
     str,
     Callable[
-        [Node, list[RuntimePath], _EvalCtx, list[RuntimePath] | None],
+        [Node, list[RuntimePath], _EvalCtx, _FlowCollectors],
         list[RuntimePath],
     ],
 ] = {

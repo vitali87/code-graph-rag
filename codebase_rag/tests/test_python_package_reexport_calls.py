@@ -900,10 +900,10 @@ class TestPythonPackageReexportCalls:
         orig_scan = ip_mod._scan_python_scope_bindings
         calls = 0
 
-        def counting_scan(body: Node) -> object:
+        def counting_scan(body: Node, *, track_all: bool = False) -> object:
             nonlocal calls
             calls += 1
-            return orig_scan(body)
+            return orig_scan(body, track_all=track_all)
 
         monkeypatch.setattr(ip_mod, "_scan_python_scope_bindings", counting_scan)
 
@@ -923,3 +923,230 @@ class TestPythonPackageReexportCalls:
             tree_tc.root_node, "demo.aliased", lang, queries, defer_edges=False
         )
         assert calls == 1
+
+    def test_repoint_preserves_sharing_across_deferred_wildcard_aliases(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from collections.abc import Callable
+
+        from codebase_rag.parsers.python_runtime_exports import PythonRuntimeExports
+
+        orig_repoint = PythonRuntimeExports.repoint
+        callback_counts: list[int] = []
+
+        def counting_repoint(
+            self: PythonRuntimeExports, repoint_fn: Callable[[str], str]
+        ) -> PythonRuntimeExports:
+            count = 0
+
+            def wrapped(target: str) -> str:
+                nonlocal count
+                count += 1
+                return repoint_fn(target)
+
+            result = orig_repoint(self, wrapped)
+            callback_counts.append(count)
+            return result
+
+        monkeypatch.setattr(PythonRuntimeExports, "repoint", counting_repoint)
+        edges = _index_edges(
+            tmp_path,
+            {
+                "net/__init__.py": (
+                    "from .deep.b import *\n"
+                    + "".join(f"alias{i} = impl\n" for i in range(16))
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.alias0()\n",
+            },
+        )
+        assert edges == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.b.impl",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+        assert callback_counts
+        assert max(callback_counts) <= 16
+
+    def test_long_acyclic_reexport_chain_stays_iterative(self, tmp_path: Path) -> None:
+        hops = 300
+        files = {f"net/m{i}.py": f"from .m{i + 1} import run\n" for i in range(hops)}
+        files.update(
+            {
+                f"net/m{hops}.py": "def run():\n    return 2\n",
+                "net/__init__.py": "from .m0 import run\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            }
+        )
+        edges = _index_edges(tmp_path, files)
+        assert edges == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                f"proj.net.m{hops}.run",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+    def test_loop_carried_alias_does_not_force_initial_binding(
+        self, tmp_path: Path
+    ) -> None:
+        edges = _index_edges(
+            tmp_path / "two_step",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as run\n"
+                    "from .deep.a import build as helper\n"
+                    "from .deep.a import build as steady\n"
+                    "from .deep.b import impl\n"
+                    "for _ in range(2):\n"
+                    "    run = helper\n"
+                    "    helper = impl\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": (
+                    "import net\n\n"
+                    "def start():\n    return net.run()\n\n"
+                    "def keep_steady():\n    return net.steady()\n"
+                ),
+            },
+        )
+        assert not any(
+            caller == "proj.use.start"
+            and target == "proj.net.deep.a.build"
+            and res == cs.EdgeResolution.EXACT
+            for caller, _, target, res in edges
+        ), edges
+        assert (
+            "proj.use.keep_steady",
+            cs.RelationshipType.CALLS,
+            "proj.net.deep.a.build",
+            cs.EdgeResolution.EXACT,
+        ) in edges
+
+        shifts = (
+            "".join(f"    v{i} = v{i + 1}\n" for i in range(11)) + "    v11 = impl\n"
+        )
+        inits = "".join(f"from .deep.a import build as v{i}\n" for i in range(12))
+        deep_shift = _index_edges(
+            tmp_path / "deep_shift",
+            {
+                "net/__init__.py": inits
+                + "from .deep.b import impl\nfor _ in range(12):\n"
+                + shifts,
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.v0()\n",
+            },
+        )
+        assert all(res != cs.EdgeResolution.EXACT for _, _, _, res in deep_shift), (
+            deep_shift
+        )
+
+        break_exit = _index_edges(
+            tmp_path / "break_exit",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as run\n"
+                    "for _ in items:\n"
+                    "    from .deep.b import impl as run\n"
+                    "    if STOP:\n"
+                    "        break\n"
+                    "    from .deep.a import build as run\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert all(res != cs.EdgeResolution.EXACT for _, _, _, res in break_exit), (
+            break_exit
+        )
+
+    def test_partial_multi_item_import_preserves_earlier_binding(
+        self, tmp_path: Path
+    ) -> None:
+        partial = _index_edges(
+            tmp_path / "partial",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as run\n"
+                    "try:\n"
+                    "    from .deep.b import impl as run, missing\n"
+                    "except ImportError:\n"
+                    "    from .deep.a import build as other\n"
+                    "else:\n"
+                    "    from .deep.a import build as run\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert not any(
+            target == "proj.net.deep.a.build" and res == cs.EdgeResolution.EXACT
+            for _, _, target, res in partial
+        ), partial
+
+        restored = _index_edges(
+            tmp_path / "restored_control",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as run\n"
+                    "try:\n"
+                    "    from .deep.b import impl as run, missing\n"
+                    "except ImportError:\n"
+                    "    from .deep.a import build as run\n"
+                    "else:\n"
+                    "    from .deep.a import build as run\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert restored == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.a.build",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+        flipped = _index_edges(
+            tmp_path / "flipped_order",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import build as run\n"
+                    "try:\n"
+                    "    from .deep.b import missing, impl as run\n"
+                    "except ImportError:\n"
+                    "    from .deep.a import build as other\n"
+                    "else:\n"
+                    "    from .deep.a import build as run\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert flipped == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.a.build",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
