@@ -1245,7 +1245,11 @@ class TestThePreviewReadsBesidePass2:
 
         updater.reingest([repo / "a.js"])
 
-        assert claimed == [["a.js"]]
+        # Under `--engine-mode both` a fresh replica re-ingests the same file
+        # for the comparison, so the engine may be asked more than once, each
+        # time for that file alone.
+        assert claimed
+        assert all(paths == ["a.js"] for paths in claimed), claimed
         files = updater.js_ts_engine_files
         assert files is not None
         assert [file.path for file in files if file is not None] == ["a.js"]
