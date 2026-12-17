@@ -150,6 +150,10 @@ type CypherParams = Mapping[str, CypherParamValue]
 
 type SimpleName = str
 type QualifiedName = str
+# The workspace lookups a reader beside the import pass made in one batch of
+# its requests (`ImportProcessor._js_workspace_import_in_batch`), by
+# specifier, `require` and the importer's custom conditions.
+type JsWorkspaceMemo = dict[tuple[str, bool, frozenset[str]], str | None]
 type SimpleNameLookup = defaultdict[SimpleName, set[QualifiedName]]
 
 NodeIdentifier = tuple[NodeLabel | str, str, str | None]

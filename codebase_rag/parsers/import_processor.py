@@ -6,7 +6,7 @@ import tomllib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from enum import Enum, auto
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import NamedTuple, Self
 
@@ -29,6 +29,7 @@ from ..types_defs import (
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
     JavaStaticImport,
+    JsWorkspaceMemo,
     LanguageFamily,
     LanguageQueries,
     PropertyDict,
@@ -7041,12 +7042,26 @@ class ImportProcessor:
             import_path, current_module, require
         ).module_qn
 
-    def _js_workspace_import_uncached(
-        self, import_path: str, require: bool, conditions: frozenset[str]
+    def _js_workspace_import_in_batch(
+        self,
+        memo: JsWorkspaceMemo,
+        import_path: str,
+        require: bool,
+        conditions: frozenset[str],
     ) -> str | None:
-        return resolve_js_workspace_import(
-            self.js_workspace_packages, import_path, self.repo_path, require, conditions
-        )
+        # Kept in `memo`, one batch of a reader's requests, never in pass 2's
+        # cache: a rows-only sync asks for one package from every importer,
+        # and each lookup reads and parses the manifest again (#4003 review).
+        key = (import_path, require, conditions)
+        if key not in memo:
+            memo[key] = resolve_js_workspace_import(
+                self.js_workspace_packages,
+                import_path,
+                self.repo_path,
+                require,
+                conditions,
+            )
+        return memo[key]
 
     def _resolve_js_bare_import_target(
         self,
@@ -7055,6 +7070,7 @@ class ImportProcessor:
         require: bool,
         *,
         cached: bool = True,
+        workspace_memo: JsWorkspaceMemo | None = None,
     ) -> JsImportTarget:
         if aliased := self._ts_alias_module_qn(import_path):
             return JsImportTarget(aliased, False)
@@ -7066,11 +7082,15 @@ class ImportProcessor:
         # files after pass 2 did, so it can meet a specifier pass 2 never
         # looked up; a miss it cached would outlive the file being made, and
         # the next run of a retained updater would bind the name as external
-        # (#3990 review). It looks the package up afresh.
+        # (#3990 review). It looks the package up afresh, once per batch of
+        # its requests when it hands one in (`workspace_memo`).
         lookup = (
             self._map_js_workspace_import
             if cached
-            else self._js_workspace_import_uncached
+            else partial(
+                self._js_workspace_import_in_batch,
+                {} if workspace_memo is None else workspace_memo,
+            )
         )
         if workspace := lookup(
             import_path,
@@ -7093,10 +7113,15 @@ class ImportProcessor:
         require: bool = False,
         *,
         mark_missing: bool = True,
+        workspace_memo: JsWorkspaceMemo | None = None,
     ) -> JsImportTarget:
         if not import_path.startswith(cs.PATH_CURRENT_DIR):
             return self._resolve_js_bare_import_target(
-                import_path, current_module, require, cached=mark_missing
+                import_path,
+                current_module,
+                require,
+                cached=mark_missing,
+                workspace_memo=workspace_memo,
             )
         parts = self._js_relative_target_parts(import_path, current_module)
         # An explicit extension (`./fmt.js`) names a file, never a directory.

@@ -55,6 +55,7 @@ from .types_defs import (
     JsTsIndexParts,
     JsTsParentRef,
     JsTsPrototypeLink,
+    JsWorkspaceMemo,
     NodeType,
     PropertyDict,
     SimpleNameLookup,
@@ -256,11 +257,13 @@ def _resolve(
     resolves to, whether that is a workspace package, and whether it is a
     relative specifier naming no file, by the rules `imports` read. The
     import pass's marks of files that are missing stay as it left them, as
-    the run's call resolution reads them."""
+    the run's call resolution reads them, and a workspace package is looked
+    up once for the whole batch, never through the import pass's cache."""
     answers = []
+    workspace: JsWorkspaceMemo = {}
     for module_qn, specifier, require in requests:
         target = imports._resolve_js_import_target(
-            specifier, module_qn, require, mark_missing=False
+            specifier, module_qn, require, mark_missing=False, workspace_memo=workspace
         )
         answers.append(
             (
