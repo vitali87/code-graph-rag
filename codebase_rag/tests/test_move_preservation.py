@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import importlib
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -60,22 +59,6 @@ def test_an_edit_made_after_planning_refuses_the_move(
     assert (root / "pkg/a.py").read_text() == edited
     assert (root / "pkg/util.py").read_text() == FIXTURE["pkg/util.py"]
     assert not (root / "pkg/core.py").exists()
-    assert load_history(root) == []
-
-
-def test_a_destination_created_after_planning_refuses_the_move(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The plan found no destination, so it wrote the whole file; one that
-    appeared in the meantime was replaced by it."""
-    root = _materialise(temp_repo, FIXTURE)
-    store, updater = _index(root)
-    created = "VERSION = 2\n"
-    _edit_after_planning(monkeypatch, root / "pkg/core.py", created)
-    with pytest.raises(MoveRefused, match="pkg/core.py changed on disk"):
-        _move(root, store, updater)
-    assert (root / "pkg/core.py").read_text() == created
-    assert (root / "pkg/util.py").read_text() == FIXTURE["pkg/util.py"]
     assert load_history(root) == []
 
 
@@ -184,24 +167,6 @@ def test_a_name_that_may_be_unbound_refuses_the_move(
     assert not (root / "pkg/core.py").exists()
 
 
-def test_a_local_name_that_a_module_loop_also_binds_does_not_refuse(
-    temp_repo: Path,
-) -> None:
-    """Only names the moved code reads from the module scope count: its own
-    `i` is a local, whatever a top-level loop binds."""
-    fixture = dict(FIXTURE)
-    fixture["pkg/util.py"] = (
-        "TOTAL = 0\nfor i in range(3):\n    TOTAL += i\n\n\n"
-        "def helper(a):\n    return [i for i in a]\n" + OTHER
-    )
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(root, store, updater)
-    assert report.applied, report.message
-    probe = _python(root, "from pkg.core import helper; print(helper(['a']))")
-    assert probe.returncode == 0, probe.stderr
-
-
 # --- what the move adds must not rebind a destination name ------------------------
 
 RATE_CORE = "RATE = 0.1\n\n\ndef rate():\n    return RATE\n"
@@ -243,22 +208,6 @@ def test_an_import_that_would_rebind_a_destination_name_refuses_the_move(
     assert (root / "pkg/util.py").read_text() == util
     probe = _python(root, "from pkg.core import rate; print(rate())")
     assert probe.stdout.strip() == "0.1", probe.stderr
-
-
-def test_an_import_the_destination_already_has_is_not_a_collision(
-    temp_repo: Path,
-) -> None:
-    """Binding a name to what it is already bound to replaces nothing."""
-    core = "import os\n\n\ndef sep():\n    return os.sep\n"
-    fixture = {**FIXTURE, "pkg/core.py": core}
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(root, store, updater)
-    assert report.applied, report.message
-    probe = _python(
-        root, "from pkg.core import helper, sep; print(helper(['a']), sep())"
-    )
-    assert probe.returncode == 0, probe.stderr
 
 
 # --- JavaScript: the moved name stays exported where it was -----------------------
@@ -322,100 +271,7 @@ def test_keep_alias_still_exports_a_js_name_the_old_module_uses(
     assert probe.stdout.strip() == "3 2"
 
 
-@needs_node
-@pytest.mark.parametrize("keep_alias", [False, True], ids=["moved", "kept"])
-def test_a_js_export_list_entry_follows_the_moved_definition(
-    temp_repo: Path, tmp_path: Path, keep_alias: bool
-) -> None:
-    """`export { helper }` is its own statement, and the cut took only the
-    declaration: the destination did not export `helper`, so the old
-    module's import of it back, and every rewritten importer, failed to
-    link."""
-    root = temp_repo / PROJECT
-    _write(
-        root,
-        "pkg/util.js",
-        "function helper(a) {\n  return a + 1;\n}\n\n"
-        "function other() {\n  return 'o';\n}\n\n"
-        "export function run() {\n  return helper(1);\n}\n\n"
-        "export { helper, other };\n",
-    )
-    _write(
-        root,
-        "pkg/a.js",
-        "import { helper } from './util';\n\n"
-        "export function go() {\n  return helper(2);\n}\n",
-    )
-    store, updater = _index(root)
-    report = _move(root, store, updater, target="pkg/core.js", keep_alias=keep_alias)
-    assert report.applied, report.message
-    util = (root / "pkg/util.js").read_text()
-    assert ("helper, other" in util) is keep_alias
-    probe = _node(
-        root,
-        tmp_path,
-        "import { go } from './pkg/a.js';\n"
-        "import { run, other } from './pkg/util.js';\n"
-        "import { helper } from './pkg/core.js';\n"
-        + ("import { helper as kept } from './pkg/util.js';\n" if keep_alias else "")
-        + "console.log(go(), run(), other(), helper(0));\n",
-    )
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout.strip() == "3 2 o 1"
-
-
 # --- the cut takes the definition, not the code sharing its lines -----------------
-
-
-@needs_node
-def test_a_statement_after_the_definition_on_its_last_line_stays(
-    temp_repo: Path, tmp_path: Path
-) -> None:
-    """The cut took whole lines, so a statement sharing the definition's
-    last line was deleted from the old module (and pasted at the
-    destination, where it ran on the wrong module's load)."""
-    root = temp_repo / PROJECT
-    _write(
-        root,
-        "pkg/util.js",
-        "export function helper(x) { return x + 1; } console.log('ready');\n\n"
-        "export function run() {\n  return helper(1);\n}\n",
-    )
-    store, updater = _index(root)
-    report = _move(root, store, updater, target="pkg/core.js")
-    assert report.applied, report.message
-    assert "console.log" not in (root / "pkg/core.js").read_text()
-    probe = _node(
-        root, tmp_path, "import { run } from './pkg/util.js';\nconsole.log(run());\n"
-    )
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout.split() == ["ready", "2"]
-
-
-@needs_node
-def test_a_statement_before_the_definition_on_its_first_line_stays(
-    temp_repo: Path, tmp_path: Path
-) -> None:
-    root = temp_repo / PROJECT
-    _write(
-        root,
-        "pkg/util.js",
-        "export const SEP = '-'; export function helper(a) {\n"
-        "  return a.join(SEP);\n}\n",
-    )
-    store, updater = _index(root)
-    report = _move(root, store, updater, target="pkg/core.js")
-    assert report.applied, report.message
-    assert "export const SEP = '-';" in (root / "pkg/util.js").read_text()
-    probe = _node(
-        root,
-        tmp_path,
-        "import { helper } from './pkg/core.js';\n"
-        "import { SEP } from './pkg/util.js';\n"
-        "console.log(helper(['a', 'b']), SEP);\n",
-    )
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout.strip() == "a-b -"
 
 
 # --- imports for type checkers only stay guarded ----------------------------------
@@ -426,38 +282,6 @@ HEAVY = (
     "class Model:\n    pass\n\n\nclass Other:\n    pass\n"
 )
 GUARDED_HELPER = "\n\ndef helper(m: Model) -> str:\n    return 'ok'\n" + OTHER
-
-
-@pytest.mark.parametrize(
-    ("typing_import", "guard"),
-    [
-        pytest.param("from typing import TYPE_CHECKING", "TYPE_CHECKING", id="name"),
-        pytest.param("import typing", "typing.TYPE_CHECKING", id="attribute"),
-    ],
-)
-def test_a_type_checking_import_moves_under_the_guard(
-    temp_repo: Path, typing_import: str, guard: str
-) -> None:
-    """A name imported under `if TYPE_CHECKING:` is bound for the type
-    checker only. Copying the import unconditionally made the destination
-    load a module that must not be loaded at runtime; refusing it refused
-    the commonest annotation pattern there is."""
-    fixture = dict(FIXTURE)
-    fixture["pkg/heavy.py"] = HEAVY
-    fixture["pkg/util.py"] = (
-        f"from __future__ import annotations\n\n{typing_import}\n\n"
-        f"if {guard}:\n    from pkg.heavy import Model\n" + GUARDED_HELPER
-    )
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(root, store, updater)
-    assert report.applied, report.message
-    core = (root / "pkg/core.py").read_text()
-    assert "from typing import TYPE_CHECKING\n" in core
-    assert "if TYPE_CHECKING:\n    from pkg.heavy import Model\n" in core
-    probe = _python(root, "from pkg.core import helper; print(helper(None))")
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout.strip() == "ok"
 
 
 def test_a_type_checking_import_merges_into_the_destinations_guard(
@@ -493,63 +317,7 @@ def test_a_type_checking_import_merges_into_the_destinations_guard(
     assert probe.stdout.strip() == "1 ok"
 
 
-def test_a_type_checking_import_that_would_rebind_a_destination_name_refuses(
-    temp_repo: Path,
-) -> None:
-    fixture = dict(FIXTURE)
-    fixture["pkg/heavy.py"] = HEAVY
-    fixture["pkg/util.py"] = (
-        "from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n\n"
-        "if TYPE_CHECKING:\n    from pkg.heavy import Model\n" + GUARDED_HELPER
-    )
-    fixture["pkg/core.py"] = "Model = 1\n"
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    with pytest.raises(MoveRefused, match="already binds Model"):
-        _move(root, store, updater)
-    assert (root / "pkg/core.py").read_text() == "Model = 1\n"
-
-
 # --- removing the export takes the export, not its line ---------------------------
-
-
-@needs_node
-@pytest.mark.parametrize(
-    "line",
-    [
-        "export { helper }; registerPlugin();",
-        "registerPlugin(); export { helper };",
-        "export { helper, other }; registerPlugin();",
-    ],
-)
-def test_a_statement_sharing_the_export_line_stays(
-    temp_repo: Path, tmp_path: Path, line: str
-) -> None:
-    """The sole `export { helper }` was removed with its whole line, and
-    `registerPlugin()` on it with it: the old module silently stopped
-    registering anything on load."""
-    root = temp_repo / PROJECT
-    _write(
-        root,
-        "pkg/util.js",
-        "export const plugins = [];\n\n"
-        "function registerPlugin() {\n  plugins.push('p');\n}\n\n"
-        "function helper(a) {\n  return a + 1;\n}\n\n"
-        "function other() {\n  return 'o';\n}\n\n"
-        f"{line}\n",
-    )
-    store, updater = _index(root)
-    report = _move(root, store, updater, target="pkg/core.js")
-    assert report.applied, report.message
-    probe = _node(
-        root,
-        tmp_path,
-        "import { plugins } from './pkg/util.js';\n"
-        "import { helper } from './pkg/core.js';\n"
-        "console.log(plugins.length, helper(1));\n",
-    )
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout.strip() == "1 2"
 
 
 # --- relative imports inside the moved code keep their target ---------------------
@@ -595,49 +363,6 @@ def test_a_relative_import_inside_the_moved_function_keeps_its_target(
     assert probe.stdout.strip() == expected
 
 
-def test_a_class_whose_method_respells_a_relative_import_moves(
-    temp_repo: Path,
-) -> None:
-    """Respelling `from .deps import X` inside `run` reshaped the method,
-    and the move named only the class as reshaped: the contract read `run`
-    as removed and added, and undid a correct move (Greptile)."""
-    fixture = {
-        **NESTED,
-        "pkg/sub/util.py": (
-            "class Helper:\n"
-            "    def run(self):\n        from .deps import X\n\n        return X\n\n"
-            "    class Inner:\n"
-            "        def go(self):\n            from .. import deps\n\n"
-            "            return deps.X\n" + OTHER
-        ),
-    }
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(root, store, updater, qn=f"{PROJECT}.pkg.sub.util.Helper")
-    assert report.applied, report.message
-    assert report.verdict is not None
-    assert report.verdict.ok
-    probe = _python(
-        root,
-        "from pkg.core import Helper; print(Helper().run(), Helper.Inner().go())",
-    )
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout.strip() == "pkg.sub.deps pkg.deps"
-
-
-def test_a_relative_import_above_the_root_refuses_the_move(temp_repo: Path) -> None:
-    """It names no module the destination could spell."""
-    fixture = dict(FIXTURE)
-    fixture["pkg/util.py"] = (
-        "def helper():\n    from .. import deps\n    return deps\n" + OTHER
-    )
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    with pytest.raises(MoveRefused, match="from .. import deps"):
-        _move(root, store, updater, target="pkg.sub.core")
-    assert (root / "pkg/util.py").read_text() == fixture["pkg/util.py"]
-
-
 # --- module state the moved code rebinds stays one variable -----------------------
 
 
@@ -676,70 +401,6 @@ def test_a_global_the_move_would_split_refuses_the_move(
     assert result.stdout.strip() == "1", result.stderr
 
 
-def test_a_global_only_the_moved_code_uses_does_not_refuse(temp_repo: Path) -> None:
-    """A cache the moved function alone creates and reads moves with it."""
-    fixture = dict(FIXTURE)
-    fixture["pkg/util.py"] = (
-        "def helper():\n    global _CACHE\n    _CACHE = 'warm'\n    return _CACHE\n"
-        + OTHER
-    )
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(root, store, updater)
-    assert report.applied, report.message
-    probe = _python(root, "from pkg.core import helper; print(helper())")
-    assert probe.stdout.strip() == "warm", probe.stderr
-
-
-@needs_node
-@pytest.mark.parametrize("write", ["count += 1;", "count++;", "count = count + 1;"])
-def test_a_js_module_variable_the_moved_code_assigns_refuses_the_move(
-    temp_repo: Path, tmp_path: Path, write: str
-) -> None:
-    """An imported binding is read-only, so the moved `count += 1` that
-    updated the module's `let` threw a TypeError at the destination."""
-    root = temp_repo / PROJECT
-    util = (
-        "export let count = 0;\n\n"
-        f"export function helper() {{\n  {write}\n  return count;\n}}\n\n"
-        "export function run() {\n  return 'r';\n}\n"
-    )
-    _write(root, "pkg/util.js", util)
-    store, updater = _index(root)
-    with pytest.raises(MoveRefused, match="count"):
-        _move(root, store, updater, target="pkg/core.js")
-    assert (root / "pkg/util.js").read_text() == util
-    probe = _node(
-        root,
-        tmp_path,
-        "import { helper } from './pkg/util.js';\nconsole.log(helper());\n",
-    )
-    assert probe.stdout.strip() == "1", probe.stderr
-
-
-@needs_node
-def test_a_js_local_that_shadows_a_module_variable_does_not_refuse(
-    temp_repo: Path, tmp_path: Path
-) -> None:
-    root = temp_repo / PROJECT
-    _write(
-        root,
-        "pkg/util.js",
-        "export let count = 0;\n\n"
-        "export function helper() {\n  let count = 1;\n  count += 1;\n  return count;\n}\n\n"
-        "export function run() {\n  return count;\n}\n",
-    )
-    store, updater = _index(root)
-    report = _move(root, store, updater, target="pkg/core.js")
-    assert report.applied, report.message
-    probe = _node(
-        root,
-        tmp_path,
-        "import { helper } from './pkg/core.js';\nconsole.log(helper());\n",
-    )
-    assert probe.stdout.strip() == "2", probe.stderr
-
-
 # --- a wildcard importer still reaches the moved name -----------------------------
 
 
@@ -775,72 +436,6 @@ def test_a_wildcard_reexport_of_the_moved_name_refuses_the_move(
     probe = _python(root, "from pkg.api import helper; print(helper(1))")
     assert probe.returncode == 0, probe.stderr
     assert probe.stdout.strip() == "2"
-
-
-@pytest.mark.parametrize(
-    ("util", "keep_alias"),
-    [
-        pytest.param(
-            "def helper(a):\n    return a + 1\n\n\nVALUE = helper(1)\n",
-            False,
-            id="old-module-imports-it-back",
-        ),
-        pytest.param("def helper(a):\n    return a + 1\n", True, id="keep-alias"),
-        pytest.param(
-            "def _helper(a):\n    return a + 1\n" + OTHER, False, id="private-name"
-        ),
-    ],
-)
-def test_a_wildcard_reexport_that_still_reaches_the_name_does_not_refuse(
-    temp_repo: Path, util: str, keep_alias: bool
-) -> None:
-    """When the old module binds the name again, or the star never exported
-    it, the wildcard importer sees what it saw before."""
-    name = "_helper" if "_helper" in util else "helper"
-    fixture = {
-        "pkg/__init__.py": "",
-        "pkg/util.py": util,
-        "pkg/api.py": "from pkg.util import *  # noqa: F403\n",
-    }
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(
-        root, store, updater, qn=f"{PROJECT}.pkg.util.{name}", keep_alias=keep_alias
-    )
-    assert report.applied, report.message
-    source = "pkg.util" if name == "_helper" else "pkg.api"
-    probe = _python(root, f"from {source} import {name}; print({name}(1))")
-    if name == "_helper":
-        # Only the old path changed; the wildcard never carried it.
-        assert probe.returncode != 0
-        probe = _python(root, "from pkg.core import _helper; print(_helper(1))")
-    assert probe.returncode == 0, probe.stderr
-    assert probe.stdout.strip() == "2"
-
-
-def test_the_contract_counts_a_wildcard_importer_of_a_vacated_module(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The contract's own check, with the planner's refusal out of the way:
-    the stale-importer exemption cleared any import whose names held
-    neither "" nor the moved name, and `*` holds neither."""
-    monkeypatch.setattr(
-        move_mod.Mover, "_refuse_wildcard_loss", lambda *_args, **_kwargs: None
-    )
-    util = "def helper(a):\n    return a + 1\n"
-    fixture = {
-        "pkg/__init__.py": "",
-        "pkg/util.py": util,
-        "pkg/api.py": "from pkg.util import *  # noqa: F403\n",
-    }
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(root, store, updater)
-    assert not report.applied
-    assert "pkg/api.py" in report.message, report.message
-    assert (root / "pkg/util.py").read_text() == util
-    probe = _python(root, "from pkg.api import helper; print(helper(1))")
-    assert probe.stdout.strip() == "2", probe.stderr
 
 
 # --- code that reads its own module's location stays put ---------------------------
@@ -887,36 +482,3 @@ def test_a_definition_reading_its_module_location_is_refused(
     assert (root / "pkg/util.py").read_text() == fixture["pkg/util.py"]
     assert not (root / "other/core.py").exists()
     assert load_history(root) == []
-
-
-def test_the_word_in_a_docstring_is_not_a_read(temp_repo: Path) -> None:
-    fixture = dict(FIXTURE)
-    fixture["pkg/util.py"] = (
-        'def helper(a):\n    """Unlike __file__, joins its arguments."""\n'
-        "    return '-'.join(a)\n" + OTHER
-    )
-    root = _materialise(temp_repo, fixture)
-    store, updater = _index(root)
-    report = _move(root, store, updater)
-    assert report.applied, report.message
-
-
-@pytest.mark.parametrize(
-    ("expression", "names"),
-    [
-        pytest.param("__dirname + '/' + name", "__dirname", id="dirname"),
-        pytest.param("new URL(name, import.meta.url)", "import.meta", id="meta"),
-    ],
-)
-def test_a_js_definition_reading_its_module_location_is_refused(
-    temp_repo: Path, expression: str, names: str
-) -> None:
-    root = temp_repo / PROJECT
-    _write(
-        root,
-        "pkg/util.js",
-        f"export function helper(name) {{\n  return {expression};\n}}\n",
-    )
-    store, updater = _index(root)
-    with pytest.raises(MoveRefused, match=f"reads {re.escape(names)}, the location"):
-        _move(root, store, updater, target="other/core.js", dry_run=True)

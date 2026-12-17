@@ -256,7 +256,7 @@ cgr dead-code [OPTIONS]
 | `--include-tests` / `--no-include-tests` | Treat test code as reachable so exercised production code is not reported. [default: include-tests] |
 | `--classes` / `--no-classes` | Also report unreachable classes. This can include false positives for types used only by annotations or dynamic lookups. [default: no-classes] |
 | `--format` | Report format: table or json. [default: table] |
-| `--output`, `-o` | Write the report to this file instead of stdout. |
+| `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any candidate is found. Useful in CI. |
 | `--min-resolution` | Ignore call edges below this confidence when deciding liveness: heuristic &lt; overload &lt; exact &lt; trace_confirmed (dynamic counts as confirmed). |
 | `--endpoint-roots` / `--no-endpoint-roots` | Treat a decorator-routed handler (FastAPI, Flask) as reachable by its route decorator alone (default). With --no-endpoint-roots, such a handler is live only if some indexed call site resolves to its endpoint (RESOLVES_TO into it, or a direct READS_FROM/WRITES_TO for RPC and dispatch resources), so an endpoint nobody calls is reported. A handler registered by a call (Go HandleFunc, Express app.get) stays live through that call. Endpoints are recorded only by the io capture group: index the project with --capture io first, or the command refuses. [default: endpoint-roots] |
@@ -285,7 +285,7 @@ cgr duplicates [OPTIONS]
 | `--exact-only` | Report only identical-fingerprint clone groups; skip similarity scoring. |
 | `--exclude` | Exclude symbols whose file path matches GLOB. The glob must cover the whole repo-relative path ('\*' spans directories) and be quoted ('tests/\*' for a root-level tests directory, '\*/tests/\*' for nested ones) so the shell cannot expand it first. Repeatable. |
 | `--format` | Report format: table or json. [default: table] |
-| `--output`, `-o` | Write the report to this file instead of stdout. |
+| `--output`, `-o` | Write the report to this file instead of stdout, creating its directory if missing. |
 | `--fail-on-found` | Exit with status 1 when any duplicate is found. Useful in CI. |
 | `--open` | Open group N's first two members side by side in your editor (CGR_EDITOR picks the editor; CGR_DIFF_COMMAND overrides the command). [x>=1] |
 <!-- /SECTION:cli_options_duplicates -->
