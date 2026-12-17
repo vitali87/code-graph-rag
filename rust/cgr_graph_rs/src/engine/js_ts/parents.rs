@@ -5,8 +5,9 @@
 //! `extract_implemented_interfaces_with_sites` in `parent_extraction.py`):
 //!
 //! - a class's `extends`: JavaScript's one expression, or TypeScript's
-//!   `extends_clause`, whose first name only counts; a mixin call
-//!   (`extends A(B(C))`) gives the names among its arguments, depth first;
+//!   `extends_clause`, whose first name or mixin call only counts; a mixin
+//!   call (`extends A(B(C))`) gives the names among its arguments, depth
+//!   first;
 //! - an interface's `extends`, each named type;
 //! - a class's, an abstract class's or an enum's `implements`, each named
 //!   type.
@@ -114,12 +115,7 @@ fn heritage_parents(heritage: Node<'_>, source: &[u8], out: &mut Vec<ParentRef>)
     let parts = children(heritage);
     for (at, child) in parts.iter().enumerate() {
         if child.kind() == sx::EXTENDS_CLAUSE {
-            if let Some(first) = children(*child)
-                .into_iter()
-                .find(|part| PARENT_REFS.contains(&part.kind()) && !text(*part, source).is_empty())
-            {
-                reference(first, source, out);
-            }
+            extends_clause_parents(*child, source, out);
             break;
         }
         if at == 0 || parts[at - 1].kind() != sx::EXTENDS {
@@ -129,6 +125,22 @@ fn heritage_parents(heritage: Node<'_>, source: &[u8], out: &mut Vec<ParentRef>)
             reference(*child, source, out);
         } else if child.kind() == sx::CALL_EXPRESSION {
             mixin_parents(*child, source, out);
+        }
+    }
+}
+
+/// `_extract_from_extends_clause_with_sites`: the first name, or the
+/// names among the first mixin call's arguments, as JavaScript reads its
+/// one expression.
+fn extends_clause_parents(clause: Node<'_>, source: &[u8], out: &mut Vec<ParentRef>) {
+    for part in children(clause) {
+        if part.kind() == sx::CALL_EXPRESSION {
+            mixin_parents(part, source, out);
+            return;
+        }
+        if PARENT_REFS.contains(&part.kind()) && !text(part, source).is_empty() {
+            reference(part, source, out);
+            return;
         }
     }
 }
