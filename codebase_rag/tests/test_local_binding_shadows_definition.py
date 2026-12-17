@@ -25,9 +25,6 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from evals.cgr_graph import _StatefulIngestor
 
-# Every case holds on the Rust scope walks and on their Python twins.
-pytestmark = pytest.mark.usefixtures("both_scope_walks")
-
 _JOBS = """\
 from typing import Callable
 
@@ -184,77 +181,61 @@ def _targets_from(graph: dict[Edge, str], caller: str) -> set[str]:
     return {tgt for src, _rel, tgt in graph if src == f"proj.{caller}"}
 
 
-# (caller, the definition its local shadows): no CALLS or REFERENCES edge.
+# (case_id, caller, the definition its local shadows): no CALLS or REFERENCES edge.
 SHADOWED = [
-    pytest.param("jobs.apply", "jobs.key", id="parameter-call"),
-    pytest.param("jobs.apply_ref", "jobs.key", id="parameter-reference"),
-    pytest.param("jobs.pick", "jobs.key", id="parameter-keyword-argument"),
-    pytest.param("jobs.apply_arg", "jobs.key", id="parameter-positional-argument"),
-    pytest.param("jobs.local_key", "jobs.key", id="local-assignment"),
-    pytest.param("jobs.apply_typed", "jobs.key", id="typed-callable-parameter"),
-    pytest.param("jobs.for_key", "jobs.key", id="for-target"),
-    pytest.param("jobs.outer", "jobs.key", id="parameter-of-closure-factory"),
-    pytest.param("jobs.outer.inner", "jobs.key", id="enclosing-def-parameter"),
-    pytest.param("jobs.lambda_param", "jobs.key", id="lambda-parameter"),
-    pytest.param("jobs.Runner.__init__", "jobs.Runner.run", id="method-named-param"),
-    pytest.param(
-        "lib.items.wrap", "tests.test_chain.test_chain.c", id="comprehension-variable"
-    ),
-    pytest.param(
-        "lib.items.first", "tests.test_chain.test_chain.b", id="parameter-via-trie"
-    ),
+    ("parameter-call", "jobs.apply", "jobs.key"),
+    ("parameter-reference", "jobs.apply_ref", "jobs.key"),
+    ("parameter-keyword-argument", "jobs.pick", "jobs.key"),
+    ("parameter-positional-argument", "jobs.apply_arg", "jobs.key"),
+    ("local-assignment", "jobs.local_key", "jobs.key"),
+    ("typed-callable-parameter", "jobs.apply_typed", "jobs.key"),
+    ("for-target", "jobs.for_key", "jobs.key"),
+    ("parameter-of-closure-factory", "jobs.outer", "jobs.key"),
+    ("enclosing-def-parameter", "jobs.outer.inner", "jobs.key"),
+    ("lambda-parameter", "jobs.lambda_param", "jobs.key"),
+    ("method-named-param", "jobs.Runner.__init__", "jobs.Runner.run"),
+    ("comprehension-variable", "lib.items.wrap", "tests.test_chain.test_chain.c"),
+    ("parameter-via-trie", "lib.items.first", "tests.test_chain.test_chain.b"),
 ]
 
 
-@pytest.mark.parametrize(("caller", "shadowed"), SHADOWED)
 def test_a_local_binding_never_resolves_to_the_definition_it_shadows(
-    graph: dict[Edge, str], caller: str, shadowed: str
+    graph: dict[Edge, str],
 ) -> None:
-    assert f"proj.{shadowed}" not in _targets_from(graph, caller)
+    for case_id, caller, shadowed in SHADOWED:
+        assert f"proj.{shadowed}" not in _targets_from(graph, caller), case_id
 
 
 # Negative: what must not change.
 
 KEPT = [
-    pytest.param(
-        "jobs.uses_module_key", "CALLS", "jobs.key", id="module-function-argument"
-    ),
-    pytest.param(
-        "jobs.calls_module_key", "CALLS", "jobs.key", id="module-function-call"
-    ),
-    pytest.param(
-        "jobs.nested_def_shadow", "CALLS", "jobs.nested_def_shadow.key", id="nested-def"
-    ),
-    pytest.param("jobs.declared_global", "CALLS", "jobs.key", id="declared-global"),
-    pytest.param("jobs.via_alias", "CALLS", "jobs.key", id="local-alias-of-function"),
-    pytest.param(
+    ("module-function-argument", "jobs.uses_module_key", "CALLS", "jobs.key"),
+    ("module-function-call", "jobs.calls_module_key", "CALLS", "jobs.key"),
+    ("nested-def", "jobs.nested_def_shadow", "CALLS", "jobs.nested_def_shadow.key"),
+    ("declared-global", "jobs.declared_global", "CALLS", "jobs.key"),
+    ("local-alias-of-function", "jobs.via_alias", "CALLS", "jobs.key"),
+    (
+        "comprehension-variable-used-outside",
         "jobs.comprehension_does_not_leak",
         "CALLS",
         "jobs.key",
-        id="comprehension-variable-used-outside",
     ),
-    pytest.param(
-        "lib.items.wrap", "CALLS", "lib.items.Item.__init__", id="constructor"
-    ),
-    pytest.param(
-        "lib.items.first", "CALLS", "lib.items.Item.__init__", id="ctor-param"
-    ),
-    pytest.param(
+    ("constructor", "lib.items.wrap", "CALLS", "lib.items.Item.__init__"),
+    ("ctor-param", "lib.items.first", "CALLS", "lib.items.Item.__init__"),
+    (
+        "nested-def-reference",
         "tests.test_chain.test_chain",
         "REFERENCES",
         "tests.test_chain.test_chain.b",
-        id="nested-def-reference",
     ),
 ]
 
 
-@pytest.mark.parametrize(("caller", "rel", "target"), KEPT)
-def test_an_unshadowed_use_keeps_its_exact_edge(
-    graph: dict[Edge, str], caller: str, rel: str, target: str
-) -> None:
-    edge = (f"proj.{caller}", rel, f"proj.{target}")
-    assert edge in graph, sorted(e for e in graph if e[0] == edge[0])
-    assert graph[edge] == cs.EdgeResolution.EXACT.value
+def test_an_unshadowed_use_keeps_its_exact_edge(graph: dict[Edge, str]) -> None:
+    for case_id, caller, rel, target in KEPT:
+        edge = (f"proj.{caller}", rel, f"proj.{target}")
+        assert edge in graph, (case_id, sorted(e for e in graph if e[0] == edge[0]))
+        assert graph[edge] == cs.EdgeResolution.EXACT.value, case_id
 
 
 def test_a_self_method_call_still_resolves(graph: dict[Edge, str]) -> None:

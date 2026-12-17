@@ -42,81 +42,62 @@ def _handler(clause: str) -> str:
     return f"try:\n    run()\n{clause}\n    pass\n"
 
 
-def test_a_specific_handler_around_a_broad_one_is_not_broad(tmp_path: Path) -> None:
-    assert _hits(tmp_path, "broad_except", NESTED) == [7]
+def test_broad_except_nested_and_non_broad_handlers(tmp_path: Path) -> None:
+    d0 = tmp_path / "nested"
+    d0.mkdir()
+    assert _hits(d0, "broad_except", NESTED) == [7]
 
-
-@pytest.mark.parametrize(
-    "clause",
-    [
+    non_broad = (
         "except ExceptionGroup:",
         "except ExceptionalCaseError as err:",
         "except ValueError:  # never use except Exception here",
-    ],
-)
-def test_a_name_that_starts_with_exception_is_not_broad(
-    tmp_path: Path, clause: str
-) -> None:
-    assert _hits(tmp_path, "broad_except", _handler(clause)) == []
+    )
+    for idx, clause in enumerate(non_broad):
+        d = tmp_path / f"non_broad_{idx}"
+        d.mkdir()
+        assert _hits(d, "broad_except", _handler(clause)) == [], clause
 
 
-@pytest.mark.parametrize(
-    "clause",
-    ["except (ValueError, Exception):", "except (ValueError, Exception) as e:"],
-)
-def test_exception_in_a_tuple_is_broad(tmp_path: Path, clause: str) -> None:
-    assert _hits(tmp_path, "broad_except", _handler(clause)) == [3]
+def test_broad_and_bare_except_positive_cases(tmp_path: Path) -> None:
+    broad_clauses = (
+        "except (ValueError, Exception):",
+        "except (ValueError, Exception) as e:",
+        "except Exception:",
+        "except Exception as e:",
+    )
+    for idx, clause in enumerate(broad_clauses):
+        d = tmp_path / f"broad_{idx}"
+        d.mkdir()
+        assert _hits(d, "broad_except", _handler(clause)) == [3], clause
+
+    d_bare = tmp_path / "bare"
+    d_bare.mkdir()
+    bare_src = _handler("except:")
+    assert _hits(d_bare, "bare_except", bare_src) == [3]
+    assert _hits(d_bare, "broad_except", bare_src) == []
 
 
-@pytest.mark.parametrize(
-    ("rule", "param"),
-    [
+def test_mutable_default_smells_typed_and_untyped(tmp_path: Path) -> None:
+    cases = (
         ("mutable_default_list", "items: list = []"),
         ("mutable_default_list", "items: list[int] = [1]"),
         ("mutable_default_dict", "opts: dict = {}"),
         ("mutable_default_dict", "opts: dict[str, int] = {'a': 1}"),
-    ],
-)
-def test_a_typed_mutable_default_is_a_smell(
-    tmp_path: Path, rule: str, param: str
-) -> None:
-    assert _hits(tmp_path, rule, f"def f({param}):\n    return 1\n") == [1]
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize("clause", ["except Exception:", "except Exception as e:"])
-def test_except_exception_is_still_broad(tmp_path: Path, clause: str) -> None:
-    assert _hits(tmp_path, "broad_except", _handler(clause)) == [3]
-
-
-def test_a_bare_except_is_still_bare_and_not_broad(tmp_path: Path) -> None:
-    src = _handler("except:")
-
-    assert _hits(tmp_path, "bare_except", src) == [3]
-    assert _hits(tmp_path, "broad_except", src) == []
-
-
-@pytest.mark.parametrize(
-    ("rule", "param"),
-    [
         ("mutable_default_list", "items=[]"),
         ("mutable_default_dict", "opts={}"),
-    ],
-)
-def test_an_untyped_mutable_default_is_still_a_smell(
-    tmp_path: Path, rule: str, param: str
-) -> None:
-    assert _hits(tmp_path, rule, f"def f({param}):\n    return 1\n") == [1]
+    )
+    for idx, (rule, param) in enumerate(cases):
+        d = tmp_path / f"mut_{idx}"
+        d.mkdir()
+        assert _hits(d, rule, f"def f({param}):\n    return 1\n") == [1], param
 
 
-@pytest.mark.parametrize(
-    "param",
-    ["items: list | None = None", "names: tuple = ()", "label: str = '[]'"],
-)
-def test_an_immutable_typed_default_is_no_smell(tmp_path: Path, param: str) -> None:
-    src = f"def f({param}):\n    return 1\n"
-
-    assert _hits(tmp_path, "mutable_default_list", src) == []
-    assert _hits(tmp_path, "mutable_default_dict", src) == []
+def test_an_immutable_typed_default_is_no_smell(tmp_path: Path) -> None:
+    for idx, param in enumerate(
+        ("items: list | None = None", "names: tuple = ()", "label: str = '[]'")
+    ):
+        d = tmp_path / f"imm_{idx}"
+        d.mkdir()
+        src = f"def f({param}):\n    return 1\n"
+        assert _hits(d, "mutable_default_list", src) == [], param
+        assert _hits(d, "mutable_default_dict", src) == [], param

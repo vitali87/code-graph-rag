@@ -58,61 +58,31 @@ def _node_keys(mock_ingestor: MagicMock) -> set[tuple[str, str]]:
     }
 
 
-def test_java_lang_exception_base_emits_external_edge_and_node(
+def test_java_lang_and_unknown_bare_bases_emit_external_edges(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
     (temp_repo / "CustomException.java").write_text(EXCEPTIONS_JAVA)
-    run_updater(temp_repo, mock_ingestor, skip_if_missing="java")
-
-    project = temp_repo.name
-    inherits = _pairs(mock_ingestor, cs.RelationshipType.INHERITS)
-    expected = (
-        f"{project}.CustomException.CustomException",
-        cs.NodeLabel.EXTERNAL_MODULE.value,
-        f"{cs.JAVA_LANG_PREFIX}Exception",
-    )
-    assert expected in inherits, inherits
-    assert (
-        cs.NodeLabel.EXTERNAL_MODULE.value,
-        f"{cs.JAVA_LANG_PREFIX}Exception",
-    ) in _node_keys(mock_ingestor)
-
-
-def test_java_lang_interfaces_emit_external_implements(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
     (temp_repo / "Task.java").write_text(TASK_JAVA)
-    run_updater(temp_repo, mock_ingestor, skip_if_missing="java")
-
-    project = temp_repo.name
-    implements = _pairs(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    child = f"{project}.Task.Task"
-    for iface in ("Runnable", "Comparable"):
-        expected = (
-            child,
-            cs.NodeLabel.EXTERNAL_MODULE.value,
-            f"{cs.JAVA_LANG_PREFIX}{iface}",
-        )
-        assert expected in implements, implements
-
-
-def test_unknown_bare_base_externalizes_under_written_name(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A bare base NOT in the java.lang table is still a syntactic
-    # inheritance fact, and a name resolving to no indexed class is by
-    # construction defined outside the indexed tree (a generated Iface, a
-    # dependency class). The thrift oracle re-measure showed dropping
-    # these loses real recall, so the WRITTEN name externalizes; the
-    # java.lang table now only refines the qn for known java.lang types.
     (temp_repo / "FancyWidget.java").write_text(UNKNOWN_BASE_JAVA)
     run_updater(temp_repo, mock_ingestor, skip_if_missing="java")
 
     project = temp_repo.name
     inherits = _pairs(mock_ingestor, cs.RelationshipType.INHERITS)
-    expected = (
-        f"{project}.FancyWidget.FancyWidget",
-        cs.NodeLabel.EXTERNAL_MODULE.value,
-        "Widget",
-    )
-    assert expected in inherits, inherits
+    implements = _pairs(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
+    ext = cs.NodeLabel.EXTERNAL_MODULE.value
+
+    assert (
+        f"{project}.CustomException.CustomException",
+        ext,
+        f"{cs.JAVA_LANG_PREFIX}Exception",
+    ) in inherits, inherits
+    assert (ext, f"{cs.JAVA_LANG_PREFIX}Exception") in _node_keys(mock_ingestor)
+
+    for iface in ("Runnable", "Comparable"):
+        assert (
+            f"{project}.Task.Task",
+            ext,
+            f"{cs.JAVA_LANG_PREFIX}{iface}",
+        ) in implements, implements
+
+    assert (f"{project}.FancyWidget.FancyWidget", ext, "Widget") in inherits, inherits
