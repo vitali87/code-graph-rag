@@ -549,7 +549,7 @@ def _import_binding_path(statement: Node, name: str) -> str | None:
     return None
 
 
-def _reimported(qn: str | None, paths: Iterable[str]) -> bool:
+def _reimported(name: str, qn: str | None, paths: Iterable[str]) -> bool:
     """Whether the import map's `qn` for a name is what one of `paths` binds
     it to: then a body-level import of the name is a re-import the map
     resolves, not a shadow. The map keeps a module-level entry over a body
@@ -558,9 +558,14 @@ def _reimported(qn: str | None, paths: Iterable[str]) -> bool:
     something the project does not hold (CodeRabbit)."""
     if not qn:
         return False
-    return any(
-        path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)) for path in paths
-    )
+    for path in paths:
+        if path and (qn == path or qn.endswith(cs.SEPARATOR_DOT + path)):
+            return True
+        # `import pkg.child` records the child in the map but binds only
+        # `pkg`. An alias of a different module must still shadow it.
+        if path == name and name in qn.split(cs.SEPARATOR_DOT)[:-1]:
+            return True
+    return False
 
 
 def _guarded_try_body(binder: Node) -> Node | None:
@@ -813,7 +818,7 @@ def _locally_bound_names(caller: Node, import_map: dict[str, str]) -> frozenset[
                 name
                 for name, paths in facts.conditional
                 if name not in facts.declared
-                and not _reimported(import_map.get(name), paths)
+                and not _reimported(name, import_map.get(name), paths)
             )
         scope = scope.parent
     return frozenset(names)
