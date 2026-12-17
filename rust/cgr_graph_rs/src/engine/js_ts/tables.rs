@@ -8,9 +8,9 @@
 //! each `export` statement in the order the imports query captures it, a
 //! `* as ns` re-export first (`_record_js_namespace_reexport`), then what
 //! the statement publishes (`_record_js_export_bindings`): a default
-//! export's local name, each specifier (a re-exported one by what the
-//! import map has just bound its name to), and each name the statement
-//! declares; then, for a CommonJS module, what `module.exports` publishes
+//! export's local name, each specifier (a re-exported one by its source's
+//! name for it, none when the source names no module), and each name the
+//! statement declares; then, for a CommonJS module, what `module.exports` publishes
 //! (`_record_commonjs_export_bindings`, read by `commonjs`). A later entry
 //! of a name replaces an earlier one, as Python's dict does. The statements
 //! are read on the pool (`export_statements`); the table is built once the
@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use tree_sitter::Node;
 
 use super::extract::kind_in;
-use super::imports::{self, Request, Step, Target};
+use super::imports::{Request, Target};
 use super::syntax as sx;
 use crate::engine::go::extract::{children, named_children, text};
 
@@ -321,36 +321,11 @@ pub struct Published {
     pub imported: bool,
 }
 
-/// The import pass's map as it stood once the steps before `start` were
-/// taken: what an unresolved re-export's names were bound to then.
-fn mapping_before<'r>(
-    module_qn: &str,
-    steps: &[Step],
-    start: (usize, usize),
-    resolve: &impl Fn(&Request) -> &'r Target,
-) -> Vec<(String, String)> {
-    let taken = steps
-        .iter()
-        .take_while(|step| {
-            let site = match step {
-                Step::Import { site, .. }
-                | Step::Require { site, .. }
-                | Step::Reexport { site, .. } => site,
-                _ => return false,
-            };
-            (site.0, site.1) <= start
-        })
-        .count();
-    imports::build(module_qn, &steps[..taken], resolve).mapping
-}
-
-/// The module's export table from its export statements, its imports
-/// pass's steps, each request's target given by `resolve`, what it
-/// publishes as a CommonJS module, and its final import map, which a
-/// published import is read through.
+/// The module's export table from its export statements, each request's
+/// target given by `resolve`, what it publishes as a CommonJS module, and
+/// its final import map, which a published import is read through.
 pub fn export_table<'r>(
     module_qn: &str,
-    steps: &[Step],
     statements: &[ExportStatement],
     commonjs: Option<&[Published]>,
     mapping: &[(String, String)],
@@ -372,9 +347,7 @@ pub fn export_table<'r>(
             };
             table.set(namespace, export);
         }
-        for (name, export) in
-            statement_exports(module_qn, steps, statement, source_module, &resolve)
-        {
+        for (name, export) in statement_exports(module_qn, statement, source_module) {
             table.set(&name, export);
         }
     }
@@ -409,16 +382,12 @@ pub fn export_table<'r>(
 
 /// What one statement publishes (`_record_js_export_bindings`), in order:
 /// a default export's local name, each specifier and each name it declares.
-/// A re-exported specifier is what the import map has just bound its name
-/// to: the source's binding of the last specifier exporting that name, or,
-/// when the source resolves to nothing, what the map bound the name to
-/// before the statement.
-fn statement_exports<'r>(
+/// A re-exported specifier is the source's binding of the last specifier
+/// exporting that name, and nothing when the source names no module.
+fn statement_exports(
     module_qn: &str,
-    steps: &[Step],
     statement: &ExportStatement,
     source_module: Option<&str>,
-    resolve: &impl Fn(&Request) -> &'r Target,
 ) -> Exports {
     let own = |name: &str| format!("{module_qn}{DOT}{name}");
     let mut exported = Table::default();
@@ -431,7 +400,7 @@ fn statement_exports<'r>(
     }
     let reexported = statement
         .reexport
-        .then(|| reexport_targets(module_qn, steps, statement, source_module, resolve));
+        .then(|| reexport_targets(statement, source_module));
     for (local, name) in &statement.specifiers {
         let export = match &reexported {
             None => Export {
@@ -463,19 +432,15 @@ fn statement_exports<'r>(
 /// Each name a re-export statement publishes with its target, read once
 /// for the statement: a search of its specifiers or the earlier map per
 /// name costs a statement of many names the square of their number.
-fn reexport_targets<'r>(
-    module_qn: &str,
-    steps: &[Step],
+fn reexport_targets(
     statement: &ExportStatement,
     source_module: Option<&str>,
-    resolve: &impl Fn(&Request) -> &'r Target,
 ) -> HashMap<String, String> {
     let mut targets = HashMap::new();
+    // A re-export binds no local name, so a source that names no module
+    // publishes nothing: what the import map holds under a name is what the
+    // module imported for itself, which it does not export (#4003 review).
     let Some(source) = source_module else {
-        // The first binding of each name the map held before the statement.
-        for (bound, target) in mapping_before(module_qn, steps, statement.start, resolve) {
-            targets.entry(bound).or_insert(target);
-        }
         return targets;
     };
     // The last specifier exporting each name: the import map's binding of

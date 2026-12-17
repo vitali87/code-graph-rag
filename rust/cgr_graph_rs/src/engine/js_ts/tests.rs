@@ -1214,7 +1214,6 @@ fn export_table_of(grammar: Grammar, source: &str) -> tables::Exports {
     timed(|| {
         tables::export_table(
             MODULE_QN,
-            &read,
             &statements,
             commonjs.as_deref(),
             &mapping,
@@ -1245,6 +1244,26 @@ fn a_name_exported_again_keeps_its_first_place_and_its_last_target() {
             ("a", "proj.n.z", Reexport),
             ("b", "proj.m.b", Local),
             ("c", "proj.n.y", Reexport),
+        ]
+    );
+}
+
+#[test]
+fn a_re_export_whose_source_names_no_module_publishes_nothing() {
+    use tables::ExportKind::{Local, Reexport};
+    let source = concat!(
+        "import { x, y } from './a';\n",
+        "export { x } from 'nowhere';\n",
+        "export { y as z } from './b';\n",
+        "export { x as w } from './a';\n",
+        "const v = 1;\nexport { v };\n",
+    );
+    assert_eq!(
+        exports(&export_table(source)),
+        [
+            ("z", "proj.b.y", Reexport),
+            ("w", "proj.a.x", Reexport),
+            ("v", "proj.m.v", Local),
         ]
     );
 }
@@ -1281,24 +1300,21 @@ fn a_module_of_many_exported_declarations_fills_its_table_in_one_pass() {
 #[test]
 fn a_re_export_of_many_names_reads_its_specifiers_once() {
     let names: String = (0..MANY).map(|k| format!("{}, ", generated(k))).collect();
-    // Resolved, each name is the source's; resolved to nothing, each is
-    // what an earlier import bound it to.
-    for (source, target) in [
-        (format!("export {{ {names}}} from './api';\n"), "proj.api"),
-        (
-            format!("import {{ {names}}} from './lib';\nexport {{ {names}}} from 'nowhere';\n"),
-            "proj.lib",
-        ),
-    ] {
-        let table = export_table(&source);
 
-        assert_eq!(table.len(), MANY);
-        assert!(table.iter().enumerate().all(|(k, (name, export))| {
-            *name == generated(k)
-                && export.target == format!("{target}.{name}")
-                && export.kind == tables::ExportKind::Reexport
-        }));
-    }
+    let table = export_table(&format!("export {{ {names}}} from './api';\n"));
+
+    assert_eq!(table.len(), MANY);
+    assert!(table.iter().enumerate().all(|(k, (name, export))| {
+        *name == generated(k)
+            && export.target == format!("proj.api.{name}")
+            && export.kind == tables::ExportKind::Reexport
+    }));
+    // Resolved to nothing, it publishes none of them: what an earlier
+    // import bound each to stays the module's own.
+    let unresolved = export_table(&format!(
+        "import {{ {names}}} from './lib';\nexport {{ {names}}} from 'nowhere';\n"
+    ));
+    assert!(unresolved.is_empty());
 }
 
 #[test]

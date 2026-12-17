@@ -407,6 +407,20 @@ FOLD_CORNERS: dict[str, dict[str, str | bytes]] = {
             "class C extends cjs.Base {}\n"
         ),
     },
+    # A re-export whose source names no module of the project publishes
+    # nothing: the name the module imported for itself stays its own
+    # (#4003 review).
+    "reexport_from_no_module": {
+        "barrel.ts": (
+            "import { x, y } from './a';\nexport { x } from '..';\n"
+            "export { y as z } from '../elsewhere';\nexport { x as w } from './a';\n"
+        ),
+        "a.ts": "export const x = 1;\nexport const y = 2;\n",
+        "app.ts": (
+            "import { x, z, w } from './barrel';\nclass A extends x {}\n"
+            "class B extends z {}\nclass C extends w {}\n"
+        ),
+    },
     "symbols": {
         "k.ts": (
             "export const kA = Symbol('a');\nconst table = { kB: Symbol.for('b') };\n"

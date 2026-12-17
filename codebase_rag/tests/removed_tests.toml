@@ -92986,3 +92986,12 @@ test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreview
 replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"]
 reason = "Checked that a re-ingest of a retained updater handed the engine none of the files an earlier run parsed, which held because a re-ingest made the fold's walk only beside Go's index. A re-ingest now folds the repository's walk whenever the JS/TS preview is on, whatever Go runs on (#3992 review): the replacement keeps Go on Python, deletes a file the earlier run parsed, and checks that each fold is handed the walk on disk alone, never that file."
 pull_request = 3992
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_what_the_name_was_imported_as"
+replaced_by = [
+    "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_none_of_its_names",
+    "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFoldIsPythons::test_on_each_corner_of_the_fold",
+]
+reason = "Checked that a re-export whose source resolves to no module published the name the module had imported, which Python's import pass no longer does (#4006): a re-export binds no local name, so it publishes nothing. The first replacement folds the same files and checks that the module exports nothing while its import map still binds the name; the corner reexport_from_no_module of the second holds the fold's export table to Python's for the same case (#4003 review)."
+pull_request = 3992
