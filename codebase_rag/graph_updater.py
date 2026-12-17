@@ -139,7 +139,7 @@ from .parsers.frontends import (
 from .parsers.frontends.go import GoFrontend
 from .parsers.frontends.protocol import QueryCall
 from .parsers.go import interfaces as go_ifaces
-from .parsers.go import read_package_clause
+from .parsers.go import read_package_clause, resolve_go_import_path
 from .parsers.go import utils as go_utils
 from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.go_frontend import find_go_module
@@ -11869,9 +11869,11 @@ class GraphUpdater:
         change scan, a re-ingest's source read), holds for it: a file's
         declarations place what the other files of its package hang off them
         (a method on a type of another file, the package's fold), so the
-        package is left alone as one (`_leave_go_packages_read_apart_alone`).
-        With `held`, the files the graph holds, only the packages one of them
-        is in. None on a run whose engine read no Go file ahead."""
+        package is left alone as one (`_leave_go_packages_read_apart_alone`),
+        and so is every package of the run's that imports one left alone
+        (`_with_go_importers`). With `held`, the files the graph holds, only
+        the packages one of them is in. None on a run whose engine read no
+        Go file ahead."""
         if self._go_slots is None or self._go_read is None:
             return set()
         rows = self._go_read_rows
@@ -11885,7 +11887,50 @@ class GraphUpdater:
         folders = {posixpath.dirname(key) for key in apart}
         if held is not None:
             folders &= {posixpath.dirname(key) for key in held}
+        folders = self._with_go_importers(folders, hashed)
         return {key for key in rows if posixpath.dirname(key) in folders}
+
+    def _with_go_importers(
+        self, folders: set[str], hashed: Mapping[str, bytes]
+    ) -> set[str]:
+        """`folders`, the Go packages the run leaves alone, with each folder
+        of a Go file it re-parses that imports one of them, until no more
+        does. The index folds nothing of a package left alone, while the
+        graph keeps what it held of it: a file of another package re-parsed
+        now would lose the edges it holds into it, a call or a type it
+        embeds or implements, which no edge the run captures puts back
+        (#3988 review). Left alone, its package keeps them, and the next run
+        re-parses it with the rest. The imports are those of `hashed`, the
+        bytes the run re-parses, so a call an edit adds counts too."""
+        parser = self.parsers.get(cs.SupportedLanguage.GO)
+        if not folders or parser is None:
+            return folders
+        module_paths = self.factory.import_processor.go_module_paths
+        imported: defaultdict[str, set[str]] = defaultdict(set)
+        for key in self._go_read_rows:
+            folder = posixpath.dirname(key)
+            if folder in folders or (source := hashed.get(key)) is None:
+                continue
+            imported[folder].update(
+                package
+                for path in go_utils.import_paths(parser.parse(source).root_node)
+                if (package := resolve_go_import_path(module_paths, path)) is not None
+            )
+        left = set(folders)
+        more = left
+        while more:
+            # As the import map names a package: its folder from the root,
+            # dotted.
+            dotted = {
+                folder.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT) for folder in left
+            }
+            more = {
+                folder
+                for folder, packages in imported.items()
+                if folder not in left and not packages.isdisjoint(dotted)
+            }
+            left |= more
+        return left
 
     def _leave_go_packages_read_apart_alone(
         self, scan: _FileScan, reindexed_keys: list[str]

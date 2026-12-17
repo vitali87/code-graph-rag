@@ -45,6 +45,7 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.go import utils as go_utils
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
@@ -884,6 +885,30 @@ def _observed_r_calls_m(graph: list[str]) -> list[str]:
     ]
 
 
+# `cmd.Main -> app.Client -> svc.Service`, a package each.
+_SERVICE_CHAIN = {
+    "svc/service.go": "package svc\n\nfunc Service() int { return 1 }\n",
+    "app/client.go": (
+        'package app\n\nimport "example.com/m/svc"\n\n'
+        "func Client() int { return svc.Service() }\n"
+    ),
+    "cmd/main.go": (
+        'package cmd\n\nimport "example.com/m/app"\n\n'
+        "func Main() int { return app.Client() }\n"
+    ),
+}
+
+
+def _static_calls(graph: list[str]) -> set[tuple[str, str]]:
+    """The caller and callee of each CALLS edge in `graph` a static pass
+    wrote."""
+    return {
+        (fields[3], fields[5])
+        for fields in (line.split("\t") for line in graph)
+        if fields[:2] == ["E", "CALLS"] and '"dynamic":true' not in fields[6]
+    }
+
+
 def _hash_cache(state: Path) -> dict[str, str]:
     return json.loads(
         (state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
@@ -946,24 +971,95 @@ class TestAFileOutOfReachAfterItsParse:
         # Out of reach when the engine read it ahead, `p/m.go` is back when
         # the re-ingest reads it, but no rows wrote its definitions back: the
         # report leaves it out, as it does a file it could not read, and the
-        # hash cache marks it for the next sync. `q/q.go`, whose rows the
-        # engine wrote, is reported re-parsed though it is marked too.
+        # hash cache marks it for the next sync. So it does `q/q.go`, which
+        # imports p and is left alone with it. `z/z.go`, which imports
+        # nothing of p and whose rows the engine wrote, is reported
+        # re-parsed though it is marked too.
         files, edit = SYNC_CORNERS["method_beside_its_type"]
         repo = _repo(tmp_path / "repo", files)
         rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
         _write(repo, edit)
         _out_of_reach_at_stage_6(monkeypatch, repo / "p" / "m.go")
 
-        report = rust.reingest(["p/m.go", "q/q.go"], [])
+        report = rust.reingest(["p/m.go", "q/q.go", "z/z.go"], [])
 
         assert "p/m.go" not in report.reparsed
-        assert "q/q.go" in report.reparsed
+        assert "q/q.go" not in report.reparsed
+        assert "z/z.go" in report.reparsed
         hashes = json.loads(
             (tmp_path / "rust" / "state" / cs.HASH_CACHE_FILENAME).read_text(
                 encoding=cs.ENCODING_UTF8
             )
         )
         assert hashes["p/m.go"] == cs.HASH_CACHE_UNREADABLE
+        assert hashes["q/q.go"] == cs.HASH_CACHE_UNREADABLE
+
+    @pytest.mark.parametrize("how", ["sync", "reingest"])
+    def test_a_caller_in_another_package_keeps_its_edge_into_a_package_left_alone(
+        self, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The run edits svc and app, which calls `svc.Service`, and cmd,
+        # which calls `app.Client`. Out of reach when the engine reads it
+        # ahead, svc is left alone, and the index holds nothing of it: app,
+        # re-parsed, would lose its edge into `Service`, which the graph
+        # still holds, and cmd its edge into `Client` once app is left alone
+        # too. Each package importing one left alone is left alone with it,
+        # its edges kept, and the next sync leaves what a fresh index does.
+        repo = _repo(tmp_path / "repo", _SERVICE_CHAIN)
+        rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust")
+        kept = {
+            (f'"{_PROJECT}.app.client.Client"', f'"{_PROJECT}.svc.service.Service"'),
+            (f'"{_PROJECT}.cmd.main.Main"', f'"{_PROJECT}.app.client.Client"'),
+        }
+        assert kept <= _static_calls(rust.graph)
+        _write(
+            repo,
+            {
+                path: text.replace("\nfunc ", "\n// edited\nfunc ", 1)
+                for path, text in _SERVICE_CHAIN.items()
+            },
+        )
+        _out_of_reach_at_stage_6(monkeypatch, repo / "svc" / "service.go")
+
+        if how == "sync":
+            rust.run()
+        else:
+            rust.reingest(sorted(_SERVICE_CHAIN), [])
+
+        assert kept <= _static_calls(rust.graph)
+        hashes = _hash_cache(tmp_path / "rust" / "state")
+        assert {path: hashes[path] for path in _SERVICE_CHAIN} == dict.fromkeys(
+            _SERVICE_CHAIN, cs.HASH_CACHE_UNREADABLE
+        )
+
+        rust.run()
+
+        assert kept <= _static_calls(rust.graph)
+        _assert_fresh(rust, tmp_path / "fresh")
+
+    def test_the_imports_that_leave_a_package_alone_are_read_in_every_form(
+        self,
+    ) -> None:
+        # A single import, a parenthesised list, an alias, a dot import, a
+        # blank one and a raw string all name the package they import.
+        parsers, _queries = load_parsers()
+        if L.GO not in parsers:
+            pytest.skip("go parser not available")
+        source = (
+            'package q\n\nimport "example.com/m/a"\n\nimport (\n'
+            '\t"fmt"\n\tb "example.com/m/b"\n\t. "example.com/m/c"\n'
+            '\t_ "example.com/m/d"\n\t`example.com/m/e`\n)\n\nfunc Q() {}\n'
+        )
+        root = parsers[L.GO].parse(source.encode()).root_node
+
+        assert go_utils.import_paths(root) == [
+            "example.com/m/a",
+            "fmt",
+            "example.com/m/b",
+            "example.com/m/c",
+            "example.com/m/d",
+            "example.com/m/e",
+        ]
 
     def test_a_reingest_of_a_go_file_the_walk_cannot_list_writes_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
