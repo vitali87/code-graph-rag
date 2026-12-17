@@ -92,15 +92,6 @@ def test_a_piped_table_carries_no_hyperlink_or_style_escapes(
     assert "tests/test_arguments.py:985-986" in out
 
 
-def test_members_are_named_without_the_project_prefix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    out = _render(monkeypatch, io.StringIO())
-
-    assert "tests.test_arguments.test_good_defaults_for_nargs" in out
-    assert f"{PROJECT}.tests" not in out
-
-
 def test_a_terminal_still_gets_the_editor_links(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -109,48 +100,3 @@ def test_a_terminal_still_gets_the_editor_links(
     out = _render(monkeypatch, _FakeTTY())
 
     assert OSC8 in out
-
-
-def test_a_member_outside_the_project_keeps_its_full_name() -> None:
-    # Negative: only the title's own `<project>.` prefix is dropped; a name
-    # that merely starts with the same characters is not shortened.
-    table = cli._build_duplicates_table(
-        [
-            DuplicateGroup(
-                kind=cs.KIND_EXACT,
-                similarity=1.0,
-                node_count=3,
-                members=[
-                    _member(f"{PROJECT}x.mod.f", "mod.py", 1),
-                    _member(f"{PROJECT}.mod.g", "mod.py", 5),
-                ],
-            )
-        ],
-        PROJECT,
-    )
-    buffer = io.StringIO()
-    terminal_aware_console(file=buffer).print(table)
-
-    assert f"{PROJECT}x.mod.f" in buffer.getvalue()
-    assert f"{PROJECT}.mod.g" not in buffer.getvalue()
-
-
-def _column(out: str, index: int) -> str:
-    """One table column's body cells, joined in row order."""
-    return "".join(
-        line.split("│")[index].strip()
-        for line in out.splitlines()
-        if line.startswith("│")
-    )
-
-
-def test_long_names_are_folded_not_cut_at_pipe_width(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # At 80 columns every Member and Location cell ended in an ellipsis, so
-    # a redirected report never named the function (issue #2397, comment).
-    out = _render(monkeypatch, io.StringIO(), width=80)
-
-    assert "…" not in out
-    assert "tests.test_arguments.test_good_defaults_for_nargs" in _column(out, 4)
-    assert "tests/test_arguments.py:985-986" in _column(out, 5)

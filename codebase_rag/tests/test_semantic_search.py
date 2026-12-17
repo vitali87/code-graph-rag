@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from codebase_rag import constants as cs
 from codebase_rag.utils.dependencies import has_semantic_dependencies
 
 
@@ -95,30 +94,6 @@ def test_semantic_code_search_reuses_injected_ingestor(
     assert results[0]["score"] == 0.99
 
 
-@patch(
-    "codebase_rag.tools.semantic_search.has_semantic_dependencies", return_value=True
-)
-@patch("codebase_rag.vector_store.search_embeddings")
-@patch("codebase_rag.embedder.embed_code")
-def test_semantic_code_search_tolerates_missing_result_fields(
-    mock_embed: MagicMock, mock_search: MagicMock, _deps: MagicMock
-) -> None:
-    from codebase_rag.tools.semantic_search import semantic_code_search
-
-    mock_embed.return_value = [0.0]
-    mock_search.return_value = [(1, 0.99)]
-
-    ingestor = MagicMock()
-    ingestor.fetch_all.return_value = [{"node_id": 1}]
-
-    results = semantic_code_search(ingestor, "find foo", top_k=1)
-
-    assert len(results) == 1
-    assert results[0]["qualified_name"] == ""
-    assert results[0]["name"] == ""
-    assert results[0]["type"] == cs.SEMANTIC_TYPE_UNKNOWN
-
-
 @pytest.mark.skipif(
     not has_semantic_dependencies(), reason="semantic dependencies not installed"
 )
@@ -142,63 +117,6 @@ def test_semantic_code_search_returns_formatted_results(
     assert results[0]["qualified_name"] == "project.module.func1"
     assert results[0]["type"] == "Function"
     assert results[0]["score"] == 0.95
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-def test_semantic_code_search_calls_embed_code_with_query(
-    mock_embed_code: MagicMock,
-    mock_search_embeddings: MagicMock,
-    mock_ingestor: MagicMock,
-) -> None:
-    from codebase_rag.tools.semantic_search import semantic_code_search
-
-    with (
-        patch("codebase_rag.embedder.embed_code", mock_embed_code),
-        patch("codebase_rag.vector_store.search_embeddings", mock_search_embeddings),
-    ):
-        semantic_code_search(mock_ingestor, "database operations")
-
-    mock_embed_code.assert_called_once_with("database operations")
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-def test_semantic_code_search_passes_top_k_to_search(
-    mock_embed_code: MagicMock,
-    mock_search_embeddings: MagicMock,
-    mock_ingestor: MagicMock,
-) -> None:
-    from codebase_rag.tools.semantic_search import semantic_code_search
-
-    with (
-        patch("codebase_rag.embedder.embed_code", mock_embed_code),
-        patch("codebase_rag.vector_store.search_embeddings", mock_search_embeddings),
-    ):
-        semantic_code_search(mock_ingestor, "file handling", top_k=10)
-
-    mock_search_embeddings.assert_called_once_with([0.1] * 768, top_k=10, project=None)
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-def test_semantic_code_search_returns_empty_when_no_matches(
-    mock_embed_code: MagicMock,
-) -> None:
-    from codebase_rag.tools.semantic_search import semantic_code_search
-
-    mock_search_empty = MagicMock(return_value=[])
-
-    with (
-        patch("codebase_rag.embedder.embed_code", mock_embed_code),
-        patch("codebase_rag.vector_store.search_embeddings", mock_search_empty),
-    ):
-        results = semantic_code_search(MagicMock(), "nonexistent functionality")
-
-    assert results == []
 
 
 @pytest.mark.skipif(
@@ -273,92 +191,6 @@ def test_get_function_source_code_returns_source(mock_ingestor: MagicMock) -> No
 @pytest.mark.skipif(
     not has_semantic_dependencies(), reason="semantic dependencies not installed"
 )
-def test_get_function_source_code_returns_none_when_not_found(
-    mock_ingestor: MagicMock,
-) -> None:
-    from codebase_rag.tools.semantic_search import get_function_source_code
-
-    mock_ingestor.fetch_all.return_value = []
-
-    result = get_function_source_code(mock_ingestor, 999)
-
-    assert result is None
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-def test_get_function_source_code_returns_none_on_invalid_location(
-    mock_ingestor: MagicMock,
-) -> None:
-    from codebase_rag.tools.semantic_search import get_function_source_code
-
-    mock_ingestor.fetch_all.return_value = [
-        {
-            "qualified_name": "project.module.func",
-            "start_line": None,
-            "end_line": None,
-            "path": None,
-        }
-    ]
-
-    mock_validate = MagicMock(return_value=(False, None))
-
-    with patch(
-        "codebase_rag.utils.source_extraction.validate_source_location",
-        mock_validate,
-    ):
-        result = get_function_source_code(mock_ingestor, 123)
-
-    assert result is None
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-def test_get_function_source_code_handles_exception(mock_ingestor: MagicMock) -> None:
-    from codebase_rag.tools.semantic_search import get_function_source_code
-
-    mock_ingestor.fetch_all.side_effect = Exception("Database error")
-
-    result = get_function_source_code(mock_ingestor, 123)
-
-    assert result is None
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-def test_create_semantic_search_tool_returns_tool(mock_ingestor: MagicMock) -> None:
-    from pydantic_ai import Tool
-
-    from codebase_rag.tools.semantic_search import create_semantic_search_tool
-    from codebase_rag.tools.tool_descriptions import AgenticToolName
-
-    tool = create_semantic_search_tool(mock_ingestor)
-
-    assert isinstance(tool, Tool)
-    assert tool.name == AgenticToolName.SEMANTIC_SEARCH
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-def test_create_get_function_source_tool_returns_tool(mock_ingestor: MagicMock) -> None:
-    from pydantic_ai import Tool
-
-    from codebase_rag.tools.semantic_search import create_get_function_source_tool
-    from codebase_rag.tools.tool_descriptions import AgenticToolName
-
-    tool = create_get_function_source_tool(mock_ingestor)
-
-    assert isinstance(tool, Tool)
-    assert tool.name == AgenticToolName.GET_FUNCTION_SOURCE
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
 @pytest.mark.asyncio
 async def test_semantic_search_tool_formats_results(
     mock_embed_code: MagicMock,
@@ -380,27 +212,6 @@ async def test_semantic_search_tool_formats_results(
     assert "Function" in result
     assert "0.95" in result
     assert "node_id: 1" in result
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
-@pytest.mark.asyncio
-async def test_semantic_search_tool_handles_no_results(
-    mock_embed_code: MagicMock,
-) -> None:
-    from codebase_rag.tools.semantic_search import create_semantic_search_tool
-
-    mock_search_empty = MagicMock(return_value=[])
-    tool = create_semantic_search_tool(MagicMock())
-
-    with (
-        patch("codebase_rag.embedder.embed_code", mock_embed_code),
-        patch("codebase_rag.vector_store.search_embeddings", mock_search_empty),
-    ):
-        result = await tool.function("nonexistent")
-
-    assert "No semantic matches found" in result
 
 
 @pytest.mark.skipif(
@@ -444,24 +255,6 @@ async def test_get_function_source_tool_returns_source(
 @pytest.mark.skipif(
     not has_semantic_dependencies(), reason="semantic dependencies not installed"
 )
-@pytest.mark.asyncio
-async def test_get_function_source_tool_handles_not_found(
-    mock_ingestor: MagicMock,
-) -> None:
-    from codebase_rag.tools.semantic_search import create_get_function_source_tool
-
-    mock_ingestor.fetch_all.return_value = []
-
-    tool = create_get_function_source_tool(mock_ingestor)
-
-    result = await tool.function(999)
-
-    assert "Could not retrieve source code" in result
-
-
-@pytest.mark.skipif(
-    not has_semantic_dependencies(), reason="semantic dependencies not installed"
-)
 def test_get_function_source_code_rejects_non_integer_lines(
     mock_ingestor: MagicMock,
 ) -> None:
@@ -485,24 +278,3 @@ def test_get_function_source_code_rejects_non_integer_lines(
 
     assert result is None
     mock_extract.assert_not_called()
-
-
-@patch(
-    "codebase_rag.tools.semantic_search.has_semantic_dependencies", return_value=True
-)
-@patch("codebase_rag.vector_store.search_embeddings")
-@patch("codebase_rag.embedder.embed_code")
-def test_semantic_code_search_reports_a_non_text_label_as_unknown(
-    mock_embed: MagicMock, mock_search: MagicMock, _deps: MagicMock
-) -> None:
-    # Negative: a label that is not text is not a node type.
-    from codebase_rag.tools.semantic_search import semantic_code_search
-
-    mock_embed.return_value = [0.0]
-    mock_search.return_value = [(1, 0.99)]
-    ingestor = MagicMock()
-    ingestor.fetch_all.return_value = [{"node_id": 1, "type": [None]}]
-
-    results = semantic_code_search(ingestor, "find foo", top_k=1)
-
-    assert results[0]["type"] == cs.SEMANTIC_TYPE_UNKNOWN

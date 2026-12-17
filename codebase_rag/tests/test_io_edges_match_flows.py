@@ -110,14 +110,17 @@ _LEAKS = {
 }
 
 
-@pytest.mark.parametrize("language", sorted(_LEAKS))
-def test_every_resource_flow_has_its_io_edges(tmp_path: Path, language: str) -> None:
-    rel, source = _LEAKS[language]
-    edges = _index(tmp_path / language, {rel: source})
-    flows = {(src, dst) for src, rel_type, dst in edges if rel_type == "FLOWS_TO"}
-    assert flows == {(_ENV_K, _STDOUT)}, edges
-    caller = "F" if language == "c_sharp" else "f"
-    assert _io(edges, caller) == {("READS_FROM", _ENV_K), ("WRITES_TO", _STDOUT)}, edges
+def test_every_resource_flow_has_its_io_edges(tmp_path: Path) -> None:
+    for language in sorted(_LEAKS):
+        rel, source = _LEAKS[language]
+        edges = _index(tmp_path / language, {rel: source})
+        flows = {(src, dst) for src, rel_type, dst in edges if rel_type == "FLOWS_TO"}
+        assert flows == {(_ENV_K, _STDOUT)}, (language, edges)
+        caller = "F" if language == "c_sharp" else "f"
+        assert _io(edges, caller) == {
+            ("READS_FROM", _ENV_K),
+            ("WRITES_TO", _STDOUT),
+        }, (language, edges)
 
 
 _DART = """\
@@ -187,7 +190,6 @@ function plainArray() {
 """
 
 
-# A first-party library imported under the `http` prefix is not the package.
 _NOT_HTTP = """\
 import 'package:app/http.dart' as http;
 
@@ -199,8 +201,6 @@ void notHttp() {
 
 @pytest.fixture(scope="module")
 def dart_php(tmp_path_factory: pytest.TempPathFactory) -> _Edges:
-    # Module scope runs before conftest's autouse grammar skips, so a base
-    # install (Python grammar only) must skip here, not build an empty graph.
     parsers, _ = load_parsers()
     for lang in ("dart", "php"):
         if lang not in parsers:
@@ -211,9 +211,8 @@ def dart_php(tmp_path_factory: pytest.TempPathFactory) -> _Edges:
     )
 
 
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
+def test_dart_and_php_io_edges_flows_and_negatives(dart_php: _Edges) -> None:
+    for caller, expected in (
         (
             "dartLeak",
             {("READS_FROM", "resource::ENV::DART_TOKEN"), ("WRITES_TO", _STDOUT)},
@@ -238,35 +237,18 @@ def dart_php(tmp_path_factory: pytest.TempPathFactory) -> _Edges:
             {("READS_FROM", "resource::ENV::PHP_TOKEN"), ("WRITES_TO", _STDOUT)},
         ),
         ("phpQuery", {("READS_FROM", "resource::NETWORK::q"), ("WRITES_TO", _STDOUT)}),
-    ],
-)
-def test_dart_and_php_io_edges(
-    dart_php: _Edges, caller: str, expected: set[tuple[str, str]]
-) -> None:
-    assert _io(dart_php, caller) == expected, dart_php
+    ):
+        assert _io(dart_php, caller) == expected, (caller, dart_php)
 
-
-def test_a_prefixed_http_import_carries_the_flow(dart_php: _Edges) -> None:
-    # `import 'package:http/http.dart' as http`: both walks now see the
-    # package behind its prefix, so the env value reaching `http.post` is a
-    # flow as well as two I/O edges.
     flows = {(src, dst) for src, rel, dst in dart_php if rel == "FLOWS_TO"}
     assert ("resource::ENV::U", "resource::NETWORK::<dynamic>") in flows, flows
 
-
-def test_look_alikes_are_not_io(dart_php: _Edges) -> None:
-    # Negatives: a parameter named `stdout` is not the stream, a local map
-    # named `environment` is not the process env, a PHP array subscript is
-    # not `$_GET`, and module-level Dart code (which holds every function
-    # body) is credited to no function.
     assert _io(dart_php, "shadowed") == set(), dart_php
     assert not [e for e in _io(dart_php, "notEnv") if e[0] == "READS_FROM"], dart_php
     assert _io(dart_php, "plainArray") == set(), dart_php
     assert _io(dart_php, "notHttp") == set(), dart_php
-    assert not any(dst == "resource::ENV::TOP" for _src, _rel, dst in dart_php), (
-        dart_php
-    )
-    assert not any(src.startswith("leak") for src, _rel, _dst in dart_php), dart_php
+    assert not any(dst == "resource::ENV::TOP" for _src, _rel, dst in dart_php)
+    assert not any(src.startswith("leak") for src, _rel, _dst in dart_php)
 
 
 _DART_HANDLES = """\
@@ -309,50 +291,22 @@ def dart_handles(tmp_path_factory: pytest.TempPathFactory) -> _Edges:
     return _index(root, {"handles.dart": _DART_HANDLES})
 
 
-@pytest.mark.parametrize(
-    ("caller", "target"),
-    [
-        # A reassignment rebinds the handle and a copy keeps it, in the I/O
-        # walk as in the flow walk (#2761 review).
+def test_dart_handles_rebinds_copies_targets_and_await(dart_handles: _Edges) -> None:
+    for caller, target in (
         ("reassigned", "resource::FILE::b.txt"),
         ("copied", "resource::FILE::out.txt"),
-    ],
-)
-def test_dart_handles_follow_rebinds_and_copies(
-    dart_handles: _Edges, caller: str, target: str
-) -> None:
-    assert _io(dart_handles, caller) == {
-        ("READS_FROM", _ENV_K),
-        ("WRITES_TO", target),
-    }, dart_handles
-    assert (_ENV_K, "FLOWS_TO", target) in dart_handles, dart_handles
+        ("awaitedSocket", "resource::SOCKET::example.com"),
+        ("awaitedFile", "resource::FILE::awaited.txt"),
+    ):
+        assert _io(dart_handles, caller) == {
+            ("READS_FROM", _ENV_K),
+            ("WRITES_TO", target),
+        }, (caller, dart_handles)
+        assert (_ENV_K, "FLOWS_TO", target) in dart_handles, (caller, dart_handles)
 
-
-def test_only_the_first_argument_names_a_dart_target(dart_handles: _Edges) -> None:
-    # `body: 'payload'` follows a dynamic URL; it is not the request's target.
     assert _io(dart_handles, "posted") == {
         ("WRITES_TO", "resource::NETWORK::<dynamic>")
     }, dart_handles
-
-
-@pytest.mark.parametrize(
-    ("caller", "target"),
-    [
-        # `await` wraps the handle's constructor one node deep; the flow walk
-        # unwraps it, so the I/O walk must too or the socket write that the
-        # flow reaches has no WRITES_TO (#2761 review).
-        ("awaitedSocket", "resource::SOCKET::example.com"),
-        ("awaitedFile", "resource::FILE::awaited.txt"),
-    ],
-)
-def test_an_awaited_dart_handle_is_bound(
-    dart_handles: _Edges, caller: str, target: str
-) -> None:
-    assert _io(dart_handles, caller) == {
-        ("READS_FROM", _ENV_K),
-        ("WRITES_TO", target),
-    }, dart_handles
-    assert (_ENV_K, "FLOWS_TO", target) in dart_handles, dart_handles
 
 
 _PHP_SUPERGLOBAL_WRITES = """\
@@ -383,20 +337,11 @@ def php_writes(tmp_path_factory: pytest.TempPathFactory) -> _Edges:
     return _index(root, {"writes.php": _PHP_SUPERGLOBAL_WRITES})
 
 
-@pytest.mark.parametrize(
-    ("caller", "expected"),
-    [
-        # Assigning a superglobal entry overwrites it and reads nothing, as
-        # `process.env.K = v` and `os.environ['K'] = v` do; `.=` and `+=`
-        # read the old value and write the new one (#2761 review).
+def test_a_php_superglobal_assignment_is_not_a_read(php_writes: _Edges) -> None:
+    for caller, expected in (
         ("setEnv", {("WRITES_TO", _ENV_K)}),
         ("appendEnv", {("READS_FROM", _ENV_K), ("WRITES_TO", _ENV_K)}),
         ("bumpEnv", {("READS_FROM", _ENV_K), ("WRITES_TO", _ENV_K)}),
-        # Overwriting the request array sends nothing over the network.
         ("setQuery", set()),
-    ],
-)
-def test_a_php_superglobal_assignment_is_not_a_read(
-    php_writes: _Edges, caller: str, expected: set[tuple[str, str]]
-) -> None:
-    assert _io(php_writes, caller) == expected, php_writes
+    ):
+        assert _io(php_writes, caller) == expected, (caller, php_writes)

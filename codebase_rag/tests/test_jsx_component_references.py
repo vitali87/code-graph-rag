@@ -13,20 +13,18 @@ REFERENCES = cs.RelationshipType.REFERENCES.value
 
 
 def _run_rels(
-    tmp_path: Path, files: dict[str, str], lang_key: str
+    tmp_path: Path, name: str, files: dict[str, str], lang_key: str
 ) -> set[tuple[str, str, str]]:
-    # Build the graph for `files` and return (caller_qn, rel_type, callee_qn).
     parsers, queries = load_parsers()
     if lang_key not in parsers:
         pytest.skip(f"{lang_key} parser not available")
+    repo = tmp_path / name
     for rel, content in files.items():
-        p = tmp_path / rel
+        p = repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
     mock = MagicMock()
-    GraphUpdater(
-        ingestor=mock, repo_path=tmp_path, parsers=parsers, queries=queries
-    ).run()
+    GraphUpdater(ingestor=mock, repo_path=repo, parsers=parsers, queries=queries).run()
     return {
         (c.args[0][2], str(c.args[1]), c.args[2][2])
         for c in mock.ensure_relationship_batch.call_args_list
@@ -42,202 +40,78 @@ def _has(
     )
 
 
-def test_tsx_component_usage_is_referenced(tmp_path: Path) -> None:
-    # `<Card />` renders the Card component: React invokes it through the
-    # element, so the JSX usage must reference it or every component used only
-    # in markup reports as dead (the shadcn/ui cluster on the FastAPI template).
-    files = {
-        "card.tsx": (
-            "export function Card({ title }: { title: string }) {\n"
-            "  return <div>{title}</div>\n"
-            "}\n"
-        ),
-        "app.tsx": (
-            "import { Card } from './card'\n\n"
-            "export function App() {\n"
-            "  return (\n"
-            "    <div>\n"
-            "      <Card title='a' />\n"
-            "    </div>\n"
-            "  )\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
-    assert _has(rels, "app.App", REFERENCES, "card.Card")
-
-
-def test_tsx_paired_element_component_is_referenced(tmp_path: Path) -> None:
-    # A paired element (<Layout>...</Layout>) carries the component name on its
-    # opening element; only the opening side emits (no duplicate from the
-    # closing tag).
-    files = {
-        "layout.tsx": (
-            "export function Layout({ children }: { children: unknown }) {\n"
-            "  return <main>{children}</main>\n"
-            "}\n"
-        ),
-        "app.tsx": (
-            "import { Layout } from './layout'\n\n"
-            "export function App() {\n"
-            "  return <Layout><span>x</span></Layout>\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
-    assert _has(rels, "app.App", REFERENCES, "layout.Layout")
-
-
-def test_jsx_component_usage_in_js_is_referenced(tmp_path: Path) -> None:
-    # The javascript grammar parses JSX natively; .jsx files get the same
-    # component-reference edges.
-    files = {
-        "widget.jsx": "export function Widget() {\n  return <b>w</b>\n}\n",
-        "page.jsx": (
-            "import { Widget } from './widget'\n\n"
-            "export function Page() {\n"
-            "  return <Widget />\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "javascript")
-    assert _has(rels, "page.Page", REFERENCES, "widget.Widget")
-
-
-def test_tsx_class_component_usage_is_referenced(tmp_path: Path) -> None:
-    # A React class component resolves to a CLASS node, not a function; the JSX
-    # usage must still reference the class. JS/TS classes have no __init__, so
-    # routing through the Python callback helper (which redirects CLASS to
-    # Class.__init__) would silently drop the edge.
-    files = {
-        "card.tsx": (
-            "import * as React from 'react'\n"
-            "export class Card extends React.Component {\n"
-            "  render() { return <div>x</div> }\n"
-            "}\n"
-        ),
-        "app.tsx": (
-            "import { Card } from './card'\n\n"
-            "export function App() {\n"
-            "  return <Card />\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
-    assert _has(rels, "app.App", REFERENCES, "card.Card")
-
-
-def test_html_tags_are_not_referenced(tmp_path: Path) -> None:
-    # Lowercase tags are HTML elements, not components; a same-named local
-    # function (div) must not be misbound.
-    files = {
-        "app.tsx": (
-            "function div() { return 1 }\n\n"
-            "export function App() {\n"
-            "  return <div>x</div>\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
-    assert not any(r == REFERENCES for _, r, _ in rels)
-
-
-def test_jsx_attribute_bare_handler_is_referenced(tmp_path: Path) -> None:
-    # `<button onClick={handleLogout}>` hands a local function to the element as
-    # a prop; the framework invokes it on the event, not by a call the graph can
-    # see, so the rendering scope must reference it or every event handler passed
-    # by name reports as dead (Sidebar/User handlers on the FastAPI template).
-    files = {
-        "panel.tsx": (
-            "export function Panel() {\n"
-            "  const handleLogout = () => { logout() }\n"
-            "  return <button onClick={handleLogout}>x</button>\n"
-            "}\n\n\n"
-            "function logout() {}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
-    assert _has(rels, "panel.Panel", REFERENCES, "panel.Panel.handleLogout")
-
-
-def test_jsx_attribute_inline_arrow_is_referenced(tmp_path: Path) -> None:
-    # An inline arrow in a JSX attribute (`onClick={() => toggle()}`) registers
-    # as an anonymous node in the rendering scope with no incoming edge; the
-    # element consumes it, so the scope must reference it by position or every
-    # inline JSX handler reports as dead (routes/* form callbacks on the template).
-    files = {
-        "input.tsx": (
-            "export function PasswordInput() {\n"
-            "  return <button onClick={() => toggle()}>x</button>\n"
-            "}\n\n\n"
-            "function toggle() {}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
-    refs = {
-        b for a, r, b in rels if r == REFERENCES and a.endswith("input.PasswordInput")
-    }
-    assert any(".input.PasswordInput.anonymous_" in b for b in refs), (
-        f"inline JSX-attribute arrow not referenced; refs={refs}"
+def test_tsx_and_jsx_component_references_and_html_tag_exclusion(
+    tmp_path: Path,
+) -> None:
+    tsx_rels = _run_rels(
+        tmp_path,
+        "tsx_comp",
+        {
+            "card.tsx": "export function Card({ title }: { title: string }) { return <div>{title}</div> }\n",
+            "layout.tsx": "export function Layout({ children }: { children: unknown }) { return <main>{children}</main> }\n",
+            "cls_card.tsx": "import * as React from 'react'\nexport class ClsCard extends React.Component { render() { return <div>x</div> } }\n",
+            "menu.tsx": "export const Menu = { Item: function Item() { return <li>i</li> } }\n",
+            "app.tsx": (
+                "import { Card } from './card'\n"
+                "import { Layout } from './layout'\n"
+                "import { ClsCard } from './cls_card'\n"
+                "import { Menu } from './menu'\n"
+                "function div() { return 1 }\n"
+                "export function App() {\n"
+                "  return <Layout><Card title='a' /><ClsCard /><Menu.Item /><div>x</div></Layout>\n"
+                "}\n"
+            ),
+        },
+        "tsx",
     )
+    assert _has(tsx_rels, "app.App", REFERENCES, "card.Card")
+    assert _has(tsx_rels, "app.App", REFERENCES, "layout.Layout")
+    assert _has(tsx_rels, "app.App", REFERENCES, "cls_card.ClsCard")
+    assert _has(tsx_rels, "app.App", REFERENCES, "Item")
+    assert not _has(tsx_rels, "app.App", REFERENCES, "app.div")
+
+    jsx_rels = _run_rels(
+        tmp_path,
+        "jsx_comp",
+        {
+            "widget.jsx": "export function Widget() { return <b>w</b> }\n",
+            "page.jsx": "import { Widget } from './widget'\nexport function Page() { return <Widget /> }\n",
+        },
+        "javascript",
+    )
+    assert _has(jsx_rels, "page.Page", REFERENCES, "widget.Widget")
 
 
-def test_jsx_handler_in_nested_callback_is_referenced(tmp_path: Path) -> None:
-    # A JSX handler inside a nested anonymous callback (`items.map(item => <a
-    # onClick={handleMenuClick}/>)`) must still be referenced by the enclosing
-    # component. The map arrow is anonymous and never gets its own caller pass, so
-    # the component's JSX walk must continue THROUGH it, or the handler reports as
-    # dead.
-    files = {
-        "main.tsx": (
-            "export function Main() {\n"
-            "  const handleMenuClick = () => { go() }\n"
-            "  return (\n"
-            "    <ul>{items.map((item) => <a onClick={handleMenuClick}>{item}</a>)}</ul>\n"
-            "  )\n"
-            "}\n\n\n"
-            "function go() {}\n"
-        ),
+def test_jsx_attribute_bare_inline_nested_and_config_callback_handlers(
+    tmp_path: Path,
+) -> None:
+    rels = _run_rels(
+        tmp_path,
+        "handlers",
+        {
+            "panel.tsx": (
+                "export function Panel() {\n"
+                "  const handleLogout = () => { logout() }\n"
+                "  return <button onClick={handleLogout}>x</button>\n}\n"
+                "export function PasswordInput() {\n"
+                "  return <button onClick={() => toggle()}>x</button>\n}\n"
+                "export function Main() {\n"
+                "  const handleMenuClick = () => { go() }\n"
+                "  return <ul>{items.map((item) => <a onClick={handleMenuClick}>{item}</a>)}</ul>\n}\n"
+                "function logout() {}\nfunction toggle() {}\nfunction go() {}\n"
+            ),
+            "copy.tsx": "export function CopyId({ id }: { id: string }) { return <span>{id}</span> }\n",
+            "cols.tsx": (
+                "import { CopyId } from './copy'\n"
+                "export const columns = [{ cell: ({ row }) => <CopyId id={row.id} /> }]\n"
+            ),
+        },
+        "tsx",
+    )
+    assert _has(rels, "panel.Panel", REFERENCES, "panel.Panel.handleLogout")
+    pw_refs = {
+        b for a, r, b in rels if r == REFERENCES and a.endswith("panel.PasswordInput")
     }
-    rels = _run_rels(tmp_path, files, "tsx")
-    assert _has(rels, "main.Main", REFERENCES, "main.Main.handleMenuClick")
-
-
-def test_jsx_component_in_config_callback_is_referenced(tmp_path: Path) -> None:
-    # TanStack Table columns render via `cell: ({ row }) => <CopyId />`; the cell
-    # arrow is an anonymous value in a module-level array, so the module JSX walk
-    # must descend through it to reference the rendered component (else CopyId,
-    # used only in config callbacks, reports as dead).
-    files = {
-        "cols.tsx": (
-            "import { CopyId } from './copy'\n\n"
-            "export const columns = [\n"
-            "  { cell: ({ row }) => <CopyId id={row.id} /> },\n"
-            "]\n"
-        ),
-        "copy.tsx": (
-            "export function CopyId({ id }: { id: string }) {\n"
-            "  return <span>{id}</span>\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
+    assert any(".panel.PasswordInput.anonymous_" in b for b in pw_refs), pw_refs
+    assert _has(rels, "panel.Main", REFERENCES, "panel.Main.handleMenuClick")
     assert _has(rels, "cols", REFERENCES, "copy.CopyId")
-
-
-def test_member_expression_component_is_referenced(tmp_path: Path) -> None:
-    # A namespaced component (<Menu.Item />) names its member through a
-    # member expression; resolve it like any dotted callable reference.
-    files = {
-        "menu.tsx": (
-            "export const Menu = {\n  Item: function Item() { return <li>i</li> },\n}\n"
-        ),
-        "app.tsx": (
-            "import { Menu } from './menu'\n\n"
-            "export function App() {\n"
-            "  return <Menu.Item />\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "tsx")
-    assert _has(rels, "app.App", REFERENCES, "Item")

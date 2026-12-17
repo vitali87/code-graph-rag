@@ -55,7 +55,10 @@ fn every_grammar_loads_on_this_runtime() {
 #[test]
 fn grammars_are_found_by_name_only() {
     let names: Vec<&str> = GRAMMARS.iter().map(|grammar| grammar.name).collect();
-    assert_eq!(names, ["c", "cpp", "go", "lean"]);
+    assert_eq!(
+        names,
+        ["c", "cpp", "go", "javascript", "lean", "tsx", "typescript"]
+    );
     for name in names {
         assert_eq!(grammar(name).map(|grammar| grammar.name), Some(name));
     }
@@ -64,6 +67,10 @@ fn grammars_are_found_by_name_only() {
     // Lean 4 goes by the name its grammar gives itself, and by no other.
     assert!(grammar("lean4").is_none());
     assert!(grammar("Lean").is_none());
+    // JavaScript, TypeScript and TSX go by cgr's names for them, not by
+    // their extensions.
+    assert!(grammar("js").is_none());
+    assert!(grammar("ts").is_none());
     assert!(grammar("").is_none());
 }
 
@@ -116,6 +123,67 @@ fn go_parses_without_errors() {
         named_kinds(root),
         ["package_clause", "function_declaration"]
     );
+}
+
+/// A CommonJS module and an ES module as libraries write them: `require`, a
+/// class with a private field and a getter, an arrow, a template string, a
+/// regex, and `module.exports`; then imports, `export *`, a default export
+/// and an async generator.
+const JAVASCRIPT_MODULES: [&str; 2] = [
+    "'use strict';\nconst path = require('path');\n\nclass Store {\n  #items = new Map();\n  get size() { return this.#items.size; }\n  put(key, value) { this.#items.set(key, value); return this; }\n}\n\nconst slug = (name) => `${name}`.replace(/[^a-z]+/g, '-');\n\nmodule.exports = { Store, slug, base: path.sep };\n",
+    "import fs from 'node:fs';\nimport { join as joinPath } from './paths.js';\nexport * from './util.js';\nexport { default as Store } from './store.js';\n\nexport default async function* lines(file) {\n  for await (const line of fs.createReadStream(joinPath('.', file))) yield line;\n}\n",
+];
+
+/// TypeScript's own syntax: an interface, a generic class with an access
+/// modifier and a decorator, overload signatures, a type alias of a union,
+/// an enum, a namespace, and the `<T>x` assertion TSX cannot write.
+const TYPESCRIPT_MODULE: &str = "export interface Shape { area(): number }\n\n@sealed\nexport class Box<T extends Shape> implements Shape {\n  constructor(private readonly items: T[]) {}\n  area(): number { return this.items.reduce((n, s) => n + s.area(), 0); }\n}\n\nexport function pick(x: string): string;\nexport function pick(x: number): number;\nexport function pick(x: string | number) { return x; }\n\ntype Id = string | number;\nenum Color { Red, Green = 'g' }\nnamespace Geo { export const origin = 0; }\nconst n = <number>pick(1);\n";
+
+/// A TSX component: a typed props interface and JSX with an expression, an
+/// attribute and a nested element.
+const TSX_COMPONENT: &str = "interface Props { name: string; count?: number }\n\nexport function Badge({ name, count = 0 }: Props) {\n  return <span className=\"badge\">{name}<b>{count}</b></span>;\n}\n";
+
+#[test]
+fn javascript_typescript_and_tsx_parse_without_errors() {
+    for source in JAVASCRIPT_MODULES {
+        let tree = parse("javascript", source);
+        let root = tree.root_node();
+        assert!(!root.has_error(), "{}", root.to_sexp());
+        assert_eq!(root.kind(), "program");
+    }
+    let tree = parse("typescript", TYPESCRIPT_MODULE);
+    let root = tree.root_node();
+    assert!(!root.has_error(), "{}", root.to_sexp());
+    assert_eq!(
+        named_kinds(root),
+        [
+            "export_statement",
+            "export_statement",
+            "export_statement",
+            "export_statement",
+            "export_statement",
+            "type_alias_declaration",
+            "enum_declaration",
+            "expression_statement",
+            "lexical_declaration"
+        ]
+    );
+    let tree = parse("tsx", TSX_COMPONENT);
+    let root = tree.root_node();
+    assert!(!root.has_error(), "{}", root.to_sexp());
+}
+
+#[test]
+fn typescript_and_tsx_are_two_grammars_of_one_release() {
+    let typescript = grammar("typescript").unwrap();
+    let tsx = grammar("tsx").unwrap();
+    assert_eq!(typescript.pin, tsx.pin);
+    assert_eq!(typescript.highlights, tsx.highlights);
+    assert_ne!(typescript.raw(), tsx.raw());
+    // JSX is TSX's alone, and `<T>x` TypeScript's alone: each reads the
+    // other's as an error.
+    assert!(parse("typescript", TSX_COMPONENT).root_node().has_error());
+    assert!(parse("tsx", TYPESCRIPT_MODULE).root_node().has_error());
 }
 
 /// Lean 4 as a library writes it: a namespace, a documented definition with
@@ -213,7 +281,7 @@ fn a_fingerprint_reads_the_grammar_it_is_given() {
         .bytes()
         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
     assert!(c.node_kind_count > 0 && c.field_count > 0 && c.parse_state_count > 0);
-    for other in ["cpp", "go", "lean"] {
+    for other in ["cpp", "go", "javascript", "lean", "tsx", "typescript"] {
         let found = fingerprint(&grammar(other).unwrap().language());
         assert_ne!(found.digest, c.digest, "{other}");
     }

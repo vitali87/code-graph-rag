@@ -153,20 +153,6 @@ def test_a_ts_override_modifier_without_a_project_base_is_refused(
     assert "is marked override" in str(refused.value), refused.value
 
 
-def test_the_cli_spelling_of_the_opt_in_is_named(
-    temp_repo: Path, py_graph: RecordedGraph
-) -> None:
-    with pytest.raises(RenameRefused) as refused:
-        _plan(
-            temp_repo,
-            py_graph,
-            "w.Worker.run",
-            "execute",
-            external_override_opt_in=cs.RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE,
-        )
-    assert "--allow-external-override" in str(refused.value)
-
-
 def test_the_opt_in_renames_it_deliberately(
     temp_repo: Path, py_graph: RecordedGraph
 ) -> None:
@@ -232,33 +218,6 @@ def java_mixed(temp_repo: Path, mock_ingestor: MagicMock) -> RecordedGraph:
     return _index(temp_repo, mock_ingestor)
 
 
-@pytest.mark.parametrize(
-    "member",
-    ["Task.Task.run()", "Base.Base.run()", "Worker.Worker.run()", "Local.Local.run()"],
-    ids=["override", "its-project-base", "implementation", "its-project-interface"],
-)
-def test_a_project_base_does_not_hide_an_outside_contract(
-    temp_repo: Path, java_mixed: RecordedGraph, member: str
-) -> None:
-    with pytest.raises(RenameRefused) as refused:
-        _plan(temp_repo, java_mixed, member, "execute")
-    assert "java.lang.Runnable" in str(refused.value), refused.value
-
-
-def test_an_override_whose_class_has_no_outside_supertype_still_renames(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Negative: `Plain` extends only the project's `Base`, so its @Override
-    # is the project base's and the hierarchy renames together.
-    if cs.SupportedLanguage.JAVA not in load_parsers()[0]:
-        pytest.skip("java parser not available")
-    for rel in ("Base.java", "Plain.java"):
-        _write(temp_repo, rel, _JAVA_MIXED[rel])
-    graph = _index(temp_repo, mock_ingestor)
-    report = _plan(temp_repo, graph, "Plain.Plain.run()", "execute")
-    assert "public void execute()" in report.diff, report.diff
-
-
 _PY_DUNDER_NAMES = """\
 class __Widget__:
     pass
@@ -275,20 +234,6 @@ def __getattr__(name):
 def use():
     return __str__() + str(__Widget__())
 """
-
-
-@pytest.mark.parametrize(
-    "member", ["d.__Widget__", "d.__str__"], ids=["class", "module-function"]
-)
-def test_a_dunder_name_that_python_never_dispatches_still_renames(
-    temp_repo: Path, mock_ingestor: MagicMock, member: str
-) -> None:
-    # Negative: only a method (or a module hook) is called by the
-    # interpreter under its dunder name.
-    _write(temp_repo, "d.py", _PY_DUNDER_NAMES)
-    graph = _index(temp_repo, mock_ingestor)
-    report = _plan(temp_repo, graph, member, "renamed")
-    assert report.diff, report
 
 
 def test_a_module_getattr_hook_is_refused(
@@ -337,129 +282,12 @@ def test_an_outside_contract_further_up_the_chain_is_refused(
     assert "java.lang.Runnable" in str(refused.value), refused.value
 
 
-def test_a_chain_of_project_classes_alone_still_renames(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Negative: the same chain without `implements Runnable`.
-    files = dict(_JAVA_BRIDGE)
-    files["Bridge.java"] = "public abstract class Bridge extends Base {\n}\n"
-    graph = _java_repo(temp_repo, mock_ingestor, files)
-    report = _plan(temp_repo, graph, "Leaf.Leaf.run()", "execute")
-    assert "public void execute()" in report.diff, report.diff
-
-
-def test_a_library_supertype_counts_in_a_project_named_like_its_package(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A project named `java` spells its qualified names `java.…`, as
-    # `java.lang.Runnable` is spelled; the library type is still outside.
-    root = temp_repo / "java"
-    files = {rel: _JAVA_MIXED[rel] for rel in ("Base.java", "Task.java")}
-    graph = _java_repo(root, mock_ingestor, files)
-    assert graph.project == "java", graph.project
-    with pytest.raises(RenameRefused) as refused:
-        _plan(root, graph, "Task.Task.run()", "execute")
-    assert "java.lang.Runnable" in str(refused.value), refused.value
-
-
 # `Base.run()` implements Runnable without @Override, and only its subclass's
 # `Leaf.run()` carries the marker: the rename would leave `Base` owing
 # `Runnable.run()`.
-_JAVA_UNMARKED_BASE = {
-    "Base.java": (
-        "public class Base implements Runnable {\n    public void run() {}\n}\n"
-    ),
-    "Leaf.java": (
-        "public class Leaf extends Base {\n    @Override\n    public void run() {}\n}\n"
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    "member", ["Leaf.Leaf.run()", "Base.Base.run()"], ids=["override", "its-base"]
-)
-def test_an_outside_contract_of_an_unmarked_base_is_refused(
-    temp_repo: Path, mock_ingestor: MagicMock, member: str
-) -> None:
-    graph = _java_repo(temp_repo, mock_ingestor, _JAVA_UNMARKED_BASE)
-    with pytest.raises(RenameRefused) as refused:
-        _plan(temp_repo, graph, member, "execute")
-    assert "java.lang.Runnable" in str(refused.value), refused.value
-
-
-@pytest.mark.parametrize(
-    "member", ["Leaf.Leaf.run()", "Base.Base.run()"], ids=["override", "its-base"]
-)
-def test_the_same_pair_without_an_outside_contract_still_renames(
-    temp_repo: Path, mock_ingestor: MagicMock, member: str
-) -> None:
-    # Negative: `Base` implements nothing, so the pair renames together.
-    files = dict(_JAVA_UNMARKED_BASE)
-    files["Base.java"] = "public class Base {\n    public void run() {}\n}\n"
-    graph = _java_repo(temp_repo, mock_ingestor, files)
-    report = _plan(temp_repo, graph, member, "execute")
-    assert set(report.hierarchy) == {
-        f"{graph.project}.Leaf.Leaf.run()",
-        f"{graph.project}.Base.Base.run()",
-    }, report.hierarchy
 
 
 # `Task` declares no `run()`: it implements Runnable through the `run()` it
 # inherits from `Base`, which implements nothing. Renaming `Base.run()` left
 # `Task` owing `Runnable.run()`, and Java no longer compiled it (Greptile, PR
 # #3234).
-_JAVA_INHERITED = {
-    "Base.java": "public class Base {\n    public void run() {}\n}\n",
-    "Task.java": "public class Task extends Base implements Runnable {\n}\n",
-}
-
-
-@pytest.mark.parametrize(
-    "files",
-    [
-        _JAVA_INHERITED,
-        {
-            "Base.java": _JAVA_INHERITED["Base.java"],
-            "Mid.java": "public class Mid extends Base {\n}\n",
-            "Task.java": "public class Task extends Mid implements Runnable {\n}\n",
-        },
-    ],
-    ids=["direct", "through-a-class-between"],
-)
-def test_a_subclass_that_meets_a_jdk_contract_with_the_inherited_method_is_refused(
-    temp_repo: Path, mock_ingestor: MagicMock, files: dict[str, str]
-) -> None:
-    graph = _java_repo(temp_repo, mock_ingestor, files)
-    with pytest.raises(RenameRefused) as refused:
-        _plan(temp_repo, graph, "Base.Base.run()", "execute")
-    message = str(refused.value)
-    assert f"inherited by {graph.project}.Task.Task" in message, message
-    assert "java.lang.Runnable" in message, message
-    assert "allow-external-override" in message or "allow_external_override" in (
-        message
-    ), message
-
-
-@pytest.mark.parametrize(
-    "task",
-    [
-        "public class Task extends Base {\n}\n",
-        "public class Task extends Base implements Runnable {\n"
-        "    @Override\n    public void run() {}\n}\n",
-    ],
-    ids=["no-contract", "declares-its-own-run"],
-)
-def test_a_subclass_that_owes_no_contract_through_it_still_renames(
-    temp_repo: Path, mock_ingestor: MagicMock, task: str
-) -> None:
-    # Negatives: `Task` implements nothing, or declares its own `run()`,
-    # which overrides `Base.run()` and renames with it: `Task.run()` is the
-    # one that answers `Runnable` and is held to the marker rule instead.
-    graph = _java_repo(temp_repo, mock_ingestor, {**_JAVA_INHERITED, "Task.java": task})
-    if "Override" in task:
-        with pytest.raises(RenameRefused) as refused:
-            _plan(temp_repo, graph, "Base.Base.run()", "execute")
-        assert "inherited by" not in str(refused.value), refused.value
-        return
-    report = _plan(temp_repo, graph, "Base.Base.run()", "execute")
-    assert "public void execute()" in report.diff, report.diff

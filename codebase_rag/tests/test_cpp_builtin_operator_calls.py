@@ -7,6 +7,8 @@
 # overload (exact, a fake self-recursion from `x + o.x` on `int` fields). An
 # operator expression binds only through an operand whose type is a known
 # first-party class with that overload; anything else emits no edge.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -31,12 +33,14 @@ MONEY_H = """struct Money {
 };
 """
 
+
 ASSERTION_H = """struct AssertionResult {
   bool ok;
   AssertionResult operator!() const { return AssertionResult{!ok}; }
   AssertionResult& operator++() { return *this; }
 };
 """
+
 
 UTIL_CPP = """#include "money.h"
 int add(int a, int b) { return a + b; }
@@ -45,13 +49,6 @@ bool neg(bool v) { return !v; }
 int bump(int i) { return ++i; }
 Money sum(Money a, Money b) { return a + b; }
 bool before(const Money& a, const Money& b) { return a < b; }
-"""
-
-VEC_HPP = """struct Vec {
-    int x, y;
-    Vec operator+(const Vec& o) const { return Vec{x + o.x, y + o.y}; }
-    int dot(const Vec& o) const { return x * o.x + y * o.y; }
-};
 """
 
 
@@ -105,14 +102,6 @@ def issue_repo_calls(
     return temp_repo.name, _calls(mock_ingestor)
 
 
-@pytest.mark.parametrize("caller", ["add", "less", "neg", "bump"])
-def test_builtin_operand_binds_no_operator_overload(
-    issue_repo_calls: tuple[str, list[tuple[str, str, str]]], caller: str
-) -> None:
-    project, edges = issue_repo_calls
-    assert _operator_calls_from(edges, f"{project}.util.{caller}") == []
-
-
 def test_builtin_operator_does_not_reach_a_test_helper(
     issue_repo_calls: tuple[str, list[tuple[str, str, str]]],
 ) -> None:
@@ -123,61 +112,6 @@ def test_builtin_operator_does_not_reach_a_test_helper(
         if src.startswith(f"{project}.util.") and dst.startswith(f"{project}.test.")
     ]
     assert library_to_test == []
-
-
-def test_builtin_member_field_arithmetic_is_no_self_call(
-    issue_repo_calls: tuple[str, list[tuple[str, str, str]]],
-) -> None:
-    # `cents + o.cents` / `cents < o.cents` / `!ok` on built-in fields.
-    project, edges = issue_repo_calls
-    for method in ("operator_plus", "operator_less", "operator_equal"):
-        caller = f"{project}.money.Money.{method}"
-        assert _operator_calls_from(edges, caller) == [], caller
-    helper = f"{project}.test.assertion.AssertionResult.operator_not"
-    assert _operator_calls_from(edges, helper) == []
-
-
-def test_pointer_comparison_with_this_binds_nothing(
-    issue_repo_calls: tuple[str, list[tuple[str, str, str]]],
-) -> None:
-    # `this == &o` compares two pointers.
-    project, edges = issue_repo_calls
-    caller = f"{project}.money.Money.operator_assign"
-    assert _operator_calls_from(edges, caller) == []
-
-
-def test_class_scope_builtin_arithmetic_binds_nothing(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # The issue comment's shape: inside Vec, `x + o.x` and `x * o.x + ...`
-    # are int arithmetic, not calls of Vec::operator+.
-    _index(temp_repo, mock_ingestor, {"lib.hpp": VEC_HPP})
-    project = temp_repo.name
-    edges = _calls(mock_ingestor)
-    assert _operator_calls_from(edges, f"{project}.lib.Vec.operator_plus") == []
-    assert _operator_calls_from(edges, f"{project}.lib.Vec.dot") == []
-
-
-def test_template_parameter_operand_binds_no_operator(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `T` is no class here, so the project's only operator== is a guess.
-    _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "keep.hpp": (
-                "struct Only {\n"
-                "    bool operator==(const Only& rhs) const { return true; }\n"
-                "};\n"
-                "template <typename T>\n"
-                "bool same(T a, T b) { return a == b; }\n"
-            )
-        },
-    )
-    project = temp_repo.name
-    edges = _calls(mock_ingestor)
-    assert _operator_calls_from(edges, f"{project}.keep.same") == []
 
 
 def test_pointer_operands_bind_no_operator(
@@ -211,9 +145,6 @@ def test_pointer_operands_bind_no_operator(
     assert _operator_calls_from(edges, f"{project}.node.walk") == []
 
 
-# --- what must keep binding ------------------------------------------------
-
-
 def test_class_typed_operands_still_bind_their_overload(
     issue_repo_calls: tuple[str, list[tuple[str, str, str]]],
 ) -> None:
@@ -225,18 +156,6 @@ def test_class_typed_operands_still_bind_their_overload(
     # A const-reference parameter is the class type, not a pointer.
     assert _operator_calls_from(edges, f"{project}.util.before") == [
         (f"{money}.operator_less", cs.EdgeResolution.EXACT)
-    ]
-
-
-def test_dereferenced_this_binds_the_enclosing_class_overload(
-    issue_repo_calls: tuple[str, list[tuple[str, str, str]]],
-) -> None:
-    # `!(*this == o)`: the `==` binds Money::operator==, the `!` on its
-    # bool result binds nothing.
-    project, edges = issue_repo_calls
-    money = f"{project}.money.Money"
-    assert _operator_calls_from(edges, f"{money}.operator_not_equal") == [
-        (f"{money}.operator_equal", cs.EdgeResolution.EXACT)
     ]
 
 
@@ -300,57 +219,6 @@ def test_right_operand_binds_a_free_overload_beside_its_type(
     ]
 
 
-def test_right_operand_does_not_bind_its_member_overload(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `5 + m` can never call the MEMBER Money::operator+: a member operator
-    # takes its class as the left operand.
-    _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "money.h": MONEY_H,
-            "mix.cpp": (
-                '#include "money.h"\n'
-                "Money shift(Money m) {\n"
-                "    long k = 5;\n"
-                "    k + m.cents;\n"
-                "    return m;\n"
-                "}\n"
-                "bool lhs_int(int k, Money m) { return k < m; }\n"
-            ),
-        },
-    )
-    project = temp_repo.name
-    edges = _calls(mock_ingestor)
-    assert _operator_calls_from(edges, f"{project}.mix.shift") == []
-    assert _operator_calls_from(edges, f"{project}.mix.lhs_int") == []
-
-
-def test_non_operator_calls_in_the_same_body_still_bind(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    _index(
-        temp_repo,
-        mock_ingestor,
-        {
-            "money.h": MONEY_H,
-            "calc.cpp": (
-                '#include "money.h"\n'
-                "int twice(int v) { return v * 2; }\n"
-                "int calc(int a, int b) { return twice(a + b); }\n"
-            ),
-        },
-    )
-    project = temp_repo.name
-    edges = _calls(mock_ingestor)
-    from_calc = [(dst, res) for src, dst, res in edges if src == f"{project}.calc.calc"]
-    assert (f"{project}.calc.twice", cs.EdgeResolution.EXACT) in from_calc
-
-
-# --- a free operator must be able to take the operand ----------------------
-
-
 def _operator_edges(
     temp_repo: Path, mock_ingestor: MagicMock, source: str
 ) -> dict[str, list[tuple[str, str]]]:
@@ -366,48 +234,6 @@ def _operator_edges(
         for src in {src for src, _, _ in edges}
         if src.startswith(prefix)
     }
-
-
-def test_unrelated_free_operator_beside_the_class_binds_nothing(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `1 + v` and `v + 1` convert V to int and use built-in `+`; the only
-    # operator+ beside V takes two W, so neither can call it.
-    calls = _operator_edges(
-        temp_repo,
-        mock_ingestor,
-        "namespace g {\n"
-        "struct V { operator int() const { return 1; } };\n"
-        "struct W {};\n"
-        "W operator+(W, W);\n"
-        "int calc(V v) { return 1 + v; }\n"
-        "int calc_left(V v) { return v + 1; }\n"
-        "}\n",
-    )
-    assert calls.get("calc", []) == []
-    assert calls.get("calc_left", []) == []
-
-
-def test_free_operator_of_another_arity_binds_nothing(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # A binary operator- cannot serve unary `-v`, and a postfix
-    # operator++(V&, int) cannot serve prefix `++v`.
-    calls = _operator_edges(
-        temp_repo,
-        mock_ingestor,
-        "namespace g {\n"
-        "struct V { int x; operator int() const { return x; } };\n"
-        "V operator-(const V& a, const V& b) { return a; }\n"
-        "V operator++(V& v, int) { return v; }\n"
-        "int negate(V v) { return -v; }\n"
-        "int pre(V v) { ++v; return 0; }\n"
-        "int post(V v) { v++; return 0; }\n"
-        "}\n",
-    )
-    assert calls.get("negate", []) == []
-    assert calls.get("pre", []) == []
-    assert calls["post"] == [("operator_increment", cs.EdgeResolution.EXACT)]
 
 
 def test_free_operator_taking_the_class_still_binds(

@@ -160,9 +160,10 @@ def _callees(graph: RecordedGraph, caller: str, module: str = "app") -> dict[str
     }
 
 
-@pytest.mark.parametrize(
-    "caller",
-    [
+def test_calls_on_builtin_values_bind_no_first_party_method(
+    graph: RecordedGraph,
+) -> None:
+    for caller in (
         "s_join",
         "fs_join",
         "d_get",
@@ -185,17 +186,17 @@ def _callees(graph: RecordedGraph, caller: str, module: str = "app") -> dict[str
         "local_neg",
         "local_paren",
         "walrus_get",
-    ],
-)
-def test_a_call_on_a_builtin_value_binds_no_first_party_method(
-    graph: RecordedGraph, caller: str
+    ):
+        assert not [c for c in _callees(graph, caller) if c.startswith("lib.")], caller
+
+    for caller in ("no_counterpart", "tuple_count", "annotated"):
+        assert _callees(graph, caller) == {}, caller
+
+
+def test_literals_do_not_retype_instances_or_drop_with_targets(
+    graph: RecordedGraph,
 ) -> None:
-    assert not [c for c in _callees(graph, caller) if c.startswith("lib.")]
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    for caller in (
         "factory_reassigned",
         "bag_then_literal",
         "walrus_then_literal",
@@ -203,23 +204,15 @@ def test_a_call_on_a_builtin_value_binds_no_first_party_method(
         "param_then_literal",
         "unpacked_then_literal",
         "loop_then_literal",
-    ],
-)
-def test_a_literal_does_not_retype_a_name_also_bound_to_an_instance(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert _callees(graph, caller).get("lib.Bag.get") == "exact"
+    ):
+        assert _callees(graph, caller).get("lib.Bag.get") == "exact", caller
 
-
-def test_a_literal_does_not_drop_a_call_on_a_with_target(
-    graph: RecordedGraph,
-) -> None:
     # `Bag` has no `__enter__` to type `x` from, so the call keeps the name
     # fallback; the later `x = {}` typed it `dict` and dropped it.
     assert "lib.Bag.get" in _callees(graph, "with_then_literal")
 
 
-def test_a_class_imported_under_a_builtins_name_is_that_class(
+def test_shadowed_builtins_name_binding_and_literals(
     graph: RecordedGraph,
 ) -> None:
     prefix = f"{graph.project}."
@@ -230,77 +223,28 @@ def test_a_class_imported_under_a_builtins_name_is_that_class(
     }
     assert "lib.Bag.get" in callees
 
-
-@pytest.mark.parametrize("caller", ["literal_get", "Cache.lookup"])
-def test_a_literal_under_a_shadowed_builtins_name_binds_that_class_inexactly(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # `{}` is a dict whatever the module binds `dict` to, so typing `d` by
-    # the name `dict` made `d.get` an exact `Bag.get` (CodeRabbit, PR #2912).
-    # The receiver stays untyped there, as it was before literals were typed.
-    assert _callees(graph, caller, "aliased").get("lib.Bag.get") != "exact"
+    for caller in ("literal_get", "Cache.lookup"):
+        assert _callees(graph, caller, "aliased").get("lib.Bag.get") != "exact", caller
 
 
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize("caller", ["real_bag", "App.fetch", "loop_bags"])
-def test_a_first_party_instance_still_binds_exactly(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert _callees(graph, caller) == {"lib.Bag.get": "exact"}
-
-
-@pytest.mark.parametrize("caller", ["untyped", "loop_keys"])
-def test_an_unknown_receiver_keeps_the_name_fallback(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert _callees(graph, caller) == {"lib.Bag.get": "heuristic"}
-
-
-def test_a_signed_unknown_value_keeps_the_name_fallback(
+def test_first_party_instances_and_unknown_receivers_unchanged(
     graph: RecordedGraph,
 ) -> None:
+    for caller in ("real_bag", "App.fetch", "loop_bags"):
+        assert _callees(graph, caller) == {"lib.Bag.get": "exact"}, caller
+
+    for caller in ("untyped", "loop_keys"):
+        assert _callees(graph, caller) == {"lib.Bag.get": "heuristic"}, caller
+
     # Only a sign on a numeric literal is a literal; `-x` is whatever `x` is.
     assert _callees(graph, "local_neg_name") == {"lib.Number.bit_length": "heuristic"}
 
 
-@pytest.mark.parametrize("caller", ["no_counterpart", "tuple_count", "annotated"])
-def test_a_builtin_receiver_that_already_bound_nothing_still_does(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # No first-party `upper`; a parenthesised tuple and an annotated `dict`
-    # parameter were already typed.
-    assert _callees(graph, caller) == {}
-
-
-def test_a_builtin_left_operand_hands_the_operator_to_the_reflected_method(
+def test_builtin_and_subclass_reflected_operators(
     graph: RecordedGraph,
 ) -> None:
-    # `str` defines no `/` for a project class, so `"root" / builder` runs
-    # `Builder.__rtruediv__`, whose `Product` the result holds.
     assert "app.Product.run" in _callees(graph, "reflected")
-
-
-def test_a_builtin_that_answers_the_operator_keeps_its_own_type(
-    graph: RecordedGraph,
-) -> None:
-    # `"%s" % item` formats `item` into a `str` whatever `item` defines, so
-    # `rendered.strip()` is the string's method, never `Shaped.strip`.
     assert "app.Shaped.strip" not in _callees(graph, "formatted")
-
-
-@pytest.mark.parametrize("caller", ["subclass_formatted", "inherited_formatted"])
-def test_a_str_subclass_reflected_method_runs_before_the_builtin_operator(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # Python gives a right operand that subclasses `str` and provides its own
-    # `__rmod__` priority over `str.__mod__`, so the result is its `Product`.
-    assert _callees(graph, caller).get("app.Product.run") == "exact"
-
-
-def test_a_str_subclass_without_its_own_reflected_method_stays_a_str(
-    graph: RecordedGraph,
-) -> None:
-    # `Plain` inherits `str`'s own `__rmod__`, so `str.__mod__` formats it.
+    for caller in ("subclass_formatted", "inherited_formatted"):
+        assert _callees(graph, caller).get("app.Product.run") == "exact", caller
     assert "app.Product.run" not in _callees(graph, "plain_formatted")

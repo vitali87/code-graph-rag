@@ -9,22 +9,22 @@ from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
+REFERENCES = cs.RelationshipType.REFERENCES.value
+
 
 def _run_rels(
-    tmp_path: Path, files: dict[str, str], lang_key: str
+    tmp_path: Path, name: str, files: dict[str, str], lang_key: str
 ) -> set[tuple[str, str, str]]:
-    # Build the graph for `files` and return (caller_qn, rel_type, callee_qn).
     parsers, queries = load_parsers()
     if lang_key not in parsers:
         pytest.skip(f"{lang_key} parser not available")
+    repo = tmp_path / name
     for rel, content in files.items():
-        p = tmp_path / rel
+        p = repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
     mock = MagicMock()
-    GraphUpdater(
-        ingestor=mock, repo_path=tmp_path, parsers=parsers, queries=queries
-    ).run()
+    GraphUpdater(ingestor=mock, repo_path=repo, parsers=parsers, queries=queries).run()
     return {
         (c.args[0][2], str(c.args[1]), c.args[2][2])
         for c in mock.ensure_relationship_batch.call_args_list
@@ -40,149 +40,124 @@ def _has(
     )
 
 
-REFERENCES = cs.RelationshipType.REFERENCES.value
-
-
-def test_js_function_assigned_to_const_is_referenced(tmp_path: Path) -> None:
-    # `const cb = handler` binds a first-class function to a local for later
-    # dynamic dispatch; the assignment must reference it like the Python
-    # `http_callback = fn` shape or dead-code wrongly flags handler.
-    files = {
-        "m.js": (
-            "function handler(evt) { return evt; }\n\n"
-            "function setup() {\n"
-            "    const cb = handler;\n"
-            "    return cb;\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "javascript")
-    assert _has(rels, "m.setup", REFERENCES, "m.handler")
-
-
-def test_js_function_assigned_to_object_attribute_is_referenced(
-    tmp_path: Path,
-) -> None:
-    # A nested function monkeypatched onto an object attribute
-    # (client.post = handlePost) is invoked later through that attribute; the
-    # assignment_expression must reference it (MockHTTPRouter shape in JS).
-    files = {
-        "m.js": (
-            "function createMockClient(client) {\n"
-            "    async function handlePost(url) { return url; }\n"
-            "    client.post = handlePost;\n"
-            "    return client;\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "javascript")
-    assert _has(rels, "m.createMockClient", REFERENCES, "handlePost")
-
-
-def test_js_module_exports_assignment_in_callless_module_is_referenced(
-    tmp_path: Path,
-) -> None:
-    # `module.exports.run = run` in a file with NO call expressions must still
-    # emit the Module REFERENCES edge; the call-driven pass early-returns on
-    # such modules, so the assignment scan has to run before it.
-    files = {
-        "m.js": ("function run() { return 1; }\n\nmodule.exports.run = run;\n"),
-    }
-    rels = _run_rels(tmp_path, files, "javascript")
-    assert _has(rels, "m", REFERENCES, "m.run")
-
-
-def test_js_imported_function_assigned_at_module_scope_is_referenced(
-    tmp_path: Path,
-) -> None:
-    # A function defined in one file, imported and re-bound in another
-    # (registryHandler = handleEvent) must reference the ORIGIN function.
-    files = {
-        "handlers.js": "export function handleEvent(evt) { return evt; }\n",
-        "registry.js": (
-            "import { handleEvent } from './handlers.js';\n\n"
-            "const registryHandler = handleEvent;\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "javascript")
+def test_js_assignment_export_and_plain_value_reference_edges(tmp_path: Path) -> None:
+    rels = _run_rels(
+        tmp_path,
+        "js_refs",
+        {
+            "local.js": (
+                "function handler(evt) { return evt; }\n"
+                "function setup() { const cb = handler; return cb; }\n"
+                "function createMockClient(client) {\n"
+                "  async function handlePost(url) { return url; }\n"
+                "  client.post = handlePost;\n  return client;\n}\n"
+            ),
+            "callless.js": "function run() { return 1; }\nmodule.exports.run = run;\n",
+            "handlers.js": "export function handleEvent(evt) { return evt; }\n",
+            "registry.js": (
+                "import { handleEvent } from './handlers.js';\n"
+                "const registryHandler = handleEvent;\n"
+            ),
+        },
+        "javascript",
+    )
+    assert _has(rels, "local.setup", REFERENCES, "local.handler")
+    assert _has(rels, "local.createMockClient", REFERENCES, "handlePost")
+    assert _has(rels, "callless", REFERENCES, "callless.run")
     assert _has(rels, "registry", REFERENCES, "handlers.handleEvent")
 
-
-def test_ts_annotated_const_assignment_is_referenced(tmp_path: Path) -> None:
-    # A TS annotated declarator (const handler: Handler = handleEvent) carries
-    # an extra type child; the walker must reference its value exactly like an
-    # unannotated one.
-    files = {
-        "m.ts": (
-            "type Handler = (evt: string) => string;\n\n"
-            "function handleEvent(evt: string): string { return evt; }\n\n"
-            "const handler: Handler = handleEvent;\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "typescript")
-    assert _has(rels, "m", REFERENCES, "m.handleEvent")
-
-
-def test_js_plain_value_assignments_are_not_referenced(tmp_path: Path) -> None:
-    # Non-callable RHS values (literals, plain locals) must not produce
-    # REFERENCES noise.
-    files = {
-        "m.js": (
-            "function setup() {\n"
-            "    const limit = 3;\n"
-            "    const name = 'x';\n"
-            "    const copy = limit;\n"
-            "    return copy;\n"
-            "}\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "javascript")
-    assert not any(r == REFERENCES for _, r, _ in rels)
-
-
-def test_ts_as_cast_assignment_references_target(tmp_path: Path) -> None:
-    # `export const persist = persistImpl as unknown as Persist` aliases the real
-    # implementation through TS `as` casts. The cast is transparent for reference
-    # resolution, so the module must reference persistImpl or it (and everything
-    # only it reaches) reports as dead; the zustand middleware pattern where the
-    # public export is a cast of the internal impl.
-    files = {
-        "mw.ts": (
-            "const persistImpl = (config) => build(config)\n"
-            "export const persist = persistImpl as unknown as Persist\n"
-            "function build(c) { return c }\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "typescript")
-    assert _has(rels, "mw", REFERENCES, "mw.persistImpl")
-
-
-def test_ts_non_null_cast_assignment_references_target(tmp_path: Path) -> None:
-    # A non-null assertion (`handler!`) is also a transparent wrapper.
-    files = {
-        "m.ts": (
-            "function handleEvent() { return 1 }\n"
-            "const cb = handleEvent!\n"
-            "export function use() { return cb }\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "typescript")
-    assert _has(rels, "m", REFERENCES, "m.handleEvent")
-
-
-def test_ts_cast_object_value_is_referenced(tmp_path: Path) -> None:
-    # A cast function in a collection value (`{ onEvent: handler as any }`) must
-    # still be referenced; the cast wrapper is unwrapped in the value-ref path.
-    files = {
-        "m.ts": (
-            "function handler() { return 1 }\n"
-            "export function reg() { register({ onEvent: handler as any }) }\n"
-            "function register(o: unknown) { return o }\n"
-        ),
-    }
-    rels = _run_rels(tmp_path, files, "typescript")
-    # Collection-value handoffs record as CALLS; the point is the cast is unwrapped
-    # so `handler` is reached at all.
-    assert any(a.endswith("m.reg") and b.endswith("m.handler") for a, _r, b in rels), (
-        "cast object value not referenced"
+    plain = _run_rels(
+        tmp_path,
+        "plain",
+        {
+            "m.js": (
+                "function setup() {\n"
+                "  const limit = 3; const name = 'x'; const copy = limit; return copy;\n}\n"
+            )
+        },
+        "javascript",
     )
+    assert not any(r == REFERENCES for _, r, _ in plain)
+
+
+def test_ts_annotated_and_cast_assignment_reference_edges(tmp_path: Path) -> None:
+    rels = _run_rels(
+        tmp_path,
+        "ts_refs",
+        {
+            "ann.ts": (
+                "type Handler = (evt: string) => string;\n"
+                "function handleEvent(evt: string): string { return evt; }\n"
+                "const handler: Handler = handleEvent;\n"
+            ),
+            "mw.ts": (
+                "const persistImpl = (config) => build(config)\n"
+                "export const persist = persistImpl as unknown as Persist\n"
+                "function build(c) { return c }\n"
+            ),
+            "nn.ts": (
+                "function handleEvent() { return 1 }\n"
+                "const cb = handleEvent!\n"
+                "export function use() { return cb }\n"
+            ),
+            "obj.ts": (
+                "function handler() { return 1 }\n"
+                "export function reg() { register({ onEvent: handler as any }) }\n"
+                "function register(o: unknown) { return o }\n"
+            ),
+        },
+        "typescript",
+    )
+    assert _has(rels, "ann", REFERENCES, "ann.handleEvent")
+    assert _has(rels, "mw", REFERENCES, "mw.persistImpl")
+    assert _has(rels, "nn", REFERENCES, "nn.handleEvent")
+    assert any(a.endswith("obj.reg") and b.endswith("obj.handler") for a, _r, b in rels)
+
+
+def test_logical_default_fallback_references_and_boundaries(tmp_path: Path) -> None:
+    # Issue #990: fallback operands of `||`, chained `||`, `??`, right of `&&`,
+    # and inline default functions emit REFERENCES; `===`, left of `&&`, and Go
+    # boolean `||` do not.
+    rels = _run_rels(
+        tmp_path,
+        "logical",
+        {
+            "pos.js": (
+                "'use strict'\n"
+                "function fallback () { return 1 }\n"
+                "function defaultFormatter (e) { return String(e) }\n"
+                "function viaOr (o) { o.handler = o.handler || fallback; return o }\n"
+                "function Context (o, s) {\n"
+                "  this.fmt = o.fmt || s.fmt || defaultFormatter\n}\n"
+                "function viaNullish (o) { const h = o.handler ?? fallback; return h }\n"
+                "function viaAndRight (o) { const h = o.enabled && fallback; return h }\n"
+                "function viaInline (done) {\n"
+                "  done = done || function fallbackDone (err) { return err }\n"
+                "  return done\n}\n"
+                "function viaEq (o) { const ok = o.handler === fallback; return ok }\n"
+                "function viaAndLeft (o) { const h = fallback && o.other; return h }\n"
+                "module.exports = { viaOr, Context, viaNullish, viaAndRight, viaInline, viaEq, viaAndLeft }\n"
+            )
+        },
+        "javascript",
+    )
+    assert _has(rels, ".viaOr", REFERENCES, ".fallback")
+    assert _has(rels, ".Context", REFERENCES, ".defaultFormatter")
+    assert _has(rels, ".viaNullish", REFERENCES, ".fallback")
+    assert _has(rels, ".viaAndRight", REFERENCES, ".fallback")
+    assert _has(rels, ".viaInline", REFERENCES, ".fallbackDone")
+    assert not _has(rels, ".viaEq", REFERENCES, ".fallback")
+    assert not _has(rels, ".viaAndLeft", REFERENCES, ".fallback")
+
+    go_rels = _run_rels(
+        tmp_path,
+        "go_bool",
+        {
+            "a.go": (
+                "package m\ntype T struct{}\nfunc (t T) valid() bool { return true }\n"
+                "func Run(valid bool, other bool) bool { res := valid || other; return res }\n"
+            )
+        },
+        "go",
+    )
+    assert not _has(go_rels, ".Run", REFERENCES, ".valid")

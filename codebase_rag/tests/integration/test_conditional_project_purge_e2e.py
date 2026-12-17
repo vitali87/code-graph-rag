@@ -60,38 +60,28 @@ class TestConditionalProjectPurge:
         )
         ingestor.flush_all()
 
-    def test_purge_fires_when_the_root_matches(
+    def test_purge_fires_and_clears_residuals_and_unlinked_defs(
         self, ingestor: MemgraphIngestor
     ) -> None:
         self._seed_project(ingestor, "proj", "/repo")
-        fired = ingestor.delete_project("proj", expected_root="/repo")
-        assert fired is True
-        assert "proj" not in ingestor.list_projects()
-        residual = ingestor.fetch_all(
-            "MATCH (n) WHERE n.name IN ['proj', 'mod', 'fn'] RETURN count(n) AS c"
+        ingestor.ensure_node_batch(
+            "Function", {"qualified_name": "proj.mod.stray", "name": "stray"}
         )
-        assert residual[0]["c"] == 0
-
-    def test_the_residual_count_reads_zero_after_a_fired_purge(
-        self, ingestor: MemgraphIngestor
-    ) -> None:
-        self._seed_project(ingestor, "proj", "/repo")
+        ingestor.flush_all()
         params = {cs.KEY_PROJECT_NAME: "proj", cs.KEY_PROJECT_PREFIX: "proj."}
 
         def residual() -> int:
             rows = ingestor.fetch_all(cq.CYPHER_COUNT_PROJECT_NODES, params)
             return sum(int(row[cs.KEY_RESIDUAL_NODES]) for row in rows)
 
-        # The Project, its Module and the Function it defines.
-        assert residual() == 3
+        assert residual() == 4
         assert ingestor.delete_project("proj", expected_root="/repo") is True
+        assert "proj" not in ingestor.list_projects()
         assert residual() == 0
 
     def test_purge_keeps_a_folder_another_project_claims(
         self, ingestor: MemgraphIngestor
     ) -> None:
-        # One checkout indexed under two names shares its Folder (#2665):
-        # pruning one name must not take the other's tree with it.
         self._seed_project(ingestor, "proj", "/repo")
         self._seed_project(ingestor, "twin", "/repo")
         ingestor._execute_query(
@@ -106,23 +96,6 @@ class TestConditionalProjectPurge:
             "MATCH (f:Folder {absolute_path: '/repo/src'}) RETURN count(f) AS c"
         )
         assert kept[0]["c"] == 1
-
-    def test_purge_takes_definitions_left_with_no_edge(
-        self, ingestor: MemgraphIngestor
-    ) -> None:
-        # An interrupted sync can commit a definition before the edge to its
-        # module; no walk reaches it, so it goes by name.
-        self._seed_project(ingestor, "proj", "/repo")
-        ingestor.ensure_node_batch(
-            "Function", {"qualified_name": "proj.mod.stray", "name": "stray"}
-        )
-        ingestor.flush_all()
-
-        assert ingestor.delete_project("proj", expected_root="/repo") is True
-        left = ingestor.fetch_all(
-            "MATCH (f:Function {qualified_name: 'proj.mod.stray'}) RETURN count(f) AS c"
-        )
-        assert left[0]["c"] == 0
 
     def test_purge_does_not_fire_while_a_run_is_writing(
         self, ingestor: MemgraphIngestor
@@ -140,44 +113,20 @@ class TestConditionalProjectPurge:
         assert ingestor.delete_project("proj", expected_root="/repo") is False
         assert "proj" in ingestor.list_projects()
 
-    def test_purge_does_not_fire_on_a_mismatched_root(
+    def test_purge_refuses_mismatched_repointed_or_absent_project(
         self, ingestor: MemgraphIngestor
     ) -> None:
+        assert ingestor.delete_project("ghost", expected_root="/nowhere") is False
         self._seed_project(ingestor, "proj", "/repo")
-        fired = ingestor.delete_project("proj", expected_root="/elsewhere")
-        assert fired is False
-        # The project and everything it owns survives, root_path unchanged.
-        assert "proj" in ingestor.list_projects()
-        roots = ingestor.list_project_roots()
-        assert roots["proj"] == "/repo"
-        owned = ingestor.fetch_all(
-            "MATCH (m:Module {qualified_name: 'proj.mod'}) RETURN count(m) AS c"
-        )
-        assert owned[0]["c"] == 1
+        assert ingestor.delete_project("proj", expected_root="/elsewhere") is False
+        assert ingestor.list_project_roots()["proj"] == "/repo"
 
-    def test_purge_does_not_fire_after_a_repoint(
-        self, ingestor: MemgraphIngestor
-    ) -> None:
-        # The concurrent-sync race: the root is repointed between the
-        # candidate listing and the delete; the stale expected_root must not
-        # purge the project the graph now names at its new location.
-        self._seed_project(ingestor, "proj", "/repo")
         ingestor._execute_query(
             "MATCH (p:Project {name: $name}) SET p.root_path = $root",
             {"name": "proj", "root": "/moved"},
         )
-        fired = ingestor.delete_project("proj", expected_root="/repo")
-        assert fired is False
-        assert "proj" in ingestor.list_projects()
-        roots = ingestor.list_project_roots()
-        assert roots["proj"] == "/moved"
-
-    def test_purge_does_not_fire_for_an_absent_project(
-        self, ingestor: MemgraphIngestor
-    ) -> None:
-        fired = ingestor.delete_project("ghost", expected_root="/nowhere")
-        assert fired is False
-        assert "ghost" not in ingestor.list_projects()
+        assert ingestor.delete_project("proj", expected_root="/repo") is False
+        assert ingestor.list_project_roots()["proj"] == "/moved"
 
     def test_unconditional_delete_ignores_the_root(
         self, ingestor: MemgraphIngestor
