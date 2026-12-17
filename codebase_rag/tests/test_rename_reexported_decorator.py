@@ -57,7 +57,8 @@ def test_rename_follows_a_reexported_decorator_into_nested_definitions(
             )
             assert "Successfully indexed" in await registry.index_repository()
             names = await registry.resolve("decorate")
-            assert isinstance(names, list) and len(names) == 1, names
+            assert isinstance(names, list), names
+            assert len(names) == 1, names
             return await registry.rename(names[0]["qualified_name"], "wrap")
 
     result = asyncio.run(run())

@@ -3323,13 +3323,41 @@ class Renamer:
                 continue
             try:
                 parsed = ast.parse(patcher.source(site.path))
-            except (PatcherError, SyntaxError, ValueError):
+            except (SyntaxError, ValueError):
                 packages[site.path] = False
                 continue
             packages[site.path] = _proves_python_reexport(
                 parsed, site, module_key(definition), old_name
             ) and packages.get(site.path, True)
         return tuple(sorted(packages.items()))
+
+    def _partition_leftover(
+        self,
+        sites: list[RenameSite],
+        leftover: list[Occurrence],
+        foreign: set[str],
+        chosen: set[str],
+        namesakes: _Namesakes,
+    ) -> list[RenameSite]:
+        unplanned: list[RenameSite] = []
+        for occurrence in leftover:
+            if not _is_eligible_occurrence(occurrence, foreign, chosen, namesakes):
+                continue
+            site = RenameSite(
+                "call" if occurrence.called else "reference",
+                occurrence.path,
+                occurrence.line,
+                occurrence.col,
+                base_module_qn(Path(occurrence.path), self.project),
+                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
+            )
+            if occurrence.proven_decorator:
+                sites.append(
+                    site._replace(kind="decorator", resolution=cs.EdgeResolution.EXACT)
+                )
+            else:
+                unplanned.append(site)
+        return unplanned
 
     def _unplanned(
         self,
@@ -3355,30 +3383,8 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        owners = (
-            _lua_table_owners(hierarchy, self.project, definition)
-            if language == cs.SupportedLanguage.LUA
-            and kind is cs.RenameTargetKind.FUNCTION
-            else _owners(hierarchy)
-        )
-        owner_paths = frozenset(s.path for s in definitions)
-        target = Target(
-            old_name,
-            language,
-            kind,
-            definition,
-            owners,
-            owner_paths,
-            self._rivals(hierarchy, owner_paths)
-            if kind is cs.RenameTargetKind.METHOD
-            else frozenset(),
-            frozenset((s.path, s.line, s.col) for s in definitions),
-            python_reexports=(
-                self._python_decorator_reexports(imports, definition, old_name)
-                if language is cs.SupportedLanguage.PYTHON
-                and kind is cs.RenameTargetKind.FUNCTION
-                else ()
-            ),
+        target = self._occurrence_target(
+            definitions, definition, language, kind, imports, hierarchy, old_name
         )
         planned = {(s.path, s.line, s.col) for s in sites} | getattr(
             self, "_stub_preserved", set()
@@ -3399,32 +3405,9 @@ class Renamer:
             else set()
         )
         namesakes = self._namesakes(old_name, hierarchy, target)
-        unplanned: list[RenameSite] = []
-        eligible = (
-            occurrence
-            for occurrence in leftover
-            if occurrence.path not in foreign
-            and (occurrence.path, occurrence.line, occurrence.col)
-            not in namesakes.positions
-            and not _inside(occurrence, namesakes.statements)
-            and not (occurrence.bare and _inside(occurrence, namesakes.bound))
-            and not (occurrence.bare and occurrence.path in chosen)
+        unplanned = self._partition_leftover(
+            sites, leftover, foreign, chosen, namesakes
         )
-        for occurrence in eligible:
-            site = RenameSite(
-                "call" if occurrence.called else "reference",
-                occurrence.path,
-                occurrence.line,
-                occurrence.col,
-                base_module_qn(Path(occurrence.path), self.project),
-                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
-            )
-            if occurrence.proven_decorator:
-                sites.append(
-                    site._replace(kind="decorator", resolution=cs.EdgeResolution.EXACT)
-                )
-            else:
-                unplanned.append(site)
         positions = {(s.path, s.line, s.col) for s in unplanned}
         companions = tuple(
             other
@@ -3432,6 +3415,46 @@ class Renamer:
             if position in positions
         )
         return unplanned, companions
+
+    def _occurrence_target(
+        self,
+        definitions: list[RenameSite],
+        definition: str,
+        language: cs.SupportedLanguage,
+        kind: cs.RenameTargetKind,
+        imports: list[ImportSite],
+        hierarchy: list[str],
+        old_name: str,
+    ) -> Target:
+        owners = (
+            _lua_table_owners(hierarchy, self.project, definition)
+            if language == cs.SupportedLanguage.LUA
+            and kind is cs.RenameTargetKind.FUNCTION
+            else _owners(hierarchy)
+        )
+        owner_paths = frozenset(s.path for s in definitions)
+        rivals = (
+            self._rivals(hierarchy, owner_paths)
+            if kind is cs.RenameTargetKind.METHOD
+            else frozenset()
+        )
+        python_reexports = (
+            self._python_decorator_reexports(imports, definition, old_name)
+            if language is cs.SupportedLanguage.PYTHON
+            and kind is cs.RenameTargetKind.FUNCTION
+            else ()
+        )
+        return Target(
+            old_name,
+            language,
+            kind,
+            definition,
+            owners,
+            owner_paths,
+            rivals,
+            frozenset((s.path, s.line, s.col) for s in definitions),
+            python_reexports=python_reexports,
+        )
 
     def _rivals(
         self, hierarchy: list[str], owner_paths: frozenset[str]
@@ -4706,6 +4729,25 @@ def _inside(occurrence: Occurrence, spans: list[_Span]) -> bool:
         path == occurrence.path and start <= position < end
         for path, start, end in spans
     )
+
+
+def _is_eligible_occurrence(
+    occurrence: Occurrence,
+    foreign: set[str],
+    chosen: set[str],
+    namesakes: _Namesakes,
+) -> bool:
+    if occurrence.path in foreign:
+        return False
+    if (occurrence.path, occurrence.line, occurrence.col) in namesakes.positions:
+        return False
+    if _inside(occurrence, namesakes.statements):
+        return False
+    if occurrence.bare and (
+        _inside(occurrence, namesakes.bound) or occurrence.path in chosen
+    ):
+        return False
+    return True
 
 
 def _refusal_message(
