@@ -336,10 +336,23 @@ class TestAfterAnEdit:
     # A sync by a new updater, as `cgr` runs one, parses the edited file and
     # what reaches it, and no JS/TS module here. The hand-off parses every
     # other module's imports on a copy of the import state (#3796), which
-    # records what each JS/TS module exports too.
-    @pytest.mark.parametrize("files", [BARREL, COMMONJS], ids=["barrel", "commonjs"])
+    # records what each JS/TS module exports too, and reads each unparsed
+    # module's default and CommonJS exports and folded overloads off its
+    # tree: `mul.ts`'s two signatures, `add.ts`'s and `app.ts`'s defaults and
+    # `legacy.js`'s whole-module export are a fresh index's.
+    @pytest.mark.parametrize(
+        ("files", "dedicated"),
+        [
+            (BARREL, (cs.HandoffKind.JS_DEFAULT_EXPORT, cs.HandoffKind.TS_OVERLOAD)),
+            (COMMONJS, (cs.HandoffKind.JS_COMMONJS_EXPORT,)),
+        ],
+        ids=["barrel", "commonjs"],
+    )
     def test_the_export_tables_are_a_fresh_index_s(
-        self, files: dict[str, str], tmp_path: Path
+        self,
+        files: dict[str, str],
+        dedicated: tuple[cs.HandoffKind, ...],
+        tmp_path: Path,
     ) -> None:
         rel, text = _LONELY
         repo = _write(tmp_path / "repo", files | {rel: text})
@@ -353,10 +366,44 @@ class TestAfterAnEdit:
         with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
             _updater(repo, ingestor, fresh).run()
 
-        for kind in (cs.HandoffKind.JS_EXPORT, cs.HandoffKind.JS_STAR_EXPORT):
+        for kind in (
+            cs.HandoffKind.JS_EXPORT,
+            cs.HandoffKind.JS_STAR_EXPORT,
+            cs.HandoffKind.JS_DEFAULT_EXPORT,
+            cs.HandoffKind.JS_COMMONJS_EXPORT,
+            cs.HandoffKind.TS_OVERLOAD,
+        ):
             found = _lines_of(_written(synced), kind)
             assert found == _lines_of(_written(fresh), kind), kind
-        assert _lines_of(_written(synced), cs.HandoffKind.JS_EXPORT)
+        # Rows, not two empty lists: each fixture has an export table and a
+        # table only pass 2 fills.
+        for kind in (cs.HandoffKind.JS_EXPORT, *dedicated):
+            assert _lines_of(_written(synced), kind), kind
+
+    # An edit to a JS/TS module reaches the modules it imports, whose
+    # imports the run restores and whose default export it records; their
+    # CommonJS exports and folded overloads are read for the hand-off.
+    @pytest.mark.parametrize(
+        ("files", "edited"),
+        [(BARREL, "src/app.ts"), (COMMONJS, "index.js")],
+        ids=["barrel", "commonjs"],
+    )
+    def test_the_tables_of_the_modules_an_edit_reaches_are_a_fresh_index_s(
+        self, files: dict[str, str], edited: str, tmp_path: Path
+    ) -> None:
+        repo = _write(tmp_path / "repo", files)
+        synced = tmp_path / "synced"
+        with _embedded_graph(tmp_path / "synced.sqlite") as ingestor:
+            _updater(repo, ingestor, synced, own_state=True).run()
+            text = (repo / edited).read_text(encoding="utf-8")
+            (repo / edited).write_text(text.replace("1", "5"), encoding="utf-8")
+            force_mtime_after_cache(repo, repo / edited)
+            _updater(repo, ingestor, synced, own_state=True).run()
+        fresh = tmp_path / "fresh"
+        with _embedded_graph(tmp_path / "fresh.sqlite") as ingestor:
+            _updater(repo, ingestor, fresh).run()
+
+        assert _js_lines(_written(synced)) == _js_lines(_written(fresh))
 
 
 class TestAfterADeletion:

@@ -100,7 +100,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 from loguru import logger
 
@@ -519,6 +519,24 @@ def _field_type(raw: RawGoMemberType) -> PendingFieldType:
     return PendingFieldType(*raw)
 
 
+def pending_facts(
+    facts: Sequence[RawGoTypeFact],
+    parameters: Sequence[RawGoMemberType],
+    fields: Sequence[RawGoMemberType],
+    imports: list[DeferredImportEdge],
+) -> GoPendingFacts:
+    """What a Rust engine read of one file for the passes after stage 6,
+    in the shape of the run's own lists: its type facts and its parameters'
+    and fields' types as the engine hands them back, and its IMPORTS
+    entries. JS/TS's engine hands back these lists too (js_ts_engine.py)."""
+    return GoPendingFacts(
+        [_type_fact(raw) for raw in facts],
+        [_parameter_type(raw) for raw in parameters],
+        [_field_type(raw) for raw in fields],
+        imports,
+    )
+
+
 def _import(raw: RawGoImport) -> DeferredImportEdge:
     module_qn, full_name, (line, col, end_line, end_col), alias = raw
     site: PropertyDict = {
@@ -547,12 +565,7 @@ def go_definition_facts(
     return [
         GoDefinitionFacts(
             path,
-            GoPendingFacts(
-                [_type_fact(raw) for raw in facts],
-                [_parameter_type(raw) for raw in parameters],
-                [_field_type(raw) for raw in fields],
-                [_import(raw) for raw in imports],
-            ),
+            pending_facts(facts, parameters, fields, [_import(raw) for raw in imports]),
             GoPendingFacts(
                 [_type_fact(raw) for raw in placed_facts],
                 [_parameter_type(raw) for raw in placed_parameters],
@@ -613,7 +626,11 @@ class GoFactsGate:
     not write (pass 2 failed on it, or it changed between the two reads)
     keeps Python's own, as its rows do, and so does a run stopped before
     then. The lists are asked for each time (`lists`): the import processor
-    replaces its own once it flushes."""
+    replaces its own once it flushes. JS/TS's files go through the same gate
+    while their rows are the engine's (js_ts_engine.py), and one release
+    puts both families' back: two gates' releases would each put a file's
+    entries at its place without the other's, and where a JS/TS file and a
+    later Go file held one place the later file's would land first."""
 
     def __init__(self) -> None:
         self._held: list[HeldGoFacts] = []
@@ -677,6 +694,15 @@ class GoFactsGate:
             else:
                 entries = batch.queued
             lists.put(batch.marks, entries)
+
+    def queued_by_file(self, paths: Collection[str]) -> dict[str, GoPendingFacts]:
+        """What pass 2 queued for each file of `paths` (by its path from the
+        root) and was held, not yet put back."""
+        return {
+            batch.path: batch.queued
+            for batch in self._held
+            if batch.path is not None and batch.path in paths
+        }
 
     def discard(self) -> None:
         """Forget what an earlier run or re-ingest held and never released."""
@@ -784,20 +810,16 @@ class HeldGoRows:
         row: _HeldNode | _HeldRelationship,
         files: Collection[str],
         written: Collection[tuple[str, str]],
-        members: bool = False,
+        replaced: tuple[Collection[str], Collection[str]],
     ) -> bool:
-        """Whether the engine's rows stand in for `row`: a definition row of
-        a file the engine wrote the rows of (`files`), or, held for no file,
-        one of a definition the engine wrote, `(label, qualified name)` in
-        `written`, or what contains one; and the same of a parameter's or a
-        field's rows when the engine wrote those (`members`). A file whose
-        rows the engine did not write, as pass 2 failed on it or it changed
-        between the two reads, keeps Python's."""
-        labels = cs.GO_ENGINE_DEFINITION_LABELS
-        relationships = cs.GO_ENGINE_DEFINITION_RELATIONSHIPS
-        if members:
-            labels = labels | cs.GO_ENGINE_MEMBER_LABELS
-            relationships = relationships | cs.GO_ENGINE_MEMBER_RELATIONSHIPS
+        """Whether the engine's rows stand in for `row`, one of the labels
+        or relationship types `replaced` names: a row of a file the engine
+        wrote the rows of (`files`), or, held for no file, one of a
+        definition the engine wrote, `(label, qualified name)` in `written`,
+        or what contains one. A file whose rows the engine did not write, as
+        pass 2 failed on it or it changed between the two reads, keeps
+        Python's."""
+        labels, relationships = replaced
         if isinstance(row, _HeldNode):
             if row.label not in labels:
                 return False
@@ -830,7 +852,23 @@ class GoRowsGate(FilteringIngestor):
     way out find their targets as they do with Go on Python. Inside
     `replacing`, the deferred containment edges into the engine's
     definitions are dropped: the engine wrote them already. Every other row
-    passes straight through, under the capture selection."""
+    passes straight through, under the capture selection.
+
+    What the engine's rows stand in for is the class's: JS/TS's gate
+    (js_ts_engine.py) names its own."""
+
+    # The Module and definition rows, and what contains or links them, that
+    # the engine's rows stand in for; the members' with `members`; and the
+    # containment edges stage 6 defers.
+    DEFINITION_LABELS: ClassVar[frozenset[str]] = cs.GO_ENGINE_DEFINITION_LABELS
+    DEFINITION_RELATIONSHIPS: ClassVar[frozenset[str]] = (
+        cs.GO_ENGINE_DEFINITION_RELATIONSHIPS
+    )
+    MEMBER_LABELS: ClassVar[frozenset[str]] = cs.GO_ENGINE_MEMBER_LABELS
+    MEMBER_RELATIONSHIPS: ClassVar[frozenset[str]] = cs.GO_ENGINE_MEMBER_RELATIONSHIPS
+    DEFERRED_RELATIONSHIPS: ClassVar[frozenset[str]] = (
+        cs.GO_ENGINE_DEFINITION_RELATIONSHIPS
+    )
 
     def __init__(self, inner: IngestorProtocol, selection: CaptureSelection) -> None:
         super().__init__(inner, selection)
@@ -879,10 +917,15 @@ class GoRowsGate(FilteringIngestor):
         the rest, as pass 2 went on to its next file when one of its writes
         raised: the first error is raised once every row was tried."""
         batches, self._batches = self._batches, []
+        replaced = (
+            self.DEFINITION_LABELS | (self.MEMBER_LABELS if members else frozenset()),
+            self.DEFINITION_RELATIONSHIPS
+            | (self.MEMBER_RELATIONSHIPS if members else frozenset()),
+        )
         first: Exception | None = None
         for batch in batches:
             for row in batch.rows:
-                if batch.replaces(row, files, written, members):
+                if batch.replaces(row, files, written, replaced):
                     continue
                 try:
                     if isinstance(row, _HeldNode):
@@ -900,12 +943,15 @@ class GoRowsGate(FilteringIngestor):
     def held_definitions(
         self,
         files: Collection[str],
-        labels: Collection[str] = cs.GO_ENGINE_DEFINITION_LABELS,
+        labels: Collection[str] | None = None,
     ) -> frozenset[tuple[str, str]]:
-        """Each definition and Module what is held writes for the Go files of
-        `files` (by their path from the root), and each node of the other
-        `labels` (its parameters and fields), `(label, qualified name)`: in
-        their own pass 2's rows, and the receiver methods' rows of theirs."""
+        """Each definition and Module what is held writes for the files of
+        `files` (by their path from the root), or each node of the other
+        `labels` (their parameters and fields), `(label, qualified name)`:
+        in their own pass 2's rows, and the receiver methods' rows of
+        theirs."""
+        if labels is None:
+            labels = self.DEFINITION_LABELS
         found: set[tuple[str, str]] = set()
         for batch in self._batches:
             for row in batch.rows:
@@ -919,6 +965,24 @@ class GoRowsGate(FilteringIngestor):
                         (row.label, str(row.properties.get(cs.KEY_QUALIFIED_NAME)))
                     )
         return frozenset(found)
+
+    def held_by_file(
+        self, files: Collection[str], labels: Collection[str] | None = None
+    ) -> dict[str, frozenset[tuple[str, str]]]:
+        """Each Module and definition the rows held for each file of `files`
+        write, or each node of the other `labels` (their members), by its
+        path from the root, `(label, qualified name)`: their own pass 2's
+        alone, read in one pass over what is held."""
+        if labels is None:
+            labels = self.DEFINITION_LABELS
+        found: dict[str, set[tuple[str, str]]] = {path: set() for path in files}
+        for batch in self._batches:
+            if batch.path is None or (own := found.get(batch.path)) is None:
+                continue
+            for row in batch.rows:
+                if isinstance(row, _HeldNode) and row.label in labels:
+                    own.add((row.label, str(row.properties.get(cs.KEY_QUALIFIED_NAME))))
+        return {path: frozenset(own) for path, own in found.items()}
 
     def discard(self) -> None:
         """Forget what an earlier run or re-ingest held and never released."""
@@ -948,7 +1012,7 @@ class GoRowsGate(FilteringIngestor):
         child_label, _key, child = to_spec
         if (
             self._replaced
-            and rel_type in cs.GO_ENGINE_DEFINITION_RELATIONSHIPS
+            and rel_type in self.DEFERRED_RELATIONSHIPS
             and isinstance(child, str)
             and (child_label, child) in self._replaced
         ):

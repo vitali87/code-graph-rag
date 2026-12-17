@@ -601,11 +601,12 @@ def test_every_selection_gives_the_same_ingestor_calls(
 
     for setting_value, spec in _selections(language):
         calls = index(setting_value, spec)
-        if language == L.GO:
+        if language == L.GO or language in cs.JS_TS_LANGUAGES:
             # Go's definition rows come from the engine at stage 6 when Go is
             # on Rust, where pass 2 wrote them file by file; the same calls,
             # in another order (docs/reports/PHASE3_GO.md, section 3, "The
-            # rows": the store is what is compared).
+            # rows": the store is what is compared). So do JS/TS's under the
+            # family's preview (PHASE4_JSTS.md, step 4b).
             assert _call_counts(calls) == _call_counts(today), (setting_value, spec)
         else:
             assert calls == today, (setting_value, spec)

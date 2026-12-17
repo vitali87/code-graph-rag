@@ -1,0 +1,732 @@
+//! Where an import of a JS/TS module's name leads through the barrels
+//! re-exporting it (`follow_js_reexports` in
+//! `codebase_rag/parsers/js_ts/reexports.py`): the registered definition the
+//! chain reaches, or the last name it reached when it ends anywhere else (a
+//! name no barrel exports, two star sources exporting it, a cycle, a default
+//! export known by no name). The fold's deferred bases read it
+//! (`bases`); the call pass will too.
+//!
+//! A module two `export *` paths reach is walked on each; only a step on the
+//! current path stops a walk. A walk that met no step on the path is
+//! settled for the lookup; a walk a cycle cut is kept with the steps it met
+//! and those it entered, and taken again while the path holds every step it
+//! met and none it entered: a walk reads the path only by asking whether a
+//! step is on it, so each answer is then the same. Barrels that converge on
+//! one barrel and lead back to an ancestor are so walked once each, not once
+//! per path to them, which doubled the work per layer (review on #4012).
+//! The cut walks of one walk share one copy of the steps it entered, and a
+//! lookup keeps and takes again cut walks only up to `CUT_WALK_BUDGET`
+//! steps, past which it walks each again: some graphs would otherwise keep
+//! the square of their size. This is Python's `_ReexportWalk` (#4017) step
+//! for step, budget included, so the two answer alike on every graph; one
+//! thing differs, in no answer:
+//!
+//! - **The walk keeps its own stack.** Each star source and namespace is a
+//!   frame on a stack the walk holds, not a call, so a chain of barrels as
+//!   long as a generated project makes does not grow the thread's stack.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+use super::tables::{Export, ExportKind, Exports};
+use super::Grammar;
+use crate::engine::merge::{Module, Registry};
+
+#[cfg(test)]
+mod tests;
+
+const DOT: char = '.';
+/// A directory's entry module (`cs.JS_INDEX_STEM`).
+const INDEX: &str = "index";
+/// What a module's `export *` sources are held under in its map.
+const WILDCARD: char = '*';
+/// A default export's name (`cs.TS_EXPORT_DEFAULT`).
+const DEFAULT: &str = "default";
+
+/// What the walk reads: the import maps and export tables by module, the
+/// modules by name, the registry, and the definitions their modules do not
+/// export (`is_module_private`); and each module's exports, bindings and
+/// `export *` sources by name, made once for every walk over the tables, as
+/// Python's dicts answer them: a barrel of many names read whole for each
+/// of many bases costs the square of their number.
+pub struct Tables<'a> {
+    pub imports: &'a BTreeMap<String, Vec<(String, String)>>,
+    pub exports: &'a HashMap<String, Exports>,
+    pub modules: &'a BTreeMap<String, Module>,
+    pub registry: &'a Registry,
+    pub private: &'a HashSet<String>,
+    lookup: Lookup<'a>,
+}
+
+/// The tables' entries by module and name. A name is in a module's table
+/// once (a later export or binding of it replaces its target in place), so
+/// the first entry of a name is its only one.
+#[derive(Default)]
+struct Lookup<'a> {
+    exports: HashMap<&'a str, HashMap<&'a str, &'a Export>>,
+    imports: HashMap<&'a str, HashMap<&'a str, &'a String>>,
+    stars: HashMap<&'a str, Vec<&'a String>>,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(
+        imports: &'a BTreeMap<String, Vec<(String, String)>>,
+        exports: &'a HashMap<String, Exports>,
+    ) -> Lookup<'a> {
+        let mut lookup = Lookup::default();
+        for (module_qn, table) in exports {
+            let named = lookup.exports.entry(module_qn.as_str()).or_default();
+            for (name, export) in table {
+                named.entry(name.as_str()).or_insert(export);
+            }
+        }
+        for (module_qn, bindings) in imports {
+            let named = lookup.imports.entry(module_qn.as_str()).or_default();
+            for (local, target) in bindings {
+                named.entry(local.as_str()).or_insert(target);
+                if local.starts_with(WILDCARD) {
+                    lookup
+                        .stars
+                        .entry(module_qn.as_str())
+                        .or_default()
+                        .push(target);
+                }
+            }
+        }
+        lookup
+    }
+}
+
+impl<'a> Tables<'a> {
+    pub fn new(
+        imports: &'a BTreeMap<String, Vec<(String, String)>>,
+        exports: &'a HashMap<String, Exports>,
+        modules: &'a BTreeMap<String, Module>,
+        registry: &'a Registry,
+        private: &'a HashSet<String>,
+    ) -> Tables<'a> {
+        Tables {
+            imports,
+            exports,
+            modules,
+            registry,
+            private,
+            lookup: Lookup::new(imports, exports),
+        }
+    }
+
+    /// `js_ts_module_qn`: the JS/TS module a specifier's name names, itself
+    /// or its directory's index.
+    pub fn js_ts_module(&self, module_qn: &str) -> Option<String> {
+        [module_qn.to_owned(), format!("{module_qn}{DOT}{INDEX}")]
+            .into_iter()
+            .find(|candidate| {
+                self.modules
+                    .get(candidate)
+                    .is_some_and(|module| Grammar::of(&module.language).is_some())
+            })
+    }
+
+    fn export(&self, barrel: &str, name: &str) -> Option<&'a Export> {
+        self.lookup.exports.get(barrel)?.get(name).copied()
+    }
+
+    /// What `module_qn`'s import map binds `name` to.
+    pub fn imported(&self, module_qn: &str, name: &str) -> Option<&'a String> {
+        self.lookup.imports.get(module_qn)?.get(name).copied()
+    }
+
+    /// `module_qn`'s `export *` sources, in the order its map holds them.
+    fn stars(&self, module_qn: &str) -> &[&'a String] {
+        self.lookup
+            .stars
+            .get(module_qn)
+            .map_or(&[][..], Vec::as_slice)
+    }
+}
+
+/// `qn.rpartition(".")`: the part before the last dot and the part after,
+/// None without a dot.
+fn split_last(qualified_name: &str) -> Option<(&str, &str)> {
+    let at = qualified_name.rfind(DOT)?;
+    Some((&qualified_name[..at], &qualified_name[at + 1..]))
+}
+
+/// A name the walk reached: a module's export, one of its own bindings
+/// (`local`), or a whole module a namespace export names (`module`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Step {
+    qn: String,
+    local: bool,
+    module: bool,
+}
+
+impl Step {
+    fn export(qn: String) -> Step {
+        Step {
+            qn,
+            local: false,
+            module: false,
+        }
+    }
+}
+
+/// What a frame's walk does next.
+#[derive(Debug)]
+enum Wait {
+    /// It goes on from its step.
+    Running,
+    /// It ends at its step.
+    Done,
+    /// It waits for the walk of a namespace's name, whose member `name` it
+    /// goes on to (`math.add` through `export * as math`).
+    Namespace { module_qn: String, name: String },
+    /// It waits for the walk of each `export *` source's `name` in turn,
+    /// `next` the one walked now, with the definitions those before reached.
+    Star {
+        name: String,
+        sources: Vec<String>,
+        next: usize,
+        reached: HashSet<String>,
+    },
+}
+
+/// A step the walk entered, by the order it was first entered in.
+type Id = usize;
+
+/// What one lookup may keep of the walks cycles cut, counted in steps
+/// (`_CUT_WALK_BUDGET`): the steps they met, the shared trails, and the
+/// steps a reuse copies onto the trail. Past it the lookup keeps and takes
+/// again no cut walk, and walks each again, which changes no answer: a long
+/// chain whose steps each meet another ancestor, or many barrels
+/// re-exporting one long cut chain, would otherwise keep the square of
+/// their size. Converging barrels keep a few hundred steps.
+const CUT_WALK_BUDGET: usize = 100_000;
+
+/// What a walk read of the path: whether it met a step on it, which cuts
+/// the walk there (`cut`), and which of the steps it met were on the path
+/// before the walk began (`met`), not entered by the walk itself.
+#[derive(Default)]
+struct Walked {
+    cut: bool,
+    met: HashSet<Id>,
+}
+
+impl Walked {
+    fn join(&mut self, other: Walked) {
+        self.cut = self.cut || other.cut;
+        if self.met.len() < other.met.len() {
+            let smaller = std::mem::replace(&mut self.met, other.met);
+            self.met.extend(smaller);
+        } else {
+            self.met.extend(other.met);
+        }
+    }
+}
+
+/// A walk a cycle cut: where it ended, the steps on the path before it that
+/// it met, and the steps it entered, with those of the cut walks it took
+/// again in place of walking them, each once: `trail` from `start` on. The
+/// cut walks of one frame share its trail, so a long cycle keeps one copy
+/// of its steps, not one per step it entered.
+struct CutWalk {
+    qn: String,
+    met: Box<[Id]>,
+    trail: Rc<[Id]>,
+    start: usize,
+}
+
+impl CutWalk {
+    fn size(&self) -> usize {
+        self.trail.len() - self.start
+    }
+
+    fn entered(&self) -> &[Id] {
+        &self.trail[self.start..]
+    }
+}
+
+/// The steps one frame entered, from its first step on, each once and in
+/// the order it last stands on the trail: what the walk from any of its
+/// steps entered is then a run of them to the end, so all its cut walks
+/// share one copy.
+struct SharedTrail {
+    steps: Rc<[Id]>,
+    start: usize,
+    /// Where each of `steps` last stands, from `start`.
+    lasts: Vec<usize>,
+    last: HashMap<Id, usize>,
+}
+
+impl SharedTrail {
+    fn new(trail: &[Id], start: usize) -> SharedTrail {
+        // Read from the end, each step is first seen where it last stands.
+        let mut last = HashMap::new();
+        let mut steps = Vec::new();
+        let mut lasts = Vec::new();
+        for (offset, &id) in trail[start..].iter().enumerate().rev() {
+            if let std::collections::hash_map::Entry::Vacant(entry) = last.entry(id) {
+                entry.insert(offset);
+                steps.push(id);
+                lasts.push(offset);
+            }
+        }
+        steps.reverse();
+        lasts.reverse();
+        SharedTrail {
+            steps: steps.into(),
+            start,
+            lasts,
+            last,
+        }
+    }
+
+    /// Where the steps the walk from `place` entered begin: those standing
+    /// on the trail at `place` or after it.
+    fn first(&self, place: usize) -> usize {
+        let offset = place - self.start;
+        self.lasts.partition_point(|&last| last < offset)
+    }
+
+    /// The steps of `met` the walk from `place` on did not enter itself:
+    /// those that stand nowhere on the trail from there.
+    fn not_entered(&self, met: HashSet<Id>, place: usize) -> HashSet<Id> {
+        let offset = place - self.start;
+        met.into_iter()
+            .filter(|id| self.last.get(id).is_none_or(|&last| last < offset))
+            .collect()
+    }
+}
+
+/// One walk on the stack: the step it stands at, the trail places of the
+/// steps it entered, in order, what each of those steps' own lookups read
+/// of the path, and what the walk read where it ended.
+struct Frame {
+    step: Step,
+    places: Vec<usize>,
+    walks: Vec<Walked>,
+    /// What the walks the step waits for read, joined so far.
+    waited: Walked,
+    end: Walked,
+    wait: Wait,
+}
+
+impl Frame {
+    fn new(qualified_name: String) -> Frame {
+        Frame {
+            step: Step::export(qualified_name),
+            places: Vec::new(),
+            walks: Vec::new(),
+            waited: Walked::default(),
+            end: Walked::default(),
+            wait: Wait::Running,
+        }
+    }
+
+    /// Move on to `following`, if any; whether the walk goes on from it. A
+    /// namespace has reached its module: walked on, `src.lib.ops` would
+    /// read as the `ops` export of `src/lib/index.ts`.
+    fn take(&mut self, following: Option<Step>) -> bool {
+        let goes_on = following.as_ref().is_some_and(|step| !step.module);
+        if let Some(step) = following {
+            self.step = step;
+        }
+        if !goes_on {
+            self.wait = Wait::Done;
+        }
+        goes_on
+    }
+
+    /// The walks the step waited for are done: what they read is its own.
+    fn waited(&mut self) {
+        self.walks.push(std::mem::take(&mut self.waited));
+    }
+}
+
+/// What a step leads to: the next step at once (None where the walk ends),
+/// or another walk to wait for first.
+enum Next {
+    Step(Option<Step>),
+    Walk(Wait, String),
+}
+
+/// One lookup's walk.
+pub struct Walk<'a> {
+    tables: &'a Tables<'a>,
+    /// Each step entered, by id.
+    ids: HashMap<Step, Id>,
+    /// By id, whether the step is on the current path.
+    path: Vec<bool>,
+    /// The steps entered, in order, and in place of a cut walk taken again
+    /// the steps it entered: what a walk entered is the trail from its
+    /// first step on.
+    trail: Vec<Id>,
+    settled: HashMap<Id, String>,
+    cut: HashMap<Id, CutWalk>,
+    /// How many steps the cut walks kept and taken again hold, against
+    /// `CUT_WALK_BUDGET`.
+    kept: usize,
+    /// How many steps the lookup entered, which reuse keeps to one per
+    /// step where a cycle leaves every path's answer the same.
+    #[cfg(test)]
+    entered: usize,
+    /// The longest the trail grew.
+    #[cfg(test)]
+    longest: usize,
+}
+
+impl<'a> Walk<'a> {
+    pub fn new(tables: &'a Tables<'a>) -> Walk<'a> {
+        Walk {
+            tables,
+            ids: HashMap::new(),
+            path: Vec::new(),
+            trail: Vec::new(),
+            settled: HashMap::new(),
+            cut: HashMap::new(),
+            kept: 0,
+            #[cfg(test)]
+            entered: 0,
+            #[cfg(test)]
+            longest: 0,
+        }
+    }
+
+    /// Where the import of `qualified_name` leads.
+    pub fn follow(&mut self, qualified_name: &str) -> String {
+        let mut frames = vec![Frame::new(qualified_name.to_owned())];
+        while let Some(frame) = frames.last_mut() {
+            if let Some(nested) = self.run(frame) {
+                frames.push(Frame::new(nested));
+                continue;
+            }
+            let Some(done) = frames.pop() else {
+                break;
+            };
+            let (reached, walked) = self.finish(done);
+            let Some(waiting) = frames.last_mut() else {
+                return reached;
+            };
+            if let Some(nested) = self.deliver(waiting, reached, walked) {
+                frames.push(Frame::new(nested));
+            }
+        }
+        qualified_name.to_owned()
+    }
+
+    /// The frame's walk carried on until it ends (None) or must wait for
+    /// the walk of the name given.
+    fn run(&mut self, frame: &mut Frame) -> Option<String> {
+        if !matches!(frame.wait, Wait::Running) {
+            return None;
+        }
+        loop {
+            let step = &frame.step;
+            if self.tables.registry.contains(&step.qn)
+                && (step.local || !self.exported_as_another(&step.qn))
+            {
+                return None;
+            }
+            if let Some((reached, end)) = self.recall(step) {
+                if let Some(reached) = reached {
+                    frame.step = Step::export(reached);
+                }
+                frame.end = end;
+                return None;
+            }
+            let id = self.enter(step);
+            frame.places.push(self.trail.len());
+            self.trail.push(id);
+            self.grew();
+            match self.next(&frame.step) {
+                Next::Step(following) => {
+                    frame.walks.push(Walked::default());
+                    if !frame.take(following) {
+                        return None;
+                    }
+                }
+                Next::Walk(wait, nested) => {
+                    frame.wait = wait;
+                    return Some(nested);
+                }
+            }
+        }
+    }
+
+    /// The step put on the path, by its id.
+    fn enter(&mut self, step: &Step) -> Id {
+        #[cfg(test)]
+        {
+            self.entered += 1;
+        }
+        let id = match self.ids.get(step) {
+            Some(&id) => id,
+            None => {
+                let id = self.path.len();
+                self.ids.insert(step.clone(), id);
+                self.path.push(false);
+                id
+            }
+        };
+        self.path[id] = true;
+        id
+    }
+
+    /// Notes how long the trail grew, for the tests that bound it.
+    fn grew(&mut self) {
+        #[cfg(test)]
+        {
+            self.longest = self.longest.max(self.trail.len());
+        }
+    }
+
+    /// Where the walk from `step` ends without walking it, if known, and
+    /// what it read of the path: a settled walk, a cut walk whose every
+    /// answer from the path would be the same, or `step` itself (None)
+    /// when the path holds it.
+    fn recall(&mut self, step: &Step) -> Option<(Option<String>, Walked)> {
+        let &id = self.ids.get(step)?;
+        if let Some(settled) = self.settled.get(&id) {
+            return Some((Some(settled.clone()), Walked::default()));
+        }
+        if let Some(cut) = self.cut.get(&id).filter(|cut| self.reusable(cut)) {
+            self.kept += cut.size();
+            self.trail.extend_from_slice(cut.entered());
+            let walked = Walked {
+                cut: true,
+                met: cut.met.iter().copied().collect(),
+            };
+            let reached = cut.qn.clone();
+            self.grew();
+            return Some((Some(reached), walked));
+        }
+        self.path[id].then(|| {
+            let walked = Walked {
+                cut: true,
+                met: HashSet::from([id]),
+            };
+            (None, walked)
+        })
+    }
+
+    /// Within the budget, and every answer the path gives the cut walk the
+    /// same: it holds every step the walk met and none it entered.
+    fn reusable(&self, cut: &CutWalk) -> bool {
+        self.kept + cut.size() <= CUT_WALK_BUDGET
+            && cut.met.iter().all(|&met| self.path[met])
+            && !cut.entered().iter().any(|&entered| self.path[entered])
+    }
+
+    /// The walk ended: each step it entered ends where it does and leaves
+    /// the path. A step read what its own lookup read and what the steps
+    /// after it read, and the steps it met that it entered itself were not
+    /// on the path before it. Settled when that met no step on the path,
+    /// else kept as a cut walk while the budget lasts.
+    fn finish(&mut self, frame: Frame) -> (String, Walked) {
+        let Frame {
+            step,
+            places,
+            walks,
+            end,
+            ..
+        } = frame;
+        for &place in &places {
+            self.path[self.trail[place]] = false;
+        }
+        let mut walked = end;
+        let mut shared: Option<SharedTrail> = None;
+        for (&place, own) in places.iter().zip(walks).rev() {
+            walked.join(own);
+            let id = self.trail[place];
+            if !walked.cut {
+                self.settled.insert(id, step.qn.clone());
+                continue;
+            }
+            if self.kept >= CUT_WALK_BUDGET {
+                // No cut walk is kept or taken again past the budget, so
+                // what this one met is never read.
+                walked = Walked {
+                    cut: true,
+                    met: HashSet::new(),
+                };
+                continue;
+            }
+            let shared = match &mut shared {
+                Some(shared) => shared,
+                None => {
+                    // Made at the last step a cycle cut, once: every step
+                    // before it was cut too, as a cut walk's steps all are.
+                    let made = SharedTrail::new(&self.trail, places[0]);
+                    self.kept += made.steps.len();
+                    shared.insert(made)
+                }
+            };
+            walked.met = shared.not_entered(std::mem::take(&mut walked.met), place);
+            self.kept += walked.met.len();
+            let cut = CutWalk {
+                qn: step.qn.clone(),
+                met: walked.met.iter().copied().collect(),
+                trail: Rc::clone(&shared.steps),
+                start: shared.first(place),
+            };
+            self.cut.insert(id, cut);
+        }
+        if let Some(&first) = places.first() {
+            if !walked.cut || self.kept >= CUT_WALK_BUDGET {
+                // A walk that met no step on the path ends the same
+                // wherever it is reached, which is why it is settled, so
+                // the cut walks around it need not stay off the steps it
+                // entered. Past the budget no cut walk is kept, so nothing
+                // reads the trail again.
+                self.trail.truncate(first);
+            }
+        }
+        (step.qn, walked)
+    }
+
+    /// What a walk the frame waited for reached, `target`: the frame takes
+    /// it in and goes on, or waits for the next star source's walk, named.
+    fn deliver(&mut self, frame: &mut Frame, target: String, walked: Walked) -> Option<String> {
+        frame.waited.join(walked);
+        match std::mem::replace(&mut frame.wait, Wait::Running) {
+            Wait::Namespace { module_qn, name } => {
+                let following = (target != module_qn
+                    && self.tables.js_ts_module(&target).is_some())
+                .then(|| Step::export(format!("{target}{DOT}{name}")));
+                frame.waited();
+                frame.take(following);
+                None
+            }
+            Wait::Star {
+                name,
+                sources,
+                next,
+                mut reached,
+            } => {
+                let source = sources.get(next).map_or("", String::as_str);
+                if self.passes_on(&target, source, &name) {
+                    reached.insert(target);
+                }
+                let next = next + 1;
+                if let Some(source) = sources.get(next) {
+                    let nested = format!("{source}{DOT}{name}");
+                    frame.wait = Wait::Star {
+                        name,
+                        sources,
+                        next,
+                        reached,
+                    };
+                    return Some(nested);
+                }
+                frame.waited();
+                frame.take(self.star_step(reached));
+                None
+            }
+            // A frame that is not waiting is handed no walk.
+            other => {
+                frame.wait = other;
+                None
+            }
+        }
+    }
+
+    /// `_exported_as_another`: the module publishes the name for another
+    /// binding.
+    fn exported_as_another(&self, qualified_name: &str) -> bool {
+        let Some((module_qn, name)) = split_last(qualified_name) else {
+            return false;
+        };
+        let Some(barrel) = self.tables.js_ts_module(module_qn) else {
+            return false;
+        };
+        self.tables
+            .export(&barrel, name)
+            .is_some_and(|export| export.target != qualified_name)
+    }
+
+    fn next(&self, step: &Step) -> Next {
+        if step.local {
+            return Next::Step(self.binding(&step.qn));
+        }
+        self.export(&step.qn)
+    }
+
+    fn export(&self, qualified_name: &str) -> Next {
+        let Some((module_qn, name)) = split_last(qualified_name) else {
+            return Next::Step(None);
+        };
+        let Some(barrel) = self.tables.js_ts_module(module_qn) else {
+            // A member of a namespace a barrel re-exports, looked up in the
+            // module the namespace names.
+            let wait = Wait::Namespace {
+                module_qn: module_qn.to_owned(),
+                name: name.to_owned(),
+            };
+            return Next::Walk(wait, module_qn.to_owned());
+        };
+        if let Some(export) = self.tables.export(&barrel, name) {
+            return Next::Step(Some(Step {
+                qn: export.target.clone(),
+                local: export.kind == ExportKind::Local,
+                module: export.kind == ExportKind::Namespace,
+            }));
+        }
+        if name == DEFAULT {
+            return Next::Step(None);
+        }
+        // `_star_source`: each `export *` source's `name`, walked in turn.
+        let sources: Vec<String> = self
+            .tables
+            .stars(&barrel)
+            .iter()
+            .map(|source| (*source).clone())
+            .collect();
+        let Some(first) = sources.first() else {
+            return Next::Step(None);
+        };
+        let nested = format!("{first}{DOT}{name}");
+        let wait = Wait::Star {
+            name: name.to_owned(),
+            sources,
+            next: 0,
+            reached: HashSet::new(),
+        };
+        Next::Walk(wait, nested)
+    }
+
+    /// `_binding`: a binding the module exports but does not define is its
+    /// import of it.
+    fn binding(&self, qualified_name: &str) -> Option<Step> {
+        let (module_qn, name) = split_last(qualified_name).unwrap_or(("", qualified_name));
+        self.tables
+            .imported(module_qn, name)
+            .map(|imported| Step::export(imported.clone()))
+    }
+
+    /// Whether `export * from source` passes on what the walk of its `name`
+    /// reached: a definition its module exports, or a module a namespace
+    /// export moved it to.
+    fn passes_on(&self, target: &str, source: &str, name: &str) -> bool {
+        let registered =
+            self.tables.registry.contains(target) && !self.tables.private.contains(target);
+        registered
+            || (target != format!("{source}{DOT}{name}")
+                && self.tables.js_ts_module(target).as_deref() == Some(target))
+    }
+
+    /// The one definition the module's `export *` sources export the name
+    /// as, when exactly one does: two reaching different ones make it
+    /// ambiguous, and nothing is guessed.
+    fn star_step(&self, reached: HashSet<String>) -> Option<Step> {
+        if reached.len() != 1 {
+            return None;
+        }
+        let star = reached.into_iter().next()?;
+        let module = self.tables.modules.contains_key(&star);
+        Some(Step {
+            qn: star,
+            local: false,
+            module,
+        })
+    }
+}

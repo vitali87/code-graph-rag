@@ -19,6 +19,7 @@ from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_resolver import CallResolver
+from codebase_rag.types_defs import FunctionRegistryTrieProtocol
 from evals.cgr_graph import _StatefulIngestor
 
 TYPES = (
@@ -226,11 +227,13 @@ def test_negative_non_element_wide_union_and_local_array_shadow(
 def test_recursive_and_union_cycle_aliases_terminate_linearly(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    reads: list[str] = []
+    # Counted for this run's resolver alone: the `both` engine mode indexes
+    # the repository twice more inside the run, with resolvers of its own.
+    reads: list[tuple[FunctionRegistryTrieProtocol, str]] = []
     read_alias = CallResolver.ts_type_alias
 
     def counting(resolver: CallResolver, module_qn: str, name: str) -> Node | None:
-        reads.append(name)
+        reads.append((resolver.function_registry, name))
         return read_alias(resolver, module_qn, name)
 
     monkeypatch.setattr(CallResolver, "ts_type_alias", counting)
@@ -246,11 +249,14 @@ def test_recursive_and_union_cycle_aliases_terminate_linearly(
             "export function direct(h: Box): number { return h.size(); }\n"
         ),
     }
-    calls = _size_calls(files, temp_repo / "proj")
+    store, updater = _index(files, temp_repo / "proj")
+    calls = _size_edges(store)
+    own = [name for registry, name in reads if registry is updater.function_registry]
+    assert own
     assert calls.get("nsLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
     assert calls.get("unionLoop") == {("Box", cs.EdgeResolution.HEURISTIC)}
     assert calls.get("direct") == {("Box", cs.EdgeResolution.EXACT)}
-    assert len(reads) <= 3 * (cs.TS_ALIAS_MAX_DEPTH + 1), len(reads)
+    assert len(own) <= 3 * (cs.TS_ALIAS_MAX_DEPTH + 1), len(own)
 
 
 def _calls_through_alias(subclass: str, temp_repo: Path) -> set[tuple[str, str]]:
