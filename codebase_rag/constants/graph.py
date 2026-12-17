@@ -1641,15 +1641,12 @@ CYPHER_INTERFACE_BOUNDARY_EDGES = (
     "inner.qualified_name AS target_qn"
 )
 CYPHER_PARAM_CALLERS = "callers"
-# The re-indexed files that hold a function invoking a callable another file
-# hands it (issue #2531). The flow edge `run -> on_done` starts in such a
-# file, so its re-parse drops the edge, and only the parse of the file that
-# passed `on_done` (directly, or through functions that forward it) writes
-# it back: whatever its fingerprint says, every dependent re-parses.
+# A callback edge starts at the invoking symbol, but the file passing
+# the callback writes it. A stable module can keep its other callers.
 CYPHER_INTERFACE_FLOW_SOURCE_PATHS = (
     "MATCH (fn)-[flow:CALLS]->() "
     "WHERE fn.path IN $paths AND flow.via_param IS NOT NULL "
-    "RETURN DISTINCT fn.path AS path"
+    "RETURN DISTINCT fn.path AS path, fn.qualified_name AS qualified_name"
 )
 KEY_INBOUND = "inbound"
 # Documents holding a link to a file that did not exist when they were parsed
@@ -1717,11 +1714,14 @@ CYPHER_LEAN_MODULES = (
     "RETURN DISTINCT module.path AS caller_path, "
     "module.qualified_name AS qualified_name"
 )
-# Modules carrying at least one unresolved relative specifier, with the
-# specifiers themselves. The specifier is relative to the IMPORTING module's
-# directory, so the match against a created file is resolved in Python rather
-# than attempted as path arithmetic in Cypher; the row count is small because
-# only modules with a dropped relative import carry the property (issue #1714).
+# Modules carrying at least one unresolved specifier, with the specifiers
+# themselves. A relative specifier is relative to the IMPORTING module's
+# directory, and a bare one is resolved by the importer's tsconfig and the
+# workspace packages, so the match against a created file is resolved in
+# Python rather than attempted in Cypher, which needs the importer's qn as
+# well; the row count is small because only modules with a dropped relative
+# import, or a bare one a project rule maps to a missing file, carry the
+# property (issue #1714).
 CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS = (
     "MATCH (importer) "
     "WHERE importer.path IS NOT NULL "
@@ -1729,6 +1729,7 @@ CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS = (
     "AND importer.unresolved_specifiers IS NOT NULL "
     "AND size(importer.unresolved_specifiers) > 0 "
     "RETURN importer.path AS caller_path, "
+    "importer.qualified_name AS qualified_name, "
     "importer.unresolved_specifiers AS specifiers"
 )
 CYPHER_KEY_SPECIFIERS = "specifiers"

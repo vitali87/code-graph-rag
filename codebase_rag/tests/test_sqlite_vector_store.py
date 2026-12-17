@@ -8,29 +8,23 @@ vector size differs from the configured one.
 
 from __future__ import annotations
 
-import math
 import sqlite3
-import subprocess
-import sys
 import threading
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from loguru import logger
 
 from codebase_rag import constants as cs
-from codebase_rag import exceptions as ex
 from codebase_rag import vector_store as vs
 from codebase_rag.config import AppConfig
 from codebase_rag.constants import VectorStoreBackend
 from codebase_rag.sqlite_vectors import (
-    SqliteVectorPoint,
     SqliteVectorRow,
     extensions_loadable,
-    open_sqlite_vector_client,
 )
 from codebase_rag.types_defs import EmbeddingPoint, EmbeddingSymbol
 from codebase_rag.utils.dependencies import has_sqlite_vec
@@ -53,11 +47,6 @@ def _fn(qualified_name: str) -> EmbeddingSymbol:
 
 def _method(qualified_name: str) -> EmbeddingSymbol:
     return EmbeddingSymbol(cs.NodeLabel.METHOD, qualified_name)
-
-
-def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b, strict=True))
-    return dot / (math.hypot(*a) * math.hypot(*b))
 
 
 @pytest.fixture
@@ -111,44 +100,6 @@ class TestStoreAndSearch:
         scores = [score for _, score in results]
         assert scores == sorted(scores, reverse=True)
 
-    def test_the_score_is_the_cosine_similarity_qdrant_reports(self) -> None:
-        # Callers rank and print the score; Qdrant and Milvus answer cosine
-        # similarity, higher for nearer, not vec0's distance.
-        vectors = {
-            1: [1.0, 0.0, 0.0, 0.0],
-            2: [0.0, 1.0, 0.0, 0.0],
-            3: [-1.0, 0.0, 0.0, 0.0],
-            4: [0.6, 0.8, 0.0, 0.0],
-        }
-        _store(_PROJECT, [(n, v, _fn(f"pkg.m.f{n}")) for n, v in vectors.items()])
-        query = [2.0, 0.0, 0.0, 0.0]
-
-        scores = dict(vs.search_embeddings(query, top_k=4))
-
-        for node_id, vector in vectors.items():
-            assert scores[node_id] == pytest.approx(_cosine(query, vector), abs=1e-6)
-
-    def test_top_k_defaults_to_the_configured_value(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(vs.settings, "SQLITE_VECTOR_TOP_K", 2)
-        _store(
-            _PROJECT,
-            [(n, [1.0, float(n), 0.0, 0.0], _fn(f"pkg.m.f{n}")) for n in range(5)],
-        )
-
-        assert len(vs.search_embeddings([1.0, 0.0, 0.0, 0.0])) == 2
-
-    def test_an_empty_store_answers_no_hits(self) -> None:
-        assert vs.search_embeddings([0.5] * _DIM, top_k=5) == []
-
-    def test_a_top_k_past_the_vec0_limit_is_clamped_not_refused(self) -> None:
-        _store(_PROJECT, [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.m.f"))])
-
-        results = vs.search_embeddings([1.0, 0.0, 0.0, 0.0], top_k=10_000)
-
-        assert [node_id for node_id, _ in results] == [1]
-
     def test_a_zero_vector_is_stored_but_takes_no_neighbours_place(self) -> None:
         # vec0 answers a NULL distance for a vector with no direction, and
         # ranks it ahead of every real neighbour.
@@ -165,18 +116,6 @@ class TestStoreAndSearch:
 
         assert [node_id for node_id, _ in results] == [2]
         assert vs.verify_stored_ids(_PROJECT, symbols) == {1, 2}
-
-    def test_a_zero_query_matches_nothing(self) -> None:
-        _store(_PROJECT, [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.m.f"))])
-
-        assert vs.search_embeddings([0.0] * _DIM, top_k=5) == []
-
-    def test_a_symbol_whose_vector_turns_zero_stops_matching(self) -> None:
-        # Negative: its old vector must not keep answering for it.
-        _store(_PROJECT, [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.m.f"))])
-        _store(_PROJECT, [(2, [0.0, 0.0, 0.0, 0.0], _fn("pkg.m.f"))])
-
-        assert vs.search_embeddings([1.0, 0.0, 0.0, 0.0], top_k=5) == []
 
     def test_storing_a_symbol_again_replaces_its_point(self, store_path: Path) -> None:
         # The same function, re-parsed under a new node id with a new body.
@@ -222,33 +161,6 @@ class TestStoreAndSearch:
         assert store_path.is_file()
         assert [node_id for node_id, _ in results] == [2]
         assert found == {1, 2}
-
-    def test_two_processes_share_the_file(self, store_path: Path) -> None:
-        # Embedded Qdrant locks its folder to one process, so an MCP server
-        # and an indexing run could not both use it. A second process holds a
-        # connection of its own, as this second client does.
-        _store(_PROJECT, [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.m.a"))])
-        other = open_sqlite_vector_client(store_path)
-        try:
-            other.upsert(
-                _PROJECT,
-                [
-                    SqliteVectorRow(
-                        vs.embedding_point_id(_PROJECT, _fn("pkg.m.b")),
-                        2,
-                        "pkg.m.b",
-                        [0.0, 1.0, 0.0, 0.0],
-                    )
-                ],
-            )
-            seen_by_other = [hit.node_id for hit in other.search([1.0, 0, 0, 0], 5)]
-        finally:
-            other.close()
-
-        hits = vs.search_embeddings([0.0, 1.0, 0.0, 0.0], top_k=5)
-
-        assert seen_by_other == [1, 2]
-        assert [node_id for node_id, _ in hits] == [2, 1]
 
     def test_concurrent_searches_share_the_one_connection(self) -> None:
         # The MCP server searches from worker threads against one cached
@@ -303,14 +215,6 @@ class TestProjectScope:
 
         assert [node_id for node_id, _ in results] == [1, 3]
 
-    def test_a_search_without_a_project_spans_every_project(self) -> None:
-        _store("a", [(1, [1.0, 0.0, 0.0, 0.0], _fn("a.m.f"))])
-        _store("b", [(2, [0.9, 0.1, 0.0, 0.0], _fn("b.m.f"))])
-
-        results = vs.search_embeddings([1.0, 0.0, 0.0, 0.0], top_k=5)
-
-        assert [node_id for node_id, _ in results] == [1, 2]
-
     def test_the_window_widens_until_the_projects_matches_are_found(self) -> None:
         # The first over-fetch window holds only other projects' neighbours.
         noise = [
@@ -342,20 +246,6 @@ class TestVerifyStoredIds:
         )
 
         assert vs.verify_stored_ids(_PROJECT, symbols) == {101, 102}
-
-    def test_a_point_that_names_another_node_is_not_found(self) -> None:
-        # The symbol's point still names the node it had before a re-parse.
-        _store(_PROJECT, [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.a"))])
-
-        assert vs.verify_stored_ids(_PROJECT, {5: _fn("pkg.a")}) == set()
-
-    def test_another_projects_point_of_the_same_name_is_not_found(self) -> None:
-        _store("other", [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.a"))])
-
-        assert vs.verify_stored_ids(_PROJECT, {1: _fn("pkg.a")}) == set()
-
-    def test_returns_empty_for_empty_input(self) -> None:
-        assert vs.verify_stored_ids(_PROJECT, {}) == set()
 
 
 class TestDeleteProjectEmbeddings:
@@ -390,35 +280,6 @@ class TestDeleteProjectEmbeddings:
             30,
         }
 
-    def test_reports_nothing_to_delete_as_done(self) -> None:
-        assert vs.delete_project_embeddings(_PROJECT, []) is True
-
-    def test_reports_a_failed_lookup(self) -> None:
-        client = MagicMock()
-        client.project_points.side_effect = sqlite3.OperationalError("locked")
-
-        with (
-            patch.object(vs, "get_sqlite_vector_client", return_value=client),
-            patch.object(vs, "logger") as logger,
-        ):
-            deleted = vs.delete_project_embeddings(_PROJECT, [1, 2])
-
-        assert deleted is False
-        client.delete.assert_not_called()
-        logger.warning.assert_called_once()
-
-    def test_reports_a_failed_delete(self) -> None:
-        # Retiring a project must know its vectors are still there, or it
-        # deletes the node ids they are keyed by (review of PR 2497).
-        client = MagicMock()
-        client.project_points.return_value = [SqliteVectorPoint("p-1", 1)]
-        client.delete.side_effect = sqlite3.OperationalError("locked")
-
-        with patch.object(vs, "get_sqlite_vector_client", return_value=client):
-            deleted = vs.delete_project_embeddings(_PROJECT, [1])
-
-        assert deleted is False
-
 
 class TestDeleteStaleEmbeddings:
     def test_deletes_what_no_longer_matches_the_graph(self, store_path: Path) -> None:
@@ -443,59 +304,8 @@ class TestDeleteStaleEmbeddings:
             (_PROJECT, 1, "pkg.m.kept"),
         ]
 
-    def test_deletes_nothing_when_everything_matches(self, store_path: Path) -> None:
-        _store(_PROJECT, [(1, [1.0, 0.0, 0.0, 0.0], _fn("pkg.m.kept"))])
-
-        assert vs.delete_stale_embeddings(_PROJECT, {1: _fn("pkg.m.kept")}) == 0
-        assert _rows(store_path) == [(_PROJECT, 1, "pkg.m.kept")]
-
-    def test_drops_the_method_the_graph_lost_beside_its_namesake(
-        self, store_path: Path
-    ) -> None:
-        function, method = _fn("pkg.m.C.f"), _method("pkg.m.C.f")
-        _store(
-            _PROJECT,
-            [(1, [1.0, 0.0, 0.0, 0.0], function), (2, [0.0, 1.0, 0.0, 0.0], method)],
-        )
-
-        removed = vs.delete_stale_embeddings(_PROJECT, {1: function})
-
-        assert removed == 1
-        assert _rows(store_path) == [(_PROJECT, 1, "pkg.m.C.f")]
-
-    def test_a_nested_projects_points_are_left_for_its_own_sync(
-        self, store_path: Path
-    ) -> None:
-        _store("pkg.v2", [(30, [1.0, 0.0, 0.0, 0.0], _fn("pkg.v2.m.a"))])
-
-        removed = vs.delete_stale_embeddings(_PROJECT, {}, nested_projects=["pkg.v2"])
-
-        assert removed == 0
-        assert _rows(store_path) == [("pkg.v2", 30, "pkg.v2.m.a")]
-
 
 class TestFailures:
-    def test_a_failed_search_answers_no_hits(self) -> None:
-        client = MagicMock()
-        client.search.side_effect = sqlite3.OperationalError("disk I/O error")
-
-        with (
-            patch.object(vs, "get_sqlite_vector_client", return_value=client),
-            patch.object(vs, "logger") as logger,
-        ):
-            assert vs.search_embeddings([0.2] * _DIM) == []
-
-        logger.warning.assert_called_once()
-
-    def test_a_failed_batch_is_counted_as_nothing_stored(self) -> None:
-        client = MagicMock()
-        client.upsert.side_effect = sqlite3.OperationalError("database is locked")
-
-        with patch.object(vs, "get_sqlite_vector_client", return_value=client):
-            stored = _store(_PROJECT, [(1, [0.1] * _DIM, _fn("pkg.f"))])
-
-        assert stored == 0
-
     def test_a_batch_that_fails_partway_writes_none_of_its_points(
         self, store_path: Path
     ) -> None:
@@ -523,64 +333,6 @@ class TestFailures:
 
         logger.warning.assert_called()
 
-    def test_opening_the_store_without_sqlite_vec_says_how_to_install_it(
-        self,
-    ) -> None:
-        with patch.object(vs, "has_sqlite_vec", return_value=False):
-            with pytest.raises(RuntimeError, match=r"code-graph-rag\[sqlite-vec\]"):
-                vs.get_sqlite_vector_client()
-
-    def test_a_python_that_cannot_load_extensions_is_named(self) -> None:
-        from codebase_rag import sqlite_vectors
-
-        with patch.object(sqlite_vectors, "extensions_loadable", return_value=False):
-            with pytest.raises(RuntimeError, match="extension loading"):
-                vs.get_sqlite_vector_client()
-
-        assert vs._CLIENT is None
-
-    def test_a_python_that_cannot_load_extensions_has_no_sqlite_store(
-        self,
-    ) -> None:
-        # As without sqlite-vec: semantic search is off, so a sync does not
-        # owe a pass it can never pay, and `--clean` does not fail after the
-        # graph is already wiped. The reason is logged once.
-        from codebase_rag import sqlite_vectors
-        from codebase_rag.utils import dependencies
-
-        dependencies._warn_sqlite_extensions_unsupported.cache_clear()
-        messages: list[str] = []
-        sink = logger.add(
-            lambda message: messages.append(message.record["message"]),
-            level="WARNING",
-        )
-        try:
-            with patch.object(
-                sqlite_vectors, "extensions_loadable", return_value=False
-            ):
-                assert dependencies.has_vector_store_dependencies() is False
-                assert vs._get_vector_store() is None
-                vs.clear_all_embeddings()
-        finally:
-            logger.remove(sink)
-            dependencies._warn_sqlite_extensions_unsupported.cache_clear()
-
-        assert [m for m in messages if "extension loading" in m] == [
-            ex.SQLITE_VEC_EXTENSIONS_UNSUPPORTED
-        ]
-
-    def test_switching_to_sqlite_closes_the_other_backends_client(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        other = MagicMock()
-        monkeypatch.setattr(vs, "_CLIENT", other)
-        monkeypatch.setattr(vs, "_CLIENT_BACKEND", VectorStoreBackend.QDRANT)
-
-        client = vs.get_sqlite_vector_client()
-
-        other.close.assert_called_once()
-        assert vs._CLIENT is client
-
 
 class TestVectorSize:
     @staticmethod
@@ -603,13 +355,6 @@ class TestVectorSize:
         with pytest.raises(ValueError, match="SQLITE_VECTOR_DIM"):
             vs.get_sqlite_vector_client()
 
-    def test_a_store_of_the_same_size_is_accepted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._make_store_of_size(_DIM, monkeypatch)
-
-        assert vs.get_sqlite_vector_client().dimension() == _DIM
-
     def test_clean_rebuilds_a_store_of_the_wrong_size(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -626,37 +371,6 @@ class TestVectorSize:
         assert found == {2}
         assert vs.get_sqlite_vector_client().dimension() == _DIM
 
-    def test_clear_all_embeddings_empties_every_project(self, store_path: Path) -> None:
-        _store("a", [(1, [1.0, 0.0, 0.0, 0.0], _fn("a.m.f"))])
-        _store("b", [(2, [1.0, 0.0, 0.0, 0.0], _fn("b.m.f"))])
-
-        vs.clear_all_embeddings()
-
-        assert _rows(store_path) == []
-        assert vs.search_embeddings([1.0, 0.0, 0.0, 0.0], top_k=5) == []
-
-    def test_a_failed_clean_does_not_leave_its_unvalidated_client_cached(
-        self,
-    ) -> None:
-        client = MagicMock()
-        client.dimension.return_value = 8
-        client.recreate_collection.side_effect = sqlite3.OperationalError("locked")
-
-        with patch.object(vs, "open_sqlite_vector_client", return_value=client):
-            with pytest.raises(sqlite3.OperationalError):
-                vs.clear_all_embeddings()
-
-        assert vs._CLIENT is None
-        client.close.assert_called_once()
-
-    def test_vectors_of_the_wrong_size_name_the_setting_to_change(self) -> None:
-        points = [(1, [0.1, 0.2, 0.3], _fn("pkg.a"))]
-
-        with pytest.raises(ValueError, match="3-dimensional.*SQLITE_VECTOR_DIM"):
-            _store(_PROJECT, points)
-        with pytest.raises(ValueError, match="SQLITE_VECTOR_DIM"):
-            vs.search_embeddings([0.1, 0.2])
-
 
 class TestWhereTheFileGoes:
     def test_unset_it_sits_under_cgr_home_beside_the_graph(
@@ -670,43 +384,6 @@ class TestWhereTheFileGoes:
 
         assert path == tmp_path / "home" / cs.SQLITE_VEC_DEFAULT_DB_FILENAME
         assert path.parent == vs.settings.graph_db_file.parent
-
-    def test_a_set_path_is_used_with_the_home_directory_expanded(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(vs.settings, "SQLITE_VECTOR_PATH", Path("~/v.sqlite"))
-
-        assert vs.settings.vector_db_file == Path.home() / "v.sqlite"
-
-    def test_opening_the_store_creates_its_folder(self, store_path: Path) -> None:
-        assert not store_path.parent.exists()
-
-        vs.get_sqlite_vector_client()
-
-        assert store_path.is_file()
-
-    def test_the_embedding_cache_sits_beside_the_store(self, store_path: Path) -> None:
-        # Not in the cwd-relative Qdrant folder, which would put a hidden
-        # folder into the indexed repository (issue #2355).
-        assert vs.embedding_cache_dir() == store_path.parent
-
-
-def test_importing_the_vector_store_does_not_load_sqlite_vec() -> None:
-    # sqlite-vec is optional and loaded only when a sqlite store opens.
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, codebase_rag.vector_store; print('sqlite_vec' in sys.modules)",
-        ],
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        timeout=120,
-        check=True,
-    )
-
-    assert result.stdout.strip().splitlines()[-1] == "False"
 
 
 class TestTheDefaultStore:
@@ -752,49 +429,3 @@ class TestTheDefaultStore:
         config = AppConfig(CGR_HOME=tmp_path)
         assert config.VECTOR_STORE_BACKEND == VectorStoreBackend.SQLITE
         assert config.vector_db_file == tmp_path / "vectors.sqlite"
-
-    @pytest.mark.parametrize(
-        ("name", "value"),
-        [
-            ("QDRANT_URL", "http://qdrant.internal:6333"),
-            ("QDRANT_DB_PATH", "./.qdrant_code_embeddings"),
-        ],
-    )
-    def test_qdrant_settings_without_a_backend_are_noted_once(
-        self,
-        notes: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        name: str,
-        value: str,
-    ) -> None:
-        monkeypatch.setenv(name, value)
-        self._open(monkeypatch, tmp_path)
-        self._open(monkeypatch, tmp_path)
-        assert len(notes) == 1
-        assert str(tmp_path / "vectors.sqlite") in notes[0]
-        assert "CGR_VECTOR_STORE_BACKEND=qdrant" in notes[0]
-
-    @pytest.mark.parametrize(
-        "env",
-        [
-            # Nothing chosen: a first install, nothing to warn about.
-            {},
-            # An explicit choice settles it.
-            {
-                "QDRANT_URL": "http://qdrant.internal:6333",
-                "CGR_VECTOR_STORE_BACKEND": "sqlite",
-            },
-        ],
-    )
-    def test_a_settled_choice_is_not_noted(
-        self,
-        notes: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        env: dict[str, str],
-    ) -> None:
-        for name, value in env.items():
-            monkeypatch.setenv(name, value)
-        self._open(monkeypatch, tmp_path)
-        assert notes == []

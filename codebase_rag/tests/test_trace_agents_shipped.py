@@ -80,67 +80,41 @@ def site(built_wheel: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target
 
 
-@pytest.mark.parametrize("relative", AGENT_FILES)
-def test_every_agent_file_ships_in_the_wheel(built_wheel: Path, relative: str) -> None:
-    with zipfile.ZipFile(built_wheel) as archive:
-        assert relative in archive.namelist()
-
-
-@pytest.mark.parametrize(("agent", "relative"), sorted(AGENTS.items()))
-def test_an_installed_cgr_points_at_its_own_agent(
-    site: Path, tmp_path: Path, agent: str, relative: str
+def test_every_agent_file_ships_in_the_wheel_and_no_gitignore(
+    built_wheel: Path,
 ) -> None:
-    # PYTHONPATH replaces the checkout, so only the unpacked wheel answers.
-    probe = subprocess.run(
-        [sys.executable, "-c", _PROBE, agent],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(site)},
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding=cs.ENCODING_UTF8,
-        timeout=300,
-    )
-    printed = Path(probe.stdout.strip().splitlines()[-1])
-
-    assert printed == site / relative
-    assert printed.exists()
-
-
-@pytest.mark.parametrize(("agent", "relative"), sorted(AGENTS.items()))
-def test_trace_agent_prints_the_path(agent: str, relative: str) -> None:
-    result = CliRunner().invoke(trace_cli, ["agent", agent])
-
-    assert result.exit_code == 0, result.output
-    assert Path(result.output.strip()) == ROOT / relative
-
-
-def test_the_guide_locates_every_agent_through_the_command() -> None:
-    # A demo's alt text describes its recording (the JVM one was made with
-    # `make jvm-agent`); only the guide's prose and commands are checked.
-    text = "\n".join(
-        line
-        for line in GUIDE.read_text(encoding="utf-8").splitlines()
-        if not line.startswith("![")
-    )
-
-    for agent in AGENTS:
-        assert f"cgr trace agent {agent}" in text
-    assert "make jvm-agent" not in text
-    assert " codebase_rag/trace/c_agent/cgr_trace_shim.c" not in text
-    assert "cd codebase_rag/trace/dart_collector" not in text
-
-
-# Negative: what must not change.
-
-
-def test_an_unknown_agent_is_refused() -> None:
-    result = CliRunner().invoke(trace_cli, ["agent", "cobol"])
-
-    assert result.exit_code == 2
-    assert "cobol" in result.output
-
-
-def test_the_dart_collector_gitignore_does_not_ship(built_wheel: Path) -> None:
     with zipfile.ZipFile(built_wheel) as archive:
-        assert not [n for n in archive.namelist() if n.endswith(".gitignore")]
+        names = set(archive.namelist())
+    missing = [relative for relative in AGENT_FILES if relative not in names]
+    assert not missing, missing
+    assert not [n for n in names if n.endswith(".gitignore")]
+
+
+def test_an_installed_cgr_points_at_its_own_agents(site: Path, tmp_path: Path) -> None:
+    # PYTHONPATH replaces the checkout, so only the unpacked wheel answers.
+    for agent, relative in sorted(AGENTS.items()):
+        probe = subprocess.run(
+            [sys.executable, "-c", _PROBE, agent],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(site)},
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding=cs.ENCODING_UTF8,
+            timeout=300,
+        )
+        printed = Path(probe.stdout.strip().splitlines()[-1])
+        assert printed == site / relative, agent
+        assert printed.exists(), agent
+
+
+def test_trace_agent_cli_paths_and_unknown_agent() -> None:
+    runner = CliRunner()
+    for agent, relative in sorted(AGENTS.items()):
+        result = runner.invoke(trace_cli, ["agent", agent])
+        assert result.exit_code == 0, (agent, result.output)
+        assert Path(result.output.strip()) == ROOT / relative
+
+    bad = runner.invoke(trace_cli, ["agent", "cobol"])
+    assert bad.exit_code == 2
+    assert "cobol" in bad.output

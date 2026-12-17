@@ -427,142 +427,87 @@ def _callers_of_encode(
     }
 
 
-@pytest.mark.parametrize(
-    "line",
-    [10, 20, 32, 44],
-    ids=["captured-parameter", "captured-local", "two-anonymous-levels", "local-class"],
-)
-def test_a_captured_variable_types_the_receiver(
-    graph: RecordedGraph, line: int
-) -> None:
-    assert _callers_of_encode(graph).get(line) == "exact"
+def test_captured_variables_and_aliases_type_receivers(graph: RecordedGraph) -> None:
+    # Captured parameter, local, two anonymous levels, local class, lambda, direct.
+    factory_callers = _callers_of_encode(graph)
+    for line in (10, 20, 32, 44, 60, 64):
+        assert factory_callers.get(line) == "exact", line
+    # Local assigned from a capture is typed; sibling block local is not captured.
+    scoped_callers = _callers_of_encode(graph, source="Scoped")
+    sibling_line = _scoped_line("sibling-handler")
+    assert scoped_callers.get(sibling_line) == "exact"
+    assert sibling_line not in _callers_of_encode(graph, OTHER_ENCODE, "Scoped")
+    assert scoped_callers.get(_scoped_line("alias-call")) == "exact"
 
 
-def test_a_same_named_local_of_a_sibling_block_is_not_captured(
+def test_fields_parameters_and_nearest_bindings_shadow_captures(
     graph: RecordedGraph,
 ) -> None:
-    # The handler is created in the block declaring `Codec codec`; the
-    # `Other codec` of the next block is another variable.
-    line = _scoped_line("sibling-handler")
-    assert _callers_of_encode(graph, source="Scoped").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, OTHER_ENCODE, "Scoped")
+    # Local class field, anonymous class field, and inner parameter shadow capture.
+    local_field_line = _scoped_line("local-class-field")
+    assert _callers_of_encode(graph, OTHER_ENCODE, "Scoped").get(local_field_line) == (
+        "exact"
+    )
+    assert local_field_line not in _callers_of_encode(graph, source="Scoped")
+    assert _scoped_line("anonymous-field") not in _callers_of_encode(
+        graph, source="Scoped"
+    )
+    assert 54 not in _callers_of_encode(graph)
 
-
-def test_a_local_assigned_from_a_capture_is_typed(graph: RecordedGraph) -> None:
-    line = _scoped_line("alias-call")
-    assert _callers_of_encode(graph, source="Scoped").get(line) == "exact"
-
-
-def test_a_field_of_the_local_class_shadows_the_captured_name(
-    graph: RecordedGraph,
-) -> None:
-    # Bot review on PR #2991: in Java the class's own `Other codec` field, not
-    # the captured `Codec codec`, is what `codec` names inside its methods.
-    line = _scoped_line("local-class-field")
-    assert _callers_of_encode(graph, OTHER_ENCODE, "Scoped").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, source="Scoped")
-
-
-def test_a_field_of_the_anonymous_class_shadows_the_captured_name(
-    graph: RecordedGraph,
-) -> None:
-    line = _scoped_line("anonymous-field")
-    assert line not in _callers_of_encode(graph, source="Scoped")
-
-
-@pytest.mark.parametrize(
-    "marker",
-    [
+    # Nearest binding wins across lambda param, inherited fields, catch, resource, alias.
+    nearest_other = _callers_of_encode(graph, OTHER_ENCODE, "Nearest")
+    nearest_codec = _callers_of_encode(graph, source="Nearest")
+    for marker in (
         "lambda-parameter",
         "inherited-field",
         "anonymous-inherited-field",
         "catch-parameter",
         "resource-variable",
         "lambda-alias",
-    ],
-)
-def test_the_nearest_binding_of_the_name_types_the_receiver(
-    graph: RecordedGraph, marker: str
-) -> None:
-    line = _scoped_line(marker, NEAREST)
-    assert _callers_of_encode(graph, OTHER_ENCODE, "Nearest").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, source="Nearest")
+    ):
+        line = _scoped_line(marker, NEAREST)
+        assert nearest_other.get(line) == "exact", marker
+        assert line not in nearest_codec, marker
+
+    # Enclosing instance's field does not type local class's `this`.
+    assert _scoped_line("inherited-this-field", NEAREST) not in nearest_codec
 
 
-def test_the_enclosing_instances_field_does_not_type_the_classs_this(
+def test_superclass_field_visibility_controls_capture_shadowing(
     graph: RecordedGraph,
 ) -> None:
-    # `this` in the local class's method is the local class's instance, whose
-    # `codec` comes from `Base`; the enclosing `Nearest`'s `this.codec` must
-    # not bind `Codec.encode` (Greptile, PR #2991).
-    line = _scoped_line("inherited-this-field", NEAREST)
-    assert line not in _callers_of_encode(graph, source="Nearest")
+    nearest_codec = _callers_of_encode(graph, source="Nearest")
+    nearest_other = _callers_of_encode(graph, OTHER_ENCODE, "Nearest")
 
+    # Private and other-package package-private superclass fields do not hide capture.
+    for marker in ("private-field", "other-package-field"):
+        line = _scoped_line(marker, NEAREST)
+        assert nearest_codec.get(line) == "exact", marker
+        assert line not in nearest_other, marker
 
-def test_a_private_superclass_field_does_not_hide_the_capture(
-    graph: RecordedGraph,
-) -> None:
-    line = _scoped_line("private-field", NEAREST)
-    assert _callers_of_encode(graph, source="Nearest").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, OTHER_ENCODE, "Nearest")
+    # Same-package (and split src/main + src/test same package) hides capture.
+    same_pkg_line = _scoped_line("same-package-field", NEAREST)
+    assert nearest_other.get(same_pkg_line) == "exact"
+    assert same_pkg_line not in nearest_codec
 
-
-def test_a_package_private_field_of_another_package_does_not_hide_the_capture(
-    graph: RecordedGraph,
-) -> None:
-    line = _scoped_line("other-package-field", NEAREST)
-    assert _callers_of_encode(graph, source="Nearest").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, OTHER_ENCODE, "Nearest")
-
-
-def test_a_package_private_field_of_the_same_package_hides_the_capture(
-    graph: RecordedGraph,
-) -> None:
-    line = _scoped_line("same-package-field", NEAREST)
-    assert _callers_of_encode(graph, OTHER_ENCODE, "Nearest").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, source="Nearest")
-
-
-def test_a_package_private_field_of_the_same_declared_package_hides_the_capture(
-    graph: RecordedGraph,
-) -> None:
-    # SplitTree sits under src/test/java and PkgSameBase under src/main/java,
-    # both declaring `package com.acme`: the field is inherited.
-    line = _scoped_line("test-tree-same-package", SPLIT_TREE)
-    callers = _callers_of_encode(graph, OTHER_ENCODE, "SplitTree", TEST_PREFIX)
-    assert callers.get(line) == "exact"
-    assert line not in _callers_of_encode(
+    split_line = _scoped_line("test-tree-same-package", SPLIT_TREE)
+    assert (
+        _callers_of_encode(graph, OTHER_ENCODE, "SplitTree", TEST_PREFIX).get(
+            split_line
+        )
+        == "exact"
+    )
+    assert split_line not in _callers_of_encode(
         graph, source="SplitTree", source_root=TEST_PREFIX
     )
 
 
-def test_a_loop_variable_is_not_captured_in_the_loops_iterable(
+def test_out_of_scope_loop_and_resource_variables_are_not_captured(
     graph: RecordedGraph,
 ) -> None:
-    line = _scoped_line("loop-iterable", NEAREST)
-    assert _callers_of_encode(graph, source="Nearest").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, OTHER_ENCODE, "Nearest")
-
-
-def test_a_resource_is_not_captured_in_its_finally_block(
-    graph: RecordedGraph,
-) -> None:
-    # Bot review on PR #2991: in `finally` the resource is out of scope, so
-    # `codec` there is the class's `Codec codec` field.
-    line = _scoped_line("resource-out-of-scope", NEAREST)
-    assert _callers_of_encode(graph, source="Nearest").get(line) == "exact"
-    assert line not in _callers_of_encode(graph, OTHER_ENCODE, "Nearest")
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize("line", [60, 64], ids=["lambda", "direct"])
-def test_a_lambda_or_direct_call_still_binds(graph: RecordedGraph, line: int) -> None:
-    assert _callers_of_encode(graph).get(line) == "exact"
-
-
-def test_an_inner_parameter_shadows_the_captured_one(graph: RecordedGraph) -> None:
-    # `handle(String codec)` hides the outer `codec`: `codec.trim()` is a
-    # String call, never Codec's.
-    assert 54 not in _callers_of_encode(graph)
+    nearest_codec = _callers_of_encode(graph, source="Nearest")
+    nearest_other = _callers_of_encode(graph, OTHER_ENCODE, "Nearest")
+    for marker in ("loop-iterable", "resource-out-of-scope"):
+        line = _scoped_line(marker, NEAREST)
+        assert nearest_codec.get(line) == "exact", marker
+        assert line not in nearest_other, marker

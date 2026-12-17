@@ -58,7 +58,6 @@ from .index_engine import default_index_engine, resolve_index_engines
 from .interface_skip import (
     callers_to_reparse,
     stable_interface_modules,
-    without_flow_sources,
 )
 from .language_spec import (
     LANGUAGE_FQN_SPECS,
@@ -2273,6 +2272,9 @@ class GraphUpdater:
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
         self._unreadable_for_retry: set[str] = set()
+        # The Go module roots whose type check did not finish this run or
+        # re-ingest (`_run_go_frontend`): the heuristics answered for them.
+        self._go_types_degraded: tuple[str, ...] = ()
         # The Go files the engine could not read for this run's index
         # (`_hand_back_go_index`), whose definitions are not back for a
         # captured edge to be restored into.
@@ -2713,7 +2715,13 @@ class GraphUpdater:
         if not files:
             return
         logger.info(ls.PY_FRONTEND_RUNNING)
-        facts = frontend.run(self.repo_path, files)
+        try:
+            facts = frontend.run(self.repo_path, files)
+        except Exception as error:
+            # Jedi raises more than the per-site handler. One failed run
+            # degrades to the heuristics instead of aborting the sync (#3290).
+            logger.warning(ls.PY_FRONTEND_FAILED, error=error)
+            return
         dp.python_call_sites.update(facts.resolved_call_sites)
         dp.python_external_sites.update(facts.external_sites)
         logger.info(
@@ -2731,6 +2739,7 @@ class GraphUpdater:
         dp.go_analysed_roots.clear()
         dp.go_checked_files.clear()
         dp.go_compared_types.clear()
+        self._go_types_degraded = ()
 
     def _apply_go_semantic_facts(self, facts: SemanticFacts) -> None:
         dp = self.factory.definition_processor
@@ -2738,6 +2747,7 @@ class GraphUpdater:
         dp.go_external_sites.update(facts.external_sites)
         dp.go_implements.extend(facts.implements_pairs)
         dp.go_analysed_roots.update(facts.analysed_roots)
+        self._go_types_degraded = tuple(sorted(facts.degraded_roots))
         dp.go_checked_files.update(facts.checked_files)
         dp.go_compared_types.update(facts.compared_types)
 
@@ -4270,6 +4280,15 @@ class GraphUpdater:
             return []
         return sorted(processor.failed_call_files)
 
+    @property
+    def go_types_degraded(self) -> tuple[str, ...]:
+        """The Go module roots (`.` for the repository's own) whose type
+        check did not finish in the last run, sorted: the heuristics answered
+        for them, and their files are marked for the next run to read again
+        (`_mark_go_types_degraded_for_retry`). The sync summary names them,
+        since the warning scrolls away and the run still reads "done"."""
+        return self._go_types_degraded
+
     def _require_repo_dir(self) -> None:
         """Raise `FileNotFoundError` unless `self.repo_path` is a directory.
 
@@ -4323,6 +4342,7 @@ class GraphUpdater:
         self._forget_go_rows()
         self._forget_js_ts_rows()
         self._unreadable_for_retry.clear()
+        self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._string_calls_declared = None
         if self.handoff_dir is not None:
@@ -4460,6 +4480,7 @@ class GraphUpdater:
         logger.info(ls.PASS_2_FILES)
         try:
             self._process_files(force=force)
+            self._mark_run_go_types_degraded_for_retry()
             # Before the partial join on an incremental run: rebuild the type
             # locations for unchanged .cs files so a partial part living in one
             # still joins its group (issue #1229). Pass-2 entries for re-parsed
@@ -7115,15 +7136,21 @@ class GraphUpdater:
         except Exception:
             logger.warning(ls.INTERFACE_BOUNDARY_UNREAD)
             return candidates
-        return callers_to_reparse(rows, candidates, stable)
+        try:
+            sources = self.ingestor.fetch_all(
+                cs.CYPHER_INTERFACE_FLOW_SOURCE_PATHS,
+                {cs.CYPHER_PARAM_PATHS: sorted(stable)},
+            )
+        except Exception:
+            logger.warning(ls.INTERFACE_FLOW_SOURCES_UNREAD)
+            return candidates
+        return callers_to_reparse(rows, candidates, stable, sources)
 
     def _interface_stable_modules(
         self, sources: Iterable[tuple[Path, str, bytes]]
     ) -> dict[str, str]:
         """{file key: module qn} of the re-indexed `sources` whose new bytes
-        keep the interface fingerprint the graph stored for them, those whose
-        callback flow edges other files' parses write among them
-        (`_without_flow_sources` takes those out for the dependents).
+        keep the interface fingerprint the graph stored for them.
 
         Empty on a full build (every file re-parses anyway) and while a
         capture group outside the ones the fingerprint models is enabled.
@@ -7154,21 +7181,6 @@ class GraphUpdater:
             name for name in self._registered_project_names() if name.startswith(prefix)
         ]
         return stable_interface_modules(rows, fresh, longer_projects)
-
-    def _without_flow_sources(self, stable: dict[str, str]) -> dict[str, str]:
-        """`stable` less the files whose callback flow edges other files'
-        parses write; none at all when that cannot be read."""
-        if not stable or not isinstance(self.ingestor, QueryProtocol):
-            return stable
-        try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_INTERFACE_FLOW_SOURCE_PATHS,
-                {cs.CYPHER_PARAM_PATHS: sorted(stable)},
-            )
-        except Exception:
-            logger.warning(ls.INTERFACE_FLOW_SOURCES_UNREAD)
-            return {}
-        return without_flow_sources(stable, rows)
 
     def _source_interface_fingerprint(self, path: Path, data: bytes) -> str | None:
         """The interface fingerprint of `data` parsed as the run will parse
@@ -7380,6 +7392,47 @@ class GraphUpdater:
         # which passes `svc.v2`'s modules as `svc`'s: wait on none, as when
         # the lookup itself fails.
         return set() if self._registry_unread else waiters
+
+    def _js_resolution_config_waiters(self, keys: Iterable[str]) -> set[str]:
+        """Every JS/TS file, when a file the JS/TS resolution rules are read
+        from is added, deleted or edited.
+
+        A tsconfig's `paths` and `baseUrl` (its own or one an `extends`
+        chain inherits) and a package.json's `name` and `exports` decide
+        which module a bare specifier names, so changing one moves an import
+        while the importer is unchanged on disk and no edge leads from it to
+        the config. The rules are read again first, as a fresh index reads
+        them. A `paths` alias reaches every importer whatever config defines
+        it, and a package name every importer in the repository, so every
+        JS/TS file re-parses; a sync that changes none of these files reads
+        and re-parses nothing more. A failed read degrades to the previous
+        behaviour, never worse.
+        """
+        # A full build reads the rules again in `_process_files` and
+        # re-parses every file anyway.
+        if self._is_full_build:
+            return set()
+        import_processor = self.factory.import_processor
+        if not any(import_processor.reads_js_resolution_config(key) for key in keys):
+            return set()
+        import_processor.reset_js_resolution_rules()
+        if not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        try:
+            rows = self._project_module_rows()
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="JS/TS modules")
+            return set()
+        # With the registry unread, ownership falls back to the prefix rule,
+        # as for the Lean modules above: wait on none.
+        if self._registry_unread:
+            return set()
+        return {
+            path
+            for row in rows
+            if isinstance(path := row.get(cs.KEY_PATH), str)
+            and PurePosixPath(path).suffix in cs.JS_TS_ALL_EXTENSIONS
+        }
 
     def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
         """Julia files holding a nested `module` whose scope key a deleted file
@@ -8239,7 +8292,7 @@ class GraphUpdater:
         }
 
     def _specifier_waiter_keys(self, present_keys: list[str]) -> set[str]:
-        """Importers whose recorded relative specifier names one of these files.
+        """Importers whose recorded specifier names one of these files.
 
         The row-based lookup above reads persisted IMPORTS edges, and a
         relative JS/TS import of a path that does not exist yet has no such
@@ -8248,9 +8301,14 @@ class GraphUpdater:
         instead, so they stay findable from the created file's path alone
         (issue #1714).
 
-        The specifier is relative to the IMPORTER's own directory, so it is
-        resolved here rather than in Cypher, where the arithmetic against
-        `importer.path` would be far harder to read and to test.
+        A relative specifier is relative to the IMPORTER's own directory, so
+        it is resolved here rather than in Cypher, where the arithmetic
+        against `importer.path` would be far harder to read and to test. A
+        bare one a project rule maps to a missing file (a `paths` alias, a
+        `baseUrl`, a workspace package's entry or `exports`) is recorded
+        too: its ExternalModule edge is spelled with dots, which no created
+        file's path matches. It is resolved again by the rules as they are
+        now, as a fresh index resolves it.
         """
         if not isinstance(self.ingestor, QueryProtocol):
             return set()
@@ -8264,6 +8322,7 @@ class GraphUpdater:
             return set()
         wanted = _specifier_wanted_keys(present_keys)
         waiters: set[str] = set()
+        awaiting: list[tuple[str, str, list[str]]] = []
         for row in rows:
             caller = row.get(cs.KEY_CALLER_PATH)
             specifiers = row.get(cs.CYPHER_KEY_SPECIFIERS)
@@ -8271,9 +8330,45 @@ class GraphUpdater:
                 continue
             if not isinstance(specifiers, list):
                 continue
-            if not wanted.isdisjoint(_specifier_targets(caller, specifiers)):
+            written = [spec for spec in specifiers if isinstance(spec, str)]
+            relative = [
+                spec for spec in written if spec.startswith(cs.PATH_CURRENT_DIR)
+            ]
+            bare = [spec for spec in written if spec not in relative]
+            if not wanted.isdisjoint(_specifier_targets(caller, relative)):
                 waiters.add(caller)
-        return waiters
+            elif bare and isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str):
+                awaiting.append((caller, qn, bare))
+        return waiters | self._bare_specifier_waiters(awaiting, present_keys)
+
+    def _bare_specifier_waiters(
+        self, awaiting: list[tuple[str, str, list[str]]], present_keys: list[str]
+    ) -> set[str]:
+        """Importers whose bare specifier, recorded as awaiting a file
+        (`JsImportTarget.awaits_file`), names one of `present_keys` now.
+
+        Each entry is an importer's path, its qn and those specifiers. What
+        one resolves to is a module key: a JS/TS file's path without its
+        extension, `pkg/index` for a folder's entry.
+        """
+        modules = {
+            module for key in present_keys if (module := _module_key(key)) != key
+        }
+        if not awaiting or not modules:
+            return set()
+        import_processor = self.factory.import_processor
+        packages = import_processor.js_packages_holding(modules)
+        return {
+            caller
+            for caller, qn, bare in awaiting
+            # Another project's module, under this one's prefix, resolves by
+            # its own rules, not these.
+            if self._owns(qn)
+            and any(
+                import_processor.js_bare_specifier_names(spec, qn, modules, packages)
+                for spec in bare
+            )
+        }
 
     def _broken_link_waiter_keys(self, present_keys: list[str]) -> set[str]:
         """Documents with a broken link to one of these files.
@@ -9828,6 +9923,7 @@ class GraphUpdater:
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
+        self.factory.import_processor.reset_js_path_caches()
         cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
         dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
         frame_baseline, old_hashes, reindex_all = self._read_frame_baseline(
@@ -9838,6 +9934,10 @@ class GraphUpdater:
         # Before the parse, which re-records every pair a full build holds.
         if is_full_build:
             self.factory.definition_processor.reset_interface_implementers()
+            # A rebuild reads the JS/TS resolution rules as a fresh index
+            # does: a held updater's were read on an earlier run, and a
+            # tsconfig or package.json may have changed since.
+            self.factory.import_processor.reset_js_resolution_rules()
 
         eligible_files = self._filter_eligible_to_known_dirs(
             self._collect_eligible_files()
@@ -9908,13 +10008,13 @@ class GraphUpdater:
         )
         added_keys = [key for key, _b in added_entries]
         edited_count = len(scan.changed_entries)
-        # The files whose fingerprint held, and those of them whose callers
-        # may keep their edges: a file starting flow edges is not one.
         held = self._interface_stable_modules(
             _interface_sources(scan.changed_entries, {*deleted_before_parse, *siblings})
         )
-        stable = self._without_flow_sources(held)
         waiters = {
+            # First: it reads the JS/TS resolution rules again when a config
+            # changed, before any lookup below resolves a specifier by them.
+            *self._js_resolution_config_waiters({*present, *deleted_before_parse}),
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
@@ -9945,7 +10045,7 @@ class GraphUpdater:
                                 *named,
                             }
                         ),
-                        stable,
+                        held,
                         waiters,
                     ),
                     *siblings,
@@ -12044,15 +12144,69 @@ class GraphUpdater:
         their hashes hold. A re-ingest publishes its cache apart, and marks
         the files kept here there (`_reingest_update_hashes`, PR #3959
         review)."""
+        if self._mark_for_retry(keys):
+            logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(keys))
+
+    def _mark_for_retry(self, keys: Sequence[str]) -> bool:
+        """Mark `keys` in the hash cache the run publishes, and for the one a
+        re-ingest publishes (`_reingest_update_hashes`): whether the run's
+        cache now holds them."""
         if not keys:
-            return
+            return False
         self._unreadable_for_retry.update(keys)
         if self._pending_hash_cache is None:
-            return
+            return False
         _cache_path, new_hashes = self._pending_hash_cache
         for key in keys:
             new_hashes[key] = cs.HASH_CACHE_UNREADABLE
-        logger.warning(ls.INCREMENTAL_UNREADABLE_RETRY, count=len(keys))
+        return True
+
+    def _mark_run_go_types_degraded_for_retry(self) -> None:
+        """Once pass 2 has stashed the cache the run publishes, which holds
+        every walked file: a module the type check did not finish has its
+        files read again by the next run. A run that stashed no cache (one
+        that found the graph in sync) ran no type check to mark for."""
+        if self._pending_hash_cache is not None:
+            self._mark_go_types_degraded_for_retry(self._pending_hash_cache[1])
+
+    def _mark_go_types_degraded_for_retry(self, keys: Iterable[str]) -> None:
+        """Mark, of `keys`, the Go files of each module whose type check did
+        not finish this run or re-ingest (a timeout, a crash, a helper the
+        kernel killed for memory) for the next run to read again, and warn.
+
+        The heuristics answered for those modules: their IMPLEMENTS and
+        OVERRIDES carry the name-and-arity guess, and the calls of the files
+        the run re-parsed the name trie's. A later run whose type check
+        finishes cannot undo that where it leaves a file alone: a pair it
+        proves only adds to the edge the guess wrote, which keeps its
+        heuristic label, a guess it rejects stays, and so do the calls. The
+        graph stayed so until an edit happened to touch each file."""
+        files = self._go_files_of_degraded_modules(keys)
+        if not files:
+            return
+        logger.warning(
+            ls.GO_FRONTEND_DEGRADED_RETRY.format(
+                modules=", ".join(self._go_types_degraded), count=len(files)
+            )
+        )
+        self._mark_for_retry(files)
+
+    def _go_files_of_degraded_modules(self, keys: Iterable[str]) -> list[str]:
+        """Of `keys`, the Go files whose module (the nearest `go.mod`, as the
+        interface link finds it) is one the type check did not finish."""
+        if not self._go_types_degraded:
+            return []
+        degraded = frozenset(self._go_types_degraded)
+        roots: dict[str, str | None] = {}
+        return sorted(
+            key
+            for key in keys
+            if key.endswith(cs.EXT_GO)
+            and go_utils.module_root(
+                self.repo_path, PurePosixPath(key).parent.as_posix(), roots
+            )
+            in degraded
+        )
 
     def _reingest_target(self, raw: Path | str) -> tuple[str, Path]:
         """(relative posix key, absolute path) for a file inside the repo.
@@ -12834,6 +12988,8 @@ class GraphUpdater:
             if created is None or key not in created
         ]
         waiters = {
+            # First, as on the batch path: it reads the rules again.
+            *self._js_resolution_config_waiters(keys),
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
@@ -12852,11 +13008,15 @@ class GraphUpdater:
             *self._dependent_keys(keys, stable or {}, waiters),
             *waiters,
         ):
-            caller_path = self.repo_path / caller_key
+            # The membership check, not a bare `is_file()`: a waiter is a
+            # path the graph names, and one that is now a link (to a file
+            # outside the repository, say) or ignored must not be read
+            # here, as an explicit re-ingest of it is refused (#3983 review).
+            caller_path = self._member_file_on_disk(caller_key)
             if (
                 caller_key not in present
                 and caller_key not in gone
-                and caller_path.is_file()
+                and caller_path is not None
             ):
                 affected[caller_key] = caller_path
         for key in self._delombok_stale_keys:
@@ -12874,9 +13034,8 @@ class GraphUpdater:
         hashes: FileHashCache,
         flux_stems: set[str],
         flipped_dirs: set[str],
-    ) -> tuple[dict[str, str], Collection[str]]:
-        """`_interface_stable_modules` for a scoped re-ingest: the files whose
-        callers may keep their edges, and every file whose fingerprint held.
+    ) -> dict[str, str]:
+        """The files whose interface held during a scoped re-ingest.
 
         A created file, a file on a stem in flux and a file under a directory
         whose package-ness flipped are left out, as the batch path leaves out
@@ -12897,9 +13056,8 @@ class GraphUpdater:
             (present[key], key, self._delombok_overlay.get(key, data))
             for key, data in judged.items()
         )
-        stable = self._without_flow_sources(held)
         self._reingest_pinned_sources = {key: judged[key] for key in held}
-        return stable, held.keys()
+        return held
 
     def _reingest_source(self, key: str, path: Path) -> bytes:
         """The bytes to re-parse `key` from: those its interface was judged
@@ -13116,6 +13274,9 @@ class GraphUpdater:
                 hashes[key] = hashlib.md5(data, usedforsecurity=False).hexdigest()
         for key in gone:
             hashes.pop(key, None)
+        # The re-ingest ran the type checker again: a module it did not
+        # finish has its files read again by the next run, as a run's do.
+        self._mark_go_types_degraded_for_retry(hashes)
         # Re-parsed, then out of reach when a later stage read it again
         # (`_mark_unreadable_for_retry`): its rows are missing, so the next
         # run reads it again, as it does a file a sync marks.
@@ -13246,6 +13407,10 @@ class GraphUpdater:
         # edited function's old return type would re-resolve its dependents,
         # and the Node-keyed entries would pin every re-parsed tree (#2927).
         self._clear_python_inference_caches()
+        # As at the start of a run: the workspace lookup remembered what the
+        # files on disk were when an earlier call asked, and this call's
+        # files may have added, deleted or moved one.
+        self.factory.import_processor.reset_js_path_caches()
         # A scoped re-ingest is never a full build, whatever the previous
         # run() was: the flag decides whether a failed inbound-edge capture
         # aborts (it must, or the run drops cross-file edges under a
@@ -13277,6 +13442,7 @@ class GraphUpdater:
         self._forget_go_rows()
         self._forget_js_ts_rows()
         self._unreadable_for_retry.clear()
+        self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._string_calls_declared = None
         present, gone, skipped = self._reingest_split(paths, deleted)
@@ -13328,7 +13494,7 @@ class GraphUpdater:
             flipped_dirs, flip_siblings = self._reingest_package_flip(present, gone)
             survivors.update(flip_siblings)
 
-            stable, held = self._reingest_interface_stable(
+            held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs
             )
             created = {key for key in present if key not in hashes}
@@ -13337,7 +13503,7 @@ class GraphUpdater:
             # with them, and its callers with it (#3947).
             named = self._reingest_name_partners(present, gone, survivors, known_paths)
             affected = self._reingest_dependents(
-                {**present, **survivors, **named}, gone, created=created, stable=stable
+                {**present, **survivors, **named}, gone, created=created, stable=held
             )
             affected.update(named)
             # The repository's walk when Go's index is the engine's: it reads

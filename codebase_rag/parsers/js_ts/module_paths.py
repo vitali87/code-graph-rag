@@ -110,18 +110,33 @@ def resolve_js_workspace_import(
     # importer's tsconfig `customConditions`, selectable beside the
     # module-system ones (issue #2935).
     for name, package_dir in packages:
-        if import_path == name:
-            subpath = cs.PATH_CURRENT_DIR
-        elif import_path.startswith(f"{name}{cs.SEPARATOR_SLASH}"):
-            subpath = (
-                f"{cs.PATH_CURRENT_DIR}{cs.SEPARATOR_SLASH}"
-                f"{import_path[len(name) + 1 :]}"
-            )
-        else:
+        subpath = _package_subpath(name, import_path)
+        if subpath is None:
             continue
         resolved = _package_module(package_dir, subpath, repo_path, require, conditions)
         if resolved is not None:
             return resolved
+    return None
+
+
+def names_js_workspace_package(
+    packages: list[tuple[str, Path]], import_path: str
+) -> bool:
+    # Whether the specifier names a first-party package or a subpath of one,
+    # whether or not a file answers it: adding the file the manifest or the
+    # conventional layout points at makes it resolve.
+    return any(_package_subpath(name, import_path) is not None for name, _ in packages)
+
+
+def _package_subpath(name: str, import_path: str) -> str | None:
+    # The subpath of package `name` the specifier names, `.` for the package
+    # itself; None when it names another package.
+    if import_path == name:
+        return cs.PATH_CURRENT_DIR
+    if import_path.startswith(f"{name}{cs.SEPARATOR_SLASH}"):
+        return (
+            f"{cs.PATH_CURRENT_DIR}{cs.SEPARATOR_SLASH}{import_path[len(name) + 1 :]}"
+        )
     return None
 
 

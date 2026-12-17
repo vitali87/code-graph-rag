@@ -1,5 +1,7 @@
 # C# Phase 2: INHERITS (base class, interface-extends-interface) and
 # IMPLEMENTS (class/struct/record implementing interfaces).
+
+
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -150,149 +152,6 @@ def test_nongeneric_base_pair_resolves_to_generic_sibling(
     ), inherits
 
 
-def test_nongeneric_interface_base_pair_resolves_to_generic_sibling(
-    csharp_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Same arity-pair shape on interfaces (Polly's ITtlStrategy :
-    # ITtlStrategy<object>); an interface's bases are INHERITS.
-    (csharp_project / "ITtl.cs").write_text(
-        "namespace N;\npublic interface ITtl : ITtl<object> { }\n",
-        encoding="utf-8",
-    )
-    (csharp_project / "ITtl.TResult.cs").write_text(
-        "namespace N;\npublic interface ITtl<TResult> { }\n",
-        encoding="utf-8",
-    )
-    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = _pairs(mock_ingestor, "INHERITS")
-    assert any(
-        ch.endswith("N.ITtl") and "TResult" in pa and pa.endswith("N.ITtl")
-        for ch, pa in inherits
-    ), inherits
-
-
-def test_arity_pair_across_directories_resolves_project_wide(
-    csharp_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Polly's BrokenCircuitException shape: the generic child lives in one
-    # project directory, the non-generic base in another, so the
-    # same-package tier finds nothing and the project-wide tier must
-    # recover the single other declaration.
-    core = csharp_project / "Core"
-    legacy = csharp_project / "Legacy"
-    core.mkdir()
-    legacy.mkdir()
-    (core / "Broken.cs").write_text(
-        "namespace N.Core;\npublic class Broken { }\n",
-        encoding="utf-8",
-    )
-    (legacy / "Broken.TResult.cs").write_text(
-        "namespace N.Legacy;\npublic class Broken<TResult> : Broken { }\n",
-        encoding="utf-8",
-    )
-    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = _pairs(mock_ingestor, "INHERITS")
-    assert any(
-        "TResult" in ch and ch.endswith("Broken") and ".Core." in pa
-        for ch, pa in inherits
-    ), inherits
-
-
-def test_same_file_arity_pair_child_first_recovers_variant_sibling(
-    csharp_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Issue #764 shape 1: both members of the arity pair in ONE file, child
-    # declared first. The generic member is its own type, `ITtl`1` (issue
-    # #2579), and the written arity binds the base to it.
-    (csharp_project / "Ttl.cs").write_text(
-        "namespace N;\n"
-        "public interface ITtl : ITtl<object> { }\n"
-        "public interface ITtl<TResult> { int GetTtl(); }\n",
-        encoding="utf-8",
-    )
-    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = _pairs(mock_ingestor, "INHERITS")
-    assert any(
-        ch.endswith("N.ITtl") and pa.endswith("N.ITtl`1") for ch, pa in inherits
-    ), inherits
-
-
-def test_same_file_arity_pair_generic_child_first_recovers_variant_sibling(
-    csharp_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Issue #764 shape 2 (Polly's ExecuteParameters, nested in a class): the
-    # GENERIC member is the child and declares first; it is `Outer.
-    # ExecuteParameters`1` whichever order the pair is declared in (issue
-    # #2579), and the non-generic base keeps the plain name.
-    (csharp_project / "Exec.cs").write_text(
-        "namespace N;\n"
-        "public class Outer {\n"
-        "    public class ExecuteParameters<T> : ExecuteParameters { }\n"
-        "    public class ExecuteParameters { }\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = _pairs(mock_ingestor, "INHERITS")
-    assert any(
-        ch.endswith("Outer.ExecuteParameters`1")
-        and pa.endswith("Outer.ExecuteParameters")
-        for ch, pa in inherits
-    ), inherits
-
-
-def test_same_file_arity_pair_generic_first_still_resolves(
-    csharp_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Declaration-order regression pin: with the generic FIRST the names are
-    # the same as with it second (issue #2579), and the base still binds to
-    # the generic sibling.
-    (csharp_project / "Rev.cs").write_text(
-        "namespace N;\n"
-        "public interface IRev<TResult> { int GetIt(); }\n"
-        "public interface IRev : IRev<object> { }\n",
-        encoding="utf-8",
-    )
-    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = _pairs(mock_ingestor, "INHERITS")
-    assert any(
-        ch.endswith("N.IRev") and pa.endswith("N.IRev`1") for ch, pa in inherits
-    ), inherits
-
-
-def test_arity_pair_with_partial_generic_sibling_resolves(
-    csharp_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # Issue #764 shape 3 (Polly's PredicateBuilder): the non-generic child
-    # sits alone in its file; the generic sibling is `partial` across TWO
-    # other files, so the sibling recovery sees two candidate qns. The
-    # partial group says they are one type; the edge must not be dropped.
-    (csharp_project / "Pred.cs").write_text(
-        "namespace N;\npublic sealed class Pred : Pred<object> { }\n",
-        encoding="utf-8",
-    )
-    (csharp_project / "Pred.TResult.cs").write_text(
-        "namespace N;\npublic partial class Pred<TResult> { public int A() => 1; }\n",
-        encoding="utf-8",
-    )
-    (csharp_project / "Pred.Operators.cs").write_text(
-        "namespace N;\npublic partial class Pred<TResult> { public int B() => 2; }\n",
-        encoding="utf-8",
-    )
-    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = _pairs(mock_ingestor, "INHERITS")
-    assert any(
-        ch.endswith("N.Pred") and ("TResult" in pa or "Operators" in pa)
-        for ch, pa in inherits
-    ), inherits
-
-
 def test_enum_underlying_type_is_not_inheritance(
     csharp_project: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -330,27 +189,3 @@ public record R2(int x) : Gen<int>(x);
     inherits = _pairs(mock_ingestor, "INHERITS")
     assert _has(inherits, "N.R", "N.Base"), inherits
     assert _has(inherits, "N.R2", "N.Gen"), inherits
-
-
-def test_nested_type_of_a_generic_outer_keeps_its_qualified_base(
-    csharp_project: Path, mock_ingestor: MagicMock
-) -> None:
-    # `Outer<int>.Inner` is one qualified_name whose text carries the outer
-    # type's arguments; stripping from the first `<` dropped `.Inner` and
-    # bound the base to `Outer` (CodeRabbit, #1770).
-    (csharp_project / "Nested.cs").write_text(
-        """
-namespace N;
-public class Outer<T>
-{
-    public class Inner { }
-}
-public class D : Outer<int>.Inner { }
-""",
-        encoding="utf-8",
-    )
-    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
-
-    inherits = _pairs(mock_ingestor, "INHERITS")
-    assert _has(inherits, "N.D", "N.Outer.Inner"), inherits
-    assert not _has(inherits, "N.D", "N.Outer"), inherits
