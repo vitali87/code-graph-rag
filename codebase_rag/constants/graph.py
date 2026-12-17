@@ -1640,11 +1640,14 @@ CYPHER_LEAN_MODULES = (
     "RETURN DISTINCT module.path AS caller_path, "
     "module.qualified_name AS qualified_name"
 )
-# Modules carrying at least one unresolved relative specifier, with the
-# specifiers themselves. The specifier is relative to the IMPORTING module's
-# directory, so the match against a created file is resolved in Python rather
-# than attempted as path arithmetic in Cypher; the row count is small because
-# only modules with a dropped relative import carry the property (issue #1714).
+# Modules carrying at least one unresolved specifier, with the specifiers
+# themselves. A relative specifier is relative to the IMPORTING module's
+# directory, and a bare one is resolved by the importer's tsconfig and the
+# workspace packages, so the match against a created file is resolved in
+# Python rather than attempted in Cypher, which needs the importer's qn as
+# well; the row count is small because only modules with a dropped relative
+# import, or a bare one a project rule maps to a missing file, carry the
+# property (issue #1714).
 CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS = (
     "MATCH (importer) "
     "WHERE importer.path IS NOT NULL "
@@ -1652,6 +1655,7 @@ CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS = (
     "AND importer.unresolved_specifiers IS NOT NULL "
     "AND size(importer.unresolved_specifiers) > 0 "
     "RETURN importer.path AS caller_path, "
+    "importer.qualified_name AS qualified_name, "
     "importer.unresolved_specifiers AS specifiers"
 )
 CYPHER_KEY_SPECIFIERS = "specifiers"

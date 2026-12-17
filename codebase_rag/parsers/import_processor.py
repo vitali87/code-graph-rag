@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from enum import Enum, auto
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Self
 
 from loguru import logger
@@ -39,6 +39,7 @@ from ..types_defs import (
     ScalaPackageIndex,
     ScalaPackageScan,
     StemSiblingModules,
+    TsconfigRules,
 )
 from ..utils import js_ts_ast as jt
 from ..utils import tsconfig as tc
@@ -78,6 +79,7 @@ from .js_ts.commonjs_exports import (
 )
 from .js_ts.module_paths import (
     discover_js_workspace_packages,
+    names_js_workspace_package,
     resolve_js_workspace_import,
 )
 from .js_ts.reexports import (
@@ -635,6 +637,76 @@ _ts_alias_target = tc.ts_alias_target
 _tsconfig_extends = tc.tsconfig_extends
 
 
+def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
+    # Every file an `extends` chain of a found config may name, repo-relative,
+    # there or not: a base under any name or at any depth decides `baseUrl`
+    # and `customConditions` for the configs extending it, and no search by
+    # file name finds it, so a sync knows it only from this list. Both
+    # spellings of an entry are kept, so a base created later under the one
+    # TypeScript would pick is a change to the rules too.
+    keys: set[str] = set()
+    pending = _find_tsconfig_files(repo_path)
+    seen: set[Path] = set()
+    while pending:
+        cfg = pending.pop()
+        if cfg in seen or not (data := _load_jsonc(cfg)):
+            continue
+        seen.add(cfg)
+        for entry in tc.tsconfig_extends_entries(data.get("extends")):
+            written = Path(os.path.normpath(cfg.parent / entry))
+            keys.update(
+                candidate.relative_to(repo_path).as_posix()
+                for candidate in (
+                    written,
+                    written.with_name(f"{written.name}{cs.TSCONFIG_EXTENSION}"),
+                )
+                if candidate.is_relative_to(repo_path)
+            )
+        pending.extend(_tsconfig_extends(data, cfg, repo_path))
+    return frozenset(keys)
+
+
+class _TsconfigIndex(NamedTuple):
+    """What the repository's tsconfig and jsconfig files say about resolution."""
+
+    configs: tuple[TsconfigRules, ...]
+    path_aliases: list[tuple[str, str, bool]]
+    base_urls: tuple[tuple[str, str | None], ...]
+    custom_conditions: tuple[tuple[str, frozenset[str]], ...]
+    # The files `extends` chains name (`_tsconfig_extended_keys`).
+    extended_keys: frozenset[str]
+
+
+def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
+    configs = tc.load_tsconfig_rules(repo_path)
+    return _TsconfigIndex(
+        configs,
+        [alias for rules in configs for alias in rules.aliases],
+        tc.ts_base_urls(configs),
+        tc.ts_custom_conditions(configs),
+        _tsconfig_extended_keys(repo_path),
+    )
+
+
+def _is_js_resolution_config(key: str) -> bool:
+    """Whether the rules a JS/TS import resolves by are read from the file at
+    the repo-relative `key` by its name and place alone: a tsconfig or
+    jsconfig the search (`_find_tsconfig_files`) finds, or a package.json the
+    workspace walk (`discover_js_workspace_packages`) reads. A base that
+    only an `extends` names is in `_TsconfigIndex.extended_keys` instead."""
+    *folders, name = PurePosixPath(key).parts
+    if name == cs.DEP_FILE_PACKAGE_JSON:
+        return not any(folder in cs.IGNORE_PATTERNS for folder in folders)
+    return (
+        name in cs.TSCONFIG_FILENAMES
+        and len(folders) <= cs.TSCONFIG_SEARCH_DEPTH
+        and not any(
+            folder in cs.TS_ALIAS_SKIP_DIRS or folder.startswith(cs.PATH_CURRENT_DIR)
+            for folder in folders
+        )
+    )
+
+
 def _has_aliased_scheme(specifier: str) -> bool:
     # Non-standard URI schemes (`ext:deno_node/x`) alias first-party code;
     # standard schemes (node:/npm:/jsr:/http(s):) and bare/scoped packages stay
@@ -650,6 +722,14 @@ class JsImportTarget(NamedTuple):
     # Recorded at resolution time because an external package name can collide
     # with the project name or a repo-root module stem.
     is_package: bool
+    # A bare specifier a project rule maps to a path in the repository (a
+    # `paths` alias, the importer's `baseUrl`, a workspace package it names)
+    # where no module is yet. Adding the file there moves the import into
+    # the project with the importer unchanged, so the specifier is recorded
+    # for a sync to match the files it adds against. No other bare specifier
+    # can move that way: only a config edit can, and that re-parses every
+    # JS/TS file.
+    awaits_file: bool = False
 
 
 def _is_conditional_import_node(import_node: Node) -> bool:
@@ -1972,11 +2052,8 @@ class ImportProcessor:
         "php_class_module",
         "js_ts_bare_imports",
         "js_ts_package_imports",
-        "js_tsconfigs",
-        "js_path_aliases",
-        "js_base_urls",
-        "js_custom_conditions",
-        "js_workspace_packages",
+        "_tsconfig_rules",
+        "_js_workspace_packages",
         "stdlib_extractor",
         "_is_local_module_cached",
         "_is_local_java_import_cached",
@@ -2110,7 +2187,16 @@ class ImportProcessor:
         self.lean_declaration_modules: dict[str, str] = {}
         # IMPORTS edges deferred until all files parse so internal targets verify against full registry (#652).
         self._deferred_import_edges: list[DeferredImportEdge] = []
-        # Literal relative JS/TS specifiers missing on disk at parse time, so waiters re-parse on creation (#1714).
+        # Per module qn: the LITERAL relative specifiers ("./index") that named
+        # no file on disk when this module was parsed. A relative JS/TS import
+        # of a path that does not exist yet has its IMPORTS edge dropped at
+        # flush as an unverifiable internal target, so the target-side lookup
+        # that finds waiting importers has no row to match and the waiter is
+        # never re-parsed when the file is finally created (issue #1714).
+        # Recorded here so the importer stays findable from the path alone.
+        # A bare specifier a project rule maps to a missing file is kept too
+        # (`JsImportTarget.awaits_file`): its ExternalModule edge is spelled
+        # with dots, which no created file's path matches.
         self.unresolved_specifiers: dict[str, set[str]] = {}
         # Unresolved names per module across import/class/call passes, written to Module nodes (#1568).
         self.unresolved_references: dict[str, set[str]] = {}
@@ -2236,17 +2322,13 @@ class ImportProcessor:
         # JS/TS non-standard-scheme names (trie-eligible) vs external package names (never bind locally).
         self.js_ts_bare_imports: dict[str, set[str]] = {}
         self.js_ts_package_imports: dict[str, set[str]] = {}
-        # Discovered tsconfig/jsconfig rules (shared with hand-off) and derived lookup tables.
-        self.js_tsconfigs = tc.load_tsconfig_rules(repo_path)
-        self.js_path_aliases: list[tuple[str, str, bool]] = [
-            alias for rules in self.js_tsconfigs for alias in rules.aliases
-        ]
-        self.js_base_urls: tuple[tuple[str, str | None], ...] = tc.ts_base_urls(
-            self.js_tsconfigs
-        )
-        self.js_custom_conditions: tuple[tuple[str, frozenset[str]], ...] = (
-            tc.ts_custom_conditions(self.js_tsconfigs)
-        )
+        # The rules a JS/TS import resolves by, read from the tsconfig and
+        # jsconfig files and from every package.json on first use, and again
+        # after `reset_js_resolution_rules`: the watcher and the MCP server
+        # hold one processor across runs, which an edit to those files must
+        # reach. A project with no JS/TS reads none of them.
+        self._tsconfig_rules: _TsconfigIndex | None = None
+        self._js_workspace_packages: list[tuple[str, Path]] | None = None
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
         )
@@ -2278,10 +2360,10 @@ class ImportProcessor:
 
         self._map_go_import_path = _map_go_import_path_cached
 
-        # JS/TS monorepo workspace package.json name -> dir map (#945; shared with hand-off).
-        self.js_workspace_packages = discover_js_workspace_packages(repo_path)
-        js_workspace_packages = self.js_workspace_packages
-
+        # A JS/TS monorepo imports its own packages by manifest NAME
+        # (`@acme/sdk/admin`), which no relative-path arithmetic resolves, so
+        # every first-party package.json name maps to its directory, the
+        # same way go.mod module directives are mapped above (issue #945).
         @lru_cache(maxsize=4096)
         def _map_js_workspace_import_cached(
             import_path: str,
@@ -2289,7 +2371,7 @@ class ImportProcessor:
             conditions: frozenset[str] = frozenset(),
         ) -> str | None:
             return resolve_js_workspace_import(
-                js_workspace_packages, import_path, repo_path, require, conditions
+                self.js_workspace_packages, import_path, repo_path, require, conditions
             )
 
         self._map_js_workspace_import = _map_js_workspace_import_cached
@@ -6143,7 +6225,7 @@ class ImportProcessor:
             target = self._resolve_js_import_target(
                 specifier, module_qn, require is not None
             )
-            self._note_unresolved_js_specifier(module_qn, specifier)
+            self._note_unresolved_js_specifier(module_qn, specifier, target)
             if target.module_qn:
                 self._record_js_side_effect_import(
                     module_qn, target.module_qn, statement
@@ -6232,25 +6314,39 @@ class ImportProcessor:
         if published:
             self.js_export_bindings.setdefault(module_qn, {}).update(published)
 
-    def _ts_alias_module_qn(self, import_path: str) -> str | None:
-        # Longest-prefix tsconfig `paths` match whose target exists on disk
-        # (disambiguates monorepo siblings and blocks catch-all `*` from
-        # capturing external packages, #580).
+    def _ts_alias_paths(self, import_path: str) -> list[str]:
+        # Every repo-relative path a tsconfig `paths` alias maps the specifier
+        # to, longest matching prefix first, a file there or not. A monorepo
+        # may define `@/` in several tsconfigs pointing at different package
+        # dirs, so every matching alias is collected.
         candidates = sorted(
-            tc.ts_alias_candidates(import_path, self.js_path_aliases),
+            _ts_alias_candidates(import_path, self.tsconfig_rules.path_aliases),
             key=lambda c: c[0],
             reverse=True,
         )
-        for _prefix_len, raw_path in candidates:
-            normalized = tc.ts_alias_target(raw_path)
-            if normalized is None:
-                continue
-            module_rel = self._js_module_rel_on_disk(normalized)
-            if module_rel is None:
-                continue
-            dotted = module_rel.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-            return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
-        return None
+        return [
+            normalized
+            for _prefix_len, raw_path in candidates
+            if (normalized := _ts_alias_target(raw_path)) is not None
+        ]
+
+    def _ts_alias_module_rel(self, import_path: str) -> str | None:
+        # Resolve a tsconfig `paths` alias (`@/util` -> `src/util`) to the
+        # first-party module, so the call binds to the real file instead of
+        # being dropped as external. Precise (maps to the actual path), so no
+        # trie-fallback collision risk. The first, longest-prefix target that
+        # is a real first-party file on disk wins. The disk check both
+        # disambiguates siblings and blocks a catch-all alias
+        # (`"*": ["src/*"]`) from capturing bare package imports (`lodash` ->
+        # `proj.src.lodash`) and rebinding them to same-named locals (#580).
+        return next(
+            (
+                module_rel
+                for path in self._ts_alias_paths(import_path)
+                if (module_rel := self._js_module_rel_on_disk(path)) is not None
+            ),
+            None,
+        )
 
     @staticmethod
     def _strip_js_extension(import_path: str) -> str:
@@ -6264,15 +6360,10 @@ class ImportProcessor:
                 return import_path[: -len(ext)]
         return import_path
 
-    def _js_base_url_module_qn(
-        self, import_path: str, current_module: str
-    ) -> str | None:
-        # A bare specifier the importing file's own `baseUrl` resolves to a
-        # project file is first-party even though no `paths` alias maps it,
-        # and it names THAT module: with `"baseUrl": "src"`, `lib/format` is
-        # `src/lib/format.ts`. Keeping the bare path as the qn pointed the
-        # import at an ExternalModule `lib.format` and dropped every call
-        # through it (issue #2808).
+    def _js_base_url_path(self, import_path: str, current_module: str) -> str | None:
+        # The repo-relative path the importing file's own `baseUrl` maps a
+        # bare specifier to, a file there or not; None when no `baseUrl`
+        # governs the file or the path leaves the repository.
         base = self._js_governing_base_url(current_module)
         if base is None:
             return None
@@ -6284,11 +6375,19 @@ class ImportProcessor:
             f"{cs.PATH_PARENT_DIR}{cs.SEPARATOR_SLASH}"
         ):
             return None
-        module_rel = self._js_module_rel_on_disk(joined)
-        if module_rel is None:
-            return None
-        dotted = module_rel.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-        return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
+        return joined
+
+    def _js_base_url_module_rel(
+        self, import_path: str, current_module: str
+    ) -> str | None:
+        # A bare specifier the importing file's own `baseUrl` resolves to a
+        # project file is first-party even though no `paths` alias maps it,
+        # and it names THAT module: with `"baseUrl": "src"`, `lib/format` is
+        # `src/lib/format.ts`. Keeping the bare path as the qn pointed the
+        # import at an ExternalModule `lib.format` and dropped every call
+        # through it (issue #2808).
+        joined = self._js_base_url_path(import_path, current_module)
+        return None if joined is None else self._js_module_rel_on_disk(joined)
 
     def _js_governing_base_url(self, current_module: str) -> str | None:
         # The `baseUrl` of the nearest tsconfig whose directory holds the
@@ -6299,7 +6398,7 @@ class ImportProcessor:
         return next(
             (
                 base
-                for directory, base in self.js_base_urls
+                for directory, base in self.tsconfig_rules.base_urls
                 if relative.startswith(directory)
             ),
             None,
@@ -6318,7 +6417,7 @@ class ImportProcessor:
         return next(
             (
                 conditions
-                for directory, conditions in self.js_custom_conditions
+                for directory, conditions in self.tsconfig_rules.custom_conditions
                 if importer_dir.startswith(directory)
             ),
             frozenset(),
@@ -6355,19 +6454,26 @@ class ImportProcessor:
         if name:
             self.unresolved_references.setdefault(module_qn, set()).add(name)
 
-    def _note_unresolved_js_specifier(self, module_qn: str, specifier: str) -> None:
-        """Record a RELATIVE specifier that names nothing on disk (issue #1714).
+    def _note_unresolved_js_specifier(
+        self, module_qn: str, specifier: str, target: JsImportTarget
+    ) -> None:
+        """Record a specifier that names nothing on disk yet (issue #1714).
 
-        Only relative ones: a bare specifier (`lodash`) is an external package
-        and becomes a real IMPORTS edge to an ExternalModule, which the
-        target-side lookup can already find. A relative path that resolves
-        nowhere is the case with no persisted row at all.
+        A relative one that resolves nowhere has its edge dropped, so it has
+        no persisted row at all. A bare one (`lodash`) is an external package
+        and becomes a real IMPORTS edge to an ExternalModule, but under its
+        dotted name, which no added file's path spells: a bare one is kept
+        when a project rule maps it to a path where no file is yet
+        (`JsImportTarget.awaits_file`), so adding that file re-parses the
+        importer as a fresh index would resolve it.
 
         The literal text is stored, not the derived qn: the qn is what the
         dropped edge would have used, while the specifier is what the source
         wrote and what a later-created file must be matched against.
         """
         if not specifier.startswith(cs.PATH_CURRENT_DIR):
+            if target.awaits_file:
+                self.unresolved_specifiers.setdefault(module_qn, set()).add(specifier)
             return
         parts = self._js_relative_target_parts(specifier, module_qn)
         if len(parts) < 2 or parts[0] != self.project_name:
@@ -6426,24 +6532,87 @@ class ImportProcessor:
     def _resolve_js_bare_import_target(
         self, import_path: str, current_module: str, require: bool
     ) -> JsImportTarget:
-        if aliased := self._ts_alias_module_qn(import_path):
-            return JsImportTarget(aliased, False)
-        # TypeScript tries `baseUrl` after `paths` and before node_modules,
-        # which the workspace mapping stands in for.
-        if based := self._js_base_url_module_qn(import_path, current_module):
-            return JsImportTarget(based, False)
-        if workspace := self._map_js_workspace_import(
-            import_path,
-            require,
-            self._js_governing_custom_conditions(current_module),
-        ):
-            dotted = workspace.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
+        if module_rel := self._js_bare_module_rel(import_path, current_module, require):
+            dotted = module_rel.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
             return JsImportTarget(
                 f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}", False
             )
         return JsImportTarget(
             import_path.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT),
             not _has_aliased_scheme(import_path),
+            self._js_rule_names_path(import_path, current_module),
+        )
+
+    def _js_bare_module_rel(
+        self, import_path: str, current_module: str, require: bool
+    ) -> str | None:
+        # The repo-relative module, without extension, a bare specifier names
+        # in the project, or None. TypeScript tries `baseUrl` after `paths`
+        # and before node_modules, which the workspace mapping stands in for.
+        return (
+            self._ts_alias_module_rel(import_path)
+            or self._js_base_url_module_rel(import_path, current_module)
+            or self._map_js_workspace_import(
+                import_path,
+                require,
+                self._js_governing_custom_conditions(current_module),
+            )
+        )
+
+    def _js_rule_paths(self, import_path: str, current_module: str) -> list[str]:
+        # Every repo-relative path a `paths` alias or the importer's `baseUrl`
+        # maps the bare specifier to, a file there or not.
+        based = self._js_base_url_path(import_path, current_module)
+        return [*self._ts_alias_paths(import_path), *([] if based is None else [based])]
+
+    def _js_rule_names_path(self, import_path: str, current_module: str) -> bool:
+        # Whether a project rule maps the bare specifier to a path in the
+        # repository, a file there or not (`JsImportTarget.awaits_file`).
+        return bool(
+            self._js_rule_paths(import_path, current_module)
+        ) or names_js_workspace_package(self.js_workspace_packages, import_path)
+
+    def js_packages_holding(self, modules: Collection[str]) -> list[tuple[str, Path]]:
+        """The workspace packages whose folder holds one of `modules`
+        (repo-relative, without extension): the only ones a specifier can
+        name one of them through, whatever their `exports` say."""
+        holding: list[tuple[str, Path]] = []
+        for name, directory in self.js_workspace_packages:
+            folder = directory.relative_to(self.repo_path).as_posix()
+            prefix = (
+                "" if folder == cs.PATH_CURRENT_DIR else f"{folder}{cs.SEPARATOR_SLASH}"
+            )
+            if any(module.startswith(prefix) for module in modules):
+                holding.append((name, directory))
+        return holding
+
+    def js_bare_specifier_names(
+        self,
+        specifier: str,
+        module_qn: str,
+        modules: Collection[str],
+        packages: list[tuple[str, Path]],
+    ) -> bool:
+        """Whether the bare `specifier`, written in `module_qn`, names one of
+        `modules` (repo-relative, without extension) now, under either module
+        system's `exports` conditions: a recorded specifier does not say
+        which it was written for.
+
+        The disk is read only when a rule can reach one of them: a `paths`
+        alias or `baseUrl` mapping the specifier to its path, or to the
+        folder it is the `index` of, or a package of `packages`
+        (`js_packages_holding`) the specifier names. A sync adds a few
+        files, and a `baseUrl` records every bare specifier of the files it
+        governs, so most are settled by their text.
+        """
+        reachable = any(
+            path in modules
+            or f"{path}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}" in modules
+            for path in self._js_rule_paths(specifier, module_qn)
+        ) or names_js_workspace_package(packages, specifier)
+        return reachable and any(
+            self._js_bare_module_rel(specifier, module_qn, require) in modules
+            for require in (False, True)
         )
 
     def _resolve_js_import_target(
@@ -6647,7 +6816,7 @@ class ImportProcessor:
         require_text = safe_decode_with_fallback(arg).strip("'\"")
         target = self._resolve_js_import_target(require_text, current_module, True)
         resolved_module = target.module_qn
-        self._note_unresolved_js_specifier(current_module, require_text)
+        self._note_unresolved_js_specifier(current_module, require_text, target)
         if name_node.type == cs.TS_IDENTIFIER:
             # `const fs = require('fs')`: bind the whole module.
             var_name = safe_decode_with_fallback(name_node)
@@ -6674,7 +6843,7 @@ class ImportProcessor:
             if child.type == cs.TS_STRING:
                 source_text = safe_decode_with_fallback(child).strip("'\"")
                 target = self._resolve_js_import_target(source_text, module_qn)
-                self._note_unresolved_js_specifier(module_qn, source_text)
+                self._note_unresolved_js_specifier(module_qn, source_text, target)
                 return source_text, target
         return None
 
@@ -7176,6 +7345,50 @@ class ImportProcessor:
         # Same contract as reset_rust_path_caches: a pubspec added, removed
         # or renamed since the package map was built must be re-read.
         self._dart_packages = None
+
+    @property
+    def tsconfig_rules(self) -> _TsconfigIndex:
+        """The `paths`, `baseUrl` and `customConditions` of the repository's
+        tsconfig and jsconfig files, read on first use."""
+        if self._tsconfig_rules is None:
+            self._tsconfig_rules = _load_tsconfig_index(self.repo_path)
+        return self._tsconfig_rules
+
+    @property
+    def js_tsconfigs(self) -> tuple[TsconfigRules, ...]:
+        """Expose the same configuration snapshot to the project index hand-off."""
+        return self.tsconfig_rules.configs
+
+    @property
+    def js_workspace_packages(self) -> list[tuple[str, Path]]:
+        """Every first-party package.json name and its folder, read on first
+        use (`discover_js_workspace_packages`)."""
+        if self._js_workspace_packages is None:
+            self._js_workspace_packages = discover_js_workspace_packages(self.repo_path)
+        return self._js_workspace_packages
+
+    def reads_js_resolution_config(self, key: str) -> bool:
+        """Whether the rules a JS/TS import resolves by are read from the file
+        at the repo-relative `key`, so that adding, deleting or editing it can
+        move an import out of a file that did not change."""
+        return _is_js_resolution_config(key) or key in self.tsconfig_rules.extended_keys
+
+    def reset_js_resolution_rules(self) -> None:
+        # A file `reads_js_resolution_config` names changed since the rules
+        # were read: read them again on next use, and forget every specifier
+        # the old ones resolved. A package's `exports` is read per specifier,
+        # so the memo is all that holds its old answer.
+        self._tsconfig_rules = None
+        self._js_workspace_packages = None
+        self.reset_js_path_caches()
+
+    def reset_js_path_caches(self) -> None:
+        # Same contract as reset_rust_path_caches: the workspace lookup
+        # answers by the package entries and `exports` targets on disk, so a
+        # held updater re-parsing an importer after one was deleted, added or
+        # moved read the layout of the run that asked first. Only that run's
+        # specifiers are lost: the next ones are read again once each.
+        self._map_js_workspace_import.cache_clear()
 
     def reset_rust_path_caches(self) -> None:
         # The filesystem may have gained or lost files since the caches
