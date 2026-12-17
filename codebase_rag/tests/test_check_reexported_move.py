@@ -203,6 +203,67 @@ def test_python_type_checking_guards_on_reexports_and_definitions(
             f"import typing\n\nif not typing.TYPE_CHECKING:\n    {REEXPORT}",
             False,
         ),
+        # Issue #3675: a module's own `TYPE_CHECKING = True` runs the guarded
+        # branch; its own `= False`, and typing's flag under another name, do not.
+        ("own_true", f"TYPE_CHECKING = True\nif TYPE_CHECKING:\n    {REEXPORT}", False),
+        (
+            "own_false",
+            f"TYPE_CHECKING = False\nif TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        ("aliased", f"import typing as t\n\nif t.TYPE_CHECKING:\n    {REEXPORT}", True),
+        # Only the module's own namespace counts (CodeRabbit, PR #4019): a
+        # binding inside `try` does; one local to a def, class or lambda does not.
+        (
+            "own_true_try",
+            "try:\n    TYPE_CHECKING = True\nexcept Exception:\n    pass\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            False,
+        ),
+        (
+            "true_in_def",
+            "from typing import TYPE_CHECKING\n\n\ndef _local():\n"
+            f"    TYPE_CHECKING = True\n\n\nif TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "true_in_class",
+            "from typing import TYPE_CHECKING\n\n\nclass _Local:\n"
+            f"    TYPE_CHECKING = True\n\n\nif TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "true_in_lambda",
+            "from typing import TYPE_CHECKING\n\n"
+            "_local = lambda: (TYPE_CHECKING := True)\n\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        # A binding counts from where it runs (CodeRabbit, PR #4019): not for a
+        # guard above it, except in the same loop; an annotation binds nothing.
+        (
+            "true_after_guard",
+            "from typing import TYPE_CHECKING\n\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}\nTYPE_CHECKING = True\n",
+            True,
+        ),
+        (
+            "true_later_in_loop",
+            "from typing import TYPE_CHECKING\n\nfor _ in range(2):\n"
+            f"    if TYPE_CHECKING:\n        {REEXPORT}\n    TYPE_CHECKING = True\n",
+            False,
+        ),
+        (
+            "annotation_only",
+            "from typing import TYPE_CHECKING\n\nTYPE_CHECKING: bool\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "annotated_true",
+            f"TYPE_CHECKING: bool = True\nif TYPE_CHECKING:\n    {REEXPORT}",
+            False,
+        ),
     ]
     for tag, util_src, should_dangle in guard_cases:
         r = tmp_path / tag
