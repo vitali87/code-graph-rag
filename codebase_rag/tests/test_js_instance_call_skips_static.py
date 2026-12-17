@@ -108,3 +108,71 @@ function fromInstance() { return Box.make().run(); }
         "box.Box.make": {"exact"},
         "box.Box.run@1": {"exact"},
     }
+
+
+@pytest.fixture(scope="module")
+def inherited(tmp_path_factory: pytest.TempPathFactory) -> MagicMock:
+    store = MagicMock()
+    _index(
+        tmp_path_factory.mktemp("inherited"),
+        store,
+        {
+            "lib.ts": """\
+export class Base { run() { return 1; } }
+export class Child extends Base { static run() { return 2; } }
+export class Sub extends Child {
+  instance() { return this.run(); }
+  static onClass() { return this.run(); }
+  viaArrow() { const arrow = () => this.run(); return arrow(); }
+}
+class Field extends Base { declare run: () => number; }
+class Nested extends Field { static run() { return 3; } }
+function declared() { const x = new Nested(); return x.run(); }
+function chained() { return new Child().run(); }
+class Solo { static run() {} bad() { this.run(); } }
+function missing() { return new Solo().run(); }
+class RealField extends Base { static run() {} run = 1; }
+function hidden() { const f = new RealField(); return f.run(); }
+""",
+            "use.ts": """\
+import * as ns from './lib';
+export function nsCast(s: unknown) { return (s as ns.Child).run(); }
+export function qualified() { return ns.Child.run(); }
+""",
+        },
+    )
+    return store
+
+
+@pytest.mark.parametrize(
+    "caller", ["instance", "arrow", "declared", "chained", "nsCast"]
+)
+def test_inherited_method_skips_static_in_each_instance_lookup(
+    inherited: MagicMock, caller: str
+) -> None:
+    assert _calls(inherited, f".{caller}") == {"lib.Base.run": {"exact"}}
+
+
+def test_class_calls_still_hit_static_and_instances_need_an_implementation(
+    inherited: MagicMock,
+) -> None:
+    for caller in ("onClass", "qualified"):
+        assert _calls(inherited, f".{caller}") == {"lib.Child.run": {"exact"}}
+    for caller in ("bad", "missing", "hidden"):
+        assert _calls(inherited, f".{caller}") == {}
+
+
+def test_factory_result_selects_the_inherited_instance_twin(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """\
+class Parent { static run() {} run() {} }
+class Child extends Parent { static run() {} }
+function make() { return new Child(); }
+function use() { return make().run(); }
+"""
+    _index(temp_repo, mock_ingestor, {"chain.ts": source})
+    assert _calls(mock_ingestor, ".use") == {
+        "chain.make": {"exact"},
+        "chain.Parent.run@1": {"exact"},
+    }
