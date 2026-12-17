@@ -4599,6 +4599,11 @@ def _calls_into(
                 current = current._replace(resolution=cs.EdgeResolution.HEURISTIC.value)
             elif site.resolution in _DEFINITE_RESOLUTIONS:
                 unchanged.add(current)
+        elif site.caller_path in after.paths:
+            # A matching fingerprint can hide a receiver rename. An edited
+            # call through an `any` parameter may have no new edge at all,
+            # leaving only this old drawing to judge (#3635).
+            current = current._replace(resolution=cs.EdgeResolution.HEURISTIC.value)
         drawn.append(current)
     # One site per position: a call the edit left alone is drawn before and
     # after it, and a Python property read as a call and a reference both;

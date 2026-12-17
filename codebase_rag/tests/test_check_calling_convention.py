@@ -555,3 +555,42 @@ def test_java_static_removed_and_private_break_their_callers(
     errors = _javac(temp_repo)
     assert "non-static method tax(int)" in errors
     assert "has private access" in errors
+
+
+@pytest.mark.parametrize(
+    ("receiver", "parameter", "verdict"),
+    [
+        ("b", "b: any", cs.DELTA_ARITY_UNKNOWN),
+        ("b", "b", cs.DELTA_ARITY_UNKNOWN),
+        ("a", "b: any", cs.DELTA_CONVENTION_INACCESSIBLE),
+    ],
+)
+def test_an_edited_member_call_needs_its_new_binding(
+    temp_repo: Path, receiver: str, parameter: str, verdict: str
+) -> None:
+    cart = (
+        "export class Cart {\n  scale(x: number): number {\n    return x * 2;\n  }\n}\n"
+    )
+    shop = (
+        'import { Cart } from "./cart";\n\n'
+        f"export function via({parameter}) {{\n"
+        "  const a = new Cart();\n  return a.scale(2);\n}\n"
+    )
+    files = {"cart.ts": cart, "shop.ts": shop}
+    store, updater = _index(temp_repo, files)
+    (temp_repo / "cart.ts").write_text(
+        cart.replace("  scale(", "  private scale("), encoding="utf-8"
+    )
+    (temp_repo / "shop.ts").write_text(
+        "\n" + shop.replace("return a.scale", f"return {receiver}.scale"),
+        encoding="utf-8",
+    )
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        list(files),
+        lambda: updater.reingest(list(files)),
+        repo_root=temp_repo,
+    )
+    assert _verdicts(delta, "scale") == {"via": verdict}
+    assert has_findings(delta) == (verdict == cs.DELTA_CONVENTION_INACCESSIBLE)
