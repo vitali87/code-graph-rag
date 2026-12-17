@@ -794,3 +794,66 @@ def test_a_package_json_unreadable_while_the_rules_are_read_is_read_by_the_next_
     updater.run(force=False)
     fresh = _fresh_snapshot(temp_repo, {**files, "packages/b/package.json": renamed})
     assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+def _unreadable_once_listed(patch: pytest.MonkeyPatch, manifest: Path) -> None:
+    # Reads of `manifest` fail from the moment the workspace walk has read
+    # it: its name was read, and a read of its `exports` would come after.
+    identity = os.path.realpath(manifest)
+    discover = ip.discover_js_workspace
+    listed: list[Path] = []
+    read_text = Path.read_text
+
+    def discovered(repo_path: Path) -> JsWorkspace:
+        workspace = discover(repo_path)
+        listed.append(repo_path)
+        return workspace
+
+    def reader(self: Path, *args: str, **kwargs: str) -> str:
+        if listed and os.path.realpath(self) == identity:
+            raise PermissionError(f"{manifest.name} is unreadable for now")
+        return read_text(self, *args, **kwargs)
+
+    patch.setattr(ip, "discover_js_workspace", discovered)
+    patch.setattr(Path, "read_text", reader)
+
+
+# Package `a` names `src/one.ts` for its root in `exports`, beside the
+# conventional `src/index.ts` a manifest silent about it falls back to.
+_EXPORTING_PAIR = {
+    **_EXPORTING,
+    "packages/a/src/index.ts": _run(0),
+    "packages/a/package.json": _exports("one"),
+    "packages/b/src/index.ts": _run(2),
+}
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+def test_a_package_json_read_for_its_name_is_not_read_again_for_its_exports(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # Renaming package `b` reads every package.json again. Package `a`'s was
+    # read for its name and then again for its `exports`, and the second
+    # read failing for a moment read as a manifest declaring none: `main.ts`
+    # took the conventional `src/index.ts` under a hash that called it
+    # current, with nothing marked for the next sync. The one read serves
+    # both (#3985 review).
+    root = temp_repo / "proj"
+    files = dict(_EXPORTING_PAIR)
+    _materialise(root, {**files, "packages/b/package.json": _json({"name": "@acme/b"})})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    renamed = _json({"name": "@acme/renamed"})
+    _write_after_cache(root, "packages/b/package.json", renamed)
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        _unreadable_once_listed(patch, root / "packages/a/package.json")
+        _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "packages/b/package.json": renamed})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])

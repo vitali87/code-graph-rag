@@ -30,6 +30,7 @@ from ..types_defs import (
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
     JavaStaticImport,
+    JsonValue,
     LanguageFamily,
     LanguageQueries,
     PropertyDict,
@@ -2601,6 +2602,7 @@ class ImportProcessor:
         "js_ts_package_imports",
         "_tsconfig_rules",
         "_js_workspace_packages",
+        "_js_workspace_manifests",
         "_js_workspace_unread",
         "stdlib_extractor",
         "_is_local_module_cached",
@@ -3122,6 +3124,9 @@ class ImportProcessor:
         # reach. A project with no JS/TS reads none of them.
         self._tsconfig_rules: _TsconfigIndex | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
+        # What each of those packages' package.json held when the map was
+        # read (`JsWorkspace.manifests`).
+        self._js_workspace_manifests: dict[Path, dict[str, JsonValue]] = {}
         # The package.json files there but unreadable when that map was read.
         self._js_workspace_unread: frozenset[str] = frozenset()
         self.stdlib_extractor = StdlibExtractor(
@@ -3182,8 +3187,15 @@ class ImportProcessor:
             require: bool = False,
             conditions: frozenset[str] = frozenset(),
         ) -> str | None:
+            # Read first: reading the map reads what its manifests hold.
+            packages = self.js_workspace_packages
             return resolve_js_workspace_import(
-                self.js_workspace_packages, import_path, repo_path, require, conditions
+                packages,
+                import_path,
+                repo_path,
+                require,
+                conditions,
+                self._js_workspace_manifests,
             )
 
         self._map_js_workspace_import = _map_js_workspace_import_cached
@@ -8109,6 +8121,7 @@ class ImportProcessor:
         if self._js_workspace_packages is None:
             workspace = discover_js_workspace(self.repo_path)
             self._js_workspace_packages = workspace.packages
+            self._js_workspace_manifests = workspace.manifests
             self._js_workspace_unread = frozenset(
                 path.relative_to(self.repo_path).as_posix() for path in workspace.unread
             )
@@ -8142,10 +8155,10 @@ class ImportProcessor:
     def reset_js_resolution_rules(self) -> None:
         # A file `reads_js_resolution_config` names changed since the rules
         # were read: read them again on next use, and forget every specifier
-        # the old ones resolved. A package's `exports` is read per specifier,
-        # so the memo is all that holds its old answer.
+        # the old ones resolved, which the memo holds.
         self._tsconfig_rules = None
         self._js_workspace_packages = None
+        self._js_workspace_manifests = {}
         self._js_workspace_unread = frozenset()
         self._map_js_workspace_import.cache_clear()
 
