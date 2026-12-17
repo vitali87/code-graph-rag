@@ -1701,7 +1701,7 @@ JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
     "{nodes} definitions, {relationships} relationships"
 )
 JS_TS_ENGINE_ROWS_KEPT = (
-    "The Rust engine did not read {count} JS/TS file(s) as pass 2 did "
+    "The Rust engine did not read {count} JS/TS file(s) as the run did "
     "(changed or unreadable in between, or read otherwise): every JS/TS "
     "file keeps pass 2's definition rows and facts"
 )

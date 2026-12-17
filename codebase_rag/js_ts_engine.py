@@ -590,6 +590,25 @@ def kept_files(
     return frozenset(kept)
 
 
+def moved_files(
+    folded: Sequence[JsTsFoldedFile],
+    parsed: Collection[str],
+    judged: Mapping[str, str],
+) -> frozenset[str]:
+    """The files the fold read that pass 2 did not re-parse (`parsed`, by
+    their path from the root) and whose bytes are not those the run judged
+    them by (`judged`, each file's md5): edited since, or never judged. The
+    registry the run keeps holds what the judged bytes define, and the rows
+    of every re-parsed file hang off it: a definition gone from one of these
+    for the read would leave a member of another file to its module."""
+    return frozenset(
+        found.file.path
+        for found in folded
+        if found.file.path not in parsed
+        and judged.get(found.file.path) != found.file.digest
+    )
+
+
 def write_definition_rows(
     found: Sequence[JsTsDefinitionRows],
     file_props: Mapping[str, GoFileProps],

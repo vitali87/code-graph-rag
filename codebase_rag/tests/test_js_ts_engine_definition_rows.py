@@ -687,6 +687,52 @@ class TestTheRunWritesTheEnginesRows:
         ]
         assert [edge[0] for edge in defines] == [cs.NodeLabel.METHOD]
 
+    def test_a_file_a_reingest_leaves_alone_edited_during_the_read_keeps_pythons(
+        self,
+        tmp_path: Path,
+        previewed: None,
+        monkeypatch: pytest.MonkeyPatch,
+        written: Written,
+    ) -> None:
+        # The re-ingest re-parses `foo/bar.ts` alone; `foo.ts`, whose `Ctor`
+        # the prototype method hangs off in the registry the re-ingest
+        # keeps, loses it while the engine reads the walk and gets it back
+        # after (review on #4003). Rows the engine built against its own
+        # registry would leave the method to its module, though the file
+        # they are for read as pass 2 parsed it: they stay pass 2's.
+        files = {
+            "foo.ts": "export class bar { Ctor() {} }\n",
+            "foo/bar.ts": (
+                "declare const Ctor: any;\nCtor.prototype.m = function () {};\n"
+            ),
+        }
+        repo = _repo(tmp_path / "repo", files)
+        real = GraphUpdater._read_js_ts_on_the_engine
+
+        def edited_during(updater: GraphUpdater) -> None:
+            _edited(repo, {"foo.ts": "export class bar {}\n"})
+            try:
+                real(updater)
+            finally:
+                _edited(repo, {"foo.ts": files["foo.ts"]})
+
+        with ExitStack() as held_open:
+            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
+            rust = Synced(repo, tmp_path / "rust", _SELECTION, held_open)
+            assert written.last(rust.held) == ["foo.ts", "foo/bar.ts"]
+            _edited(repo, {"foo/bar.ts": files["foo/bar.ts"] + "// edited\n"})
+            python.reingest(["foo/bar.ts"], [])
+            with monkeypatch.context() as racing:
+                racing.setattr(GraphUpdater, "_read_js_ts_on_the_engine", edited_during)
+                rust.reingest(["foo/bar.ts"], [])
+
+            assert written.last(rust.held) == []
+            _assert_same(python.graph, rust.graph, "graph")
+            # What the engine leaves alone it reads as the re-ingest found it.
+            rust.reingest(["foo/bar.ts"], [])
+            assert written.last(rust.held) == ["foo/bar.ts"]
+            _assert_same(python.graph, rust.graph, "graph")
+
     def test_a_file_the_engine_could_not_read_keeps_pass_2s_rows(
         self,
         tmp_path: Path,

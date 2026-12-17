@@ -2287,6 +2287,12 @@ class GraphUpdater:
         # md5 of the bytes it parsed, and the definitions the engine wrote.
         self._js_ts_rows_files: list[tuple[Path, cs.SupportedLanguage, str | None]] = []
         self._js_ts_rows_written: frozenset[tuple[str, str]] = frozenset()
+        # The md5 each file stood at when the run judged it, by its path from
+        # the root: a sync's scan, or a re-ingest's hash cache. The registry
+        # the run keeps holds what those bytes define, so the engine's rows
+        # are the run's only when it read every file it left alone as such
+        # (`_write_js_ts_definition_rows`).
+        self._js_ts_judged: Mapping[str, str] = {}
         # What the engine read of those files for the passes after stage 6,
         # by path, for the files whose rows it wrote; released with Go's.
         self._js_ts_facts: dict[str, go_engine.GoDefinitionFacts] = {}
@@ -3477,7 +3483,7 @@ class GraphUpdater:
             parsed,
             self._js_ts_rows.held_by_file(parsed),
             self._js_ts_rows.held_by_file(parsed, cs.JS_TS_ENGINE_MEMBER_LABELS),
-        )
+        ) | js_ts_engine.moved_files(parts.files, parsed, self._js_ts_judged)
         if kept or parts.unreadable:
             logger.warning(
                 ls.JS_TS_ENGINE_ROWS_KEPT, count=len({*kept, *parts.unreadable})
@@ -3520,6 +3526,7 @@ class GraphUpdater:
         self._js_ts_rows_files = []
         self._js_ts_rows_written = frozenset()
         self._js_ts_facts = {}
+        self._js_ts_judged = {}
 
     def _release_engine_facts(
         self, go: Mapping[str, go_engine.GoDefinitionFacts] | None = None
@@ -10115,6 +10122,7 @@ class GraphUpdater:
         if first_failure is not None:
             raise first_failure
 
+        self._js_ts_judged = dict(scan.new_hashes)
         # Deferred to the post-flush commit point in `run` (issue #1615).
         self._stash_pending_caches(
             cache_path,
@@ -13316,6 +13324,7 @@ class GraphUpdater:
             self._register_generated_sources()
             cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
             hashes = _load_hash_cache(cache_path)
+            self._js_ts_judged = dict(hashes)
 
             existing_paths = self._existing_module_paths()
             if existing_paths is None:
