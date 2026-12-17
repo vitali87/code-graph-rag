@@ -17,7 +17,7 @@ stayed external, with a held updater or a new one.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -371,3 +371,67 @@ def test_a_sync_that_adds_a_file_no_import_waits_for_reparses_only_that_file(
         reparsed = {*report.reparsed, *report.affected}
 
     assert reparsed == {added}
+
+
+class _Stopped(Exception):
+    """The sync stopped once its deletes were in the graph."""
+
+
+def _stop_after_the_delete(patch: pytest.MonkeyPatch, mode: str) -> None:
+    if mode == "run":
+        delete_subtrees = GraphUpdater._delete_stale_subtrees
+
+        def deleted_then_stopped(self: GraphUpdater, keys: Iterable[str]) -> None:
+            delete_subtrees(self, keys)
+            raise _Stopped
+
+        patch.setattr(GraphUpdater, "_delete_stale_subtrees", deleted_then_stopped)
+        return
+    delete_reingested = GraphUpdater._reingest_delete
+
+    def reingest_deleted_then_stopped(
+        self: GraphUpdater,
+        reparse: dict[str, Path],
+        gone: dict[str, Path],
+        hashes: dict[str, str],
+    ) -> None:
+        delete_reingested(self, reparse, gone, hashes)
+        raise _Stopped
+
+    patch.setattr(GraphUpdater, "_reingest_delete", reingest_deleted_then_stopped)
+
+
+_STOPPED_CHANGES = {**_ADDED_TARGETS, **_DELETED_TARGETS}
+
+
+@pytest.mark.parametrize("mode", ["run", "reingest"])
+@pytest.mark.parametrize(
+    "change", list(_STOPPED_CHANGES.values()), ids=list(_STOPPED_CHANGES)
+)
+def test_a_sync_stopped_after_its_deletes_is_finished_by_the_next_one(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, change: _Change, mode: str
+) -> None:
+    # The importer, unchanged on disk, re-parses because of another file, and
+    # the sync finds it from rows of its own the delete removes: its
+    # specifier waiting for a file, or its edge into one. Stopped there, the
+    # sync left the next one nothing to find it by, and its unchanged hash
+    # kept it skipped (#3985 review).
+    root = temp_repo / "proj"
+    _materialise(root, change.before)
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+    written, deleted = _apply(root, change)
+
+    with monkeypatch.context() as patch:
+        _stop_after_the_delete(patch, mode)
+        with pytest.raises(_Stopped):
+            _sync(lambda: _updater(store, root), mode, written, deleted)
+    _updater(store, root).run(force=False)
+
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, change.after)
+    clean = _StatefulIngestor()
+    _updater(clean, clean_root).run(force=True)
+    synced, fresh = _snapshot(store), _snapshot(clean)
+    assert synced == fresh, sorted(synced[1] ^ fresh[1])

@@ -798,6 +798,14 @@ def _stamp_by_path(tmp_path: Path, observed_at: float) -> None:
 def _publish_hash_cache(
     cache_path: Path, hashes: FileHashCache, observed_at: float | None
 ) -> bool:
+    """Publish a run's or re-ingest's own hash cache at its commit point
+    (`_replace_hash_cache`)."""
+    return _replace_hash_cache(cache_path, hashes, observed_at)
+
+
+def _replace_hash_cache(
+    cache_path: Path, hashes: FileHashCache, observed_at: float | None
+) -> bool:
     """Write the hash cache and its timestamp as one visible step.
 
     Returns True when the cache is published, False when it is not. The
@@ -9746,6 +9754,7 @@ class GraphUpdater:
         )
         added_keys = [key for key, _b in added_entries]
         edited_count = len(scan.changed_entries)
+        edited = {key for _p, key, _n, _b in scan.changed_entries}
         held = self._interface_stable_modules(
             _interface_sources(scan.changed_entries, {*deleted_before_parse, *siblings})
         )
@@ -9861,6 +9870,9 @@ class GraphUpdater:
             [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
         )
         self._flush_frontend_emission()
+        self._checkpoint_unchanged_reparse(
+            cache_path, [key for key in reindexed_keys if key not in edited]
+        )
         # Every old subtree goes BEFORE any file of this run is parsed, not
         # one by one as each file is reached: a same-stem sibling parsed
         # earlier claims the survivor's old module qn, the MERGE lands on the
@@ -10999,6 +11011,33 @@ class GraphUpdater:
                 logger.error(ls.INCREMENTAL_FRONTEND_RERUN_FAILED, error=exc)
                 first_failure = first_failure or exc
         return first_failure
+
+    def _checkpoint_unchanged_reparse(self, cache_path: Path, keys: list[str]) -> None:
+        """Mark, in the hash cache on disk, the unchanged files whose subtrees
+        are about to go, before the first delete.
+
+        Such a file re-parses because of another: an importer whose awaited
+        file came, a caller of an edited file. Each run finds it from graph
+        rows the delete removes, so a run stopped between the delete and its
+        rebuild left the next run nothing to find it by, and its unchanged
+        hash kept it skipped: its definitions and edges were gone for good
+        (#3985 review). Marked, it reads as changed until a run publishes its
+        own cache. The cache keeps its time, the instant every file it does
+        not name was last judged, as a re-ingest keeps it.
+        """
+        if not keys:
+            return
+        try:
+            observed_at = cache_path.stat().st_mtime
+        except OSError:
+            return
+        on_disk, error = engine_frame.frame_read_hash_cache(cache_path)
+        marked = dict.fromkeys(
+            (key for key in keys if key in on_disk), cs.HASH_CACHE_UNREADABLE
+        )
+        # Not the run's publish: the previous cache, marked.
+        if error is None and marked:
+            _replace_hash_cache(cache_path, {**on_disk, **marked}, observed_at)
 
     def _clear_state_before_reparse(self, filepath: Path, is_new: bool) -> None:
         """Drop a known file's in-memory state before its re-parse."""
@@ -13340,6 +13379,9 @@ class GraphUpdater:
         # stale subtrees, matching the batch path so a failure here leaves the
         # existing subtrees and inbound edges intact (#3766).
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
+        self._checkpoint_unchanged_reparse(
+            cache_path, [key for key in reparse if key not in present]
+        )
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
         try:
