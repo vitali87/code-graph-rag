@@ -1127,6 +1127,53 @@ fn an_object_of_many_names_is_published_in_one_pass() {
     }
 }
 
+/// The Symbol constants `source` mints, read as `grammar`.
+fn symbols(grammar: Grammar, source: &str) -> Vec<String> {
+    let tree = parse(grammar, source);
+    tables::read(tree.root_node(), source.as_bytes()).1
+}
+
+#[test]
+fn a_symbol_constant_is_a_mint_outside_every_function() {
+    let source = concat!(
+        "const a = Symbol('a');\n",
+        "let b = Symbol.for('b'), plain = 1;\n",
+        "{ const blocked = Symbol(); if (x) { var deeper = Symbol(); } }\n",
+        "const keys = { key: Symbol(), nested: { inner: Symbol.for('i') }, other: 1 };\n",
+        "class K { field = Symbol(); static kept = Symbol(); m() { const inMethod = Symbol(); } }\n",
+        "function f() { const inFunction = Symbol(); return { inPair: Symbol() }; }\n",
+        "const g = () => { const inArrow = Symbol(); };\n",
+        "const h = function () { const inExpression = Symbol(); };\n",
+        "function* gen() { const inGenerator = Symbol(); }\n",
+        "const [destructured] = Symbol();\n",
+        "const notMint = Symbol;\n",
+        "const other = S();\n",
+        "const viaMember = global.Symbol();\n",
+    );
+    assert_eq!(
+        symbols(Grammar::TypeScript, source),
+        ["a", "b", "blocked", "deeper", "field", "inner", "kept", "key"]
+    );
+}
+
+#[test]
+fn many_symbols_minted_deep_in_nested_blocks_are_read_in_one_pass() {
+    // Each mint asks whether a function is around it; a walk out per mint,
+    // each step a descent from the root, cost seconds at this depth.
+    const DEPTH: usize = 1_000;
+    const MINTS: usize = 1_000;
+    let mints: String = (0..MINTS)
+        .map(|k| format!("const k{k} = Symbol();\n"))
+        .collect();
+    let source = format!("{}{mints}{}\n", "{\n".repeat(DEPTH), "}".repeat(DEPTH));
+
+    let found = timed(|| symbols(Grammar::JavaScript, &source));
+
+    let mut expected: Vec<String> = (0..MINTS).map(|k| format!("k{k}")).collect();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
 /// The export table of `source` read as a TypeScript module, timed, each
 /// specifier resolving to `proj.<specifier without ./>`, or to nothing when
 /// it names no file of the project (`nowhere`).
