@@ -889,6 +889,23 @@ def _collect_preceding_declaration_names(
                 names.add(name)
 
 
+def lambda_this_owner(node: Node) -> Node | None:
+    """The method whose object reaches a lambda through its capture list."""
+    current: Node | None = node
+    while current is not None:
+        if current.type == cs.CppNodeType.FUNCTION_DEFINITION:
+            return current
+        if current.type == cs.TS_CPP_LAMBDA_EXPRESSION and not any(
+            item.type in (cs.CppNodeType.THIS, cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE)
+            for captures in current.named_children
+            if captures.type == cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER
+            for item in captures.named_children
+        ):
+            return None
+        current = current.parent
+    return None
+
+
 def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
     # Collect explicit capture names; True when a default capture
     # (`[=]` / `[&]`) is present, meaning every enclosing local is visible.
