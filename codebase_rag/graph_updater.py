@@ -799,6 +799,31 @@ def _stamp_by_path(tmp_path: Path, observed_at: float) -> None:
 def _publish_hash_cache(
     cache_path: Path, hashes: FileHashCache, observed_at: float | None
 ) -> bool:
+    """Publish a run's or re-ingest's own hash cache at its commit point
+    (`_replace_hash_cache`)."""
+    return _replace_hash_cache(cache_path, hashes, observed_at)
+
+
+def _require_readable_hash_cache(cache_path: Path) -> None:
+    """Raise OSError when the bytes of the hash cache cannot be read now.
+
+    The frame reports bytes that do not parse and bytes it could not read
+    alike; only the second may read again for the next run, which would then
+    take the files the cache names for current (#3985 review).
+    """
+    try:
+        cache_path.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise OSError(
+            ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=exc)
+        ) from exc
+
+
+def _replace_hash_cache(
+    cache_path: Path, hashes: FileHashCache, observed_at: float | None
+) -> bool:
     """Write the hash cache and its timestamp as one visible step.
 
     Returns True when the cache is published, False when it is not. The
@@ -1748,6 +1773,14 @@ class _FileScan:
         if file_key in self.dependent_keys:
             return cs.ReparseReason.DEPENDENT
         return cs.ReparseReason.CHANGED
+
+
+def _mark_unread_in_scan(scan: _FileScan, key: str, path: Path) -> None:
+    # Left unparsed, its subtree stays, and the mark has the next run read it
+    # again: an unchanged hash would let that run skip it for good.
+    scan.unreadable_keys.add(key)
+    if not _vanished(path):
+        scan.new_hashes[key] = cs.HASH_CACHE_UNREADABLE
 
 
 @dataclass
@@ -4574,6 +4607,7 @@ class GraphUpdater:
 
         self._generate_semantic_embeddings()
 
+        self._retry_unread_js_configs()
         self._commit_run_state()
         if self._embeddings_interrupted:
             raise ex.EmbeddingsInterrupted
@@ -7371,6 +7405,47 @@ class GraphUpdater:
         # the lookup itself fails.
         return set() if self._registry_unread else waiters
 
+    def _js_resolution_config_waiters(self, keys: Iterable[str]) -> set[str]:
+        """Every JS/TS file, when a file the JS/TS resolution rules are read
+        from is added, deleted or edited.
+
+        A tsconfig's `paths` and `baseUrl` (its own or one an `extends`
+        chain inherits) and a package.json's `name` and `exports` decide
+        which module a bare specifier names, so changing one moves an import
+        while the importer is unchanged on disk and no edge leads from it to
+        the config. The rules are read again first, as a fresh index reads
+        them. A `paths` alias reaches every importer whatever config defines
+        it, and a package name every importer in the repository, so every
+        JS/TS file re-parses; a sync that changes none of these files reads
+        and re-parses nothing more. A failed read degrades to the previous
+        behaviour, never worse.
+        """
+        # A full build reads the rules again in `_process_files` and
+        # re-parses every file anyway.
+        if self._is_full_build:
+            return set()
+        import_processor = self.factory.import_processor
+        if not any(import_processor.reads_js_resolution_config(key) for key in keys):
+            return set()
+        import_processor.reset_js_resolution_rules()
+        if not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        try:
+            rows = self._project_module_rows()
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="JS/TS modules")
+            return set()
+        # With the registry unread, ownership falls back to the prefix rule,
+        # as for the Lean modules above: wait on none.
+        if self._registry_unread:
+            return set()
+        return {
+            path
+            for row in rows
+            if isinstance(path := row.get(cs.KEY_PATH), str)
+            and PurePosixPath(path).suffix in cs.JS_TS_ALL_EXTENSIONS
+        }
+
     def _julia_nested_scope_waiters(self, deleted_keys: Collection[str]) -> set[str]:
         """Julia files holding a nested `module` whose scope key a deleted file
         owned (issue #3837).
@@ -8236,7 +8311,7 @@ class GraphUpdater:
         }
 
     def _specifier_waiter_keys(self, present_keys: list[str]) -> set[str]:
-        """Importers whose recorded relative specifier names one of these files.
+        """Importers whose recorded specifier names one of these files.
 
         The row-based lookup above reads persisted IMPORTS edges, and a
         relative JS/TS import of a path that does not exist yet has no such
@@ -8245,9 +8320,14 @@ class GraphUpdater:
         instead, so they stay findable from the created file's path alone
         (issue #1714).
 
-        The specifier is relative to the IMPORTER's own directory, so it is
-        resolved here rather than in Cypher, where the arithmetic against
-        `importer.path` would be far harder to read and to test.
+        A relative specifier is relative to the IMPORTER's own directory, so
+        it is resolved here rather than in Cypher, where the arithmetic
+        against `importer.path` would be far harder to read and to test. A
+        bare one a project rule maps to a missing file (a `paths` alias, a
+        `baseUrl`, a workspace package's entry or `exports`) is recorded
+        too: its ExternalModule edge is spelled with dots, which no created
+        file's path matches. It is resolved again by the rules as they are
+        now, as a fresh index resolves it.
         """
         if not isinstance(self.ingestor, QueryProtocol):
             return set()
@@ -8261,6 +8341,7 @@ class GraphUpdater:
             return set()
         wanted = _specifier_wanted_keys(present_keys)
         waiters: set[str] = set()
+        awaiting: list[tuple[str, str, list[str]]] = []
         for row in rows:
             caller = row.get(cs.KEY_CALLER_PATH)
             specifiers = row.get(cs.CYPHER_KEY_SPECIFIERS)
@@ -8268,9 +8349,45 @@ class GraphUpdater:
                 continue
             if not isinstance(specifiers, list):
                 continue
-            if not wanted.isdisjoint(_specifier_targets(caller, specifiers)):
+            written = [spec for spec in specifiers if isinstance(spec, str)]
+            relative = [
+                spec for spec in written if spec.startswith(cs.PATH_CURRENT_DIR)
+            ]
+            bare = [spec for spec in written if spec not in relative]
+            if not wanted.isdisjoint(_specifier_targets(caller, relative)):
                 waiters.add(caller)
-        return waiters
+            elif bare and isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str):
+                awaiting.append((caller, qn, bare))
+        return waiters | self._bare_specifier_waiters(awaiting, present_keys)
+
+    def _bare_specifier_waiters(
+        self, awaiting: list[tuple[str, str, list[str]]], present_keys: list[str]
+    ) -> set[str]:
+        """Importers whose bare specifier, recorded as awaiting a file
+        (`JsImportTarget.awaits_file`), names one of `present_keys` now.
+
+        Each entry is an importer's path, its qn and those specifiers. What
+        one resolves to is a module key: a JS/TS file's path without its
+        extension, `pkg/index` for a folder's entry.
+        """
+        modules = {
+            module for key in present_keys if (module := _module_key(key)) != key
+        }
+        if not awaiting or not modules:
+            return set()
+        import_processor = self.factory.import_processor
+        packages = import_processor.js_packages_holding(modules)
+        return {
+            caller
+            for caller, qn, bare in awaiting
+            # Another project's module, under this one's prefix, resolves by
+            # its own rules, not these.
+            if self._owns(qn)
+            and any(
+                import_processor.js_bare_specifier_names(spec, qn, modules, packages)
+                for spec in bare
+            )
+        }
 
     def _broken_link_waiter_keys(self, present_keys: list[str]) -> set[str]:
         """Documents with a broken link to one of these files.
@@ -9829,6 +9946,7 @@ class GraphUpdater:
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
+        self.factory.import_processor.reset_js_path_caches()
         cache_path = self.state_dir / cs.HASH_CACHE_FILENAME
         dir_mtimes_path = self.state_dir / cs.DIR_MTIMES_FILENAME
         frame_baseline, old_hashes, reindex_all = self._read_frame_baseline(
@@ -9839,6 +9957,10 @@ class GraphUpdater:
         # Before the parse, which re-records every pair a full build holds.
         if is_full_build:
             self.factory.definition_processor.reset_interface_implementers()
+            # A rebuild reads the JS/TS resolution rules as a fresh index
+            # does: a held updater's were read on an earlier run, and a
+            # tsconfig or package.json may have changed since.
+            self.factory.import_processor.reset_js_resolution_rules()
 
         eligible_files = self._filter_eligible_to_known_dirs(
             self._collect_eligible_files()
@@ -9909,10 +10031,14 @@ class GraphUpdater:
         )
         added_keys = [key for key, _b in added_entries]
         edited_count = len(scan.changed_entries)
+        edited = {key for _p, key, _n, _b in scan.changed_entries}
         held = self._interface_stable_modules(
             _interface_sources(scan.changed_entries, {*deleted_before_parse, *siblings})
         )
         waiters = {
+            # First: it reads the JS/TS resolution rules again when a config
+            # changed, before any lookup below resolves a specifier by them.
+            *self._js_resolution_config_waiters({*present, *deleted_before_parse}),
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
             *self._dart_package_waiters({*present, *deleted_before_parse}),
@@ -10046,6 +10172,9 @@ class GraphUpdater:
             [filepath for filepath, _key, _new, _bytes in scan.changed_entries]
         )
         self._flush_frontend_emission()
+        self._checkpoint_unchanged_reparse(
+            cache_path, [key for key in reindexed_keys if key not in edited]
+        )
         # Every old subtree goes BEFORE any file of this run is parsed, not
         # one by one as each file is reached: a same-stem sibling parsed
         # earlier claims the survivor's old module qn, the MERGE lands on the
@@ -10634,9 +10763,7 @@ class GraphUpdater:
             # good (CodeRabbit, PR #2248).
             if caller_key in self._forgotten_flux_claims:
                 self._restore_unreadable_flux_claims({caller_key})
-            scan.unreadable_keys.add(caller_key)
-            if not _vanished(caller_path):
-                scan.new_hashes[caller_key] = cs.HASH_CACHE_UNREADABLE
+            _mark_unread_in_scan(scan, caller_key, caller_path)
             return None
 
     def _queue_affected_callers(
@@ -10704,7 +10831,14 @@ class GraphUpdater:
             path = eligible_by_key.get(key)
             if path is None or not path.is_file():
                 return None
-            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
+            try:
+                raw = _read_planned_bytes(planned_bytes, key, path)
+            except OSError:
+                if not self._changes_only_js_config({*edited, *deleted_keys}):
+                    raise
+                _mark_unread_in_scan(scan, key, path)
+                return None
+            if raw is None:
                 return None
             return path, self._delombok_overlay.get(key, raw)
 
@@ -11187,6 +11321,50 @@ class GraphUpdater:
                 first_failure = first_failure or exc
         return first_failure
 
+    def _checkpoint_unchanged_reparse(
+        self, cache_path: Path, keys: Collection[str]
+    ) -> None:
+        """Mark, in the hash cache on disk, the unchanged files whose subtrees
+        are about to go, before the first delete.
+
+        Such a file re-parses because of another: an importer whose awaited
+        file came, a caller of an edited file. Each run finds it from graph
+        rows the delete removes, so a run stopped between the delete and its
+        rebuild left the next run nothing to find it by, and its unchanged
+        hash kept it skipped: its definitions and edges were gone for good
+        (#3985 review). Marked, it reads as changed until a run publishes its
+        own cache. The cache keeps its time, the instant every file it does
+        not name was last judged, as a re-ingest keeps it.
+
+        A cache there but unreadable this moment raises OSError, so the
+        caller deletes nothing: the next run may read it, and a sync that went
+        on and stopped after the delete left those files skipped as before
+        (#3985 review). With no cache, or one that does not parse, the next
+        run indexes every file afresh and needs no mark. A marked cache that
+        cannot be published is logged and the sync goes on, as a run whose
+        state folder refuses writes completes.
+        """
+        if not keys:
+            return
+        try:
+            observed_at = cache_path.stat().st_mtime
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise OSError(
+                ls.HASH_CACHE_CHECKPOINT_FAILED.format(path=cache_path, error=exc)
+            ) from exc
+        on_disk, error = engine_frame.frame_read_hash_cache(cache_path)
+        if error is not None:
+            _require_readable_hash_cache(cache_path)
+            return
+        marked = dict.fromkeys(
+            (key for key in keys if key in on_disk), cs.HASH_CACHE_UNREADABLE
+        )
+        # Not the run's publish: the previous cache, marked.
+        if marked:
+            _replace_hash_cache(cache_path, {**on_disk, **marked}, observed_at)
+
     def _clear_state_before_reparse(self, filepath: Path, is_new: bool) -> None:
         """Drop a known file's in-memory state before its re-parse."""
         if not is_new:
@@ -11203,20 +11381,27 @@ class GraphUpdater:
         partners: NamePartners,
     ) -> set[Path]:
         """Drop the state of every re-parsed file the Go name rules paired,
-        before any of them parses; the paths dropped.
+        and of every re-parsed file sharing a name with another, before any
+        of them parses; the paths dropped.
 
         The loop drops a file's state only on reaching it, so a reused
         updater still held what a file later in walk order registered last
         run while an earlier one registered: `Core.cs` added beside an
         indexed `Core/Util.go` found the Go function's old `Helper` in place
         and took its `@line` variant, where a fresh index names the class
-        first.
+        first. The pairs the rules find start from the files the run edits;
+        a tsconfig edit re-parses every JS/TS module as a waiter, and
+        `Core.ts`'s `namespace Util { interface Helper }` met
+        `Core/Util.ts`'s old `function Helper` the same way (#3983 review).
         """
-        if not partners.entangled:
+        entangled = partners.entangled | partners.among(
+            [file_key for _path, file_key, _new, _bytes in entries]
+        )
+        if not entangled:
             return set()
         cleared: set[Path] = set()
         for filepath, file_key, is_new, _bytes in entries:
-            if file_key in partners.entangled:
+            if file_key in entangled:
                 self._clear_state_before_reparse(filepath, is_new)
                 cleared.add(filepath)
         return cleared
@@ -13089,7 +13274,14 @@ class GraphUpdater:
         def read(key: str) -> tuple[Path, bytes] | None:
             if (path := self._member_file_on_disk(key)) is None:
                 return None
-            if (raw := _read_planned_bytes(planned_bytes, key, path)) is None:
+            try:
+                raw = _read_planned_bytes(planned_bytes, key, path)
+            except OSError:
+                if not self._changes_only_js_config({*present, *gone}):
+                    raise
+                self._mark_unreadable_for_retry([key])
+                return None
+            if raw is None:
                 return None
             return path, self._delombok_overlay.get(key, raw)
 
@@ -13138,7 +13330,10 @@ class GraphUpdater:
             for key, path in sorted(present.items())
             if created is None or key not in created
         ]
+        # First, as on the batch path: it reads the rules again.
+        config_waiters = self._js_resolution_config_waiters(keys)
         waiters = {
+            *config_waiters,
             *self._unresolved_importer_keys(sorted(present)),
             *self._unresolved_reference_waiters(created_entries, modified_entries),
             *self._dart_package_waiters(keys),
@@ -13157,11 +13352,19 @@ class GraphUpdater:
             *self._dependent_keys(keys, stable or {}, waiters),
             *waiters,
         ):
-            caller_path = self.repo_path / caller_key
+            # The membership check, not a bare `is_file()`: a waiter is a
+            # path the graph names, and one that is now a link (to a file
+            # outside the repository, say) or ignored must not be read
+            # here, as an explicit re-ingest of it is refused (#3983 review).
+            caller_path = self._member_file_on_disk(caller_key)
             if (
                 caller_key not in present
                 and caller_key not in gone
-                and caller_path.is_file()
+                and caller_path is not None
+                and (
+                    caller_key not in config_waiters
+                    or self._pinned_config_waiter(caller_key, caller_path)
+                )
             ):
                 affected[caller_key] = caller_path
         for key in self._delombok_stale_keys:
@@ -13172,6 +13375,69 @@ class GraphUpdater:
             ):
                 affected[key] = self.repo_path / key
         return affected
+
+    def _changes_only_js_config(self, keys: Collection[str]) -> bool:
+        """Whether every file a sync changes is one the JS/TS resolution rules
+        are read from.
+
+        The flow planning of a re-parse reads unchanged files for the facts
+        its call sites need, and one there but unreadable aborts the sync
+        before any delete, so a changed call site never commits without the
+        callback edge it hands on (CodeRabbit, PR #3812). A config edit
+        changes no call site: every flow input is unchanged, so one it cannot
+        read is left for the next sync, marked, as an unreadable waiter is,
+        and the edit applies (#3983 review).
+        """
+        import_processor = self.factory.import_processor
+        return bool(keys) and all(
+            import_processor.reads_js_resolution_config(key) for key in keys
+        )
+
+    def _pinned_config_waiter(self, key: str, path: Path) -> bool:
+        """Whether a file a config edit re-parses can be read, its bytes
+        pinned for the re-ingest if so.
+
+        A config edit makes every JS/TS module a waiter, most of them
+        unrelated to what the call names. One there but unreadable this
+        moment raised in the flow planning and aborted the whole call, the
+        config edit with it; it is left as it is instead and marked for the
+        next sync, as a run leaves a caller it cannot read (#3983 review).
+        """
+        try:
+            data = _read_planned_bytes(self._reingest_pinned_sources, key, path)
+        except OSError:
+            data = None
+        if data is not None:
+            return True
+        # Gone between the graph naming it and its read is marked too: back
+        # with the same bytes before the next sync, its unchanged hash would
+        # keep the links the old rules gave it; gone for good, the next sync
+        # deletes it as it would anyway.
+        self._mark_unreadable_for_retry([key])
+        return False
+
+    def _retry_unread_js_configs(self) -> None:
+        """Mark for the next sync the JS/TS config files the rules in use
+        could not read, and read the rules afresh on their next use.
+
+        Such a config is unchanged on disk, so nothing else reads it again,
+        and the importers parsed by rules without it would keep the links
+        they lost under hashes that call them current (#3983 review). Marked,
+        it reads as changed, which reads the rules again and re-parses every
+        JS/TS file.
+        """
+        import_processor = self.factory.import_processor
+        unread = import_processor.unread_js_resolution_configs()
+        if not unread:
+            return
+        import_processor.reset_js_resolution_rules()
+        # A run marks only files its walk hashed: a name its cache does not
+        # hold reads as deleted next time. A re-ingest's cache keeps that rule
+        # itself (`_reingest_update_hashes`). A base the walk never hashes
+        # comes with the found config whose chain reached it, which is marked.
+        if self._pending_hash_cache is not None:
+            unread = unread & self._pending_hash_cache[1].keys()
+        self._mark_unreadable_for_retry(sorted(unread))
 
     def _reingest_interface_stable(
         self,
@@ -13571,6 +13837,10 @@ class GraphUpdater:
         # edited function's old return type would re-resolve its dependents,
         # and the Node-keyed entries would pin every re-parsed tree (#2927).
         self._clear_python_inference_caches()
+        # As at the start of a run: the workspace lookup remembered what the
+        # files on disk were when an earlier call asked, and this call's
+        # files may have added, deleted or moved one.
+        self.factory.import_processor.reset_js_path_caches()
         # A scoped re-ingest is never a full build, whatever the previous
         # run() was: the flag decides whether a failed inbound-edge capture
         # aborts (it must, or the run drops cross-file edges under a
@@ -13685,6 +13955,13 @@ class GraphUpdater:
             all_keys = sorted({*present, *gone, *survivors, *affected})
             captured = self._capture_inbound_edges(all_keys)
             captured_trace = self._capture_trace_edges(all_keys)
+            # Here, still reading, so a mark it cannot make aborts with the
+            # graph as it was (#3985 review). A refusal by `before_write`
+            # leaves the marks, which cost the next sync a re-parse and
+            # nothing more.
+            self._checkpoint_unchanged_reparse(
+                cache_path, {*survivors, *affected} - present.keys()
+            )
         except Exception as exc:
             raise ReingestAborted(str(exc)) from exc
         # The caller's last word before the first write. Still inside the
@@ -13818,6 +14095,7 @@ class GraphUpdater:
         # skip the post-passes entirely -- so an unflushed queue here is lost
         # for good rather than retried (raised by CodeRabbit on #1852).
         self.ingestor.flush_all()
+        self._retry_unread_js_configs()
         # A Go file the engine holds no read of wrote no rows: not current.
         self._mark_unreadable_for_retry(sorted(self._go_unread_ahead()))
         self._reingest_update_hashes(cache_path, hashes, reparse, parsed, gone)

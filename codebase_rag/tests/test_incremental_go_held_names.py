@@ -459,6 +459,19 @@ def test_a_held_name_a_probed_file_takes_brings_in_its_holder() -> None:
     assert partners.entangled == {"Core/Util/T.go", "Core/methods.go"}
 
 
+def test_files_the_run_reparses_that_share_a_stored_name_are_paired() -> None:
+    # Neither file is touched, as a waiter is not: the pair is found among
+    # the files re-parsed, whatever brought them in.
+    partners = _partners()
+    assert partners.among(["Core.cs", "Core/Util.go", "Core/x.go"]) == {
+        "Core.cs",
+        "Core/Util.go",
+    }
+    # One side alone re-parses with the other's name held, not cleared.
+    assert partners.among(["Core.cs", "Core/methods.go"]) == set()
+    assert partners.entangled == set()
+
+
 def test_a_name_an_unparsed_file_holds_takes_the_line_variant() -> None:
     registry = FunctionRegistryTrie()
     registry.hold_unparsed(frozenset({"proj.Core.Util.Helper"}))
