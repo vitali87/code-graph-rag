@@ -612,6 +612,11 @@ EG_RUST_GO_READ_DIGESTS = "go_read_digests"
 # sites, members' types), which a Go index handle from before the engine
 # supplied them lacks (go_engine.py).
 EG_RUST_GO_DEFINITION_FACTS = "go_definition_facts"
+# The Go files read before pass 2, and what pass 2 records of Go's
+# definitions besides the registry, which an extension from before pass 2
+# stopped reading Go lacks (go_engine.py).
+EG_RUST_GO_READ = "go_read"
+EG_RUST_GO_RECORDS = "go_records"
 # The JS/TS engine's read and extraction (js_ts_engine.py), which an
 # extension from before phase 4's step 4a lacks.
 EG_RUST_JS_TS_READ = "js_ts_read"

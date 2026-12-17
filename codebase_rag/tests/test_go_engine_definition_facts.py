@@ -26,7 +26,7 @@ nothing else the index holds.
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -56,7 +56,6 @@ from codebase_rag.tests.test_go_engine_incremental import (
 from codebase_rag.tests.test_go_engine_index import CORNERS, _write
 from codebase_rag.types_defs import (
     DeferredImportEdge,
-    GoDefinitionRows,
     PendingTypeFact,
     PropertyDict,
     PropertyValue,
@@ -659,9 +658,9 @@ class TestTheRunTakesTheEnginesFacts:
     def test_pythons_own_never_reach_the_lists(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
     ) -> None:
-        # What Go's pass 2 and receiver methods queued is held out of the
-        # lists, and not one of those entries is in them when the shared
-        # passes read them: the engine's equal ones stand in their place.
+        # Pass 2 and the receiver methods' stage read no Go file, so they
+        # queue nothing for Go in their places in the lists, and every Go
+        # entry the shared passes read is the engine's.
         held: list[go_engine.HeldGoFacts] = []
         real_holding = go_engine.GoFactsGate.holding
 
@@ -686,12 +685,9 @@ class TestTheRunTakesTheEnginesFacts:
         for batch in held:
             for into, queued in zip(pythons, batch.queued, strict=True):
                 into.extend(queued)
-        assert all(pythons), "Python queued none of one kind for Go"
-        found = recorder.last(rust.held)
-        assert all(_go_only(found))
-        # Each of Python's is kept alive by `held`, so no other has its id.
-        taken = {id(entry) for queued in pythons for entry in queued}
-        assert not [entry for queued in found for entry in queued if id(entry) in taken]
+        assert {batch.path for batch in held} >= {"b/b.go", "c/c.go", None}
+        assert not any(pythons), "Python queued Go's"
+        assert all(_go_only(recorder.last(rust.held)))
 
     def test_where_pythons_call_pass_walks_go_the_run_keeps_pythons_own(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
@@ -723,12 +719,13 @@ class TestTheRunTakesTheEnginesFacts:
             _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
             _assert_engines_agree(python, rust)
 
-    def test_a_file_edited_between_the_two_reads_keeps_pass_2s_until_read_again(
+    def test_a_file_edited_before_the_engines_read_is_read_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
     ) -> None:
-        # Pass 2 parsed p/a.go before the edit, the engine read it after: as
-        # its rows, its facts and members stay pass 2's, which describe what
-        # else pass 2 wrote of it, and the next sync reads it again.
+        # The run's own read hashed p/a.go before the edit, the engine read
+        # it after, and pass 2 reads no Go file: its facts and members are
+        # the engine's read, as its rows are, and the next sync reads it
+        # again.
         monkeypatch.setattr(graph_updater, "default_capture", lambda: _MEMBERS)
         repo = _repo(
             tmp_path / "repo",
@@ -737,65 +734,36 @@ class TestTheRunTakesTheEnginesFacts:
                 "p/b.go": "package p\n\ntype T struct{ X int }\n",
             },
         )
-        real = GraphUpdater._hand_back_go_index
+        real = GraphUpdater._read_go_ahead
 
-        def edited_first(updater: GraphUpdater) -> None:
+        def edited_first(
+            updater: GraphUpdater,
+            walked: Sequence[tuple[Path, str]],
+            reparsed: Iterable[str],
+            committed: Mapping[str, str],
+        ) -> None:
             _edited(repo, {"p/a.go": "package p\n\nfunc G(b T) *T { return &b }\n"})
-            real(updater)
+            real(updater, walked, set(reparsed), committed)
 
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
-                racing.setattr(GraphUpdater, "_hand_back_go_index", edited_first)
+                racing.setattr(GraphUpdater, "_read_go_ahead", edited_first)
                 rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
             found = _go_only(recorder.last(rust.held))
             assert [fact.qualified_name for fact in found.type_facts] == [
-                f"{_PROJECT}.p.a.F"
+                f"{_PROJECT}.p.a.G"
             ]
             assert [fact.parameter_qn for fact in found.parameter_types] == [
-                f"{_PROJECT}.p.a.F.0"
+                f"{_PROJECT}.p.a.G.0"
             ]
-            assert any(f'"{_PROJECT}.p.a.F.0"' in line for line in rust.graph)
-            assert not any(f"{_PROJECT}.p.a.G" in line for line in rust.graph)
+            assert any(f'"{_PROJECT}.p.a.G.0"' in line for line in rust.graph)
+            assert not any(f"{_PROJECT}.p.a.F" in line for line in rust.graph)
 
             rust.run()
 
             python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
             _assert_same(python.graph, rust.graph, "graph")
             assert any(f'"{_PROJECT}.p.a.G.0"' in line for line in rust.graph)
-
-    def test_where_the_engines_members_are_not_pass_2s_the_run_keeps_pythons_own(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
-    ) -> None:
-        # The run falls back to pass 2's rows for every Go file when the
-        # engine's parameters or fields are not those pass 2 wrote, as when
-        # its definitions are not: and then to pass 2's facts with them.
-        real = go_engine.engine_members
-
-        def one_more(found: Sequence[GoDefinitionRows]) -> frozenset[tuple[str, str]]:
-            return real(found) | {(cs.NodeLabel.PARAMETER, f"{_PROJECT}.p.a.F.9")}
-
-        def refused(
-            held: engine_frame.GoIndexHandle, paths: Sequence[str]
-        ) -> list[go_engine.GoDefinitionFacts]:
-            raise AssertionError("asked the engine for Go's facts")
-
-        monkeypatch.setattr(graph_updater, "default_capture", lambda: _MEMBERS)
-        monkeypatch.setattr(go_engine, "engine_members", one_more)
-        monkeypatch.setattr(go_engine, "go_definition_facts", refused)
-        repo = _repo(
-            tmp_path / "repo",
-            {
-                "p/a.go": "package p\n\nfunc F(a T) T { return a }\n",
-                "p/b.go": "package p\n\ntype T struct{ X int }\n",
-            },
-        )
-        with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", L.PYTHON, held_open)
-            rust = Synced(repo, tmp_path / "rust", f"{L.GO}=rust", held_open)
-
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
-            _assert_same(python.graph, rust.graph, "graph")
-        assert any(f'"{_PROJECT}.p.a.F.0"' in line for line in rust.graph)
 
     def test_a_run_stopped_before_the_engines_keeps_pythons_own(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -862,6 +830,53 @@ class TestTheGate:
 
         assert [fact.qualified_name for fact in lists.type_facts] == ["py.f", "py.g"]
         assert lists.imports == []
+
+    def test_a_list_a_stopped_run_emptied_takes_each_file_at_its_end_in_order(
+        self,
+    ) -> None:
+        # Each list is rebuilt in one pass, each file's entries where they
+        # stood and in the order the files were held: past the end of a list
+        # emptied since, `b.go`'s still come before `d.go`'s.
+        lists = self._lists()
+        gate = go_engine.GoFactsGate()
+        with gate.holding(lambda: lists, "b.go"):
+            lists.type_facts.append(self._fact("b.F", "b.go"))
+        lists.type_facts.append(self._fact("py.g", "c.py"))
+        lists.type_facts.append(self._fact("py.h", "c.py"))
+        with gate.holding(lambda: lists, "d.go"):
+            lists.type_facts.extend(
+                [self._fact(name, "d.go") for name in ("d.G", "d.H", "d.I")]
+            )
+        lists.type_facts.clear()
+
+        gate.release(lists)
+
+        assert [fact.qualified_name for fact in lists.type_facts] == [
+            "b.F",
+            "d.G",
+            "d.H",
+            "d.I",
+        ]
+
+    def test_files_held_at_one_place_keep_their_order(self) -> None:
+        # On a fresh index of Go alone, pass 2 queues nothing, so every
+        # file's place is the same: the engine's entries follow each other
+        # in walk order.
+        lists = go_engine.GoPendingFacts([], [], [], [])
+        gate = go_engine.GoFactsGate()
+        paths = [f"p{index}.go" for index in range(50)]
+        for path in paths:
+            with gate.holding(lambda: lists, path):
+                pass
+
+        gate.release(
+            lists,
+            {path: self._read(path, [self._fact(f"{path}.F", path)]) for path in paths},
+        )
+
+        assert [fact.qualified_name for fact in lists.type_facts] == [
+            f"{path}.F" for path in paths
+        ]
 
     @staticmethod
     def _read(
