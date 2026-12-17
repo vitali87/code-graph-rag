@@ -293,13 +293,6 @@ JS_OBJECT_METHOD_QUERY = """
   value: [(function_expression) (generator_function)] @method_function)
 """
 
-# JS method definition query
-JS_METHOD_DEF_QUERY = """
-(object
-  (method_definition
-    name: (property_identifier) @method_name) @method_function)
-"""
-
 # JS object arrow function query
 JS_OBJECT_ARROW_QUERY = """
 (object

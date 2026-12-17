@@ -23,6 +23,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import NamedTuple, Self, cast
@@ -33,7 +34,7 @@ from tree_sitter import Node, Parser, QueryCursor
 
 from . import constants as cs
 from . import cypher_queries as cq
-from . import engine_frame, go_engine
+from . import engine_frame, go_engine, js_ts_engine
 from . import exceptions as ex
 from . import logs as ls
 from .analyzers import FindingAnalyzer
@@ -196,6 +197,9 @@ from .types_defs import (
     IndexEngineSelection,
     JsonValue,
     JsProjectIndex,
+    JsTsDefinitionFile,
+    JsTsIndexParts,
+    JsTsModuleTables,
     LanguageQueries,
     NodeType,
     PendingExpansionCall,
@@ -2086,14 +2090,16 @@ class GraphUpdater:
         # parser emission sites stay untouched. All emission goes through
         # `_sink`; everything else uses `ingestor`. It also holds back what
         # Python writes for Go's files while the Rust engine writes Go's
-        # definition rows (go_engine.py).
+        # definition rows (go_engine.py), and around that, what it writes for
+        # JS/TS's files while the engine writes theirs (js_ts_engine.py).
         self.ingestor = ingestor
         self._go_rows = go_engine.GoRowsGate(ingestor, self.capture)
+        self._js_ts_rows = js_ts_engine.JsTsRowsGate(self._go_rows, self.capture)
         # And holds what pass 2 queues of them for the passes after stage 6
         # (type facts, members' types, IMPORTS entries) until the engine's
         # take its place (go_engine.py).
         self._go_facts = go_engine.GoFactsGate()
-        self._sink: IngestorProtocol = self._go_rows
+        self._sink: IngestorProtocol = self._js_ts_rows
         self._single_file: Path | None = None
         # True while the current sync re-parses EVERY file (no cache/force):
         # such a run re-resolves all edges itself, so graph reads may degrade
@@ -2244,6 +2250,15 @@ class GraphUpdater:
         # The same index once the link has run on it, held for the call
         # pass, which the engine runs for Go's files in Python's place.
         self._go_engine_calls: engine_frame.GoIndexHandle | None = None
+        # What the Rust engine read of the run's JS/TS files at stage 6, under
+        # a preview that puts the family on Rust (js_ts_engine.py, phase 4's
+        # step 4a), and the index its fold made of them: kept beside pass 2's
+        # own registrations, which it writes nothing in place of yet. None on
+        # any other run. The walk the fold names the run's modules by is set
+        # by pass 2 (by the re-ingest, from the walk) and taken at stage 6.
+        self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
+        self.js_ts_engine_index: JsTsIndexParts | None = None
+        self._js_ts_engine_walk: list[tuple[Path, str]] | None = None
         # The files a stage after the re-parse could not read again, this run
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
@@ -2264,6 +2279,11 @@ class GraphUpdater:
         # deferred containment Python resolves at the end of stage 6 and the
         # engine wrote already.
         self._go_rows_written: frozenset[tuple[str, str]] = frozenset()
+        # The same for JS/TS (js_ts_engine.py): the files pass 2 re-parsed
+        # while their rows are the engine's, each with its language and the
+        # md5 of the bytes it parsed, and the definitions the engine wrote.
+        self._js_ts_rows_files: list[tuple[Path, cs.SupportedLanguage, str | None]] = []
+        self._js_ts_rows_written: frozenset[tuple[str, str]] = frozenset()
         # Whether the repository declares string dispatchers, read before the
         # call processor exists (`_declares_string_calls`).
         self._string_calls_declared: bool | None = None
@@ -3113,6 +3133,12 @@ class GraphUpdater:
         # After every registration Go's files make in Python and before any
         # stage that reads them, the interface link first.
         self._hand_back_go_index()
+        # Beside pass 2's own JS/TS registrations, which it replaces nothing
+        # of yet: the engine's read of the same files (js_ts_engine.py), and
+        # the definition rows it builds from it, before any stage writes an
+        # edge into a JS/TS definition.
+        self._read_js_ts_on_the_engine()
+        self._write_js_ts_definition_rows()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
         self._write_go_definition_rows()
@@ -3214,12 +3240,16 @@ class GraphUpdater:
         if module_impls:
             logger.info("Resolved {} C++20 module implementation links", module_impls)
 
-        with self._go_rows.replacing(self._go_rows_written):
+        with (
+            self._go_rows.replacing(self._go_rows_written),
+            self._js_ts_rows.replacing(self._js_ts_rows_written),
+        ):
             # Last containment step: every node-registering pass above
             # (deferred C++ methods, Go receivers, kept forward declarations)
             # must finish before parent qns are verified against the registry.
             linked = self.factory.definition_processor.resolve_deferred_parent_links()
         self._go_rows_written = frozenset()
+        self._js_ts_rows_written = frozenset()
         if linked:
             logger.info("Resolved {} deferred containment parents", linked)
         self._ungroup_rehydrated_non_partials()
@@ -3252,19 +3282,20 @@ class GraphUpdater:
         if typed:
             logger.info(ls.TYPE_EDGES_EMITTED, count=typed)
 
-    def _hand_back_go_index(self) -> None:
-        """Take the Rust engine's Go index in place of what pass 2 and the
-        receiver methods registered for Go, on a run that read its files for
-        it (go_engine.py); on any other, nothing."""
-        files, self._go_engine_files = self._go_engine_files, None
-        if files is None:
-            return
-        # A notebook claims a module only when pass 2 parsed it as Python, as
-        # `_compare_module_plan` builds its claims: one of another language
-        # registers none (#3944 review). One a sync or a re-ingest leaves
-        # alone keeps the claim its last parse made: the run seeds its module
-        # from the graph (`_seed_module_qns_from_graph`), which holds one only
-        # for a notebook read as Python (PR #3959 review).
+    def _engine_claims(
+        self, files: list[tuple[Path, str]]
+    ) -> list[engine_frame.ModuleClaim]:
+        """The module claims of a run's walk `files`, as the Rust engine
+        names the run's modules: each file of the tree-sitter tier with its
+        language, by its place in the walk.
+
+        A notebook claims a module only when pass 2 parsed it as Python, as
+        `_compare_module_plan` builds its claims: one of another language
+        registers none (#3944 review). One a sync or a re-ingest leaves alone
+        keeps the claim its last parse made: the run seeds its module from
+        the graph (`_seed_module_qns_from_graph`), which holds one only for a
+        notebook read as Python (PR #3959 review).
+        """
         notebooks = {
             path for path, _language in self._parsed_files if is_notebook_path(path)
         }
@@ -3288,6 +3319,16 @@ class GraphUpdater:
                             index, key, cs.SupportedLanguage.PYTHON
                         )
                     )
+        return claims
+
+    def _hand_back_go_index(self) -> None:
+        """Take the Rust engine's Go index in place of what pass 2 and the
+        receiver methods registered for Go, on a run that read its files for
+        it (go_engine.py); on any other, nothing."""
+        files, self._go_engine_files = self._go_engine_files, None
+        if files is None:
+            return
+        claims = self._engine_claims(files)
         imports = self.factory.import_processor
         into = self._go_registries()
         # The files whose rows the engine writes in pass 2's place.
@@ -3321,6 +3362,109 @@ class GraphUpdater:
             self._mark_unreadable_for_retry(
                 sorted({*parts.unreadable, *self._reparsed_file_keys})
             )
+
+    def _js_ts_on_the_engine(self) -> bool:
+        """Whether a run or a re-ingest reads and folds its JS/TS files on the
+        Rust engine (js_ts_engine.py): the family on Rust, which only a
+        preview makes, on any run but a single file's, whose walk holds its
+        target alone."""
+        return cs.JS_TS_LANGUAGES <= self.rust_languages and self._single_file is None
+
+    def _read_js_ts_on_the_engine(self) -> None:
+        """Under a preview that puts JavaScript, TypeScript and TSX on Rust,
+        have the engine read every JS/TS file of the run's walk and fold them
+        into its own index, its modules named by the walk's claims, around
+        the names other languages hold in the run's registry, with the
+        definition rows of each JS/TS file pass 2 re-parsed, and keep both
+        (`js_ts_engine_files`, `js_ts_engine_index`); the rows are written
+        next (`_write_js_ts_definition_rows`, js_ts_engine.py). On any other
+        run, nothing."""
+        files, self._js_ts_engine_walk = self._js_ts_engine_walk, None
+        self.js_ts_engine_files = None
+        self.js_ts_engine_index = None
+        if files is None or not self._js_ts_on_the_engine():
+            return
+        modules = self.factory.definition_processor.module_qn_to_file_path
+        walk_indices = {path: index for index, (path, _key) in enumerate(files)}
+        parts = js_ts_engine.js_ts_index(
+            self.repo_path,
+            self.project_name,
+            self._engine_claims(files),
+            self.exclude_paths,
+            self.unignore_paths,
+            js_ts_engine.held_names(self.function_registry, modules),
+            self.factory.import_processor,
+            partial(
+                js_ts_engine.other_bases,
+                self.function_registry,
+                self.simple_name_lookup,
+                modules,
+                walk_indices,
+            ),
+            rows_paths=[
+                cached_relative_path(path, self.repo_path).as_posix()
+                for path, _language, _digest in self._js_ts_rows_files
+            ],
+            elements=(
+                (folder.as_posix(), qn)
+                for folder, qn in self.factory.structure_processor.structural_elements.items()
+            ),
+        )
+        self.js_ts_engine_index = parts
+        self.js_ts_engine_files = [folded.file for folded in parts.files]
+
+    def _write_js_ts_definition_rows(self) -> None:
+        """Write the Rust engine's rows for the JS/TS files pass 2 re-parsed:
+        their Modules, definitions and what contains each, with what is
+        their files' (js_ts_engine.py); then what Python held back for them
+        but those. On a run whose JS/TS files the engine did not read,
+        Python's own.
+
+        A file the engine read other than pass 2 parsed it, as it could not
+        read it or it was edited in between, or whose Modules and
+        definitions its rows name otherwise than pass 2's, keeps pass 2's
+        rows, which agree with everything else Python's passes recorded of
+        it: the registries are still Python's."""
+        files, self._js_ts_rows_files = self._js_ts_rows_files, []
+        parts = self.js_ts_engine_index
+        if parts is None or not files:
+            self._js_ts_rows.release()
+            return
+        dp = self.factory.definition_processor
+        parsed: dict[str, str | None] = {}
+        props: dict[str, GoFileProps] = {}
+        for path, language, digest in files:
+            key = cached_relative_path(path, self.repo_path).as_posix()
+            parsed[key] = digest
+            props[key] = GoFileProps(
+                definition={
+                    cs.KEY_PATH: key,
+                    cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(path),
+                },
+                module=dp.module_file_props(path, language),
+            )
+        kept = js_ts_engine.kept_files(
+            parts.rows, parsed, self._js_ts_rows.held_by_file(parsed)
+        )
+        if kept:
+            logger.warning(ls.JS_TS_ENGINE_ROWS_KEPT, count=len(kept))
+        found = [rows for rows in parts.rows if rows.path not in kept]
+        files_written = frozenset(rows.path for rows in found)
+
+        def release_the_rest(written: frozenset[tuple[str, str]]) -> None:
+            # Before the engine's relationship rows: a node Python's rows
+            # still write (a parameter, a field) may start one.
+            self._js_ts_rows.release(files=files_written, written=written)
+
+        self._js_ts_rows_written = js_ts_engine.write_definition_rows(
+            found, props, self._sink, then=release_the_rest
+        )
+
+    def _forget_js_ts_rows(self) -> None:
+        """Start a run or a re-ingest with nothing of JS/TS's rows held."""
+        self._js_ts_rows.discard()
+        self._js_ts_rows_files = []
+        self._js_ts_rows_written = frozenset()
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:
@@ -4079,9 +4223,11 @@ class GraphUpdater:
         # a reused updater's previous one.
         self.committed = False
         self._go_engine_files = None
+        self._js_ts_engine_walk = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
+        self._forget_js_ts_rows()
         self._unreadable_for_retry.clear()
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
@@ -8218,14 +8364,18 @@ class GraphUpdater:
     def _restore_pending_inbound_edges(self) -> None:
         captured, self._pending_inbound_edges = self._pending_inbound_edges, []
         try:
-            # A run stopped before the engine wrote Go's rows writes the ones
-            # its pass 2 held back (go_engine.py), so the edges below find
-            # their targets as on Python, and keeps what it queued. A no-op
-            # once stage 6 wrote the engine's. Each step runs whatever the one
-            # before it raised, and the edges into every other target are
-            # restored below in any case.
+            # A run stopped before the engine wrote Go's and JS/TS's rows
+            # writes the ones its pass 2 held back (go_engine.py,
+            # js_ts_engine.py), so the edges below find their targets as on
+            # Python, and keeps what it queued. A no-op once stage 6 wrote
+            # the engine's. Each step runs whatever the one before it raised,
+            # and the edges into every other target are restored below in any
+            # case.
             try:
-                self._go_rows.release()
+                try:
+                    self._go_rows.release()
+                finally:
+                    self._js_ts_rows.release()
             finally:
                 try:
                     self._go_facts.release(self._go_pending())
@@ -9871,6 +10021,9 @@ class GraphUpdater:
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
         self._go_engine_files = eligible_files if self._go_on_the_engine() else None
+        self._js_ts_engine_walk = (
+            eligible_files if self._js_ts_on_the_engine() else None
+        )
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -11008,6 +11161,7 @@ class GraphUpdater:
             return
         dp = self.factory.definition_processor
         imports = self._project_index_import_state(known_module_paths)
+        js_tables = self._project_index_js_tables(imports)
         write_project_index(
             self.handoff_dir,
             self.repo_path,
@@ -11029,14 +11183,45 @@ class GraphUpdater:
                 ),
                 js=JsProjectIndex(
                     exports=imports.js_export_bindings,
-                    default_exports=imports.esm_default_exports,
-                    commonjs_exports=imports.commonjs_direct_exports,
+                    default_exports=js_tables.default_exports,
+                    commonjs_exports=js_tables.commonjs_exports,
                     packages=imports.js_workspace_packages,
                     tsconfigs=imports.js_tsconfigs,
-                    overloads=dp.folded_overloads,
+                    overloads=js_tables.overloads,
                 ),
             ),
         )
+
+    def _project_index_js_tables(self, imports: ImportProcessor) -> JsTsModuleTables:
+        """Each JS/TS module's default and CommonJS exports and folded
+        overloads, as a fresh index holds them.
+
+        Pass 2 records them as it parses a module. An incremental run parses
+        the files it re-parses only, and of an unchanged module whose imports
+        it restores records the default export alone, so the hand-off reads
+        what a table lacks off the module's tree, as pass 2 reads it, into
+        tables of its own: the run's stay as they are, and so does the graph.
+        Pass 2 folds every TypeScript module it parses, empty or not, so one
+        with an entry there was parsed; a JavaScript module has no such mark
+        and is read again, which finds what pass 2 found.
+        """
+        dp = self.factory.definition_processor
+        tables = JsTsModuleTables(
+            default_exports=dict(imports.esm_default_exports),
+            commonjs_exports=dict(imports.commonjs_direct_exports),
+            overloads=dict(dp.folded_overloads),
+        )
+        if self._is_full_build:
+            return tables
+        for module_qn, path in dp.module_qn_to_file_path.items():
+            language = self._imports_language(path)
+            if language not in cs.JS_TS_LANGUAGES or module_qn in tables.overloads:
+                continue
+            if (entry := self.ast_cache.peek(path)) is not None:
+                dp.recover_js_ts_tables(
+                    entry[0], module_qn, language, self.queries, tables
+                )
+        return tables
 
     def _project_index_import_state(
         self, known_module_paths: dict[str, str]
@@ -11280,17 +11465,23 @@ class GraphUpdater:
             ):
                 # A Go file's rows are the engine's (go_engine.py): what pass 2
                 # writes for it waits until the engine's are written, and what
-                # it queues for after stage 6 gives way to the engine's.
+                # it queues for after stage 6 gives way to the engine's. So are
+                # a JS/TS file's rows, under the family's preview
+                # (js_ts_engine.py).
                 engine_rows = (
                     language == cs.SupportedLanguage.GO and self._go_on_the_engine()
+                )
+                js_ts_rows = (
+                    language in cs.JS_TS_LANGUAGES and self._js_ts_on_the_engine()
                 )
                 engine_facts = engine_rows and self._go_facts_on_the_engine()
                 key: str | None = None
                 digest: str | None = None
-                if engine_rows:
+                if engine_rows or js_ts_rows:
                     key = cached_relative_path(filepath, self.repo_path).as_posix()
                     # The bytes pass 2 parses, whose md5 tells whether the
-                    # engine read the same at stage 6 (`_write_go_definition_rows`).
+                    # engine read the same at stage 6 (`_write_go_definition_rows`,
+                    # `_write_js_ts_definition_rows`).
                     if file_bytes is None:
                         file_bytes = _read_bytes_or_none(filepath)
                     if file_bytes is not None:
@@ -11299,6 +11490,7 @@ class GraphUpdater:
                         ).hexdigest()
                 with (
                     self._go_rows.holding(engine_rows, key),
+                    self._js_ts_rows.holding(js_ts_rows, key),
                     self._go_facts.holding(self._go_pending, key, engine_facts),
                 ):
                     result = self.factory.definition_processor.process_file(
@@ -11315,6 +11507,8 @@ class GraphUpdater:
                     self._parsed_files.append((filepath, language))
                     if engine_rows:
                         self._go_rows_files.append((filepath, digest))
+                    if js_ts_rows:
+                        self._js_ts_rows_files.append((filepath, language, digest))
                 # A file pass 2 failed on keeps what it wrote and queued, as on
                 # Python: the engine writes no rows for it.
             case FileRoute(tier=cs.FileTier.MANIFEST):
@@ -13022,9 +13216,11 @@ class GraphUpdater:
         # As at the start of run(): a reused updater must not hand this call
         # an index an earlier one read and did not get to use.
         self._go_engine_files = None
+        self._js_ts_engine_walk = None
         self._go_engine_index = None
         self._go_engine_calls = None
         self._forget_go_rows()
+        self._forget_js_ts_rows()
         self._unreadable_for_retry.clear()
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
@@ -13092,11 +13288,17 @@ class GraphUpdater:
             affected.update(named)
             # The repository's walk when Go's index is the engine's: it reads
             # every walked Go file, as a run does, and its same-folder rule
-            # names the files beside the changed ones from it.
-            walked = self._walked_files() if self._go_on_the_engine() else None
+            # names the files beside the changed ones from it. The JS/TS fold
+            # reads every walked JS/TS file the same way (js_ts_engine.py).
+            walked = (
+                self._walked_files()
+                if self._go_on_the_engine() or self._js_ts_on_the_engine()
+                else None
+            )
+            go_walked = walked if self._go_on_the_engine() else None
             affected.update(
                 self._reingest_go_package_files(
-                    {*present, *gone, *survivors, *affected}, walked
+                    {*present, *gone, *survivors, *affected}, go_walked
                 )
             )
             affected.update(
@@ -13140,7 +13342,8 @@ class GraphUpdater:
         # Go's part of the re-ingest is the engine's, as a run's is: its index
         # of every walked Go file at stage 6, its link, and its calls of the
         # re-parsed ones (go_engine.py).
-        self._go_engine_files = walked
+        self._go_engine_files = go_walked
+        self._js_ts_engine_walk = walked if self._js_ts_on_the_engine() else None
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving
         # the structure updates `structural_elements` and emits the container
@@ -13204,11 +13407,14 @@ class GraphUpdater:
             self._prune_stale_seeded_module_qns(set(reparse.values()))
             self._reingest_resolve(reparse, captured)
         finally:
-            # A call stopped before the engine wrote Go's rows keeps what its
-            # re-parse wrote and queued, as on Python (go_engine.py); a no-op
-            # otherwise.
-            self._go_rows.release()
-            self._go_facts.release(self._go_pending())
+            # A call stopped before the engine wrote Go's and JS/TS's rows
+            # keeps what its re-parse wrote and queued, as on Python
+            # (go_engine.py, js_ts_engine.py); a no-op otherwise.
+            try:
+                self._go_rows.release()
+                self._go_facts.release(self._go_pending())
+            finally:
+                self._js_ts_rows.release()
         # `_reingest_resolve` ends on a flush, so the static edges the carry
         # may confirm are in the store (issue #2429).
         self._carry_trace_edges(captured_trace, gone.keys())

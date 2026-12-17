@@ -302,30 +302,27 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             return
 
         lang_config = queries[language].get(cs.QUERY_CONFIG)
+        # Only a pair's function value (`{ get: function () {} }`) is left to
+        # this pass: a method written in the object (`{ get() {} }`) is a
+        # method_definition, which the function pass already registered under
+        # its key and marked an object member (`_mark_js_ts_name_scope`).
         try:
-            for query_text in [cs.JS_OBJECT_METHOD_QUERY, cs.JS_METHOD_DEF_QUERY]:
-                self._process_object_method_query(
-                    language_obj,
-                    query_text,
-                    root_node,
-                    module_qn,
-                    lang_config,
-                    language,
-                )
+            self._process_object_method_query(
+                language_obj, root_node, module_qn, lang_config, language
+            )
         except Exception as e:
             logger.debug(lg.JS_OBJECT_METHODS_DETECT_FAILED, error=e)
 
     def _process_object_method_query(
         self,
         language_obj,
-        query_text: str,
         root_node: ASTNode,
         module_qn: str,
         lang_config,
         language: cs.SupportedLanguage,
     ) -> None:
         try:
-            query = get_cached_query(language_obj, query_text)
+            query = get_cached_query(language_obj, cs.JS_OBJECT_METHOD_QUERY)
             cursor = QueryCursor(query)
             captures = sorted_captures(cursor, root_node)
 

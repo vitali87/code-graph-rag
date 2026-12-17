@@ -1,0 +1,485 @@
+//! The fold's JS/TS sections (docs/reports/PHASE4_JSTS.md, section 3,
+//! "Stage 4: registration and the merge" and "Stage 6"): each JS/TS file's
+//! definitions registered in the project's registry in pass 2's walk
+//! order, under the module the frame's claims name it, as Python's one
+//! registry registers them while pass 2 walks.
+//!
+//! - **Held names.** What other languages hold under a JS/TS module's name
+//!   is held before any registration (`Registry::hold_labelled`), so a JS/TS
+//!   definition asking for one takes the `@line` it takes in Python's
+//!   registry, and a TypeScript type keeps the name of another language's
+//!   value beside it.
+//! - **Clashes across files.** A file read on the pool saw its own names
+//!   only (`extract::Names`), and kept every name it asked about. When the
+//!   registry held none of them before the file, its read is pass 2's and
+//!   is replayed into the registry; when it held any, the file is read
+//!   from the disk again (the pool keeps neither its tree nor its bytes)
+//!   and read again over the registry as the walk left it, so its names,
+//!   its export checks (`qn in function_registry`, which Python asks of the
+//!   whole project, other languages' names included) and its twins are the
+//!   project's. Bytes that changed since the pool read them are read as
+//!   an empty file, and the file's rows fall back to pass 2's.
+//! - **TypeScript's twins** register as Python's registry registers them
+//!   (`Registry::register_js_ts`).
+//! - **Parents.** Each class's `extends` and `implements` that the module's
+//!   imports do not bind are named against the registry as it stood when
+//!   the class pass read them (`bases::Search`). The `extends` replace what
+//!   the class held, a TypeScript class and interface of one name
+//!   appending; the prototype links append. Once every file is in, each
+//!   `extends` is named again against the whole registry, as stage 6's
+//!   deferred links name it (`bases::Stage`).
+//! - **JS/TS's tables**, keyed by module and filled in walk order: the
+//!   import maps, the export tables, the default and CommonJS exports, the
+//!   Symbol constants, the workspace package imports and the folded
+//!   overloads.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use super::bases::{Deferred, Others, Search, Stage};
+use super::extract::{self, Extracted, Kind, Names, Registration};
+use super::imports::{self, Imports, Request, Step, Target};
+use super::parents::{ClassParents, ParentRef};
+use super::reexports::Tables;
+use super::tables::{self, ExportStatement, Exports, Published};
+use super::{commonjs, read_source, Grammar, Parsers, WalkRules};
+use crate::engine::go::props::{Value, IS_EXPORTED, NAME};
+use crate::engine::merge::registry::last_part;
+use crate::engine::merge::{Held, Label, ProjectIndex, Registry};
+
+/// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
+const DOT: char = '.';
+
+/// One JS/TS file the pool read and extracted for the fold: what it made
+/// of the bytes, and their md5, but neither the bytes nor their tree.
+pub struct Read {
+    pub walk_index: usize,
+    pub path: String,
+    pub language: String,
+    pub grammar: Grammar,
+    pub module_qn: String,
+    pub digest: String,
+    pub steps: Vec<Step>,
+    pub exports: Vec<ExportStatement>,
+    pub commonjs: Option<Vec<Published>>,
+    pub symbols: Vec<String>,
+    pub extracted: Extracted,
+}
+
+/// A file's own part of the index, in walk order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folded {
+    pub walk_index: usize,
+    pub path: String,
+    pub language: String,
+    pub module_qn: String,
+    /// The md5 of the bytes read, as lowercase hex; empty when the file
+    /// changed between the pool's read and the fold's second one, and was
+    /// read as an empty file, which matches no md5 pass 2 took, so its rows
+    /// are pass 2's (`kept_files`).
+    pub digest: String,
+    pub extracted: Extracted,
+    /// Each class's `extends` and `implements` as the class pass named
+    /// them.
+    pub parents: Vec<(Vec<String>, Vec<String>)>,
+    pub imports: Imports,
+    pub exports: Exports,
+    pub symbols: Vec<String>,
+    /// Whether the file was read again over the registry, a name it asked
+    /// about being taken before it.
+    pub reread: bool,
+}
+
+/// What the fold is handed besides the files: the root they are read
+/// under, the resolver's answers, the names other languages hold, the
+/// definitions of theirs a base may name, the modules whose import named a
+/// missing file, the project's name and the tree walks' rules.
+pub struct Inputs<'a> {
+    pub root: &'a Path,
+    pub targets: &'a HashMap<(String, Request), Target>,
+    pub held: Vec<(Held, Option<Label>)>,
+    pub others: &'a Others,
+    pub missing: &'a HashSet<String>,
+    pub project_name: &'a str,
+    pub rules: &'a WalkRules<'a>,
+}
+
+/// What the fold gathers across files for stage 6: the deferred bases and
+/// the definitions their modules do not export.
+#[derive(Default)]
+struct Pending {
+    deferred: Vec<Deferred>,
+    private: HashSet<String>,
+}
+
+/// Fold the read files, in walk order, into `index` (whose modules the
+/// claims named), then name each deferred base against the whole registry:
+/// the index filled, and each file's own part.
+pub fn fold(
+    mut index: ProjectIndex,
+    mut files: Vec<Read>,
+    inputs: &Inputs<'_>,
+) -> (ProjectIndex, Vec<Folded>) {
+    for (held, label) in inputs.held.iter().cloned() {
+        index.registry.hold_labelled(held, label);
+    }
+    files.sort_by_key(|file| file.walk_index);
+    let mut pending = Pending::default();
+    let mut parsers = Parsers::default();
+    let folded: Vec<Folded> = files
+        .into_iter()
+        .map(|file| fold_file(&mut index, file, inputs, &mut pending, &mut parsers))
+        .collect();
+    deferred_bases(&mut index, &folded, inputs, &pending);
+    (index, folded)
+}
+
+/// Whether the registry held any name the file asked about before it.
+fn clashes(registry: &Registry, extracted: &Extracted) -> bool {
+    extracted
+        .read
+        .iter()
+        .any(|name| registry.contains(name) || registry.twin(name).is_some())
+        || extracted
+            .line_claims
+            .iter()
+            .any(|claim| registry.line_claim(claim).is_some())
+}
+
+/// One file folded: read again when the registry held a name it asked
+/// about, its registrations replayed with each class's bases named where
+/// the class pass named them, then its tables.
+fn fold_file(
+    index: &mut ProjectIndex,
+    mut file: Read,
+    inputs: &Inputs<'_>,
+    pending: &mut Pending,
+    parsers: &mut Parsers,
+) -> Folded {
+    let reread = clashes(&index.registry, &file.extracted);
+    if reread {
+        read_again(&mut file, &index.registry, inputs, parsers);
+    }
+    let Read {
+        walk_index,
+        path,
+        language,
+        grammar: _,
+        module_qn,
+        digest,
+        steps,
+        exports,
+        commonjs,
+        symbols,
+        mut extracted,
+    } = file;
+    let resolve = |request: &Request| &inputs.targets[&(module_qn.clone(), request.clone())];
+    let imports = imports::build(&module_qn, &steps, resolve);
+    super::parents::resolve(&mut extracted.classes, &imports.mapping);
+    let at = Placed {
+        module_qn: &module_qn,
+        walk_index,
+    };
+    let parents = replay(index, &extracted, &at, inputs.others, pending);
+    for (class, (extends, _)) in extracted.classes.iter().zip(&parents) {
+        let held = index
+            .parents
+            .entry(class.qualified_name.clone())
+            .or_default();
+        let offset = if class.append {
+            held.len()
+        } else {
+            held.clear();
+            0
+        };
+        pending.deferred.extend(
+            extends
+                .iter()
+                .enumerate()
+                .map(|(position, parent)| Deferred {
+                    child: class.qualified_name.clone(),
+                    module_qn: module_qn.clone(),
+                    parent: parent.clone(),
+                    base_index: offset + position,
+                }),
+        );
+        held.extend(extends.iter().cloned());
+    }
+    for link in &extracted.extras.prototype_links {
+        let held = index.parents.entry(link.child.clone()).or_default();
+        if !held.contains(&link.parent) {
+            held.push(link.parent.clone());
+        }
+    }
+    index
+        .imports
+        .insert(module_qn.clone(), imports.mapping.clone());
+    let table = tables::export_table(
+        &module_qn,
+        &steps,
+        &exports,
+        commonjs.as_deref(),
+        &imports.mapping,
+        resolve,
+    );
+    Folded {
+        walk_index,
+        path,
+        language,
+        module_qn,
+        digest,
+        extracted,
+        parents,
+        imports,
+        exports: table,
+        symbols,
+        reread,
+    }
+}
+
+/// `file` read again from the disk, over the registry as the walk left it.
+/// The bytes the pool parsed parse again to the same tree, which lives only
+/// while the file is read again. Bytes edited since, or gone, are read as
+/// an empty file: the new bytes' definitions beside the first bytes'
+/// imports could extend a base neither imports, so the file holds nothing
+/// in the run's index, and its empty md5 leaves its rows to pass 2.
+fn read_again(file: &mut Read, registry: &Registry, inputs: &Inputs<'_>, parsers: &mut Parsers) {
+    let (mut source, digest) = read_source(inputs.root, &file.path).unwrap_or_default();
+    let changed = digest != file.digest;
+    if changed {
+        source.clear();
+        file.digest.clear();
+    }
+    let Some(tree) = parsers
+        .of(file.grammar)
+        .and_then(|parser| parser.parse(&source, None))
+    else {
+        return;
+    };
+    let root = tree.root_node();
+    if changed {
+        file.steps = imports::read(root, file.grammar, &source);
+        (file.exports, file.symbols) = tables::read(root, &source);
+        file.commonjs = commonjs::published(root, &source);
+    }
+    file.extracted = extract::extract(
+        root,
+        &source,
+        file.grammar,
+        &file.path,
+        &file.module_qn,
+        inputs.rules,
+        Names::over(registry),
+    );
+}
+
+/// Where a file sits: its module and its place in the walk.
+struct Placed<'a> {
+    module_qn: &'a str,
+    walk_index: usize,
+}
+
+/// The row of a registration, the one pass 2 wrote next.
+fn row_text(
+    extracted: &Extracted,
+    at: usize,
+    registration: &Registration,
+    key: &str,
+) -> Option<Value> {
+    extracted
+        .rows
+        .get(at + 1)
+        .filter(|row| row.qualified_name == registration.qualified_name)
+        .and_then(|row| {
+            row.properties
+                .iter()
+                .find(|(held, _)| *held == key)
+                .map(|(_, value)| value.clone())
+        })
+}
+
+/// The name a registration is found by besides its last dotted part: the
+/// name its row carries.
+fn simple_name(extracted: &Extracted, at: usize, registration: &Registration) -> String {
+    match row_text(extracted, at, registration, NAME) {
+        Some(Value::Text(name)) => name,
+        _ => last_part(&registration.qualified_name).to_owned(),
+    }
+}
+
+/// Whether pass 2 marks the registration its module's own
+/// (`mark_js_ts_module_private`): a function, a class or an assigned
+/// function not exported, as the function, class and assignment passes
+/// register them (with their kind, unlike a member or another extra).
+/// Pass 2 marks it as it registers it, so each function a direct
+/// `module.exports = function f` exports, which the end of the file marks
+/// exported (`_finalise_direct_module_exports`), stays marked, the last
+/// one's as much as an earlier one's: no ES name of the module is `f`.
+fn is_private(extracted: &Extracted, at: usize, registration: &Registration) -> bool {
+    let registered_unexported = extracted
+        .extras
+        .registered_unexported
+        .contains(&registration.qualified_name);
+    registration.typed
+        && registration.kind != Kind::Method
+        && (registered_unexported
+            || row_text(extracted, at, registration, IS_EXPORTED) == Some(Value::Bool(false)))
+}
+
+/// The file's registrations made in the registry, in order, each class's
+/// bases named once the registrations made before the class pass read them
+/// are in.
+fn replay(
+    index: &mut ProjectIndex,
+    extracted: &Extracted,
+    at: &Placed<'_>,
+    others: &Others,
+    pending: &mut Pending,
+) -> Vec<(Vec<String>, Vec<String>)> {
+    let mut parents = Vec::with_capacity(extracted.classes.len());
+    let mut marks = extracted
+        .class_marks
+        .iter()
+        .zip(&extracted.classes)
+        .peekable();
+    for (made, registration) in extracted.registrations.iter().enumerate() {
+        while let Some((_, class)) = marks.next_if(|(mark, _)| **mark <= made) {
+            parents.push(bases(&index.registry, class, at, others));
+        }
+        let name = simple_name(extracted, made, registration);
+        let taken = index.registry.register_js_ts(
+            registration.natural.clone(),
+            name,
+            registration.kind.registry_label(),
+            registration.typed,
+            (registration.line, registration.column),
+        );
+        debug_assert_eq!(taken, registration.qualified_name);
+        if is_private(extracted, made, registration) {
+            pending.private.insert(taken);
+        }
+    }
+    for (_, class) in marks {
+        parents.push(bases(&index.registry, class, at, others));
+    }
+    parents
+}
+
+/// A class's `extends` and `implements` as the class pass named them: what
+/// the module's imports bind, else the registry's answer, else the name
+/// under the module.
+fn bases(
+    registry: &Registry,
+    class: &ClassParents,
+    at: &Placed<'_>,
+    others: &Others,
+) -> (Vec<String>, Vec<String>) {
+    let search = Search {
+        registry,
+        others,
+        walk_index: at.walk_index,
+    };
+    let named = |parents: &[ParentRef]| {
+        parents
+            .iter()
+            .map(|parent| {
+                parent.imported.clone().unwrap_or_else(|| {
+                    search
+                        .resolve(&parent.written, at.module_qn)
+                        .unwrap_or_else(|| format!("{}{DOT}{}", at.module_qn, parent.written))
+                })
+            })
+            .collect()
+    };
+    (named(&class.extends), named(&class.implements))
+}
+
+/// Stage 6: each deferred `extends` of a registered class named against
+/// the whole registry, in place of the class pass's name.
+fn deferred_bases(
+    index: &mut ProjectIndex,
+    folded: &[Folded],
+    inputs: &Inputs<'_>,
+    pending: &Pending,
+) {
+    let exports: HashMap<String, Exports> = folded
+        .iter()
+        .map(|file| (file.module_qn.clone(), file.exports.clone()))
+        .collect();
+    let named: Vec<(String, usize, String)> = {
+        let tables = Tables {
+            imports: &index.imports,
+            exports: &exports,
+            modules: &index.modules,
+            registry: &index.registry,
+            private: &pending.private,
+        };
+        let stage = Stage {
+            search: Search {
+                registry: &index.registry,
+                others: inputs.others,
+                walk_index: usize::MAX,
+            },
+            tables: &tables,
+            missing: inputs.missing,
+            project_name: inputs.project_name,
+        };
+        pending
+            .deferred
+            .iter()
+            .filter(|entry| index.registry.entry(&entry.child).is_some())
+            .filter_map(|entry| {
+                let parent = stage.resolve(entry)?;
+                Some((entry.child.clone(), entry.base_index, parent))
+            })
+            .collect()
+    };
+    for (child, base_index, parent) in named {
+        if let Some(slot) = index
+            .parents
+            .get_mut(&child)
+            .and_then(|held| held.get_mut(base_index))
+        {
+            *slot = parent;
+        }
+    }
+}
+
+/// The simple names a search for the files' bases asks for: each written
+/// base, its last dotted part, and the last part of what an import binds
+/// it to.
+pub fn searched_names(files: &[Read]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for file in files {
+        for class in &file.extracted.classes {
+            for parent in class.extends.iter().chain(&class.implements) {
+                names.insert(parent.written.clone());
+                names.insert(last_part(&parent.written).to_owned());
+            }
+        }
+        for step in &file.steps {
+            if let Step::Import {
+                clauses: Some(clauses),
+                ..
+            } = step
+            {
+                for clause in clauses {
+                    if let imports::Clause::Named { imported, .. } = clause {
+                        names.insert(imported.clone());
+                    }
+                }
+            }
+            if let Step::Require {
+                bound: imports::Required::Names(bound),
+                ..
+            } = step
+            {
+                names.extend(bound.iter().map(|(_, imported)| imported.clone()));
+            }
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
