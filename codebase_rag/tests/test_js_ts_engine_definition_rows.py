@@ -334,8 +334,9 @@ class TestTheIngestorCallsArePythons:
     ) -> None:
         files = _corpus(iter(written_snippets()), "s")
 
-        # The corpus must not shrink unnoticed.
-        assert _assert_calls_are_pythons(files, tmp_path, written) > 25000
+        # The corpus must not shrink unnoticed. #3958's consolidation of the
+        # suite left 24,328 calls; the floor sits some 13% under them.
+        assert _assert_calls_are_pythons(files, tmp_path, written) > 21000
 
     def test_on_generated_files(self, tmp_path: Path, written: Written) -> None:
         rng = random.Random(_SEED)  # noqa: S311 - a reproducible corpus, not a secret

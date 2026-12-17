@@ -418,27 +418,30 @@ fn is_export_inside_function(node: Node<'_>) -> bool {
 
 // ------------------------------------------------------- the object literal
 
-/// `_ingest_object_literal_methods`: a pair's function value and an
-/// object's method definition, each matched to its name by the span of
-/// the node that holds both.
+/// `_ingest_object_literal_methods`: a pair's function value, matched to
+/// its key by the span of the pair that holds both. A method written in
+/// the object is the function pass's, under its key.
 fn object_literal_methods<'t>(file: &mut File<'_, 't>) {
-    for pass in [Pass::ObjectMethod, Pass::MethodDefinition] {
-        let captures = Captures::of(pass, file.reader.grammar, file.root, file.reader.source);
-        let mut by_parent = HashMap::new();
-        for function in captures.get(METHOD_FUNCTION) {
-            if let Some(parent) = function.parent() {
-                by_parent.insert(points(parent), *function);
-            }
+    let captures = Captures::of(
+        Pass::ObjectMethod,
+        file.reader.grammar,
+        file.root,
+        file.reader.source,
+    );
+    let mut by_parent = HashMap::new();
+    for function in captures.get(METHOD_FUNCTION) {
+        if let Some(parent) = function.parent() {
+            by_parent.insert(points(parent), *function);
         }
-        for name in captures.get(METHOD_NAME) {
-            let Some(parent) = name.parent() else {
-                continue;
-            };
-            let Some(function) = by_parent.get(&points(parent)).copied() else {
-                continue;
-            };
-            object_method(file, *name, function);
-        }
+    }
+    for name in captures.get(METHOD_NAME) {
+        let Some(parent) = name.parent() else {
+            continue;
+        };
+        let Some(function) = by_parent.get(&points(parent)).copied() else {
+            continue;
+        };
+        object_method(file, *name, function);
     }
 }
 

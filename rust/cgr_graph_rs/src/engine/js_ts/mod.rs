@@ -77,7 +77,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tree_sitter::{Language, Parser, Tree};
 
 use super::go::props::NodeRow;
-use super::go::{joined, read_head, wide_source};
+use super::go::{joined, open_as_file, read_head, wide_source};
 use super::ignore::PatternError;
 use super::merge::{FileSummary, NamingInputs, ProjectIndex};
 use super::{md5_bytes, Engine};
@@ -291,6 +291,8 @@ impl Gauge {
 struct Live {
     trees: Gauge,
     bytes: Gauge,
+    /// How many times a file's bytes were read.
+    reads: AtomicUsize,
 }
 
 impl Live {
@@ -303,11 +305,19 @@ impl Live {
 
     /// `source`, counted while it is held.
     fn hold(&self, source: Vec<u8>) -> Held<'_> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         self.bytes.add(source.len());
         Held {
             source,
             count: self,
         }
+    }
+}
+
+#[cfg(test)]
+impl Live {
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
     }
 }
 
@@ -447,7 +457,18 @@ impl Engine {
                 })
             })
             .collect();
-        let mut failed: HashSet<&str> = HashSet::new();
+        // A file that cannot be opened claims no module from the first
+        // naming on. Found out only once named, each would be named again
+        // with every other file read again, once per name such files share.
+        let opens: Vec<bool> = self.map_ordered(&family, |file| {
+            open_as_file(&joined(root, file.path)).is_some()
+        });
+        let mut failed: HashSet<&str> = family
+            .iter()
+            .zip(opens)
+            .filter(|(_, opens)| !opens)
+            .map(|(file, _)| file.path)
+            .collect();
         loop {
             let summaries = claims
                 .iter()
@@ -491,9 +512,9 @@ impl Engine {
                     unreadable,
                 });
             }
-            // A file that cannot be read, or whose parse did not finish,
-            // claims no module: the modules are named again without it, and
-            // the files read again under their names.
+            // A file whose read failed after it opened, or whose parse did
+            // not finish, claims no module: the modules are named again
+            // without it, and the files read again under their names.
             failed.extend(unread);
         }
     }
