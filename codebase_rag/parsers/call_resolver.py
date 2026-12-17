@@ -23,6 +23,7 @@ from ..types_defs import (
 )
 from ..utils import qn_markers
 from ..utils.source_encoding import grammar_bytes
+from .cpp import local_types as cpp_local_types
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
@@ -3173,8 +3174,8 @@ class CallResolver:
         # such a call reaches a method, so the simple-name fallback offers
         # none (issue #2575). The scope walk already answered the class's own
         # members; this answers the inherited ones. Caller-specific, so it
-        # runs ahead of the module-keyed cache. Handled only when a method is
-        # found; anything else falls through to the later stages. A call on
+        # runs ahead of the module-keyed cache. Multiple competing bases
+        # cannot fall through to an unrelated free function. A call on
         # the caller's own object (`this->label()`, `(*this).label()`) finds
         # the same members (PR #3240). A chain's name (`make().label`) is the
         # chain stage's: it resolves `make` here with the chain's flag.
@@ -3202,8 +3203,8 @@ class CallResolver:
         owner = self._enclosing_class(call.caller_qn)
         while owner is not None:
             if definers := self._cpp_member_definers(owner, call.call_name):
-                method = self._cpp_unique_member_method(definers, call.call_name)
-                return method is not None, method
+                method = self._cpp_unique_member_method(owner, definers, call.call_name)
+                return method is not None or len(definers) > 1, method
             owner = None if through_this else self._enclosing_class(owner)
         return False, None
 
@@ -3230,7 +3231,7 @@ class CallResolver:
         ]
 
     def _cpp_unique_member_method(
-        self, definers: list[str], call_name: str
+        self, owner: str, definers: list[str], call_name: str
     ) -> tuple[str, str] | None:
         """The method lookup of `call_name` finds among `definers`, or None
         when the name it finds is no single method (a data member, or an
@@ -3238,8 +3239,8 @@ class CallResolver:
         # A member hides the name in every base its class derives from, so
         # lookup finds the definers no other definer derives from: in a
         # virtual diamond, DB::probe over DA::probe, though a breadth-first
-        # walk meets DA first (Greptile, PR #2948). Two left is a lookup C++
-        # rejects as ambiguous, and nothing is guessed.
+        # walk meets DA first (Greptile, PR #2948). A class using-declaration
+        # can select one of two otherwise ambiguous bases (#3684).
         found = [
             class_qn
             for class_qn in definers
@@ -3247,6 +3248,20 @@ class CallResolver:
                 other != class_qn and class_qn in self._mro(other) for other in definers
             )
         ]
+        if len(found) > 1:
+            # Only an otherwise ambiguous lookup needs the class body.
+            # An out-of-line definition can live in a different file.
+            module = module_qn_for_entity(
+                owner, self.type_inference.module_qn_to_file_path
+            )
+            if not module or (root := self._cached_module_root(module)) is None:
+                return None
+            base = cpp_local_types.using_base(
+                root, owner.removeprefix(module), call_name
+            )
+            if not base:
+                return None
+            found = [qn for qn in found if qn.endswith(f"{cs.SEPARATOR_DOT}{base}")]
         if len(found) != 1 or not self._declares_cpp_method(found[0], call_name):
             return None
         return (
