@@ -19,10 +19,24 @@ from codebase_rag import constants as cs
 from codebase_rag.editing.rename import QueryFn, rename
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.py.receiver_rebinding import receiver_annotation
+from codebase_rag.parsers.py.utils import class_object_target
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
 from codebase_rag.types_defs import PropertyParams, ResultRow
 
 FILES = {
+    "class_object.py": (
+        "import typing\n"
+        "class BaseObject:\n"
+        "    @classmethod\n"
+        "    def make_object(cls): pass\n"
+        "    @classmethod\n"
+        '    def run(cls: type["BaseObject"]): return cls.make_object()\n'
+        "    @classmethod\n"
+        "    def create(cls: typing.Type[BaseObject]): return cls.make_object()\n"
+        "class ChildObject(BaseObject):\n"
+        "    @classmethod\n"
+        "    def make_object(cls): pass\n"
+    ),
     # Python resolves `self.m()` in D along D's C3 MRO, D, B, A, C: A.m,
     # though a breadth-first walk of the bases meets C first (Greptile, PR
     # #2908).
@@ -346,3 +360,19 @@ def test_annotated_and_static_receivers_bind_and_dispatch(
         )
         assert call is not None
         assert receiver_annotation(call, "cls") == named, annotation
+
+
+def test_class_object_annotations_keep_override_dispatch(graph: RecordedGraph) -> None:
+    for method in ("run", "create"):
+        assert _calls(graph, f"class_object.BaseObject.{method}") == {
+            "class_object.BaseObject.make_object": "exact",
+            "class_object.ChildObject.make_object": "exact",
+        }
+
+
+def test_class_object_targets_respect_imports_and_reject_other_wrappers() -> None:
+    assert class_object_target("t.Type[pkg.A]", {"t": "typing"}) == "pkg.A"
+    assert class_object_target("ClassOf[A]", {"ClassOf": "typing.Type"}) == "A"
+    assert class_object_target("Type[A]", {"Type": "custom.Type"}) is None
+    assert class_object_target("type[A, B]", {}) is None
+    assert class_object_target("list[A]", {}) is None
