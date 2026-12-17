@@ -14,9 +14,10 @@ from ...types_defs import (
     SimpleNameLookup,
 )
 from ..import_processor import ImportProcessor
-from .ast_analyzer import PythonAstAnalyzerMixin
+from .ast_analyzer import PythonAstAnalyzerMixin, scope_facts
 from .definition_index import PythonDefinitionIndexes
 from .expression_analyzer import PythonExpressionAnalyzerMixin
+from .utils import factory_result
 from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
 
@@ -477,6 +478,45 @@ class PythonTypeInferenceEngine(
             logger.debug(lg.PY_BUILD_VAR_MAP_FAILED, error=e)
 
         return local_var_types
+
+    def _parameter_call_type(
+        self, call: Node, callee: str, module_qn: str
+    ) -> str | None:
+        scope = call.parent
+        while scope is not None and scope.type not in cs.PY_NESTED_SCOPE_TYPES:
+            scope = scope.parent
+        if scope is None or scope.type != cs.TS_PY_FUNCTION_DEFINITION:
+            return None
+        facts = scope_facts(scope)
+        if callee not in facts.params or callee in facts.bound:
+            return None
+        # The local map unwraps type[T] for member lookup. Only the declared
+        # annotation distinguishes calling a class from calling an instance.
+        annotation = self.annotated_parameter_types(scope).get(callee)
+        if not annotation:
+            return None
+        imports = self.import_processor.import_mapping
+        if annotation.isidentifier():
+            # A result name in an alias belongs to the file defining the
+            # alias, even when the caller has a different class of that name.
+            mapped = imports.get(module_qn, {}).get(annotation)
+            if mapped:
+                module_qn, _, annotation = mapped.rpartition(cs.SEPARATOR_DOT)
+            path = self.module_qn_to_file_path.get(module_qn)
+            if not path or not (entry := self.ast_cache.load(path)):
+                return None
+            alias = self._definition_indexes(entry[0]).annotation_alias(annotation)
+            if not alias:
+                return None
+            annotation = alias
+        bindings = imports.get(module_qn, {})
+        if not (result := factory_result(annotation, bindings)):
+            return None
+        # An unresolved return name is not evidence for an unrelated
+        # same-named class elsewhere in the project.
+        if result.isidentifier():
+            result = bindings.get(result, f"{module_qn}{cs.SEPARATOR_DOT}{result}")
+        return self._indexed_class_qn(result, module_qn)
 
     def expression_type(
         self, value: Node, module_qn: str, local_var_types: dict[str, str]

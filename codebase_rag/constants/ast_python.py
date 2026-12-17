@@ -466,6 +466,14 @@ PY_CLASS_OBJECT_QNS = PY_CLASS_OBJECT_TYPES | {
     "typing.Type",
     "typing_extensions.Type",
 }
+PY_CALLABLE_QNS = frozenset(
+    {
+        "Callable",
+        "typing.Callable",
+        "typing_extensions.Callable",
+        "collections.abc.Callable",
+    }
+)
 PY_LIST_TYPE_PREFIX = "list["
 PY_LIST_TYPE_FORMAT = "list[{element}]"
 
