@@ -822,19 +822,25 @@ class _ConfigReader:
         # its bases depth first, the last-listed first. TypeScript resolves a
         # relative `extends` against the path as written, so each written
         # path is a place of its own, read once per walk, whatever file it
-        # resolves to. A base that resolves to a file already on the way down
-        # to it ends its branch: with `a` and `b` linking to `.`, one base is
-        # otherwise spelt ever longer (`a/base.json`, `a/a/base.json`) until
-        # the system refuses to follow more links. Links can still multiply
-        # the spellings with no cycle, doubling the walk at each level, so it
-        # stops at a budget and says so (#3983 review). The path is yielded as
-        # written, since prefixes are derived from it.
+        # resolves to. A branch ends at a config already on the way down to
+        # it in a place that sends its own `extends` to the same files: with
+        # `a` and `b` linking to `.`, one base is otherwise spelt ever longer
+        # (`a/base.json`, `a/a/base.json`) until the system refuses to follow
+        # more links. The same file reached through a folder whose `..` leads
+        # elsewhere goes on. Links can still multiply the spellings with no
+        # cycle, doubling the walk at each level, so it stops at a budget and
+        # says so (#3983 review). The path is yielded as written, since
+        # prefixes are derived from it.
         visited: set[Path] = set()
-        pending: list[tuple[Path, frozenset[str]]] = [(cfg, frozenset())]
+        held: dict[str, dict] = {}
+        pending: list[tuple[Path, frozenset[_ConfigPlace]]] = [(cfg, frozenset())]
         while pending:
             current, above = pending.pop()
             identity = os.path.realpath(current)
-            if current in visited or identity in above:
+            if current in visited or (
+                identity in held
+                and _config_place(current, identity, held[identity]) in above
+            ):
                 continue
             if len(visited) >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
                 self.cut = True
@@ -842,14 +848,46 @@ class _ConfigReader:
                 return
             visited.add(current)
             if data := self.load(current):
+                held[identity] = data
                 yield current, data
-                below = above | {identity}
+                below = above | {_config_place(current, identity, data)}
                 pending.extend(
                     (base, below)
                     for base in reversed(
                         _tsconfig_extends(data, current, self.repo_path)
                     )
                 )
+
+
+class _ConfigPlace(NamedTuple):
+    """A config file as one place in an `extends` chain: the file it resolves
+    to, and where each of its relative `extends` entries leads from there."""
+
+    identity: str
+    bases: tuple[str, ...]
+
+
+def _config_place(path: Path, identity: str, data: dict) -> _ConfigPlace:
+    return _ConfigPlace(
+        identity,
+        tuple(
+            _physical_path(written)
+            for entry in _tsconfig_extends_entries(data, path)
+            for written in (entry, _with_tsconfig_extension(entry))
+        ),
+    )
+
+
+def _physical_path(path: Path) -> str:
+    # `path` with the links of its nearest existing folder resolved and the
+    # rest as written: a base that is not there compares too, and with no
+    # link resolved below that folder the key stays as short as the path.
+    folder = path.parent
+    rest = [path.name]
+    while not os.path.isdir(folder) and folder != folder.parent:
+        rest.append(folder.name)
+        folder = folder.parent
+    return os.path.join(os.path.realpath(folder), *reversed(rest))
 
 
 @lru_cache(maxsize=256)
