@@ -259,8 +259,20 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
+        shell: bash
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          uv sync --python ${{ matrix.python-version }} --extra treesitter-full --extra test --extra semantic --extra milvus --extra neo4j --group dev
+          install_dependencies() {
+            uv sync --python "$PYTHON_VERSION" --extra treesitter-full --extra test --extra semantic --extra milvus --extra neo4j --group dev
+          }
+          # Concurrent cold caches can see a transient 403 fetching a pinned
+          # grammar. A second failure must still fail this shard (#3668).
+          if ! install_dependencies; then
+            echo "::warning::Dependency install failed. Retrying once in 10 seconds."
+            sleep 10
+            install_dependencies
+          fi
 
       # Three unit tests embed for real. Without a cache each job pulled
       # microsoft/unixcoder-base from HuggingFace mid-suite, so a 429 or an
