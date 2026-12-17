@@ -7931,6 +7931,16 @@ class CallResolver:
                 )
         return None
 
+    def _js_chained_instance_target(self, method_qn: str) -> tuple[str, str]:
+        # A call result typed as an instance must select the instance twin
+        # before the receiver's type is lost at the end of the chain.
+        registry = self.function_registry
+        if registry.is_static(method_qn):
+            for variant in registry.variants(method_qn):
+                if not registry.is_static(variant):
+                    return registry[variant], variant
+        return registry[method_qn], method_qn
+
     def _js_static_member_target(
         self, class_qn: str, method: str
     ) -> tuple[str, str] | None:
@@ -7941,9 +7951,15 @@ class CallResolver:
         if found is None:
             return None
         member_qn, line = found
+        variants = self.function_registry.variants(member_qn)
+        # Both members may be on the same line. A unique static modifier
+        # identifies the method even then (#3682).
+        static = [qn for qn in variants if self.function_registry.is_static(qn)]
+        if len(static) == 1:
+            return self.function_registry[static[0]], static[0]
         marked = {
             marker: variant
-            for variant in self.function_registry.variants(member_qn)
+            for variant in variants
             if (marker := qn_markers.marker_line(variant)) is not None
         }
         if line in marked:
@@ -8909,6 +8925,8 @@ class CallResolver:
                     obj_expr=object_expr,
                     obj_type=object_type,
                 )
+                if language in cs.JS_TS_LANGUAGES:
+                    return self._js_chained_instance_target(method_qn)
                 return self.function_registry[method_qn], method_qn
 
             if inherited_method := self._resolve_inherited_method(
@@ -8921,6 +8939,8 @@ class CallResolver:
                     obj_expr=object_expr,
                     obj_type=object_type,
                 )
+                if language in cs.JS_TS_LANGUAGES:
+                    return self._js_chained_instance_target(inherited_method[1])
                 return inherited_method
 
             if language == cs.SupportedLanguage.DART and (
