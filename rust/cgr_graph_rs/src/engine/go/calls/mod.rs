@@ -130,29 +130,34 @@ impl Engine {
     /// read is named in `unreadable`.
     pub fn go_calls(&self, inputs: &CallInputs<'_>, paths: &[String]) -> Calls {
         let view = View::new(inputs);
-        let found: Vec<Walked> = self.map_init_ordered(paths, super::go_parser, |parser, path| {
-            let Some(module_qn) = view.path_to_module.get(path) else {
-                return Walked::Skipped;
-            };
-            let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
-                return Walked::Unreadable;
-            };
-            let source = wide_source(&read).unwrap_or(read);
-            let Some(tree) = parser
-                .as_mut()
-                .and_then(|parser| parser.parse(&source, None))
-            else {
-                return Walked::Skipped;
-            };
-            Walked::Rows(Box::new(file_rows(
-                &view,
-                path,
-                module_qn,
-                &source,
-                tree.root_node(),
-                inputs.io,
-            )))
-        });
+        let found: Vec<Walked> = self.map_init_weighted(
+            paths,
+            |path| view.call_weight(path),
+            super::go_parser,
+            |parser, path| {
+                let Some(module_qn) = view.path_to_module.get(path) else {
+                    return Walked::Skipped;
+                };
+                let Some(read) = read_head(&joined(inputs.root, path), usize::MAX) else {
+                    return Walked::Unreadable;
+                };
+                let source = wide_source(&read).unwrap_or(read);
+                let Some(tree) = parser
+                    .as_mut()
+                    .and_then(|parser| parser.parse(&source, None))
+                else {
+                    return Walked::Skipped;
+                };
+                Walked::Rows(Box::new(file_rows(
+                    &view,
+                    path,
+                    module_qn,
+                    &source,
+                    tree.root_node(),
+                    inputs.io,
+                )))
+            },
+        );
         let mut files: Vec<FileRows> = Vec::new();
         let mut unreadable: Vec<String> = Vec::new();
         for (path, walked) in paths.iter().zip(found) {
