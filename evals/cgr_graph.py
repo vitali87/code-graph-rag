@@ -2349,7 +2349,7 @@ class _StatefulIngestor:
             case cs.CYPHER_BROKEN_LINK_DOCUMENTS:
                 return self._broken_link_rows(params or {})
             case cs.CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS:
-                # Modules carrying a dropped relative specifier (issue #1714).
+                # Modules carrying an unresolved specifier (issue #1714).
                 # Emulated rather than left to fall through: an unanswered
                 # query returns [] here, which is indistinguishable from "no
                 # waiters" and would let an end-to-end test pass against a
@@ -2369,6 +2369,7 @@ class _StatefulIngestor:
                     waiter_rows.append(
                         {
                             cs.KEY_CALLER_PATH: path,
+                            cs.KEY_QUALIFIED_NAME: qn,
                             cs.CYPHER_KEY_SPECIFIERS: list(specifiers),
                         }
                     )

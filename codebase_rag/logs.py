@@ -1696,6 +1696,25 @@ GO_ENGINE_ROWS_SOURCE_CHANGED = (
     "(changed or unreadable in between): every Go file keeps pass 2's "
     "definition rows, and the next update reads them again"
 )
+JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
+    "The Rust engine's JS/TS definition rows replaced Python's: {files} files, "
+    "{nodes} definitions, {relationships} relationships"
+)
+JS_TS_RESOLUTION_READ_CHANGED = (
+    "{count} manifest(s) or tsconfig(s) JS/TS module resolution read changed "
+    "since the walk hashed them (first: {path}): the run's JS/TS files are "
+    "read again by the next run"
+)
+JS_TS_ENGINE_ROWS_KEPT = (
+    "The Rust engine did not read {count} JS/TS file(s) as pass 2 did "
+    "(changed or unreadable in between, or read otherwise): every JS/TS "
+    "file keeps pass 2's definition rows and facts"
+)
+JS_TS_ENGINE_IMPORTS_KEPT = (
+    "The Rust engine resolved the imports of {count} JS/TS file(s) otherwise "
+    "than pass 2 did (a file they import moved in between): they keep pass "
+    "2's IMPORTS entries"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

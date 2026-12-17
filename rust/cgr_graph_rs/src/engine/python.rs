@@ -46,11 +46,17 @@ use super::go::props::{self as go_props, NodeRow, Value};
 use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
+use super::js_ts::{
+    bases as js_ts_bases, facts as js_ts_facts, fold as js_ts_fold, imports as js_ts_imports,
+    index_lines as js_ts_index_lines, parents as js_ts_parents, props as js_ts_props,
+    queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows, syntax as js_ts_syntax,
+    tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
+};
 use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
 use super::structure;
-use crate::trees::python::rules_from;
+use crate::trees::python::{interface_rules_of, rules_from};
 use crate::trees::{describe, Described};
 
 #[pyclass(frozen, name = "Engine", module = "cgr_graph_rs")]
@@ -672,6 +678,403 @@ impl PyEngine {
         (
             go_props::NAMES.to_vec(),
             go_props::EXCLUDED_KEYWORDS.to_vec(),
+        )
+    }
+
+    /// The JavaScript, TypeScript and TSX grammars' node kinds, tokens and
+    /// field names the JS/TS engine reads (`engine::js_ts::syntax`), each
+    /// checked against the grammars that hold it.
+    #[classattr]
+    #[pyo3(name = "JS_TS_NODE_KINDS")]
+    fn js_ts_node_kinds() -> Vec<&'static str> {
+        [
+            js_ts_syntax::NODE_KINDS,
+            js_ts_syntax::TYPESCRIPT_NODE_KINDS,
+            js_ts_syntax::JSX_NODE_KINDS,
+            js_ts_syntax::JAVASCRIPT_ONLY_NODE_KINDS,
+            js_ts_syntax::TYPESCRIPT_ONLY_NODE_KINDS,
+        ]
+        .concat()
+    }
+
+    #[classattr]
+    #[pyo3(name = "JS_TS_TOKENS")]
+    fn js_ts_tokens() -> Vec<&'static str> {
+        [js_ts_syntax::TOKENS, js_ts_syntax::TYPESCRIPT_TOKENS].concat()
+    }
+
+    #[classattr]
+    #[pyo3(name = "JS_TS_FIELDS")]
+    fn js_ts_fields() -> Vec<&'static str> {
+        [
+            js_ts_syntax::FIELDS,
+            js_ts_syntax::TYPESCRIPT_FIELDS,
+            js_ts_syntax::JSX_FIELDS,
+        ]
+        .concat()
+    }
+
+    /// The graph's names the JS/TS rows carry beyond Go's, each as `(name in
+    /// codebase_rag/constants, value)` (`engine::js_ts::props::NAMES`), and
+    /// the highlights query each language's modifiers are read with, by
+    /// language (`engine::js_ts::props::highlights_text`).
+    #[classattr]
+    #[pyo3(name = "JS_TS_DEFINITION_NAMES")]
+    fn js_ts_definition_names() -> JsTsDefinitionNames {
+        (
+            js_ts_props::NAMES.to_vec(),
+            Grammar::ALL
+                .into_iter()
+                .map(|grammar| (grammar.name(), js_ts_props::highlights_text(grammar)))
+                .collect(),
+        )
+    }
+
+    /// The graph's names the JS/TS definitions' rows carry beyond Go's,
+    /// each as `(name in codebase_rag/constants, value)`
+    /// (`engine::js_ts::rows::NAMES`).
+    #[classattr]
+    #[pyo3(name = "JS_TS_DEFINITION_ROW_NAMES")]
+    fn js_ts_definition_row_names() -> Vec<(&'static str, &'static str)> {
+        js_ts_rows::NAMES.to_vec()
+    }
+
+    /// The project index hand-off's JS/TS sections as the fold writes them
+    /// (`engine::js_ts::index_lines`): its header, each kind of line by its
+    /// `cs.HandoffKind` member, each key of a line's value by its constant's
+    /// name in codebase_rag/constants, and each kind of export by its
+    /// `cs.JsExportKind` member.
+    #[classattr]
+    #[pyo3(name = "JS_TS_INDEX_NAMES")]
+    fn js_ts_index_names() -> JsTsIndexNames {
+        (
+            js_ts_index_lines::HEADER,
+            js_ts_index_lines::KINDS.to_vec(),
+            js_ts_index_lines::KEYS.to_vec(),
+            js_ts_tables::ExportKind::ALL
+                .iter()
+                .map(|(member, kind)| (*member, kind.name()))
+                .collect(),
+        )
+    }
+
+    /// What the fold names a JS/TS base by (`engine::js_ts::bases`): the
+    /// global classes a base found nowhere is one of, the labels a base can
+    /// have, and the prefix a global class is held under.
+    #[classattr]
+    #[pyo3(name = "JS_TS_BASE_NAMES")]
+    fn js_ts_base_names() -> (Vec<&'static str>, Vec<&'static str>, &'static str) {
+        (
+            js_ts_bases::GLOBAL_CLASSES.to_vec(),
+            js_ts_bases::BASE_LABELS.to_vec(),
+            js_ts_bases::BUILTIN,
+        )
+    }
+
+    /// The queries the JS/TS engine runs, each as `(name of the constant
+    /// in codebase_rag/constants/ast_js.py, text)`
+    /// (`engine::js_ts::queries::TEXTS`); `imports` is the parser loader's
+    /// imports query.
+    #[classattr]
+    #[pyo3(name = "JS_TS_QUERIES")]
+    fn js_ts_queries() -> Vec<(&'static str, &'static str)> {
+        js_ts_queries::TEXTS.to_vec()
+    }
+
+    /// Stage 4 for the JS/TS files of a run (`engine::js_ts`): each of
+    /// `claims`, `(path from the root, language, module name)`, read whole
+    /// under `root` once on the pool and summarised as pass 2 registers it
+    /// up to its module extras. `rules` are the tree walks' rules as
+    /// `native_trees.rules()` gives them. In the order of `claims`: for each
+    /// file it read, its path, the md5 of the bytes read and its rows, each
+    /// `(label, qualified name, properties)`, the Module's first; None for a
+    /// file it could not read or parse. With `project_name`, the project's
+    /// module resolution (`engine::js_ts::resolve`) resolves each file's
+    /// specifiers from its own folder, and each file carries its import
+    /// tables. The interpreter lock is released meanwhile.
+    #[pyo3(signature = (root, claims, rules, project_name=None))]
+    fn js_ts_read<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        claims: Vec<(String, String, String)>,
+        rules: &Bound<'py, PyDict>,
+        project_name: Option<String>,
+    ) -> PyResult<Vec<Option<JsTsFileTuple<'py>>>> {
+        let trees = rules_from(rules)?;
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let claims: Vec<Claim> = claims
+            .into_iter()
+            .map(|(path, language, module_qn)| Claim {
+                path,
+                language,
+                module_qn,
+            })
+            .collect();
+        let walk_rules = WalkRules {
+            trees: &trees,
+            interface: Some((&interface, &scopes)),
+            groups: js_ts_facts::Groups::default(),
+        };
+        let (read, targets) = py.detach(|| {
+            let read = self.engine.js_ts_read(&root, &claims, &walk_rules);
+            let targets = project_name.map(|project_name| {
+                let resolver = js_ts_resolve::Resolver::load(&root, &project_name);
+                self.engine.js_ts_read_targets(&resolver, &read)
+            });
+            (read, targets)
+        });
+        claims
+            .iter()
+            .zip(read)
+            .map(|(claim, file)| {
+                file.map(|file| {
+                    let mut file = file;
+                    let imports = targets.as_ref().map(|targets| {
+                        js_ts_imports::build(&claim.module_qn, &file.imports, |request| {
+                            &targets[&(file.path.clone(), request.clone())]
+                        })
+                    });
+                    if let Some(imports) = &imports {
+                        js_ts_parents::resolve(&mut file.classes, &imports.mapping);
+                    }
+                    js_ts_file_tuple(py, file, imports)
+                })
+                .transpose()
+            })
+            .collect()
+    }
+
+    /// Stage 4 and the fold for the JS/TS files of a run
+    /// (`engine::js_ts::fold`): `claims` are every file the run parses,
+    /// `(walk index, path from the root, language)` in walk order, named as
+    /// `module_plan` names them; each JS/TS one is read whole under `root`
+    /// once on the pool, extracted under its module's name, and folded into
+    /// the project's registry in walk order around `held`, the names other
+    /// languages hold under a JS/TS module's name, each `(name, natural,
+    /// line, column, origin, label)`. The files' specifiers are resolved by
+    /// the project's module resolution (`engine::js_ts::resolve`), its
+    /// manifests and tsconfigs read now. `others` is handed the simple names
+    /// the files' bases are searched by and answers with the definitions of
+    /// other languages each finds, `(name, label, walk index of its file,
+    /// [simple names])`.
+    ///
+    /// With `rows_paths`, the files a run re-parsed (from the root), each
+    /// of those the fold read also gets its definitions' rows
+    /// (`engine::js_ts::rows`), with `elements` the run's structure map,
+    /// `(folder from the root, package qn or None)`, `.` for the root, and
+    /// `case_table` as `Engine.structure` takes it; with `parameters`,
+    /// `fields` and `variants`, the capture groups the run writes, the rows
+    /// hold each definition's members of those groups
+    /// (`engine::js_ts::facts`). Without `index`, stage 6 names no deferred
+    /// base, and the parents and index text come back empty: a run that
+    /// reads the rows alone asks for none of them.
+    ///
+    /// Returns `(modules, files, definitions, simple names, parents, index
+    /// text, unreadable, rows)`: each module named, `(qn, path, language)`;
+    /// each JS/TS file folded, in walk order, as `(module, file as
+    /// js_ts_read gives it, [(extends, implements)], [(name, binding,
+    /// kind)], [Symbol constant], folded overload starts or None, read
+    /// again)`; each registration, in order, `(qn, natural, label, name,
+    /// line, column, its entry's label)`, None for a name another language
+    /// holds; each simple name with the JS/TS definitions it finds; each
+    /// class's parents; the project index hand-off's JS/TS sections as
+    /// text, the resolution's `js_package` and `js_tsconfig` lines among
+    /// them, or None without `index`; the JS/TS files that could not be
+    /// read; with `rows_paths`, each such file's rows as `(path, nodes,
+    /// updates, relationships, pending)`, the nodes and updates as
+    /// `go_definition_props` hands rows and the relationships as
+    /// `go_definition_rows` does, else None; and each manifest and tsconfig
+    /// resolution read, `(path from the root, md5 of the bytes read or
+    /// None)`. `pending` is what the file's pass 2 queues for after stage
+    /// 6, `(language, module qn, type facts, parameter types, field types,
+    /// imports)`, the facts and types as `go_definition_facts` hands them
+    /// and each import as `(target, site or None)`, a site `((line, col,
+    /// end_line, end_col), alias or None, imported name or None)`. Raises
+    /// `ValueError` where Python raises on a pattern. The interpreter lock
+    /// is released but for the call of `others`.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, others, rows_paths=None, elements=None, case_table=None, parameters=false, fields=false, variants=false, index=true))]
+    fn js_ts_index<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        naming: &PyModuleNaming,
+        claims: Vec<(usize, String, String)>,
+        dot_suffix: bool,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+        held: Vec<JsTsHeldName>,
+        rules: &Bound<'py, PyDict>,
+        others: &Bound<'py, PyAny>,
+        rows_paths: Option<Vec<String>>,
+        elements: Option<Vec<(String, Option<String>)>>,
+        case_table: Option<Vec<(char, String)>>,
+        parameters: bool,
+        fields: bool,
+        variants: bool,
+        index: bool,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let trees = rules_from(rules)?;
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let walk_rules = WalkRules {
+            trees: &trees,
+            interface: Some((&interface, &scopes)),
+            groups: js_ts_facts::Groups {
+                parameters,
+                fields,
+                variants,
+            },
+        };
+        let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let inputs = NamingInputs {
+            root: &root,
+            project_name: &project_name,
+            rules: &ignore_rules,
+            naming: &naming.naming,
+            dot_suffix,
+        };
+        let (prepared, resolver, resolved) = py
+            .detach(|| {
+                let prepared = self.engine.js_ts_prepare(claims, &inputs, &walk_rules)?;
+                let resolver = js_ts_resolve::Resolver::load(&root, &project_name);
+                let resolved = self.engine.js_ts_fold_targets(&resolver, &prepared.files);
+                Ok((prepared, resolver, resolved))
+            })
+            .map_err(value_error)?;
+        let searched: Vec<String> = js_ts_fold::searched_names(&prepared.files)
+            .into_iter()
+            .collect();
+        let found: Vec<(String, String, usize, Vec<String>)> =
+            others.call1((searched,))?.extract()?;
+        let others = js_ts_bases::Others::new(
+            found
+                .into_iter()
+                .map(
+                    |(qualified_name, label, walk_index, names)| js_ts_bases::Other {
+                        qualified_name,
+                        label,
+                        walk_index,
+                        names,
+                    },
+                )
+                .collect(),
+        );
+        let held_labels: HashMap<String, String> = held
+            .iter()
+            .filter_map(|(qualified_name, .., label)| {
+                Some((qualified_name.clone(), label.clone()?))
+            })
+            .collect();
+        let held = held
+            .into_iter()
+            .map(|(qualified_name, natural, line, column, origin, label)| {
+                let label = label.as_deref().and_then(registry_label);
+                (
+                    Held {
+                        qualified_name,
+                        natural,
+                        line,
+                        column,
+                        origin,
+                    },
+                    label,
+                )
+            })
+            .collect();
+        let unreadable = prepared.unreadable;
+        let case = case_table.map(structure::CaseTable::new);
+        let elements = elements.unwrap_or_default();
+        let (index, files, text, rows) = py.detach(|| {
+            let fold_inputs = js_ts_fold::Inputs {
+                index,
+                root: &root,
+                targets: &resolved.targets,
+                held,
+                others: &others,
+                missing: &resolved.missing,
+                project_name: &project_name,
+                rules: &walk_rules,
+            };
+            let (index, files) = js_ts_fold::fold(prepared.index, prepared.files, &fold_inputs);
+            let text = fold_inputs
+                .index
+                .then(|| js_ts_index_lines::resolved_text(&index, &files, &resolver));
+            let rows = rows_paths.map(|paths| {
+                let inputs = js_ts_rows::RowInputs {
+                    root: &root,
+                    project_name: &project_name,
+                    elements: &elements,
+                    held: &held_labels,
+                    case: case.as_ref(),
+                };
+                js_ts_rows::rows(&index, &files, &inputs, &paths.into_iter().collect())
+            });
+            (index, files, text, rows)
+        });
+        js_ts_index_tuple(py, index, files, text, unreadable, rows, resolver.reads())
+    }
+
+    /// Module resolution on the engine (`engine::js_ts::resolve`), the
+    /// manifests and tsconfigs under `root` read now: each `(importer's path
+    /// from the root, specifier, require)` of `requests` answered, in order,
+    /// with `(module or external name, is a package, names no file, names a
+    /// folder holding only an index)`; then the project index hand-off's
+    /// `js_package` and `js_tsconfig` lines, sorted; then each file read,
+    /// `(path from the root, md5 of the bytes read or None)`. The
+    /// interpreter lock is released meanwhile.
+    fn js_ts_resolve(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        project_name: String,
+        requests: Vec<(String, String, bool)>,
+    ) -> JsTsResolution {
+        py.detach(|| {
+            let resolver = js_ts_resolve::Resolver::load(&root, &project_name);
+            let answers = self
+                .engine
+                .map_ordered(&requests, |(importer, specifier, require)| {
+                    let found = resolver.resolve(importer, specifier, *require);
+                    (
+                        found.target.module_qn,
+                        found.target.is_package,
+                        found.target.unresolved,
+                        found.missing,
+                    )
+                });
+            let mut lines = js_ts_index_lines::resolution_lines(&resolver);
+            lines.sort();
+            (answers, lines, resolver.reads())
+        })
+    }
+
+    /// Python's constants module resolution holds a copy of, each `(name in
+    /// codebase_rag/constants, its values)`, a set's sorted
+    /// (`engine::js_ts::resolve::names`).
+    #[classattr]
+    #[pyo3(name = "JS_TS_RESOLUTION_NAMES")]
+    fn js_ts_resolution_names() -> Vec<(&'static str, Vec<&'static str>)> {
+        js_ts_resolve::names()
+    }
+
+    /// The graph's names the JS/TS members and pending facts carry beyond
+    /// Go's, each as `(name in codebase_rag/constants, value)`
+    /// (`engine::js_ts::facts::NAMES`); the node kinds an annotation's
+    /// masking names that no JS/TS tree holds (`OTHER_LANGUAGES_KINDS`); and
+    /// how a quoted enum member's escapes read: the letters that name a
+    /// code point in hex, each letter's character, and what a line
+    /// continuation's backslash precedes.
+    #[classattr]
+    #[pyo3(name = "JS_TS_DEFINITION_FACT_NAMES")]
+    fn js_ts_definition_fact_names() -> JsTsFactNames {
+        (
+            js_ts_facts::NAMES.to_vec(),
+            js_ts_facts::OTHER_LANGUAGES_KINDS.to_vec(),
+            js_ts_facts::HEX_ESCAPE_PREFIXES.to_vec(),
+            js_ts_facts::CHAR_ESCAPES.to_vec(),
+            js_ts_facts::LINE_CONTINUATIONS.to_vec(),
         )
     }
 
@@ -1720,6 +2123,362 @@ fn go_link_tuple<'py>(py: Python<'py>, found: &link::Link) -> PyResult<Bound<'py
 /// The names other languages' definitions hold, as they cross from Python
 /// (see `go_index`).
 type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
+
+/// The graph's names the JS/TS rows carry beyond Go's, and each language's
+/// highlights query (see `JS_TS_DEFINITION_NAMES`).
+type JsTsDefinitionNames = (
+    Vec<(&'static str, &'static str)>,
+    Vec<(&'static str, String)>,
+);
+
+/// One JS/TS file the engine read, as it crosses to Python (see
+/// `js_ts_read`): its path, the md5 of the bytes read, its rows, the module
+/// extras' tables and each class's parents.
+type JsTsFileTuple<'py> = (
+    String,
+    String,
+    Vec<NodeRowTuple<'py>>,
+    JsTsExtrasTuple,
+    Vec<JsTsClassTuple>,
+    Option<JsTsImportsTuple>,
+);
+
+/// Where a node is written: start line, column, end line, column.
+type SiteTuple = (usize, usize, usize, usize);
+
+/// The module extras' tables (see `js_ts::extras::Extras`): the direct
+/// export, what an invoked one calls at load, the ESM default export, and
+/// the prototype links `(child, parent, site)`.
+type JsTsExtrasTuple = (
+    Option<String>,
+    Vec<(&'static str, String)>,
+    Option<String>,
+    Vec<(String, String, SiteTuple)>,
+);
+
+/// One class's parents (see `js_ts::parents::ClassParents`): its name and
+/// label, whether its `extends` append, and its `extends` and `implements`
+/// as `(written, site, what the module's imports bind it to)`.
+type JsTsClassTuple = (
+    String,
+    &'static str,
+    bool,
+    Vec<(String, SiteTuple, Option<String>)>,
+    Vec<(String, SiteTuple, Option<String>)>,
+);
+
+/// What `js_ts_resolve` answers: each request's target, the resolution's
+/// hand-off lines and each file it read.
+type JsTsResolution = (
+    Vec<(String, bool, bool, bool)>,
+    Vec<String>,
+    Vec<(String, Option<String>)>,
+);
+
+/// The JS/TS sections' names (see `JS_TS_INDEX_NAMES`).
+type JsTsIndexNames = (
+    &'static str,
+    Vec<(&'static str, &'static str)>,
+    Vec<(&'static str, &'static str)>,
+    Vec<(&'static str, &'static str)>,
+);
+
+/// A name another language holds under a JS/TS module's name, as it
+/// crosses from Python (see `js_ts_index`).
+type JsTsHeldName = (String, String, usize, usize, Option<String>, Option<String>);
+
+/// The fold registry's label Python spells `name`, if it is one.
+fn registry_label(name: &str) -> Option<merge::Label> {
+    [
+        merge::Label::Function,
+        merge::Label::Method,
+        merge::Label::Class,
+        merge::Label::Interface,
+        merge::Label::Type,
+        merge::Label::Enum,
+    ]
+    .into_iter()
+    .find(|label| label.name() == name)
+}
+
+/// One file the fold folded, as it crosses to Python (see `js_ts_index`).
+type JsTsFoldedTuple<'py> = (
+    String,
+    JsTsFileTuple<'py>,
+    Vec<(Vec<String>, Vec<String>)>,
+    Vec<(String, String, &'static str)>,
+    Vec<String>,
+    Option<Vec<usize>>,
+    bool,
+);
+
+/// What `JS_TS_DEFINITION_FACT_NAMES` holds (see there).
+type JsTsFactNames = (
+    Vec<(&'static str, &'static str)>,
+    Vec<&'static str>,
+    Vec<char>,
+    Vec<(&'static str, &'static str)>,
+    Vec<&'static str>,
+);
+
+/// One JS/TS file's rows as they cross to Python (see `js_ts_index`).
+type JsTsRowsTuple<'py> = (
+    String,
+    Vec<NodeRowTuple<'py>>,
+    Vec<NodeRowTuple<'py>>,
+    Vec<RelationshipTuple<'py>>,
+    Bound<'py, PyTuple>,
+);
+
+/// An IMPORTS entry as it crosses to Python (see `js_ts_index`).
+type JsTsImportTuple = (
+    String,
+    Option<((usize, usize, usize, usize), Option<String>, Option<String>)>,
+);
+
+fn js_ts_rows_tuple(py: Python<'_>, found: js_ts_rows::FileRows) -> PyResult<JsTsRowsTuple<'_>> {
+    let rows = |rows: &[NodeRow]| {
+        rows.iter()
+            .map(|row| node_row(py, row))
+            .collect::<PyResult<Vec<_>>>()
+    };
+    let pending = &found.pending;
+    let imports: Vec<JsTsImportTuple> = pending
+        .imports
+        .iter()
+        .map(|import| {
+            (
+                import.full_name.clone(),
+                import
+                    .site
+                    .as_ref()
+                    .map(|site| (site.site, site.alias.clone(), site.imported.clone())),
+            )
+        })
+        .collect();
+    let facts = (
+        found.language.as_str(),
+        found.module_qn.as_str(),
+        pending_facts(py, &pending.type_facts)?,
+        pending_types(&pending.parameter_types),
+        pending_types(&pending.field_types),
+        imports,
+    )
+        .into_pyobject(py)?;
+    Ok((
+        found.path.clone(),
+        rows(&found.nodes)?,
+        rows(&found.updates)?,
+        found
+            .relationships
+            .into_iter()
+            .map(|row| relationship_tuple(py, row))
+            .collect::<PyResult<Vec<_>>>()?,
+        facts,
+    ))
+}
+
+/// The fold's index as it crosses to Python (see `js_ts_index`).
+fn js_ts_index_tuple<'py>(
+    py: Python<'py>,
+    index: merge::ProjectIndex,
+    files: Vec<js_ts_fold::Folded>,
+    text: Option<String>,
+    unreadable: Vec<String>,
+    rows: Option<Vec<js_ts_rows::FileRows>>,
+    reads: Vec<(String, Option<String>)>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let rows = rows
+        .map(|rows| {
+            rows.into_iter()
+                .map(|found| js_ts_rows_tuple(py, found))
+                .collect::<PyResult<Vec<_>>>()
+        })
+        .transpose()?;
+    let modules: Vec<(String, String, String)> = index
+        .modules
+        .iter()
+        .map(|(qn, module)| (qn.clone(), module.path.clone(), module.language.clone()))
+        .collect();
+    let registry = &index.registry;
+    let definitions: Vec<(
+        String,
+        String,
+        &'static str,
+        String,
+        usize,
+        usize,
+        Option<&'static str>,
+    )> = registry
+        .registered()
+        .iter()
+        .map(|found| {
+            // None for a name another language holds, whose entry it is.
+            let entry = registry
+                .entry(&found.qualified_name)
+                .filter(|_| !registry.is_held(&found.qualified_name))
+                .map(merge::Label::name);
+            (
+                found.qualified_name.clone(),
+                found.natural.clone(),
+                found.label.name(),
+                found.name.clone(),
+                found.line,
+                found.column,
+                entry,
+            )
+        })
+        .collect();
+    let simple_names: Vec<(String, Vec<String>)> = registry
+        .simple_names()
+        .iter()
+        .map(|(name, found)| {
+            let own = found
+                .iter()
+                .filter(|qn| !registry.is_held(qn))
+                .cloned()
+                .collect();
+            (name.clone(), own)
+        })
+        .filter(|(_, found): &(String, Vec<String>)| !found.is_empty())
+        .collect();
+    // Without the index the parents are the class pass's, half named: none.
+    let parents: Vec<(String, Vec<String>)> = if text.is_some() {
+        index
+            .parents
+            .iter()
+            .map(|(qn, found)| (qn.clone(), found.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let folded = files
+        .into_iter()
+        .map(|file| {
+            let extracted = file.extracted;
+            let read = JsTsFile {
+                path: file.path,
+                digest: file.digest,
+                rows: extracted.rows,
+                extras: extracted.extras,
+                classes: extracted.classes,
+                imports: Vec::new(),
+            };
+            let exports = file
+                .exports
+                .into_iter()
+                .map(|(name, export)| (name, export.target, export.kind.name()))
+                .collect();
+            Ok((
+                file.module_qn,
+                js_ts_file_tuple(py, read, Some(file.imports))?,
+                file.parents,
+                exports,
+                file.symbols,
+                extracted.folded,
+                file.reread,
+            ))
+        })
+        .collect::<PyResult<Vec<JsTsFoldedTuple<'py>>>>()?;
+    (
+        modules,
+        folded,
+        definitions,
+        simple_names,
+        parents,
+        text,
+        unreadable,
+        rows,
+        reads,
+    )
+        .into_pyobject(py)
+}
+
+/// A module's import tables as they cross to Python (see
+/// `js_ts::imports::Imports`): the map, each binding's site `(local,
+/// site, alias, imported)`, the bare and package imports, the side-effect
+/// imports `(target, site)`, the unresolved specifiers and the edges the
+/// missing patterns defer.
+type JsTsImportsTuple = (
+    Vec<(String, String)>,
+    Vec<(String, SiteTuple, Option<String>, Option<String>)>,
+    Vec<String>,
+    Vec<String>,
+    Vec<(String, SiteTuple)>,
+    Vec<String>,
+    Vec<String>,
+);
+
+fn js_ts_imports_tuple(imports: js_ts_imports::Imports) -> JsTsImportsTuple {
+    (
+        imports.mapping,
+        imports
+            .sites
+            .into_iter()
+            .map(|(local, site)| (local, site.site, site.alias, site.imported))
+            .collect(),
+        imports.bare,
+        imports.package,
+        imports.side_effects,
+        imports.unresolved,
+        imports.missing,
+    )
+}
+
+/// A JS/TS file the engine read, as it crosses to Python.
+fn js_ts_file_tuple(
+    py: Python<'_>,
+    file: JsTsFile,
+    imports: Option<js_ts_imports::Imports>,
+) -> PyResult<JsTsFileTuple<'_>> {
+    let rows = file
+        .rows
+        .iter()
+        .map(|row| node_row(py, row))
+        .collect::<PyResult<Vec<_>>>()?;
+    let extras = file.extras;
+    let links = extras
+        .prototype_links
+        .into_iter()
+        .map(|link| (link.child, link.parent, link.site))
+        .collect();
+    let references = |parents: Vec<js_ts_parents::ParentRef>| {
+        parents
+            .into_iter()
+            .map(|parent| (parent.written, parent.site, parent.imported))
+            .collect()
+    };
+    let classes = file
+        .classes
+        .into_iter()
+        .map(|class| {
+            (
+                class.qualified_name,
+                class.label,
+                class.append,
+                references(class.extends),
+                references(class.implements),
+            )
+        })
+        .collect();
+    Ok((
+        file.path,
+        file.digest,
+        rows,
+        (
+            extras.direct_export,
+            extras.load_calls,
+            extras.default_export,
+            links,
+        ),
+        classes,
+        imports.map(js_ts_imports_tuple),
+    ))
+}
+
+/// One node row as it crosses to Python: its label, its qualified name and
+/// its properties.
+type NodeRowTuple<'py> = (&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>);
 
 /// Go's part of a project index as it crosses to Python (see `go_index`).
 fn go_index_tuple<'py>(

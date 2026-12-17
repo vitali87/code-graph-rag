@@ -22,6 +22,7 @@ from ..types_defs import (
     FunctionLocations,
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
+    JsTsModuleTables,
     PendingTypeFact,
     PropertyDict,
     RustTraitImpl,
@@ -92,6 +93,20 @@ def _signature_docstring(node: ASTNode, language: cs.SupportedLanguage) -> str |
         ),
         None,
     )
+
+
+def _ts_folded_overloads(
+    root_node: ASTNode,
+    language: cs.SupportedLanguage,
+    queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+    combined_captures: dict[str, list] | None,
+) -> frozenset[int]:
+    # The signatures are function captures, so the passes that register them
+    # read the same nodes this folds.
+    if combined_captures is None:
+        found = get_function_captures(root_node, language, queries)
+        combined_captures = found.captures if found else {}
+    return folded_overload_signatures(combined_captures.get(cs.CAPTURE_FUNCTION, ()))
 
 
 class DefinitionProcessor(
@@ -1089,14 +1104,40 @@ class DefinitionProcessor(
             case cs.SupportedLanguage.PYTHON:
                 self.folded_overloads[module_qn] = folded_overload_stubs(root_node)
             case cs.SupportedLanguage.TS | cs.SupportedLanguage.TSX:
-                # The signatures are function captures, so the passes that
-                # register them read the same nodes this folds.
-                if combined_captures is None:
-                    found = get_function_captures(root_node, language, queries)
-                    combined_captures = found.captures if found else {}
-                self.folded_overloads[module_qn] = folded_overload_signatures(
-                    combined_captures.get(cs.CAPTURE_FUNCTION, ())
+                self.folded_overloads[module_qn] = _ts_folded_overloads(
+                    root_node, language, queries, combined_captures
                 )
+
+    def recover_js_ts_tables(
+        self,
+        root_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        tables: JsTsModuleTables,
+    ) -> None:
+        """Fill what `tables` lacks of a JS/TS module pass 2 records as it
+        parses the module: its default and CommonJS exports and its folded
+        overloads, read off its tree without registering or writing
+        anything, for a reader beside the run that needs them of a module
+        the run did not parse (an incremental run's hand-off)."""
+        if module_qn not in tables.default_exports and (
+            target := self.esm_default_export_target(root_node, module_qn)
+        ):
+            tables.default_exports[module_qn] = target
+        if module_qn not in tables.commonjs_exports and (
+            target := self.commonjs_direct_export_target(
+                root_node, module_qn, language, queries
+            )
+        ):
+            tables.commonjs_exports[module_qn] = target
+        if module_qn not in tables.overloads and language in (
+            cs.SupportedLanguage.TS,
+            cs.SupportedLanguage.TSX,
+        ):
+            tables.overloads[module_qn] = _ts_folded_overloads(
+                root_node, language, queries, None
+            )
 
     def _file_combined_captures(
         self,

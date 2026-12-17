@@ -271,6 +271,9 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
     "tsconfig.base.json",
     "jsconfig.json",
 )
+# How many folders below the repository root the search for those files goes
+# (a monorepo's `frontend/` or `packages/web/`).
+TSCONFIG_SEARCH_DEPTH = 2
 # When searching subdirectories for tsconfig files (monorepo `frontend/`,
 # `packages/*`), skip dependency/build/VCS trees: their tsconfigs carry
 # unrelated aliases and node_modules holds thousands of them.

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.import_processor import ImportProcessor
 from evals.cgr_graph import _StatefulIngestor
 
 _CALLS = cs.RelationshipType.CALLS.value
@@ -121,3 +124,75 @@ def test_without_base_url_bare_specifiers_stay_external(tmp_path: Path) -> None:
     assert not any(
         target.startswith("tsb.") for _, _, target in imports if "lib" in target
     )
+
+
+def _resolved(root: Path, files: dict[str, str], importer: str, specifier: str) -> str:
+    """The module `specifier` names from the file `importer`, by the rules
+    an import processor reads of `files`."""
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    processor = ImportProcessor(
+        repo_path=root, project_name="tsb", ingestor=None, function_registry=None
+    )
+    module_qn = "tsb." + importer.rsplit(".", 1)[0].replace("/", ".")
+    processor.module_qn_to_file_path[module_qn] = root / importer
+    return processor._resolve_js_import_target(specifier, module_qn).module_qn
+
+
+def test_a_config_governs_the_files_in_its_folder_not_a_dotted_sibling(
+    tmp_path: Path,
+) -> None:
+    # `packages/app.test.ts` is `tsb.packages.app.test`, whose name reads as
+    # though it sat in `packages/app/`; read by its name, the file took that
+    # folder's `baseUrl`, which tsc never gives it.
+    files = {
+        "packages/app/tsconfig.json": '{"compilerOptions": {"baseUrl": "src"}}',
+        "packages/app/src/util.ts": _FORMAT,
+        "packages/app.test.ts": 'import { formatPrice } from "util";\n',
+        "packages/app/main.ts": 'import { formatPrice } from "util";\n',
+    }
+
+    assert _resolved(tmp_path, files, "packages/app.test.ts", "util") == "util"
+    assert (
+        _resolved(tmp_path, files, "packages/app/main.ts", "util")
+        == "tsb.packages.app.src.util"
+    )
+
+
+def test_two_folders_one_dotted_name_each_govern_their_own_files(
+    tmp_path: Path,
+) -> None:
+    # `a.b/` and `a/b/` are `a.b` both, so the first config found governed
+    # the other's files too.
+    files = {
+        "a.b/tsconfig.json": '{"compilerOptions": {"baseUrl": "lib"}}',
+        "a.b/lib/util.ts": _FORMAT,
+        "a/b/tsconfig.json": '{"compilerOptions": {"baseUrl": "src"}}',
+        "a/b/src/util.ts": _FORMAT,
+        "a/b/main.ts": 'import { formatPrice } from "util";\n',
+    }
+
+    assert _resolved(tmp_path, files, "a/b/main.ts", "util") == "tsb.a.b.src.util"
+
+
+@pytest.mark.parametrize("declared", ["1", "true", '["src"]', '{"x": "src"}'])
+def test_a_base_url_that_is_not_a_string_is_unset(
+    tmp_path: Path, declared: str
+) -> None:
+    # tsc refuses such a `baseUrl` and goes on without it, so the one the
+    # config extends applies; `str()` of it named a folder nobody wrote.
+    files = {
+        "tsconfig.base.json": '{"compilerOptions": {"baseUrl": "src"}}',
+        "tsconfig.json": (
+            '{"extends": "./tsconfig.base.json", "compilerOptions": '
+            f'{{"baseUrl": {declared}, "paths": {{"@/*": ["lib/*"]}}}}}}'
+        ),
+        "src/util.ts": _FORMAT,
+        "lib/format.ts": _FORMAT,
+        "main.ts": 'import { formatPrice } from "util";\n',
+    }
+
+    assert _resolved(tmp_path, files, "main.ts", "util") == "tsb.src.util"
+    assert _resolved(tmp_path, files, "main.ts", "@/format") == "tsb.lib.format"
