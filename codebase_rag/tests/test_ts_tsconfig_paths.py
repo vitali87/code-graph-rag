@@ -246,10 +246,11 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
     for name in ("a", "b"):
         (tmp_path / name).symlink_to(".", target_is_directory=True)
     # Each config the search finds is read for its own rules, its `baseUrl`
-    # and its `customConditions`, which it declares itself, and its chain,
-    # the two files on disk, is read once more for the keys a sync watches.
+    # and its `customConditions`, which it declares itself, and its chain is
+    # read once more for the keys a sync watches: the config and the base
+    # under each of its two spellings, which end there, being on the way down.
     found = len(_find_tsconfig_files(tmp_path))
-    limit = 5 * found
+    limit = 6 * found
     reads: list[Path] = []
     load = ip._load_jsonc
 
@@ -311,3 +312,31 @@ def test_a_config_reached_from_two_folders_names_a_base_in_each(
         "y/common.json",
         "templates/base.json",
     } <= index.extended_keys
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_a_base_reached_under_two_spellings_resolves_its_extends_from_each(
+    tmp_path: Path,
+) -> None:
+    # `x/link` links to `a`, so `./x/link/base.json` and `./a/base.json` are
+    # one file, whose `../common.json` TypeScript resolves against each
+    # spelling: `x/common.json`, absent, and `common.json`. Read once for the
+    # file it resolves to, the second was skipped and its options lost
+    # (#3983 review).
+    _write_configs(
+        tmp_path,
+        {
+            "tsconfig.json": {"extends": ["./a/base.json", "./x/link/base.json"]},
+            "a/base.json": {"extends": "../common.json"},
+            "common.json": {
+                "compilerOptions": {"baseUrl": "src", "customConditions": ["root"]}
+            },
+        },
+    )
+    _link(tmp_path, {"x/link": "../a"})
+
+    index = ip._load_tsconfig_index(tmp_path)
+
+    assert dict(index.base_urls)[""] == "src/"
+    assert dict(index.custom_conditions)[""] == {"root"}
+    assert {"common.json", "x/common.json"} <= index.extended_keys

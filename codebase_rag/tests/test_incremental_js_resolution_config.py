@@ -449,3 +449,58 @@ def test_a_config_reingest_reads_no_importer_that_is_now_a_link_out_of_the_repo(
 
     assert "src/app.ts" not in {*report.reparsed, *report.affected}
     assert "src/one/shared.ts" in report.affected
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
+def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each config names the next through both `a` and `b`, which link to
+    # `.`: no file repeats on the way down, yet the spellings double at each
+    # level. The walk stops at its budget, keeps what it read, and, the rest
+    # of the chain unknown, takes any JSON file for a config (#3983 review).
+    budget = 100
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", budget)
+    depth = 12
+    root = temp_repo / "proj"
+    configs: dict[str, str] = {
+        f"c{level}.json": _json(
+            {"extends": [f"./a/c{level + 1}.json", f"./b/c{level + 1}.json"]}
+        )
+        for level in range(depth)
+    }
+    configs["c0.json"] = _json(
+        {
+            "compilerOptions": {"baseUrl": "src"},
+            "extends": ["./a/c1.json", "./b/c1.json"],
+        }
+    )
+    _materialise(
+        root,
+        {
+            **configs,
+            f"c{depth}.json": _json({}),
+            "tsconfig.json": _json({"extends": "./c0.json"}),
+        },
+    )
+    _link(root, {"a": ".", "b": "."})
+    found = len(ip._find_tsconfig_files(root))
+    reads: list[Path] = []
+    load = ip._load_jsonc
+
+    def counted(path: Path) -> dict | None:
+        reads.append(path)
+        return load(path)
+
+    monkeypatch.setattr(ip, "_load_jsonc", counted)
+
+    index = ip._load_tsconfig_index(root)
+
+    # Each found config's own rules, and three walks of it: `baseUrl`,
+    # `customConditions` and the keys a sync watches.
+    assert len(reads) <= found * (1 + 3 * budget)
+    assert index.extends_cut
+    assert dict(index.base_urls)[""] == "src/"
+    import_processor = _updater(_StatefulIngestor(), root).factory.import_processor
+    assert import_processor.reads_js_resolution_config(f"c{depth}.json")
+    assert not import_processor.reads_js_resolution_config("src/app.ts")

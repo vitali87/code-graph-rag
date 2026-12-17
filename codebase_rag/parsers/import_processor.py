@@ -5,6 +5,7 @@ import threading
 import tomllib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from enum import Enum, auto
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -784,7 +785,62 @@ def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     return found
 
 
-def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
+@dataclass
+class _ConfigReader:
+    """One read of the rules the tsconfig and jsconfig files set, and whether
+    an `extends` walk ran out of budget."""
+
+    repo_path: Path
+    cut: bool = False
+
+    def load(self, path: Path) -> dict | None:
+        return _load_jsonc(path)
+
+    def chain(self, cfg: Path) -> Iterator[tuple[Path, dict]]:
+        # `cfg` and every config its `extends` chain reaches, with what each
+        # holds, in the order TypeScript lets them set an option: `cfg`, then
+        # its bases depth first, the last-listed first. TypeScript resolves a
+        # relative `extends` against the path as written, so each written
+        # path is a place of its own, read once per walk, whatever file it
+        # resolves to. A base that resolves to a file already on the way down
+        # to it ends its branch: with `a` and `b` linking to `.`, one base is
+        # otherwise spelt ever longer (`a/base.json`, `a/a/base.json`) until
+        # the system refuses to follow more links. Links can still multiply
+        # the spellings with no cycle, doubling the walk at each level, so it
+        # stops at a budget and says so (#3983 review). The path is yielded as
+        # written, since prefixes are derived from it.
+        visited: set[Path] = set()
+        pending: list[tuple[Path, frozenset[str]]] = [(cfg, frozenset())]
+        while pending:
+            current, above = pending.pop()
+            identity = os.path.realpath(current)
+            if current in visited or identity in above:
+                continue
+            if len(visited) >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
+                self.cut = True
+                _warn_extends_cut(cfg)
+                return
+            visited.add(current)
+            if data := self.load(current):
+                yield current, data
+                below = above | {identity}
+                pending.extend(
+                    (base, below)
+                    for base in reversed(
+                        _tsconfig_extends(data, current, self.repo_path)
+                    )
+                )
+
+
+@lru_cache(maxsize=256)
+def _warn_extends_cut(cfg: Path) -> None:
+    # Once per config: its rules are read for every run and re-ingest.
+    logger.warning(
+        ls.TSCONFIG_EXTENDS_CUT, path=cfg, budget=cs.TSCONFIG_EXTENDS_VISIT_BUDGET
+    )
+
+
+def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
     # Every file an `extends` chain of a found config may name, repo-relative,
     # there or not: a base under any name or at any depth decides `baseUrl`
     # and `customConditions` for the configs extending it, and no search by
@@ -793,6 +849,7 @@ def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
     # TypeScript would pick is a change to the rules too. Each config's chain
     # is walked on its own, as its rules are read: one file linked into two
     # folders extends a different base from each.
+    repo_path = reader.repo_path
     real_root = Path(os.path.realpath(repo_path))
     keys: set[str] = set()
     for found in _find_tsconfig_files(repo_path):
@@ -803,7 +860,7 @@ def _tsconfig_extended_keys(repo_path: Path) -> frozenset[str]:
             for key in _tsconfig_keys(found, repo_path, real_root)
             if not _is_js_resolution_config(key)
         )
-        for cfg, data in _tsconfig_chain(found, repo_path):
+        for cfg, data in reader.chain(found):
             for written in _tsconfig_extends_entries(data, cfg):
                 for candidate in (written, _with_tsconfig_extension(written)):
                     keys.update(_tsconfig_keys(candidate, repo_path, real_root))
@@ -824,40 +881,16 @@ def _tsconfig_keys(path: Path, repo_path: Path, real_root: Path) -> set[str]:
     }
 
 
-def _tsconfig_chain(cfg: Path, repo_path: Path) -> Iterator[tuple[Path, dict]]:
-    # `cfg` and every config its `extends` chain reaches, with what each
-    # holds, in the order TypeScript lets them set an option: `cfg`, then its
-    # bases depth first, the last-listed first. Each is read once for each
-    # place it is reached at: the file its path resolves to, in the folder
-    # its own relative `extends` resolve from, resolved too. Folder links can
-    # spell one base ever longer (`a/base.json`, `a/b/base.json` with `a` and
-    # `b` linking to `.`), and following each spelling doubled the walk at
-    # every level until the system refused to follow more links; one file
-    # linked into two folders names a base in each (#3983 review). The path
-    # is yielded as written, since prefixes are derived from it.
-    seen: set[tuple[str, str]] = set()
-    pending = [cfg]
-    while pending:
-        current = pending.pop()
-        place = (os.path.realpath(current), os.path.realpath(current.parent))
-        if place in seen:
-            continue
-        seen.add(place)
-        if data := _load_jsonc(current):
-            yield current, data
-            pending.extend(reversed(_tsconfig_extends(data, current, repo_path)))
-
-
-def _tsconfig_base_url(cfg: Path, repo_path: Path) -> str | None:
+def _tsconfig_base_url(cfg: Path, reader: _ConfigReader) -> str | None:
     # The repo-relative prefix `cfg`'s effective `baseUrl` names: its own, or
     # one inherited through `extends`, which TypeScript resolves against the
     # config that declares it (an app extending the root `tsconfig.base.json`).
-    for config, data in _tsconfig_chain(cfg, repo_path):
+    for config, data in reader.chain(cfg):
         options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
         if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
-            return _tsconfig_dir_prefix(config, repo_path) + _tsconfig_base_prefix(
-                options
-            )
+            return _tsconfig_dir_prefix(
+                config, reader.repo_path
+            ) + _tsconfig_base_prefix(options)
     return None
 
 
@@ -884,11 +917,13 @@ def _dotted_dir(directory: str) -> str:
     return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 
 
-def _tsconfig_custom_conditions(cfg: Path, repo_path: Path) -> frozenset[str] | None:
+def _tsconfig_custom_conditions(
+    cfg: Path, reader: _ConfigReader
+) -> frozenset[str] | None:
     # `cfg`'s effective `customConditions`: its own list, or one inherited
     # through `extends`. An array option is replaced, not merged, by the
     # config that sets it. None when no config in the chain declares one.
-    for _config, data in _tsconfig_chain(cfg, repo_path):
+    for _config, data in reader.chain(cfg):
         options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
         if isinstance(options, dict) and isinstance(
             declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
@@ -914,7 +949,7 @@ def _ts_custom_conditions(
     return tuple(sorted(governing, key=lambda item: -len(item[0])))
 
 
-def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
+def _load_tsconfig_rules(reader: _ConfigReader) -> tuple[TsconfigRules, ...]:
     # Every config `_find_tsconfig_files` finds, in its order, with what
     # resolution reads of it: the `paths` aliases of each, and the `baseUrl`
     # and `customConditions` of the first in each directory, the file that
@@ -922,6 +957,7 @@ def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
     # governing tables from these, and the project index hand-off writes
     # them as they are, so it names the rules resolution used
     # (docs/reports/PHASE4_JSTS.md, section 7).
+    repo_path = reader.repo_path
     base_url_dirs: set[str] = set()
     condition_dirs: set[str] = set()
     rules: list[TsconfigRules] = []
@@ -931,7 +967,7 @@ def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
         rules.append(
             _tsconfig_rules(
                 cfg,
-                repo_path,
+                reader,
                 governs_base_url=dotted not in base_url_dirs,
                 governs_conditions=directory not in condition_dirs,
             )
@@ -942,18 +978,18 @@ def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
 
 
 def _tsconfig_rules(
-    cfg: Path, repo_path: Path, governs_base_url: bool, governs_conditions: bool
+    cfg: Path, reader: _ConfigReader, governs_base_url: bool, governs_conditions: bool
 ) -> TsconfigRules:
     # A file that governs no directory has its `extends` chain left unread,
     # as the separate loaders left it: only its own aliases count.
-    directory = _tsconfig_dir_prefix(cfg, repo_path)
-    data = _load_jsonc(cfg)
-    base_url = _tsconfig_base_url(cfg, repo_path) if governs_base_url else None
+    directory = _tsconfig_dir_prefix(cfg, reader.repo_path)
+    data = reader.load(cfg)
+    base_url = _tsconfig_base_url(cfg, reader) if governs_base_url else None
     conditions = (
-        _tsconfig_custom_conditions(cfg, repo_path) if governs_conditions else None
+        _tsconfig_custom_conditions(cfg, reader) if governs_conditions else None
     )
     return TsconfigRules(
-        path=cfg.relative_to(repo_path).as_posix(),
+        path=cfg.relative_to(reader.repo_path).as_posix(),
         directory=directory,
         aliases=tuple(_parse_tsconfig_aliases(data, directory)) if data else (),
         governs_base_url=governs_base_url,
@@ -990,16 +1026,22 @@ class _TsconfigIndex(NamedTuple):
     # The files `extends` chains name, and where each config read resolves
     # to (`_tsconfig_extended_keys`).
     extended_keys: frozenset[str]
+    # Whether an `extends` walk stopped at its budget, so the files the rest
+    # of its chain names are unknown.
+    extends_cut: bool
 
 
 def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
-    configs = _load_tsconfig_rules(repo_path)
+    reader = _ConfigReader(repo_path)
+    configs = _load_tsconfig_rules(reader)
+    extended_keys = _tsconfig_extended_keys(reader)
     return _TsconfigIndex(
         configs,
         [alias for rules in configs for alias in rules.aliases],
         _ts_base_urls(configs),
         _ts_custom_conditions(configs),
-        _tsconfig_extended_keys(repo_path),
+        extended_keys,
+        reader.cut,
     )
 
 
@@ -7911,7 +7953,16 @@ class ImportProcessor:
         """Whether the rules a JS/TS import resolves by are read from the file
         at the repo-relative `key`, so that adding, deleting or editing it can
         move an import out of a file that did not change."""
-        return _is_js_resolution_config(key) or key in self.tsconfig_rules.extended_keys
+        rules = self.tsconfig_rules
+        return (
+            _is_js_resolution_config(key)
+            or key in rules.extended_keys
+            # A walk cut at its budget names only part of its chain: any JSON
+            # file may be one of the rest, and a refresh too many is safe.
+            or (
+                rules.extends_cut and PurePosixPath(key).suffix == cs.TSCONFIG_EXTENSION
+            )
+        )
 
     def reset_js_resolution_rules(self) -> None:
         # A file `reads_js_resolution_config` names changed since the rules

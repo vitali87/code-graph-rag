@@ -1768,6 +1768,11 @@ TSCONFIG_UNPARSEABLE = (
     "Could not read {path} as JSONC; its `paths` and `baseUrl` are ignored, "
     "so its alias imports resolve as packages"
 )
+TSCONFIG_EXTENDS_CUT = (
+    "The `extends` chain of {path} reaches more than {budget} configs through "
+    "links; the rest are not read, and every JSON file counts as one of the "
+    "configs a change to which reads the rules again"
+)
 
 # Sync lock (issue #2441)
 SYNC_LOCK_WAITING = "Waiting for the running sync of {repo} ({holder}) to finish"
