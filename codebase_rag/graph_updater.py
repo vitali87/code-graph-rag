@@ -1,6 +1,7 @@
 """Orchestrate parsing a repository into graph nodes and edges and ingest them."""
 
 import errno
+import functools
 import hashlib
 import itertools
 import json
@@ -15,6 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import (
     Callable,
     Collection,
+    Container,
     Generator,
     Iterable,
     Mapping,
@@ -25,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import NamedTuple, Self, cast
+from typing import Concatenate, NamedTuple, Self, cast
 
 from loguru import logger
 from rich.progress import Progress, SpinnerColumn, TaskID, TextColumn
@@ -48,6 +50,7 @@ from .dispatch_dependents import (
     dispatch_target_prefixes,
     scan_python_classes,
 )
+from .flow_reads import FlowReads
 from .function_registry import FunctionRegistryTrie
 from .gloss_anchor import ParsedSource, parse_source
 from .gloss_repair import repair_mentions, repair_unanchored
@@ -78,10 +81,11 @@ from .parsers.callable_flow_scope import (
     FileFlowFunctions,
     FlowCallees,
     FlowNames,
+    FlowSettler,
     defined_names,
     flow_caller_paths,
+    go_file_flow,
     handed_names,
-    settled_flow_names,
 )
 from .parsers.constant_nodes import PendingConstantType
 from .parsers.contract_linking import link_contracts
@@ -198,6 +202,7 @@ from .types_defs import (
     JsonValue,
     JsProjectIndex,
     LanguageQueries,
+    ModuleFilePaths,
     NodeType,
     PendingExpansionCall,
     PendingMacroCall,
@@ -1936,6 +1941,61 @@ def _prefix_test(module_qn_prefixes: Collection[str]) -> Callable[[str], bool]:
     return lambda qn: qn in exact or qn.startswith(dotted)
 
 
+def _absent_character(texts: Iterable[str]) -> str:
+    """A character none of `texts` holds, to join them by and split them
+    again: a control character first, else one from the private use area."""
+    used = {character for text in texts for character in text}
+    return next(
+        character
+        for code in itertools.chain(range(0x1F, 0, -1), itertools.count(0xE000))
+        if (character := chr(code)) not in used
+    )
+
+
+class _ForeignQns:
+    """The qns a re-parsed file's sweep leaves to others: each a span of a
+    module it does not touch records, read off the span map's index when
+    asked, and those a frontend registered for another file."""
+
+    __slots__ = ("_locations", "_touched", "_frontend")
+
+    def __init__(
+        self,
+        locations: FunctionLocations,
+        touched: Collection[str],
+        frontend: Collection[str],
+    ) -> None:
+        self._locations = locations
+        self._touched = touched
+        self._frontend = frontend
+
+    def __contains__(self, qualified_name: object) -> bool:
+        return qualified_name in self._frontend or (
+            isinstance(qualified_name, str)
+            and self._locations.recorded_outside(qualified_name, self._touched)
+        )
+
+
+def _scanned_span_ownership(
+    locations: Mapping[FunctionSpanKey, FunctionLocation], touched: Collection[str]
+) -> tuple[set[str], set[str]]:
+    """The qns the spans of `touched` modules record, and those the others'
+    do, read from every span: a map with no index of its own."""
+    owned: set[str] = set()
+    foreign: set[str] = set()
+    for (module, _line, _col), location in locations.items():
+        (owned if module in touched else foreign).add(location.qualified_name)
+    return owned, foreign
+
+
+def _module_qns_at(module_map: Mapping[str, Path], path: Path) -> set[str]:
+    """The module qns `module_map` holds at `path`: off its index where it
+    keeps one (`ModuleFilePaths`), else read from every entry."""
+    if isinstance(module_map, ModuleFilePaths):
+        return module_map.qns_at(path)
+    return {qn for qn, held in module_map.items() if held == path}
+
+
 def _with_unwalked_go_files(
     walked: list[tuple[Path, str]], reparse: Mapping[str, Path]
 ) -> list[tuple[Path, str]]:
@@ -2060,6 +2120,21 @@ def _package_modules(module_files: Mapping[str, Path]) -> frozenset[str]:
     return frozenset(
         qn for qn, path in module_files.items() if path.name in cs.PY_PACKAGE_INIT_FILES
     )
+
+
+def _holds_flow_reads[**P, R](
+    method: Callable[Concatenate["GraphUpdater", P], R],
+) -> Callable[Concatenate["GraphUpdater", P], R]:
+    """Plan the decorated closure with one `FlowReads` held: the graph is
+    not written while the closure plans, so its tables are read once, not
+    once a round. A plan inside another keeps the outer one's reads."""
+
+    @functools.wraps(method)
+    def held(self: "GraphUpdater", /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._flow_reads_held():
+            return method(self, *args, **kwargs)
+
+    return held
 
 
 class GraphUpdater:
@@ -2238,6 +2313,9 @@ class GraphUpdater:
         # The bytes a scoped re-ingest judged a file's interface on, which its
         # re-parse then reads instead of the disk (issue #2531).
         self._reingest_pinned_sources: dict[str, bytes] = {}
+        # The callable-flow closure's graph reads while it plans
+        # (`_holds_flow_reads`).
+        self._flow_reads: FlowReads | None = None
         # The trace-derived CALLS edges `run()` read before deleting the
         # re-parsed subtrees, re-applied once Pass 3 has rebuilt the static
         # edges (issue #2429), and the files the run deleted, whose edges must
@@ -6602,9 +6680,27 @@ class GraphUpdater:
         re-parse: `_delete_module_entities` also runs after the parse, for
         the late deletion pass, and a name-keyed guard cannot tell the two
         call sites apart (issue #1584).
+
+        The subtrees go a batch at a time (`CYPHER_DELETE_MODULES`), and the
+        resource flows they hold are all read first: a flow two subtrees
+        share is held once, as the reads between the deletes held it.
         """
-        for key in keys:
-            self._delete_module_entities(key)
+        if not isinstance(self.ingestor, QueryProtocol):
+            return
+        paths = list(dict.fromkeys(keys))
+        scope: PropertyDict = {
+            cs.KEY_PROJECT_NAME: self.project_name,
+            cs.KEY_PROJECT_PREFIX: self.project_name + ".",
+            cs.KEY_NESTED_PROJECTS: self._nested_project_names(),
+        }
+        if self.capture.rel_enabled(cs.RelationshipType.FLOWS_TO):
+            for path in paths:
+                self._remember_prior_flows(self.ingestor, {cs.KEY_PATH: path, **scope})
+        for batch in itertools.batched(paths, cs.DELETE_MODULES_BATCH):
+            self.ingestor.execute_write(
+                cs.CYPHER_DELETE_MODULES,
+                {cs.CYPHER_PARAM_PATHS: list(batch), **scope},
+            )
 
     def _forget_flux_stem_qns(self, flux_stems: set[str]) -> None:
         """Drop the module-qn claims of every file on a stem in flux.
@@ -7843,8 +7939,8 @@ class GraphUpdater:
         #1568). A property SET rather than a second node write: a node write
         carrying two keys reads as the whole node to every store that does
         not merge. Flushed first so the Module nodes of a first build exist
-        to match; the modules with nothing recorded (most) are cleared in
-        one statement, the rest set one by one. A store that takes no query
+        to match; the modules with nothing recorded are cleared in one
+        statement, and the rest set in another. A store that takes no query
         but can update a node it holds (the protobuf index) has the list set
         in place, or the exported field stays empty (#3206); any other store
         is left as it was, which reads as "nothing waited"."""
@@ -7877,10 +7973,19 @@ class GraphUpdater:
                 self.ingestor.execute_write(
                     cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES, {cs.KEY_QNS: cleared}
                 )
-            for module_qn, names in pending:
+            if pending:
+                separator = _absent_character(
+                    name for _qn, names in pending for name in names
+                )
                 self.ingestor.execute_write(
                     cs.CYPHER_SET_UNRESOLVED_REFERENCES,
-                    {cs.KEY_QN: module_qn, cs.CYPHER_PARAM_NAMES: names},
+                    {
+                        cs.KEY_QNS: [qn for qn, _names in pending],
+                        cs.CYPHER_PARAM_NAMES: [
+                            separator.join(names) for _qn, names in pending
+                        ],
+                        cs.CYPHER_PARAM_SEPARATOR: separator,
+                    },
                 )
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="unresolved references write")
@@ -8671,7 +8776,7 @@ class GraphUpdater:
         # a registry that had lost them, and the next sync saw nothing to
         # redo (issue #2463). Such a file owns no module state to sweep.
         module_map = self.factory.definition_processor.module_qn_to_file_path
-        recorded_qns = {qn for qn, path in module_map.items() if path == file_path}
+        recorded_qns = _module_qns_at(module_map, file_path)
         if (
             pending := self._pending_flux_sweep.pop(relative_path.as_posix(), None)
         ) is not None and pending[1] == file_path:
@@ -8790,7 +8895,7 @@ class GraphUpdater:
         module_qn_prefixes: set[str],
         relative_path: Path,
         frontend_current: bool,
-    ) -> tuple[set[str], set[str]]:
+    ) -> tuple[set[str], Container[str]]:
         """The qns this file's span records own, and those another file owns."""
         # Ownership guard for the prefix sweep: another file's inline-mod
         # chain can share this file's qn prefix (the #1017 shape), and a
@@ -8810,7 +8915,6 @@ class GraphUpdater:
         # has to fall back with it, or the two disagree about which modules
         # this event touches.
         touched_modules = module_qn_prefixes
-        foreign_qns = set()
         # The mirror of foreign_qns, and the reason the prefix sweep is not
         # sufficient on its own: a definition's qn does not have to sit under
         # the qn of the file that registered it. A Go method is keyed by its
@@ -8820,22 +8924,14 @@ class GraphUpdater:
         # cleanup and the re-parse registered a second Method beside it as
         # `...T.M@3` (issue #1659). The span records already name the
         # registering module, which is exactly the ownership this needs.
-        owned_qns = set()
-        for (
-            span_module,
-            _line,
-            _col,
-        ), location in self.factory.definition_processor.function_locations.items():
-            if span_module in touched_modules:
-                owned_qns.add(location.qualified_name)
-            else:
-                foreign_qns.add(location.qualified_name)
+        locations = self.factory.definition_processor.function_locations
+        touched_rel = relative_path.as_posix()
         # Frontend registrations (libclang C/C++) have no span records; their
         # ownership is tracked per rel path at registration time.
-        touched_rel = relative_path.as_posix()
+        frontend: set[str] = set()
         for owner_rel, owner_qns in self._frontend_owned_qns.items():
             if owner_rel != touched_rel:
-                foreign_qns |= owner_qns
+                frontend |= owner_qns
         if frontend_current:
             # Incremental full run in LIBCLANG mode: the frontend ALREADY
             # re-registered this file's current state before this cleanup,
@@ -8843,15 +8939,22 @@ class GraphUpdater:
             # here would wipe registrations nothing restores (issue #1025
             # review). Watch events keep the default: the frontend does not
             # rerun there, so its stale entries must go.
-            foreign_qns |= self._frontend_owned_qns.get(touched_rel, set())
-        return owned_qns, foreign_qns
+            frontend |= self._frontend_owned_qns.get(touched_rel, set())
+        if isinstance(locations, FunctionLocations):
+            # Read off the map's indexes: the sweep asks of a few qns, where
+            # each file read every span the project recorded (issue #3781).
+            return locations.recorded_by(touched_modules), _ForeignQns(
+                locations, touched_modules, frontend
+            )
+        owned_qns, foreign_qns = _scanned_span_ownership(locations, touched_modules)
+        return owned_qns, foreign_qns | frontend
 
     def _sweep_function_registry(
         self,
         file_path: Path,
         module_qn_prefixes: set[str],
         owned_qns: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
     ) -> set[str]:
         """Deregister the removed file's definitions; the qns removed."""
         qns_to_remove = set()
@@ -8945,13 +9048,26 @@ class GraphUpdater:
         self,
         module_qn_prefixes: set[str],
         owned_qns: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
         qns_to_remove: set[str],
         owned_by_a_surviving_file: Callable[[str], bool],
     ) -> None:
         """Deregister every registry qn the removed file owns."""
         under = _prefix_test(module_qn_prefixes)
-        for qn in list(self.function_registry.keys()):
+        # Only a qn under one of the prefixes or among `owned_qns` can go: the
+        # registry's trie lists the first without reading every qn the
+        # project registered, which each of a large sync's re-parsed files
+        # did (issue #3781). Removing a qn leaves the same registry in any
+        # order.
+        registry = self.function_registry
+        candidates = {
+            qn
+            for prefix in module_qn_prefixes
+            for qn in registry.names_under(prefix)
+            if qn in registry and under(qn)
+        }
+        candidates.update(qn for qn in owned_qns if qn in registry)
+        for qn in sorted(candidates):
             matched_prefix = under(qn)
             if matched_prefix and qn not in owned_qns and owned_by_a_surviving_file(qn):
                 # Declared by a file that still exists; the prefix match is an
@@ -8966,7 +9082,7 @@ class GraphUpdater:
         self,
         module_qn_prefixes: set[str],
         qns_to_remove: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
     ) -> None:
         """Drop the removed file's Go function return types."""
         # The Go return-type map is keyed by the same function qns and was the
@@ -8991,7 +9107,7 @@ class GraphUpdater:
         module_qn_prefixes: set[str],
         qns_to_remove: set[str],
         owned_qns: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
     ) -> set[str]:
         """Drop the removed file's method return types; its owned natural qns."""
         # `method_return_types` is the same defect for a different map (issue
@@ -9068,7 +9184,7 @@ class GraphUpdater:
         # `known_module_paths` would otherwise keep offering the deleted
         # module to deferred resolution as a live internal target on a
         # reused updater (issue #1575).
-        for qn in [qn for qn, path in qn_to_path.items() if path == file_path]:
+        for qn in _module_qns_at(qn_to_path, file_path):
             del qn_to_path[qn]
             self._rehydrated_module_qns.discard(qn)
         # Its inline `mod`s too, which the seed kept out of the map: a re-parse
@@ -9095,7 +9211,7 @@ class GraphUpdater:
         self,
         qns_to_remove: set[str],
         owned_natural: set[str],
-        foreign_qns: set[str],
+        foreign_qns: Container[str],
         module_qn_prefixes: set[str],
     ) -> None:
         """Drop a removed file's entries from the four remaining C# maps.
@@ -10672,6 +10788,7 @@ class GraphUpdater:
             reindexed_keys = _reindexed_keys(scan.changed_entries)
         return reindexed_keys
 
+    @_holds_flow_reads
     def _queue_callable_flow_closure(
         self,
         edited_count: int,
@@ -10804,6 +10921,7 @@ class GraphUpdater:
             return reindexed_keys
         return _reindexed_keys(scan.changed_entries)
 
+    @_holds_flow_reads
     def _expand_callable_flow(
         self,
         reparsed: list[tuple[Path, str, bytes]],
@@ -10840,6 +10958,7 @@ class GraphUpdater:
         name to, now or before, join too (`FlowCallees`).
         """
         known = {} if flow_functions is None else flow_functions
+        self._scan_flow_files(reparsed, known)
         files = {
             key: flow
             for path, key, data in reparsed
@@ -10856,10 +10975,15 @@ class GraphUpdater:
         candidates: dict[str, FileFlowFunctions | None] = {}
         if moves is not None:
             callees.lost(self._flow_callee_names([*moves.changed, *moves.gone]))
+        # The re-parsed files' flow names, and those of every file read,
+        # each settled on from the round before.
+        settled, read = FlowSettler(), FlowSettler()
         while True:
-            flow_names = settled_flow_names(files.values())
+            flow_names = settled.settle(files.values())
             joined = _gained_flow_holders(files, edited, flow_names, queried)
-            reached = self._flow_callee_keys(callees, files, candidates, known, moves)
+            reached = self._flow_callee_keys(
+                callees, files, candidates, known, moves, read
+            )
             if not joined and not reached:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
@@ -10881,6 +11005,32 @@ class GraphUpdater:
         known[key] = (data, flow)
         return flow
 
+    def _scan_flow_files(
+        self,
+        entries: Iterable[tuple[Path, str, bytes]],
+        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
+    ) -> None:
+        """Scan the Go files of `entries` that `known` does not hold for
+        their bytes together on the engine's pool, while Go is on the
+        engine; `_scan_flow_file` then finds them there. Every other file
+        is scanned through py-tree-sitter as it is reached."""
+        if not self._go_on_the_engine() or not self._scans_flow(
+            cs.SupportedLanguage.GO
+        ):
+            return
+        wanted = {
+            key: data
+            for path, key, data in entries
+            if self._tree_sitter_language(path) == cs.SupportedLanguage.GO
+            and ((cached := known.get(key)) is None or cached[0] != data)
+        }
+        if not wanted:
+            return
+        scans = go_engine.go_flow_scans(list(wanted.values()))
+        for (key, data), scan in zip(wanted.items(), scans, strict=True):
+            if scan is not None:
+                known[key] = (data, go_file_flow(scan))
+
     def _queue_and_scan_flow(
         self,
         keys: list[str],
@@ -10888,7 +11038,9 @@ class GraphUpdater:
         files: dict[str, FileFlowFunctions],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> None:
-        for path, key, data in queue_callers(keys):
+        queued = queue_callers(keys)
+        self._scan_flow_files(queued, known)
+        for path, key, data in queued:
             if (flow := self._scan_flow_file(path, key, data, known)) is not None:
                 files[key] = flow
 
@@ -10921,6 +11073,7 @@ class GraphUpdater:
         candidates: dict[str, FileFlowFunctions | None],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
         moves: _FlowMoves | None,
+        settler: FlowSettler,
     ) -> list[str]:
         """The files not yet re-parsed that the re-parsed call sites need
         walked: the factories their closure calls go through, and for the
@@ -10951,7 +11104,7 @@ class GraphUpdater:
             )
             callees.answer(definitions, {**candidates, **files})
         everything = [*files.values(), *(flow for flow in candidates.values() if flow)]
-        flow_names = settled_flow_names(everything)
+        flow_names = settler.settle(everything)
         return sorted(
             key
             for key in callees.joined({**candidates, **files}, flow_names)
@@ -10967,50 +11120,65 @@ class GraphUpdater:
         moves: _FlowMoves | None,
     ) -> list[tuple[str, str]]:
         definitions = _scanned_flow_definitions(files, names)
-        for path, name in self._flow_definition_rows(names):
-            if path in files:
-                continue
-            if path not in candidates:
-                candidates[path] = self._flow_candidate(path, known, moves)
-            definitions.append((path, name))
+        rows = [
+            (path, name)
+            for path, name in self._flow_definition_rows(names)
+            if path not in files
+        ]
+        sources = {
+            path: self._flow_candidate_source(path, moves)
+            for path, _name in rows
+            if path not in candidates
+        }
+        self._scan_flow_files(
+            ((source[0], key, source[1]) for key, source in sources.items() if source),
+            known,
+        )
+        for path, source in sources.items():
+            candidates[path] = (
+                None
+                if source is None
+                else self._scan_flow_file(source[0], path, source[1], known)
+            )
+        definitions.extend(rows)
         return definitions
 
-    def _flow_candidate(
-        self,
-        key: str,
-        known: dict[str, tuple[bytes, FileFlowFunctions | None]],
-        moves: _FlowMoves | None,
-    ) -> FileFlowFunctions | None:
-        source = moves.read(key) if moves is not None and moves.read else None
-        if source is None:
-            return None
-        path, data = source
-        return self._scan_flow_file(path, key, data, known)
+    @staticmethod
+    def _flow_candidate_source(
+        key: str, moves: _FlowMoves | None
+    ) -> tuple[Path, bytes] | None:
+        return moves.read(key) if moves is not None and moves.read else None
+
+    @contextmanager
+    def _flow_reads_held(self) -> Generator[None]:
+        """Hold one `FlowReads` until the block ends (`_holds_flow_reads`)."""
+        if self._flow_reads is not None or not isinstance(self.ingestor, QueryProtocol):
+            yield
+            return
+        self._flow_reads = FlowReads(
+            self.ingestor.fetch_all, self.project_name + cs.SEPARATOR_DOT
+        )
+        try:
+            yield
+        finally:
+            self._flow_reads = None
+
+    def _held_flow_reads(self, ingestor: QueryProtocol) -> FlowReads:
+        if self._flow_reads is not None:
+            return self._flow_reads
+        return FlowReads(ingestor.fetch_all, self.project_name + cs.SEPARATOR_DOT)
 
     def _flow_callee_names(self, keys: list[str]) -> list[str]:
         """The names of what the files at `keys` reach, from their edges."""
         if not keys or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_CALLEE_TARGETS,
-                {
-                    cs.CYPHER_PARAM_PATHS: sorted(set(keys)),
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            return self._held_flow_reads(self.ingestor).callee_names(keys)
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callees")
             return []
-        return sorted(
-            {
-                name
-                for row in rows
-                if isinstance(name := row.get(cs.KEY_TARGET_NAME), str) and name
-            }
-        )
 
     def _flow_callable_names(self, names: list[str]) -> set[str]:
         """Each name in `names` defined as a function, method or class in the
@@ -11018,50 +11186,24 @@ class GraphUpdater:
         if not names or not isinstance(self.ingestor, QueryProtocol):
             return set()
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_CALLABLE_NAMES,
-                {
-                    cs.CYPHER_PARAM_NAMES: names,
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            return self._held_flow_reads(self.ingestor).callable_names(names)
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callables")
             return set()
-        return {
-            name
-            for row in rows
-            if isinstance(name := row.get(cs.KEY_NAME), str) and name
-        }
 
     def _flow_definition_rows(self, names: list[str]) -> list[tuple[str, str]]:
         """(path, name) of each function or method named one of `names`."""
         if not names or not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_DEFINITION_PATHS,
-                {
-                    cs.CYPHER_PARAM_NAMES: names,
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            return self._held_flow_reads(self.ingestor).definitions(names)
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow definitions")
             return []
-        return sorted(
-            {
-                (path, name)
-                for row in rows
-                if isinstance(path := row.get(cs.KEY_PATH), str)
-                and path
-                and isinstance(name := row.get(cs.KEY_NAME), str)
-            }
-        )
 
     def _flow_caller_keys(self, holders: Mapping[str, Collection[str]]) -> list[str]:
         """The files calling into the flow functions `holders` names for
@@ -11069,19 +11211,25 @@ class GraphUpdater:
         if not isinstance(self.ingestor, QueryProtocol):
             return []
         try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_FLOW_CALLER_TARGETS,
-                {
-                    cs.CYPHER_PARAM_PATHS: sorted(holders),
-                    cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-                },
-            )
+            rows = self._held_flow_reads(self.ingestor).caller_rows(holders.keys())
         except Exception:
             if not self._is_full_build:
                 raise
             logger.warning(ls.PRUNE_QUERY_FAILED, label="callable-flow callers")
             return []
         return flow_caller_paths(rows, holders)
+
+    def _scans_flow(self, language: cs.SupportedLanguage) -> bool:
+        """Whether the closure reads a file of `language`: one whose
+        functions can invoke a parameter, with its grammar and functions
+        query loaded."""
+        language_queries = self.queries.get(language)
+        return (
+            language in cs.CALLABLE_FLOW_LANGUAGES
+            and language_queries is not None
+            and language_queries.get(cs.KEY_PARSER) is not None
+            and language_queries.get(cs.QUERY_FUNCTIONS) is not None
+        )
 
     def _file_flow_functions(
         self, filepath: Path, file_bytes: bytes

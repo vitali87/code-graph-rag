@@ -157,6 +157,12 @@ class InMemoryGraph:
         match query:
             case cs.CYPHER_DELETE_MODULE:
                 self._delete_module_subtree(path)
+            case cs.CYPHER_DELETE_MODULES:
+                # The subtrees go together, as the real query takes them.
+                doomed: set[NodeId] = set()
+                for each in params.get(cs.CYPHER_PARAM_PATHS) or []:
+                    doomed |= self._module_subtree(each)
+                self._purge_nodes(doomed)
             case cs.CYPHER_DELETE_FILE:
                 self._delete_node_by_path(cs.NodeLabel.FILE, path)
             case cs.CYPHER_DELETE_FOLDER:
@@ -172,6 +178,9 @@ class InMemoryGraph:
         ]
 
     def _delete_module_subtree(self, path: PropertyValue) -> None:
+        self._purge_nodes(self._module_subtree(path))
+
+    def _module_subtree(self, path: PropertyValue) -> set[NodeId]:
         seeds = [
             nid
             for nid, props in self.nodes.items()
@@ -190,7 +199,7 @@ class InMemoryGraph:
                     for child in self._find_nodes(tl, tk, tv):
                         if child not in to_delete:
                             stack.append(child)
-        self._purge_nodes(to_delete)
+        return to_delete
 
     def _delete_node_by_path(self, label: str, path: PropertyValue) -> None:
         # Mirrors the real query: File/Folder deletes key on the absolute

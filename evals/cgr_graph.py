@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from codebase_rag import constants as cs
@@ -95,6 +95,8 @@ _DEPENDS_ON_EXTERNAL = cs.RelationshipType.DEPENDS_ON_EXTERNAL.value
 _FILE_LABEL = cs.NodeLabel.FILE.value
 _FOLDER_LABEL = cs.NodeLabel.FOLDER.value
 _PACKAGE_LABEL = cs.NodeLabel.PACKAGE.value
+_RESOURCE_LABEL = cs.NodeLabel.RESOURCE.value
+_FLOWS_TO = cs.RelationshipType.FLOWS_TO.value
 _DEFINES_RELS = frozenset(
     {
         cs.RelationshipType.DEFINES.value,
@@ -237,11 +239,11 @@ _AFFECTED_CALLER_RELS = frozenset(
         cs.RelationshipType.IMPLEMENTS.value,
     }
 )
-# Labels CYPHER_FLOW_DEFINITION_PATHS selects on.
+# Labels CYPHER_FLOW_DEFINITIONS selects on.
 _FLOW_DEFINITION_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
 )
-# Labels CYPHER_FLOW_CALLABLE_NAMES selects on (functions, methods, classes).
+# Labels CYPHER_FLOW_CALLABLES selects on (functions, methods, classes).
 _FLOW_CALLABLE_LABELS = _FLOW_DEFINITION_LABELS | frozenset({cs.NodeLabel.CLASS.value})
 # Labels CYPHER_PROJECT_ROUTE_HANDLERS selects on.
 _ROUTE_HANDLER_LABELS = frozenset(
@@ -301,6 +303,11 @@ def _text(value: PropertyValue) -> str | None:
     # general PropertyValue (which includes list[str]) to the ResultValue
     # shape the prune query consumer expects.
     return value if isinstance(value, str) else None
+
+
+def _node_ref(label: str, uid: PropertyValue) -> str:
+    # A node as a query's `id(n)` names it: unique, and the same in every read.
+    return f"{label}\x00{uid}"
 
 
 def _texts(value: PropertyValue | None) -> list[ResultScalar] | None:
@@ -1778,29 +1785,21 @@ class _StatefulIngestor:
                         continue
                     callers.add(caller_path)
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
-            case cs.CYPHER_FLOW_CALLER_TARGETS:
-                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
-                return self._flow_caller_target_rows(
-                    set(raw_paths) if isinstance(raw_paths, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+            case cs.CYPHER_FLOW_NODES:
+                return self._flow_node_rows(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
-            case cs.CYPHER_FLOW_CALLEE_TARGETS:
-                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
-                return self._flow_callee_target_rows(
-                    set(raw_paths) if isinstance(raw_paths, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+            case cs.CYPHER_FLOW_REFERENCES:
+                return self._flow_reference_rows(
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
-            case cs.CYPHER_FLOW_DEFINITION_PATHS:
-                raw_names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
+            case cs.CYPHER_FLOW_DEFINITIONS:
                 return self._flow_definition_rows(
-                    set(raw_names) if isinstance(raw_names, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
-            case cs.CYPHER_FLOW_CALLABLE_NAMES:
-                raw_names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
+            case cs.CYPHER_FLOW_CALLABLES:
                 return self._flow_callable_name_rows(
-                    set(raw_names) if isinstance(raw_names, list) else set(),
-                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX))
                 )
             case cs.CYPHER_MEMBER_OWNER_PATHS:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
@@ -2540,12 +2539,9 @@ class _StatefulIngestor:
                     if node is not None:
                         node[cs.KEY_UNRESOLVED_REFERENCES] = []
             case cs.CYPHER_SET_UNRESOLVED_REFERENCES:
-                # One module's list, replaced so a resolved name leaves it.
-                qn = params.get(cs.KEY_QN) if params else None
-                names = params.get(cs.CYPHER_PARAM_NAMES) if params else None
-                node = self.nodes.get((_MODULE_LABEL, qn))
-                if node is not None and isinstance(names, list):
-                    node[cs.KEY_UNRESOLVED_REFERENCES] = list(names)
+                # Each module's list, its names joined by `$separator` and
+                # split again, replaced so a resolved name leaves it.
+                self._set_unresolved_references(params or {})
             case cs.CYPHER_DELETE_MODULE:
                 self._delete_module_subtree(
                     path,
@@ -2553,6 +2549,8 @@ class _StatefulIngestor:
                     _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None,
                     params.get(cs.KEY_NESTED_PROJECTS) if params else None,
                 )
+            case cs.CYPHER_DELETE_MODULES:
+                self._delete_module_subtrees(params or {})
             case cs.CYPHER_DELETE_FILE:
                 # Mirrors the real query: File/Folder delete keys on the
                 # absolute path (issue #897).
@@ -2903,16 +2901,7 @@ class _StatefulIngestor:
         # Mirrors the real query: the edges into what the module delete is
         # about to take, this project's modules at those paths and their
         # subtrees, not every node at a path (#2918).
-        project_name = _text(params.get(cs.KEY_PROJECT_NAME))
-        project_prefix = _text(params.get(cs.KEY_PROJECT_PREFIX))
-        targets: set[_NodeId] = set()
-        for changed_path in sorted(changed):
-            targets |= self._module_subtree(
-                changed_path,
-                project_name,
-                project_prefix,
-                params.get(cs.KEY_NESTED_PROJECTS),
-            )
+        targets = self._module_subtrees(params)
         inbound: list[ResultRow] = []
         for edge in (e for t in targets for e in self._in.get(t, ())):
             from_label, from_val, rel_type, to_label, to_val, _site = edge
@@ -3128,80 +3117,38 @@ class _StatefulIngestor:
                 )
         return rows
 
-    def _flow_caller_target_rows(
-        self, holders: set[str], prefix: str
-    ) -> list[ResultRow]:
-        """CYPHER_FLOW_CALLER_TARGETS: CYPHER_AFFECTED_CALLER_PATHS's edges,
-        each with the path and name of the node it ends at."""
-        rows: set[tuple[str, str, str | None]] = set()
-        for from_label, from_val, rel_type, to_label, to_val, _site in self._edges_into(
-            holders
-        ):
-            caller = self.nodes.get((from_label, from_val))
-            target = self.nodes.get((to_label, to_val))
-            if (
-                rel_type not in _AFFECTED_CALLER_RELS
-                or caller is None
-                or target is None
-            ):
-                continue
-            caller_path = caller.get(cs.KEY_PATH)
-            target_path = target.get(cs.KEY_PATH)
-            name = target.get(cs.KEY_NAME)
-            if (
-                isinstance(caller_path, str)
-                and caller_path not in holders
-                and isinstance(target_path, str)
-                and str(_text(from_val)).startswith(prefix)
-                and str(_text(to_val)).startswith(prefix)
-            ):
-                rows.add(
-                    (caller_path, target_path, name if isinstance(name, str) else None)
-                )
+    def _flow_node_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_NODES: each of the project's nodes with a path, by an
+        id the references name it by, with its path and name."""
         return [
             {
-                cs.KEY_CALLER_PATH: caller_path,
-                cs.KEY_TARGET_PATH: target_path,
-                cs.KEY_TARGET_NAME: name,
+                cs.KEY_NODE_ID: _node_ref(label, uid),
+                cs.KEY_PATH: _result(props.get(cs.KEY_PATH)),
+                cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
             }
-            for caller_path, target_path, name in sorted(
-                rows, key=lambda row: (row[0], row[1], row[2] or "")
-            )
+            for (label, uid), props in self.nodes.items()
+            if props.get(cs.KEY_PATH) is not None and str(_text(uid)).startswith(prefix)
         ]
 
-    def _flow_callee_target_rows(self, paths: set[str], prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_CALLEE_TARGETS: the path and name of each node the
-        nodes at `paths` hold an edge into, elsewhere."""
-        rows: set[tuple[str, str | None]] = set()
-        for node_id, props in self.nodes.items():
-            if props.get(cs.KEY_PATH) not in paths or not str(
-                _text(node_id[1])
-            ).startswith(prefix):
-                continue
-            for _fl, _fv, rel_type, to_label, to_val, _site in self._out.get(
-                node_id, ()
-            ):
-                target = self.nodes.get((to_label, to_val))
-                if (
-                    rel_type not in _AFFECTED_CALLER_RELS
-                    or target is None
-                    or not str(_text(to_val)).startswith(prefix)
-                ):
-                    continue
-                target_path = target.get(cs.KEY_PATH)
-                name = target.get(cs.KEY_NAME)
-                if isinstance(target_path, str) and target_path not in paths:
-                    rows.add((target_path, name if isinstance(name, str) else None))
+    def _flow_reference_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_REFERENCES: CYPHER_AFFECTED_CALLER_PATHS's edges out
+        of the project's nodes, by the ids `_flow_node_rows` gives their
+        ends."""
+        found = {
+            (_node_ref(from_label, from_val), _node_ref(to_label, to_val))
+            for (from_label, from_val), edges in self._out.items()
+            if str(_text(from_val)).startswith(prefix)
+            for _fl, _fv, rel_type, to_label, to_val, _site in edges
+            if rel_type in _AFFECTED_CALLER_RELS
+        }
         return [
-            {cs.KEY_TARGET_PATH: target_path, cs.KEY_TARGET_NAME: name}
-            for target_path, name in sorted(
-                rows, key=lambda row: (row[0], row[1] or "")
-            )
+            {cs.KEY_FROM_ID: from_id, cs.KEY_TO_ID: to_id}
+            for from_id, to_id in sorted(found)
         ]
 
-    def _flow_definition_rows(self, names: set[str], prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_DEFINITION_PATHS: the path of each function or method
-        named one of `names`, with the name."""
+    def _flow_definition_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_DEFINITIONS: the path and name of each function or
+        method."""
         rows: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             path = props.get(cs.KEY_PATH)
@@ -3210,15 +3157,14 @@ class _StatefulIngestor:
                 label in _FLOW_DEFINITION_LABELS
                 and isinstance(path, str)
                 and isinstance(name, str)
-                and name in names
                 and str(_text(uid)).startswith(prefix)
             ):
                 rows.add((path, name))
         return [{cs.KEY_PATH: path, cs.KEY_NAME: name} for path, name in sorted(rows)]
 
-    def _flow_callable_name_rows(self, names: set[str], prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_CALLABLE_NAMES: each function, method or class name in
-        `names` defined in the project."""
+    def _flow_callable_name_rows(self, prefix: str) -> list[ResultRow]:
+        """CYPHER_FLOW_CALLABLES: the name of each function, method or
+        class."""
         found: set[str] = set()
         for (label, uid), props in self.nodes.items():
             path = props.get(cs.KEY_PATH)
@@ -3227,7 +3173,6 @@ class _StatefulIngestor:
                 label in _FLOW_CALLABLE_LABELS
                 and isinstance(path, str)
                 and isinstance(name, str)
-                and name in names
                 and str(_text(uid)).startswith(prefix)
             ):
                 found.add(name)
@@ -3366,8 +3311,8 @@ class _StatefulIngestor:
         # walks from each of the project's modules at `paths`, read for nodes
         # another file declares (issue #3271).
         found: set[str] = set()
-        for path in paths:
-            for module in self._nodes_at_path(_MODULE_LABEL, path):
+        for modules in self._modules_at_paths(paths).values():
+            for module in modules:
                 qn = _text(self.nodes[module].get(cs.KEY_QUALIFIED_NAME))
                 if qn is None or not (
                     qn == project_name
@@ -3420,9 +3365,55 @@ class _StatefulIngestor:
         project_prefix: str | None,
         nested_projects: PropertyValue = None,
     ) -> None:
-        doomed = self._module_subtree(
-            path, project_name, project_prefix, nested_projects
+        self._delete_owned(
+            self._module_subtree(path, project_name, project_prefix, nested_projects)
         )
+
+    def _set_unresolved_references(self, params: PropertyDict) -> None:
+        qns = params.get(cs.KEY_QNS)
+        joined = params.get(cs.CYPHER_PARAM_NAMES)
+        separator = params.get(cs.CYPHER_PARAM_SEPARATOR)
+        if not (
+            isinstance(qns, list)
+            and isinstance(joined, list)
+            and isinstance(separator, str)
+        ):
+            return
+        for qn, names in zip(qns, joined, strict=False):
+            node = self.nodes.get((_MODULE_LABEL, qn))
+            if node is not None:
+                node[cs.KEY_UNRESOLVED_REFERENCES] = names.split(separator)
+
+    def _delete_module_subtrees(self, params: PropertyDict) -> None:
+        # Mirrors CYPHER_DELETE_MODULES: CYPHER_DELETE_MODULE's subtree at
+        # each of the paths, taken together.
+        self._delete_owned(self._module_subtrees(params))
+
+    def _module_subtrees(self, params: PropertyDict) -> set[_NodeId]:
+        # `_module_subtree` at each of `$paths`, together: the modules are
+        # found in one pass over the nodes, and the project's scope read
+        # once, not once a path.
+        raw = params.get(cs.CYPHER_PARAM_PATHS)
+        paths = (
+            {path for path in raw if isinstance(path, str)}
+            if isinstance(raw, list)
+            else set()
+        )
+        in_scope = self._module_scope(
+            _text(params.get(cs.KEY_PROJECT_NAME)),
+            _text(params.get(cs.KEY_PROJECT_PREFIX)),
+            params.get(cs.KEY_NESTED_PROJECTS),
+        )
+        return self._scoped_subtree(
+            (
+                module
+                for modules in self._modules_at_paths(paths).values()
+                for module in modules
+            ),
+            in_scope,
+        )
+
+    def _delete_owned(self, doomed: set[_NodeId]) -> None:
         # Mirrors CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS: the flows between
         # two Resources whose `scope` names a doomed node go first.
         for edge in self._scoped_resource_flows(doomed):
@@ -3430,6 +3421,13 @@ class _StatefulIngestor:
             self._out.get((edge[0], edge[1]), set()).discard(edge)
             self._in.get((edge[3], edge[4]), set()).discard(edge)
         self._detach_delete(doomed)
+
+    def _modules_at_paths(self, paths: set[str]) -> dict[str, set[_NodeId]]:
+        found: dict[str, set[_NodeId]] = {}
+        for (label, uid), props in self.nodes.items():
+            if label == _MODULE_LABEL and (path := props.get(cs.KEY_PATH)) in paths:
+                found.setdefault(_str(path), set()).add((label, uid))
+        return found
 
     def _scoped_resource_flows(self, owners: set[_NodeId]) -> list[_EdgeKey]:
         scopes = {
@@ -3439,14 +3437,16 @@ class _StatefulIngestor:
                 qn := self.nodes.get(node, {}).get(cs.KEY_QUALIFIED_NAME), str
             )
         }
+        if not scopes:
+            return []
         return sorted(
             (
                 edge
                 for (label, _uid), edges in self._out.items()
-                if label == cs.NodeLabel.RESOURCE.value
+                if label == _RESOURCE_LABEL
                 for edge in edges
-                if edge[2] == cs.RelationshipType.FLOWS_TO.value
-                and edge[3] == cs.NodeLabel.RESOURCE.value
+                if edge[2] == _FLOWS_TO
+                and edge[3] == _RESOURCE_LABEL
                 and self.edge_props.get(edge, {}).get(KEY_SCOPE) in scopes
             ),
             key=repr,
@@ -3495,6 +3495,17 @@ class _StatefulIngestor:
         # project whose name extends this one (`svc.v2` under `svc`) matches
         # that prefix too, and its modules are excluded like the real query's
         # `$nested_projects` clause does (issue #1985).
+        return self._scoped_subtree(
+            self._nodes_at_path(_MODULE_LABEL, path),
+            self._module_scope(project_name, project_prefix, nested_projects),
+        )
+
+    def _module_scope(
+        self,
+        project_name: str | None,
+        project_prefix: str | None,
+        nested_projects: PropertyValue,
+    ) -> Callable[[str], bool]:
         nested_names = (
             [n for n in nested_projects if isinstance(n, str)]
             if isinstance(nested_projects, list)
@@ -3507,7 +3518,7 @@ class _StatefulIngestor:
             nested_names += [
                 name
                 for label, name in self.nodes
-                if label == cs.NodeLabel.PROJECT.value
+                if label == _PROJECT_LABEL
                 and isinstance(name, str)
                 and name.startswith(project_prefix)
             ]
@@ -3519,10 +3530,15 @@ class _StatefulIngestor:
                 return False
             return not any(qn == n or qn.startswith(f"{n}.") for n in nested_names)
 
+        return in_scope
+
+    def _scoped_subtree(
+        self, modules: Iterable[_NodeId], in_scope: Callable[[str], bool]
+    ) -> set[_NodeId]:
         doomed: set[_NodeId] = set()
         frontier = [
             node
-            for node in self._nodes_at_path(_MODULE_LABEL, path)
+            for node in modules
             if (qn := _text(self.nodes[node].get(cs.KEY_QUALIFIED_NAME)))
             and in_scope(qn)
         ]

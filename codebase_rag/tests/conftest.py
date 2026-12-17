@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -198,6 +198,27 @@ def _fail_on_swallowed_pass_errors(
 
 def assert_no_pass_failures(failures: list[str]) -> None:
     assert not failures, "a per-file pass failed:\n" + "\n".join(failures)
+
+
+def module_delete_paths(write_calls: Iterable[Any]) -> list[str]:
+    """The paths whose module subtrees the recorded `execute_write` calls
+    delete, once for each delete that names the path: CYPHER_DELETE_MODULE
+    names one, and CYPHER_DELETE_MODULES, the re-parse's, a batch."""
+    paths: list[str] = []
+    for write in write_calls:
+        if not write.args:
+            continue
+        query, params = write.args[0], write.args[1] if len(write.args) > 1 else {}
+        if query == rag_cs.CYPHER_DELETE_MODULE:
+            paths.append(params[rag_cs.KEY_PATH])
+        elif query == rag_cs.CYPHER_DELETE_MODULES:
+            paths.extend(params[rag_cs.CYPHER_PARAM_PATHS])
+    return paths
+
+
+def is_module_delete(query: str) -> bool:
+    """Whether `query` deletes module subtrees, one or a batch."""
+    return query in (rag_cs.CYPHER_DELETE_MODULE, rag_cs.CYPHER_DELETE_MODULES)
 
 
 @pytest.fixture(params=[True, False], ids=["rust_scopes", "python_scopes"])
