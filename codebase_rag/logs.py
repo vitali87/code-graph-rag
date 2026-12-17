@@ -514,6 +514,17 @@ EXCLUDE_INVALID_INDEX = "Invalid index: {index} (out of range)"
 EXCLUDE_INVALID_INPUT = "Invalid input: '{input}' (expected number)"
 
 
+GO_ENGINE_LEFT_UNREAD = (
+    "The Rust engine could not read {count} Go file(s) of the packages this "
+    "update re-parses as the update read them (changed or unreadable in "
+    "between): they keep what the graph held, and the next update reads them "
+    "again"
+)
+GO_ENGINE_READ_APART = (
+    "The Rust engine read {count} Go file(s) other than this update read them "
+    "(changed or unreadable in between): their definition rows are the "
+    "engine's read, and the next update reads them again"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

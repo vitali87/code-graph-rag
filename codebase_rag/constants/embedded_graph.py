@@ -495,6 +495,18 @@ EG_RUST_GO_CALLS = "go_calls"
 # The Go engine's same-folder rule (go_engine.py), which an extension from
 # before phase 3's step 8 lacks.
 EG_RUST_GO_SIBLINGS = "go_package_siblings"
+# The md5 of the bytes each Go file's rows were read from, which a handle
+# from before a changed file kept pass 2's rows lacks (go_engine.py).
+EG_RUST_GO_READ_DIGESTS = "go_read_digests"
+# The Go files read before pass 2, and what pass 2 records of Go's
+# definitions besides the registry, which an extension from before pass 2
+# stopped reading Go lacks (go_engine.py).
+EG_RUST_GO_READ = "go_read"
+EG_RUST_GO_RECORDS = "go_records"
+# What the callable-flow closure of a sync reads of each Go file, which an
+# extension from before the closure read Go on the engine lacks
+# (go_engine.py).
+EG_RUST_GO_FLOW_SCANS = "go_flow_scans"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

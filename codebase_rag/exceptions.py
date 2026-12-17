@@ -195,3 +195,7 @@ SURFACE_UNMAPPED_DELEGATE = (
     "snapshot does not know; add it to _DELEGATED_GROUPS in "
     "scripts/public_surface.py"
 )
+
+# A source read after the walk listed it, found to be no regular file: a
+# named pipe put in its place would block the read until something wrote it.
+SOURCE_NOT_REGULAR = "not a regular file"
