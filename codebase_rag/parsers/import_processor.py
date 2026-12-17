@@ -2149,6 +2149,37 @@ def _python_body_statement(node: Node, scope: Node) -> Node | None:
     return None
 
 
+def _python_class_all_changes(klass: Node, writes: list[Node]) -> list[str]:
+    """Literal list mutations run directly in a top-level class body (#3579).
+
+    Before the first possible class binding, a bare `__all__` reads the
+    module's list. A later mutation of a fresh class list is already absent
+    from `writes`. A conditional binding or alias leaves ownership uncertain.
+    """
+    first_binding = min(
+        (
+            name.start_byte
+            for name in _python_dunder_all_names(klass)
+            if _python_name_use(name) is _NameUse.BIND
+            and _python_name_scope(name).id == klass.id
+        ),
+        default=klass.end_byte,
+    )
+    names: list[str] = []
+    for write in writes:
+        direct = _python_body_statement(write, klass)
+        if (
+            write.start_byte >= first_binding
+            or direct is None
+            or direct.type != cs.TS_PY_EXPRESSION_STATEMENT
+            or (call := direct.named_child(0)) is None
+            or call.type != cs.TS_PY_CALL
+        ):
+            raise _UnreadableDunderAll
+        names.extend(_readable(_python_dunder_all_call_part(call)))
+    return names
+
+
 def _python_dunder_all_change(statement: Node) -> list[str] | None:
     """What one top-level statement adds to `__all__`, as
     _python_dunder_all_part reads it; None when it leaves `__all__` alone.
@@ -2164,6 +2195,9 @@ def _python_dunder_all_change(statement: Node) -> list[str] | None:
         raise _LateDunderAll
     if not writes:
         return None
+    definition = statement.child_by_field_name(cs.FIELD_DEFINITION) or statement
+    if definition.type == cs.TS_PY_CLASS_DEFINITION:
+        return _python_class_all_changes(definition, writes)
     # `def f(x=__all__.append("A"))` changes the module's list as the def
     # runs, and only when that def runs as this statement does; any other
     # change here is one the literals do not spell.
