@@ -10,11 +10,15 @@ sinks and enrichers that fan out to every element were missing from
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
+from evals.cgr_graph import _StatefulIngestor
 
 SINKS = """\
 using System;
@@ -494,3 +498,94 @@ def test_project_collection_name_vs_system_qualified_collection(
             caller,
             callees,
         )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "owner", "collection"),
+    [
+        ("class Base { protected ISink[] items; }", "class Agg : Base", "items"),
+        ("partial class Agg { readonly ISink[] items; }", "partial class Agg", "items"),
+        (
+            "partial class Base {} partial class Base { protected List<ISink> items; }",
+            "class Agg : Base",
+            "this.items",
+        ),
+        (
+            "partial class Agg { readonly IReadOnlyList<ISink> left, items; }",
+            "partial class Agg",
+            "items",
+        ),
+    ],
+)
+def test_fields_of_bases_and_other_parts_type_a_var_loop_after_sync(
+    tmp_path: Path, declaration: str, owner: str, collection: str
+) -> None:
+    _write(
+        tmp_path,
+        "Defs.cs",
+        "using System.Collections.Generic; namespace Acme { "
+        "public interface ISink { void Emit(string m); } "
+        "public class Other { public void Emit(string m) {} } " + declaration + " }",
+    )
+    source = (
+        "namespace Acme { " + owner + " { "
+        "public void Run(string m) { foreach (var x in "
+        + collection
+        + ") x.Emit(m); } "
+        'public void Shadow(Other[] items) { foreach (var x in items) x.Emit(""); } '
+        "} }"
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    for force in (True, False):
+        _write(tmp_path, "Use.cs", source if force else source + "\n// touched\n")
+        GraphUpdater(
+            ingestor=store,
+            repo_path=tmp_path,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+        ).run(force=force)
+        targets = {
+            (
+                str(caller).split(".")[-1].split("(")[0],
+                str(callee).split(".")[-2],
+                props["resolution"],
+            )
+            for (_, caller, rel, _, callee, _), props in store.edge_props.items()
+            if rel == "CALLS" and str(callee).endswith(".Emit(string)")
+        }
+        assert targets == {("Run", "ISink", "exact"), ("Shadow", "Other", "exact")}
+
+
+def test_same_file_parts_and_inherited_generic_collections(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "Shared.cs",
+        """namespace Acme {
+    public interface ISink { void Emit(string m); }
+    public class Other { public void Emit(string m) {} }
+    public partial class Agg { readonly ISink[] items; }
+    public partial class Agg {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class Base { protected System.Collections.Generic.List< ISink > items; }
+    public class Derived : Base {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class Hides : Base {
+        new Other[] items;
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    assert {
+        (src.split(".")[-2].split("@")[0], dst.split(".")[-2], props["resolution"])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS" and dst.endswith(".Emit(string)")
+    } == {
+        ("Agg", "ISink", "exact"),
+        ("Derived", "ISink", "exact"),
+        ("Hides", "Other", "exact"),
+    }
