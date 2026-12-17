@@ -29,6 +29,7 @@ from codebase_rag.graph_updater import (
 )
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import create_and_run_updater
+from codebase_rag.types_defs import ReingestReport
 from evals.cgr_graph import _StatefulIngestor
 
 PROJECT = "reingest_fixture"
@@ -657,7 +658,9 @@ def test_reporting_refusals_ignore_rules_noop_and_inbound_abort(tmp_path: Path) 
 
     # No-op.
     noop_store = MagicMock()
-    assert _updater(noop_store, root).reingest([]) == ((), (), (), (), 0.0)
+    assert _updater(noop_store, root).reingest([]) == ReingestReport(
+        (), (), (), (), 0.0
+    )
     noop_store.flush_all.assert_not_called()
 
     # Inbound capture failure aborts on warm updater.
