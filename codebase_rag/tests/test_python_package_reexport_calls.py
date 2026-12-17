@@ -248,9 +248,27 @@ class TestPythonPackageReexportCalls:
                 "from typing import TYPE_CHECKING\n"
                 "if TYPE_CHECKING:\n    from .deep.a import build as run\n"
             ),
+            "parenthesized": (
+                "from typing import TYPE_CHECKING\n"
+                "if (TYPE_CHECKING):\n    from .deep.a import build as run\n"
+            ),
             "negated_typing_else": (
                 "from typing import TYPE_CHECKING\n"
                 "if not TYPE_CHECKING:\n    pass\n"
+                "else:\n    from .deep.a import build as run\n"
+            ),
+            "negated_parenthesized": (
+                "from typing import TYPE_CHECKING\n"
+                "if not (TYPE_CHECKING):\n    pass\n"
+                "else:\n    from .deep.a import build as run\n"
+            ),
+            "aliased_flag": (
+                "from typing import TYPE_CHECKING as TC\n"
+                "if TC:\n    from .deep.a import build as run\n"
+            ),
+            "aliased_flag_negated_parenthesized": (
+                "from typing import TYPE_CHECKING as TC\n"
+                "if not (TC):\n    pass\n"
                 "else:\n    from .deep.a import build as run\n"
             ),
             "class_body": "class Box:\n    from .deep.a import build as run\n",
@@ -284,6 +302,36 @@ class TestPythonPackageReexportCalls:
                     cs.EdgeResolution.EXACT,
                 ) in local_edges
 
+    def test_rebound_typing_alias_is_not_treated_as_typing_guard(
+        self, tmp_path: Path
+    ) -> None:
+        variants = {
+            "rebound_alias": (
+                "from typing import TYPE_CHECKING as TC\n"
+                "TC = True\n"
+                "if TC:\n    from .deep.a import build as run\n"
+            ),
+            "own_true_flag": (
+                "TYPE_CHECKING = True\n"
+                "if (TYPE_CHECKING):\n    from .deep.a import build as run\n"
+            ),
+        }
+        for case, suffix in variants.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {
+                    "net/__init__.py": "from .deep.b import impl as run\n" + suffix,
+                    "net/deep/__init__.py": "",
+                    "net/deep/a.py": "def build():\n    return 1\n",
+                    "net/deep/b.py": "def impl():\n    return 2\n",
+                    "use.py": "import net\n\ndef start():\n    return net.run()\n",
+                },
+            )
+            assert not any(
+                target == "proj.net.deep.b.impl" and res == cs.EdgeResolution.EXACT
+                for _, _, target, res in edges
+            ), (case, edges)
+
     def test_only_local_or_typing_import_does_not_resolve_exact(
         self, tmp_path: Path
     ) -> None:
@@ -292,6 +340,10 @@ class TestPythonPackageReexportCalls:
             "typing_only": (
                 "from typing import TYPE_CHECKING\n"
                 "if TYPE_CHECKING:\n    from .a import run\n"
+            ),
+            "aliased_typing_only": (
+                "from typing import TYPE_CHECKING as TC\n"
+                "if (TC):\n    from .a import run\n"
             ),
         }
         for case, init_src in variants.items():
@@ -308,14 +360,173 @@ class TestPythonPackageReexportCalls:
                 edges,
             )
 
+    def test_replaced_or_deleted_export(self, tmp_path: Path) -> None:
+        for case, suffix in {
+            "replace": "from .deep.b import impl\nrun = impl\n",
+            "delete": "del run\n",
+            "unresolvable_replace": "run = make_run()\n",
+        }.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {
+                    "net/__init__.py": "from .deep.a import build as run\n" + suffix,
+                    "net/deep/__init__.py": "",
+                    "net/deep/a.py": "def build():\n    return 1\n",
+                    "net/deep/b.py": "def impl():\n    return 2\n",
+                    "use.py": "import net\n\ndef start():\n    return net.run()\n",
+                },
+            )
+            assert not any(
+                target == "proj.net.deep.a.build" and res == cs.EdgeResolution.EXACT
+                for _, _, target, res in edges
+            ), (case, edges)
+            if case == "replace":
+                assert edges == [
+                    (
+                        "proj.use.start",
+                        cs.RelationshipType.CALLS,
+                        "proj.net.deep.b.impl",
+                        cs.EdgeResolution.EXACT,
+                    )
+                ]
+
+        star_del = _index_edges(
+            tmp_path / "delete_after_star",
+            {
+                "net/__init__.py": "from .deep.a import *\ndel build\n",
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "use.py": "import net\n\ndef start():\n    return net.build()\n",
+            },
+        )
+        assert all(res != cs.EdgeResolution.EXACT for _, _, _, res in star_del), (
+            star_del
+        )
+
+        restored = _index_edges(
+            tmp_path / "delete_then_reimport",
+            {
+                "net/__init__.py": (
+                    "from .deep.a import *\n"
+                    "del build\n"
+                    "from .deep.b import impl as build\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.build()\n",
+            },
+        )
+        assert restored == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.b.impl",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+    def test_optional_backend_does_not_force_fallback(self, tmp_path: Path) -> None:
+        ambiguous_cases = {
+            "try_except": (
+                "try:\n    from .deep.b import impl as run\n"
+                "except ImportError:\n    from .deep.a import build as run\n"
+            ),
+            "if_else": (
+                "if USE_FAST:\n    from .deep.b import impl as run\n"
+                "else:\n    from .deep.a import build as run\n"
+            ),
+        }
+        for case, init_src in ambiguous_cases.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {
+                    "net/__init__.py": init_src,
+                    "net/deep/__init__.py": "",
+                    "net/deep/a.py": "def build():\n    return 1\n",
+                    "net/deep/b.py": "def impl():\n    return 2\n",
+                    "use.py": "import net\n\ndef start():\n    return net.run()\n",
+                },
+            )
+            assert not any(
+                target == "proj.net.deep.a.build" and res == cs.EdgeResolution.EXACT
+                for _, _, target, res in edges
+            ), (case, edges)
+            assert all(res != cs.EdgeResolution.EXACT for _, _, _, res in edges), (
+                case,
+                edges,
+            )
+
+        settled = _index_edges(
+            tmp_path / "settled_after_branch",
+            {
+                "net/__init__.py": (
+                    "try:\n    from .deep.b import impl as run\n"
+                    "except ImportError:\n    from .deep.a import build as run\n"
+                    "from .deep.b import impl as run\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        assert settled == [
+            (
+                "proj.use.start",
+                cs.RelationshipType.CALLS,
+                "proj.net.deep.b.impl",
+                cs.EdgeResolution.EXACT,
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        "init_src",
+        [
+            pytest.param("from .deep import run\n", id="plain"),
+            pytest.param(
+                (
+                    "from .deep import run\n"
+                    "def install():\n"
+                    "    from .other import other as run\n"
+                    "    return run()\n"
+                ),
+                id="local_shadow",
+            ),
+            pytest.param(
+                (
+                    "from .deep import run\n"
+                    "from typing import TYPE_CHECKING\n"
+                    "if TYPE_CHECKING:\n"
+                    "    from .other import other as run\n"
+                ),
+                id="typing_shadow",
+            ),
+            pytest.param(
+                (
+                    "from .deep import run\n"
+                    "class Box:\n"
+                    "    from .other import other as run\n"
+                ),
+                id="class_shadow",
+            ),
+            pytest.param(
+                "from .deep import run as helper\nrun = helper\n",
+                id="alias_assign",
+            ),
+        ],
+    )
     @pytest.mark.parametrize("reingest", [False, True], ids=["sync", "reingest"])
-    def test_retarget_chained_export(self, tmp_path: Path, reingest: bool) -> None:
+    def test_retarget_chained_export(
+        self, tmp_path: Path, reingest: bool, init_src: str
+    ) -> None:
         repo = tmp_path / "repo"
         key = "net/deep/__init__.py"
         _write_files(
             repo,
             {
-                "net/__init__.py": "from .deep import run\n",
+                "net/__init__.py": init_src,
+                "net/other.py": "def other():\n    return 3\n",
                 key: "from .a import build as run\n",
                 "net/deep/a.py": "def build():\n    return 1\n",
                 "net/deep/b.py": "def build():\n    return 2\n",

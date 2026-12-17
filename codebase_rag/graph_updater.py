@@ -1363,6 +1363,32 @@ def _step_python_reexport_row(
         next_frontier.add(caller_path)
 
 
+def _parse_shadowed_reexport_rows(
+    rows: Sequence[ResultRow],
+) -> list[tuple[str, str | None, str | None, str]]:
+    parsed: list[tuple[str, str | None, str | None, str]] = []
+    for row in rows:
+        caller_path = row.get(cs.KEY_CALLER_PATH)
+        entries = row.get(cs.CYPHER_KEY_REEXPORTS)
+        if not isinstance(caller_path, str) or not isinstance(entries, list):
+            continue
+        parsed.extend(_decode_shadowed_reexport_entries(caller_path, entries))
+    return parsed
+
+
+def _decode_shadowed_reexport_entries(
+    caller_path: str, entries: Sequence[object]
+) -> list[tuple[str, str | None, str | None, str]]:
+    decoded: list[tuple[str, str | None, str | None, str]] = []
+    for entry in entries:
+        if not isinstance(entry, str) or entry.count("|") < 2:
+            continue
+        alias, imported, target_qn = entry.split("|", 2)
+        if target_qn:
+            decoded.append((caller_path, alias or None, imported or None, target_qn))
+    return decoded
+
+
 def _captured_includers(rows: Iterable[ResultRow]) -> dict[str, set[str]]:
     """{module: the modules whose captured IMPORTS edge ends in it}."""
     includers: dict[str, set[str]] = {}
@@ -3816,7 +3842,13 @@ class GraphUpdater:
         # (`use crate::api::inner::Widget`) leads on from there.
         targets = [
             *import_processor.import_mapping.get(scope, {}).values(),
-            *import_processor.python_runtime_exports.get(scope, {}).values(),
+            *(
+                target
+                for target in import_processor.python_runtime_exports.get(
+                    scope, {}
+                ).values()
+                if target
+            ),
             *displaced.get(scope, ()),
             *import_processor.rust_mod_scope_targets(scope),
             # A Lean import passes the module's own imports on, and its
@@ -6772,8 +6804,9 @@ class GraphUpdater:
         When an intermediate Python module changes which symbol it re-exports
         (`net/deep/__init__.py` -> `net/__init__.py` -> `use.py`), `use.py` has
         no direct edge to the edited file. Walk runtime module-level `IMPORTS`
-        edges, tracking which exported names can move so consumers importing
-        unrelated names from an intermediate module are not re-parsed.
+        edges and any persisted shadowed/aliased runtime re-export dependencies,
+        tracking which exported names can move so consumers importing unrelated
+        names from an intermediate module are not re-parsed.
         """
         py_seeds = {key for key in seed_keys if _is_python_source_key(key)}
         if not py_seeds or not isinstance(self.ingestor, QueryProtocol):
@@ -6782,6 +6815,7 @@ class GraphUpdater:
         frontier = set(py_seeds)
         dependents: set[str] = set()
         prefix = self.project_name + cs.SEPARATOR_DOT
+        shadowed_by_target = self._python_shadowed_reexport_rows(prefix)
         while frontier:
             try:
                 rows = self.ingestor.fetch_all(
@@ -6796,10 +6830,72 @@ class GraphUpdater:
                 logger.warning(ls.PRUNE_QUERY_FAILED, label="python re-export callers")
                 break
             next_frontier: set[str] = set()
-            for row in rows:
+            frontier_rows = [
+                *rows,
+                *(
+                    row
+                    for target_path in sorted(frontier)
+                    for row in shadowed_by_target.get(target_path, ())
+                ),
+            ]
+            for row in frontier_rows:
                 _step_python_reexport_row(row, dirty, dependents, next_frontier)
             frontier = next_frontier
         return dependents - set(seed_keys)
+
+    def _python_shadowed_reexport_rows(self, prefix: str) -> dict[str, list[ResultRow]]:
+        """Map `target_path -> synthetic importer rows` from persisted shadowed runtime re-exports."""
+        if not isinstance(self.ingestor, QueryProtocol):
+            return {}
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_PYTHON_SHADOWED_REEXPORTERS,
+                {
+                    cs.KEY_PROJECT_NAME: self.project_name,
+                    cs.KEY_PROJECT_PREFIX: prefix,
+                },
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="python shadowed re-exporters")
+            return {}
+        parsed = _parse_shadowed_reexport_rows(rows)
+        if not parsed:
+            return {}
+        qn_to_path = self._module_paths_by_qn({target_qn for *_, target_qn in parsed})
+        by_target: dict[str, list[ResultRow]] = {}
+        for caller_path, alias, imported, target_qn in parsed:
+            target_path = qn_to_path.get(target_qn)
+            if not target_path:
+                continue
+            by_target.setdefault(target_path, []).append(
+                {
+                    cs.KEY_CALLER_PATH: caller_path,
+                    cs.KEY_TARGET_PATH: target_path,
+                    cs.KEY_ALIAS: alias,
+                    cs.KEY_IMPORTED_NAME: imported,
+                    cs.KEY_IMPORT_SCOPE: None,
+                }
+            )
+        return by_target
+
+    def _module_paths_by_qn(self, qns: set[str]) -> dict[str, str]:
+        if not qns or not isinstance(self.ingestor, QueryProtocol):
+            return {}
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_MODULE_PATHS_BY_QN,
+                {cs.CYPHER_PARAM_QNS: sorted(qns)},
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="python re-export module paths")
+            return {}
+        return {
+            qn: path
+            for row in rows
+            if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+            and isinstance(path := row.get(cs.KEY_PATH), str)
+            and path
+        }
 
     def _settle_stable(
         self,

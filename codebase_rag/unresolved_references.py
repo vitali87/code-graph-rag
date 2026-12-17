@@ -881,11 +881,9 @@ def _module_scope_nodes(
         if isinstance(node, _PY_SCOPED_AST):
             continue
         child_branched = branched or isinstance(node, _PY_BRANCHING_AST)
-        child_loop_at = (
-            loop_at
-            if loop_at is not None
-            else (here if isinstance(node, _PY_LOOP_AST) else None)
-        )
+        child_loop_at = loop_at
+        if child_loop_at is None and isinstance(node, _PY_LOOP_AST):
+            child_loop_at = here
         pending.extend(
             (child, child_branched, child_loop_at)
             for child in reversed(list(ast.iter_child_nodes(node)))

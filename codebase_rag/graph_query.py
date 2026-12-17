@@ -705,7 +705,7 @@ def _git_repo_identity(
             encoding=cs.ENCODING_UTF8,
             errors=cs.DECODE_ERRORS_REPLACE,
             check=False,
-            timeout=5,
+            timeout=cs.GIT_LS_FILES_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -732,7 +732,7 @@ def _git_clean_worktree(directory: Path, env: dict[str, str]) -> bool:
             encoding=cs.ENCODING_UTF8,
             errors=cs.DECODE_ERRORS_REPLACE,
             check=False,
-            timeout=5,
+            timeout=cs.GIT_LS_FILES_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False

@@ -224,7 +224,7 @@ class _ImportMapWalk:
             self._imports.get(module_qn, {}), python_stars.binding_order.get(module_qn)
         ):
             if key == name:
-                return target, cut
+                return (target or None), cut
             if not key.startswith(cs.GLOB_ALL):
                 continue
             binds = _star_binds(target, name, python_stars.exports)

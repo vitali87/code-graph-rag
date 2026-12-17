@@ -93,6 +93,7 @@ from .lean import utils as lean_utils
 from .lean.names import LeanNames
 from .lua import utils as lua_utils
 from .php.namespaces import declared_namespace
+from .python_runtime_exports import eval_python_runtime_exports
 from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
 from .rs import cargo_semver
 from .rs import utils as rs_utils
@@ -124,6 +125,7 @@ from .utils import (
     safe_decode_text,
     safe_decode_with_fallback,
     sorted_captures,
+    unparenthesized,
 )
 
 _JS_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9.+-]*):")
@@ -746,10 +748,28 @@ def _is_conditional_import_node(import_node: Node) -> bool:
 
 
 def _is_negated_type_checking_test(condition: Node | None) -> bool:
-    if condition is None or condition.type != cs.TS_PY_NOT_OPERATOR:
+    unwrapped = unparenthesized(condition)
+    if unwrapped is None or unwrapped.type != cs.TS_PY_NOT_OPERATOR:
         return False
-    operand = condition.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+    operand = unwrapped.child_by_field_name(cs.TS_FIELD_ARGUMENT)
     return _is_type_checking_test(operand)
+
+
+def _is_dead_type_checking_branch(parent: Node, branch: Node) -> bool:
+    if parent.type == cs.TS_PY_IF_STATEMENT:
+        condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
+        if branch == parent.child_by_field_name(cs.TS_FIELD_CONSEQUENCE):
+            return _is_type_checking_test(condition)
+        return branch.type in (
+            cs.TS_PY_ELIF_CLAUSE,
+            cs.TS_PY_ELSE_CLAUSE,
+        ) and _is_negated_type_checking_test(condition)
+    if parent.type == cs.TS_PY_ELIF_CLAUSE:
+        condition = parent.child_by_field_name(cs.TS_FIELD_CONDITION)
+        return branch == parent.child_by_field_name(
+            cs.TS_FIELD_CONSEQUENCE
+        ) and _is_type_checking_test(condition)
+    return False
 
 
 def _python_import_scope(import_node: Node) -> cs.ImportScope | None:
@@ -767,52 +787,54 @@ def _python_import_scope(import_node: Node) -> cs.ImportScope | None:
     while current is not None:
         if current.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
             return cs.ImportScope.FUNCTION
-        if current.type == cs.TS_PY_IF_STATEMENT:
-            condition = current.child_by_field_name(cs.TS_FIELD_CONDITION)
-            if (
-                child == current.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
-                and _is_type_checking_test(condition)
-            ) or (
-                child.type == cs.TS_PY_ELSE_CLAUSE
-                and _is_negated_type_checking_test(condition)
-            ):
-                return cs.ImportScope.TYPE_CHECKING_BLOCK
+        if _is_dead_type_checking_branch(current, child):
+            return cs.ImportScope.TYPE_CHECKING_BLOCK
         child = current
         current = current.parent
     return None
 
 
-def _python_populates_module_namespace(import_node: Node) -> bool:
-    """True when `import_node` binds names into the module namespace at runtime."""
-    if _python_import_scope(import_node) is not None:
-        return False
-    current = import_node.parent
-    while current is not None:
-        if current.type == cs.TS_PY_CLASS_DEFINITION:
-            return False
-        current = current.parent
-    return True
-
-
 def _is_type_checking_test(condition: Node | None) -> bool:
-    # `TYPE_CHECKING`, or `typing`'s under any name the module imports it as
-    # (`typing.TYPE_CHECKING`, `t.TYPE_CHECKING` after `import typing as t`).
-    # Another module's `settings.TYPE_CHECKING` may be true at import time
-    # (bot review on PR #2728).
-    text = safe_decode_text(condition) if condition is not None else None
-    if text is None or condition is None:
+    # `TYPE_CHECKING`, an alias imported from `typing`/`typing_extensions`
+    # (`from typing import TYPE_CHECKING as TC`), or `typing`'s under any name
+    # the module imports it as (`typing.TYPE_CHECKING`, `t.TYPE_CHECKING` after
+    # `import typing as t`), with surrounding parentheses unwrapped. Another
+    # module's `settings.TYPE_CHECKING` may be true at import time (bot review
+    # on PR #2728).
+    unwrapped = unparenthesized(condition)
+    if unwrapped is None:
         return False
-    if text == cs.PY_TYPE_CHECKING:
-        # Only typing's, or a module's own `TYPE_CHECKING = False`: one set
-        # to True runs its imports at import time (bot review on PR #2728).
-        return _python_module_bound_at(condition, text) <= _PY_FALSE_TYPE_CHECKING
-    head, sep, attr = text.rpartition(cs.SEPARATOR_DOT)
-    if not sep or attr != cs.PY_TYPE_CHECKING:
-        return False
-    return _python_module_bound_at(condition, head) <= _PY_TYPING_MODULES
+    if unwrapped.type == cs.TS_PY_IDENTIFIER:
+        name = safe_decode_text(unwrapped)
+        if not name:
+            return False
+        bound = _python_module_bound_at(unwrapped, name)
+        if name == cs.PY_TYPE_CHECKING:
+            # Only typing's, or a module's own `TYPE_CHECKING = False`: one set
+            # to True runs its imports at import time (bot review on PR #2728).
+            return bound <= _PY_FALSE_TYPE_CHECKING
+        return bool(bound) and bound <= _PY_TYPING_FLAG_BINDINGS
+    if unwrapped.type == cs.TS_PY_ATTRIBUTE:
+        attr = safe_decode_text(unwrapped.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE))
+        obj = unparenthesized(unwrapped.child_by_field_name(cs.FIELD_OBJECT))
+        if (
+            attr != cs.PY_TYPE_CHECKING
+            or obj is None
+            or obj.type != cs.TS_PY_IDENTIFIER
+        ):
+            return False
+        head = safe_decode_text(obj)
+        return (
+            bool(head)
+            and _python_module_bound_at(unwrapped, head) <= _PY_TYPING_MODULES
+        )
+    return False
 
 
 _PY_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
+_PY_TYPING_FLAG_BINDINGS = frozenset(
+    f"{module}{cs.SEPARATOR_DOT}{cs.PY_TYPE_CHECKING}" for module in _PY_TYPING_MODULES
+)
 # What a bare `TYPE_CHECKING` guard may be bound to and be false at import
 # time: typing's constant, `TYPE_CHECKING = False`, or no binding the walk
 # sees (taken at its word, as before).
@@ -820,10 +842,7 @@ _PY_FALSE_TYPE_CHECKING = frozenset(
     {
         cs.PY_TYPE_CHECKING,
         "=False",
-        *(
-            f"{module}{cs.SEPARATOR_DOT}{cs.PY_TYPE_CHECKING}"
-            for module in _PY_TYPING_MODULES
-        ),
+        *_PY_TYPING_FLAG_BINDINGS,
     }
 )
 
@@ -2112,6 +2131,8 @@ class ImportProcessor:
         "_cpp_include_targets",
         "_cpp_shadowed_include_targets",
         "_python_displaced_eager_imports",
+        "_python_deferred_modules",
+        "_emitted_py_runtime_edges",
         "_cpp_shadowed_include_sites",
         "_js_side_effect_imports",
         "_dart_packages",
@@ -2333,6 +2354,12 @@ class ImportProcessor:
         self._python_displaced_eager_imports: dict[
             str, list[tuple[str, PropertyDict]]
         ] = {}
+        # Python modules queued for deferred IMPORTS edge emission in this run.
+        self._python_deferred_modules: set[str] = set()
+        # Active during flush_deferred_import_edges: emitted runtime Python Module->Module edges.
+        self._emitted_py_runtime_edges: (
+            dict[str, set[tuple[str, str | None, str | None]]] | None
+        ) = None
         self._cpp_shadowed_include_sites: dict[tuple[str, str], list[PropertyDict]] = {}
         # JS/TS side-effect-only imports (`import "./x"`, `require("./x")`) with statement sites (#3267).
         self._js_side_effect_imports: dict[str, list[tuple[str, PropertyDict]]] = {}
@@ -2640,6 +2667,7 @@ class ImportProcessor:
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
         self.python_runtime_exports.pop(module_qn, None)
+        self._python_deferred_modules.discard(module_qn)
         # A re-parse re-derives these from the current source, so the previous
         # run's specifiers must not survive: an import the edit removed, or one
         # whose target now exists, would otherwise keep nominating this file
@@ -2670,6 +2698,12 @@ class ImportProcessor:
                 displaced.setdefault(module_qn, set()).add(target)
         return {module: frozenset(targets) for module, targets in displaced.items()}
 
+    def _record_deferred_python_module(
+        self, module_qn: str, language: cs.SupportedLanguage
+    ) -> None:
+        if language == cs.SupportedLanguage.PYTHON:
+            self._python_deferred_modules.add(module_qn)
+
     def _defer_module_import_edges(
         self, module_qn: str, language: cs.SupportedLanguage
     ) -> None:
@@ -2682,6 +2716,7 @@ class ImportProcessor:
         cost, so moving them out is what actually reduces it; the earlier
         extraction of straight-line assignments did not.
         """
+        self._record_deferred_python_module(module_qn, language)
         # Hold the edges back: an internal target is only real if some file
         # yields that module qn, known only after every file is parsed
         # (flush_deferred_import_edges).
@@ -2854,7 +2889,7 @@ class ImportProcessor:
 
             match language:
                 case cs.SupportedLanguage.PYTHON:
-                    self._parse_python_imports(captures, module_qn)
+                    self._parse_python_imports(captures, module_qn, root_node)
                 case (
                     cs.SupportedLanguage.JS
                     | cs.SupportedLanguage.TS
@@ -3341,6 +3376,134 @@ class ImportProcessor:
             self.ingestor.ensure_relationship_batch(
                 from_spec, cs.RelationshipType.IMPORTS, to_spec
             )
+        self._record_emitted_py_runtime_edge(entry, target_label, target_qn)
+
+    def _record_emitted_py_runtime_edge(
+        self, entry: DeferredImportEdge, target_label: str, target_qn: str
+    ) -> None:
+        if (
+            self._emitted_py_runtime_edges is None
+            or entry.language != cs.SupportedLanguage.PYTHON
+            or target_label != cs.NodeLabel.MODULE
+        ):
+            return
+        site = entry.site or {}
+        if site.get(cs.KEY_IMPORT_SCOPE) is not None:
+            return
+        raw_alias = site.get(cs.KEY_ALIAS)
+        raw_imported = site.get(cs.KEY_IMPORTED_NAME)
+        alias = raw_alias if isinstance(raw_alias, str) and raw_alias else None
+        imported = (
+            raw_imported if isinstance(raw_imported, str) and raw_imported else None
+        )
+        self._emitted_py_runtime_edges.setdefault(entry.module_qn, set()).add(
+            (target_qn, alias, imported)
+        )
+
+    def _emit_python_shadowed_reexports(
+        self,
+        deferred_py_modules: set[str],
+        emitted_edges: Mapping[str, set[tuple[str, str | None, str | None]]],
+        known_module_paths: dict[str, str],
+        verify_tables: tuple[
+            dict[str, list[str]],
+            StemSiblingModules,
+            tuple[dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]],
+        ],
+    ) -> None:
+        if self.ingestor is None or not deferred_py_modules:
+            return
+        for module_qn in sorted(deferred_py_modules):
+            runtime = self.python_runtime_exports.get(module_qn)
+            if not runtime:
+                continue
+            covered = emitted_edges.get(module_qn, set())
+            extra = self._uncovered_python_runtime_deps(
+                module_qn, runtime, covered, known_module_paths, verify_tables
+            )
+            if extra:
+                self.ingestor.ensure_node_batch(
+                    cs.NodeLabel.MODULE,
+                    {
+                        cs.KEY_QUALIFIED_NAME: module_qn,
+                        cs.KEY_PYTHON_RUNTIME_REEXPORTS: sorted(extra),
+                    },
+                )
+
+    def _uncovered_python_runtime_deps(
+        self,
+        module_qn: str,
+        runtime: Mapping[str, str],
+        covered: set[tuple[str, str | None, str | None]],
+        known_module_paths: dict[str, str],
+        verify_tables: tuple[
+            dict[str, list[str]],
+            StemSiblingModules,
+            tuple[dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]],
+        ],
+    ) -> set[str]:
+        extra: set[str] = set()
+        for key, target in runtime.items():
+            if not target:
+                continue
+            dep = self._resolve_python_runtime_dep(
+                key, target, known_module_paths, verify_tables
+            )
+            if dep is None:
+                continue
+            target_mod, alias, imported_name = dep
+            if target_mod == module_qn or (target_mod, alias, imported_name) in covered:
+                continue
+            extra.add(f"{alias or ''}|{imported_name or ''}|{target_mod}")
+        return extra
+
+    def _resolve_python_runtime_dep(
+        self,
+        key: str,
+        target: str,
+        known_module_paths: dict[str, str],
+        verify_tables: tuple[
+            dict[str, list[str]],
+            StemSiblingModules,
+            tuple[dict[str, list[str]], dict[str, list[tuple[str, list[str]]]]],
+        ],
+    ) -> tuple[str, str | None, str | None] | None:
+        module_aliases, siblings, suffix_index = verify_tables
+        if key.startswith(cs.GLOB_ALL):
+            target_mod = self._verify_internal_import_target(
+                target,
+                known_module_paths,
+                module_aliases,
+                cs.SupportedLanguage.PYTHON,
+                siblings,
+                suffix_index,
+            )
+            return (
+                (target_mod, None, cs.IMPORTED_NAME_WILDCARD)
+                if target_mod is not None
+                else None
+            )
+        if direct := self._verify_internal_import_target(
+            target,
+            known_module_paths,
+            module_aliases,
+            cs.SupportedLanguage.PYTHON,
+            siblings,
+            suffix_index,
+        ):
+            return direct, key, None
+        parent, sep, member = target.rpartition(cs.SEPARATOR_DOT)
+        if not sep:
+            return None
+        target_mod = self._verify_internal_import_target(
+            parent,
+            known_module_paths,
+            module_aliases,
+            cs.SupportedLanguage.PYTHON,
+            siblings,
+            suffix_index,
+        )
+        return (target_mod, key, member) if target_mod is not None else None
 
     def record_resolved_cross_module_use(
         self, importing_module_qn: str, target_module_qn: str
@@ -3377,6 +3540,8 @@ class ImportProcessor:
         # before the deferred inheritance pass reads them); flushing
         # drains any pendings a direct caller queued without that pass.
         self.finalise_rust_mod_scope_uses(known_module_paths)
+        deferred_py_modules = set(self._python_deferred_modules)
+        self._python_deferred_modules.clear()
         deferred = self._deferred_import_edges
         if not deferred or self.ingestor is None:
             return 0
@@ -3394,6 +3559,8 @@ class ImportProcessor:
         # watch mode and resurrect the dead-end ExternalModule.
         self._recover_unparsed_csharp_namespaces(known_module_paths)
         csharp_namespace_modules = self._csharp_namespace_modules(known_module_qns)
+        emitted_py_edges: dict[str, set[tuple[str, str | None, str | None]]] = {}
+        self._emitted_py_runtime_edges = emitted_py_edges
         emitted = 0
         for entry in deferred:
             # `from pkg.transport import TTransport` is ambiguous in
@@ -3486,6 +3653,13 @@ class ImportProcessor:
             emitted += self._flush_resolved_import(
                 entry, known_module_paths, module_aliases, siblings, suffix_index
             )
+        self._emitted_py_runtime_edges = None
+        self._emit_python_shadowed_reexports(
+            deferred_py_modules,
+            emitted_py_edges,
+            known_module_paths,
+            (module_aliases, siblings, suffix_index),
+        )
         return emitted
 
     def _is_scala_project_import(self, entry: DeferredImportEdge) -> bool:
@@ -3869,29 +4043,44 @@ class ImportProcessor:
         family = language_family(language)
         sites = self._import_sites.get(importer, {})
         for local_name, full_name in mapping.items():
-            source, member = full_name, None
-            if language in cs.JS_TS_LANGUAGES:
-                source, member = _js_binding_source(full_name, sites.get(local_name))
-            if member is None:
-                target = self._own_language_target(
-                    full_name, family, module_paths, siblings
-                )
-            else:
-                # The site says where the source module ends, so a member is
-                # never read as a directory, nor a directory as a member.
-                target = self._own_language_target(
-                    source, family, module_paths, siblings, names_module=True
-                )
-                if target not in (source, cs.IMPORT_TARGET_UNREACHABLE):
-                    target = f"{target}{member}"
-                elif target == source:
-                    target = full_name
+            target = self._repoint_single_import_target(
+                full_name,
+                sites.get(local_name),
+                language,
+                module_paths,
+                siblings,
+            )
             if target != full_name:
                 mapping[local_name] = target
         if language == cs.SupportedLanguage.PYTHON:
             self._repoint_python_runtime_exports(
                 importer, family, module_paths, siblings
             )
+
+    def _repoint_single_import_target(
+        self,
+        full_name: str,
+        site: PropertyDict | None,
+        language: cs.SupportedLanguage,
+        module_paths: Mapping[str, Path],
+        siblings: StemSiblingModules,
+    ) -> str:
+        family = language_family(language)
+        source, member = (
+            _js_binding_source(full_name, site)
+            if language in cs.JS_TS_LANGUAGES
+            else (full_name, None)
+        )
+        if member is None:
+            return self._own_language_target(full_name, family, module_paths, siblings)
+        # The site says where the source module ends, so a member is
+        # never read as a directory, nor a directory as a member.
+        target = self._own_language_target(
+            source, family, module_paths, siblings, names_module=True
+        )
+        if target not in (source, cs.IMPORT_TARGET_UNREACHABLE):
+            return f"{target}{member}"
+        return full_name if target == source else target
 
     def _repoint_python_runtime_exports(
         self,
@@ -3904,6 +4093,8 @@ class ImportProcessor:
         if not runtime:
             return
         for local_name, full_name in runtime.items():
+            if not full_name:
+                continue
             target = self._own_language_target(
                 full_name, family, module_paths, siblings
             )
@@ -4338,61 +4529,75 @@ class ImportProcessor:
             return True
         return path.endswith(tuple(spec.file_extensions))
 
-    def _parse_python_imports(self, captures: dict, module_qn: str) -> None:
+    def _parse_python_imports(
+        self, captures: dict, module_qn: str, root_node: Node | None = None
+    ) -> None:
         all_imports = captures.get(cs.CAPTURE_IMPORT, []) + captures.get(
             cs.CAPTURE_IMPORT_FROM, []
         )
         self._python_displaced_eager_imports.pop(module_qn, None)
-        runtime_events: list[tuple[tuple[int, int], str, str]] = []
+        imports_by_start: dict[tuple[int, int], list[tuple[str, str]]] = {}
         for import_node in all_imports:
-            before = dict(self.import_mapping[module_qn])
-            sites_before = dict(self._import_sites.get(module_qn, {}))
-            if import_node.type == cs.TS_PY_IMPORT_STATEMENT:
-                self._handle_python_import_statement(import_node, module_qn)
-            elif import_node.type == cs.TS_PY_IMPORT_FROM_STATEMENT:
-                self._handle_python_import_from_statement(import_node, module_qn)
-            if _is_conditional_import_node(import_node):
-                new_names = self.import_mapping[module_qn].keys() - before.keys()
-                if new_names:
-                    self.conditional_imports.setdefault(module_qn, set()).update(
-                        new_names
-                    )
-            self._mark_import_scope(import_node, module_qn)
-            self._collect_python_runtime_exports(import_node, module_qn, runtime_events)
-            self._keep_displaced_eager_import(module_qn, before, sites_before)
-            self._record_python_rebinds(module_qn, before)
-        self._record_python_runtime_exports(module_qn, runtime_events)
+            self._process_python_import_node(import_node, module_qn, imports_by_start)
+        self._set_python_runtime_exports(module_qn, root_node, imports_by_start)
         self._record_python_binding_order(module_qn)
 
-    def _collect_python_runtime_exports(
+    def _process_python_import_node(
         self,
         import_node: Node,
         module_qn: str,
-        runtime_events: list[tuple[tuple[int, int], str, str]],
+        imports_by_start: dict[tuple[int, int], list[tuple[str, str]]],
     ) -> None:
-        if not _python_populates_module_namespace(import_node):
+        before = dict(self.import_mapping[module_qn])
+        sites_before = dict(self._import_sites.get(module_qn, {}))
+        if import_node.type == cs.TS_PY_IMPORT_STATEMENT:
+            self._handle_python_import_statement(import_node, module_qn)
+        elif import_node.type == cs.TS_PY_IMPORT_FROM_STATEMENT:
+            self._handle_python_import_from_statement(import_node, module_qn)
+        if _is_conditional_import_node(import_node):
+            new_names = self.import_mapping[module_qn].keys() - before.keys()
+            if new_names:
+                self.conditional_imports.setdefault(module_qn, set()).update(new_names)
+        self._mark_import_scope(import_node, module_qn)
+        self._collect_python_statement_imports(import_node, module_qn, imports_by_start)
+        self._keep_displaced_eager_import(module_qn, before, sites_before)
+        self._record_python_rebinds(module_qn, before)
+
+    def _set_python_runtime_exports(
+        self,
+        module_qn: str,
+        root_node: Node | None,
+        imports_by_start: dict[tuple[int, int], list[tuple[str, str]]],
+    ) -> None:
+        if root_node is not None:
+            self.python_runtime_exports[module_qn] = eval_python_runtime_exports(
+                root_node,
+                imports_by_start,
+                _is_type_checking_test,
+                _is_negated_type_checking_test,
+            )
             return
+        self.python_runtime_exports[module_qn] = {
+            key: target
+            for start in sorted(imports_by_start)
+            for key, target in imports_by_start[start]
+        }
+
+    def _collect_python_statement_imports(
+        self,
+        import_node: Node,
+        module_qn: str,
+        imports_by_start: dict[tuple[int, int], list[tuple[str, str]]],
+    ) -> None:
         start = (import_node.start_point[0] + 1, import_node.start_point[1])
         mapping = self.import_mapping.get(module_qn, {})
+        recorded = imports_by_start.setdefault(start, [])
         for key, site in self._import_sites.get(module_qn, {}).items():
             if (
                 site.get(cs.KEY_LINE),
                 site.get(cs.KEY_COL),
             ) == start and key in mapping:
-                runtime_events.append((start, key, mapping[key]))
-
-    def _record_python_runtime_exports(
-        self,
-        module_qn: str,
-        runtime_events: list[tuple[tuple[int, int], str, str]],
-    ) -> None:
-        # Replay runtime module-namespace imports in source order with pop+set
-        # so dict order matches Python's last-bound order for star resolution.
-        runtime_map: dict[str, str] = {}
-        for _start, key, target in sorted(runtime_events, key=lambda event: event[0]):
-            runtime_map.pop(key, None)
-            runtime_map[key] = target
-        self.python_runtime_exports[module_qn] = runtime_map
+                recorded.append((key, mapping[key]))
 
     def _record_python_binding_order(self, module_qn: str) -> None:
         # Each key's import site is the statement that bound it last.

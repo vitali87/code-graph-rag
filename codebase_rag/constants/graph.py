@@ -246,6 +246,11 @@ KEY_UNRESOLVED_REFERENCES = "unresolved_references"
 # `use function App\\Util\\slug` matches it, and only a parse of the file
 # gives it, so an incremental run reads it back from here (issue #3277).
 KEY_PHP_NAMESPACE = "php_namespace"
+# Shadowed or aliased Python runtime module-namespace re-export dependencies
+# (`alias|imported_name|target_module_qn`) not already represented by a runtime
+# `IMPORTS` edge, so incremental sync and scoped re-ingest still invalidate
+# chained consumers without altering rename's `IMPORTS` edge safeguards.
+KEY_PYTHON_RUNTIME_REEXPORTS = "python_runtime_reexports"
 KEY_ABSOLUTE_PATH = "absolute_path"
 # Whether flow analysis covered a Module: its language is in the source/sink
 # registry AND the FLOWS_TO capture group was enabled at indexing. Read by
@@ -1495,6 +1500,26 @@ CYPHER_PYTHON_MODULE_IMPORTERS = (
     "r.imported_name AS imported_name, "
     "r.import_scope AS import_scope"
 )
+# Modules carrying shadowed or aliased Python runtime re-export dependencies
+# that have no matching runtime IMPORTS edge (e.g. a later local/class/typing
+# import overwrote the alias in import_mapping).
+CYPHER_PYTHON_SHADOWED_REEXPORTERS = (
+    "MATCH (importer:Module) "
+    "WHERE importer.path IS NOT NULL "
+    "AND (importer.qualified_name = $project_name "
+    "OR importer.qualified_name STARTS WITH $project_prefix) "
+    "AND importer.python_runtime_reexports IS NOT NULL "
+    "AND size(importer.python_runtime_reexports) > 0 "
+    "RETURN importer.path AS caller_path, "
+    "importer.python_runtime_reexports AS reexports"
+)
+CYPHER_KEY_REEXPORTS = "reexports"
+CYPHER_MODULE_PATHS_BY_QN = (
+    "MATCH (m:Module) "
+    "WHERE m.qualified_name IN $qns AND m.path IS NOT NULL "
+    "RETURN m.qualified_name AS qualified_name, m.path AS path"
+)
+CYPHER_PARAM_QNS = "qns"
 # The same edges with what each one ends at, for the callable-flow closure
 # (issue #3781): a holder's flow edges are written from the bindings of the
 # calls INTO its flow functions, so only the callers holding an edge into one
