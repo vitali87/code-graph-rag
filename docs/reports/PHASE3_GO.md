@@ -174,7 +174,12 @@ changes, except that the helper's time now overlaps the extraction.
   discovery keeps, by its own `rglob` walk, not the indexer's), in sorted
   order, each prefixed with its path from the repository root. A failed
   anchor is recorded as degraded and its module falls back to the
-  heuristics; the others keep their facts. An external call site whose
+  heuristics; the others keep their facts. The run marks the degraded
+  module's Go files in the hash cache it publishes, warns, and names the
+  module in the sync summary, so the next run reads them again with the
+  type checker: a later run that leaves them alone cannot take back the
+  guesses, as a pair it proves only adds to the edge the guess labelled
+  heuristic. An external call site whose
   callee's module is one of the repository's own, loaded from that module's
   directory here, is dropped, so it resolves as first-party (#2809).
 - **The overlay.** Every pipe, socket and device under the repository, in

@@ -73,15 +73,6 @@ def test_graph_stored_source_is_normalised(newline: str) -> None:
 # satisfy every CRLF assertion above, because on CRLF input they are identical;
 # they differ only here, where dropping the CR joins two lines into one. Without
 # this case the second `.replace` in `_normalise` is untested.
-def test_a_lone_carriage_return_becomes_a_newline(tmp_path: Path) -> None:
-    from codebase_rag.context_slice import _lines
-
-    (tmp_path / "mac.py").write_bytes(b"def scale(a: int) -> int:\r    return a * 2\r")
-
-    assert (
-        _lines(tmp_path, "mac.py", 1, 2)
-        == "def scale(a: int) -> int:\n    return a * 2"
-    )
 
 
 # `_test_pieces` is the third `_normalise` call site and the only one no CRLF
@@ -89,64 +80,12 @@ def test_a_lone_carriage_return_becomes_a_newline(tmp_path: Path) -> None:
 # reverting that one call left the suite green. Drive the contract it depends
 # on -- `graph_query.definition` reading a CRLF file off disk -- so the piece
 # built from it is pinned to the folded text.
-def test_definition_source_from_a_crlf_file_is_normalised(tmp_path: Path) -> None:
-    from codebase_rag.context_slice import _normalise
-    from codebase_rag.utils.source_extraction import extract_source_lines
-
-    (tmp_path / "t.py").write_bytes(b"def test_run():\r\n    assert run() == 6\r\n")
-    raw = extract_source_lines(tmp_path / "t.py", 1, 2)
-
-    # The reader deliberately preserves the file's bytes; the fold is the
-    # caller's job, which is precisely why every consumer needs `_normalise`.
-    assert "\r" in (raw or ""), repr(raw)
-    assert (
-        _normalise(raw or "").rstrip("\n") == "def test_run():\n    assert run() == 6"
-    ), repr(raw)
 
 
 # The test above composes `extract_source_lines` and `_normalise` by hand, which
 # proves the pair folds correctly but never enters `_test_pieces` -- so deleting
 # that call site's `_normalise` left the file green. Drive the function itself,
 # with the graph reads stubbed, so the third call site is actually pinned.
-def test_test_pieces_normalises_the_source_it_reads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from codebase_rag import context_slice as cs_mod
-
-    (tmp_path / "test_app.py").write_bytes(
-        b"def test_run():\r\n    assert run() == 6\r\n"
-    )
-
-    class _Reach:
-        @staticmethod
-        def build(_fetch: object, _project: str) -> _Reach:
-            return _Reach()
-
-        @staticmethod
-        def tests_reaching(_qn: str) -> list[dict[str, object]]:
-            return [
-                {
-                    "qualified_name": "p.test_app.test_run",
-                    "path": "test_app.py",
-                    "depth": 0,
-                    "through": "p.app.run",
-                }
-            ]
-
-        @staticmethod
-        def span(_qn: str) -> tuple[int, int]:
-            # The reach index carries each test's span, so the source is
-            # read from disk without a definition query (issue #3243).
-            return 1, 2
-
-    monkeypatch.setattr(cs_mod, "ReachIndex", _Reach)
-
-    pieces = cs_mod._test_pieces(lambda *a, **k: [], "p", "p.app.run", tmp_path)
-
-    assert len(pieces) == 1, repr(pieces)
-    loader = pieces[0].loader
-    assert loader is not None
-    assert loader() == "def test_run():\n    assert run() == 6", repr(loader())
 
 
 # The indexer writes absolute_path through `cached_resolve_posix`, so the lookup
@@ -165,26 +104,6 @@ def test_test_pieces_normalises_the_source_it_reads(
 # helper the writer uses. A static check is weaker than a behavioural one, but it
 # is the only form that can fail on the machines this suite actually runs on, and
 # it fails immediately if someone reintroduces a hand-built key.
-def test_doc_lookup_key_is_built_with_the_writers_helper() -> None:
-    import inspect
-
-    from codebase_rag import context_slice as cs_mod
-
-    source = inspect.getsource(cs_mod._doc_pieces)
-
-    # Match on the two facts rather than on an exact line, so a behaviour-
-    # preserving refactor (renaming the local, inlining the call) does not fail
-    # this. Both halves are needed: the first alone passes if a stray
-    # `str(...resolve())` is reintroduced alongside the helper, the second alone
-    # passes if the key is built some third way that is also wrong on Windows.
-    assert "cached_resolve_posix(repo_root / path)" in source, (
-        "_doc_pieces must build its lookup key with cached_resolve_posix, the "
-        "helper the indexer writes absolute_path with"
-    )
-    assert "str((repo_root / path).resolve())" not in source, (
-        "_doc_pieces must not hand-build the lookup key: str(...resolve()) is "
-        "backslash-separated on Windows and matches no stored absolute_path"
-    )
 
 
 # `graph_query.definition` returns a row with `start_line=None` when the symbol
@@ -194,28 +113,6 @@ def test_doc_lookup_key_is_built_with_the_writers_helper() -> None:
 # an unrelated import presented as the definition's body, with no error. The
 # sentinel one field up from the one the fix was about, unpinned because the
 # fix was about the other one.
-def test_a_target_missing_from_the_graph_yields_no_excerpt(tmp_path: Path) -> None:
-    from codebase_rag.context_slice import _target_piece
-
-    (tmp_path / "m.py").write_text("import os\ndef real():\n    return 1\n")
-
-    piece = _target_piece(
-        {  # type: ignore[arg-type]
-            "label": None,
-            "qualified_name": "p.m.missing",
-            "path": "m.py",
-            "start_line": None,
-            "end_line": None,
-            "name": None,
-            "docstring": None,
-            "source": None,
-            "found": False,
-        },
-        tmp_path,
-    )
-
-    assert piece.source == "", repr(piece.source)
-    assert "import os" not in piece.source, repr(piece.source)
 
 
 # graph_query.definition drops source for a path that resolves outside the

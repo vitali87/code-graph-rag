@@ -153,14 +153,14 @@ def init_session_log(project_root: Path) -> Path:
     app_context.session.log_file = (
         log_dir / f"{cs.SESSION_LOG_PREFIX}{uuid.uuid4().hex[:8]}{cs.SESSION_LOG_EXT}"
     )
-    with open(app_context.session.log_file, "w") as f:
+    with open(app_context.session.log_file, "w", encoding=cs.ENCODING_UTF8) as f:
         f.write(cs.SESSION_LOG_HEADER)
     return app_context.session.log_file
 
 
 def log_session_event(event: str) -> None:
     if app_context.session.log_file:
-        with open(app_context.session.log_file, "a") as f:
+        with open(app_context.session.log_file, "a", encoding=cs.ENCODING_UTF8) as f:
             f.write(f"{event}\n")
 
 
@@ -2251,8 +2251,8 @@ def _initialize_services_and_agent(
     cypher_generator = CypherGenerator(active_projects=active_projects)
     code_retriever = CodeRetriever(project_root=repo_path, ingestor=ingestor)
     file_reader = FileReader(project_root=repo_path)
-    file_writer = FileWriter(project_root=repo_path)
-    file_editor = FileEditor(project_root=repo_path)
+    file_writer = FileWriter(files=file_reader.files)
+    file_editor = FileEditor(files=file_reader.files)
     shell_commander = ShellCommander(
         project_root=repo_path,
         timeout=settings.SHELL_COMMAND_TIMEOUT,

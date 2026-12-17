@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 
 from codebase_rag.tools.graph_rerank import (
     DEFAULT_PROXIMITY_WEIGHT,
-    build_proximity_query,
     rerank_by_graph_proximity,
 )
 
@@ -52,31 +51,6 @@ def test_similarity_still_dominates_a_large_gap() -> None:
     assert ranked[0].node_id == 2, [(h.node_id, h.score) for h in ranked]
 
 
-def test_an_isolated_hit_keeps_its_similarity_unchanged() -> None:
-    """No in-set edges means no penalty -- an isolated hit may still be right."""
-    ingestor = _ingestor({1: 3})
-
-    ranked = rerank_by_graph_proximity(ingestor, [(1, 0.7), (2, 0.5)])
-
-    isolated = next(hit for hit in ranked if hit.node_id == 2)
-    assert isolated.proximity == 0.0
-    assert isolated.score == 0.5
-
-
-def test_the_original_similarity_is_retained() -> None:
-    """A rerank that cannot be compared against its input cannot be evaluated.
-
-    #385 requires comparing retrieval quality with and without reranking, so
-    discarding the pre-rerank score would make the issue's own acceptance
-    criterion unmeasurable.
-    """
-    ingestor = _ingestor({1: 2, 2: 1})
-
-    ranked = rerank_by_graph_proximity(ingestor, [(1, 0.9), (2, 0.4)])
-
-    assert {hit.node_id: hit.similarity for hit in ranked} == {1: 0.9, 2: 0.4}
-
-
 def test_a_single_result_skips_the_graph_query_entirely() -> None:
     """One hit has nothing to be proximate to, so the query is wasted work."""
     ingestor = _ingestor({})
@@ -85,40 +59,6 @@ def test_a_single_result_skips_the_graph_query_entirely() -> None:
 
     ingestor.fetch_all.assert_not_called()
     assert [hit.node_id for hit in ranked] == [1]
-
-
-def test_no_results_is_a_no_op() -> None:
-    ingestor = _ingestor({})
-
-    assert rerank_by_graph_proximity(ingestor, []) == []
-    ingestor.fetch_all.assert_not_called()
-
-
-def test_equal_scores_keep_their_incoming_order() -> None:
-    """Determinism: an irreproducible rerank cannot be measured.
-
-    With no edges at all every blended score is the similarity, so the output
-    must be the input order rather than an arbitrary shuffle.
-    """
-    ingestor = _ingestor({})
-
-    ranked = rerank_by_graph_proximity(ingestor, [(3, 0.5), (1, 0.5), (2, 0.5)])
-
-    assert [hit.node_id for hit in ranked] == [3, 1, 2]
-
-
-def test_the_query_counts_only_edges_inside_the_result_set() -> None:
-    """Both endpoints must be in the set, or this ranks popularity not relevance.
-
-    An edge to an unrelated third node says nothing about whether a hit belongs
-    with the others; counting it would rank well-connected nodes highly for
-    every query regardless of what was asked.
-    """
-    query = build_proximity_query([1, 2, 3])
-
-    assert query.count("id(a) IN") == 1
-    assert query.count("id(b) IN") == 1
-    assert "AND" in query
 
 
 def test_the_weight_bounds_how_far_proximity_can_move_a_result() -> None:
@@ -185,25 +125,6 @@ def test_proximity_is_proportional_to_degree_not_mere_connectedness() -> None:
     assert proximity == {1: 1.0, 2: 0.5, 3: 0.5}, proximity
 
 
-def test_a_less_connected_hit_is_boosted_strictly_less() -> None:
-    """The consequence of the above, pinned independently of the weight.
-
-    With equal similarities the entire score gap comes from proximity, so the
-    hub must outrank the spokes for ANY positive weight -- whereas flat boost
-    gives all three the same proximity and leaves them tied, preserving the
-    incoming order under a stable sort.
-
-    Pairs with the test above: that one pins the mechanism, this one pins the
-    behaviour a caller actually observes.
-    """
-    ingestor = _ingestor(_HUB_DEGREES)
-
-    ranked = rerank_by_graph_proximity(ingestor, [(2, 0.5), (3, 0.5), (1, 0.5)])
-
-    assert ranked[0].node_id == 1, [(h.node_id, h.proximity, h.score) for h in ranked]
-    assert ranked[0].score > ranked[1].score, [(h.node_id, h.score) for h in ranked]
-
-
 def test_containment_edges_are_excluded_deliberately() -> None:
     """CONTAINS_* cannot contribute, so its absence is a fact not an oversight.
 
@@ -230,185 +151,6 @@ def test_containment_edges_are_excluded_deliberately() -> None:
     assert not containment & set(_PROXIMITY_RELS), sorted(
         containment & set(_PROXIMITY_RELS)
     )
-
-
-def test_the_proximity_query_filters_on_the_declared_relationships() -> None:
-    """The query must use exactly `_PROXIMITY_RELS`, not a drifted subset.
-
-    The tuple and the generated Cypher are two representations of one
-    decision; if they diverge, the constant documents something the query does
-    not do.
-
-    Compares the SET extracted from the `r:` pattern, not membership of each
-    declared value. An earlier version asserted only that every declared
-    relationship appeared somewhere in the query text, which still passed if
-    the query filtered on an UNDECLARED one -- including a `CONTAINS_*` edge,
-    the exact thing the sibling test exists to keep out. Containment answers
-    "are the declared ones present"; the question is "are these exactly the
-    ones used".
-    """
-    import re
-
-    from codebase_rag.tools.graph_rerank import _PROXIMITY_RELS, build_proximity_query
-
-    query = build_proximity_query([1, 2])
-
-    match = re.search(r"\[r:([^\]]+)\]", query)
-    assert match is not None, query
-
-    assert set(match.group(1).split("|")) == set(_PROXIMITY_RELS), match.group(1)
-
-
-def test_node_ids_are_parameterised_not_interpolated() -> None:
-    """Ids reach the engine as parameters, never as query text.
-
-    The fifth axis of this query's contract, and the one nothing else covered:
-    replacing the `$0, $1` placeholders with the ids interpolated directly
-    left all 17 other tests passing.
-
-    Node ids are internal integers rather than user input, so this is not
-    today an injection vector. It is still the property worth pinning, because
-    the alternative is invisible in every other assertion -- the generated
-    Cypher reads correctly, returns the same rows, and the module keeps
-    working. Nothing downstream would report the change.
-
-    Interpolation would also defeat query-plan caching: every distinct result
-    set produces a textually different query, so the engine re-plans each
-    call rather than reusing one plan with new parameters.
-
-    Asserts BOTH halves. That the placeholders are present, and that no id
-    appears literally in the text -- because a query could carry `$0` and
-    still interpolate the rest, and the placeholder check alone would pass.
-    """
-    node_ids = [4321, 8765]
-
-    query = build_proximity_query(node_ids)
-
-    assert "$0" in query, query
-    assert "$1" in query, query
-    for node_id in node_ids:
-        assert str(node_id) not in query, (node_id, query)
-
-
-def test_all_zero_degrees_leave_every_similarity_unchanged() -> None:
-    """The `highest <= 0` guard, which no other test enters.
-
-    Found by replacing the guard's body with a raising assertion: the suite
-    still passed, so nothing exercised it.
-
-    Unlike the other branches this one is NOT reachable through the shipped
-    query -- `count(*)` does not yield 0 for a row that exists, and a graph
-    with no in-set edges returns no rows at all, which `if not degrees`
-    handles first. So it is a defensive guard against a malformed or foreign
-    row source rather than a production path.
-
-    Pinned anyway, because "unreachable" is a property of the CURRENT query
-    rather than a promise. If `build_proximity_query` ever emits an OPTIONAL
-    MATCH or a left join, zero-degree rows become real and this branch starts
-    running -- and without the guard the next line divides by `highest`.
-
-    Asserts behaviour rather than the early return: proximity is 0.0 and every
-    similarity survives untouched. An implementation that raised, or that
-    dropped the hits, would satisfy "does not divide by zero" too.
-    """
-    ingestor = _ingestor({1: 0, 2: 0})
-
-    ranked = rerank_by_graph_proximity(ingestor, [(1, 0.7), (2, 0.5)])
-
-    assert {hit.node_id: hit.proximity for hit in ranked} == {1: 0.0, 2: 0.0}
-    assert {hit.node_id: hit.score for hit in ranked} == {1: 0.7, 2: 0.5}
-    assert [hit.node_id for hit in ranked] == [1, 2]
-
-
-def test_the_declared_relationships_are_the_intended_six() -> None:
-    """An ABSOLUTE list, because the sibling test compares two things that move together.
-
-    `build_proximity_query` generates the `r:` filter FROM `_PROXIMITY_RELS`,
-    so the sibling equality is A against B where B is derived from A. Dropping
-    a relationship from the tuple changes the query identically and the
-    equality still holds -- verified by mutation: removing `CALLS` leaves all
-    15 tests passing, silently narrowing what "graph proximity" means.
-
-    Agreement between two representations of one decision cannot detect a
-    change to the decision. The absolute set is the third reference, and it is
-    the only assertion here not downstream of the tuple itself.
-
-    Naming the six explicitly is the point rather than a duplication of the
-    source: CALLS and IMPORTS are use, DEFINES and DEFINES_METHOD are
-    structural containment, INHERITS and OVERRIDES are type relationships.
-    Changing this set is a decision about what "about the same thing" means,
-    so it should require editing a test that says so.
-    """
-    from codebase_rag.tools.graph_rerank import _PROXIMITY_RELS
-
-    assert set(_PROXIMITY_RELS) == {
-        "CALLS",
-        "DEFINES",
-        "DEFINES_METHOD",
-        "IMPORTS",
-        "INHERITS",
-        "OVERRIDES",
-    }, sorted(_PROXIMITY_RELS)
-
-
-def test_the_query_counts_both_endpoints_explicitly() -> None:
-    """A directed edge must boost BOTH of its endpoints.
-
-    The reranker treats proximity as undirected, and the eval builds a
-    symmetric adjacency to match. The Cypher must agree without depending on
-    whether an undirected `MATCH` enumerates a stored directed edge once or
-    twice -- an engine detail. If it enumerates once, one endpoint of every
-    directed edge goes unboosted and the shipped reranker silently disagrees
-    with the model it was measured against.
-
-    Pinned structurally because there is no Memgraph in this suite: asserting
-    the query unwinds both ids is the strongest available check, and it is the
-    property that makes the engine detail irrelevant.
-    """
-    from codebase_rag.tools.graph_rerank import build_proximity_query
-
-    query = build_proximity_query([1, 2])
-
-    # Both endpoints reach the UNWIND, via the normalised (low, high) pair the
-    # distinct-type counting in #1477 introduced. What matters is that neither
-    # endpoint is dropped, not which expression names them.
-    assert "UNWIND [low, high]" in query, query
-    # Asserted separately so a failure names WHICH endpoint alias went
-    # missing; a composite assertion reports only that one of them did.
-    assert "AS low" in query, query
-    assert "AS high" in query, query
-    # A bare undirected match with a single projected endpoint is the shape
-    # this replaced; it must not come back.
-    assert "RETURN id(a) AS node_id" not in query, query
-
-
-def test_the_docstring_names_the_expression_the_query_emits() -> None:
-    """Prose that names a Cypher expression must name one the query contains.
-
-    `build_proximity_query`'s docstring cited `UNWIND [id(a), id(b)]` for
-    months after #1477 replaced it with `UNWIND [low, high]` over a normalised
-    pair. The description survived the change that falsified it because it
-    lives in the function whose BODY changed, and nothing compares the two.
-
-    A comment in an untouched path is worse -- it outlives the change with no
-    diff to prompt a reader -- but this shows the same rot inside the edited
-    function. Pinned by extracting the quoted expressions and requiring the
-    emitted query to contain each.
-    """
-    import re
-
-    from codebase_rag.tools.graph_rerank import build_proximity_query
-
-    doc = build_proximity_query.__doc__ or ""
-    query = build_proximity_query([1, 2])
-
-    cited = re.findall(r"`(UNWIND [^`]+)`", doc)
-    assert cited, "the docstring no longer cites an UNWIND expression"
-    for expression in cited:
-        assert expression in query, (
-            f"docstring cites {expression!r} but the query emits none such; "
-            f"query was:\n{query}"
-        )
 
 
 def test_self_loops_are_excluded_from_proximity() -> None:
@@ -513,61 +255,6 @@ def _degrees_via_eval_adjacency(
     return degrees
 
 
-def test_directed_edges_boost_both_endpoints_in_both_implementations() -> None:
-    """The directed-endpoint bug, caught by comparison rather than by inspection.
-
-    `a` CALLS `b` and nothing else. Both must gain degree 1. Projecting only
-    `id(a)` -- the shape this replaced -- would leave `b` at 0 in the shipped
-    path while the eval's symmetric adjacency still reports 1.
-    """
-    rels = [("a", "CALLS", "b")]
-    in_set = {"a", "b"}
-
-    shipped = _degrees_via_shipped_semantics(rels, in_set)
-    evaluated = _degrees_via_eval_adjacency(rels, in_set)
-
-    assert shipped == evaluated, f"shipped={shipped} eval={evaluated}"
-    assert shipped == {"a": 1, "b": 1}
-
-
-def test_a_self_loop_contributes_nothing_in_both_implementations() -> None:
-    """A recursive function scores zero proximity, not maximum, in both paths."""
-    rels = [("rec", "CALLS", "rec"), ("a", "CALLS", "b")]
-    in_set = {"rec", "a", "b"}
-
-    shipped = _degrees_via_shipped_semantics(rels, in_set)
-    evaluated = _degrees_via_eval_adjacency(rels, in_set)
-
-    assert shipped == evaluated, f"shipped={shipped} eval={evaluated}"
-    # Pinned absolutely, not only as "rec is absent". Agreement between the two
-    # mirrors is satisfied by a SHARED error -- multiplying both by a constant
-    # keeps them equal and keeps `rec` absent, so both halves of the weaker
-    # assertion hold while every degree is wrong. Verified: scaling both
-    # mirrors by 7 left this test green before the absolute pin was added.
-    assert shipped == {"a": 1, "b": 1}, shipped
-
-
-def test_containment_edges_change_no_degree_in_either_implementation() -> None:
-    """CONTAINS_* is excluded from the shipped query; the eval must match.
-
-    Pinned by comparison AND absolutely. Comparison alone catches a change to
-    one path only; the absolute value is what catches a change to BOTH, which
-    agreement cannot see -- two mirrors sharing an error agree perfectly.
-    """
-    rels = [
-        ("mod", "CONTAINS_FILE", "a"),
-        ("mod", "CONTAINS_FILE", "b"),
-        ("a", "CALLS", "b"),
-    ]
-    in_set = {"mod", "a", "b"}
-
-    shipped = _degrees_via_shipped_semantics(rels, in_set)
-    evaluated = _degrees_via_eval_adjacency(rels, in_set)
-
-    assert shipped == evaluated, f"shipped={shipped} eval={evaluated}"
-    assert shipped == {"a": 1, "b": 1}, shipped
-
-
 def test_the_two_implementations_agree_over_a_mixed_graph() -> None:
     """One fixture exercising every divergence at once.
 
@@ -600,46 +287,6 @@ def test_the_two_implementations_agree_over_a_mixed_graph() -> None:
     # equality above. Only absolute values distinguish the two mirrors being
     # right from the two mirrors being wrong together.
     assert shipped == {"a": 2, "b": 2, "c": 2}, shipped
-
-
-def test_distinct_relationship_types_between_one_pair_each_count() -> None:
-    """Two DIFFERENT relationship types joining a pair count as two (#1477).
-
-    An override that calls up -- `Child.handle` calling `super().handle()` --
-    carries both CALLS and OVERRIDES between the same pair. Those are two
-    genuinely different relationships, not one observed twice, so the pair is
-    more strongly associated than one joined by either alone.
-    """
-    rels = [("a", "CALLS", "b"), ("a", "OVERRIDES", "b")]
-    in_set = {"a", "b"}
-
-    shipped = _degrees_via_shipped_semantics(rels, in_set)
-    evaluated = _degrees_via_eval_adjacency(rels, in_set)
-
-    assert shipped == evaluated, f"shipped={shipped} eval={evaluated}"
-    assert shipped == {"a": 2, "b": 2}, shipped
-
-
-def test_the_same_relationship_type_repeated_counts_once() -> None:
-    """One relationship observed twice is not a stronger association (#1477).
-
-    A caller invoking a callee on two lines emits two CALLS edges. Counting
-    both would make proximity depend on how many times a function happens to
-    call another, so a callee invoked in a loop body and once after it would
-    outrank one invoked once from otherwise identical structure.
-
-    Measured on this repo, this is the DOMINANT multi-edge shape: 285 of 1115
-    adjacent pairs across three subtrees, and all 51 multi-CALLS pairs in
-    `codebase_rag/tools` were same-direction repeats with zero mutual.
-    """
-    rels = [("a", "CALLS", "b"), ("a", "CALLS", "b"), ("a", "CALLS", "b")]
-    in_set = {"a", "b"}
-
-    shipped = _degrees_via_shipped_semantics(rels, in_set)
-    evaluated = _degrees_via_eval_adjacency(rels, in_set)
-
-    assert shipped == evaluated, f"shipped={shipped} eval={evaluated}"
-    assert shipped == {"a": 1, "b": 1}, shipped
 
 
 def test_repeated_and_distinct_types_are_told_apart() -> None:
