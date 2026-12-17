@@ -1,0 +1,672 @@
+//! The fold on small projects: names across files, names other languages
+//! hold, TypeScript's twins, bases named as the walk stood and again at
+//! stage 6, JS/TS's own tables and the index lines.
+//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds the
+//! fold to Python's registries on every JS/TS source the tests write.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use super::{fold, Folded, Inputs};
+use crate::engine::ignore::IgnoreRules;
+use crate::engine::js_ts::bases::{Other, Others};
+use crate::engine::js_ts::facts::Groups;
+use crate::engine::js_ts::imports::{Request, Target};
+use crate::engine::js_ts::tables::ExportKind;
+use crate::engine::js_ts::{index_lines, Live, WalkRules};
+use crate::engine::merge::{Held, Label, NamingInputs, NamingRules, ProjectIndex};
+use crate::engine::tests::Scratch;
+use crate::engine::{md5_bytes, Engine};
+use crate::trees::tests::rules;
+
+const PROJECT: &str = "proj";
+/// How many layers of two converging `export *` paths a base's lookup
+/// crosses before a barrel leads back to the first: each path is walked
+/// again, as Python's stage 6 walks it, minutes on a debug build.
+const LAYERS: usize = 22;
+/// What folding them may take on a debug build, far past what it takes.
+const BUDGET: Duration = Duration::from_secs(10);
+/// A specifier the stand-in resolver resolves to nothing.
+const NOWHERE: &str = "nowhere";
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn naming() -> NamingRules {
+    let languages = [
+        (".py", "python"),
+        (".js", "javascript"),
+        (".ts", "typescript"),
+        (".tsx", "tsx"),
+    ];
+    NamingRules::new(
+        languages
+            .iter()
+            .map(|(ext, language)| ((*ext).to_owned(), (*language).to_owned()))
+            .collect(),
+        &[strings(&["javascript", "typescript", "tsx"])],
+        strings(&[".d.ts", ".tsx", ".ts", ".js"]),
+        ".d.",
+        strings(&["__init__.py"]),
+        ".ipynb".to_owned(),
+    )
+}
+
+/// What a relative specifier names from `module_qn`: the module of the
+/// same folder by its stem, else an external name.
+fn target(module_qn: &str, request: &Request) -> Target {
+    let module_qn = match request.specifier.strip_prefix("./") {
+        _ if request.specifier == NOWHERE => String::new(),
+        Some(stem) => {
+            let folder = module_qn
+                .rfind('.')
+                .map_or(module_qn, |at| &module_qn[..at]);
+            format!("{folder}.{}", stem.replace('/', "."))
+        }
+        None => request.specifier.clone(),
+    };
+    Target {
+        module_qn,
+        is_package: false,
+        unresolved: false,
+    }
+}
+
+/// Each `(path, source)` of `files` written under `scratch` and claimed in
+/// that order.
+fn claimed(scratch: &Scratch, files: &[(&str, &str)]) -> Vec<(usize, String, String)> {
+    let mut claims = Vec::new();
+    for (walk_index, (path, source)) in files.iter().enumerate() {
+        let file = scratch.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, source).unwrap();
+        let language = match path.rsplit('.').next() {
+            Some("ts") => "typescript",
+            Some("js") => "javascript",
+            _ => "python",
+        };
+        claims.push((walk_index, (*path).to_owned(), language.to_owned()));
+    }
+    claims
+}
+
+/// The fold of `files`, each `(path, source)` claimed in that order, with
+/// what other languages hold and declare.
+pub(crate) fn folded(
+    name: &str,
+    files: &[(&str, &str)],
+    held: Vec<(Held, Option<Label>)>,
+    others: Vec<Other>,
+) -> (ProjectIndex, Vec<Folded>) {
+    folded_with(name, files, (held, others), Groups::default())
+}
+
+/// `folded`, its definitions' members read for `groups`.
+pub(crate) fn folded_with(
+    name: &str,
+    files: &[(&str, &str)],
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    groups: Groups,
+) -> (ProjectIndex, Vec<Folded>) {
+    folded_between(name, files, (held, others), (groups, true), |_| {})
+}
+
+/// `folded_with`, with `between` done to the files' root once the pool read
+/// them and before the fold.
+fn folded_between(
+    name: &str,
+    files: &[(&str, &str)],
+    (held, others): (Vec<(Held, Option<Label>)>, Vec<Other>),
+    (groups, index): (Groups, bool),
+    between: impl FnOnce(&Path),
+) -> (ProjectIndex, Vec<Folded>) {
+    let scratch = Scratch::new(name);
+    let naming = naming();
+    let claims = claimed(&scratch, files);
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let inputs = NamingInputs {
+        root: &scratch.0,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+        groups,
+    };
+    let prepared = Engine::new(1)
+        .unwrap()
+        .js_ts_prepare(claims, &inputs, &walk)
+        .unwrap();
+    let mut targets = HashMap::new();
+    for file in &prepared.files {
+        let requests = file.steps.iter().filter_map(|step| step.request()).chain(
+            file.exports
+                .iter()
+                .filter_map(|export| export.request.as_ref()),
+        );
+        for request in requests {
+            let key = (file.module_qn.clone(), request.clone());
+            targets.insert(key, target(&file.module_qn, request));
+        }
+    }
+    between(&scratch.0);
+    let others = Others::new(others);
+    let missing = HashSet::new();
+    let fold_inputs = Inputs {
+        index,
+        root: &scratch.0,
+        targets: &targets,
+        held,
+        others: &others,
+        missing: &missing,
+        project_name: PROJECT,
+        rules: &walk,
+    };
+    fold(prepared.index, prepared.files, &fold_inputs)
+}
+
+fn names(folded: &Folded) -> Vec<String> {
+    folded
+        .extracted
+        .rows
+        .iter()
+        .skip(1)
+        .map(|row| row.qualified_name.clone())
+        .collect()
+}
+
+fn held(qualified_name: &str, label: Label) -> (Held, Option<Label>) {
+    let held = Held {
+        qualified_name: qualified_name.to_owned(),
+        natural: qualified_name.to_owned(),
+        line: 0,
+        column: 0,
+        origin: None,
+    };
+    (held, Some(label))
+}
+
+#[test]
+fn a_name_an_earlier_file_took_makes_the_later_file_read_again() {
+    let (index, files) = folded(
+        "fold-clash",
+        &[
+            ("foo.ts", "export class bar { baz() {} }\n"),
+            ("foo/bar.ts", "export function baz() {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        files.iter().map(|file| file.reread).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(names(&files[1]), ["proj.foo.bar.baz@1"]);
+    assert_eq!(
+        index.registry.label("proj.foo.bar.baz"),
+        Some(Label::Method)
+    );
+    assert_eq!(
+        index.registry.label("proj.foo.bar.baz@1"),
+        Some(Label::Function)
+    );
+}
+
+#[test]
+fn a_file_read_again_is_read_from_the_disk_and_falls_back_when_it_changed() {
+    // Both later files clash with an earlier one's names, so the fold reads
+    // them again. The one left alone is read as the pool read it, its md5
+    // kept; the one edited in between is read as it is now, and its md5 is
+    // none pass 2 took, so the run keeps pass 2's rows for it.
+    let unchanged = "export function r() {}\n";
+    let (_, files) = folded_between(
+        "fold-changed",
+        &[
+            ("foo.ts", "export class bar { baz() {} }\n"),
+            ("foo/bar.ts", "export function baz() {}\n"),
+            ("zed.ts", "export class q { r() {} }\n"),
+            ("zed/q.ts", unchanged),
+        ],
+        (Vec::new(), Vec::new()),
+        (Groups::default(), true),
+        |root| fs::write(root.join("foo/bar.ts"), "export function qux() {}\n").unwrap(),
+    );
+
+    assert_eq!(
+        files.iter().map(|file| file.reread).collect::<Vec<_>>(),
+        [false, true, false, true]
+    );
+    assert_eq!(names(&files[1]), ["proj.foo.bar.qux"]);
+    assert_eq!(files[1].digest, "");
+    assert_eq!(names(&files[3]), ["proj.zed.q.r@1"]);
+    assert_eq!(files[3].digest, md5_bytes(unchanged.as_bytes()));
+}
+
+#[test]
+fn a_file_no_earlier_name_touches_keeps_its_read() {
+    let (_, files) = folded(
+        "fold-kept",
+        &[
+            ("a.ts", "function f() {}\nfunction f() {}\n"),
+            ("b.ts", "function f() {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert!(files.iter().all(|file| !file.reread));
+    assert_eq!(names(&files[0]), ["proj.a.f", "proj.a.f@2"]);
+    assert_eq!(names(&files[1]), ["proj.b.f"]);
+}
+
+#[test]
+fn a_name_another_language_holds_takes_its_variant_and_its_twin() {
+    let (index, files) = folded(
+        "fold-held",
+        &[(
+            "util/x.ts",
+            "export function f() {}\nexport interface I {}\nexport class C {}\n",
+        )],
+        vec![
+            held("proj.util.x.f", Label::Method),
+            held("proj.util.x.I", Label::Class),
+        ],
+        Vec::new(),
+    );
+
+    assert!(files[0].reread);
+    assert_eq!(
+        names(&files[0]),
+        ["proj.util.x.f@1", "proj.util.x.I", "proj.util.x.C"]
+    );
+    let text = index_lines::text(&index, &files);
+    // The interface is the held class's twin: the entry is the class's.
+    assert!(!text.contains("definition\tproj.util.x.I\t"));
+    assert!(text.contains("definition\tproj.util.x.f@1\t{\"label\":\"Function\"}\n"));
+}
+
+#[test]
+fn a_type_and_a_value_of_one_name_in_two_files_both_keep_it() {
+    let (index, files) = folded(
+        "fold-twins",
+        &[
+            (
+                "foo.ts",
+                "export namespace bar { export function X() {} }\n",
+            ),
+            (
+                "foo/bar.ts",
+                "export interface X { a: number }\nclass X {}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(names(&files[1]), ["proj.foo.bar.X", "proj.foo.bar.X@2"]);
+    // A namespace's function is its member, a value.
+    assert_eq!(index.registry.entry("proj.foo.bar.X"), Some(Label::Method));
+    assert_eq!(
+        index.registry.twin("proj.foo.bar.X"),
+        Some(Label::Interface)
+    );
+}
+
+#[test]
+fn bases_are_named_as_the_walk_stood_then_again_at_stage_six() {
+    let (index, files) = folded(
+        "fold-bases",
+        &[
+            ("a.ts", "class A extends B {}\nclass C extends Error {}\n"),
+            ("b.ts", "class B {}\n"),
+            ("c.ts", "class D extends B {}\nclass E extends Missing {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        files[0].parents,
+        [
+            (strings(&["proj.a.B"]), Vec::new()),
+            (strings(&["proj.a.Error"]), Vec::new()),
+        ]
+    );
+    assert_eq!(files[2].parents[0].0, ["proj.b.B"]);
+    let parents = |class: &str| index.parents[class].clone();
+    assert_eq!(parents("proj.a.A"), ["proj.b.B"]);
+    assert_eq!(parents("proj.a.C"), ["builtin.Error"]);
+    assert_eq!(parents("proj.c.D"), ["proj.b.B"]);
+    assert_eq!(parents("proj.c.E"), ["Missing"]);
+}
+
+#[test]
+fn another_languages_base_is_seen_once_its_file_was_walked() {
+    let others = vec![Other {
+        qualified_name: "proj.base.Base".to_owned(),
+        label: "Class".to_owned(),
+        walk_index: 1,
+        names: strings(&["Base"]),
+    }];
+    let (index, files) = folded(
+        "fold-others",
+        &[
+            ("app.ts", "class A extends Base {}\n"),
+            ("base.py", "class Base:\n    pass\n"),
+            ("zapp.ts", "class Z extends Base {}\n"),
+        ],
+        Vec::new(),
+        others,
+    );
+
+    assert_eq!(files[0].parents[0].0, ["proj.app.Base"]);
+    assert_eq!(files[1].parents[0].0, ["proj.base.Base"]);
+    assert_eq!(index.parents["proj.app.A"], ["proj.base.Base"]);
+}
+
+#[test]
+fn a_base_a_barrel_renames_is_followed_to_its_class() {
+    let (index, _) = folded(
+        "fold-barrels",
+        &[
+            ("index.ts", "export { Animal as Base } from './animal';\n"),
+            ("animal.ts", "export class Animal {}\n"),
+            (
+                "dog.ts",
+                "import { Base } from './index';\nclass Dog extends Base {}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(index.parents["proj.dog.Dog"], ["proj.animal.Animal"]);
+}
+
+#[test]
+fn the_functions_two_direct_exports_export_stay_their_modules_own() {
+    // `export *` passes on the names a module exports; a function
+    // `module.exports = function f` assigns is none of them, the first of
+    // two as much as the last, so the other module's is the one passed on.
+    let (index, files) = folded(
+        "fold-direct-exports",
+        &[
+            (
+                "barrel.ts",
+                "export * from './cjs';\nexport * from './other';\n",
+            ),
+            (
+                "cjs.js",
+                "module.exports = function Base() {};\nmodule.exports = function Current() {};\n",
+            ),
+            (
+                "other.ts",
+                "export class Base {}\nexport class Current {}\n",
+            ),
+            (
+                "app.ts",
+                "import { Base, Current } from './barrel';\n\
+                 class A extends Base {}\nclass B extends Current {}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        files[1].extracted.extras.direct_export.as_deref(),
+        Some("proj.cjs.Current")
+    );
+    assert_eq!(index.parents["proj.app.A"], ["proj.other.Base"]);
+    assert_eq!(index.parents["proj.app.B"], ["proj.other.Current"]);
+}
+
+/// How many files the counted runs read, and on how many workers.
+const COUNTED_FILES: usize = 64;
+const COUNTED_WORKERS: usize = 2;
+
+/// What a run held while it read `COUNTED_FILES` files on
+/// `COUNTED_WORKERS` workers, and the length each file has.
+fn counted(name: &str) -> (Live, usize) {
+    let scratch = Scratch::new(name);
+    let sources: Vec<(String, String)> = (0..COUNTED_FILES)
+        .map(|k| {
+            let source =
+                format!("export class C{k:02} {{ m() {{}} }}\nexport function f{k:02}() {{}}\n");
+            (format!("m{k}.ts"), source)
+        })
+        .collect();
+    let length = sources[0].1.len();
+    let files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let claims = claimed(&scratch, &files);
+    let naming = naming();
+    let ignore = IgnoreRules::new([""; 0], [""; 0]);
+    let inputs = NamingInputs {
+        root: &scratch.0,
+        project_name: PROJECT,
+        rules: &ignore,
+        naming: &naming,
+        dot_suffix: false,
+    };
+    let trees = rules();
+    let walk = WalkRules {
+        trees: &trees,
+        interface: None,
+        groups: Default::default(),
+    };
+    let live = Live::default();
+
+    let prepared = Engine::always_pooled(COUNTED_WORKERS)
+        .unwrap()
+        .js_ts_prepare_counted(claims, &inputs, &walk, &live)
+        .unwrap();
+
+    assert_eq!(prepared.files.len(), COUNTED_FILES);
+    assert!(prepared
+        .files
+        .iter()
+        .all(|file| file.extracted.rows.len() == 4));
+    (live, length)
+}
+
+#[test]
+fn a_run_keeps_no_more_trees_alive_than_its_workers() {
+    let (live, _) = counted("fold-live-trees");
+
+    // Each file was parsed and read, and its tree dropped with it: a tree
+    // per worker at most was alive at once, and none is now.
+    assert!(
+        (1..=COUNTED_WORKERS).contains(&live.trees.peak()),
+        "{}",
+        live.trees.peak()
+    );
+    assert_eq!(live.trees.live(), 0);
+}
+
+#[test]
+fn a_run_holds_no_more_source_bytes_than_its_workers_read() {
+    let (live, length) = counted("fold-live-bytes");
+
+    // Each file's bytes were dropped once it was read: a file per worker
+    // at most was held at once, not the run's, and none is now.
+    let peak = live.bytes.peak();
+    assert!(
+        (length..=COUNTED_WORKERS * length).contains(&peak),
+        "{peak}"
+    );
+    assert_eq!(live.bytes.live(), 0);
+}
+
+#[test]
+fn the_tables_hold_exports_stars_symbols_and_overloads() {
+    let (index, files) = folded(
+        "fold-tables",
+        &[
+            (
+                "m.ts",
+                "const kX = Symbol('x');\nconst o = { k: Symbol.for('k') };\n\
+                 function f(a: string): void;\nfunction f(a: any) {}\nfunction g() {}\n\
+                 export { f as h };\nexport default g;\nexport * from './n';\n\
+                 export * as ns from './n';\nexport class C {}\n",
+            ),
+            ("n.js", "function a() {}\nmodule.exports = { a };\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let exports: Vec<(&str, &str, ExportKind)> = files[0]
+        .exports
+        .iter()
+        .map(|(name, export)| (name.as_str(), export.target.as_str(), export.kind))
+        .collect();
+    assert_eq!(
+        exports,
+        [
+            ("h", "proj.m.f", ExportKind::Local),
+            ("default", "proj.m.g", ExportKind::Local),
+            ("ns", "proj.n", ExportKind::Namespace),
+            ("C", "proj.m.C", ExportKind::Local),
+        ]
+    );
+    assert_eq!(files[0].symbols, ["k", "kX"]);
+    assert_eq!(files[0].extracted.folded.as_ref().map(Vec::len), Some(1));
+    assert_eq!(files[1].extracted.folded, None);
+    let text = index_lines::text(&index, &files);
+    for line in [
+        "js_star_export\tproj.m\t[\"proj.n\"]",
+        "js_export\tproj.n\t{\"binding\":\"proj.n.a\",\"kind\":\"local\",\"name\":\"a\"}",
+        "js_default_export\tproj.m\t{\"binding\":\"proj.m.g\"}",
+        "imports\tproj.m\t{\"*proj.n\":\"proj.n\",\"ns\":\"proj.n\"}",
+    ] {
+        assert!(text.contains(&format!("{line}\n")), "{line}\n{text}");
+    }
+}
+
+#[test]
+fn the_index_text_is_the_header_then_every_line_sorted() {
+    let (index, files) = folded(
+        "fold-lines",
+        &[(
+            "b.ts",
+            "export function f() {}\nclass B extends A {}\nclass A {}\n",
+        )],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        index_lines::text(&index, &files),
+        "# cgr handoff index.txt 3\n\
+         definition\tproj.b.A\t{\"label\":\"Class\"}\n\
+         definition\tproj.b.B\t{\"label\":\"Class\"}\n\
+         definition\tproj.b.f\t{\"label\":\"Function\"}\n\
+         inherits\tproj.b.B\t[\"proj.b.A\"]\n\
+         js_export\tproj.b\t{\"binding\":\"proj.b.f\",\"kind\":\"local\",\"name\":\"f\"}\n\
+         module\tproj.b\t{\"language\":\"typescript\",\"path\":\"b.ts\"}\n\
+         simple_name\tA\t[\"proj.b.A\"]\n\
+         simple_name\tB\t[\"proj.b.B\"]\n\
+         simple_name\tf\t[\"proj.b.f\"]\n"
+    );
+}
+
+#[test]
+fn a_re_export_of_nothing_publishes_none_of_its_names() {
+    // The source resolves to nothing, and a re-export passes on only its
+    // source's exports: the module's own import of `a`, which the map holds,
+    // is not one of its exports (#4006).
+    let (index, files) = folded(
+        "fold-unresolved",
+        &[
+            (
+                "m.ts",
+                "import { a } from './n';\nexport { a, b } from 'nowhere';\n",
+            ),
+            ("n.ts", "export function a() {}\n"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(files[0].exports, Vec::new());
+    assert_eq!(
+        index.imports.get("proj.m"),
+        Some(&vec![("a".to_owned(), "proj.n.a".to_owned())])
+    );
+}
+
+/// Barrels of `LAYERS` layers of two converging `export *` paths, the last
+/// re-exporting the first, and a class whose base the first is imported
+/// from and no barrel defines, folded with the project index or without.
+fn converging_barrels(index: bool) -> (ProjectIndex, Vec<Folded>, Duration) {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for k in 0..LAYERS {
+        let next = format!("./l{}", k + 1);
+        files.push((
+            format!("l{k}.ts"),
+            format!("export * from './a{k}';\nexport * from './b{k}';\n"),
+        ));
+        for side in ["a", "b"] {
+            files.push((
+                format!("{side}{k}.ts"),
+                format!("export * from '{next}';\n"),
+            ));
+        }
+    }
+    files.push((
+        format!("l{LAYERS}.ts"),
+        "export * from './l0';\n".to_owned(),
+    ));
+    files.push((
+        "c.ts".to_owned(),
+        "import { Base } from './l0';\nexport class C extends Base {}\n".to_owned(),
+    ));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let started = Instant::now();
+    let (found, folded) = folded_between(
+        if index {
+            "fold-barrels-index"
+        } else {
+            "fold-barrels-rows"
+        },
+        &files,
+        (Vec::new(), Vec::new()),
+        (Groups::default(), index),
+        |_| {},
+    );
+    (found, folded, started.elapsed())
+}
+
+#[test]
+fn a_fold_for_the_rows_alone_walks_no_deferred_base_through_the_barrels() {
+    // Python's stage 6 names the base again only where the class's file is
+    // parsed again; the rows read none of the names stage 6 gives, so a run
+    // that reads them alone walks none of the barrels.
+    let (index, folded, elapsed) = converging_barrels(false);
+
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+    let class = folded.iter().find(|file| file.path == "c.ts").unwrap();
+    // The class pass's name for the base, as the import binds it.
+    assert_eq!(
+        class.parents,
+        [(vec!["proj.l0.Base".to_owned()], Vec::new())]
+    );
+    assert_eq!(
+        index.parents.get("proj.c.C"),
+        Some(&vec!["proj.l0.Base".to_owned()])
+    );
+}

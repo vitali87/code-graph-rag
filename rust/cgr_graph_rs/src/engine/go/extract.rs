@@ -397,6 +397,7 @@ impl Extracted {
         self.parents.push(Parents {
             definition: index,
             parents: Vec::new(),
+            append: false,
         });
         if label == Label::Class {
             let fields = field_types(node, source);

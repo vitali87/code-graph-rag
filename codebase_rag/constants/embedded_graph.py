@@ -612,6 +612,14 @@ EG_RUST_GO_READ_DIGESTS = "go_read_digests"
 # sites, members' types), which a Go index handle from before the engine
 # supplied them lacks (go_engine.py).
 EG_RUST_GO_DEFINITION_FACTS = "go_definition_facts"
+# The JS/TS engine's read and extraction (js_ts_engine.py), which an
+# extension from before phase 4's step 4a lacks.
+EG_RUST_JS_TS_READ = "js_ts_read"
+# The fold of what it reads into the project index, in walk order.
+EG_RUST_JS_TS_INDEX = "js_ts_index"
+# Its module resolution alone, which an extension from before phase 4's step
+# 5 lacks.
+EG_RUST_JS_TS_RESOLVE = "js_ts_resolve"
 # The grammars compiled into it (crate_grammars.py), which an extension from
 # before phase 2's step 9 lacks, and the method that hands one to
 # py-tree-sitter, as a grammar package's `language` does.

@@ -328,7 +328,12 @@ def _js_resolution_lines(repo_path: Path, js: JsProjectIndex) -> list[str]:
     """The lines of what JS/TS module resolution reads beside the source:
     each workspace package's folder, and each tsconfig file's rules with
     its place in the order they were found, which breaks ties between two
-    files' aliases."""
+    files' aliases.
+
+    A manifest's or tsconfig's JSON can spell a lone surrogate, which a str
+    holds and UTF-8 cannot: writing one raised UnicodeEncodeError and ended
+    the run, so each is written as its `\\uXXXX` escape, before the lines
+    are sorted."""
     lines = [
         _line(
             cs.HandoffKind.JS_PACKAGE,
@@ -341,7 +346,13 @@ def _js_resolution_lines(repo_path: Path, js: JsProjectIndex) -> list[str]:
         _line(cs.HandoffKind.JS_TSCONFIG, rules.path, _tsconfig_value(order, rules))
         for order, rules in enumerate(js.tsconfigs)
     )
-    return lines
+    return [_surrogates_escaped(line) for line in lines]
+
+
+def _surrogates_escaped(line: str) -> str:
+    return line.encode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE).decode(
+        cs.ENCODING_UTF8
+    )
 
 
 def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -> None:

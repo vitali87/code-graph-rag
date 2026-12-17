@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -5,10 +6,13 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import (
+    ImportProcessor,
     _find_tsconfig_files,
+    _load_tsconfig_rules,
     _tsconfig_extends,
 )
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
+from codebase_rag.tests.test_symlink_policy import _make_undecodable
 from evals.cgr_graph import _capture
 
 
@@ -143,3 +147,44 @@ def test_an_extends_into_a_folder_cgr_may_not_enter_is_not_followed(
     assert _tsconfig_extends(data, cfg, tmp_path) == [base]
     with entry_denied(base.parent):
         assert _tsconfig_extends(data, cfg, tmp_path) == []
+
+
+def test_an_extends_that_climbs_past_the_root_is_not_followed(
+    tmp_path: Path,
+) -> None:
+    # Enough `..` names the filesystem root, which has no name to add
+    # `.json` to: `Path.with_name` raised ValueError and the run ended
+    # before the walk began.
+    cfg = tmp_path / "tsconfig.json"
+    climb = "/".join([cs.PATH_PARENT_DIR] * (len(tmp_path.parts) + 2))
+    cfg.write_text(json.dumps({"extends": climb}), encoding="utf-8")
+
+    assert _tsconfig_extends({"extends": climb}, cfg, tmp_path) == []
+    (rules,) = _load_tsconfig_rules(tmp_path)
+    assert rules.base_url is None
+
+
+def test_an_extends_naming_a_file_that_is_not_utf8_is_not_followed(
+    tmp_path: Path,
+) -> None:
+    # The JSON's `\udcff` spells the file `base\xff.json` only through
+    # Python's own decoding of the name; the walk leaves such a name out
+    # (#3722), and so does the resolver.
+    base = _make_undecodable(tmp_path, b"base\xff.json", '{"compilerOptions": {}}')
+    data = {"extends": f"./{base.name}"}
+
+    assert _tsconfig_extends(data, tmp_path / "tsconfig.json", tmp_path) == []
+
+
+def test_an_alias_to_a_file_that_is_not_utf8_names_no_module(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    _make_undecodable(tmp_path / "src", b"admin\xff.ts", "export const a = 1;\n")
+    (tmp_path / "tsconfig.json").write_text(
+        '{"compilerOptions": {"paths": {"@admin": ["./src/admin\\udcff.ts"]}}}',
+        encoding="utf-8",
+    )
+    processor = ImportProcessor(
+        repo_path=tmp_path, project_name="proj", ingestor=None, function_registry=None
+    )
+
+    assert processor._ts_alias_module_qn("@admin") is None
