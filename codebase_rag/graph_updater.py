@@ -7947,6 +7947,7 @@ class GraphUpdater:
         recorded = self.factory.import_processor.unresolved_references
         cleared: list[str] = []
         pending: list[tuple[str, list[str]]] = []
+        owed: list[str] = []
         for (
             module_qn,
             path,
@@ -7957,6 +7958,7 @@ class GraphUpdater:
                 continue
             if key not in self._reparsed_file_keys:
                 continue
+            owed.append(key)
             names = sorted(recorded.get(module_qn, ()))
             if names:
                 pending.append((module_qn, names))
@@ -7968,16 +7970,29 @@ class GraphUpdater:
             self._update_unresolved_reference_nodes(cleared, pending)
             return
         self.ingestor.flush_all()
+        if not self._set_unresolved_references(self.ingestor, cleared, pending):
+            # Every module's list goes in one statement, so a write that
+            # fails leaves none of them: a waiter whose list is gone is never
+            # offered the name it waits on. The files are read again by the
+            # next run, which writes their lists again (#3988 review).
+            self._mark_unreadable_for_retry(sorted(owed))
+
+    @staticmethod
+    def _set_unresolved_references(
+        store: QueryProtocol, cleared: list[str], pending: list[tuple[str, list[str]]]
+    ) -> bool:
+        """Clear the lists of `cleared` and set those of `pending` in `store`;
+        False, with a warning, where the store refused either write."""
         try:
             if cleared:
-                self.ingestor.execute_write(
+                store.execute_write(
                     cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES, {cs.KEY_QNS: cleared}
                 )
             if pending:
                 separator = _absent_character(
                     name for _qn, names in pending for name in names
                 )
-                self.ingestor.execute_write(
+                store.execute_write(
                     cs.CYPHER_SET_UNRESOLVED_REFERENCES,
                     {
                         cs.KEY_QNS: [qn for qn, _names in pending],
@@ -7989,6 +8004,8 @@ class GraphUpdater:
                 )
         except Exception:
             logger.warning(ls.PRUNE_QUERY_FAILED, label="unresolved references write")
+            return False
+        return True
 
     def _update_unresolved_reference_nodes(
         self, cleared: list[str], pending: list[tuple[str, list[str]]]
