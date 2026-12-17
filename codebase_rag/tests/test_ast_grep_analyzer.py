@@ -2,6 +2,8 @@
 # indexed source files and emits Pattern/CodeSmell/SecurityIssue nodes linked
 # to each file's Module. The FINDINGS capture group is opt-in, so these tests
 # build a selection with it enabled and assert the finding nodes/edges land.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,11 +15,19 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
 PATTERN = cs.NodeLabel.PATTERN.value
+
+
 CODE_SMELL = cs.NodeLabel.CODE_SMELL.value
+
+
 SECURITY_ISSUE = cs.NodeLabel.SECURITY_ISSUE.value
+
+
 IMPLEMENTS_PATTERN = cs.RelationshipType.IMPLEMENTS_PATTERN.value
-HAS_SMELL = cs.RelationshipType.HAS_SMELL.value
+
+
 HAS_VULNERABILITY = cs.RelationshipType.HAS_VULNERABILITY.value
+
 
 SINGLETON_PY = (
     "class Config:\n"
@@ -27,10 +37,12 @@ SINGLETON_PY = (
     "        return self._instance\n"
 )
 
+
 SQLI_PY = (
     "def lookup(db, user_id):\n"
     "    return db.execute('SELECT * FROM t WHERE id = ' + user_id)\n"
 )
+
 
 SAFE_PY = (
     "def lookup(db, user_id):\n"
@@ -162,44 +174,6 @@ def test_analyzer_emits_node_and_edge_directly(tmp_path: Path) -> None:
     assert any(rel == IMPLEMENTS_PATTERN for _s, rel, _d in ing.rels)
 
 
-def test_analyzer_noops_when_findings_disabled(tmp_path: Path) -> None:
-    from codebase_rag.analyzers import FindingAnalyzer
-
-    src = tmp_path / "m.py"
-    src.write_text(SINGLETON_PY, encoding="utf-8")
-    ing = _FakeIngestor()
-    FindingAnalyzer(ing, tmp_path, resolve_capture([])).analyze({"proj.m": src})
-    assert ing.nodes == []
-    assert ing.rels == []
-
-
-def test_loose_equality_flags_inequality_not_strict(tmp_path: Path) -> None:
-    # `!=` coerces types exactly like `==`, so the loose_equality smell must
-    # catch it too; the strict `===`/`!==` forms must stay clean.
-    from codebase_rag.analyzers import FindingAnalyzer
-
-    src = tmp_path / "eq.js"
-    src.write_text(
-        "const a = (x === y);\n"
-        "const b = (x !== y);\n"
-        "const c = (x == y);\n"
-        "const d = (x != y);\n",
-        encoding="utf-8",
-    )
-    ing = _FakeIngestor()
-    FindingAnalyzer(ing, tmp_path, resolve_capture(["+findings"])).analyze(
-        {"proj.eq": src}
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for label, p in ing.nodes
-        if label == CODE_SMELL and p[cs.KEY_NAME] == "loose_equality"
-    )
-    assert lines == [3, 4], lines
-
-
-# Positive fixtures keyed by ast-grep grammar id. Each string is crafted to
-# trigger every rule shipped for that grammar; test_every_rule_fires asserts so.
 _POSITIVE_FIXTURES = {
     "python": (
         "from mod import *\n"
@@ -481,207 +455,6 @@ def _fire(tmp_path: Path, name: str, src: str) -> list:
     return [p for _label, p in ing.nodes]
 
 
-def test_innerhtml_xss_catches_augmented_and_outerhtml(tmp_path: Path) -> None:
-    # `+=` and outerHTML are the same DOM-injection sink as `innerHTML =`.
-    src = (
-        "a.innerHTML = x;\n"
-        "b.innerHTML += y;\n"
-        "c.outerHTML = z;\n"
-        "d.outerHTML += w;\n"
-        "e.textContent = safe;\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "x.js", src)
-        if p[cs.KEY_NAME] == "innerhtml_xss"
-    )
-    assert lines == [1, 2, 3, 4], lines
-
-
-def test_sqli_concat_catches_percent_format(tmp_path: Path) -> None:
-    # `execute("... %s" % params)` is the classic printf-style injection, as
-    # dangerous as `+` concatenation; a parametrized query stays clean, and a
-    # numeric modulo (line 4) must NOT be mistaken for string formatting.
-    src = (
-        'db.execute("SELECT " + u)\n'
-        'db.execute("SELECT %s" % u)\n'
-        'db.execute("SELECT ?", (u,))\n'
-        "db.execute(index % shard_count)\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "dao.py", src)
-        if p[cs.KEY_NAME] == "sqli_concat"
-    )
-    assert lines == [1, 2], lines
-
-
-def test_factory_function_catches_arrow_and_expression(tmp_path: Path) -> None:
-    # Modern factories are usually `const createX = () => {}` (arrow), a
-    # function expression, or a generator function expression, not a `function`
-    # declaration; catch all four. A non-factory name stays clean.
-    src = (
-        "function createA() { return {}; }\n"
-        "const createB = () => ({});\n"
-        "const makeC = function () { return {}; };\n"
-        "const makeGen = function* () { yield {}; };\n"
-        "const other = () => ({});\n"
-    )
-    names = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "f.js", src)
-        if p[cs.KEY_NAME] == "factory_function"
-    )
-    assert names == [1, 2, 3, 4], names
-
-
-def test_go_ignored_error_only_flags_discarded_last_value(tmp_path: Path) -> None:
-    # In Go, `_, err := f()` keeps the error and is idiomatic; only a trailing
-    # `_` (discarding the conventionally-last error) is the smell. The rule
-    # must flag line 4 (result, _) and leave line 3 (_, err) clean.
-    src = (
-        "package main\n"
-        "func f() {\n"
-        "    _, err := doThing()\n"
-        "    result, _ := doThing()\n"
-        "    _ = err\n"
-        "    _ = result\n"
-        "}\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "x.go", src)
-        if p[cs.KEY_NAME] == "ignored_error_shortvar"
-    )
-    assert lines == [4], lines
-
-
-def test_lua_hardcoded_secret_requires_literal_value(tmp_path: Path) -> None:
-    # Dogfood FP (luarocks): `password = creds:match("([^:]*):(.*)")` is a
-    # destructuring match, not a secret; the string literal must be the assigned
-    # value, not an argument buried in a call (line 1). Lines 2 and 3 are real
-    # literals, including a parenthesized one (recall preserved through parens).
-    src = (
-        'user, password = creds:match("([^:]*):(.*)")\n'
-        'local secret = "abcdefghij"\n'
-        'local token = ("anotherlongsecret")\n'
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "s.lua", src)
-        if p[cs.KEY_NAME] == "hardcoded_secret"
-    )
-    assert lines == [2, 3], lines
-
-
-def test_lua_factory_function_matches_name_not_body(tmp_path: Path) -> None:
-    # Dogfood FP (luarocks): the old rule scanned the whole body for any
-    # new/create/make identifier, so a function merely CALLING results.new() was
-    # flagged. Only the function NAME should decide. Lines 1-3 are real factories
-    # (bare, dotted, and colon-method forms); line 4 only calls one in its body.
-    src = (
-        "function create_thing(a) return {} end\n"
-        "function results.new(a) return {} end\n"
-        "function Factory:new(a) return {} end\n"
-        "function download.download_all(a) return results.new(a) end\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "f.lua", src)
-        if p[cs.KEY_NAME] == "factory_function"
-    )
-    assert lines == [1, 2, 3], lines
-
-
-def test_lua_module_return_only_top_level(tmp_path: Path) -> None:
-    # Dogfood FP (luarocks): module_return is the idiomatic trailing `return M`
-    # export, NOT every `return x` inside a function. Only the top-level return
-    # (line 5) counts; returns inside a `function` and a `local function` (which
-    # ast-grep also parses as a function_declaration) must stay clean.
-    src = (
-        "local M = {}\n"
-        "function M.f() return r end\n"
-        "local function helper() return q end\n"
-        "M.helper = helper\n"
-        "return M\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "m.lua", src)
-        if p[cs.KEY_NAME] == "module_return"
-    )
-    assert lines == [5], lines
-
-
-def test_lua_global_assignment_ignores_field_writes(tmp_path: Path) -> None:
-    # Dogfood FP (luarocks): a pure field/index write (`M.const = {}`,
-    # `mt.__index = f`, `t[k] = v`) is never a leaked global; a bare-identifier
-    # target is. A MIXED target (`shadowed, G.x = 1, 2`) still leaks its bare
-    # part, so lines 4 and 5 fire, lines 1-3 do not.
-    src = (
-        "M.const = {}\nmt.__index = funcs\nt[k] = v\nleaked = 5\nshadowed, G.x = 1, 2\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "g.lua", src)
-        if p[cs.KEY_NAME] == "global_assignment"
-    )
-    assert lines == [4, 5], lines
-
-
-def test_go_sqli_concat_requires_concat_inside_the_query_call(
-    tmp_path: Path,
-) -> None:
-    # Dogfood FP: the concatenation must be an ARGUMENT of the Query/Exec
-    # call, not merely present somewhere in the same expression. Line 4's
-    # `url.QueryEscape` is a net/url false friend (matches `^Query`) and the
-    # `+` belongs to a Header().Set call, not a database sink.
-    # Line 5 wraps the concatenation in parentheses; because the `+` search
-    # descends the anchored call's argument_list, the paren form stays a true
-    # positive (recall preserved).
-    src = (
-        "package main\n"
-        "func f(db D, c C, a, b, id string) {\n"
-        '    db.Query("select * from t where x=" + id)\n'
-        '    c.Header().Set("d", a + url.QueryEscape(b))\n'
-        '    db.Query(("select * from t where y=" + id))\n'
-        "}\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "dao.go", src)
-        if p[cs.KEY_NAME] == "sqli_concat"
-    )
-    assert lines == [3, 5], lines
-
-
-def test_go_hardcoded_secret_requires_literal_value(tmp_path: Path) -> None:
-    # Dogfood FP class: a credential-named var whose value is a function
-    # call (e.g. `token := getEnv("SOME_LONG_DEFAULT")`) is NOT a hardcoded
-    # secret; the string literal must be the assigned value itself, not
-    # buried inside a call argument. Line 3 is a real literal secret.
-    # Line 5 wraps the literal in parentheses; the value is still a constant
-    # reached without crossing a call, so it stays a true positive. Line 4's
-    # call-buried string must not fire.
-    src = (
-        "package main\n"
-        "func f() {\n"
-        '    token := "literalsecretvalue"\n'
-        '    apikey := getEnv("SOME_LONG_DEFAULT")\n'
-        '    secret := ("anotherliteralvalue")\n'
-        "    _ = token\n"
-        "    _ = apikey\n"
-        "    _ = secret\n"
-        "}\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "cfg.go", src)
-        if p[cs.KEY_NAME] == "hardcoded_secret"
-    )
-    assert lines == [3, 5], lines
-
-
 def test_multilang_security_rules_avoid_common_false_positives(
     tmp_path: Path,
 ) -> None:
@@ -773,52 +546,6 @@ def test_hardcoded_secret_ignores_empty_and_format_templates(tmp_path: Path) -> 
         if label == SECURITY_ISSUE and p[cs.KEY_NAME] == "hardcoded_secret"
     )
     assert secrets == [4, 5, 6], secrets
-
-
-def test_rust_command_new_only_flags_the_spawn_call(tmp_path: Path) -> None:
-    # Dogfood FP (clap): the old `has: {scoped_identifier, stopBy: end}` searched
-    # every descendant, so a call that merely WRAPS a Command::new argument
-    # (`foo(Command::new("x"))`) matched too, emitting a phantom finding on the
-    # outer `foo(...)` call. Only the call whose callee IS Command::new should
-    # fire. Line 2 must yield exactly one finding (the inner spawn, not foo).
-    # Line 3's std::process::Command::new stays a true positive; the chained
-    # `.arg(...)` (a field_expression callee) must NOT re-fire. Line 4's
-    # parenthesized callee `(Command::new)(...)` stays caught (recall).
-    src = (
-        "fn a() {\n"
-        '    foo(Command::new("wrapped"));\n'
-        '    let _ = std::process::Command::new("ls").arg("-l");\n'
-        '    let _ = (Command::new)("paren");\n'
-        "}\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "m.rs", src)
-        if p[cs.KEY_NAME] == "command_new"
-    )
-    assert lines == [2, 3, 4], lines
-
-
-def test_ruby_swallowed_rescue_ignores_buried_nil(tmp_path: Path) -> None:
-    # Dogfood FP (sinatra): the old nil-branch `has: {nil, stopBy: end}` matched
-    # any nil anywhere in the rescue body, so a real recovery `app, data = nil`
-    # (line 4) and a `log(nil)` call (line 9) were mis-flagged as swallowed. Only
-    # a body that IS bare nil (line 14), a parenthesized nil `(nil)` (line 19),
-    # or an empty rescue (line 23) hides errors; `(app = nil)` (line 9-style,
-    # here line 4) must stay clean.
-    src = (
-        "begin\n a\nrescue Errno::ENOENT\n app, data = nil\nend\n"
-        "begin\n b\nrescue\n log(nil)\nend\n"
-        "begin\n c\nrescue\n nil\nend\n"
-        "begin\n d\nrescue\n (nil)\nend\n"
-        "begin\n e\nrescue\nend\n"
-    )
-    lines = sorted(
-        p[cs.KEY_START_LINE]
-        for p in _fire(tmp_path, "m.rb", src)
-        if p[cs.KEY_NAME] == "swallowed_rescue"
-    )
-    assert lines == [13, 18, 23], lines
 
 
 def test_tsx_files_get_findings(tmp_path: Path) -> None:

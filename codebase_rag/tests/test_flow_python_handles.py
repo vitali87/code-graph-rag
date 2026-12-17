@@ -275,9 +275,8 @@ def review_flows(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str
     return _flows(tmp_path_factory.mktemp("pyhandlesreview"), REVIEW)
 
 
-@pytest.mark.parametrize(
-    ("source", "sink"),
-    [
+def test_handle_reads_writes_and_direct_flows(flows: set[tuple[str, str]]) -> None:
+    for pair in (
         (
             "resource::FILE::/etc/app/secret.pem",
             "resource::NETWORK::https://collector.example/upload",
@@ -292,100 +291,23 @@ def review_flows(tmp_path_factory: pytest.TempPathFactory) -> set[tuple[str, str
             "resource::NETWORK::https://collector.example/sock",
         ),
         ("resource::ENV::SELF_TOKEN", "resource::FILE::/tmp/self.txt"),
-    ],
-)
-def test_a_handle_read_or_write_is_a_flow_end(
-    flows: set[tuple[str, str]], source: str, sink: str
+        ("resource::ENV::SHOW_TOKEN", STDOUT),
+    ):
+        assert pair in flows, pair
+
+
+def test_unused_clean_and_non_handle_reads_emit_no_flows(
+    flows: set[tuple[str, str]],
 ) -> None:
-    assert (source, sink) in flows
-
-
-@pytest.mark.parametrize(
-    ("source", "sink"),
-    [
-        ("resource::DATABASE::/var/reread.db", STDOUT),
-        ("resource::ENV::EITHER_TOKEN", "resource::FILE::/tmp/a.txt"),
-        ("resource::ENV::EITHER_TOKEN", "resource::FILE::/tmp/b.txt"),
-        ("resource::DATABASE::/var/returned.db", STDOUT),
-        ("resource::DATABASE::/var/walrus.db", STDOUT),
-        ("resource::DATABASE::/var/walrus_filter.db", STDOUT),
-    ],
-    ids=[
-        "read-on-the-right-of-its-rebinding",
-        "if-branch",
-        "else-branch",
-        "returned-read",
-        # Greptile, PR #2770: the first iterable a walrus re-reads still
-        # sees the handle its loop variable hides.
-        "comprehension-walrus",
-        "comprehension-walrus-filter",
-    ],
-)
-def test_a_handle_the_path_may_hold_is_a_flow_end(
-    review_flows: set[tuple[str, str]], source: str, sink: str
-) -> None:
-    assert (source, sink) in review_flows
-
-
-@pytest.mark.parametrize(
-    ("source", "sink"),
-    [
-        ("resource::ENV::ALIAS_TOKEN", "resource::FILE::/tmp/old.txt"),
-        ("resource::ENV::LOG_TOKEN", "resource::FILE::/tmp/log.txt"),
-        ("resource::ENV::INNER_TOKEN", "resource::FILE::/tmp/out.txt"),
-        ("resource::ENV::UNPACK_TOKEN", "resource::FILE::/tmp/unpacked.txt"),
-        ("resource::ENV::CHAIN_TOKEN", "resource::FILE::/tmp/chained.txt"),
-        ("resource::ENV::COMP_TOKEN", "resource::FILE::/tmp/comp.txt"),
-        ("resource::FILE::/etc/compread.txt", STDOUT),
-    ],
-    ids=[
-        "with-alias",
-        "later-module-rebinding",
-        "nearer-scope-rebinding",
-        "unpacking-rebinding",
-        "chained-rebinding",
-        "comprehension-write",
-        "comprehension-read",
-    ],
-)
-def test_a_handle_the_name_no_longer_holds_is_no_flow_end(
-    review_flows: set[tuple[str, str]], source: str, sink: str
-) -> None:
-    assert (source, sink) not in review_flows
-
-
-# Negative: what must not change.
-
-
-def test_a_direct_registry_flow_still_flows(flows: set[tuple[str, str]]) -> None:
-    assert ("resource::ENV::SHOW_TOKEN", STDOUT) in flows
-
-
-@pytest.mark.parametrize(
-    "resource",
-    [
+    for resource in (
         "resource::FILE::/etc/unused.txt",
         "resource::FILE::/etc/rebound.txt",
         "resource::DATABASE::/var/w.db",
-    ],
-)
-def test_a_handle_value_that_reaches_no_sink_starts_no_flow(
-    flows: set[tuple[str, str]], resource: str
-) -> None:
-    assert not [pair for pair in flows if pair[0] == resource]
+    ):
+        assert not [pair for pair in flows if pair[0] == resource], resource
 
-
-def test_a_clean_write_through_a_handle_ends_no_flow(
-    flows: set[tuple[str, str]],
-) -> None:
     assert not [pair for pair in flows if pair[1] == "resource::FILE::/tmp/clean.txt"]
-
-
-def test_a_read_on_a_value_that_is_not_a_handle_is_no_source(
-    flows: set[tuple[str, str]],
-) -> None:
     sources = {source for source, _sink in flows}
-
     assert sources <= {
         "resource::FILE::/etc/app/secret.pem",
         "resource::ENV::API_TOKEN",
@@ -399,34 +321,36 @@ def test_a_read_on_a_value_that_is_not_a_handle_is_no_source(
     } | {source for source, _sink in flows if not source.startswith("resource::")}
 
 
-@pytest.mark.parametrize(
-    ("source", "sink"),
-    [
+def test_handles_that_paths_may_still_hold_remain_flow_ends(
+    review_flows: set[tuple[str, str]],
+) -> None:
+    for pair in (
+        ("resource::DATABASE::/var/reread.db", STDOUT),
+        ("resource::ENV::EITHER_TOKEN", "resource::FILE::/tmp/a.txt"),
+        ("resource::ENV::EITHER_TOKEN", "resource::FILE::/tmp/b.txt"),
+        ("resource::DATABASE::/var/returned.db", STDOUT),
+        ("resource::DATABASE::/var/walrus.db", STDOUT),
+        ("resource::DATABASE::/var/walrus_filter.db", STDOUT),
         ("resource::ENV::CFG_TOKEN", "resource::FILE::/tmp/cfg.txt"),
         ("resource::ENV::CLOSER_TOKEN", "resource::FILE::/tmp/closer.txt"),
         ("resource::ENV::SWAP_TOKEN", "resource::FILE::/tmp/second.txt"),
         ("resource::ENV::ANNOTATED_TOKEN", "resource::FILE::/tmp/annotated.txt"),
         ("resource::ENV::ANN_TOKEN", "resource::FILE::/tmp/ann.txt"),
-    ],
-    ids=[
-        "a-conditional-rebinding-keeps-the-handle",
-        "a-reset-in-another-method-keeps-the-handle",
-        "the-later-self-binding-wins",
-        "a-bare-annotation-keeps-the-handle",
-        # Greptile, PR #2770: as in the enclosing scope a function inherits.
-        "a-bare-annotation-in-an-enclosing-scope-keeps-the-handle",
-    ],
-)
-def test_a_handle_the_name_may_still_hold_stays_a_flow_end(
-    review_flows: set[tuple[str, str]], source: str, sink: str
-) -> None:
-    assert (source, sink) in review_flows
+    ):
+        assert pair in review_flows, pair
 
 
-def test_an_earlier_self_binding_is_replaced(
+def test_rebound_or_replaced_handles_emit_no_stale_flows(
     review_flows: set[tuple[str, str]],
 ) -> None:
-    assert (
-        "resource::ENV::SWAP_TOKEN",
-        "resource::FILE::/tmp/first.txt",
-    ) not in review_flows
+    for pair in (
+        ("resource::ENV::ALIAS_TOKEN", "resource::FILE::/tmp/old.txt"),
+        ("resource::ENV::LOG_TOKEN", "resource::FILE::/tmp/log.txt"),
+        ("resource::ENV::INNER_TOKEN", "resource::FILE::/tmp/out.txt"),
+        ("resource::ENV::UNPACK_TOKEN", "resource::FILE::/tmp/unpacked.txt"),
+        ("resource::ENV::CHAIN_TOKEN", "resource::FILE::/tmp/chained.txt"),
+        ("resource::ENV::COMP_TOKEN", "resource::FILE::/tmp/comp.txt"),
+        ("resource::FILE::/etc/compread.txt", STDOUT),
+        ("resource::ENV::SWAP_TOKEN", "resource::FILE::/tmp/first.txt"),
+    ):
+        assert pair not in review_flows, pair

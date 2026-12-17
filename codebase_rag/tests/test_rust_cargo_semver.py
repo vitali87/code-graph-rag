@@ -6,8 +6,6 @@ Cargo's default caret semantics and its other operators, and must say no to
 anything it cannot read.
 """
 
-import pytest
-
 from codebase_rag.parsers.rs.cargo_semver import (
     all_below,
     requirements_disjoint,
@@ -15,9 +13,8 @@ from codebase_rag.parsers.rs.cargo_semver import (
 )
 
 
-@pytest.mark.parametrize(
-    ("version", "requirement", "expected"),
-    [
+def test_satisfies() -> None:
+    cases = [
         # A bare version is a caret requirement.
         ("1.0.0", "1", True),
         ("1.2.0", "1", True),
@@ -78,42 +75,34 @@ from codebase_rag.parsers.rs.cargo_semver import (
         ("1.0", "1", False),
         ("1.0.0", "", False),
         ("1.0.0", "1.2.3.4", False),
-    ],
-)
-def test_satisfies(version: str, requirement: str, expected: bool) -> None:
-    assert satisfies(version, requirement) is expected
+    ]
+    for version, requirement, expected in cases:
+        assert satisfies(version, requirement) is expected, (version, requirement)
 
 
-@pytest.mark.parametrize(
-    ("requirement", "version", "expected"),
-    [
-        # Pinned or bounded below the version: every match sorts first.
+def test_all_below() -> None:
+    cases = [
         ("=1.2.0", "1.5.0", True),
         ("~1.2", "1.5.0", True),
         ("~1.2", "1.3.0", True),
         ("<1.5", "1.5.0", True),
         ("<=1.4", "1.5.0", True),
         (">=1.0, <1.3", "1.3.0", True),
-        # A match may reach the version or pass it.
         ("~1.2", "1.2.9", False),
         ("=1.5.0", "1.5.0", False),
         ("<=1.5.0", "1.5.0", False),
         ("1.2", "1.5.0", False),
-        # No upper bound, or nothing readable: never sure.
         (">=1.2", "9.0.0", False),
         ("*", "9.0.0", False),
         ("latest", "1.0.0", False),
         ("1", "1.0", False),
-    ],
-)
-def test_all_below(requirement: str, version: str, expected: bool) -> None:
-    assert all_below(requirement, version) is expected
+    ]
+    for requirement, version, expected in cases:
+        assert all_below(requirement, version) is expected, (requirement, version)
 
 
-@pytest.mark.parametrize(
-    ("first", "second", "expected"),
-    [
-        # Bounds that leave no version in common.
+def test_requirements_disjoint() -> None:
+    cases = [
         ("=2.0.0", "1", True),
         ("=2.0.0", "=1.2.0", True),
         (">=2", "^1", True),
@@ -122,18 +111,15 @@ def test_all_below(requirement: str, version: str, expected: bool) -> None:
         ("0.1", "0.2", True),
         (">1.2.3", "<=1.2.3", True),
         (">=1.0, <1.3", "1.3", True),
-        # Some version meets both.
         ("1.5", "1", False),
         ("=1.2.0", "1", False),
         ("<=1.2.3", ">=1.2.3", False),
         (">=1.2", "<2", False),
         ("~1.2", "1.2.5", False),
-        # Unbounded or unreadable: never proved.
         ("*", "1", False),
         (">=1", ">=2", False),
         ("1", "latest", False),
-    ],
-)
-def test_requirements_disjoint(first: str, second: str, expected: bool) -> None:
-    assert requirements_disjoint(first, second) is expected
-    assert requirements_disjoint(second, first) is expected
+    ]
+    for first, second, expected in cases:
+        assert requirements_disjoint(first, second) is expected, (first, second)
+        assert requirements_disjoint(second, first) is expected, (second, first)

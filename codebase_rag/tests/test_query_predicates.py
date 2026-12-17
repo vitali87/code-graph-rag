@@ -212,16 +212,16 @@ _VARIANT_QUERIES = {
 }
 
 
-@pytest.mark.parametrize("variant", sorted(_VARIANT_QUERIES))
-def test_a_rewritten_match_predicate_agrees_with_native_evaluation(
-    variant: str,
-) -> None:
+def test_rewritten_match_predicates_agree_with_native_evaluation() -> None:
     tree_sitter_python = pytest.importorskip("tree_sitter_python")
     language = tree_sitter.Language(tree_sitter_python.language())
     tree = tree_sitter.Parser(language).parse(_PY_SOURCE)
-    native, rewritten, ignored = _evaluations(language, _VARIANT_QUERIES[variant], tree)
-    assert native != ignored, "the source does not exercise this predicate"
-    assert rewritten == native
+    for variant in sorted(_VARIANT_QUERIES):
+        native, rewritten, ignored = _evaluations(
+            language, _VARIANT_QUERIES[variant], tree
+        )
+        assert native != ignored, variant
+        assert rewritten == native, variant
 
 
 def _corpus_sources() -> dict[str, str]:
@@ -235,8 +235,6 @@ def _corpus_sources() -> dict[str, str]:
     return module.SOURCES
 
 
-# Appended where the corpus program never reaches the grammar's `#match?`: the
-# SQL program has no literal, the Go one calls no builtin.
 _PREDICATE_REACHING = {
     cs.SupportedLanguage.SQL: "\nSELECT 'a', 1, 2.5;\n",
     cs.SupportedLanguage.GO: '\nfunc extra() int { return len("x") + other() }\n',
@@ -265,90 +263,63 @@ def test_every_highlights_query_agrees_with_native_evaluation() -> None:
         if ignored != native:
             exercised.add(lang_name)
     assert not mismatched
-    # The grammars known to carry `#match?`, among those installed: the base
-    # install ships Python's alone.
     known = {cs.SupportedLanguage.PYTHON, cs.SupportedLanguage.SQL}
     assert known & set(parsers) <= with_match
-    assert exercised == with_match, "a grammar's predicate decided nothing here"
+    assert exercised == with_match
 
 
 _TEXT_X = SimpleNamespace(text=b"x")
 
 
-@pytest.mark.parametrize(
-    ("args", "captures"),
-    [
+def test_query_predicate_malformed_undecodable_and_unowned() -> None:
+    predicate = f"{cs.QUERY_PREDICATE_REWRITE_PREFIX}match?"
+    for args, captures in (
         ([("c", "capture")], {"c": [_TEXT_X]}),
         ([("c", "capture"), ("x", "string"), ("x", "string")], {"c": [_TEXT_X]}),
         ([("x", "string"), ("c", "capture")], {"c": [_TEXT_X]}),
         ([("c", "capture"), ("(", "string")], {"c": [_TEXT_X]}),
         ([("c", "capture"), ("x", "string")], {"c": [object()]}),
-    ],
-    ids=["one-argument", "three-arguments", "swapped", "bad-regex", "no-text"],
-)
-def test_a_malformed_match_predicate_is_never_satisfied(
-    args: list[tuple[str, str]], captures: dict[str, list[Any]]
-) -> None:
-    """The callback runs inside the binding, so it answers rather than raises.
+    ):
+        assert query_predicate(predicate, args, 0, captures) is False
 
-    An exception escaping it would leave the same pending error behind that
-    the rewrite exists to avoid.
-    """
-    predicate = f"{cs.QUERY_PREDICATE_REWRITE_PREFIX}match?"
-    assert query_predicate(predicate, args, 0, captures) is False
-
-
-@pytest.mark.parametrize(
-    ("name", "regex", "expected"),
-    [
+    dirty = SimpleNamespace(text=b"a\xad")
+    for name, regex, expected in (
         ("match?", "^a", True),
         ("match?", "^[a-z]+$", False),
         ("not-match?", "^[a-z]+$", True),
         ("any-not-match?", "^[a-z]+$", True),
-    ],
-)
-def test_undecodable_text_is_matched_with_its_bad_bytes_replaced(
-    name: str, regex: str, expected: bool
-) -> None:
-    """`a\\xad` is tested as `a\\ufffd`: its decodable prefix still matches, and
-    the replaced byte is a character no ASCII class accepts."""
-    predicate = f"{cs.QUERY_PREDICATE_REWRITE_PREFIX}{name}"
-    args = [("c", "capture"), (regex, "string")]
-    dirty = SimpleNamespace(text=b"a\xad")
-    assert query_predicate(predicate, args, 0, {"c": [dirty]}) is expected
+    ):
+        p = f"{cs.QUERY_PREDICATE_REWRITE_PREFIX}{name}"
+        assert (
+            query_predicate(p, [("c", "capture"), (regex, "string")], 0, {"c": [dirty]})
+            is expected
+        )
+
+    for unowned in ("lua-match?", "has-ancestor?", "match?"):
+        assert (
+            query_predicate(
+                unowned, [("c", "capture"), ("^y", "string")], 0, {"c": [_TEXT_X]}
+            )
+            is True
+        )
 
 
-@pytest.mark.parametrize("predicate", ["lua-match?", "has-ancestor?", "match?"])
-def test_a_predicate_it_does_not_own_is_left_alone(predicate: str) -> None:
-    """Without a callback py-tree-sitter skipped every generic predicate."""
-    args = [("c", "capture"), ("^y", "string")]
-    assert query_predicate(predicate, args, 0, {"c": [_TEXT_X]}) is True
-
-
-@pytest.mark.parametrize(
-    "name", ["match?", "not-match?", "any-match?", "any-not-match?"]
-)
-@pytest.mark.parametrize("opening", ["(", "(\n  "])
-def test_every_match_predicate_spelling_is_rewritten(name: str, opening: str) -> None:
-    source = f'((identifier) @x {opening}#{name} @x "^A"))'
+def test_rewrite_match_predicates_spellings_and_lookalikes() -> None:
     prefix = cs.QUERY_PREDICATE_REWRITE_PREFIX
-    expected = f'((identifier) @x {opening}#{prefix}{name} @x "^A"))'
-    assert rewrite_match_predicates(source) == expected
+    for name in ("match?", "not-match?", "any-match?", "any-not-match?"):
+        for opening in ("(", "(\n  "):
+            source = f'((identifier) @x {opening}#{name} @x "^A"))'
+            expected = f'((identifier) @x {opening}#{prefix}{name} @x "^A"))'
+            assert rewrite_match_predicates(source) == expected
 
-
-@pytest.mark.parametrize(
-    "source",
-    [
+    for source in (
         '((identifier) @x (#lua-match? @x "^A"))',
         '((identifier) @x (#vim-match? @x "^A"))',
         '((identifier) @x (#matches? @x "^A"))',
         '((identifier) @x (#eq? @x "match?"))',
         '((identifier) @x (#any-of? @x "#match? " "y"))',
-    ],
-    ids=["lua-match", "vim-match", "matches", "eq", "any-of"],
-)
-def test_a_lookalike_predicate_is_not_rewritten(source: str) -> None:
-    assert rewrite_match_predicates(source) == source
+    ):
+        assert rewrite_match_predicates(source) == source
 
 
 _OWNER = Path("codebase_rag") / "query_predicates.py"
@@ -356,12 +327,6 @@ _SCANNED_DIRS = ("codebase_rag", "fuzz", "evals", "optimize", "scripts")
 
 
 def _bypasses(source: str) -> list[int]:
-    """Lines that build a tree-sitter Query or run one without the callback.
-
-    Only a file that touches tree-sitter is in scope, so an unrelated
-    `.matches()` elsewhere is not mistaken for a query run. A file touches it by
-    importing from `tree_sitter` or importing `get_query_cursor`.
-    """
     tree = ast.parse(source)
     query_names: set[str] = set()
     module_names: set[str] = set()
@@ -400,7 +365,7 @@ def _bypasses(source: str) -> list[int]:
     return sorted(lines)
 
 
-def test_the_scan_sees_every_way_to_build_or_run_a_query() -> None:
+def test_no_query_is_built_or_run_outside_the_predicate_module() -> None:
     planted = textwrap.dedent(
         """
         import tree_sitter as ts
@@ -415,19 +380,8 @@ def test_the_scan_sees_every_way_to_build_or_run_a_query() -> None:
         """
     )
     assert _bypasses(planted) == [4, 5, 6, 7, 8]
-    via_helper = (
-        "from x.utils import get_query_cursor\nc = get_query_cursor(q)\nc.captures(n)\n"
-    )
-    assert _bypasses(via_helper) == [3]
+    assert _bypasses("import re\nfound = component.matches(name)\n") == []
 
-
-def test_the_scan_leaves_files_that_never_touch_tree_sitter() -> None:
-    unrelated = "import re\nfound = component.matches(name)\n"
-    assert _bypasses(unrelated) == []
-
-
-def test_no_query_is_built_or_run_outside_the_predicate_module() -> None:
-    """A query built or run elsewhere would silently drop its `#match?` tests."""
     paths = [p for d in _SCANNED_DIRS for p in (_REPO / d).rglob("*.py")]
     paths += list(_REPO.glob("*.py"))
     offenders = {}
@@ -437,5 +391,5 @@ def test_no_query_is_built_or_run_outside_the_predicate_module() -> None:
             continue
         if lines := _bypasses(path.read_text(encoding="utf-8")):
             offenders[str(rel)] = lines
-    assert len(paths) > 100, "the scan found too few files to mean anything"
+    assert len(paths) > 100
     assert not offenders

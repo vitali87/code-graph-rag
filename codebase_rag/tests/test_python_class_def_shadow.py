@@ -313,24 +313,24 @@ def _references_from(mock: MagicMock, source_qn: str) -> set[tuple[str, str]]:
     }
 
 
+def _fresh_index(base: Path, name: str, source: str) -> tuple[str, MagicMock]:
+    repo = base / name
+    repo.mkdir()
+    ing = MagicMock()
+    return _index(repo, ing, source), ing
+
+
 class TestClassBeforeSameNamedDef:
-    def test_class_keeps_plain_name_and_later_def_is_suffixed(
-        self, temp_repo: Path, mock_ingestor: MagicMock
+    def test_issue_repro_and_init_class_before_def_bindings(
+        self, tmp_path: Path
     ) -> None:
-        m = _index(temp_repo, mock_ingestor, ISSUE_SRC)
-        assert _defs(mock_ingestor, "Tool") == {
+        m, ing = _fresh_index(tmp_path, "issue", ISSUE_SRC)
+        assert _defs(ing, "Tool") == {
             (cs.NodeLabel.CLASS, f"{m}.Tool", 4),
             (cs.NodeLabel.FUNCTION, f"{m}.Tool{cs.DUP_QN_MARKER}12", 12),
         }
-        assert _defs(mock_ingestor, "run") == {
-            (cs.NodeLabel.METHOD, f"{m}.Tool.run", 5)
-        }
-
-    def test_construction_instantiates_class_and_calls_shim(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, ISSUE_SRC)
-        edges = _edges_from(mock_ingestor, f"{m}.use")
+        assert _defs(ing, "run") == {(cs.NodeLabel.METHOD, f"{m}.Tool.run", 5)}
+        edges = _edges_from(ing, f"{m}.use")
         overload = cs.EdgeResolution.OVERLOAD
         assert (
             cs.RelationshipType.INSTANTIATES,
@@ -344,127 +344,91 @@ class TestClassBeforeSameNamedDef:
             f"{m}.Tool{cs.DUP_QN_MARKER}12",
             overload,
         ) in edges
-
-    def test_value_reference_passes_on_the_shim(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `_orig = Tool` hands the name on as a value: the __init__-less
-        # class has no callable target, the shim does, and nothing may name
-        # the class under the shim's label (a dangling edge).
-        m = _index(temp_repo, mock_ingestor, ISSUE_SRC)
-        assert _references_from(mock_ingestor, m) == {
+        assert _references_from(ing, m) == {
             (cs.NodeLabel.FUNCTION, f"{m}.Tool{cs.DUP_QN_MARKER}12")
         }
-
-    def test_method_on_constructed_instance_resolves_through_class(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, ISSUE_SRC)
-        callees = {
+        method_callees = {
             qn
-            for rel, label, qn, _ in _edges_from(mock_ingestor, f"{m}.use")
+            for rel, label, qn, _ in edges
             if rel == cs.RelationshipType.CALLS and label == cs.NodeLabel.METHOD
         }
-        assert callees == {f"{m}.Tool.run"}
+        assert method_callees == {f"{m}.Tool.run"}
 
-    def test_init_and_assigned_instance_bind_to_class(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, INIT_SRC)
-        callees = {
-            (rel, qn) for rel, _, qn, _ in _edges_from(mock_ingestor, f"{m}.use")
-        }
-        assert callees == {
-            (cs.RelationshipType.INSTANTIATES, f"{m}.Tool"),
-            (cs.RelationshipType.CALLS, f"{m}.Tool.__init__"),
-            (cs.RelationshipType.CALLS, f"{m}.Tool{cs.DUP_QN_MARKER}14"),
-            (cs.RelationshipType.CALLS, f"{m}.Tool.run"),
+        m_init, ing_init = _fresh_index(tmp_path, "init", INIT_SRC)
+        assert {
+            (rel, qn) for rel, _, qn, _ in _edges_from(ing_init, f"{m_init}.use")
+        } == {
+            (cs.RelationshipType.INSTANTIATES, f"{m_init}.Tool"),
+            (cs.RelationshipType.CALLS, f"{m_init}.Tool.__init__"),
+            (cs.RelationshipType.CALLS, f"{m_init}.Tool{cs.DUP_QN_MARKER}14"),
+            (cs.RelationshipType.CALLS, f"{m_init}.Tool.run"),
         }
 
-    def test_function_local_class_keeps_plain_name(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, LOCAL_SRC)
-        assert _defs(mock_ingestor, "Tool") == {
-            (cs.NodeLabel.CLASS, f"{m}.outer.Tool", 5),
-            (cs.NodeLabel.FUNCTION, f"{m}.outer.Tool{cs.DUP_QN_MARKER}11", 11),
+    def test_local_nested_and_decorator_class_def_twins(self, tmp_path: Path) -> None:
+        m_loc, ing_loc = _fresh_index(tmp_path, "local", LOCAL_SRC)
+        assert _defs(ing_loc, "Tool") == {
+            (cs.NodeLabel.CLASS, f"{m_loc}.outer.Tool", 5),
+            (cs.NodeLabel.FUNCTION, f"{m_loc}.outer.Tool{cs.DUP_QN_MARKER}11", 11),
         }
 
-    def test_nested_class_keeps_plain_name_over_later_method(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # Methods register with their class, before a nested class written
-        # above them.
-        m = _index(temp_repo, mock_ingestor, NESTED_SRC)
-        assert _defs(mock_ingestor, "Tool") == {
-            (cs.NodeLabel.CLASS, f"{m}.Outer.Tool", 2),
-            (cs.NodeLabel.METHOD, f"{m}.Outer.Tool{cs.DUP_QN_MARKER}6", 6),
+        m_nest, ing_nest = _fresh_index(tmp_path, "nested", NESTED_SRC)
+        assert _defs(ing_nest, "Tool") == {
+            (cs.NodeLabel.CLASS, f"{m_nest}.Outer.Tool", 2),
+            (cs.NodeLabel.METHOD, f"{m_nest}.Outer.Tool{cs.DUP_QN_MARKER}6", 6),
         }
 
-    def test_bare_decorator_instantiates_class_and_calls_shim(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # `@dispatch` runs `dispatch(algo)` at import, so the module binds it
-        # as it binds that call.
-        m = _index(temp_repo, mock_ingestor, DECORATOR_SRC)
+        m_dec, ing_dec = _fresh_index(tmp_path, "dec", DECORATOR_SRC)
         overload = cs.EdgeResolution.OVERLOAD
-        assert _edges_from(mock_ingestor, m) == {
+        assert _edges_from(ing_dec, m_dec) == {
             (
                 cs.RelationshipType.INSTANTIATES,
                 cs.NodeLabel.CLASS,
-                f"{m}.dispatch",
+                f"{m_dec}.dispatch",
                 overload,
             ),
             (
                 cs.RelationshipType.CALLS,
                 cs.NodeLabel.METHOD,
-                f"{m}.dispatch.__init__",
+                f"{m_dec}.dispatch.__init__",
                 overload,
             ),
             (
                 cs.RelationshipType.CALLS,
                 cs.NodeLabel.FUNCTION,
-                f"{m}.dispatch{cs.DUP_QN_MARKER}11",
+                f"{m_dec}.dispatch{cs.DUP_QN_MARKER}11",
                 overload,
             ),
         }
 
-    def test_bare_class_decorator_without_twin_does_not_fan_out(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # Applying a lone class still constructs it, once and exactly.
-        m = _index(temp_repo, mock_ingestor, CLASS_DECORATOR_SRC)
+        m_cdec, ing_cdec = _fresh_index(tmp_path, "cdec", CLASS_DECORATOR_SRC)
         exact = cs.EdgeResolution.EXACT
-        assert _edges_from(mock_ingestor, m) == {
+        assert _edges_from(ing_cdec, m_cdec) == {
             (
                 cs.RelationshipType.INSTANTIATES,
                 cs.NodeLabel.CLASS,
-                f"{m}.register",
+                f"{m_cdec}.register",
                 exact,
             ),
             (
                 cs.RelationshipType.CALLS,
                 cs.NodeLabel.METHOD,
-                f"{m}.register.__init__",
+                f"{m_cdec}.register.__init__",
                 exact,
             ),
         }
 
 
 class TestDefBeforeSameNamedClass:
-    # The def is written first, so the documented rule already gave it the
-    # plain name and that stays; the call gains the class as a candidate.
-
-    def test_def_keeps_plain_name_and_call_fans_out_to_class(
-        self, temp_repo: Path, mock_ingestor: MagicMock
+    def test_def_first_conditional_and_try_except_class_fan_out(
+        self, tmp_path: Path
     ) -> None:
-        m = _index(temp_repo, mock_ingestor, DEF_FIRST_SRC)
-        assert _defs(mock_ingestor, "Tool") == {
+        m, ing = _fresh_index(tmp_path, "def_first", DEF_FIRST_SRC)
+        assert _defs(ing, "Tool") == {
             (cs.NodeLabel.FUNCTION, f"{m}.Tool", 4),
             (cs.NodeLabel.CLASS, f"{m}.Tool{cs.DUP_QN_MARKER}10", 10),
         }
         overload = cs.EdgeResolution.OVERLOAD
-        assert _edges_from(mock_ingestor, f"{m}.use") == {
+        assert _edges_from(ing, f"{m}.use") == {
             (cs.RelationshipType.CALLS, cs.NodeLabel.FUNCTION, f"{m}.Tool", overload),
             (
                 cs.RelationshipType.INSTANTIATES,
@@ -479,76 +443,55 @@ class TestDefBeforeSameNamedClass:
                 cs.EdgeResolution.EXACT,
             ),
         }
-        # `alias = Tool` passes the name on as a value: the def takes the
-        # REFERENCES edge, and the __init__-less class twin none. Written
-        # under the def's label it named no node (a dangling edge).
-        assert _references_from(mock_ingestor, m) == {
-            (cs.NodeLabel.FUNCTION, f"{m}.Tool")
+        assert _references_from(ing, m) == {(cs.NodeLabel.FUNCTION, f"{m}.Tool")}
+
+        m_cond, ing_cond = _fresh_index(tmp_path, "cond_def", COND_DEF_FIRST_SRC)
+        assert _defs(ing_cond, "Tool") == {
+            (cs.NodeLabel.FUNCTION, f"{m_cond}.Tool", 6),
+            (cs.NodeLabel.CLASS, f"{m_cond}.Tool{cs.DUP_QN_MARKER}10", 10),
+        }
+        assert {
+            (rel, qn) for rel, _, qn, _ in _edges_from(ing_cond, f"{m_cond}.use")
+        } == {
+            (cs.RelationshipType.CALLS, f"{m_cond}.Tool"),
+            (cs.RelationshipType.INSTANTIATES, f"{m_cond}.Tool{cs.DUP_QN_MARKER}10"),
+            (cs.RelationshipType.CALLS, f"{m_cond}.Tool{cs.DUP_QN_MARKER}10.run"),
         }
 
-    def test_conditional_def_above_class_types_through_class(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        # The shim is written first, so it keeps the plain name, but the
-        # unconditional class is what `Tool` is bound to after import.
-        m = _index(temp_repo, mock_ingestor, COND_DEF_FIRST_SRC)
-        assert _defs(mock_ingestor, "Tool") == {
-            (cs.NodeLabel.FUNCTION, f"{m}.Tool", 6),
-            (cs.NodeLabel.CLASS, f"{m}.Tool{cs.DUP_QN_MARKER}10", 10),
+        m_try, ing_try = _fresh_index(tmp_path, "try_def", TRY_DEF_CLASS_SRC)
+        assert _defs(ing_try, "Tool") == {
+            (cs.NodeLabel.FUNCTION, f"{m_try}.Tool", 4),
+            (cs.NodeLabel.CLASS, f"{m_try}.Tool{cs.DUP_QN_MARKER}9", 9),
         }
-        callees = {
-            (rel, qn) for rel, _, qn, _ in _edges_from(mock_ingestor, f"{m}.use")
-        }
-        assert callees == {
-            (cs.RelationshipType.CALLS, f"{m}.Tool"),
-            (cs.RelationshipType.INSTANTIATES, f"{m}.Tool{cs.DUP_QN_MARKER}10"),
-            (cs.RelationshipType.CALLS, f"{m}.Tool{cs.DUP_QN_MARKER}10.run"),
-        }
-
-    def test_try_def_then_except_class_fans_out(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, TRY_DEF_CLASS_SRC)
-        assert _defs(mock_ingestor, "Tool") == {
-            (cs.NodeLabel.FUNCTION, f"{m}.Tool", 4),
-            (cs.NodeLabel.CLASS, f"{m}.Tool{cs.DUP_QN_MARKER}9", 9),
-        }
-        callees = {
-            (rel, qn) for rel, _, qn, _ in _edges_from(mock_ingestor, f"{m}.use")
-        }
-        assert callees == {
-            (cs.RelationshipType.CALLS, f"{m}.Tool"),
-            (cs.RelationshipType.INSTANTIATES, f"{m}.Tool{cs.DUP_QN_MARKER}9"),
-            (cs.RelationshipType.CALLS, f"{m}.Tool{cs.DUP_QN_MARKER}9.run"),
+        assert {
+            (rel, qn) for rel, _, qn, _ in _edges_from(ing_try, f"{m_try}.use")
+        } == {
+            (cs.RelationshipType.CALLS, f"{m_try}.Tool"),
+            (cs.RelationshipType.INSTANTIATES, f"{m_try}.Tool{cs.DUP_QN_MARKER}9"),
+            (cs.RelationshipType.CALLS, f"{m_try}.Tool{cs.DUP_QN_MARKER}9.run"),
         }
 
 
 class TestReceiverTypeFollowsTheLiveBinding:
-    # A method call on `X()` binds through ONE type. The class is only that
-    # type when no def that may run instead returns something else.
-
-    def test_later_unconditional_def_types_by_its_return(
-        self, temp_repo: Path, mock_ingestor: MagicMock
+    def test_factory_def_and_disagreeing_bindings_control_receiver_type(
+        self, tmp_path: Path
     ) -> None:
-        m = _index(temp_repo, mock_ingestor, FACTORY_SRC)
+        m_fac, ing_fac = _fresh_index(tmp_path, "factory", FACTORY_SRC)
         for caller in ("use", "use_var"):
             methods = {
                 (qn, res)
-                for rel, label, qn, res in _edges_from(mock_ingestor, f"{m}.{caller}")
+                for rel, label, qn, res in _edges_from(ing_fac, f"{m_fac}.{caller}")
                 if rel == cs.RelationshipType.CALLS and label == cs.NodeLabel.METHOD
             }
             assert methods == {
-                (f"{m}.Product.product_method", cs.EdgeResolution.EXACT)
+                (f"{m_fac}.Product.product_method", cs.EdgeResolution.EXACT)
             }, caller
 
-    def test_disagreeing_live_bindings_type_the_receiver_as_neither(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, DISAGREE_SRC)
+        m_dis, ing_dis = _fresh_index(tmp_path, "disagree", DISAGREE_SRC)
         for caller in ("use", "use_var"):
             exact_methods = {
                 qn
-                for rel, label, qn, res in _edges_from(mock_ingestor, f"{m}.{caller}")
+                for rel, label, qn, res in _edges_from(ing_dis, f"{m_dis}.{caller}")
                 if rel == cs.RelationshipType.CALLS
                 and label == cs.NodeLabel.METHOD
                 and res == cs.EdgeResolution.EXACT
@@ -557,43 +500,61 @@ class TestReceiverTypeFollowsTheLiveBinding:
 
 
 class TestNeighboursUnchanged:
-    def test_plain_class_without_def_is_exact(
-        self, temp_repo: Path, mock_ingestor: MagicMock
+    def test_plain_class_function_twins_and_import_fallback_unchanged(
+        self, tmp_path: Path
     ) -> None:
-        m = _index(temp_repo, mock_ingestor, PLAIN_SRC)
-        assert _defs(mock_ingestor, "Tool") == {(cs.NodeLabel.CLASS, f"{m}.Tool", 1)}
         exact = cs.EdgeResolution.EXACT
-        assert _edges_from(mock_ingestor, f"{m}.use") == {
-            (cs.RelationshipType.INSTANTIATES, cs.NodeLabel.CLASS, f"{m}.Tool", exact),
-            (cs.RelationshipType.CALLS, cs.NodeLabel.METHOD, f"{m}.Tool.run", exact),
+        m_plain, ing_plain = _fresh_index(tmp_path, "plain", PLAIN_SRC)
+        assert _defs(ing_plain, "Tool") == {(cs.NodeLabel.CLASS, f"{m_plain}.Tool", 1)}
+        assert _edges_from(ing_plain, f"{m_plain}.use") == {
+            (
+                cs.RelationshipType.INSTANTIATES,
+                cs.NodeLabel.CLASS,
+                f"{m_plain}.Tool",
+                exact,
+            ),
+            (
+                cs.RelationshipType.CALLS,
+                cs.NodeLabel.METHOD,
+                f"{m_plain}.Tool.run",
+                exact,
+            ),
         }
 
-    def test_if_else_function_twins_are_unchanged(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, IF_ELSE_SRC)
-        assert _defs(mock_ingestor, "impl") == {
-            (cs.NodeLabel.FUNCTION, f"{m}.impl", 6),
-            (cs.NodeLabel.FUNCTION, f"{m}.impl{cs.DUP_QN_MARKER}11", 11),
+        m_if, ing_if = _fresh_index(tmp_path, "if_else", IF_ELSE_SRC)
+        assert _defs(ing_if, "impl") == {
+            (cs.NodeLabel.FUNCTION, f"{m_if}.impl", 6),
+            (cs.NodeLabel.FUNCTION, f"{m_if}.impl{cs.DUP_QN_MARKER}11", 11),
         }
         overload = cs.EdgeResolution.OVERLOAD
-        assert _edges_from(mock_ingestor, f"{m}.caller") == {
-            (cs.RelationshipType.CALLS, cs.NodeLabel.FUNCTION, f"{m}.impl", overload),
+        assert _edges_from(ing_if, f"{m_if}.caller") == {
             (
                 cs.RelationshipType.CALLS,
                 cs.NodeLabel.FUNCTION,
-                f"{m}.impl{cs.DUP_QN_MARKER}11",
+                f"{m_if}.impl",
+                overload,
+            ),
+            (
+                cs.RelationshipType.CALLS,
+                cs.NodeLabel.FUNCTION,
+                f"{m_if}.impl{cs.DUP_QN_MARKER}11",
                 overload,
             ),
         }
 
-    def test_import_error_fallback_class_is_unchanged(
-        self, temp_repo: Path, mock_ingestor: MagicMock
-    ) -> None:
-        m = _index(temp_repo, mock_ingestor, TRY_IMPORT_SRC)
-        assert _defs(mock_ingestor, "Tool") == {(cs.NodeLabel.CLASS, f"{m}.Tool", 5)}
-        exact = cs.EdgeResolution.EXACT
-        assert _edges_from(mock_ingestor, f"{m}.use") == {
-            (cs.RelationshipType.INSTANTIATES, cs.NodeLabel.CLASS, f"{m}.Tool", exact),
-            (cs.RelationshipType.CALLS, cs.NodeLabel.METHOD, f"{m}.Tool.run", exact),
+        m_imp, ing_imp = _fresh_index(tmp_path, "try_imp", TRY_IMPORT_SRC)
+        assert _defs(ing_imp, "Tool") == {(cs.NodeLabel.CLASS, f"{m_imp}.Tool", 5)}
+        assert _edges_from(ing_imp, f"{m_imp}.use") == {
+            (
+                cs.RelationshipType.INSTANTIATES,
+                cs.NodeLabel.CLASS,
+                f"{m_imp}.Tool",
+                exact,
+            ),
+            (
+                cs.RelationshipType.CALLS,
+                cs.NodeLabel.METHOD,
+                f"{m_imp}.Tool.run",
+                exact,
+            ),
         }

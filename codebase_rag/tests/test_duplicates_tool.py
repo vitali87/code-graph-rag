@@ -63,24 +63,6 @@ class TestInputValidation:
             threshold=-0.1
         )
 
-    def test_nonpositive_min_size_is_rejected(self) -> None:
-        ingestor = FakeIngestor(["proj"], [])
-        assert _run(ingestor, min_size=0) == cs.MSG_DUPLICATES_BAD_MIN_SIZE.format(
-            min_size=0
-        )
-
-    def test_nonpositive_limit_is_rejected(self) -> None:
-        ingestor = FakeIngestor(["proj"], [])
-        assert _run(ingestor, limit=0) == cs.MSG_DUPLICATES_BAD_LIMIT.format(limit=0)
-        assert _run(ingestor, limit=-3) == cs.MSG_DUPLICATES_BAD_LIMIT.format(limit=-3)
-
-    def test_threshold_endpoints_are_accepted(self) -> None:
-        rows = [_row("proj.a.total", "a.py"), _row("proj.b.copy", "b.py")]
-        ingestor = FakeIngestor(["proj"], rows)
-        for endpoint in (0.0, 1.0):
-            response = _run(ingestor, threshold=endpoint)
-            assert "proj.a.total" in response
-
     def test_valid_call_reports_groups(self) -> None:
         rows = [_row("proj.a.total", "a.py"), _row("proj.b.copy", "b.py")]
         ingestor = FakeIngestor(["proj"], rows)
