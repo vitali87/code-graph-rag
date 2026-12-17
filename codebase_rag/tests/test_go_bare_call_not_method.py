@@ -135,15 +135,10 @@ def calls(
 def test_a_bare_call_in_a_method_binds_the_package_function(
     calls: dict[tuple[str, str], set[str]],
 ) -> None:
+    # Bare call in method -> package function; selector -> method; bare call in
+    # method -> dot-imported function.
     assert calls[(METHOD, FUNCTION)] == {cs.EdgeResolution.EXACT}, calls
     assert (METHOD, METHOD) not in calls, calls
-
-
-def test_the_method_is_reached_through_its_selector(
-    calls: dict[tuple[str, str], set[str]],
-) -> None:
-    # Negatives of the rule: `u.copyToLayer(name)` and `c.copyToLayer("x")`
-    # name the method, from a sibling method and from a package function.
     assert calls[("proj.layer.cache.Cache.Open", METHOD)] == {
         cs.EdgeResolution.EXACT
     }, calls
@@ -153,12 +148,6 @@ def test_the_method_is_reached_through_its_selector(
         for caller, callee in calls
         if caller in {"proj.layer.cache.Cache.Open", "proj.layer.cache.Use"}
     ), calls
-
-
-def test_a_bare_call_in_a_method_binds_a_dot_imported_function(
-    calls: dict[tuple[str, str], set[str]],
-) -> None:
-    # As it does from a package function of the same file.
     loader, load = "proj.layer.dot.Loader.Load", "proj.store.load.Load"
     assert calls[(loader, load)] == calls[("proj.layer.dot.Free", load)], calls
     assert (loader, loader) not in calls, calls
@@ -167,18 +156,11 @@ def test_a_bare_call_in_a_method_binds_a_dot_imported_function(
 def test_a_local_function_value_named_like_the_method_is_not_the_method(
     calls: dict[tuple[str, str], set[str]],
 ) -> None:
-    # `Retry := func() error {...}; Retry()` calls the local value, which the
-    # graph has no node for, and the type checker gives no fact for a call
-    # through a variable: no first-party edge, and none to the method.
-    retry = "proj.layer.cache.Cache.Retry"
-    assert not any(caller == retry for caller, _ in calls), calls
-
-
-def test_a_conversion_to_a_type_named_like_the_method_is_not_a_call(
-    calls: dict[tuple[str, str], set[str]],
-) -> None:
-    # `Version(x)` inside `func (u *Cache) Version() Version` converts to the
-    # package's `type Version byte` (google/uuid's `Time`, `Domain` and
-    # `Version`): no call at all, so no CALLS edge, and none to the method.
-    version = "proj.layer.cache.Cache.Version"
-    assert not any(caller == version for caller, _ in calls), calls
+    # Neither a local function value (`Retry()`) nor a type conversion
+    # (`Version(x)`) emits a CALLS edge onto the same-named method.
+    assert not any(caller == "proj.layer.cache.Cache.Retry" for caller, _ in calls), (
+        calls
+    )
+    assert not any(caller == "proj.layer.cache.Cache.Version" for caller, _ in calls), (
+        calls
+    )

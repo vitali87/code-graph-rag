@@ -39,6 +39,7 @@ from ..types_defs import (
     ScalaPackageIndex,
     ScalaPackageScan,
     StemSiblingModules,
+    TsconfigRules,
 )
 from ..utils.json_io import loads_json, strip_jsonc
 from ..utils.path_utils import (
@@ -788,7 +789,9 @@ def _tsconfig_base_url(
     return None
 
 
-def _load_ts_base_urls(repo_path: Path) -> tuple[tuple[str, str | None], ...]:
+def _ts_base_urls(
+    rules: Iterable[TsconfigRules],
+) -> tuple[tuple[str, str | None], ...]:
     # (config directory as a dotted module prefix, its effective `baseUrl` as a
     # repo-relative path prefix or None), deepest directory first. With a
     # `baseUrl`, TypeScript resolves a bare specifier against it before
@@ -797,14 +800,16 @@ def _load_ts_base_urls(repo_path: Path) -> tuple[tuple[str, str | None], ...]:
     # directory, the nearest config winning, so a sibling app's `baseUrl`
     # never reaches this app's imports. The first config file found in a
     # directory governs it (tsconfig.json before jsconfig.json).
-    governing: dict[str, str | None] = {}
-    for cfg in _find_tsconfig_files(repo_path):
-        dotted = _tsconfig_dir_prefix(cfg, repo_path).replace(
-            cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT
-        )
-        if dotted not in governing:
-            governing[dotted] = _tsconfig_base_url(cfg, repo_path)
-    return tuple(sorted(governing.items(), key=lambda item: -len(item[0])))
+    governing = [
+        (_dotted_dir(rule.directory), rule.base_url)
+        for rule in rules
+        if rule.governs_base_url
+    ]
+    return tuple(sorted(governing, key=lambda item: -len(item[0])))
+
+
+def _dotted_dir(directory: str) -> str:
+    return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
 
 
 def _tsconfig_custom_conditions(
@@ -828,8 +833,8 @@ def _tsconfig_custom_conditions(
     return None
 
 
-def _load_ts_custom_conditions(
-    repo_path: Path,
+def _ts_custom_conditions(
+    rules: Iterable[TsconfigRules],
 ) -> tuple[tuple[str, frozenset[str]], ...]:
     # (config directory as a repo-relative path prefix, its effective
     # `customConditions`), deepest directory first, governed like `baseUrl`
@@ -837,14 +842,61 @@ def _load_ts_custom_conditions(
     # conditions that file's imports select (issue #2935). The prefix keeps
     # its slashes so it matches whole segments: joined with dots,
     # `packages/mylib/` would also claim the sibling `packages/mylib.extra/`.
-    governing: dict[str, frozenset[str]] = {}
+    governing = [
+        (rule.directory, rule.custom_conditions)
+        for rule in rules
+        if rule.governs_conditions
+    ]
+    return tuple(sorted(governing, key=lambda item: -len(item[0])))
+
+
+def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
+    # Every config `_find_tsconfig_files` finds, in its order, with what
+    # resolution reads of it: the `paths` aliases of each, and the `baseUrl`
+    # and `customConditions` of the first in each directory, the file that
+    # governs it. The import processor draws its alias list and its two
+    # governing tables from these, and the project index hand-off writes
+    # them as they are, so it names the rules resolution used
+    # (docs/reports/PHASE4_JSTS.md, section 7).
+    base_url_dirs: set[str] = set()
+    condition_dirs: set[str] = set()
+    rules: list[TsconfigRules] = []
     for cfg in _find_tsconfig_files(repo_path):
         directory = _tsconfig_dir_prefix(cfg, repo_path)
-        if directory not in governing:
-            governing[directory] = _tsconfig_custom_conditions(cfg, repo_path) or (
-                frozenset()
+        dotted = _dotted_dir(directory)
+        rules.append(
+            _tsconfig_rules(
+                cfg,
+                repo_path,
+                governs_base_url=dotted not in base_url_dirs,
+                governs_conditions=directory not in condition_dirs,
             )
-    return tuple(sorted(governing.items(), key=lambda item: -len(item[0])))
+        )
+        base_url_dirs.add(dotted)
+        condition_dirs.add(directory)
+    return tuple(rules)
+
+
+def _tsconfig_rules(
+    cfg: Path, repo_path: Path, governs_base_url: bool, governs_conditions: bool
+) -> TsconfigRules:
+    # A file that governs no directory has its `extends` chain left unread,
+    # as the separate loaders left it: only its own aliases count.
+    directory = _tsconfig_dir_prefix(cfg, repo_path)
+    data = _load_jsonc(cfg)
+    base_url = _tsconfig_base_url(cfg, repo_path) if governs_base_url else None
+    conditions = (
+        _tsconfig_custom_conditions(cfg, repo_path) if governs_conditions else None
+    )
+    return TsconfigRules(
+        path=cfg.relative_to(repo_path).as_posix(),
+        directory=directory,
+        aliases=tuple(_parse_tsconfig_aliases(data, directory)) if data else (),
+        governs_base_url=governs_base_url,
+        base_url=base_url,
+        governs_conditions=governs_conditions,
+        custom_conditions=conditions or frozenset(),
+    )
 
 
 def _load_ts_path_aliases(repo_path: Path) -> list[tuple[str, str, bool]]:
@@ -2240,9 +2292,11 @@ class ImportProcessor:
         "php_class_module",
         "js_ts_bare_imports",
         "js_ts_package_imports",
+        "js_tsconfigs",
         "js_path_aliases",
         "js_base_urls",
         "js_custom_conditions",
+        "js_workspace_packages",
         "stdlib_extractor",
         "_is_local_module_cached",
         "_is_local_java_import_cached",
@@ -2756,17 +2810,20 @@ class ImportProcessor:
         # JsImportTarget.is_package), keyed by module: what they name lives in
         # node_modules, so a member of one never binds a first-party symbol.
         self.js_ts_package_imports: dict[str, set[str]] = {}
+        # Every tsconfig and jsconfig found, with the rules resolution reads
+        # of each, which the project index hand-off writes.
+        self.js_tsconfigs = _load_tsconfig_rules(repo_path)
         # tsconfig `paths` aliases (match_prefix, target_prefix, is_wildcard), parsed
         # once from the repo-root tsconfig so `@/util` imports resolve to the real
         # first-party module instead of being dropped as external.
-        self.js_path_aliases: list[tuple[str, str, bool]] = _load_ts_path_aliases(
-            repo_path
-        )
-        self.js_base_urls: tuple[tuple[str, str | None], ...] = _load_ts_base_urls(
-            repo_path
+        self.js_path_aliases: list[tuple[str, str, bool]] = [
+            alias for rules in self.js_tsconfigs for alias in rules.aliases
+        ]
+        self.js_base_urls: tuple[tuple[str, str | None], ...] = _ts_base_urls(
+            self.js_tsconfigs
         )
         self.js_custom_conditions: tuple[tuple[str, frozenset[str]], ...] = (
-            _load_ts_custom_conditions(repo_path)
+            _ts_custom_conditions(self.js_tsconfigs)
         )
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
@@ -2780,8 +2837,11 @@ class ImportProcessor:
         # names the package dir and needs the project prefix on top
         # (django.django.http), while in a flat layout (repo root doubles
         # as the installed package) the written path already IS the qn.
-        self._project_named_package = (
-            not repo_is_package and (repo_path / project_name).is_dir()
+        # `os.path.isdir` never raises: `project_name` is a graph identifier
+        # that can exceed filesystem name limits, where `Path.is_dir` raises
+        # ENAMETOOLONG on Python 3.12 and 3.13 (#3687).
+        self._project_named_package = not repo_is_package and os.path.isdir(
+            repo_path / project_name
         )
 
         # Python packages under nested source roots (src-layout, monorepo packages,
@@ -2817,7 +2877,9 @@ class ImportProcessor:
         # (`@acme/sdk/admin`), which no relative-path arithmetic resolves, so
         # map every first-party package.json name to its directory once, the
         # same way go.mod module directives are mapped above (issue #945).
-        js_workspace_packages = discover_js_workspace_packages(repo_path)
+        # Kept for the project index hand-off, which writes them.
+        self.js_workspace_packages = discover_js_workspace_packages(repo_path)
+        js_workspace_packages = self.js_workspace_packages
 
         @lru_cache(maxsize=4096)
         def _map_js_workspace_import_cached(
@@ -6714,8 +6776,8 @@ class ImportProcessor:
                 declarations.append(import_node)
 
             elif import_node.type == cs.TS_EXPORT_STATEMENT:
-                self._parse_js_reexport(import_node, module_qn)
-                self._record_js_export_bindings(import_node, module_qn)
+                source_module = self._parse_js_reexport(import_node, module_qn)
+                self._record_js_export_bindings(import_node, module_qn, source_module)
         # Once every namespace of the file is bound, wherever it was written.
         for decl_node in declarations:
             self._parse_js_namespace_destructure(decl_node, module_qn)
@@ -7258,11 +7320,11 @@ class ImportProcessor:
                     target.is_package,
                 )
 
-    def _parse_js_reexport(self, export_node: Node, current_module: str) -> None:
+    def _parse_js_reexport(self, export_node: Node, current_module: str) -> str | None:
         source = self._js_statement_source(export_node, current_module)
         source_module = source[1].module_qn if source is not None else None
         if not source_module:
-            return
+            return None
 
         for child in export_node.children:
             if child.type == cs.TS_JS_STAR:
@@ -7282,6 +7344,7 @@ class ImportProcessor:
                 self._record_js_namespace_reexport(
                     child, export_node, current_module, source_module
                 )
+        return source_module
 
     def _record_js_namespace_reexport(
         self,
@@ -7420,7 +7483,9 @@ class ImportProcessor:
         followed = self.follow_js_reexports(qn, module_paths, function_registry)
         return followed if followed in function_registry else qn
 
-    def _record_js_export_bindings(self, statement: Node, module_qn: str) -> None:
+    def _record_js_export_bindings(
+        self, statement: Node, module_qn: str, source_module: str | None
+    ) -> None:
         """Record what each name an `export` statement publishes stands for.
 
         `export { trim as strip }` and `export default upper` publish a local
@@ -7439,15 +7504,20 @@ class ImportProcessor:
                 exported[cs.TS_EXPORT_DEFAULT] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
                 )
-        # `_parse_js_reexport` has just mapped this statement's re-exports.
-        mapped = self.import_mapping.get(module_qn, {})
         for local, name in _js_export_specifiers(statement):
             if not reexport:
                 exported[name] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
                 )
-            elif (target := mapped.get(name)) is not None:
-                exported[name] = JsExport(target, local=False)
+            elif source_module:
+                # A re-export passes on its source's export and binds no
+                # local name, so it is read off the source, never off the
+                # import map: when the source names no module the map's
+                # entry under the name is whatever the module imported for
+                # itself, which it does not export.
+                exported[name] = JsExport(
+                    f"{source_module}{cs.SEPARATOR_DOT}{local}", local=False
+                )
         # An exported declaration is in the table too: `export *` passes on
         # a source's exports, not every function it defines (Greptile, PR
         # #2965).

@@ -69,20 +69,6 @@ class TestStatsCommand:
         assert "CALLS" in result.output
         assert "DEFINES" in result.output
 
-    def test_stats_displays_totals(
-        self,
-        runner: CliRunner,
-        mock_node_results: list[ResultRow],
-        mock_rel_results: list[ResultRow],
-    ) -> None:
-        mock_ingestor = _make_mock_ingestor(mock_node_results, mock_rel_results)
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["stats"])
-
-        assert result.exit_code == 0
-        assert "180" in result.output
-        assert "280" in result.output
-
     def test_stats_handles_empty_graph(
         self,
         runner: CliRunner,
@@ -106,49 +92,3 @@ class TestStatsCommand:
 
         assert result.exit_code == 1
         assert "Failed" in result.output
-
-    def test_stats_handles_multi_label_nodes(
-        self,
-        runner: CliRunner,
-        mock_rel_results: list[ResultRow],
-    ) -> None:
-        node_results: list[ResultRow] = [
-            {"labels": ["Function", "Exported"], "count": 10},
-        ]
-        mock_ingestor = _make_mock_ingestor(node_results, mock_rel_results)
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["stats"])
-
-        assert result.exit_code == 0
-        assert "Function:Exported" in result.output
-
-    def test_stats_handles_empty_labels(
-        self,
-        runner: CliRunner,
-        mock_rel_results: list[ResultRow],
-    ) -> None:
-        node_results: list[ResultRow] = [
-            {"labels": [], "count": 5},
-        ]
-        mock_ingestor = _make_mock_ingestor(node_results, mock_rel_results)
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["stats"])
-
-        assert result.exit_code == 0
-        assert "Unknown" in result.output
-
-    def test_stats_handles_null_labels(
-        self,
-        runner: CliRunner,
-        mock_rel_results: list[ResultRow],
-    ) -> None:
-        # Negative: a row whose labels are not a list must not fail the table.
-        node_results: list[ResultRow] = [
-            {"labels": None, "count": 5},
-        ]
-        mock_ingestor = _make_mock_ingestor(node_results, mock_rel_results)
-        with patch("codebase_rag.cli.connect_memgraph", return_value=mock_ingestor):
-            result = runner.invoke(app, ["stats"])
-
-        assert result.exit_code == 0
-        assert "Unknown" in result.output

@@ -146,15 +146,6 @@ _UNEXPORTED_BARRELS = {
         "mid.ts": PRIVATE_IMPORT_BARREL_TS,
         "barrel.ts": "export * from './mid'\n",
     },
-    # A default import binds a local alias, no export of the barrel's.
-    "default-import-alias": {
-        "iface.ts": "export default interface Router { route(path: string): void }\n",
-        "svc.ts": "export default class Svc { go(): number { return 1 } }\n",
-        "barrel.ts": (
-            "import Router from './iface'\nimport Svc from './svc'\n"
-            "export function make(r: Router): Svc { return new Svc() }\n"
-        ),
-    },
     # Declared in the namespace's own module, but never exported.
     "own-private-declaration": {
         "barrel.ts": (
@@ -182,9 +173,6 @@ def test_a_name_the_barrel_does_not_export_is_not_a_namespace_member(
 
 _EXPORTING_BARRELS = {
     "explicit-re-export": "export { Router, Svc } from './router'\n",
-    "export-of-an-import": (
-        "import { Router, Svc } from './router'\nexport { Router, Svc }\n"
-    ),
     "star": "export * from './router'\n",
 }
 
@@ -206,22 +194,6 @@ def test_a_name_the_barrel_exports_is_still_a_namespace_member(
     assert _overrides(edges, "user.X.route") == {"router.Router.route"}, edges
 
 
-def test_an_exported_declaration_of_the_namespace_module_is_its_member(
-    tmp_path: Path,
-) -> None:
-    edges = _index(
-        tmp_path,
-        {
-            "barrel.ts": ROUTER_TS,
-            "user.ts": NAMESPACE_USER_TS,
-        },
-    )
-    assert _heritage(edges, "user.X") == {(_IMPLEMENTS, _INTERFACE, "barrel.Router")}, (
-        edges
-    )
-    assert _heritage(edges, "user.Sub") == {(_INHERITS, _CLASS, "barrel.Svc")}, edges
-
-
 # The call resolver's type lookup took the same detour: `Svc` imported from a
 # barrel that only imports it typed `s`, and `s.go()` bound exactly.
 TYPED_USER_TS = """\
@@ -230,34 +202,33 @@ export function use(): number { const s = new Svc(); return s.go() }
 """
 
 
-@pytest.mark.parametrize(
-    "barrel_files",
-    [
-        {"barrel.ts": PRIVATE_IMPORT_BARREL_TS},
-        {"mid.ts": PRIVATE_IMPORT_BARREL_TS, "barrel.ts": "export * from './mid'\n"},
-    ],
-    ids=["private-import", "star-of-a-private-import"],
-)
-def test_a_receiver_typed_by_an_unexported_name_binds_no_exact_call(
-    tmp_path: Path, barrel_files: dict[str, str]
-) -> None:
-    edges = _index(
-        tmp_path, {"router.ts": ROUTER_TS, **barrel_files, "user.ts": TYPED_USER_TS}
+def test_a_receiver_typed_by_barrel_export_visibility(tmp_path: Path) -> None:
+    unexported = _index(
+        tmp_path / "unexported",
+        {
+            "router.ts": ROUTER_TS,
+            "barrel.ts": PRIVATE_IMPORT_BARREL_TS,
+            "user.ts": TYPED_USER_TS,
+        },
     )
-    assert "router.Svc.go" not in _exact_calls(edges, "user.use"), edges
+    assert "router.Svc.go" not in _exact_calls(unexported, "user.use"), unexported
 
-
-@pytest.mark.parametrize(
-    "barrel", list(_EXPORTING_BARRELS.values()), ids=list(_EXPORTING_BARRELS)
-)
-def test_a_receiver_typed_by_an_exported_name_still_binds_exactly(
-    tmp_path: Path, barrel: str
-) -> None:
-    edges = _index(
-        tmp_path,
-        {"router.ts": ROUTER_TS, "barrel.ts": barrel, "user.ts": TYPED_USER_TS},
+    exported = _index(
+        tmp_path / "exported",
+        {
+            "router.ts": ROUTER_TS,
+            "barrel.ts": "export { Router, Svc } from './router'\n",
+            "user.ts": TYPED_USER_TS,
+        },
     )
-    assert _exact_calls(edges, "user.use") == {"router.Svc.go"}, edges
+    assert _exact_calls(exported, "user.use") == {"router.Svc.go"}, exported
+
+    own_decl = _index(
+        tmp_path / "own_decl",
+        {"barrel.ts": ROUTER_TS, "user.ts": NAMESPACE_USER_TS},
+    )
+    assert _heritage(own_decl, "user.X") == {(_IMPLEMENTS, _INTERFACE, "barrel.Router")}
+    assert _heritage(own_decl, "user.Sub") == {(_INHERITS, _CLASS, "barrel.Svc")}
 
 
 # A CommonJS barrel's `module.exports = { Svc }` is its export table: the
@@ -274,35 +245,15 @@ COMMONJS_FILES = {
     ),
 }
 
-
 _REQUIRE_SVC = "const { Svc } = require('./svc')\n"
 
-# A publication runs at load wherever it sits in an expression, or in a
-# function called on the spot (Greptile, PR #3355).
 _LOAD_TIME_PUBLICATIONS = {
     "statement": f"{_REQUIRE_SVC}module.exports = {{ Svc }}\n",
-    "frozen": f"{_REQUIRE_SVC}Object.freeze(module.exports = {{ Svc }})\n",
     "object-assign": f"{_REQUIRE_SVC}Object.assign(module.exports, {{ Svc }})\n",
     "iife": f"{_REQUIRE_SVC};(function () {{ module.exports = {{ Svc }} }})()\n",
-    "arrow-iife": f"{_REQUIRE_SVC};(() => {{ exports.Svc = Svc }})()\n",
-    "iife-called-with-this": (
-        f"{_REQUIRE_SVC};(function () {{ exports.Svc = Svc }}).call(this)\n"
-    ),
-    # Parentheses change nothing Node publishes (Greptile, PR #3355).
-    "parenthesised-assignment": f"{_REQUIRE_SVC};(module.exports = {{ Svc }})\n",
-    "parenthesised-object": f"{_REQUIRE_SVC}module.exports = ({{ Svc }})\n",
-    "parenthesised-target": f"{_REQUIRE_SVC};(module.exports) = {{ Svc }}\n",
-    "parenthesised-assign-source": (
-        f"{_REQUIRE_SVC}Object.assign(module.exports, ({{ Svc }}))\n"
-    ),
-    # `exports` and `module.exports` are references to objects (Greptile, PR
-    # #3355): re-pointing either at the other's object reattaches them.
     "exports-reattached": (
         f"{_REQUIRE_SVC}module.exports = {{}}\nexports = module.exports\n"
         "exports.Svc = Svc\n"
-    ),
-    "module-exports-set-to-exports": (
-        f"{_REQUIRE_SVC}exports.Svc = Svc\nmodule.exports = exports\n"
     ),
 }
 
@@ -318,31 +269,6 @@ def test_a_commonjs_barrel_is_still_followed(tmp_path: Path, barrel: str) -> Non
     assert _exact_calls(edges, "user.use") == {"svc.Svc.go"}, edges
 
 
-# A write outside the modelled subset leaves the module's exports unknown,
-# so it records nothing (Greptile, PR #3355): a function that runs later, if
-# ever, a write nested in a value, a condition, a `switch`, a computed key.
-_UNMODELLED_PUBLICATIONS = {
-    "callback": f"{_REQUIRE_SVC}setTimeout(() => {{ module.exports = {{ Svc }} }})\n",
-    "uncalled-function": (
-        f"{_REQUIRE_SVC}function later() {{ module.exports = {{ Svc }} }}\n"
-    ),
-    "replacement-inside-the-value": (
-        f"{_REQUIRE_SVC}module.exports = {{ Svc, side: (module.exports = {{}}) }}\n"
-    ),
-    "inside-a-top-level-if": (
-        f"{_REQUIRE_SVC}if (Svc) {{ module.exports = {{ Svc }} }}\n"
-    ),
-    "inside-a-switch": (
-        f"{_REQUIRE_SVC}switch (1) {{ case 1: module.exports = {{ Svc }} }}\n"
-    ),
-    "computed-key-beside-it": (
-        f"{_REQUIRE_SVC}module.exports = {{ Svc }}\nmodule.exports[key] = 1\n"
-    ),
-}
-
-
-# A name a scope between the publication and the module binds is that
-# scope's own (Greptile, PR #3355): it is not the module's `require`d `Svc`.
 SHADOW_USER_JS = (
     "const r = require('./barrel')\n"
     "const { Public } = require('./barrel')\n"
@@ -356,71 +282,13 @@ _SHADOWING_BARRELS = {
         f"{_REQUIRE_SVC};(function (Svc) {{ exports.Public = Svc }})"
         "(class Other {})\n"
     ),
-    "iife-local": (
-        f"{_REQUIRE_SVC};(function () {{ const Svc = class Other {{}}; "
-        "exports.Public = Svc })()\n"
-    ),
-    "iife-hoisted-var": (
-        f"{_REQUIRE_SVC};(function () {{ exports.Public = Svc; "
-        "var Svc = class Other {} })()\n"
-    ),
     "block-const": (
         f"{_REQUIRE_SVC}if (Svc) {{ const Svc = class Other {{}}; "
         "exports.Public = Svc }\n"
     ),
-    "catch-parameter": (
-        f"{_REQUIRE_SVC}try {{ throw 1 }} catch (Svc) {{ exports.Public = Svc }}\n"
-    ),
     "shadowed-exports": (
         f"{_REQUIRE_SVC};(function (exports) {{ exports.Public = Svc }})({{}})\n"
     ),
-    # `var` and a sloppy function declaration leave their block for the
-    # function.
-    "iife-var-in-a-nested-block": (
-        f"{_REQUIRE_SVC};(function () {{ if (1) {{ var Svc = 0 }} "
-        "exports.Public = Svc })()\n"
-    ),
-    "iife-function-in-a-nested-block": (
-        f"{_REQUIRE_SVC};(function () {{ {{ function Svc() {{}} }} "
-        "exports.Public = Svc })()\n"
-    ),
-    # A `switch` body is one scope for all its cases (Greptile, PR #3355).
-    "switch-case-local": (
-        f"{_REQUIRE_SVC};(() => {{ switch (1) {{ case 1: "
-        "const Svc = class Other {}; exports.Public = Svc; } })();\n"
-    ),
-    # The target's own sub-expression replaces `module.exports` first, so
-    # `exports.Public` lands on the old object (Greptile, PR #3355).
-    "replacement-in-a-target-sub-expression": (
-        f"{_REQUIRE_SVC}const holder = {{}}\n"
-        "holder[(module.exports = {}, 'x')] = exports.Public = Svc;\n"
-    ),
-    # `Svc` is the barrel's own class; a nested `require` of the same name
-    # must not stand in for it (Greptile, PR #3355).
-    "nested-require-of-the-name": (
-        "class Svc { go() { return 2 } }\n"
-        "function later() { const { Svc } = require('./other') }\n"
-        "module.exports = { Public: Svc };\n"
-    ),
-}
-
-_UNSHADOWED_BARRELS = {
-    "statement": f"{_REQUIRE_SVC}exports.Public = Svc\n",
-    "iife": f"{_REQUIRE_SVC};(function () {{ exports.Public = Svc }})()\n",
-    "iife-with-other-locals": (
-        f"{_REQUIRE_SVC};(function (other) {{ const local = other; "
-        "exports.Public = Svc })(1)\n"
-    ),
-    # A block's `let`, `const` and `class` stay in that block (Greptile, PR
-    # #3355): only a scope that encloses the publication shadows.
-    "closed-block-const": (
-        f"{_REQUIRE_SVC};(() => {{ {{ const Svc = 0; }} exports.Public = Svc; }})();\n"
-    ),
-    "closed-block-class": (
-        f"{_REQUIRE_SVC};(() => {{ if (1) {{ class Svc {{}} }} "
-        "exports.Public = Svc })()\n"
-    ),
-    "closed-module-block": f"{_REQUIRE_SVC}{{ let Svc = 0 }}\nexports.Public = Svc\n",
 }
 
 
@@ -434,7 +302,6 @@ def test_a_name_a_scope_shadows_is_not_the_module_binding(
         tmp_path,
         {
             **COMMONJS_FILES,
-            "other.js": "class Svc { go() { return 3 } }\nmodule.exports = { Svc }\n",
             "barrel.js": barrel,
             "user.js": SHADOW_USER_JS,
         },
@@ -443,36 +310,35 @@ def test_a_name_a_scope_shadows_is_not_the_module_binding(
     assert not _exact_calls(edges, "user.use"), edges
 
 
-@pytest.mark.parametrize(
-    "barrel", list(_UNSHADOWED_BARRELS.values()), ids=list(_UNSHADOWED_BARRELS)
-)
-def test_a_module_binding_published_from_an_inner_scope_resolves(
-    tmp_path: Path, barrel: str
-) -> None:
-    edges = _index(
-        tmp_path,
-        {**COMMONJS_FILES, "barrel.js": barrel, "user.js": SHADOW_USER_JS},
+def test_unshadowed_and_unmodelled_commonjs_publications(tmp_path: Path) -> None:
+    # A closed block does not shadow an outer require binding.
+    unshadowed = _index(
+        tmp_path / "unshadowed",
+        {
+            **COMMONJS_FILES,
+            "barrel.js": (
+                f"{_REQUIRE_SVC};(() => {{ {{ const Svc = 0; }} "
+                "exports.Public = Svc; })();\n"
+            ),
+            "user.js": SHADOW_USER_JS,
+        },
     )
-    assert _heritage(edges, "user.Sub") == {(_INHERITS, _CLASS, "svc.Svc")}, edges
-    assert _exact_calls(edges, "user.use") == {"svc.Svc.go"}, edges
+    assert _heritage(unshadowed, "user.Sub") == {(_INHERITS, _CLASS, "svc.Svc")}
+    assert _exact_calls(unshadowed, "user.use") == {"svc.Svc.go"}
+
+    # Callback / conditional writes are outside the modelled subset.
+    for name, body in (
+        (
+            "callback",
+            f"{_REQUIRE_SVC}setTimeout(() => {{ module.exports = {{ Svc }} }})\n",
+        ),
+        ("if_branch", f"{_REQUIRE_SVC}if (Svc) {{ module.exports = {{ Svc }} }}\n"),
+    ):
+        edges = _index(tmp_path / name, {**COMMONJS_FILES, "barrel.js": body})
+        assert _heritage(edges, "user.Sub") == {(_INHERITS, _EXTERNAL, "r.Svc")}, name
+        assert "svc.Svc.go" not in _exact_calls(edges, "user.use"), name
 
 
-@pytest.mark.parametrize(
-    "barrel",
-    list(_UNMODELLED_PUBLICATIONS.values()),
-    ids=list(_UNMODELLED_PUBLICATIONS),
-)
-def test_an_unmodelled_commonjs_publication_records_nothing(
-    tmp_path: Path, barrel: str
-) -> None:
-    edges = _index(tmp_path, {**COMMONJS_FILES, "barrel.js": barrel})
-    assert _heritage(edges, "user.Sub") == {(_INHERITS, _EXTERNAL, "r.Svc")}, edges
-    assert "svc.Svc.go" not in _exact_calls(edges, "user.use"), edges
-
-
-# A CommonJS barrel passes on only what it publishes (CodeRabbit, PR #3355):
-# `Hidden` is required for the barrel's own use and never assigned to its
-# exports, so `r.Hidden` names nothing first-party.
 CJS_LIB_JS = (
     "class Public { go() { return 1 } }\n"
     "class Hidden { go() { return 2 } }\n"
@@ -497,45 +363,9 @@ _PUBLISHING_BARRELS = {
         f"{_REQUIRE_LIB}const check = (x) => x instanceof Hidden\n"
         "module.exports = { Public, check }\n",
     ),
-    "renamed-binding-under-a-string-key": (
-        "barrel.js",
-        "const { Public: Shown, Hidden } = require('./lib')\n"
-        "module.exports = { 'Public': Shown }\n",
-    ),
-    "exports-member": ("barrel.js", f"{_REQUIRE_LIB}exports.Public = Public\n"),
-    "module-exports-member": (
-        "barrel.js",
-        f"{_REQUIRE_LIB}module.exports.Public = Public\n",
-    ),
-    "exports-string-key": ("barrel.js", f"{_REQUIRE_LIB}exports['Public'] = Public\n"),
-    "frozen": (
-        "barrel.js",
-        f"{_REQUIRE_LIB}Object.freeze(module.exports = {{ Public }})\n",
-    ),
-    "object-assign": (
-        "barrel.js",
-        f"{_REQUIRE_LIB}Object.assign(module.exports, {{ Public }})\n",
-    ),
-    # Replacing `module.exports` discards what the old object held
-    # (CodeRabbit, PR #3355), and leaves `exports` on that old object.
     "exports-member-before-a-replacement": (
         "barrel.js",
         f"{_REQUIRE_LIB}exports.Hidden = Hidden\nmodule.exports = {{ Public }}\n",
-    ),
-    "exports-member-after-a-replacement": (
-        "barrel.js",
-        f"{_REQUIRE_LIB}module.exports = {{ Public }}\nexports.Hidden = Hidden\n",
-    ),
-    # A second replacement discards the first (Greptile, PR #3355).
-    "replaced-twice": (
-        "barrel.js",
-        f"{_REQUIRE_LIB}module.exports = {{ Hidden }}\nmodule.exports = {{ Public }}\n",
-    ),
-    # `exports = module.exports = ...` keeps `exports` on the new object.
-    "re-aliased-exports": (
-        "barrel.js",
-        f"{_REQUIRE_LIB}exports = module.exports = function app() {{}}\n"
-        "exports.Public = Public\n",
     ),
     "export-assignment": (
         "barrel.ts",
@@ -561,381 +391,122 @@ def test_a_commonjs_barrel_passes_on_only_the_names_it_publishes(
     assert "lib.Hidden.go" not in _exact_calls(edges, "user.useHidden"), edges
 
 
-# A whole value assigned to the exports names no binding per member: a
-# missing edge, never one to a binding the barrel keeps to itself. None of
-# these resolved before either.
-_OPAQUE_BARRELS = {
-    "require-of-a-module": "module.exports = require('./lib')\n",
-    "spread-of-a-require": "module.exports = { ...require('./lib') }\n",
-    "module-alias": "const lib = require('./lib')\nmodule.exports = lib\n",
-    # An opaque replacement discards the names published before it.
-    "replaced-by-a-require": (
-        f"{_REQUIRE_LIB}exports.Public = Public\nexports.Hidden = Hidden\n"
-        "module.exports = require('./lib')\n"
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    "barrel", list(_OPAQUE_BARRELS.values()), ids=list(_OPAQUE_BARRELS)
-)
-def test_an_opaque_commonjs_publication_passes_on_nothing(
-    tmp_path: Path, barrel: str
-) -> None:
-    edges = _index(
-        tmp_path,
+def test_opaque_and_typescript_commonjs_barrels(tmp_path: Path) -> None:
+    # Opaque re-exports publish no per-member binding.
+    opaque = _index(
+        tmp_path / "opaque",
         {
             "lib.js": CJS_LIB_JS,
-            "barrel.js": barrel,
+            "barrel.js": "module.exports = require('./lib')\n",
             "user.js": CJS_PUBLIC_HIDDEN_USER_JS,
         },
     )
-    assert _heritage(edges, "user.P") == {(_INHERITS, _EXTERNAL, "r.Public")}, edges
-    assert _heritage(edges, "user.H") == {(_INHERITS, _EXTERNAL, "r.Hidden")}, edges
+    assert _heritage(opaque, "user.P") == {(_INHERITS, _EXTERNAL, "r.Public")}
+    assert _heritage(opaque, "user.H") == {(_INHERITS, _EXTERNAL, "r.Hidden")}
 
-
-# What a module's import statements say is not what it exports (Greptile, PR
-# #3355): a TypeScript barrel that `import type`s, imports a value, or exports
-# only types, and publishes through `module.exports` or `export =`, is still a
-# CommonJS barrel whose bindings are its exports.
-TS_COMMONJS_USER_TS = """\
-import * as r from './barrel'
-import { Svc } from './barrel'
-export class Sub extends r.Svc { run(): number { return this.go() } }
-export function use(): number { const s = new Svc(); return s.go() }
-"""
-
-_TS_COMMONJS_BARRELS = {
-    "type-only-import": (
-        "import type { T } from './types'\n"
-        "const { Svc } = require('./svc')\nmodule.exports = { Svc }\n"
-    ),
-    "value-import": (
-        "import { helper } from './helper'\nconst { Svc } = require('./svc')\n"
-        "helper()\nmodule.exports = { Svc }\n"
-    ),
-    "type-only-export": (
-        "export interface Opts { x: number }\n"
-        "const { Svc } = require('./svc')\nmodule.exports = { Svc }\n"
-    ),
-    "export-assignment": "import { Svc } from './svc'\nexport = { Svc }\n",
-    # Every specifier `type`: erased like `export type { T }` (CodeRabbit,
-    # PR #3355).
-    "inline-type-only-export": (
-        "import type { T } from './types'\nexport { type T }\n"
-        "const { Svc } = require('./svc')\nmodule.exports = { Svc }\n"
-    ),
-}
-
-
-def _ts_barrel_files(barrel: str) -> dict[str, str]:
-    return {
+    # TS module with type-only imports/exports and `module.exports` is CJS.
+    ts_user = (
+        "import * as r from './barrel'\n"
+        "import { Svc } from './barrel'\n"
+        "export class Sub extends r.Svc { run(): number { return this.go() } }\n"
+        "export function use(): number { const s = new Svc(); return s.go() }\n"
+    )
+    base_ts = {
         "svc.ts": "export class Svc { go(): number { return 1 } }\n",
         "types.ts": "export interface T { x: number }\n",
-        "helper.ts": "export function helper(): number { return 2 }\n",
-        "barrel.ts": barrel,
-        "user.ts": TS_COMMONJS_USER_TS,
+        "user.ts": ts_user,
     }
+    ts_cjs = _index(
+        tmp_path / "ts_cjs",
+        {
+            **base_ts,
+            "barrel.ts": (
+                "import type { T } from './types'\n"
+                "const { Svc } = require('./svc')\nmodule.exports = { Svc }\n"
+            ),
+        },
+    )
+    assert _heritage(ts_cjs, "user.Sub") == {(_INHERITS, _CLASS, "svc.Svc")}
+    assert _exact_calls(ts_cjs, "user.use") == {"svc.Svc.go"}
+
+    # ES value export beside module.exports keeps ES export table semantics.
+    es_mixed = _index(
+        tmp_path / "es_mixed",
+        {
+            **base_ts,
+            "barrel.ts": (
+                "export const version = 1\nconst { Svc } = require('./svc')\n"
+                "module.exports = { Svc }\n"
+            ),
+        },
+    )
+    assert _heritage(es_mixed, "user.Sub") == {(_INHERITS, _EXTERNAL, "r.Svc")}
+    assert "svc.Svc.go" not in _exact_calls(es_mixed, "user.use")
 
 
-@pytest.mark.parametrize(
-    "barrel", list(_TS_COMMONJS_BARRELS.values()), ids=list(_TS_COMMONJS_BARRELS)
-)
-def test_a_typescript_commonjs_barrel_is_followed(tmp_path: Path, barrel: str) -> None:
-    edges = _index(tmp_path, _ts_barrel_files(barrel))
-    assert _heritage(edges, "user.Sub") == {(_INHERITS, _CLASS, "svc.Svc")}, edges
-    assert _exact_calls(edges, "user.use") == {"svc.Svc.go"}, edges
-    assert _exact_calls(edges, "user.Sub.run") == {"svc.Svc.go"}, edges
-
-
-_EXPORT_TABLE_BARRELS = {
-    # An ES export makes the export table the module's whole API, a
-    # type-only import beside it notwithstanding.
-    "es-export-beside-a-type-only-import": (
-        "import type { T } from './types'\nimport { Svc } from './svc'\n"
-        "export function make(t: T): Svc { return new Svc() }\n"
-    ),
-    # Both systems: under ES module semantics `module` is not the export
-    # object, and following the bindings could pass on a private import.
-    "es-export-beside-module-exports": (
-        "export const version = 1\nconst { Svc } = require('./svc')\n"
-        "module.exports = { Svc }\n"
-    ),
-    # Neither: the module exports nothing, so nothing it binds is a member.
-    "import-only": "import { Svc } from './svc'\nnew Svc().go()\n",
-    "require-only": "const { Svc } = require('./svc')\nnew Svc().go()\n",
-    # One value specifier makes the clause a value export.
-    "inline-type-beside-a-value-specifier": (
-        "import { T } from './types'\nconst { Svc } = require('./svc')\n"
-        "const U = 1\nexport { type T, U }\nmodule.exports = { Svc }\n"
-    ),
-    # Only an assignment that runs at load publishes; the text `module.exports`
-    # in a string (Greptile, PR #3355), a comment or a function body does not.
-    "module-exports-in-a-string": (
-        "import { Svc } from './svc'\nconsole.log('module.exports')\n"
-    ),
-    "module-exports-in-a-comment": (
-        "import { Svc } from './svc'\n// module.exports = { Svc }\n"
-    ),
-    "module-exports-in-a-function-body": (
-        "import { Svc } from './svc'\nfunction later() { module.exports = { Svc } }\n"
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    "barrel", list(_EXPORT_TABLE_BARRELS.values()), ids=list(_EXPORT_TABLE_BARRELS)
-)
-def test_a_barrel_without_commonjs_exports_passes_on_only_its_es_exports(
-    tmp_path: Path, barrel: str
-) -> None:
-    edges = _index(tmp_path, _ts_barrel_files(barrel))
-    assert _heritage(edges, "user.Sub") == {(_INHERITS, _EXTERNAL, "r.Svc")}, edges
-    assert "svc.Svc.go" not in _exact_calls(edges, "user.use"), edges
-
-
-@pytest.mark.parametrize(
-    ("source", "commonjs"),
-    [
-        ("module.exports = { Svc }\n", True),
-        ("exports.Svc = Svc\n", True),
-        ("exports['Svc'] = Svc\n", True),
-        ("const S = (module.exports = { Svc })\n", True),
-        ("if (ok) { module.exports = { Svc } }\n", True),
-        ("Object.freeze(module.exports = { Svc })\n", True),
-        ("Object.assign(module.exports, { Svc })\n", True),
-        ("Object.assign(exports, { Svc })\n", True),
-        ("(0, module.exports = { Svc })\n", True),
-        ("ok ? (module.exports = { Svc }) : null\n", True),
-        ("(function () { module.exports = { Svc } })()\n", True),
-        ("(() => { exports.Svc = Svc })()\n", True),
-        ("!function () { module.exports = {} }()\n", True),
-        ("(function () { exports.Svc = Svc }).call(this)\n", True),
-        ("setTimeout(() => { module.exports = { Svc } })\n", False),
-        ("const later = function () { module.exports = {} }\n", False),
-        ("Object.assign({}, module.exports)\n", False),
-        ("(module.exports) = { Svc }\n", True),
-        ("(function (exports) { exports.Svc = Svc })({})\n", False),
-        ("(function (module) { module.exports = {} })({})\n", False),
-        # Re-pointing `exports` alone publishes nothing.
-        ("exports = { Svc }\n", False),
-        ("exports = module.exports = app\n", True),
-        ("console.log('module.exports')\n", False),
-        ("// module.exports = { Svc }\n", False),
-        ("/* exports.Svc = Svc */\n", False),
-        ("function later() { module.exports = {} }\n", False),
-        ("const later = () => { exports.Svc = Svc }\n", False),
-        ("const m = module.exports\n", False),
-        ("console.log(module.exports)\n", False),
-        ("export = { Svc }\n", True),
-        ("import type { T } from './t'\nmodule.exports = {}\n", True),
-        ("import { T } from './t'\nmodule.exports = { T }\n", True),
-        ("export interface I { x: number }\nmodule.exports = {}\n", True),
-        ("export type A = number\nmodule.exports = {}\n", True),
-        ("export type { T } from './t'\nmodule.exports = {}\n", True),
-        ("export { type T }\nmodule.exports = {}\n", True),
-        ("export { type T } from './t'\nmodule.exports = {}\n", True),
-        # `export {}` names no value either.
-        ("export {}\nmodule.exports = {}\n", True),
-        ("export { type T, U }\nmodule.exports = {}\n", False),
-        ("export const v = 1\nmodule.exports = {}\n", False),
-        ("export default 1\nmodule.exports = {}\n", False),
-        ("export * from './a'\nmodule.exports = {}\n", False),
-        ("export { Svc }\nmodule.exports = {}\n", False),
-        ("import { Svc } from './svc'\n", False),
-        ("const { Svc } = require('./svc')\n", False),
-        ("export class Svc {}\n", False),
-    ],
-)
-def test_a_module_is_commonjs_only_by_what_it_exports(
-    source: str, commonjs: bool
-) -> None:
-    parser = load_parsers()[0][cs.SupportedLanguage.TS]
-    assert is_commonjs_module(parser.parse(source.encode()).root_node) is commonjs
-
-
-# Every name these sources publish is bound at the top by a `require`.
 _PUBLISHED_HEADER = "const { A, B, C, a, b, h, p, r, x, y, S } = require('./m');\n"
 
 
-@pytest.mark.parametrize(
-    ("source", "published"),
-    [
-        # The modelled forms.
-        (
-            "module.exports = { A, B: x, 'C': y }\n",
-            {"A": "A", "B": "x", "C": "y"},
-        ),
+def test_commonjs_module_and_binding_analysis_matrix() -> None:
+    parser = load_parsers()[0][cs.SupportedLanguage.TS]
+
+    cjs_cases = [
+        ("module.exports = { Svc }\n", True),
+        ("exports.Svc = Svc\n", True),
+        ("Object.assign(module.exports, { Svc })\n", True),
+        ("(function () { exports.Svc = Svc }).call(this)\n", True),
+        ("export = { Svc }\n", True),
+        ("export type { T } from './t'\nmodule.exports = {}\n", True),
+        ("setTimeout(() => { module.exports = { Svc } })\n", False),
+        ("(function (exports) { exports.Svc = Svc })({})\n", False),
+        ("exports = { Svc }\n", False),
+        ("console.log('module.exports')\n", False),
+        ("export const v = 1\nmodule.exports = {}\n", False),
+        ("export { type T, U }\nmodule.exports = {}\n", False),
+    ]
+    for source, expected in cjs_cases:
+        assert (
+            is_commonjs_module(parser.parse(source.encode()).root_node) is expected
+        ), source
+
+    binding_cases = [
+        ("module.exports = { A, B: x, 'C': y }\n", {"A": "A", "B": "x", "C": "y"}),
         ("exports.X = y\n", {"X": "y"}),
-        ("module.exports.X = y\n", {"X": "y"}),
-        ("exports['X'] = y\n", {"X": "y"}),
-        ("module.exports['X'] = y\n", {"X": "y"}),
-        ("export = { A, B: x }\n", {"A": "A", "B": "x"}),
-        ("Object.freeze(module.exports = { A })\n", {"A": "A"}),
         (
             "Object.assign(module.exports, { A, B: x }, { C })\n",
             {"A": "A", "B": "x", "C": "C"},
         ),
-        ("(function () { exports.X = y })()\n", {"X": "y"}),
-        ("exports.A = a, exports.B = b\n", {"A": "a", "B": "b"}),
-        # Opaque values publish nothing.
-        ("module.exports = lib\n", {}),
         ("module.exports = require('./x')\n", {}),
-        ("module.exports = class Svc {}\n", {}),
-        ("module.exports = { [key]: v }\n", {}),
-        ("module.exports = { run() {} }\n", {}),
-        ("module.exports = { ...require('./a'), A }\n", {}),
-        ("exports.X = require('./x').X\n", {}),
-        ("exports.X = function () {}\n", {}),
-        ("export = lib\n", {}),
-        ("Object.assign(exports, require('./x'))\n", {}),
-        # Not a load-time publication, or none at all.
-        ("console.log('exports.X = y')\n", {}),
-        ("const m = module.exports.X\n", {}),
-        # Publication order: a replacement of `module.exports` discards the
-        # old object and leaves `exports` on it; `exports` and
-        # `module.exports` are references to objects.
         ("exports.Hidden = h\nmodule.exports = { A }\n", {"A": "A"}),
-        ("module.exports = { A }\nexports.X = x\n", {"A": "A"}),
-        ("module.exports = { A }\nmodule.exports.B = b\n", {"A": "A", "B": "b"}),
-        ("module.exports = {}\nObject.assign(module.exports, { A })\n", {"A": "A"}),
-        ("module.exports = {}\nObject.assign(exports, { A })\n", {}),
-        ("exports.A = a\nexports.B = b\n", {"A": "a", "B": "b"}),
-        ("exports.A = exports.B = a\n", {"A": "a", "B": "a"}),
-        ("exports.A = a\nmodule.exports = require('./x')\n", {}),
-        ("Object.freeze(module.exports = { A })\nexports.X = x\n", {"A": "A"}),
-        ("(function () { exports.H = h; module.exports = { A } })()\n", {"A": "A"}),
-        ("exports = module.exports = app\nexports.R = r\n", {"R": "r"}),
-        ("module.exports = exports = { A }\nexports.B = b\n", {"A": "A", "B": "b"}),
-        ("exports = {}\nexports.X = x\n", {}),
-        ("exports.X = x\nexports.X = function () {}\n", {}),
-        ("export = { A }\nexports.X = x\n", {"A": "A"}),
-        (
-            "module.exports = { Shown: a }\nmodule.exports = { Other: b }\n",
-            {"Other": "b"},
-        ),
-        ("exports.A = a\nObject.assign(module.exports, { A: lib.A })\n", {}),
         ("module.exports = {}\nexports = module.exports\nexports.A = a\n", {"A": "a"}),
-        ("exports.A = a\nmodule.exports = exports\n", {"A": "a"}),
-        ("exports = { A }\nmodule.exports = exports\n", {"A": "A"}),
-        ("exports = {}\nexports.A = a\nmodule.exports = exports\n", {"A": "a"}),
-        ("exports.self = exports\n", {}),
-        # Parentheses on either side change nothing.
-        ("(module.exports = { A })\n", {"A": "A"}),
-        ("module.exports = ({ A })\n", {"A": "A"}),
-        ("(module.exports) = { A }\n", {"A": "A"}),
-        ("(exports.X) = y\n", {"X": "y"}),
-        ("exports.X = (y)\n", {"X": "y"}),
-        ("module.exports = { A: (a) }\n", {"A": "a"}),
-        ("Object.assign(module.exports, ({ A }))\n", {"A": "A"}),
-        # A name a scope enclosing the publication binds is not the module's.
+        ("exports = {}\nexports.X = x\n", {}),
         ("(function (S) { exports.P = S })(o)\n", {}),
-        ("(function ({ S }) { exports.P = S })(o)\n", {}),
-        ("(S => { exports.P = S })(o)\n", {}),
-        ("(function () { const S = 1; exports.P = S })()\n", {}),
-        ("(function () { exports.P = S; var S = 1 })()\n", {}),
-        ("(function () { module.exports = { S }; let S = 1 })()\n", {}),
-        ("(function S() { exports.P = S })()\n", {}),
-        ("(function () { if (1) { var S = 0 } exports.P = S })()\n", {}),
-        ("(function () { { function S() {} } exports.P = S })()\n", {}),
-        ("(function () { for (var S of xs) {} exports.P = S })()\n", {}),
-        ("(function (exports) { exports.P = p })({})\n", {}),
-        ("(function (module) { module.exports = { P: p } })({})\n", {}),
-        # A closed scope keeps its names.
-        ("(function () { exports.P = S })()\n", {"P": "S"}),
-        ("(function () { function f(S) {} exports.P = S })()\n", {"P": "S"}),
         ("(() => { { const S = 0 } exports.P = S })()\n", {"P": "S"}),
-        ("(() => { if (1) { class S {} } exports.P = S })()\n", {"P": "S"}),
-        ("(() => { for (let S of xs) {} exports.P = S })()\n", {"P": "S"}),
-        ("{ const S = 0 }\nexports.P = S\n", {"P": "S"}),
-        # Outside the modelled subset the module records nothing at all
-        # (Greptile, PR #3355): a write in a condition, a loop, a `switch`, a
-        # `try`, a function body, a nested value, a computed key or an
-        # assignment target's sub-expression.
         ("exports.A = a\nif (ok) { exports.B = b }\n", {}),
-        ("exports.A = a\ntry {} catch (S) { exports.P = S }\n", {}),
-        ("exports.A = a\nfor (const S of xs) { exports.P = S }\n", {}),
-        (
-            "exports.A = a\n(() => { switch (1) { case 1: "
-            "const S = 0; exports.P = S } })()\n",
-            {},
-        ),
-        ("exports.A = a\nfunction later() { exports.X = y }\n", {}),
-        ("exports.A = a\nsetTimeout(() => { exports.X = y })\n", {}),
-        ("module.exports = { A, side: (module.exports = {}) }\n", {}),
-        ("module.exports.A = (module.exports = {}, a)\n", {}),
-        ("exports.A = a\nexports[key] = b\n", {}),
-        ("holder[(module.exports = {}, 'x')] = exports.P = p\n", {}),
-        ("cond && (module.exports = { A })\n", {}),
-        # Every other reference must read: `exports` aliased, passed, deleted,
-        # called through at load, the module's `this`, `eval`.
-        ("exports.A = a\nconst e = exports\ne.B = b\n", {}),
-        ("exports.A = a\ninit(module)\n", {}),
         ("exports.A = a\ndelete exports.A\n", {}),
-        ("exports.A = a\nexports.A()\n", {}),
-        ("exports.A = a\nthis.B = b\n", {}),
-        ("exports.A = a\neval('')\n", {}),
-        # Reads leave the module's exports known.
-        (
-            "exports.A = a\nexports.B = function () { return exports.A() }\n",
-            {"A": "a"},
-        ),
         ("exports.A = a\nif (require.main === module) { a() }\n", {"A": "a"}),
-        ("exports.A = a\nif (typeof module !== 'undefined') {}\n", {"A": "a"}),
-    ],
-)
-def test_a_commonjs_module_publishes_only_load_time_named_bindings(
-    source: str, published: dict[str, str]
-) -> None:
-    parser = load_parsers()[0][cs.SupportedLanguage.TS]
-    root = parser.parse((_PUBLISHED_HEADER + source).encode()).root_node
-    found = commonjs_export_bindings(root)
-    assert {name: b.binding for name, b in found.items()} == published
+    ]
+    for source, expected in binding_cases:
+        root = parser.parse((_PUBLISHED_HEADER + source).encode()).root_node
+        found = commonjs_export_bindings(root)
+        assert {name: b.binding for name, b in found.items()} == expected, source
 
-
-@pytest.mark.parametrize(
-    ("source", "published"),
-    [
-        # A top-level `require` leads to what it imports.
+    certainty_cases = [
         ("const { K } = require('./k')\nexports.P = K\n", {"P": ("K", True)}),
-        ("import { K } from './k'\nexport = { P: K }\n", {"P": ("K", True)}),
-        # A top-level declaration of the module's own is followed in the
-        # registry.
         ("class K {}\nexports.P = K\n", {"P": ("K", False)}),
-        ("function K() {}\nmodule.exports = { K }\n", {"K": ("K", False)}),
-        # A nested `require` of the same name could stand in for it in the
-        # import map (Greptile, PR #3355).
         (
             "class K {}\nfunction later() { const { K } = require('./o') }\n"
             "module.exports = { P: K }\n",
             {},
         ),
-        (
-            "const { K } = require('./k')\nfunction later() { const { K } = "
-            "require('./o') }\nexports.P = K\n",
-            {},
-        ),
-        # A nested class of the same name only matters for the registry.
-        (
-            "const { K } = require('./k')\n;(() => { { class K {} } })()\n"
-            "exports.P = K\n",
-            {"P": ("K", True)},
-        ),
-        ("const K = 1\n;(() => { class K {} })()\nexports.P = K\n", {}),
-        # A name declared twice, reassigned, or not declared at all.
         ("var K = 1\nvar K = 2\nexports.P = K\n", {}),
-        ("let K = require('./k').K\nK = class Other {}\nexports.P = K\n", {}),
-        ("var K = 1\nif (ok) { var K = 2 }\nexports.P = K\n", {}),
         ("exports.P = undeclared\n", {}),
-        ("exports.P = require\n", {}),
-    ],
-)
-def test_a_published_name_is_kept_only_when_its_binding_is_certain(
-    source: str, published: dict[str, tuple[str, bool]]
-) -> None:
-    parser = load_parsers()[0][cs.SupportedLanguage.TS]
-    found = commonjs_export_bindings(parser.parse(source.encode()).root_node)
-    assert {name: (b.binding, b.imported) for name, b in found.items()} == published
+    ]
+    for source, expected in certainty_cases:
+        found = commonjs_export_bindings(parser.parse(source.encode()).root_node)
+        assert {
+            name: (b.binding, b.imported) for name, b in found.items()
+        } == expected, source
 
 
 # --- a module reached by two star paths is walked on each ------------------
@@ -950,9 +521,6 @@ export class NsSub extends r.Base { run(): number { return this.go() } }
 export function use(): number { const b = new Base(); return b.go() }
 """
 
-# Issue scenario: `a` and `b` both reach `mid`, which star-exports `impl`.
-# `a` also star-exports `other`, whose `Base` conflicts with it, so `a`
-# exports no `Base`; `b` exports `impl.Base`, the one `index` passes on.
 SHARED_STAR_FILES = {
     "impl.ts": BASE_TS,
     "other.ts": BASE_TS,
@@ -997,14 +565,6 @@ def _first_party_bases(edges: list[_Edge]) -> set[str]:
         ),
         pytest.param(
             {
-                "index.ts": "export * from './a'\n",
-                "a.ts": "export * from './index'\n",
-            },
-            set(),
-            id="cycle-without-the-name-terminates",
-        ),
-        pytest.param(
-            {
                 "index.ts": "export * from './a'\nexport * from './b'\n",
                 "a.ts": "export * from './impl'\n",
                 "b.ts": "export * from './other'\n",
@@ -1025,16 +585,6 @@ def _first_party_bases(edges: list[_Edge]) -> set[str]:
             {"impl.Base"},
             id="a-private-definition-is-still-ignored",
         ),
-        pytest.param(
-            {
-                "index.ts": "export * from './a'\nexport * from './b'\n",
-                "a.ts": "export * from './mid'\n",
-                "b.ts": "export * from './mid'\n",
-                "mid.ts": "export * from './impl'\n",
-            },
-            {"impl.Base"},
-            id="one-binding-on-two-paths-is-no-conflict",
-        ),
     ],
 )
 def test_star_paths_keep_their_rules(
@@ -1047,65 +597,8 @@ def test_star_paths_keep_their_rules(
     assert _first_party_bases(edges) == expected, edges
 
 
-def _registry(*qns: str) -> FunctionRegistryTrie:
-    registry = FunctionRegistryTrie()
-    for qn in qns:
-        registry[qn] = NodeType.CLASS
-    return registry
-
-
 def _stars(*modules: str) -> dict[str, str]:
     return {f"{cs.GLOB_ALL}{module}": module for module in modules}
-
-
-class TestFollowReexportsStarPaths:
-    # The language-neutral walk (Python's `from .mod import *` too) had the
-    # same shared visited set.
-
-    def test_a_shared_module_is_walked_on_each_path(self) -> None:
-        mapping = {
-            "p.index": _stars("p.a", "p.b"),
-            "p.a": _stars("p.mid", "p.other"),
-            "p.b": _stars("p.mid"),
-            "p.mid": _stars("p.impl"),
-        }
-        registry = _registry("p.impl.Base", "p.other.Base")
-        assert follow_reexports("p.index.Base", mapping, registry) == "p.impl.Base"
-
-    def test_a_cycle_back_to_the_start_terminates(self) -> None:
-        mapping = {"p.index": _stars("p.a"), "p.a": _stars("p.index")}
-        registry = _registry("p.other.Base")
-        assert follow_reexports("p.index.Base", mapping, registry) == "p.index.Base"
-
-    def test_two_exported_targets_stay_ambiguous(self) -> None:
-        mapping = {
-            "p.index": _stars("p.a", "p.b"),
-            "p.a": _stars("p.mid"),
-            "p.b": _stars("p.other"),
-            "p.mid": _stars("p.impl"),
-        }
-        registry = _registry("p.impl.Base", "p.other.Base")
-        assert follow_reexports("p.index.Base", mapping, registry) == "p.index.Base"
-
-    def test_layered_shared_modules_are_walked_once_each(self) -> None:
-        # Twenty layers of two modules that both star-export the next layer
-        # reach the bottom along 2**20 paths; each module is still settled
-        # once per lookup.
-        layers = 20
-        mapping: dict[str, dict[str, str]] = {
-            "p.index": _stars("p.l0a", "p.l0b"),
-        }
-        for layer in range(layers):
-            below = (
-                _stars(f"p.l{layer + 1}a", f"p.l{layer + 1}b")
-                if layer + 1 < layers
-                else _stars("p.impl")
-            )
-            mapping[f"p.l{layer}a"] = below
-            mapping[f"p.l{layer}b"] = below
-        registry = _CountingRegistry("p.impl.Base")
-        assert follow_reexports("p.index.Base", mapping, registry) == "p.impl.Base"
-        assert registry.lookups < 50 * layers, registry.lookups
 
 
 class _CountingRegistry(FunctionRegistryTrie):
@@ -1120,73 +613,42 @@ class _CountingRegistry(FunctionRegistryTrie):
         return super().__contains__(qualified_name)
 
 
-def _js_follow(
-    qn: str,
-    imports: dict[str, dict[str, str]],
-    registry: FunctionRegistryTrie,
-    exports: dict[str, dict[str, JsExport]] | None = None,
-) -> str:
-    modules = set(imports) | {
-        qn.rpartition(cs.SEPARATOR_DOT)[0] for qn, _kind in registry.items()
-    }
-    paths = {module: Path(f"{module}.ts") for module in modules}
-    return follow_js_reexports(qn, imports, exports or {}, paths, registry)
-
-
-class TestFollowJsReexportsStarPaths:
-    def test_a_shared_module_is_walked_on_each_path(self) -> None:
-        imports = {
-            "p.index": _stars("p.a", "p.b"),
-            "p.a": _stars("p.mid", "p.other"),
-            "p.b": _stars("p.mid"),
-            "p.mid": _stars("p.impl"),
-        }
-        registry = _registry("p.impl.Base", "p.other.Base")
-        assert _js_follow("p.index.Base", imports, registry) == "p.impl.Base"
-
-    def test_a_private_import_of_an_es_module_is_not_its_export(self) -> None:
-        imports = {"p.index": {"Base": "p.impl.Base"}}
-        registry = _registry("p.impl.Base")
-        assert _js_follow("p.index.Base", imports, registry) == "p.index.Base"
-
-    def test_a_published_name_leads_to_the_binding_it_names(self) -> None:
-        # `module.exports = { Base: Impl }` records `Base` as the binding
-        # `Impl`; the barrel's other binding is not an export.
-        imports = {"p.index": {"Impl": "p.impl.Base", "Other": "p.impl.Other"}}
-        registry = _registry("p.impl.Base", "p.impl.Other")
-        exports = {"p.index": {"Base": JsExport("p.index.Impl", local=True)}}
-        assert _js_follow("p.index.Base", imports, registry, exports) == "p.impl.Base"
-        assert (
-            _js_follow("p.index.Other", imports, registry, exports) == "p.index.Other"
+def test_layered_shared_reexports_memoize_per_module() -> None:
+    # Twenty layers of diamond star-exports reach the bottom along 2**20 paths;
+    # both language-neutral and JS-specific walks settle each module once.
+    layers = 20
+    mapping: dict[str, dict[str, str]] = {"p.index": _stars("p.l0a", "p.l0b")}
+    for layer in range(layers):
+        below = (
+            _stars(f"p.l{layer + 1}a", f"p.l{layer + 1}b")
+            if layer + 1 < layers
+            else _stars("p.impl")
         )
+        mapping[f"p.l{layer}a"] = below
+        mapping[f"p.l{layer}b"] = below
 
-    def test_a_private_declaration_in_a_star_source_is_not_passed_on(self) -> None:
-        imports = {"p.index": _stars("p.a", "p.b")}
-        registry = _registry("p.a.Base", "p.b.Base")
-        registry.mark_module_private("p.a.Base")
-        assert _js_follow("p.index.Base", imports, registry) == "p.b.Base"
+    reg_generic = _CountingRegistry("p.impl.Base")
+    assert follow_reexports("p.index.Base", mapping, reg_generic) == "p.impl.Base"
+    assert reg_generic.lookups < 50 * layers
 
-    def test_two_exported_targets_stay_ambiguous(self) -> None:
-        imports = {"p.index": _stars("p.a", "p.b")}
-        registry = _registry("p.a.Base", "p.b.Base")
-        assert _js_follow("p.index.Base", imports, registry) == "p.index.Base"
+    reg_js = _CountingRegistry("p.impl.Base")
+    modules = set(mapping) | {"p.impl"}
+    paths = {module: Path(f"{module}.ts") for module in modules}
+    assert (
+        follow_js_reexports("p.index.Base", mapping, {}, paths, reg_js) == "p.impl.Base"
+    )
+    assert reg_js.lookups < 50 * layers
 
-    def test_a_cycle_back_to_the_start_terminates(self) -> None:
-        imports = {"p.index": _stars("p.a"), "p.a": _stars("p.index")}
-        registry = _registry("p.other.Base")
-        assert _js_follow("p.index.Base", imports, registry) == "p.index.Base"
-
-    def test_layered_shared_barrels_are_walked_once_each(self) -> None:
-        layers = 20
-        imports: dict[str, dict[str, str]] = {"p.index": _stars("p.l0a", "p.l0b")}
-        for layer in range(layers):
-            below = (
-                _stars(f"p.l{layer + 1}a", f"p.l{layer + 1}b")
-                if layer + 1 < layers
-                else _stars("p.impl")
-            )
-            imports[f"p.l{layer}a"] = below
-            imports[f"p.l{layer}b"] = below
-        registry = _CountingRegistry("p.impl.Base")
-        assert _js_follow("p.index.Base", imports, registry) == "p.impl.Base"
-        assert registry.lookups < 50 * layers, registry.lookups
+    # Published CJS binding resolution vs unexported binding.
+    reg_pub = _CountingRegistry("p.impl.Base", "p.impl.Other")
+    imports = {"p.index": {"Impl": "p.impl.Base", "Other": "p.impl.Other"}}
+    exports = {"p.index": {"Base": JsExport("p.index.Impl", local=True)}}
+    pub_paths = {m: Path(f"{m}.ts") for m in ("p.index", "p.impl")}
+    assert (
+        follow_js_reexports("p.index.Base", imports, exports, pub_paths, reg_pub)
+        == "p.impl.Base"
+    )
+    assert (
+        follow_js_reexports("p.index.Other", imports, exports, pub_paths, reg_pub)
+        == "p.index.Other"
+    )

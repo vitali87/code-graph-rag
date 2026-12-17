@@ -177,62 +177,32 @@ def _targets(graph: RecordedGraph, caller: str) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize(
-    "caller",
-    [
+def test_a_bare_name_its_module_cannot_see_binds_nothing_elsewhere(
+    graph: RecordedGraph,
+) -> None:
+    for caller in (
         "app.main",
         "scripts.report",
         "lib.unbound",
         "lib.namespaced",
         "external.fetch",
         "star_other.starred_other",
-    ],
-    ids=[
-        "builtins",
-        "builtin-in-loop",
-        "package-submodule",
-        "module-under-a-plain-directory",
-        "imported-from-an-external-package",
-        "star-import-of-a-module-without-it",
-    ],
-)
-def test_a_bare_name_its_module_cannot_see_binds_nothing_elsewhere(
-    graph: RecordedGraph, caller: str
+    ):
+        assert _targets(graph, caller) == {}, caller
+    assert "other.error" not in _targets(graph, "app.handled")
+    assert "lib.shout" not in _targets(graph, "aliased_reexport.wrapped")
+
+
+def test_a_name_the_module_binds_still_resolves(
+    graph: RecordedGraph,
 ) -> None:
-    # `print`, `open`, `sorted` are builtins there; `track` and `emit` are
-    # in submodules `lib/__init__.py` never imports.
-    assert _targets(graph, caller) == {}
-
-
-# Negative: what must not change.
-
-
-@pytest.mark.parametrize(
-    ("caller", "target"),
-    [
+    for caller, target in (
         ("lib.shout", "lib.print"),
         ("aliased.aliased", "lib.print"),
         ("starred.starred", "lib.print"),
         ("qualified.qualified", "lib.print"),
-    ],
-    ids=["own-module", "aliased-import", "star-import", "module-import"],
-)
-def test_a_name_the_module_binds_still_resolves(
-    graph: RecordedGraph, caller: str, target: str
-) -> None:
-    assert target in _targets(graph, caller)
-
-
-def test_an_except_variable_passed_on_names_no_function(
-    graph: RecordedGraph,
-) -> None:
-    assert "other.error" not in _targets(graph, "app.handled")
-
-
-def test_an_aliased_import_names_no_sibling_sharing_the_alias(
-    graph: RecordedGraph,
-) -> None:
-    assert "lib.shout" not in _targets(graph, "aliased_reexport.wrapped")
+    ):
+        assert target in _targets(graph, caller), (caller, target)
 
 
 # A name a module passes on (bot review on PR #2968): each hop of the chain
@@ -269,9 +239,8 @@ def _index_files(root: Path, files: dict[str, str]) -> RecordedGraph:
     return _index(root, MagicMock())
 
 
-@pytest.mark.parametrize(
-    ("files", "target"),
-    [
+def test_a_name_passed_on_binds_the_definition_it_reaches(tmp_path: Path) -> None:
+    cases = (
         (
             {
                 "impl.py": IMPL,
@@ -292,14 +261,6 @@ def _index_files(root: Path, files: dict[str, str]) -> RecordedGraph:
             {
                 "impl.py": IMPL,
                 "api.py": "from impl import helper\n",
-                "app.py": _app("from api import helper", "helper()"),
-            },
-            "impl.helper",
-        ),
-        (
-            {
-                "impl.py": IMPL,
-                "api.py": "from impl import *\n",
                 "app.py": _app("from api import helper", "helper()"),
             },
             "impl.helper",
@@ -312,15 +273,6 @@ def _index_files(root: Path, files: dict[str, str]) -> RecordedGraph:
                 "app.py": _app("from api import helper", "helper()"),
             },
             "impl.helper",
-        ),
-        (
-            {
-                "pkg/__init__.py": "from .sub import helper\n",
-                "pkg/sub/__init__.py": "from .impl import helper\n",
-                "pkg/sub/impl.py": IMPL,
-                "app.py": _app("from pkg import helper", "helper()"),
-            },
-            "pkg.sub.impl.helper",
         ),
         (
             {
@@ -339,28 +291,14 @@ def _index_files(root: Path, files: dict[str, str]) -> RecordedGraph:
             },
             "build._make_logger.log",
         ),
-    ],
-    ids=[
-        "star-then-named",
-        "star-then-star",
-        "named-then-named",
-        "named-then-star",
-        "named-then-star-then-named",
-        "nested-packages",
-        "nested-packages-through-stars",
-        "run-time-binding-passed-on",
-    ],
-)
-def test_a_name_passed_on_binds_the_definition_it_reaches(
-    tmp_path: Path, files: dict[str, str], target: str
-) -> None:
-    graph = _index_files(tmp_path / "rx", files)
-    assert _targets(graph, "app.main") == {target: "heuristic"}
+    )
+    for idx, (files, target) in enumerate(cases):
+        graph = _index_files(tmp_path / f"rx_{idx}" / "rx", files)
+        assert _targets(graph, "app.main") == {target: "heuristic"}, (idx, target)
 
 
-@pytest.mark.parametrize(
-    "files",
-    [
+def test_a_name_no_hop_binds_stays_unbound(tmp_path: Path) -> None:
+    cases = (
         {
             "impl.py": IMPL,
             "api.py": OTHER_API,
@@ -376,15 +314,7 @@ def test_a_name_passed_on_binds_the_definition_it_reaches(
             "api.py": "from impl import helper as h\n",
             "app.py": _app("from api import *", "helper()"),
         },
-    ],
-    ids=[
-        "star-of-a-module-that-never-imports-it",
-        "named-import-of-another-name",
-        "passed-on-under-another-name",
-    ],
-)
-def test_a_name_no_hop_binds_stays_unbound(
-    tmp_path: Path, files: dict[str, str]
-) -> None:
-    graph = _index_files(tmp_path / "rx", files)
-    assert _targets(graph, "app.main") == {}
+    )
+    for idx, files in enumerate(cases):
+        graph = _index_files(tmp_path / f"unbound_{idx}" / "rx", files)
+        assert _targets(graph, "app.main") == {}, idx

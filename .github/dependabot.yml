@@ -57,7 +57,8 @@ updates:
       interval: "weekly"
     # A grammar cgr-graph-rs compiles in moves with its crate pin in one pull
     # request (AGENTS.md, "Bumping a compiled grammar"), as tree-sitter moves
-    # with its crate: a tree-sitter-go bump arrives here alone and fails
+    # with its crate: a tree-sitter-go, tree-sitter-javascript or
+    # tree-sitter-typescript bump arrives here alone and fails
     # test_grammar_pins.py until the crate's pin moves in the same pull
     # request. The C and C++ grammars are the forks, fetched from git and
     # moved by hand on both sides.
@@ -119,6 +120,8 @@ updates:
       # uv.lock holds for their Python packages, so the crate side never
       # moves alone either: it arrives with the Python side's bump, by hand.
       - dependency-name: "tree-sitter-go"
+      - dependency-name: "tree-sitter-javascript"
+      - dependency-name: "tree-sitter-typescript"
       - dependency-name: "tree-sitter-c"
       - dependency-name: "tree-sitter-cpp"
 

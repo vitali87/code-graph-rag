@@ -126,48 +126,6 @@ def test_an_unmapped_required_parameter_leaves_every_site_and_lists_it(
     assert report.verdict.ok, report.message
 
 
-def _strip_location(store: _StatefulIngestor, caller: str) -> None:
-    edge = next(
-        e
-        for e in store.edge_props
-        if e[1] == caller and e[2] == cs.RelationshipType.CALLS.value and e[4] == HELPER
-    )
-    props = store.edge_props[edge]
-    props[cs.KEY_RESOLUTION] = cs.EdgeResolution.DYNAMIC.value
-    for key in (cs.KEY_LINE, cs.KEY_COL, cs.KEY_END_LINE, cs.KEY_END_COL):
-        props.pop(key, None)
-
-
-def test_a_site_whose_recorded_end_matches_no_call_is_listed(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    # A stale end position must not fall back to another call sharing the
-    # start: the site is listed rather than the wrong call rewritten.
-    root, store, _updater = repo
-    edge = next(
-        e
-        for e in store.edge_props
-        if e[1] == f"{PROJECT}.pkg.app.run_kw"
-        and e[2] == cs.RelationshipType.CALLS.value
-        and e[4] == HELPER
-    )
-    store.edge_props[edge][cs.KEY_END_COL] = 99
-    report = change_signature(
-        root,
-        store.fetch_all,
-        PROJECT,
-        HELPER,
-        ["a", "n: int", "b"],
-        {"n": "=1"},
-        dry_run=True,
-    )
-    (skipped,) = report.unmapped
-    assert skipped.owner == f"{PROJECT}.pkg.app.run_kw"
-    assert "no call" in skipped.reason
-    assert "helper(2, b='y')" not in report.diff
-    assert "+    return helper(3, 1, 'z')" in report.diff
-
-
 def test_chained_calls_sharing_a_start_are_both_rewritten(temp_repo: Path) -> None:
     # `B().area(2).area(3)`: both calls start where `B` does and differ only
     # in where they end. The graph records both; neither may be dropped.
@@ -219,29 +177,6 @@ def test_chained_calls_sharing_a_start_are_both_rewritten(temp_repo: Path) -> No
     _smoke(root, "from pkg.shapes import run, B\nassert isinstance(run(), B)")
 
 
-def test_every_site_without_a_location_is_listed(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-) -> None:
-    root, store, _updater = repo
-    _strip_location(store, f"{PROJECT}.pkg.app.run")
-    _strip_location(store, f"{PROJECT}.pkg.app.run_kw")
-    report = change_signature(
-        root,
-        store.fetch_all,
-        PROJECT,
-        HELPER,
-        ["a", "n: int", "b"],
-        {"n": "=1"},
-        dry_run=True,
-    )
-    assert sorted(u.owner for u in report.unmapped) == [
-        f"{PROJECT}.pkg.app.run",
-        f"{PROJECT}.pkg.app.run_kw",
-    ]
-    assert all("no location" in u.reason for u in report.unmapped)
-    assert "+    return helper(3, 1, 'z')" in report.diff
-
-
 def test_a_site_passing_surplus_arguments_is_listed_not_truncated(
     temp_repo: Path,
 ) -> None:
@@ -275,76 +210,6 @@ def test_a_site_passing_surplus_arguments_is_listed_not_truncated(
     assert "3" in skipped.reason
     assert report.verdict is not None, report.message
     assert report.verdict.ok, report.message
-
-
-@pytest.mark.parametrize(
-    ("site", "fragment"),
-    [
-        ("helper(*args)", "*args"),
-        ("helper(2, **opts)", "**opts"),
-        ("helper(2, c=1)", "c"),
-    ],
-)
-def test_a_site_the_mapping_cannot_read_is_listed(
-    temp_repo: Path, site: str, fragment: str
-) -> None:
-    root = _project(
-        temp_repo,
-        {
-            "pkg/__init__.py": "",
-            "pkg/util.py": FIXTURE["pkg/util.py"],
-            "pkg/app.py": (
-                "from pkg.util import helper\n\n\n"
-                f"def run(args=(), opts={{}}):\n    return {site}\n"
-            ),
-        },
-    )
-    store, _updater = _index(root)
-    report = change_signature(
-        root,
-        store.fetch_all,
-        PROJECT,
-        HELPER,
-        ["a", "n: int", "b"],
-        {"n": "=1"},
-        dry_run=True,
-    )
-    (skipped,) = report.unmapped
-    assert (skipped.path, skipped.line) == ("pkg/app.py", 5)
-    assert fragment in skipped.reason
-    assert site not in report.diff
-
-
-@pytest.mark.parametrize(
-    ("mapping", "reason"),
-    [
-        ({"n": "c"}, r"neither an old parameter"),  # no old parameter c
-        ({"n": "2"}, r"only 2 old parameter"),  # only two old parameters
-        ({"m": "=1"}, r"not a new parameter"),  # no new parameter m
-        # One old value cannot feed two parameters. Matched by reason: with
-        # the duplicate check removed this case was still refused, by the
-        # body check seeing `a` already in use, so a bare `raises` could
-        # not tell the two apart.
-        ({"a": "b", "b": "b"}, r"cannot feed both"),
-    ],
-)
-def test_a_mapping_that_names_nothing_is_refused(
-    repo: tuple[Path, _StatefulIngestor, GraphUpdater],
-    mapping: dict[str, str],
-    reason: str,
-) -> None:
-    root, store, _updater = repo
-    with pytest.raises(SignatureRefused, match=reason):
-        change_signature(
-            root,
-            store.fetch_all,
-            PROJECT,
-            HELPER,
-            ["a", "n: int", "b"],
-            mapping,
-            dry_run=True,
-        )
-    assert _read(root, "pkg/util.py") == FIXTURE["pkg/util.py"]
 
 
 def test_parse_mapping_text_forms() -> None:

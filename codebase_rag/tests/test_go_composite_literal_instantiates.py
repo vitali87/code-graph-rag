@@ -65,62 +65,18 @@ def _instantiates(store: _StatefulIngestor) -> dict[str, set[str]]:
 
 
 def test_every_struct_construction_form_emits_instantiates(tmp_path: Path) -> None:
-    root = tmp_path / "proj"
-    (root / "m").mkdir(parents=True)
+    # All struct construction forms, qualified import construction, and
+    # package/language scoping isolation.
+    root = tmp_path / "forms" / "proj"
+    for pkg in ("a", "m", "other"):
+        (root / pkg).mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
+    (root / "a" / "types.go").write_text(
+        "package a\n\ntype Error struct {\n\tMsg string\n}\n", encoding="utf-8"
+    )
     (root / "m" / "types.go").write_text(TYPES_GO, encoding="utf-8")
     (root / "m" / "svc.go").write_text(SVC_GO, encoding="utf-8")
-    store = _index(root)
-
-    by_caller = _instantiates(store)
-    error_qn = "proj.m.types.Error"
-    for caller in ("retPtr", "retVal", "assignPtr", "assignVal", "reassign"):
-        assert by_caller.get(caller) == {error_qn}, (
-            f"{caller} constructs Error and emitted {by_caller.get(caller)}"
-        )
-    # A generic instantiation constructs its base type.
-    assert by_caller.get("generic") == {"proj.m.types.Box"}, by_caller.get("generic")
-    # The control: a method call is not a construction (#1641), and a slice
-    # literal's element literals carry no type of their own, so `container`
-    # emits nothing rather than guessing.
-    assert "callsMethod" not in by_caller, by_caller.get("callsMethod")
-    assert "container" not in by_caller, by_caller.get("container")
-    # A package-level `var e = &Error{}` constructs too; its edge hangs off
-    # the Module node (CodeRabbit, #1747).
-    assert by_caller.get("svc") == {error_qn}, by_caller.get("svc")
-
-
-def test_a_qualified_construction_resolves_through_the_import(tmp_path: Path) -> None:
-    root = tmp_path / "proj"
-    (root / "m").mkdir(parents=True)
-    (root / "other").mkdir()
-    (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-    (root / "m" / "types.go").write_text(TYPES_GO, encoding="utf-8")
     (root / "other" / "build.go").write_text(OTHER_GO, encoding="utf-8")
-    store = _index(root)
-
-    by_caller = _instantiates(store)
-    assert by_caller.get("build") == {"proj.m.types.Error"}, by_caller.get("build")
-
-
-def test_a_bare_name_binds_only_to_its_own_package(tmp_path: Path) -> None:
-    # Go types are package-scoped. The same struct name in another package,
-    # or a same-named class in another language, must not receive the edge:
-    # the repo-wide simple-name fallback did exactly that, so dead-code
-    # revived the wrong type and reported the constructed one dead (#1642
-    # review). `a` sorts before `m`, which is the order that fallback picked.
-    root = tmp_path / "proj"
-    for pkg in ("a", "m"):
-        (root / pkg).mkdir(parents=True)
-        (root / pkg / "types.go").write_text(
-            f"package {pkg}\n\ntype Error struct {{\n\tMsg string\n}}\n",
-            encoding="utf-8",
-        )
-    (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-    (root / "m" / "svc.go").write_text(
-        'package m\n\nfunc build() *Error { return &Error{Msg: "x"} }\n',
-        encoding="utf-8",
-    )
     (root / "config.py").write_text("class Config:\n    pass\n", encoding="utf-8")
     (root / "m" / "cfg.go").write_text(
         "package m\n\ntype Config struct{}\n\nfunc cfg() Config { return Config{} }\n",
@@ -129,7 +85,13 @@ def test_a_bare_name_binds_only_to_its_own_package(tmp_path: Path) -> None:
     store = _index(root)
 
     by_caller = _instantiates(store)
-    assert by_caller.get("build") == {"proj.m.types.Error"}, by_caller.get("build")
+    error_qn = "proj.m.types.Error"
+    for caller in ("retPtr", "retVal", "assignPtr", "assignVal", "reassign", "build"):
+        assert by_caller.get(caller) == {error_qn}, (caller, by_caller.get(caller))
+    assert by_caller.get("generic") == {"proj.m.types.Box"}, by_caller.get("generic")
+    assert "callsMethod" not in by_caller, by_caller.get("callsMethod")
+    assert "container" not in by_caller, by_caller.get("container")
+    assert by_caller.get("svc") == {error_qn}, by_caller.get("svc")
     assert by_caller.get("cfg") == {"proj.m.cfg.Config"}, by_caller.get("cfg")
     assert not any(
         "proj.a." in dst or dst == "proj.config.Config"
@@ -141,79 +103,92 @@ def test_a_bare_name_binds_only_to_its_own_package(tmp_path: Path) -> None:
 def test_a_dot_imported_struct_and_a_shadowing_local_type_resolve(
     tmp_path: Path,
 ) -> None:
-    # Two shapes from review (#1747): a bare `Error{}` after `import . "proj/m"`
-    # names m's struct, and a function-local `type Name struct{}` shadows the
-    # package-level one for a literal in that file.
-    root = tmp_path / "proj"
-    (root / "m").mkdir(parents=True)
-    (root / "dot").mkdir()
-    (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-    (root / "m" / "types.go").write_text(TYPES_GO, encoding="utf-8")
-    (root / "dot" / "use.go").write_text(
+    # Dot-imported struct, cross-file & same-file local shadowing, declaration-to-
+    # block-end visibility, same-line column ordering, and switch case scoping.
+    cross = tmp_path / "cross" / "proj"
+    (cross / "m").mkdir(parents=True)
+    (cross / "dot").mkdir()
+    (cross / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
+    (cross / "m" / "types.go").write_text(TYPES_GO, encoding="utf-8")
+    (cross / "dot" / "use.go").write_text(
         'package dot\n\nimport . "proj/m"\n\n'
         'func viaDot() *Error { return &Error{Msg: "d"} }\n',
         encoding="utf-8",
     )
-    (root / "m" / "shadow.go").write_text(
+    (cross / "m" / "shadow.go").write_text(
         "package m\n\ntype Local struct{}\n\nfunc pkgLevel() Local { return Local{} }\n",
         encoding="utf-8",
     )
-    (root / "m" / "inner.go").write_text(
+    (cross / "m" / "inner.go").write_text(
         "package m\n\nfunc withLocal() any {\n\ttype Local struct{ V int }\n"
         "\treturn Local{V: 1}\n}\n",
         encoding="utf-8",
     )
-    store = _index(root)
-
-    by_caller = _instantiates(store)
-    assert by_caller.get("viaDot") == {"proj.m.types.Error"}, by_caller.get("viaDot")
-    # The package-level literal in shadow.go names shadow.go's Local; the
-    # literal inside withLocal names inner.go's local Local, not shadow.go's.
-    assert by_caller.get("pkgLevel") == {"proj.m.shadow.Local"}, by_caller.get(
-        "pkgLevel"
-    )
-    targets = by_caller.get("withLocal")
-    assert targets is not None, by_caller
-    assert len(targets) == 1, targets
+    cross_by = _instantiates(_index(cross))
+    assert cross_by.get("viaDot") == {"proj.m.types.Error"}, cross_by
+    assert cross_by.get("pkgLevel") == {"proj.m.shadow.Local"}, cross_by
+    targets = cross_by.get("withLocal")
+    assert targets is not None
+    assert len(targets) == 1
     assert next(iter(targets)).startswith("proj.m.inner."), targets
 
-
-def test_a_local_type_shadows_the_package_one_within_its_function(
-    tmp_path: Path,
-) -> None:
-    # Both declarations in ONE file register under one qn, the local one as
-    # a `@line` variant, and every literal fanned out to both. Go scoping:
-    # the literal inside `withLocal` names the local type, the one in
-    # `pkgLevel` the package-level type (CodeRabbit, #1747).
-    root = tmp_path / "proj"
-    (root / "m").mkdir(parents=True)
-    (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-    (root / "m" / "one.go").write_text(
+    # Same-file shadowing + block/column/case-clause visibility.
+    scoped = tmp_path / "scoped" / "proj"
+    (scoped / "m").mkdir(parents=True)
+    (scoped / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
+    (scoped / "m" / "one.go").write_text(
         "package m\n\n"
         "type Local struct{}\n\n"
         "func pkgLevel() Local { return Local{} }\n\n"
         "func withLocal() any {\n"
         "\ttype Local struct{ V int }\n"
         "\treturn Local{V: 1}\n"
+        "}\n\n"
+        "func before() Local {\n"
+        "\tx := Local{}\n"
+        "\ttype Local struct{ V int }\n"
+        "\t_ = Local{V: 1}\n"
+        "\treturn x\n"
+        "}\n\n"
+        "func nested() Local {\n"
+        "\t{\n"
+        "\t\ttype Local struct{ V int }\n"
+        "\t\t_ = Local{V: 1}\n"
+        "\t}\n"
+        "\treturn Local{}\n"
+        "}\n\n"
+        "func sameLine() any { x := Local{}; type Local struct{ V int }; "
+        "y := Local{V: 1}; return []any{x, y} }\n\n"
+        "func inSwitch(n int) any {\n"
+        "\tswitch n {\n"
+        "\tcase 0:\n"
+        "\t\ttype Local struct{ V int }\n"
+        "\t\treturn Local{V: 1}\n"
+        "\tdefault:\n"
+        "\t\treturn Local{}\n"
+        "\t}\n"
         "}\n",
         encoding="utf-8",
     )
-    store = _index(root)
-
-    by_caller = _instantiates(store)
-    assert by_caller.get("pkgLevel") == {"proj.m.one.Local"}, by_caller
-    assert by_caller.get("withLocal") == {f"proj.m.one.Local{cs.DUP_QN_MARKER}8"}, (
-        by_caller
+    scoped_by = _instantiates(_index(scoped))
+    pkg_qn = "proj.m.one.Local"
+    assert scoped_by.get("pkgLevel") == {pkg_qn}, scoped_by
+    assert scoped_by.get("withLocal") == {f"{pkg_qn}{cs.DUP_QN_MARKER}8"}, scoped_by
+    assert scoped_by.get("before") == {pkg_qn, f"{pkg_qn}{cs.DUP_QN_MARKER}14"}, (
+        scoped_by
+    )
+    assert scoped_by.get("nested") == {pkg_qn, f"{pkg_qn}{cs.DUP_QN_MARKER}21"}, (
+        scoped_by
+    )
+    assert scoped_by.get("sameLine") == {pkg_qn, f"{pkg_qn}{cs.DUP_QN_MARKER}27"}, (
+        scoped_by
+    )
+    assert scoped_by.get("inSwitch") == {pkg_qn, f"{pkg_qn}{cs.DUP_QN_MARKER}32"}, (
+        scoped_by
     )
 
 
 def test_a_test_packages_type_is_invisible_to_production_code(tmp_path: Path) -> None:
-    # `package m_test` shares the directory with `package m` and is a
-    # different package; any `_test.go` is compiled only under `go test`.
-    # A production literal in a THIRD file saw both `Error` declarations and
-    # the ambiguity rule emitted nothing (CodeRabbit, #1747). The external
-    # test's own literal binds to its own `Error`; an internal test file
-    # (`package m` in `_test.go`) sees the production type.
     root = tmp_path / "proj"
     (root / "m").mkdir(parents=True)
     (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
@@ -237,85 +212,3 @@ def test_a_test_packages_type_is_invisible_to_production_code(tmp_path: Path) ->
     assert by_caller.get("build") == {"proj.m.types.Error"}, by_caller
     assert by_caller.get("external") == {"proj.m.m_test.Error"}, by_caller
     assert by_caller.get("internal") == {"proj.m.types.Error"}, by_caller
-
-
-def test_a_local_type_is_visible_from_its_declaration_to_its_block_end(
-    tmp_path: Path,
-) -> None:
-    # Go scoping, not function scoping: a literal BEFORE the local
-    # declaration names the package type, and so does one outside the nested
-    # block that holds the declaration (CodeRabbit and #1747 review). Each
-    # function here constructs both, so its edge set must hold the package
-    # qn and its own local variant; a function-wide span would give only the
-    # local one.
-    root = tmp_path / "proj"
-    (root / "m").mkdir(parents=True)
-    (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-    (root / "m" / "one.go").write_text(
-        "package m\n\n"
-        "type Local struct{}\n\n"
-        "func before() Local {\n"
-        "\tx := Local{}\n"
-        "\ttype Local struct{ V int }\n"
-        "\t_ = Local{V: 1}\n"
-        "\treturn x\n"
-        "}\n\n"
-        "func nested() Local {\n"
-        "\t{\n"
-        "\t\ttype Local struct{ V int }\n"
-        "\t\t_ = Local{V: 1}\n"
-        "\t}\n"
-        "\treturn Local{}\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    store = _index(root)
-
-    by_caller = _instantiates(store)
-    package_qn = "proj.m.one.Local"
-    assert by_caller.get("before") == {
-        package_qn,
-        f"{package_qn}{cs.DUP_QN_MARKER}7",
-    }, by_caller
-    assert by_caller.get("nested") == {
-        package_qn,
-        f"{package_qn}{cs.DUP_QN_MARKER}14",
-    }, by_caller
-
-
-def test_a_local_type_scope_respects_columns_and_case_clauses(tmp_path: Path) -> None:
-    # Two more shapes of the same rule (#1747 review). On one line, a literal
-    # BEFORE the declaration names the package type, which needs column
-    # order and not just rows. A `case` clause's body is an implicit block,
-    # so a type declared under `case 0:` is invisible to `default:`.
-    root = tmp_path / "proj"
-    (root / "m").mkdir(parents=True)
-    (root / "go.mod").write_text("module proj\n\ngo 1.22\n", encoding="utf-8")
-    (root / "m" / "one.go").write_text(
-        "package m\n\n"
-        "type Local struct{}\n\n"
-        "func sameLine() any { x := Local{}; type Local struct{ V int }; "
-        "y := Local{V: 1}; return []any{x, y} }\n\n"
-        "func inSwitch(n int) any {\n"
-        "\tswitch n {\n"
-        "\tcase 0:\n"
-        "\t\ttype Local struct{ V int }\n"
-        "\t\treturn Local{V: 1}\n"
-        "\tdefault:\n"
-        "\t\treturn Local{}\n"
-        "\t}\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    store = _index(root)
-
-    by_caller = _instantiates(store)
-    package_qn = "proj.m.one.Local"
-    assert by_caller.get("sameLine") == {
-        package_qn,
-        f"{package_qn}{cs.DUP_QN_MARKER}5",
-    }, by_caller
-    assert by_caller.get("inSwitch") == {
-        package_qn,
-        f"{package_qn}{cs.DUP_QN_MARKER}10",
-    }, by_caller

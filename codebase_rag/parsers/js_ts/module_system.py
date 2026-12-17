@@ -119,6 +119,12 @@ class JsTsModuleSystemMixin:
         language: cs.SupportedLanguage,
         queries: Mapping[cs.SupportedLanguage, LanguageQueries],
     ) -> None:
+        # The pairs only keep one parse of this module from queuing an edge
+        # twice, and every key names the module. A held updater (the watcher,
+        # the MCP server) re-parses the file on a sync after the old edges
+        # went with its rows, so a pair kept from an earlier parse would stop
+        # the edge from being queued again.
+        self._processed_imports.clear()
         language_obj = get_js_ts_language_obj(language, queries)
         if not language_obj:
             return

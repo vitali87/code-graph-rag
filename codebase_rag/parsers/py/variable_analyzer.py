@@ -1269,15 +1269,26 @@ class PythonVariableAnalyzerMixin(_VarBase):
         CallResolver._mro still uses; a wrong order there costs an operator's
         result type, never a crash.
         """
-        return self._get_c3_mro(class_qn, ()) or self._get_bfs_mro(class_qn)
+        return self._get_c3_mro(class_qn, (), {}) or self._get_bfs_mro(class_qn)
 
-    def _get_c3_mro(self, class_qn: str, stack: tuple[str, ...]) -> list[str] | None:
+    def _get_c3_mro(
+        self,
+        class_qn: str,
+        stack: tuple[str, ...],
+        memo: dict[tuple[str, int], tuple[str, ...]],
+    ) -> list[str] | None:
         if class_qn in stack or len(stack) > _MAX_ALIAS_DEPTH:
             return None
+        # The hierarchy can change between lookups. Within one lookup the
+        # same base has the same order at the same remaining depth. C3
+        # consumes its input lists, so never lend it the saved sequence.
+        key = (class_qn, len(stack))
+        if key in memo:
+            return list(memo[key])
         bases = list(self.class_inheritance.get(class_qn, []))
         sequences: list[list[str]] = []
         for base in bases:
-            linear = self._get_c3_mro(base, (*stack, class_qn))
+            linear = self._get_c3_mro(base, (*stack, class_qn), memo)
             if linear is None:
                 return None
             sequences.append(linear)
@@ -1299,6 +1310,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             for seq in sequences:
                 if seq[0] == head:
                     seq.pop(0)
+        memo[key] = tuple(order)
         return order
 
     def _get_bfs_mro(self, class_qn: str) -> list[str]:
