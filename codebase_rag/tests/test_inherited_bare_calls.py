@@ -510,9 +510,11 @@ struct V : L, R { int run() { return label(); } };
         "fields.Leaf.run",
     ):
         assert _callees(cpp, caller).get("fields.Base.label") != "exact", caller
-    for caller in ("two.C.run", "two.C.runThis", "two.E.run"):
-        assert "exact" not in _callees(cpp, caller).values(), caller
-    for caller in ("two.G.run", "two.V.run"):
+    # A class-body using-declaration selects one of two base methods
+    # for both implicit and explicit calls through this (#3684).
+    for caller in ("two.C.run", "two.C.runThis"):
+        assert _callees(cpp, caller) == {"two.B.label": "exact"}, caller
+    for caller in ("two.E.run", "two.G.run", "two.V.run"):
         assert _callees(cpp, caller) == {"two.A.label": "exact"}, caller
 
     php = _calls(
