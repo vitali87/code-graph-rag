@@ -57,7 +57,6 @@ from .index_engine import default_index_engine, resolve_index_engines
 from .interface_skip import (
     callers_to_reparse,
     stable_interface_modules,
-    without_flow_sources,
 )
 from .language_spec import (
     LANGUAGE_FQN_SPECS,
@@ -2684,7 +2683,13 @@ class GraphUpdater:
         if not files:
             return
         logger.info(ls.PY_FRONTEND_RUNNING)
-        facts = frontend.run(self.repo_path, files)
+        try:
+            facts = frontend.run(self.repo_path, files)
+        except Exception as error:
+            # Jedi raises more than the per-site handler. One failed run
+            # degrades to the heuristics instead of aborting the sync (#3290).
+            logger.warning(ls.PY_FRONTEND_FAILED, error=error)
+            return
         dp.python_call_sites.update(facts.resolved_call_sites)
         dp.python_external_sites.update(facts.external_sites)
         logger.info(
@@ -3952,10 +3957,14 @@ class GraphUpdater:
         )
         if language in cs.JS_TS_LANGUAGES:
             # A default import resolves through its module's recorded
-            # `export default`, which only Pass 2 records; an unchanged
-            # exporter has its definitions read back from the graph by now.
-            self.factory.definition_processor.record_esm_default_export(
-                entry[0], module_qn
+            # `export default`, and a whole-module require through its
+            # `module.exports = function`, which only Pass 2 records; an
+            # unchanged exporter has its definitions read back from the
+            # graph by now.
+            dp = self.factory.definition_processor
+            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_commonjs_direct_export(
+                entry[0], module_qn, language, self.queries
             )
         return True
 
@@ -6868,15 +6877,21 @@ class GraphUpdater:
         except Exception:
             logger.warning(ls.INTERFACE_BOUNDARY_UNREAD)
             return candidates
-        return callers_to_reparse(rows, candidates, stable)
+        try:
+            sources = self.ingestor.fetch_all(
+                cs.CYPHER_INTERFACE_FLOW_SOURCE_PATHS,
+                {cs.CYPHER_PARAM_PATHS: sorted(stable)},
+            )
+        except Exception:
+            logger.warning(ls.INTERFACE_FLOW_SOURCES_UNREAD)
+            return candidates
+        return callers_to_reparse(rows, candidates, stable, sources)
 
     def _interface_stable_modules(
         self, sources: Iterable[tuple[Path, str, bytes]]
     ) -> dict[str, str]:
         """{file key: module qn} of the re-indexed `sources` whose new bytes
-        keep the interface fingerprint the graph stored for them, those whose
-        callback flow edges other files' parses write among them
-        (`_without_flow_sources` takes those out for the dependents).
+        keep the interface fingerprint the graph stored for them.
 
         Empty on a full build (every file re-parses anyway) and while a
         capture group outside the ones the fingerprint models is enabled.
@@ -6907,21 +6922,6 @@ class GraphUpdater:
             name for name in self._registered_project_names() if name.startswith(prefix)
         ]
         return stable_interface_modules(rows, fresh, longer_projects)
-
-    def _without_flow_sources(self, stable: dict[str, str]) -> dict[str, str]:
-        """`stable` less the files whose callback flow edges other files'
-        parses write; none at all when that cannot be read."""
-        if not stable or not isinstance(self.ingestor, QueryProtocol):
-            return stable
-        try:
-            rows = self.ingestor.fetch_all(
-                cs.CYPHER_INTERFACE_FLOW_SOURCE_PATHS,
-                {cs.CYPHER_PARAM_PATHS: sorted(stable)},
-            )
-        except Exception:
-            logger.warning(ls.INTERFACE_FLOW_SOURCES_UNREAD)
-            return {}
-        return without_flow_sources(stable, rows)
 
     def _source_interface_fingerprint(self, path: Path, data: bytes) -> str | None:
         """The interface fingerprint of `data` parsed as the run will parse
@@ -9657,12 +9657,9 @@ class GraphUpdater:
         )
         added_keys = [key for key, _b in added_entries]
         edited_count = len(scan.changed_entries)
-        # The files whose fingerprint held, and those of them whose callers
-        # may keep their edges: a file starting flow edges is not one.
         held = self._interface_stable_modules(
             _interface_sources(scan.changed_entries, {*deleted_before_parse, *siblings})
         )
-        stable = self._without_flow_sources(held)
         waiters = {
             *self._unresolved_importer_keys(added_keys),
             *self._unresolved_reference_waiters(added_entries, modified_entries),
@@ -9694,7 +9691,7 @@ class GraphUpdater:
                                 *named,
                             }
                         ),
-                        stable,
+                        held,
                         waiters,
                     ),
                     *siblings,
@@ -12628,9 +12625,8 @@ class GraphUpdater:
         hashes: FileHashCache,
         flux_stems: set[str],
         flipped_dirs: set[str],
-    ) -> tuple[dict[str, str], Collection[str]]:
-        """`_interface_stable_modules` for a scoped re-ingest: the files whose
-        callers may keep their edges, and every file whose fingerprint held.
+    ) -> dict[str, str]:
+        """The files whose interface held during a scoped re-ingest.
 
         A created file, a file on a stem in flux and a file under a directory
         whose package-ness flipped are left out, as the batch path leaves out
@@ -12651,9 +12647,8 @@ class GraphUpdater:
             (present[key], key, self._delombok_overlay.get(key, data))
             for key, data in judged.items()
         )
-        stable = self._without_flow_sources(held)
         self._reingest_pinned_sources = {key: judged[key] for key in held}
-        return stable, held.keys()
+        return held
 
     def _reingest_source(self, key: str, path: Path) -> bytes:
         """The bytes to re-parse `key` from: those its interface was judged
@@ -13083,7 +13078,7 @@ class GraphUpdater:
             flipped_dirs, flip_siblings = self._reingest_package_flip(present, gone)
             survivors.update(flip_siblings)
 
-            stable, held = self._reingest_interface_stable(
+            held = self._reingest_interface_stable(
                 present, hashes, flux_stems, flipped_dirs
             )
             created = {key for key in present if key not in hashes}
@@ -13092,7 +13087,7 @@ class GraphUpdater:
             # with them, and its callers with it (#3947).
             named = self._reingest_name_partners(present, gone, survivors, known_paths)
             affected = self._reingest_dependents(
-                {**present, **survivors, **named}, gone, created=created, stable=stable
+                {**present, **survivors, **named}, gone, created=created, stable=held
             )
             affected.update(named)
             # The repository's walk when Go's index is the engine's: it reads

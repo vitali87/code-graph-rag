@@ -128,7 +128,7 @@ def _pin_treesitter(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "go.mod").write_text(
         "module example.com/bt\n\ngo 1.22\n", encoding=cs.ENCODING_UTF8
     )
@@ -209,10 +209,10 @@ def _receiver_type(method_qn: str) -> str:
 
 
 def test_every_build_copy_keeps_its_methods(tmp_path: Path) -> None:
-    store = _index(_per_build_layout(tmp_path / "bt"))
+    # Per-build type copies keep their own methods, typed receivers bind their
+    # own type's method, and one shared type's methods on one line stay apart.
+    store = _index(_per_build_layout(tmp_path / "per_build" / "bt"))
     methods = _methods(store)
-    # Nine declarations, nine nodes, each at its own file and line: a node
-    # two declarations merged into would leave eight distinct places.
     assert len(methods) == 9, methods
     assert len(set(methods.values())) == 9, methods
     owners = {
@@ -221,52 +221,62 @@ def test_every_build_copy_keeps_its_methods(tmp_path: Path) -> None:
         if method in methods
     }
     for method, (path, _line) in methods.items():
-        # `syscall_linux.go`'s methods sit on `ztypes_linux.go`'s copy, the
-        # one the linux build compiles them with, whatever the hash order.
         goos = Path(path).stem.rpartition("_")[2]
         assert owners[method].startswith(f"{_PROJECT}.sys.ztypes_{goos}."), (
             method,
             owners[method],
         )
         assert method.startswith(f"{owners[method]}{cs.SEPARATOR_DOT}"), method
-
-
-def test_a_typed_receiver_binds_its_own_types_method(tmp_path: Path) -> None:
-    store = _index(_per_build_layout(tmp_path / "bt"))
     callees = _callees(store)
     assert callees, "v.SetLen bound nothing"
     assert {_receiver_type(qn) for qn in callees} == {"Iovec"}, callees
+
+    shared_store = _index(_shared_type_layout(tmp_path / "shared" / "bt"))
+    shared_methods = _methods(shared_store)
+    assert len(shared_methods) == 9, shared_methods
+    assert sorted(path for path, _line in shared_methods.values()) == sorted(
+        f"sys/syscall_{goos}.go" for goos in _GOOS for _ in range(3)
+    ), shared_methods
+    shared_callees = _callees(shared_store)
+    assert shared_callees, "v.SetLen bound nothing"
+    assert {_receiver_type(qn) for qn in shared_callees} == {"Iovec"}, shared_callees
 
 
 def test_a_copy_without_the_method_reaches_the_copy_that_has_it(
     tmp_path: Path,
 ) -> None:
-    # Only the linux build declares the methods. `Iovec` has three copies and
-    # the receiver resolves to one of them; when that copy holds no `SetLen`,
-    # the call still names Iovec's, never `Cmsghdr.SetLen`, the same-named
-    # method of another type that the name-only fallback picked.
-    store = _index(_per_build_layout(tmp_path / "bt", ("linux",)))
-    assert _callees(store) == {f"{_PROJECT}.sys.ztypes_linux.Iovec.SetLen"}
+    # Single-build methods, caller-build filtering, and Python receiver isolation.
+    linux_root = _per_build_layout(tmp_path / "linux_only" / "bt", ("linux",))
+    (linux_root / "use.py").write_text(
+        "def annotated(v: Iovec):\n    v.SetLen(1)\n\n\n"
+        "def built():\n    v = Iovec()\n    v.SetLen(1)\n",
+        encoding=cs.ENCODING_UTF8,
+    )
+    linux_store = _index(linux_root)
+    assert _callees(linux_store) == {f"{_PROJECT}.sys.ztypes_linux.Iovec.SetLen"}
+    reached = {
+        callee
+        for caller, callee in _edges(linux_store, cs.RelationshipType.CALLS)
+        if caller.startswith(f"{_PROJECT}.use.")
+    }
+    assert not any(callee.startswith(f"{_PROJECT}.sys.") for callee in reached), reached
 
-
-def test_another_copys_method_counts_only_where_the_callers_build_reaches_it(
-    tmp_path: Path,
-) -> None:
-    # FreeBSD and Linux both declare the methods; the caller is Linux-only.
-    # FreeBSD's copy sorts first, but no build compiles it with the caller,
-    # so the call takes Linux's.
-    root = _per_build_layout(tmp_path / "bt", ("freebsd", "linux"))
-    (root / "sys" / "use_linux.go").write_text(
+    filtered_root = _per_build_layout(
+        tmp_path / "filtered" / "bt", ("freebsd", "linux")
+    )
+    (filtered_root / "sys" / "use_linux.go").write_text(
         "package sys\n\nfunc useLinux() {\n\tvar v Iovec\n\tv.SetLen(1)\n}\n",
         encoding=cs.ENCODING_UTF8,
     )
-    store = _index(root)
-    callees = {
+    filtered_store = _index(filtered_root)
+    filtered_callees = {
         callee
-        for caller, callee in _edges(store, cs.RelationshipType.CALLS)
+        for caller, callee in _edges(filtered_store, cs.RelationshipType.CALLS)
         if caller == f"{_PROJECT}.sys.use_linux.useLinux"
     }
-    assert callees == {f"{_PROJECT}.sys.ztypes_linux.Iovec.SetLen"}, callees
+    assert filtered_callees == {f"{_PROJECT}.sys.ztypes_linux.Iovec.SetLen"}, (
+        filtered_callees
+    )
 
 
 def test_a_copy_counts_only_where_a_build_certainly_reaches_it(tmp_path: Path) -> None:
@@ -295,38 +305,6 @@ def test_a_copy_counts_only_where_a_build_certainly_reaches_it(tmp_path: Path) -
     assert callees(f"{_PROJECT}.sys.use_odd.useOdd") == {f"{linux}.Cmsghdr.SetLen"}, (
         calls
     )
-
-
-def test_a_python_receiver_never_reaches_a_go_types_copies(tmp_path: Path) -> None:
-    # The copies of a Go type are a Go caller's business. A Python local
-    # typed by the same bare name binds no Go method, as before.
-    root = _per_build_layout(tmp_path / "bt", ("linux",))
-    (root / "use.py").write_text(
-        "def annotated(v: Iovec):\n    v.SetLen(1)\n\n\n"
-        "def built():\n    v = Iovec()\n    v.SetLen(1)\n",
-        encoding=cs.ENCODING_UTF8,
-    )
-    store = _index(root)
-    reached = {
-        callee
-        for caller, callee in _edges(store, cs.RelationshipType.CALLS)
-        if caller.startswith(f"{_PROJECT}.use.")
-    }
-    assert not any(callee.startswith(f"{_PROJECT}.sys.") for callee in reached), reached
-
-
-def test_one_types_methods_on_one_line_of_several_files_stay_apart(
-    tmp_path: Path,
-) -> None:
-    store = _index(_shared_type_layout(tmp_path / "bt"))
-    methods = _methods(store)
-    assert len(methods) == 9, methods
-    assert sorted(path for path, _line in methods.values()) == sorted(
-        f"sys/syscall_{goos}.go" for goos in _GOOS for _ in range(3)
-    ), methods
-    callees = _callees(store)
-    assert callees, "v.SetLen bound nothing"
-    assert {_receiver_type(qn) for qn in callees} == {"Iovec"}, callees
 
 
 class _DumpedGraph(TypedDict):
