@@ -1729,7 +1729,9 @@ class CSharpTypeInferenceEngine:
                 if declarator.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
                     self._record_local(declarator, declared, types, conflicted)
 
-    def site_types(self, site: Node, types: dict[str, str]) -> dict[str, str]:
+    def site_types(
+        self, site: Node, types: dict[str, str], caller_qn: str | None = None
+    ) -> dict[str, str]:
         """The method's type map as seen at `site`.
 
         The map holds the method's parameters and declared locals, one type
@@ -1746,13 +1748,13 @@ class CSharpTypeInferenceEngine:
                 continue
             if view is types:
                 view = dict(types)
-            if text := self._binder_type_text(binder):
+            if text := self._binder_type_text(binder, caller_qn):
                 view[name] = annotate_type_ref(text)
             else:
                 view.pop(name, None)
         return view
 
-    def _binder_type_text(self, binder: Node) -> str | None:
+    def _binder_type_text(self, binder: Node, caller_qn: str | None) -> str | None:
         """The type `binder` gives its name: the written one, or for `var`
         the one its value is read to have (None when neither is read)."""
         owner = binder.parent
@@ -1765,12 +1767,14 @@ class CSharpTypeInferenceEngine:
                 owner,
             )
         if owner.type == cs.TS_CSHARP_FOREACH_STATEMENT:
-            return _written_type_text(owner) or self._foreach_element_text(owner)
+            return _written_type_text(owner) or self._foreach_element_text(
+                owner, caller_qn
+            )
         if owner.type in _TYPED_BINDERS:
             return _written_type_text(owner)
         return None
 
-    def _foreach_element_text(self, loop: Node) -> str | None:
+    def _foreach_element_text(self, loop: Node, caller_qn: str | None) -> str | None:
         # A `var` loop variable takes the element type of its collection's
         # declared type, when the collection is a variable in scope at the
         # loop or a field and that type is an array or a known collection
@@ -1785,12 +1789,10 @@ class CSharpTypeInferenceEngine:
             # Any binder of the name in scope hides the field, even one whose
             # type is not read (bot review on PR #2990).
             binder = value_binder_at(collection, name)
-            declared = (
-                self._field_type_text(loop, name)
-                if binder is None
-                else self._binder_type_text(binder)
-            )
-        elif (
+            if binder is not None:
+                declared = self._binder_type_text(binder, caller_qn)
+                return self._element_text(declared) if declared else None
+        elif not (
             collection.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION
             and (
                 receiver := collection.child_by_field_name(
@@ -1803,9 +1805,17 @@ class CSharpTypeInferenceEngine:
                 name := safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
             )
         ):
-            declared = self._field_type_text(loop, name)
-        else:
             return None
+        if class_qn := self._containing_class_qn(caller_qn):
+            if not (field := self._declared_field(class_qn, name)):
+                return None
+            owner, written = field
+            element = self._element_text(written)
+            if element and self._names_own_parameter(annotate_type_ref(element), owner):
+                return None
+            return element
+        # A local function may have no registered containing class.
+        declared = self._field_type_text(loop, name)
         return self._element_text(declared) if declared else None
 
     def _element_text(self, declared: str) -> str | None:
@@ -1842,9 +1852,7 @@ class CSharpTypeInferenceEngine:
 
     @staticmethod
     def _field_type_text(at: Node, name: str) -> str | None:
-        # A field of the type that declares the member holding `at`, read off
-        # the syntax: the per-class field map is keyed by class qn, unknown
-        # here.
+        # Fall back to the enclosing syntax when there is no class qn.
         body = _enclosing_type_body(at)
         for member in body.named_children if body is not None else ():
             if member.type != cs.TS_CSHARP_FIELD_DECLARATION:
@@ -1960,18 +1968,18 @@ class CSharpTypeInferenceEngine:
         return annotate_type_ref(spelled) if spelled else None
 
     def _field_type(self, class_qn: str, field_name: str) -> str | None:
-        # The declared type of `field_name` on class_qn or any base class,
-        # read from the per-class maps recorded at ingestion (so it reaches a
-        # field inherited from a base in another file). Seed the BFS with every
-        # partial part of the class so a field declared on ANOTHER part
-        # (`helper` on P1, used in a method on P2) is found; a visited guard
-        # stops a malformed inheritance cycle looping.
-        # A field of a type parameter of the type declaring it (`T F` of an
-        # `H<T>`) is of no type its name names: the receiver's closing tells
-        # which, which a name alone does not carry (Greptile review of PR
-        # 2814).
+        if not (field := self._declared_field(class_qn, field_name)):
+            return None
+        owner, written = field
+        declared = annotate_type_ref(written)
+        return None if self._names_own_parameter(declared, owner) else declared
+
+    def _declared_field(self, class_qn: str, field_name: str) -> tuple[str, str] | None:
+        # Search every part at each inheritance level before the next base.
+        # Keep the declaring owner so its type parameters never bind to a
+        # project type with the same name, even inside a collection.
         seen: set[str] = set()
-        queue = deque(self.csharp_partial_groups.get(class_qn) or [class_qn])
+        queue = deque(self._partial_roots(class_qn))
         while queue:
             current = queue.popleft()
             if current in seen:
@@ -1979,11 +1987,9 @@ class CSharpTypeInferenceEngine:
             seen.add(current)
             fields = self.class_field_types.get(current)
             if fields and field_name in fields:
-                declared = fields[field_name]
-                return (
-                    None if self._names_own_parameter(declared, current) else declared
-                )
-            queue.extend(self.class_inheritance.get(current, []))
+                return current, fields[field_name]
+            for base in self.class_inheritance.get(current, []):
+                queue.extend(self._partial_roots(base))
         return None
 
     def _names_own_parameter(self, type_name: str, declaring_qn: str) -> bool:
@@ -2097,7 +2103,7 @@ class CSharpTypeInferenceEngine:
 
         # A `foreach`, pattern or lambda variable holds its name only in its
         # own scope, which the method-wide map cannot say (issue #2938).
-        local_var_types = self.site_types(call_node, local_var_types or {})
+        local_var_types = self.site_types(call_node, local_var_types or {}, caller_qn)
         receiver_class_qn = self._resolve_receiver_class_qn(
             receiver, local_var_types or {}, module_qn, caller_qn
         ) or self._named_receiver_class(

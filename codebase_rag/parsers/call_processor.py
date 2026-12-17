@@ -9567,7 +9567,7 @@ class CallProcessor:
                 ctx.module_qn,
                 None
                 if call_var_types is None
-                else engine.site_types(call_node, call_var_types),
+                else engine.site_types(call_node, call_var_types, ctx.caller_qn),
                 ctx.class_context,
                 ctx.caller_qn,
                 ctx.language,
