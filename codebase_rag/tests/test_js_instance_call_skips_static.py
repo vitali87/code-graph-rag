@@ -1,12 +1,4 @@
-"""An instance call never binds a static member of the receiver's class.
-
-JavaScript looks `c.run` up on the instance's prototype chain, which holds
-no static member. With `class Child extends Base { static run() }`, a call
-on `new Child()` runs the `run` Child inherits from Base, while the typed
-receiver's lookup took `Child.run`, the static one, as `exact` (issue
-#3672): callers went to the wrong method, and `cgr rename` of `Child.run`
-would rewrite a call that belongs to `Base.run`.
-"""
+"""An instance call never binds a static member of the receiver's class (#3672)."""
 
 from __future__ import annotations
 
@@ -35,42 +27,14 @@ _CALLS = (
 )
 
 
-@pytest.fixture(params=["m.js", "m.ts"])
-def calls(
-    request: pytest.FixtureRequest, temp_repo: Path, mock_ingestor: MagicMock
-) -> MagicMock:
-    _index(temp_repo, mock_ingestor, {request.param: _CLASSES + _CALLS})
-    return mock_ingestor
-
-
-def test_an_instance_call_binds_the_inherited_instance_method(
-    calls: MagicMock,
+@pytest.mark.parametrize("filename", ["m.js", "m.ts"])
+def test_instance_call_skips_static_and_respects_fields_and_class_calls(
+    filename: str, temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
-    assert _calls(calls, ".made") == {"m.Base.run": {"exact"}}
+    _index(temp_repo, mock_ingestor, {filename: _CLASSES + _CALLS})
 
-
-def test_a_static_member_up_the_chain_hides_no_base_method(
-    calls: MagicMock,
-) -> None:
-    assert _calls(calls, ".deep") == {"m.Base.run": {"exact"}}
-
-
-def test_a_call_on_the_class_still_binds_its_static_member(
-    calls: MagicMock,
-) -> None:
-    assert _calls(calls, ".onclass") == {"m.Child.run": {"exact"}}
-
-
-def test_a_class_declaring_an_instance_member_too_stops_the_walk(
-    calls: MagicMock,
-) -> None:
-    # `Own` declares `run` for its instances as well, which hides Base's.
-    assert "m.Base.run" not in _calls(calls, ".own")
-
-
-def test_an_instance_field_up_the_chain_hides_the_base_method(
-    calls: MagicMock,
-) -> None:
-    # `Field`'s `run = 0` is what `b.run` reads, so neither the static
-    # `Below.run` nor `Base.run` is the callee.
-    assert not {"m.Below.run", "m.Base.run"} & set(_calls(calls, ".shadowed"))
+    assert _calls(mock_ingestor, ".made") == {"m.Base.run": {"exact"}}
+    assert _calls(mock_ingestor, ".deep") == {"m.Base.run": {"exact"}}
+    assert _calls(mock_ingestor, ".onclass") == {"m.Child.run": {"exact"}}
+    assert "m.Base.run" not in _calls(mock_ingestor, ".own")
+    assert not {"m.Below.run", "m.Base.run"} & set(_calls(mock_ingestor, ".shadowed"))

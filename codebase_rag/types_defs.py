@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from .parsers.frontends.protocol import CallSiteKey
     from .parsers.go.builds import Expr, GoBuilds
     from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec
+    from .parsers.js_ts.reexports import JsExport
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -1098,6 +1099,42 @@ class GoDefinitionFile(NamedTuple):
     rows: Sequence[GoDefinitionRow]
 
 
+class GoDefinitionLink(NamedTuple):
+    """A relationship row the Rust engine builds for a Go file: what
+    contains its Module or one of its definitions, or declares one of its
+    parameters or fields, `start -[rel_type]-> end`, with the properties
+    Python passes it (a parameter's place), when it passes any."""
+
+    start: NodeIdentifier
+    rel_type: RelationshipType
+    end: NodeIdentifier
+    properties: PropertyDict | None = None
+
+
+class GoDefinitionRows(NamedTuple):
+    """A Go file's rows as the Rust engine builds them (docs/reports/
+    PHASE3_GO.md, section 3, "The rows"): its path from the root, its node
+    rows as `GoDefinitionFile` holds them, the relationship rows that
+    contain its Module and each of its definitions, and the md5 of the
+    bytes the engine read them from, as lowercase hex (None when it read
+    none)."""
+
+    path: str
+    nodes: Sequence[GoDefinitionRow]
+    relationships: Sequence[GoDefinitionLink]
+    digest: str | None = None
+
+
+class GoFileProps(NamedTuple):
+    """What the run adds to a Go file's rows from the engine, as they are
+    its file's rather than its source's: the properties every definition's
+    node holds (its paths), and those its Module's does (its paths, its
+    flow mark and its generator)."""
+
+    definition: PropertyDict
+    module: PropertyDict
+
+
 class GoProjectIndex(NamedTuple):
     """Go's own tables, as the definition processor keeps them once the
     interface link has run (docs/reports/PHASE3_GO.md, section 6): each
@@ -1116,11 +1153,51 @@ class GoProjectIndex(NamedTuple):
     builds: GoBuilds
 
 
+class TsconfigRules(NamedTuple):
+    """One tsconfig or jsconfig file as JS/TS module resolution reads it: its
+    path from the root, its folder as a path prefix from the root (empty at
+    the root), and its own `paths` aliases, each a match prefix, a target
+    prefix from the root and whether it is a wildcard.
+
+    A folder's `baseUrl` and `customConditions` come from the first file
+    found in it (`governs_base_url`, `governs_conditions`): by the folder's
+    dotted name for `baseUrl`, by its path for `customConditions`. Only that
+    file's are read, each through `extends`: `base_url` is a path prefix
+    from the root, or None where no file of the chain sets one, and
+    `custom_conditions` is empty where none does. Another file's are None
+    and empty, unread."""
+
+    path: str
+    directory: str
+    aliases: tuple[tuple[str, str, bool], ...]
+    governs_base_url: bool
+    base_url: str | None
+    governs_conditions: bool
+    custom_conditions: frozenset[str]
+
+
+class JsProjectIndex(NamedTuple):
+    """JS/TS's own tables, as the import and definition processors keep them
+    once the deferred definitions are resolved (docs/reports/PHASE4_JSTS.md,
+    section 7): what each module exports under each name, each module's ESM
+    default export and its CommonJS whole-module export, the workspace
+    packages by name with their folders, the tsconfig files with the rules
+    each gives, and the start bytes of each module's folded overload
+    signatures."""
+
+    exports: Mapping[str, Mapping[str, JsExport]]
+    default_exports: Mapping[str, str]
+    commonjs_exports: Mapping[str, str]
+    packages: Iterable[tuple[str, Path]]
+    tsconfigs: Iterable[TsconfigRules]
+    overloads: Mapping[str, frozenset[int]]
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
     the import maps and each class's parents, as the indexer keeps them, and
-    Go's own tables."""
+    Go's and JS/TS's own tables."""
 
     modules: Mapping[str, Path]
     definitions: Iterable[tuple[str, NodeType]]
@@ -1128,6 +1205,7 @@ class ProjectIndex(NamedTuple):
     imports: Mapping[str, Mapping[str, str]]
     parents: Mapping[str, Sequence[str]]
     go: GoProjectIndex
+    js: JsProjectIndex
 
 
 class AgentLoopUI(NamedTuple):

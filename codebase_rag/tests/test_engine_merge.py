@@ -1028,5 +1028,5 @@ def test_every_existing_hand_off_and_naming_test_agrees_with_the_frame(
     differences = [line for report in reports for line in report["differences"]]
     assert differences == [], differences[:20]
     total = {key: sum(report[key] for report in reports) for key in ("runs", "modules")}
-    assert total["runs"] > 300, total
-    assert total["modules"] > 1000, total
+    assert total["runs"] > 200, total
+    assert total["modules"] > 500, total

@@ -88,6 +88,7 @@ names! {
         TYPE_ELEM = "type_elem",
         TYPE_IDENTIFIER = "type_identifier",
         TYPE_PARAMETER_DECLARATION = "type_parameter_declaration",
+        TYPE_PARAMETER_LIST = "type_parameter_list",
         TYPE_SPEC = "type_spec",
         TYPE_SWITCH_STATEMENT = "type_switch_statement",
         UNARY_EXPRESSION = "unary_expression",

@@ -37,6 +37,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import _MockIngestor
 from codebase_rag.tests.test_graph_updater_index_engine import (
     LANGUAGE_FIXTURES,
+    _call_counts,
     _calls,
     _write,
 )
@@ -227,9 +228,10 @@ class TestAnIndexOnThePreview:
         assert python.rust_languages == frozenset()
         assert previewed.rust_languages == frozenset({L.GO})
         # The engine's index of Go's definitions is what the run's later
-        # passes read; Python's passes still write the rows, so the graph
-        # is the same, call for call.
-        assert previewed_calls == python_calls
+        # passes read, and the engine writes Go's definition rows at stage 6,
+        # where pass 2 wrote them file by file: the same calls, in another
+        # order, so the same graph.
+        assert _call_counts(previewed_calls) == _call_counts(python_calls)
 
     def test_an_updater_resolves_its_selection_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -100,5 +100,9 @@ The agent uses AST-based function targeting with Tree-sitter for precise code mo
 - **Visual diff preview** before changes
 - **Surgical patching** that only modifies target code blocks
 - **Multi-language support** across all supported languages
-- **Security sandbox** preventing edits outside project directory
+- **Project-scoped file access** using handle-relative, no-follow I/O (POSIX
+  `dir_fd` / `O_NOFOLLOW` and Windows NT `NtCreateFile` / `FILE_OPEN_REPARSE_POINT`)
+  that blocks symlink and junction replacement races; platforms lacking these
+  primitives fail closed. See the [security model](../architecture/security.md#trust-boundaries-and-threat-model)
+  for containment guarantees and limitations.
 - **Smart function matching** with qualified names and line numbers

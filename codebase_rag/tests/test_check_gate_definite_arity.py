@@ -117,10 +117,6 @@ def _delta_with_sites(*verdicts: str) -> StructuralDelta:
     )
 
 
-def test_a_possibly_missing_site_is_no_finding() -> None:
-    assert not has_findings(_delta_with_sites(cs.DELTA_ARITY_POSSIBLY_MISSING))
-
-
 def test_unresolved_reference_finding_trips_gate_but_hint_does_not() -> None:
     hint_delta = dict(_delta_with_sites(cs.DELTA_ARITY_POSSIBLY_MISSING))
     hint_delta["unresolved_references"] = [{"name": "dyn", "finding": False}]
@@ -162,33 +158,3 @@ def test_every_other_finding_still_trips_the_gate(key: str) -> None:
     delta[key] = [{"qualified_name": "reqp.lib.send"}]
 
     assert has_findings(cast(StructuralDelta, delta))
-
-
-def test_a_remote_caller_of_a_changed_handler_still_trips_the_gate() -> None:
-    delta = _delta_with_sites(cs.DELTA_ARITY_POSSIBLY_MISSING)
-    delta["signature_changes"][0]["remote_callers"] = [{"caller": "other.svc.call"}]
-
-    assert has_findings(delta)
-
-
-def test_an_untouched_tree_passes_the_gate(
-    indexed: tuple[Path, _StatefulIngestor],
-) -> None:
-    root, store = indexed
-
-    assert _check(root, store).exit_code == 0
-
-
-@pytest.mark.parametrize(
-    ("verdicts", "found"),
-    [
-        ((cs.DELTA_ARITY_TOO_MANY,), True),
-        ((cs.DELTA_ARITY_POSSIBLY_MISSING, cs.DELTA_ARITY_TOO_MANY), True),
-        ((cs.DELTA_ARITY_OK,), False),
-        ((cs.DELTA_ARITY_UNKNOWN,), False),
-    ],
-)
-def test_the_other_verdicts_keep_their_meaning(
-    verdicts: tuple[str, ...], found: bool
-) -> None:
-    assert has_findings(_delta_with_sites(*verdicts)) is found

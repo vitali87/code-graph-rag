@@ -1,7 +1,8 @@
 """The grammars compiled into cgr-graph-rs, held to the Python packages cgr pins.
 
-The crate compiles Go's grammar and the patched C and C++ forks in
-(rust/cgr_graph_rs/src/grammars), and the parser loader hands py-tree-sitter
+The crate compiles Go's, JavaScript's, TypeScript's and TSX's grammars and
+the patched C and C++ forks in (rust/cgr_graph_rs/src/grammars), and the
+parser loader hands py-tree-sitter
 the C and C++ ones on every install (codebase_rag/crate_grammars.py). So each
 compiled grammar must be exactly the release or commit `uv.lock` holds for
 its Python package, and must be the same grammar, not just the same version
@@ -21,6 +22,10 @@ grammar, so there is no second copy to compare it with. It is held to one
 release across `Cargo.toml`, both lock files and the built extension, to
 parsing alike on both runtimes, and to building beside one tree-sitter
 runtime, not two (`TestCrateOnly`).
+
+TypeScript's Python package and crate each hold two grammars, TypeScript's
+and TSX's (docs/reports/PHASE4_JSTS.md, section 3), so the two languages
+share one pin and are compared apart, each through its own entry point.
 """
 
 from __future__ import annotations
@@ -59,17 +64,29 @@ RUNTIME_CRATES = frozenset({"tree-sitter", "tree-sitter-language"})
 
 class Compiled(NamedTuple):
     # The grammar's Python distribution and its crate. They share a name for
-    # the first three; SQL's and Markdown's will not (PHASE2_FRAME.md, section
-    # 11). Lean has a crate and no distribution.
+    # the grammars so far; SQL's and Markdown's will not (PHASE2_FRAME.md,
+    # section 11). Lean has a crate and no distribution.
     dist: str | None
     crate: str
+    # The function of the Python package, the distribution's name as a
+    # module, that returns this grammar: TypeScript's returns TypeScript's
+    # and TSX's from two.
+    entry: str = cs.QUERY_LANGUAGE
 
 
+_TYPESCRIPT = "tree-sitter-typescript"
 COMPILED: dict[str, Compiled] = {
     cs.SupportedLanguage.C: Compiled("tree-sitter-c", "tree-sitter-c"),
     cs.SupportedLanguage.CPP: Compiled("tree-sitter-cpp", "tree-sitter-cpp"),
     cs.SupportedLanguage.GO: Compiled("tree-sitter-go", "tree-sitter-go"),
+    cs.SupportedLanguage.JS: Compiled(
+        "tree-sitter-javascript", "tree-sitter-javascript"
+    ),
     cs.SupportedLanguage.LEAN: Compiled(None, "tree-sitter-lean4"),
+    cs.SupportedLanguage.TS: Compiled(
+        _TYPESCRIPT, _TYPESCRIPT, cs.LANG_ATTR_TYPESCRIPT
+    ),
+    cs.SupportedLanguage.TSX: Compiled(_TYPESCRIPT, _TYPESCRIPT, cs.LANG_ATTR_TSX),
 }
 # The grammars with a Python package to be held to, and those without.
 PACKAGED = sorted(name for name, compiled in COMPILED.items() if compiled.dist)
@@ -165,6 +182,76 @@ end Queue
 end Batch
 """.encode()
 
+# JavaScript reaches its external scanner through template strings,
+# automatic semicolons, regexes against division and JSX text; TypeScript adds
+# types, decorators, overloads and declarations; TSX adds JSX to them.
+JAVASCRIPT_SOURCES = [
+    b"'use strict';\nconst path = require('path');\nconst { join: j } = require('./x');\n\n"
+    b"function Store(items) {\n  this.items = items || [];\n}\n"
+    b"Store.prototype.put = function put(key, value) {\n"
+    b"  this.items.push([key, value]);\n  return this;\n};\n\n"
+    b"module.exports = Store;\nmodule.exports.slug = (s) => s.replace(/[^a-z]+/gi, '-');\n"
+    b"exports.ratio = (a, b) => a / b / 2;\n",
+    b"import fs, { readFile as rf } from 'node:fs';\nimport * as ns from './ns.js';\n"
+    b"export * from './util.js';\nexport * as helpers from './helpers.js';\n"
+    b"export { default as Store, put } from './store.js';\n\n"
+    b"export default class Queue extends Base {\n  #items = [];\n  static of(...xs) { return new Queue(xs); }\n"
+    b"  get size() { return this.#items.length; }\n"
+    b"  async *drain() { for await (const x of this.#items) yield x?.value ?? null; }\n}\n"
+    b"const tag = `size: ${new Queue().size} and ${`nested ${1 + 2}`}`\n"
+    b"let a = 1\nlet b = a\n++b\n",
+    "const greet = (name = 'wörld') => <div className=\"g\">Héllo, {name}!<br /></div>;\r\n"
+    "label: for (const [k, v] of Object.entries({ a: 1 })) { if (v) continue label; }\r\n"
+    "<!-- an HTML comment -->\r\nvar x = 1 <!-- also one\r\n".encode(),
+    b"function broken(a, { return a +; }\nconst = 3;\nclass { m( }\n",
+    b"",
+]
+TYPESCRIPT_SOURCES = [
+    b"export interface Shape<T = number> extends Base {\n  readonly area: T;\n"
+    b"  scale?(by: number): this;\n  [key: string]: unknown;\n}\n\n"
+    b"@sealed()\nexport abstract class Box<T extends Shape> implements Shape {\n"
+    b"  constructor(private readonly items: T[], protected name?: string) { super(); }\n"
+    b"  abstract open(): void;\n  @log() static make<U extends Shape>(xs: U[]): Box<U> { return null!; }\n}\n\n"
+    b"export function pick(x: string): string;\nexport function pick(x: number): number;\n"
+    b"export function pick(x: string | number) { return x; }\n",
+    b"type Id = string | number;\ntype Keys<T> = { [K in keyof T]-?: T[K] extends Function ? K : never }[keyof T];\n"
+    b"type Tpl = `id-${Id}`;\nenum Color { Red, Green = 'g' }\nconst enum Flag { A = 1 << 0 }\n"
+    b"namespace Geo.Plane { export const origin = { x: 0 } as const; }\n"
+    b"declare module 'lib' { export function f(): void; }\ndeclare global { interface Window { app: unknown } }\n"
+    b"const n = <number>pick(1);\nconst cfg = { port: 1 } satisfies Record<string, number>;\n"
+    b"import type { A } from './a';\nexport = Box;\n",
+    "function assertIsString(v: unknown): asserts v is string {}\r\n"
+    "let s: string = 'é' as unknown as string;\r\n"
+    "for (const x of [1, 2] as const) { s += `${x}`; }\r\n".encode(),
+    b"interface Broken { a: ; b(: void }\nclass C<T { m(x: ): void {} }\nlet x: = 1;\n",
+    b"",
+]
+TSX_SOURCES = [
+    b"import React, { useState } from 'react';\n\n"
+    b"interface Props { name: string; count?: number; onClick?: () => void }\n\n"
+    b"export function Badge({ name, count = 0, onClick }: Props) {\n"
+    b"  const [open, setOpen] = useState<boolean>(false);\n"
+    b'  return (\n    <>\n      <button type="button" onClick={() => setOpen(!open)} {...rest}>\n'
+    b"        {name} <b>{count}</b>\n      </button>\n"
+    b'      {open && <Panel.Body xlink:href="#a" title={`t ${name}`} />}\n    </>\n  );\n}\n',
+    b"const identity = <T,>(x: T): T => x;\nconst list = <ul>{[1, 2].map((n) => <li key={n}>{n}</li>)}</ul>;\n"
+    b"export default class App extends React.Component<Props, { n: number }> {\n"
+    b"  state = { n: 0 };\n  render() { return <div>{this.state.n}</div>; }\n}\n",
+    b"type Action = { type: 'add'; item: Item } | { type: 'clear' };\n"
+    b"function reducer(state: Item[], action: Action): Item[] {\n"
+    b"  switch (action.type) {\n    case 'add': return [...state, action.item];\n"
+    b"    case 'clear': return [];\n  }\n}\n"
+    b"export const Ctx = React.createContext<{ items: Item[] } | null>(null);\n"
+    b"export function List<T extends Item>({ items, render }: { items: T[]; render: (t: T) => JSX.Element }) {\n"
+    b"  const [state, dispatch] = React.useReducer(reducer, items);\n"
+    b"  return (\n    <Ctx.Provider value={{ items: state }}>\n"
+    b"      <ol onClick={(e: React.MouseEvent<HTMLOListElement>) => dispatch({ type: 'clear' })}>\n"
+    b"        {state.map((item, i) => (\n          <li key={item.id ?? i} data-index={i}>{render(item as T)}</li>\n"
+    b"        ))}\n      </ol>\n    </Ctx.Provider>\n  );\n}\n",
+    "const t = <p>héllo &amp; wörld</p>;\r\nconst u = <input disabled />;\r\n".encode(),
+    b"const broken = <div><span></div>;\nconst x = <T>(y);\nfunction f(: Props) { return <a; }\n",
+    b"",
+]
 # Sources for each compiled grammar that reach what tends to break when one
 # grammar is read by two runtimes: external scanners (C++ raw strings, Go's
 # automatic semicolons), error recovery, MISSING nodes, fields, aliases,
@@ -244,6 +331,9 @@ SOURCES: dict[str, list[bytes]] = {
         b"def broken (x : Nat :=\nstructure where where where\ntheorem t : := by\n",
         b"",
     ],
+    cs.SupportedLanguage.JS: JAVASCRIPT_SOURCES,
+    cs.SupportedLanguage.TS: TYPESCRIPT_SOURCES,
+    cs.SupportedLanguage.TSX: TSX_SOURCES,
 }
 # The repository's own sources in each language, files no snippet imitates.
 # It has no C++, and C++ parses most C.
@@ -255,6 +345,14 @@ REPO_FILES: dict[str, list[str]] = {
         "evals/oracles/go_ast.go",
         "evals/flows_corpus/go/app.go",
     ],
+    cs.SupportedLanguage.JS: [
+        "evals/oracles/ts_oracle/ts_ast.js",
+        "evals/flows_corpus/javascript/app.js",
+        "fixtures/well_known_symbols/box.js",
+    ],
+    # TSX parses TypeScript written without `<T>x` assertions.
+    cs.SupportedLanguage.TS: ["fixtures/well_known_symbols/iterables.ts"],
+    cs.SupportedLanguage.TSX: ["fixtures/well_known_symbols/iterables.ts"],
 }
 
 
@@ -264,9 +362,9 @@ class Packaged(NamedTuple):
 
 
 def _packaged(name: str) -> Packaged:
-    dist, crate = COMPILED[name]
-    assert dist is not None, f"{name} has no Python package"
-    return Packaged(dist, crate)
+    compiled = COMPILED[name]
+    assert compiled.dist is not None, f"{name} has no Python package"
+    return Packaged(compiled.dist, compiled.crate)
 
 
 def _toml(path: Path) -> dict:
@@ -326,11 +424,16 @@ def _built_pin(name: str) -> str:
 
 def _package_module(name: str) -> ModuleType:
     """The grammar's Python package, or a skip on an install without it."""
-    module = cs.TREE_SITTER_MODULE_PREFIX + name
+    module = _packaged(name).dist.replace("-", "_")
     try:
         return importlib.import_module(module)
     except ImportError:
         pytest.skip(f"{module} is not installed")
+
+
+def _package_language(name: str) -> Language:
+    """The grammar as its Python package gives it, or a skip without one."""
+    return Language(getattr(_package_module(name), COMPILED[name].entry)())
 
 
 def _crate(name: str) -> Language:
@@ -445,7 +548,7 @@ class TestFingerprints:
     def test_the_python_package_is_the_grammar_the_crate_compiles(
         self, name: str
     ) -> None:
-        package = Language(_package_module(name).language())
+        package = _package_language(name)
         native = native_fingerprint(crate_grammar(name))
         assert grammar_fingerprint(package) == native, (
             f"{name}: the Python package's grammar differs from the crate's; "
@@ -496,7 +599,7 @@ class TestBothRuntimes:
 
     @pytest.mark.parametrize("name", PACKAGED)
     def test_the_python_package_parses_as_the_compiled_grammar(self, name: str) -> None:
-        package = Language(_package_module(name).language())
+        package = _package_language(name)
         for label, source in _sources(name):
             assert describe(_parse(package, source)) == crate_grammar(name).describe(
                 source
@@ -682,7 +785,7 @@ class TestLoader:
         # On a build whose engine lists no language: one that lists Go, as
         # every build has since phase 3's step 10, or a preview of it, gives
         # it the compiled grammar (test_go_engine_io_view.py).
-        package = Language(_package_module(cs.SupportedLanguage.GO).language())
+        package = _package_language(cs.SupportedLanguage.GO)
         _, queries = parser_loader.load_parsers()
         language = queries[cs.SupportedLanguage.GO][cs.QUERY_LANGUAGE]
         assert language == package

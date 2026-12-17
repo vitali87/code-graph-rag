@@ -67,141 +67,86 @@ def _start(repo: Path, *extra: str) -> list[str]:
     return ["start", "--repo-path", str(repo), "--no-start-stack", *extra]
 
 
-def test_start_refuses_a_dotted_project_name(sync: MagicMock, tmp_path: Path) -> None:
-    result = runner.invoke(
-        app, _start(tmp_path, "--update-graph", "--project-name", "acme.web")
-    )
-
-    assert result.exit_code == 2, result.output
-    assert "acme_web" in result.output
-    sync.assert_not_called()
-
-
-def test_the_refusal_also_covers_the_pre_chat_sync(
+def test_project_name_validation_and_cli_refusal(
     sync: MagicMock, tmp_path: Path
 ) -> None:
-    # `cgr start` without --update-graph still syncs before the chat.
-    result = runner.invoke(
-        app, _start(tmp_path, "--project-name", "acme.web", "--ask-agent", "hi")
-    )
+    for bad, suggestion in (
+        ("acme.web", "acme_web"),
+        ("a..b.", "a_b"),
+        (".hidden", "hidden"),
+    ):
+        err = project_name_error(bad)
+        assert err is not None
+        assert f"'{suggestion}'" in err
+    for ok in ("acme", "acme_web", "my-repo__4bd9a922"):
+        assert project_name_error(ok) is None
 
-    assert result.exit_code == 2, result.output
-    sync.assert_not_called()
+    for extra in (
+        ("--update-graph", "--project-name", "acme.web"),
+        ("--project-name", "acme.web", "--ask-agent", "hi"),
+    ):
+        res = runner.invoke(app, _start(tmp_path, *extra))
+        assert res.exit_code == 2, res.output
+        assert "acme_web" in res.output, res.output
+        sync.assert_not_called()
+
+    for name in ("acme", "acme_web", "acme-web", "Acme2"):
+        res = runner.invoke(
+            app, _start(tmp_path, "--update-graph", "--project-name", name)
+        )
+        assert res.exit_code == 0, res.output
+        assert sync.call_args.kwargs["project_name"] == name
+
+    dotted_repo = tmp_path / "acme.web"
+    dotted_repo.mkdir()
+    res = runner.invoke(app, _start(dotted_repo, "--update-graph"))
+    assert res.exit_code == 0, res.output
+    assert sync.call_args.kwargs["project_name"] == derive_project_name(dotted_repo)
 
 
-@pytest.mark.parametrize("name", ["acme", "acme_web", "acme-web", "Acme2"])
-def test_a_name_without_the_separator_is_stored_as_given(
-    sync: MagicMock, tmp_path: Path, name: str
+def test_workspace_refuses_dotted_project_names_and_syncs_plain(
+    sync: MagicMock, tmp_path: Path
 ) -> None:
-    # Negative: only the separator is refused, nothing is rewritten.
-    result = runner.invoke(
-        app, _start(tmp_path, "--update-graph", "--project-name", name)
-    )
-
-    assert result.exit_code == 0, result.output
-    assert sync.call_args.kwargs["project_name"] == name
-
-
-def test_the_derived_default_is_unchanged(sync: MagicMock, tmp_path: Path) -> None:
-    # Negative: a dotted directory already derives a separator-free name.
-    repo = tmp_path / "acme.web"
-    repo.mkdir()
-
-    result = runner.invoke(app, _start(repo, "--update-graph"))
-
-    assert result.exit_code == 0, result.output
-    assert sync.call_args.kwargs["project_name"] == derive_project_name(repo)
-
-
-def test_workspace_add_repo_refuses_a_dotted_project_name(tmp_path: Path) -> None:
     create_workspace("mono")
-
     with pytest.raises(WorkspaceError, match="acme_web"):
         add_repo("mono", str(tmp_path), project_name="acme.web")
-
     assert load_workspace("mono").repos == []
 
-
-def test_workspace_add_repo_cli_exits_with_the_reason(tmp_path: Path) -> None:
-    runner.invoke(app, ["workspace", "create", "mono"])
-
-    result = runner.invoke(
+    cli_res = runner.invoke(
         app, ["workspace", "add-repo", "mono", str(tmp_path), "-p", "acme.web"]
     )
+    assert cli_res.exit_code == 1
+    assert "acme_web" in cli_res.output
 
-    assert result.exit_code == 1
-    assert "acme_web" in result.output
+    _, kept = add_repo("mono", str(tmp_path), project_name="acme_web")
+    assert kept.project_name == "acme_web"
 
-
-def test_workspace_add_repo_keeps_a_plain_name(tmp_path: Path) -> None:
-    # Negative.
-    create_workspace("mono")
-
-    _, repo = add_repo("mono", str(tmp_path), project_name="acme_web")
-
-    assert repo.project_name == "acme_web"
-
-
-def test_a_workspace_saved_with_a_dotted_name_is_not_synced(
-    sync: MagicMock, tmp_path: Path
-) -> None:
-    # A workspace file written before this fix can still hold a dotted name;
-    # syncing it would merge nodes, so nothing in the workspace is written.
     plain, dotted = tmp_path / "plain", tmp_path / "frontend"
     plain.mkdir()
     dotted.mkdir()
     create_workspace(
-        "mono",
+        "legacy",
         repos=[
             WorkspaceRepo(path=str(plain), project_name="acme"),
             WorkspaceRepo(path=str(dotted), project_name="acme.web"),
         ],
     )
-
-    result = runner.invoke(
-        app, _start(plain, "--workspace", "mono", "--ask-agent", "hi")
+    legacy_res = runner.invoke(
+        app, _start(plain, "--workspace", "legacy", "--ask-agent", "hi")
     )
-
-    assert result.exit_code == 1, result.output
-    assert "acme.web" in result.output
-    assert "acme_web" in result.output
+    assert legacy_res.exit_code == 1
+    assert "acme.web" in legacy_res.output
+    assert "acme_web" in legacy_res.output
     sync.assert_not_called()
 
-
-def test_a_workspace_of_plain_names_still_syncs(
-    sync: MagicMock, tmp_path: Path
-) -> None:
-    # Negative.
-    first, second = tmp_path / "a", tmp_path / "b"
-    first.mkdir()
-    second.mkdir()
-    create_workspace("mono")
-    add_repo("mono", str(first), project_name="acme")
-    add_repo("mono", str(second), project_name="acme_web")
-
-    result = runner.invoke(
-        app, _start(first, "--workspace", "mono", "--ask-agent", "hi")
+    create_workspace("clean")
+    add_repo("clean", str(plain), project_name="acme")
+    add_repo("clean", str(dotted), project_name="acme_web")
+    ok_res = runner.invoke(
+        app, _start(plain, "--workspace", "clean", "--ask-agent", "hi")
     )
-
-    assert result.exit_code == 0, result.output
+    assert ok_res.exit_code == 0, ok_res.output
     assert sync.call_count == 2
-
-
-@pytest.mark.parametrize(
-    ("name", "suggestion"),
-    [("acme.web", "acme_web"), ("a..b.", "a_b"), (".hidden", "hidden")],
-)
-def test_the_refusal_suggests_a_usable_name(name: str, suggestion: str) -> None:
-    error = project_name_error(name)
-
-    assert error is not None
-    assert f"'{suggestion}'" in error
-
-
-@pytest.mark.parametrize("name", ["acme", "acme_web", "my-repo__4bd9a922"])
-def test_names_without_the_separator_have_no_error(name: str) -> None:
-    # Negative.
-    assert project_name_error(name) is None
 
 
 def _index(root: Path, store: _StatefulIngestor, name: str | None) -> None:
@@ -223,61 +168,35 @@ def _defined_by(store: _StatefulIngestor, module_qn: str) -> set[str]:
     }
 
 
-def test_a_dotted_directory_does_not_merge_with_another_projects_package(
-    tmp_path: Path,
-) -> None:
-    # `GraphUpdater`'s own default (used by `cgr index`) took the directory
-    # name verbatim: a checkout at `acme.web/` wrote the nodes of project
-    # `acme`'s package `web`.
+def test_dotted_directory_default_naming_avoids_collisions(tmp_path: Path) -> None:
     frontend = tmp_path / "acme.web"
     frontend.mkdir()
     (frontend / "views.py").write_text("def render_page():\n    return 1\n")
+    underscored = tmp_path / "acme_web"
+    underscored.mkdir()
+    (underscored / "views.py").write_text("def list_users():\n    return 1\n")
     monorepo = tmp_path / "monorepo"
     (monorepo / "web").mkdir(parents=True)
     (monorepo / "web" / "__init__.py").write_text("")
     (monorepo / "web" / "views.py").write_text("def start_server():\n    return 2\n")
-    store = _StatefulIngestor()
+    billing = tmp_path / "billing"
+    billing.mkdir()
+    (billing / "views.py").write_text("def charge():\n    return 1\n")
 
+    store = _StatefulIngestor()
     _index(frontend, store, None)
+    _index(underscored, store, None)
     _index(monorepo, store, "acme")
+    _index(billing, store, None)
 
     frontend_name = derive_project_name(frontend)
+    projects = {uid for label, uid in store.nodes if label == cs.NodeLabel.PROJECT}
+    assert projects == {frontend_name, "acme_web", "acme", "billing"}
     assert _defined_by(store, "acme.web.views") == {"acme.web.views.start_server"}
     assert _defined_by(store, f"{frontend_name}.views") == {
         f"{frontend_name}.views.render_page"
     }
-
-
-def test_dotted_and_underscored_checkouts_keep_distinct_default_names(
-    tmp_path: Path,
-) -> None:
-    # Review of PR 2497: dropping the `.` alone gave `acme.web/` and
-    # `acme_web/` the same default, so their nodes merged instead.
-    dotted = tmp_path / "acme.web"
-    underscored = tmp_path / "acme_web"
-    for root, name in ((dotted, "render_page"), (underscored, "list_users")):
-        root.mkdir()
-        (root / "views.py").write_text(f"def {name}():\n    return 1\n")
-    store = _StatefulIngestor()
-
-    _index(dotted, store, None)
-    _index(underscored, store, None)
-
-    projects = {uid for label, uid in store.nodes if label == cs.NodeLabel.PROJECT}
-    assert projects == {derive_project_name(dotted), "acme_web"}
     assert _defined_by(store, "acme_web.views") == {"acme_web.views.list_users"}
-
-
-def test_a_plain_directory_keeps_its_name_as_the_default(tmp_path: Path) -> None:
-    # Negative: only a name holding the separator changes.
-    root = tmp_path / "billing"
-    root.mkdir()
-    (root / "views.py").write_text("def charge():\n    return 1\n")
-    store = _StatefulIngestor()
-
-    _index(root, store, None)
-
-    assert (cs.NodeLabel.PROJECT, "billing") in store.nodes
 
 
 def _module_qns(store: _StatefulIngestor) -> set[str]:
@@ -306,10 +225,6 @@ class _Retiring(_StatefulIngestor):
         super().execute_write(query, params)
 
     def delete_project(self, project_name: str) -> None:
-        # What CYPHER_DELETE_PROJECT deletes: everything its containment walk
-        # reaches. Kept so a retirement through it is caught by the tests
-        # below; the walk crosses the Folder nodes two projects of one
-        # checkout share.
         self._record(project_name)
         project = (cs.NodeLabel.PROJECT.value, project_name)
         doomed = {project} | self._reachable(
@@ -335,83 +250,65 @@ def dotted_checkout(tmp_path: Path) -> Path:
     return root
 
 
-def test_the_project_a_dotted_checkout_was_indexed_under_is_retired(
-    dotted_checkout: Path,
+def test_legacy_dotted_project_retirement_and_ownership_guards(
+    dotted_checkout: Path, tmp_path: Path
 ) -> None:
-    # Review of PR 2497: a re-sync under the new default left the old
-    # `acme.web` project, with its colliding qualified names, in the graph.
     store = _Retiring()
     _legacy_project(store, "acme.web", dotted_checkout)
-
     _index(dotted_checkout, store, None)
-
     assert store.deleted == ["acme.web"]
     assert (cs.NodeLabel.PROJECT, derive_project_name(dotted_checkout)) in store.nodes
 
-
-@pytest.mark.parametrize(
-    "owner",
-    ["another-checkout", "no-recorded-root"],
-)
-def test_an_old_dotted_project_this_checkout_does_not_own_is_kept(
-    dotted_checkout: Path, tmp_path: Path, owner: str
-) -> None:
-    # Negative: only a project whose root is this checkout is its own.
-    store = _Retiring()
     elsewhere = tmp_path / "elsewhere" / "acme.web"
     elsewhere.mkdir(parents=True)
-    _legacy_project(
-        store, "acme.web", elsewhere if owner == "another-checkout" else None
-    )
+    for owner in (elsewhere, None):
+        s = _Retiring()
+        _legacy_project(s, "acme.web", owner)
+        _index(dotted_checkout, s, None)
+        assert s.deleted == []
+        assert (cs.NodeLabel.PROJECT, "acme.web") in s.nodes
 
-    _index(dotted_checkout, store, None)
+    named_store = _Retiring()
+    _legacy_project(named_store, "acme.web", dotted_checkout)
+    _index(dotted_checkout, named_store, "frontend")
+    assert named_store.deleted == []
 
-    assert store.deleted == []
-    assert (cs.NodeLabel.PROJECT, "acme.web") in store.nodes
-
-
-def test_an_old_dotted_project_sharing_nodes_is_kept_with_a_warning(
-    dotted_checkout: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    # Negative: with a project `acme` in the graph, `acme.web`'s containers
-    # may be `acme`'s package `web` too, and deleting them would delete it.
-    store = _Retiring()
-    _legacy_project(store, "acme.web", dotted_checkout)
-    _legacy_project(store, "acme", dotted_checkout.parent / "acme")
+    shared_store = _Retiring()
+    _legacy_project(shared_store, "acme.web", dotted_checkout)
+    _legacy_project(shared_store, "acme", dotted_checkout.parent / "acme")
     records: list[str] = []
     sink = logger.add(records.append, level="WARNING", format="{message}")
     try:
-        _index(dotted_checkout, store, None)
+        _index(dotted_checkout, shared_store, None)
     finally:
         logger.remove(sink)
-
-    assert store.deleted == []
+    assert shared_store.deleted == []
     assert any("acme.web" in r and "cgr delete-project" in r for r in records)
 
-
-def test_a_named_run_never_retires_a_project(dotted_checkout: Path) -> None:
-    # Negative: an explicit name says nothing about the directory's default.
-    store = _Retiring()
-    _legacy_project(store, "acme.web", dotted_checkout)
-
-    _index(dotted_checkout, store, "frontend")
-
-    assert store.deleted == []
+    insync_store = _Retiring()
+    parsers, queries = load_parsers()
+    GraphUpdater(insync_store, dotted_checkout, parsers, queries).run()
+    _legacy_project(insync_store, "acme.web", dotted_checkout)
+    updater = GraphUpdater(insync_store, dotted_checkout, parsers, queries)
+    updater.run()
+    assert updater.skipped_because_in_sync
+    assert insync_store.deleted == ["acme.web"]
 
 
 def _with_folder(root: Path) -> Path:
-    # A plain directory is a Folder keyed on its absolute path, so the old
-    # project and the new one of this checkout share it.
-    (root / "app").mkdir()
+    (root / "app").mkdir(exist_ok=True)
     (root / "app" / "routes.py").write_text("def list_pages():\n    return []\n")
     return root
 
 
-def test_the_new_projects_nodes_exist_before_the_old_project_goes(
+class _FailingFlush(_Retiring):
+    def flush_all(self) -> None:
+        raise RuntimeError("flush failed")
+
+
+def test_retirement_order_preserves_new_nodes_and_shared_folders(
     dotted_checkout: Path,
 ) -> None:
-    # CodeRabbit on PR 2497: the old project was deleted before indexing, and
-    # a parse or flush failure after that left neither project whole.
     store = _Retiring()
     _index(_with_folder(dotted_checkout), store, "acme.web")
     new = derive_project_name(dotted_checkout)
@@ -420,64 +317,21 @@ def test_the_new_projects_nodes_exist_before_the_old_project_goes(
 
     assert store.deleted == ["acme.web"]
     assert {f"{new}.views", f"{new}.app.routes"} <= store.modules_at_retirement
-
-
-def test_retiring_the_old_project_keeps_every_node_of_the_new_one(
-    dotted_checkout: Path,
-) -> None:
-    # The two projects share the checkout's Folder nodes; a delete that
-    # walked through them would take the new project's modules with it.
-    store = _Retiring()
-    _index(_with_folder(dotted_checkout), store, "acme.web")
-    new = derive_project_name(dotted_checkout)
-
-    _index(dotted_checkout, store, None)
-
     assert _module_qns(store) == {f"{new}.views", f"{new}.app.routes"}
     assert _defined_by(store, f"{new}.app.routes") == {f"{new}.app.routes.list_pages"}
     assert (cs.NodeLabel.PROJECT, "acme.web") not in store.nodes
     folder = (dotted_checkout / "app").resolve().as_posix()
     assert (cs.NodeLabel.FOLDER.value, folder) in store.nodes
 
-
-class _FailingFlush(_Retiring):
-    def flush_all(self) -> None:
-        raise RuntimeError("flush failed")
-
-
-def test_a_failed_sync_keeps_the_old_project(dotted_checkout: Path) -> None:
-    # CodeRabbit on PR 2497: the old project goes only once its replacement
-    # is written.
-    store = _FailingFlush()
-    _legacy_project(store, "acme.web", dotted_checkout)
-
+    failing = _FailingFlush()
+    _legacy_project(failing, "acme.web", dotted_checkout)
     with pytest.raises(RuntimeError, match="flush failed"):
-        _index(dotted_checkout, store, None)
-
-    assert store.deleted == []
-    assert (cs.NodeLabel.PROJECT, "acme.web") in store.nodes
-
-
-def test_an_in_sync_run_retires_an_old_project_left_behind(
-    dotted_checkout: Path,
-) -> None:
-    # The replacement is already whole, so a sync with nothing to do still
-    # finishes the move.
-    store = _Retiring()
-    parsers, queries = load_parsers()
-    GraphUpdater(store, dotted_checkout, parsers, queries).run()
-    _legacy_project(store, "acme.web", dotted_checkout)
-
-    updater = GraphUpdater(store, dotted_checkout, parsers, queries)
-    updater.run()
-
-    assert updater.skipped_because_in_sync
-    assert store.deleted == ["acme.web"]
+        _index(dotted_checkout, failing, None)
+    assert failing.deleted == []
+    assert (cs.NodeLabel.PROJECT, "acme.web") in failing.nodes
 
 
 class _WithVectors(_Retiring):
-    """Answers the read of a project's vector ids, which the double lacks."""
-
     def fetch_all(
         self, query: str, params: PropertyDict | None = None
     ) -> list[ResultRow]:
@@ -485,25 +339,6 @@ class _WithVectors(_Retiring):
             assert params == {cs.KEY_PROJECT_NAME: "acme.web"}
             return [{cs.KEY_NODE_ID: 7}, {cs.KEY_NODE_ID: 9}]
         return super().fetch_all(query, params)
-
-
-def test_the_old_projects_vectors_go_before_its_nodes(dotted_checkout: Path) -> None:
-    # CodeRabbit on PR 2497: vectors are keyed by node id, and a deleted
-    # project's stale ones crowd out live results.
-    store = _WithVectors()
-    _legacy_project(store, "acme.web", dotted_checkout)
-
-    def delete_vectors(project: str, node_ids: list[int]) -> bool:
-        store.calls.append(f"vectors {project} {node_ids}")
-        return True
-
-    with patch(
-        "codebase_rag.vector_store.delete_project_embeddings",
-        side_effect=delete_vectors,
-    ):
-        _index(dotted_checkout, store, None)
-
-    assert store.calls == ["vectors acme.web [7, 9]", "graph"]
 
 
 class _UnreadableVectors(_Retiring):
@@ -515,32 +350,8 @@ class _UnreadableVectors(_Retiring):
         return super().fetch_all(query, params)
 
 
-def test_an_unreadable_vector_list_keeps_the_old_project(
-    dotted_checkout: Path,
-) -> None:
-    # Negative: without the ids its vectors could never be found again, so
-    # the project stays for the next sync and the sync itself succeeds.
-    store = _UnreadableVectors()
-    _legacy_project(store, "acme.web", dotted_checkout)
-    records: list[str] = []
-    sink = logger.add(records.append, level="WARNING", format="{message}")
-    try:
-        _index(dotted_checkout, store, None)
-    finally:
-        logger.remove(sink)
-
-    assert store.deleted == []
-    assert (cs.NodeLabel.PROJECT, "acme.web") in store.nodes
-    assert any("acme.web" in r and "graph read failed" in r for r in records)
-
-
 @pytest.fixture
 def vector_client() -> Generator[MagicMock, None, None]:
-    # The real vector-store path down to the backend client, which swallows a
-    # failed delete into a warning; patched past the dependency check so the
-    # base install, which has no qdrant-client, runs it too. The store holds
-    # no points beyond those the node ids key: its scroll lookups (#2447)
-    # build qdrant-client filter models, which the base install lacks.
     from codebase_rag import vector_store
 
     client = MagicMock()
@@ -558,109 +369,61 @@ def vector_client() -> Generator[MagicMock, None, None]:
         yield client
 
 
-def test_an_old_project_whose_vectors_could_not_be_deleted_is_kept(
+def test_retirement_vector_cleanup_ordering_and_failure_guards(
     dotted_checkout: Path, vector_client: MagicMock
 ) -> None:
-    # Greptile on PR 2497: the store logged the failed delete and returned,
-    # the project and its node ids went, and the vectors stayed in unscoped
-    # search with nothing left to find them by.
-    store = _WithVectors()
-    _legacy_project(store, "acme.web", dotted_checkout)
-    vector_client.delete.side_effect = RuntimeError("vector store down")
+    ordered = _WithVectors()
+    _legacy_project(ordered, "acme.web", dotted_checkout)
+
+    def delete_vectors(project: str, node_ids: list[int]) -> bool:
+        ordered.calls.append(f"vectors {project} {node_ids}")
+        return True
+
+    with patch(
+        "codebase_rag.vector_store.delete_project_embeddings",
+        side_effect=delete_vectors,
+    ):
+        _index(dotted_checkout, ordered, None)
+    assert ordered.calls == ["vectors acme.web [7, 9]", "graph"]
+
+    unreadable = _UnreadableVectors()
+    _legacy_project(unreadable, "acme.web", dotted_checkout)
     records: list[str] = []
     sink = logger.add(records.append, level="WARNING", format="{message}")
     try:
-        _index(dotted_checkout, store, None)
+        _index(dotted_checkout, unreadable, None)
     finally:
         logger.remove(sink)
+    assert unreadable.deleted == []
+    assert (cs.NodeLabel.PROJECT, "acme.web") in unreadable.nodes
+    assert any("acme.web" in r and "graph read failed" in r for r in records)
 
-    assert store.deleted == []
-    assert (cs.NodeLabel.PROJECT, "acme.web") in store.nodes
+    retrying = _WithVectors()
+    _legacy_project(retrying, "acme.web", dotted_checkout)
+    vector_client.delete.side_effect = RuntimeError("vector store down")
+    warn_recs: list[str] = []
+    sink = logger.add(warn_recs.append, level="WARNING", format="{message}")
+    try:
+        _index(dotted_checkout, retrying, None)
+    finally:
+        logger.remove(sink)
+    assert retrying.deleted == []
+    assert (cs.NodeLabel.PROJECT, "acme.web") in retrying.nodes
     assert ls.LEGACY_DOTTED_PROJECT_VECTORS_KEPT.format(legacy="acme.web") in [
-        r.rstrip("\n") for r in records
+        r.rstrip("\n") for r in warn_recs
     ]
 
-
-def test_the_next_sync_retires_the_old_project_once_its_vectors_go(
-    dotted_checkout: Path, vector_client: MagicMock
-) -> None:
-    # Negative: a delete that succeeds lets the project go, on the sync after
-    # a failed one as on the first.
-    store = _WithVectors()
-    _legacy_project(store, "acme.web", dotted_checkout)
-    vector_client.delete.side_effect = RuntimeError("vector store down")
-    _index(dotted_checkout, store, None)
-    assert store.deleted == []
     vector_client.delete.side_effect = None
     vector_client.delete.reset_mock()
-
     parsers, queries = load_parsers()
-    GraphUpdater(store, dotted_checkout, parsers, queries).run()
-
-    assert store.deleted == ["acme.web"]
-    assert (cs.NodeLabel.PROJECT, "acme.web") not in store.nodes
+    GraphUpdater(retrying, dotted_checkout, parsers, queries).run()
+    assert retrying.deleted == ["acme.web"]
+    assert (cs.NodeLabel.PROJECT, "acme.web") not in retrying.nodes
     assert vector_client.delete.call_count == 1
     assert vector_client.delete.call_args.kwargs["points_selector"] == [7, 9]
 
 
-def _shared_module_graph(tmp_path: Path, store: _StatefulIngestor) -> Path:
-    # Projects `acme.web` (package `api`) and `acme.web.api`, both from before
-    # #2412, wrote one Module `acme.web.api.views`.
-    web = tmp_path / "acme.web"
-    (web / "api").mkdir(parents=True)
-    (web / "api" / "__init__.py").write_text("")
-    (web / "api" / "views.py").write_text("def web_view():\n    return 1\n")
-    api = tmp_path / "acme.web.api"
-    api.mkdir()
-    (api / "views.py").write_text("def api_view():\n    return 2\n")
-    _index(web, store, "acme.web")
-    _index(api, store, "acme.web.api")
-    return web
-
-
-def test_a_project_named_under_the_old_one_keeps_their_shared_module(
-    tmp_path: Path,
-) -> None:
-    # CodeRabbit on PR 2497: the guard covered `acme` but not `acme.web.api`,
-    # and retiring `acme.web` deleted the Module both had written.
-    store = _Retiring()
-    web = _shared_module_graph(tmp_path, store)
-    assert "acme.web.api.views.api_view" in _defined_by(store, "acme.web.api.views")
-    records: list[str] = []
-    sink = logger.add(records.append, level="INFO", format="{message}")
-    try:
-        _index(web, store, None)
-    finally:
-        logger.remove(sink)
-
-    assert store.deleted == []
-    assert "acme.web.api.views.api_view" in _defined_by(store, "acme.web.api.views")
-    assert (cs.NodeLabel.PROJECT, "acme.web") in store.nodes
-    assert ls.LEGACY_DOTTED_PROJECT_KEPT_FOR_DESCENDANTS.format(
-        legacy="acme.web",
-        project=derive_project_name(web),
-        descendants="acme.web.api",
-    ) in [r.rstrip("\n") for r in records]
-
-
-def test_a_project_that_only_starts_with_the_old_name_does_not_block_it(
-    dotted_checkout: Path, tmp_path: Path
-) -> None:
-    # Negative: `acme.webapp` is not named under `acme.web`, so the old
-    # project still goes.
-    store = _Retiring()
-    _legacy_project(store, "acme.web", dotted_checkout)
-    _legacy_project(store, "acme.webapp", tmp_path / "acme.webapp")
-
-    _index(dotted_checkout, store, None)
-
-    assert store.deleted == ["acme.web"]
-    assert (cs.NodeLabel.PROJECT, "acme.webapp") in store.nodes
-
-
 def _qns_of(store: _StatefulIngestor, project: str) -> set[str]:
-    # A project's qualified names: the bare name (its root Package and
-    # Module) and everything under `<project>.`.
     return {
         qn
         for props in store.nodes.values()
@@ -669,77 +432,70 @@ def _qns_of(store: _StatefulIngestor, project: str) -> set[str]:
     }
 
 
-def _with_root_package(root: Path) -> Path:
-    # A repository-root `__init__.py` makes the checkout itself a Package,
-    # whose qualified name, and its Module's, is the bare project name.
-    (root / "__init__.py").write_text("def root_helper():\n    return 0\n")
-    return root
-
-
-def test_retiring_the_old_project_takes_its_root_package_and_module(
-    dotted_checkout: Path,
-) -> None:
-    # Greptile on PR 2497: the retirement matched only `acme.web.` prefixes,
-    # so the root Package and Module `acme.web`, and what they define, stayed.
-    store = _Retiring()
-    _index(_with_root_package(dotted_checkout), store, "acme.web")
-    assert {"acme.web", "acme.web.root_helper"} <= _qns_of(store, "acme.web")
-    new = derive_project_name(dotted_checkout)
-
-    _index(dotted_checkout, store, None)
-
-    assert store.deleted == ["acme.web"]
-    assert _qns_of(store, "acme.web") == set()
-    assert {new, f"{new}.root_helper"} <= _qns_of(store, new)
-
-
-def test_retiring_the_old_project_keeps_one_whose_name_only_starts_with_it(
-    dotted_checkout: Path,
-) -> None:
-    # Negative: `acme.webapp`'s names start with `acme.web` but are not that
-    # name or under `acme.web.`. Its checkout sits inside the old one's, so
-    # the retirement walk reaches its modules through the Folders they share.
-    # It is indexed first: indexing it after drops the outer project's Folder
-    # at its root, which would cut the walk off before it got there.
-    root = _with_root_package(dotted_checkout)
-    nested = root / "plugins"
-    (nested / "app").mkdir(parents=True)
-    (nested / "app" / "hooks.py").write_text("def on_load():\n    return 1\n")
-    store = _Retiring()
-    _index(nested, store, "acme.webapp")
-    _index(root, store, "acme.web")
-    kept = _qns_of(store, "acme.webapp")
-    assert "acme.webapp.app.hooks.on_load" in kept
-
-    _index(root, store, None)
-
-    assert store.deleted == ["acme.web"]
-    assert _qns_of(store, "acme.web") == set()
-    assert _qns_of(store, "acme.webapp") == kept
-
-
 def _rels_in(query: str, anchor: str) -> frozenset[str]:
     match = re.search(rf"{re.escape(anchor)}-\[:([A-Z_|]+)\*", query)
     assert match is not None, query
     return frozenset(match.group(1).split("|"))
 
 
-def test_the_double_walks_what_the_retire_query_walks() -> None:
-    query = cq.CYPHER_RETIRE_PROJECT
+def test_retirement_descendant_prefix_and_root_package_isolation(
+    tmp_path: Path,
+) -> None:
+    web = tmp_path / "acme.web"
+    (web / "api").mkdir(parents=True)
+    (web / "api" / "__init__.py").write_text("")
+    (web / "api" / "views.py").write_text("def web_view():\n    return 1\n")
+    api = tmp_path / "acme.web.api"
+    api.mkdir()
+    (api / "views.py").write_text("def api_view():\n    return 2\n")
+    desc_store = _Retiring()
+    _index(web, desc_store, "acme.web")
+    _index(api, desc_store, "acme.web.api")
+    info_recs: list[str] = []
+    sink = logger.add(info_recs.append, level="INFO", format="{message}")
+    try:
+        _index(web, desc_store, None)
+    finally:
+        logger.remove(sink)
+    assert desc_store.deleted == []
+    assert "acme.web.api.views.api_view" in _defined_by(
+        desc_store, "acme.web.api.views"
+    )
+    assert ls.LEGACY_DOTTED_PROJECT_KEPT_FOR_DESCENDANTS.format(
+        legacy="acme.web",
+        project=derive_project_name(web),
+        descendants="acme.web.api",
+    ) in [r.rstrip("\n") for r in info_recs]
 
+    root = tmp_path / "root_case" / "acme.web"
+    nested = root / "plugins"
+    (nested / "app").mkdir(parents=True)
+    (root / "__init__.py").write_text("def root_helper():\n    return 0\n")
+    (root / "views.py").write_text("def render_page():\n    return 1\n")
+    (nested / "app" / "hooks.py").write_text("def on_load():\n    return 1\n")
+    prefix_store = _Retiring()
+    _index(nested, prefix_store, "acme.webapp")
+    _index(root, prefix_store, "acme.web")
+    kept = _qns_of(prefix_store, "acme.webapp")
+    assert "acme.webapp.app.hooks.on_load" in kept
+    assert {"acme.web", "acme.web.root_helper"} <= _qns_of(prefix_store, "acme.web")
+    new = derive_project_name(root)
+
+    _index(root, prefix_store, None)
+    assert prefix_store.deleted == ["acme.web"]
+    assert _qns_of(prefix_store, "acme.web") == set()
+    assert {new, f"{new}.root_helper"} <= _qns_of(prefix_store, new)
+    assert _qns_of(prefix_store, "acme.webapp") == kept
+
+    query = cq.CYPHER_RETIRE_PROJECT
     assert _rels_in(query, "(p)") == cgr_graph._PROJECT_CONTAINMENT_RELS
     assert _rels_in(query, "(container)") == cgr_graph._PROJECT_DEFINED_RELS
     assert _rels_in(cq.CYPHER_DELETE_PROJECT, "(p)") == _rels_in(query, "(p)")
 
 
-def test_check_reads_the_scope_an_unnamed_run_stamped_on_a_dotted_directory(
-    tmp_path: Path,
-) -> None:
-    # `cgr index` without a name stamps the updater's default and `cgr check`
-    # derives the digest-suffixed name; the stamp answers to both spellings
-    # of the tree's identity, including the separator-free default.
-    root = tmp_path / "acme.web"
-    root.mkdir()
+def test_check_reads_new_and_legacy_dotted_exclusion_stamps(tmp_path: Path) -> None:
+    root = tmp_path / "new_stamp" / "acme.web"
+    root.mkdir(parents=True)
     (root / "views.py").write_text("def render_page():\n    return 1\n")
     parsers, queries = load_parsers()
     GraphUpdater(
@@ -749,24 +505,14 @@ def test_check_reads_the_scope_an_unnamed_run_stamped_on_a_dotted_directory(
         queries=queries,
         exclude_paths=frozenset({"gen"}),
     ).run(force=True)
+    assert indexed_scope(root, derive_project_name(root)) == (frozenset({"gen"}), None)
 
-    assert indexed_scope(root, derive_project_name(root)) == (
-        frozenset({"gen"}),
-        None,
-    )
-
-
-def test_a_stamp_written_under_the_old_dotted_default_is_still_read(
-    tmp_path: Path,
-) -> None:
-    # Negative: a stamp from before this change carries the verbatim name.
-    root = tmp_path / "acme.web"
-    root.mkdir()
-    (root / cs.EXCLUSION_STATE_FILENAME).write_text(
+    legacy = tmp_path / "old_stamp" / "acme.web"
+    legacy.mkdir(parents=True)
+    (legacy / cs.EXCLUSION_STATE_FILENAME).write_text(
         json.dumps({"project": "acme.web", "exclude": ["gen"], "unignore": []})
     )
-
-    assert indexed_scope(root, derive_project_name(root)) == (
+    assert indexed_scope(legacy, derive_project_name(legacy)) == (
         frozenset({"gen"}),
         None,
     )

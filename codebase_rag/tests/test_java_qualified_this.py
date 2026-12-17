@@ -111,40 +111,22 @@ def _callees(graph: RecordedGraph, caller_tail: str) -> set[str]:
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_qualified_this_binds_enclosing_class_and_shadows_imports(
+    graph: RecordedGraph,
+) -> None:
+    for caller, callee in (
         ("Inner.run()", "Adapter.Adapter.flush()"),
         ("Inner.Deeper.go()", "Adapter.Adapter.flush()"),
         ("Inner.Deeper.go()", "Adapter.Adapter.Inner.run()"),
         ("Adapter.Adapter.nullSafe.write", "Adapter.Adapter.flush()"),
         ("Adapter.Adapter.nullSafe.write", "Adapter.Adapter.write(String)"),
         ("Adapter.Adapter.nullSafe.write", "Base.Base.close()"),
-    ],
-    ids=[
-        "inner-class",
-        "two-levels-out",
-        "nested-qualifier",
-        "anonymous-class",
-        "anonymous-shadowed",
-        "inherited",
-    ],
-)
-def test_a_qualified_this_call_binds_the_enclosing_class(
-    graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    assert callee in _callees(graph, caller)
+    ):
+        assert callee in _callees(graph, caller), (caller, callee)
 
-
-def test_a_qualified_this_names_the_enclosing_class_over_an_import(
-    graph: RecordedGraph,
-) -> None:
     callees = _callees(graph, "Host.Other.Child.go()")
     assert "Host.Host.Other.m()" in callees
     assert not [qn for qn in callees if ".java.p.Other." in qn]
-
-
-# Negative: what must not change.
 
 
 def test_an_unqualified_call_in_the_inner_class_binds_its_own_method(

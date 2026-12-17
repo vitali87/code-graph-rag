@@ -1,4 +1,4 @@
-"""Go's own sections of the project index hand-off, format version 2.
+"""Go's own sections of the project index hand-off, from format version 2.
 
 docs/reports/PHASE3_GO.md, sections 6 and 10 (step 2). The index Python
 writes holds, beside the five sections every language fills, the tables Go's
@@ -153,7 +153,7 @@ class TestTheGoSections:
         # methods sit under their type, declared in the other file, with
         # their own file and the package both files share; a parameter list
         # gives one type per parameter, the results one per result.
-        assert lines[0] == "# cgr handoff index.txt 2"
+        assert lines[0] == "# cgr handoff index.txt 3"
         assert _go_lines(lines) == [
             'go_method\tdemo.store.item.Item.Name\t{"file":"store/methods.go",'
             '"package":"store:store","params":[],"results":["string"]}',
@@ -261,7 +261,7 @@ class TestTheGoSections:
     ) -> None:
         lines = _index(LANGUAGE_FIXTURES[language], tmp_path)
 
-        assert lines[0] == "# cgr handoff index.txt 2"
+        assert lines[0] == "# cgr handoff index.txt 3"
         assert _go_lines(lines) == []
 
 
