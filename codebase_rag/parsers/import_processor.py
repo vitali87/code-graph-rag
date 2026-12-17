@@ -5,7 +5,7 @@ import threading
 import tomllib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -637,6 +637,17 @@ def _is_js_whole_module_import(entry: DeferredImportEdge) -> bool:
 
 
 def _load_jsonc(path: Path) -> dict | None:
+    return _read_jsonc(path).data
+
+
+class _JsoncRead(NamedTuple):
+    data: dict | None
+    # The file is there but its bytes could not be read: an answer about this
+    # moment, not about what the file says.
+    unreadable: bool = False
+
+
+def _read_jsonc(path: Path) -> _JsoncRead:
     # tsconfig.json is JSONC (comments, trailing commas, a BOM), read the way
     # TypeScript reads it. A config that still is not JSON, or that cannot be
     # read or decoded, loses its `paths` and `baseUrl`, so every alias import
@@ -644,20 +655,23 @@ def _load_jsonc(path: Path) -> dict | None:
     try:
         stat = path.stat()
     except OSError:
-        return None
+        return _JsoncRead(None)
     try:
         text = path.read_text(encoding=cs.ENCODING_UTF8_SIG)
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
-        return None
+        return _JsoncRead(None)
+    except OSError:
+        _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
+        return _JsoncRead(None, unreadable=True)
     for source in (text, strip_jsonc(text)):
         try:
             parsed = loads_json(source)
         except ValueError:
             continue
-        return parsed if isinstance(parsed, dict) else None
+        return _JsoncRead(parsed if isinstance(parsed, dict) else None)
     _warn_unparseable_tsconfig(path, stat.st_mtime_ns)
-    return None
+    return _JsoncRead(None)
 
 
 @lru_cache(maxsize=256)
@@ -787,14 +801,20 @@ def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
 
 @dataclass
 class _ConfigReader:
-    """One read of the rules the tsconfig and jsconfig files set, and whether
-    an `extends` walk ran out of budget."""
+    """One read of the rules the tsconfig and jsconfig files set: the configs
+    it could not read, and whether an `extends` walk ran out of budget."""
 
     repo_path: Path
+    unread: set[Path] = field(default_factory=set)
     cut: bool = False
 
     def load(self, path: Path) -> dict | None:
-        return _load_jsonc(path)
+        # A config there but unreadable this moment is remembered: the rules
+        # read without it are not the ones it sets.
+        read = _read_jsonc(path)
+        if read.unreadable:
+            self.unread.add(path)
+        return read.data
 
     def chain(self, cfg: Path) -> Iterator[tuple[Path, dict]]:
         # `cfg` and every config its `extends` chain reaches, with what each
@@ -1026,6 +1046,9 @@ class _TsconfigIndex(NamedTuple):
     # The files `extends` chains name, and where each config read resolves
     # to (`_tsconfig_extended_keys`).
     extended_keys: frozenset[str]
+    # The configs there but unreadable when these were read, repo-relative:
+    # these rules are not the ones they set.
+    unread: frozenset[str]
     # Whether an `extends` walk stopped at its budget, so the files the rest
     # of its chain names are unknown.
     extends_cut: bool
@@ -1035,12 +1058,18 @@ def _load_tsconfig_index(repo_path: Path) -> _TsconfigIndex:
     reader = _ConfigReader(repo_path)
     configs = _load_tsconfig_rules(reader)
     extended_keys = _tsconfig_extended_keys(reader)
+    real_root = Path(os.path.realpath(repo_path))
     return _TsconfigIndex(
         configs,
         [alias for rules in configs for alias in rules.aliases],
         _ts_base_urls(configs),
         _ts_custom_conditions(configs),
         extended_keys,
+        frozenset(
+            key
+            for path in reader.unread
+            for key in _tsconfig_keys(path, repo_path, real_root)
+        ),
         reader.cut,
     )
 
@@ -7962,6 +7991,13 @@ class ImportProcessor:
             or (
                 rules.extends_cut and PurePosixPath(key).suffix == cs.TSCONFIG_EXTENSION
             )
+        )
+
+    def unread_js_resolution_configs(self) -> frozenset[str]:
+        """The config files, repo-relative, that were there but could not be
+        read when the rules in use were read; none while none are."""
+        return (
+            frozenset() if self._tsconfig_rules is None else self._tsconfig_rules.unread
         )
 
     def reset_js_resolution_rules(self) -> None:

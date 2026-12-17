@@ -451,6 +451,95 @@ def test_a_config_reingest_reads_no_importer_that_is_now_a_link_out_of_the_repo(
     assert "src/one/shared.ts" in report.affected
 
 
+def _fresh_snapshot(temp_repo: Path, files: dict[str, str]) -> Snapshot:
+    clean_root = temp_repo / "clean" / "proj"
+    clean_root.parent.mkdir()
+    _materialise(clean_root, files)
+    clean = _StatefulIngestor()
+    _updater(clean, clean_root).run(force=True)
+    return _snapshot(clean)
+
+
+def _unreadable(
+    original: Callable[..., bytes | str], target: Path
+) -> Callable[..., bytes | str]:
+    # `original`, a reader of `Path`, raising for the file at `target` alone,
+    # as a file there but unreadable for a moment does without root's
+    # privilege to strip.
+    target_identity = os.path.realpath(target)
+
+    def reader(self: Path, *args: str, **kwargs: str) -> bytes | str:
+        if os.path.realpath(self) == target_identity:
+            raise PermissionError(f"{target.name} is unreadable for now")
+        return original(self, *args, **kwargs)
+
+    return reader
+
+
+@pytest.mark.parametrize("updater_kind", ["held", "fresh"])
+def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str
+) -> None:
+    # A config edit makes every JS/TS module a waiter. One there but
+    # unreadable aborted the whole re-ingest in the flow planning; it is left
+    # as it was and read by the next sync, and the edit applies (#3983
+    # review).
+    root = temp_repo / "proj"
+    files = {**_ALIASED, "src/other.ts": _run(1)}
+    _materialise(root, {**files, "tsconfig.json": _alias_to("one")})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    _write_after_cache(root, "tsconfig.json", _alias_to("two"))
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Path, "read_bytes", _unreadable(Path.read_bytes, root / "src/other.ts")
+        )
+        report = updater.reingest(["tsconfig.json"])
+
+    assert "src/other.ts" not in report.affected
+    assert "src/app.ts" in report.affected
+    fresh = _fresh_snapshot(temp_repo, {**files, "tsconfig.json": _alias_to("two")})
+    assert _snapshot(store) == fresh
+    updater.run(force=False)
+    assert "src/other.ts" in updater._reparsed_file_keys
+    assert _snapshot(store) == fresh
+
+
+@pytest.mark.parametrize(
+    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
+)
+def test_a_config_unreadable_while_the_rules_are_read_is_read_by_the_next_sync(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
+) -> None:
+    # Editing `web/tsconfig.json` reads every config again. The root one,
+    # unchanged but unreadable for that moment, set no aliases, so `app.ts`
+    # lost its import under a hash that called it current, and the rules
+    # without it stayed in a held updater. Its read failing marks it for the
+    # next sync, which reads the rules again (#3983 review).
+    root = temp_repo / "proj"
+    files = {**_ALIASED, "tsconfig.json": _alias_to("one")}
+    _materialise(root, {**files, "web/tsconfig.json": _json({})})
+    store = _StatefulIngestor()
+    held = _updater(store, root)
+    held.run(force=True)
+    web = _json({"compilerOptions": {"baseUrl": "."}})
+    _write_after_cache(root, "web/tsconfig.json", web)
+    updater = held if updater_kind == "held" else _updater(store, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Path, "read_text", _unreadable(Path.read_text, root / "tsconfig.json")
+        )
+        _sync(lambda: updater, mode, "web/tsconfig.json", deleted=False)
+
+    updater.run(force=False)
+    fresh = _fresh_snapshot(temp_repo, {**files, "web/tsconfig.json": web})
+    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
 @pytest.mark.skipif(os.name == "nt", reason="links need privileges on Windows")
 def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -486,13 +575,13 @@ def test_an_extends_walk_stops_at_its_budget_and_every_json_file_counts(
     _link(root, {"a": ".", "b": "."})
     found = len(ip._find_tsconfig_files(root))
     reads: list[Path] = []
-    load = ip._load_jsonc
+    read = ip._read_jsonc
 
-    def counted(path: Path) -> dict | None:
+    def counted(path: Path) -> ip._JsoncRead:
         reads.append(path)
-        return load(path)
+        return read(path)
 
-    monkeypatch.setattr(ip, "_load_jsonc", counted)
+    monkeypatch.setattr(ip, "_read_jsonc", counted)
 
     index = ip._load_tsconfig_index(root)
 

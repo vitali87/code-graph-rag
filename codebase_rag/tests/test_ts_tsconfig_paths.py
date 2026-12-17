@@ -252,15 +252,15 @@ def test_an_extends_chain_through_folder_links_reads_each_config_once(
     found = len(_find_tsconfig_files(tmp_path))
     limit = 6 * found
     reads: list[Path] = []
-    load = ip._load_jsonc
+    read = ip._read_jsonc
 
-    def counted(path: Path) -> dict | None:
+    def counted(path: Path) -> ip._JsoncRead:
         reads.append(path)
         if len(reads) > limit:
             pytest.fail(f"{len(reads)} config reads, past {limit}: {path}")
-        return load(path)
+        return read(path)
 
-    monkeypatch.setattr(ip, "_load_jsonc", counted)
+    monkeypatch.setattr(ip, "_read_jsonc", counted)
 
     index = ip._load_tsconfig_index(tmp_path)
 
