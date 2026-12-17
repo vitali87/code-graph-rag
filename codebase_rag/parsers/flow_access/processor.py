@@ -4423,9 +4423,23 @@ class FlowProcessor:
             # ponytail: two passes, not a full fixpoint; iterate to stability
             # only if deeper loop-carried taint chains ever matter. Edges are
             # MERGE-idempotent, so the re-walk never duplicates graph edges.
-            once = self._walk_stmt(body, dict(state), ctx)
-            merged = self._merge([state, once])
-            twice = self._walk_stmt(body, dict(merged), ctx)
+            # A for target rebinds on every iteration, including the
+            # second pass. Leave the zero-iteration path untouched (#3664).
+            target = node.child_by_field_name(cs.TS_FIELD_LEFT)
+            keys = (
+                [_py_handle_key(name) for name in _py_pattern_names(target)]
+                if target is not None
+                else []
+            )
+
+            def iteration(incoming: _TaintMap) -> _TaintMap:
+                local = dict(incoming)
+                for key in keys:
+                    local.pop(key, None)
+                return self._walk_stmt(body, local, ctx)
+
+            once = iteration(state)
+            twice = iteration(self._merge([state, once]))
             state = self._merge([state, twice])
         for clause in node.children:
             if clause.type == cs.TS_PY_ELSE_CLAUSE:
@@ -4588,7 +4602,14 @@ class FlowProcessor:
             scope, local = found
             with self._py_comprehension_locals(local):
                 taint = self._py_value_taint(value, scope, ctx)
+        key = _py_handle_key(bound)
+        previous = state.get(key)
+        self._bind_py_handle(node, state, ctx)
         if _py_walrus_may_not_run(node):
+            if previous is not None:
+                state[key] = (
+                    _merge_taint(previous, state[key]) if key in state else previous
+                )
             # Only the path that runs it rebinds the name (bot review on PR
             # #2764): after `flag and (t := "safe")`, `t` may still hold
             # what it held.
