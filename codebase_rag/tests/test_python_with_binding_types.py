@@ -24,10 +24,9 @@ method by coincidence, which would let an edge-level check pass either way.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
-import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
@@ -164,6 +163,13 @@ MANAGERS = (
     '        return ""\n'
 )
 
+LOCAL_PKG_CLASS = (
+    "class pkg:\n"
+    "    class Client:\n"
+    "        def send(self, request):\n"
+    "            return request\n"
+)
+
 
 def _build(tmp_path: Path, source: str, managers: bool) -> GraphUpdater:
     repo = tmp_path / PROJECT
@@ -180,19 +186,6 @@ def _build(tmp_path: Path, source: str, managers: bool) -> GraphUpdater:
     )
     updater.run(force=True)
     return updater
-
-
-def _calls(
-    tmp_path: Path, source: str, managers: bool = True
-) -> dict[str, dict[str, str]]:
-    """{caller's simple name: {callee qn: resolution}} for `app.py`'s CALLS.
-
-    Without `managers` the repository is the issue's package alone, so an
-    untyped `client.send()` falls back to `pkg._api.send` exactly as reported.
-    """
-    ingestor = _build(tmp_path, source, managers).ingestor
-    assert isinstance(ingestor, _StatefulIngestor)
-    return _app_calls(ingestor)
 
 
 def _app_calls(ingestor: _StatefulIngestor) -> dict[str, dict[str, str]]:
@@ -215,17 +208,26 @@ def _functions(node: Node) -> Iterator[Node]:
         yield from _functions(child)
 
 
-def _local_types(tmp_path: Path, source: str, function: str) -> dict[str, str]:
-    updater = _build(tmp_path, source, managers=True)
+def _analyze(
+    tmp_path: Path, source: str, *, managers: bool = True
+) -> tuple[dict[str, dict[str, str]], Callable[[str], dict[str, str]]]:
+    """Index `source` once and return (app_calls, local_types_for_function)."""
+    updater = _build(tmp_path, source, managers=managers)
+    ingestor = updater.ingestor
+    assert isinstance(ingestor, _StatefulIngestor)
     parsers, _ = load_parsers()
     tree = parsers[cs.SupportedLanguage.PYTHON].parse(source.encode())
-    node = next(
-        candidate
-        for candidate in _functions(tree.root_node)
-        if (candidate.child_by_field_name("name").text or b"").decode() == function
-    )
     engine = updater.factory.type_inference.python_type_inference
-    return engine.build_local_variable_type_map(node, f"{PROJECT}.app")
+
+    def types_of(function: str) -> dict[str, str]:
+        node = next(
+            candidate
+            for candidate in _functions(tree.root_node)
+            if (candidate.child_by_field_name("name").text or b"").decode() == function
+        )
+        return engine.build_local_variable_type_map(node, f"{PROJECT}.app")
+
+    return _app_calls(ingestor), types_of
 
 
 EXACT = str(cs.EdgeResolution.EXACT)
@@ -234,9 +236,12 @@ EXACT = str(cs.EdgeResolution.EXACT)
 # --- the issue's table ---------------------------------------------------------
 
 
-def test_with_on_an_imported_class_binds_the_method_exactly(tmp_path: Path) -> None:
-    calls = _calls(
-        tmp_path,
+def test_with_and_module_attribute_construction_bind_exact_methods(
+    tmp_path: Path,
+) -> None:
+    # Direct imported class in `with`.
+    calls, _ = _analyze(
+        tmp_path / "imported",
         "from pkg import Client\n\n"
         "def use():\n"
         "    with Client() as client:\n"
@@ -246,639 +251,346 @@ def test_with_on_an_imported_class_binds_the_method_exactly(tmp_path: Path) -> N
     assert calls["use"].get(f"{CLIENT}.send") == EXACT
     assert API_SEND not in calls["use"]
 
-
-def test_with_on_a_module_attribute_class_binds_the_method_exactly(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
-        tmp_path,
+    # Module attribute `with`, `async with`, local aliased import, and re-export ctor.
+    calls, types_of = _analyze(
+        tmp_path / "mod_attr",
         "import pkg\n\n"
-        "def use():\n"
+        "def with_mod_attr():\n"
         "    with pkg.Client() as client:\n"
-        '        client.send("a")\n',
-        managers=False,
-    )
-    assert calls["use"].get(f"{CLIENT}.send") == EXACT
-    assert API_SEND not in calls["use"]
-
-
-def test_async_with_types_the_target_from_aenter(tmp_path: Path) -> None:
-    calls = _calls(
-        tmp_path,
-        "import pkg\n\n"
-        "async def use():\n"
+        '        client.send("a")\n\n'
+        "async def async_with_mod_attr():\n"
         "    async with pkg.AsyncClient() as client:\n"
-        '        await client.send("d")\n',
-        managers=False,
-    )
-    assert calls["use"].get(f"{ASYNC_CLIENT}.send") == EXACT
-    assert API_SEND not in calls["use"]
-
-
-def test_with_on_a_class_aliased_from_its_defining_module(tmp_path: Path) -> None:
-    calls = _calls(
-        tmp_path,
-        "def use():\n"
+        '        await client.send("d")\n\n'
+        "def with_local_alias():\n"
         "    from pkg._client import Client as C\n"
         "    with C() as client:\n"
-        '        client.send("g")\n',
+        '        client.send("g")\n\n'
+        "def ctor_reexport():\n"
+        "    client = pkg.Client()\n"
+        "    client.send('c')\n",
         managers=False,
     )
-    assert calls["use"].get(f"{CLIENT}.send") == EXACT
-    assert API_SEND not in calls["use"]
+    for caller in ("with_mod_attr", "with_local_alias", "ctor_reexport"):
+        assert calls[caller].get(f"{CLIENT}.send") == EXACT, caller
+        assert API_SEND not in calls[caller], caller
+    assert calls["async_with_mod_attr"].get(f"{ASYNC_CLIENT}.send") == EXACT
+    assert API_SEND not in calls["async_with_mod_attr"]
+    assert types_of("ctor_reexport")["client"] == CLIENT
 
-
-def test_module_attribute_construction_through_a_reexport(tmp_path: Path) -> None:
-    calls = _calls(
-        tmp_path,
-        "import pkg\n\ndef use():\n    client = pkg.Client()\n    client.send('c')\n",
-        managers=False,
-    )
-    assert calls["use"].get(f"{CLIENT}.send") == EXACT
-
-
-def test_module_attribute_construction_through_the_defining_module(
-    tmp_path: Path,
-) -> None:
-    # `import pkg._client` is recorded as `pkg -> proj.pkg._client`, so the
-    # dotted path repeats the module's tail.
-    source = (
+    # `import pkg._client` records `pkg -> proj.pkg._client`, repeating the tail.
+    calls, _ = _analyze(
+        tmp_path / "defining_mod",
         "import pkg, pkg._client\n\n"
         "def via_defining_module():\n"
         "    client = pkg._client.Client()\n"
         "    client.send('i')\n\n"
         "def via_reexport():\n"
         "    client = pkg.Client()\n"
-        "    client.send('h')\n"
+        "    client.send('h')\n",
+        managers=False,
     )
-    calls = _calls(tmp_path, source, managers=False)
     for caller in ("via_defining_module", "via_reexport"):
         assert calls[caller].get(f"{CLIENT}.send") == EXACT, caller
         assert API_SEND not in calls[caller], caller
 
 
-def test_module_attribute_construction_stores_the_class_qn(tmp_path: Path) -> None:
-    types = _local_types(
-        tmp_path,
-        "import pkg\n\ndef use():\n    client = pkg.Client()\n    client.send('c')\n",
-        "use",
-    )
-    assert types["client"] == CLIENT
-
-
 # --- what `__enter__` returns decides ------------------------------------------
 
 
-def test_enter_annotated_with_another_class_types_the_target_as_that_class(
+def test_enter_return_types_inheritance_and_parenthesised_with(
     tmp_path: Path,
 ) -> None:
-    calls = _calls(
+    calls, types_of = _analyze(
         tmp_path,
-        "from managers import Pool\n\n"
-        "def use():\n"
+        "from managers import Factory, Managed, Pool, SelfSub, Sub\n\n"
+        "def enter_annotated():\n"
         "    with Pool() as session:\n"
-        "        session.send()\n",
-    )
-    assert calls["use"].get(f"{PROJECT}.managers.Session.send") == EXACT
-    assert f"{PROJECT}.managers.Pool.send" not in calls["use"]
-
-
-def test_enter_returning_a_constructed_class_types_the_target_as_that_class(
-    tmp_path: Path,
-) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import Factory\n\n"
-        "def use():\n"
+        "        session.send()\n\n"
+        "def enter_constructed():\n"
         "    with Factory() as session:\n"
-        "        session.send()\n",
-        "use",
-    )
-    assert types["session"] == f"{PROJECT}.managers.Session"
-
-
-def test_inherited_enter_returning_self_types_the_target_as_the_subclass(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
-        tmp_path,
-        "from managers import Sub\n\n"
-        "def use():\n"
+        "        session.send()\n\n"
+        "def inherited_self_return():\n"
         "    with Sub() as sub:\n"
-        "        sub.send()\n",
-    )
-    assert calls["use"].get(f"{PROJECT}.managers.Sub.send") == EXACT
-    assert f"{PROJECT}.managers.Base.send" not in calls["use"]
-
-
-def test_inherited_enter_annotated_self_types_the_target_as_the_subclass(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
-        tmp_path,
-        "from managers import SelfSub\n\n"
-        "def use():\n"
+        "        sub.send()\n\n"
+        "def inherited_self_annotated():\n"
         "    with SelfSub() as sub:\n"
-        "        sub.send()\n",
-    )
-    assert calls["use"].get(f"{PROJECT}.managers.SelfSub.send") == EXACT
-
-
-def test_enter_from_an_unindexed_base_falls_back_to_the_class(
-    tmp_path: Path,
-) -> None:
-    # `contextlib.AbstractContextManager.__enter__` returns self; no indexed
-    # class in Managed's bases defines `__enter__`, so the target is Managed.
-    calls = _calls(
-        tmp_path,
-        "from managers import Managed\n\n"
-        "def use():\n"
+        "        sub.send()\n\n"
+        "def unindexed_base():\n"
         "    with Managed() as managed:\n"
-        "        managed.send()\n",
-    )
-    assert calls["use"].get(f"{PROJECT}.managers.Managed.send") == EXACT
-
-
-def test_each_item_of_a_parenthesised_with_types_its_own_target(
-    tmp_path: Path,
-) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import Pool, Sub\n\n"
-        "def use():\n"
+        "        managed.send()\n\n"
+        "def parenthesised_with():\n"
         "    with (Pool() as session, Sub() as sub):\n"
         "        session.send()\n"
-        "        sub.send()\n",
-        "use",
+        "        sub.send()\n\n"
+        "def only_aliased_item():\n"
+        "    with Pool(), Sub() as v:\n"
+        "        v.send()\n",
     )
-    assert types["session"] == f"{PROJECT}.managers.Session"
-    assert types["sub"] == "Sub"
+    assert calls["enter_annotated"].get(f"{PROJECT}.managers.Session.send") == EXACT
+    assert f"{PROJECT}.managers.Pool.send" not in calls["enter_annotated"]
+    assert types_of("enter_constructed")["session"] == f"{PROJECT}.managers.Session"
+    assert calls["inherited_self_return"].get(f"{PROJECT}.managers.Sub.send") == EXACT
+    assert f"{PROJECT}.managers.Base.send" not in calls["inherited_self_return"]
+    assert (
+        calls["inherited_self_annotated"].get(f"{PROJECT}.managers.SelfSub.send")
+        == EXACT
+    )
+    assert calls["unindexed_base"].get(f"{PROJECT}.managers.Managed.send") == EXACT
+    assert types_of("parenthesised_with")["session"] == f"{PROJECT}.managers.Session"
+    assert types_of("parenthesised_with")["sub"] == "Sub"
+    assert types_of("only_aliased_item")["v"] == "Sub"
 
 
-def test_a_manager_typed_by_a_factory_is_entered(tmp_path: Path) -> None:
-    # `sub` is typed only by the complex assignment pass, which runs after
-    # the with targets are first typed; the target is retried after it.
-    types = _local_types(
+def test_late_typed_factory_managers_and_retry_chains(tmp_path: Path) -> None:
+    calls, types_of = _analyze(
         tmp_path,
-        "from managers import make_sub\n\n"
-        "def use():\n"
+        "from managers import Other, Pool, Reader, Sub, make_pool, make_sub\n\n"
+        "def factory_manager():\n"
         "    sub = make_sub()\n"
         "    with sub as entered:\n"
-        "        entered.send()\n",
-        "use",
-    )
-    assert types["entered"] == f"{PROJECT}.managers.Sub"
-
-
-def test_a_local_assigned_from_the_target_is_typed(tmp_path: Path) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import Pool\n\n"
-        "def use():\n"
+        "        entered.send()\n\n"
+        "def local_from_target():\n"
         "    with Pool() as session:\n"
         "        forked = session.fork()\n"
-        "    forked.send()\n",
-        "use",
-    )
-    assert types["forked"] == "Other"
-
-
-def test_a_local_assigned_from_a_late_typed_target_is_typed(tmp_path: Path) -> None:
-    # `pool` is typed only by the complex assignment pass, so `session` is
-    # typed by the retry after it; `forked = session.fork()` reads `session`
-    # and must be typed after the retry too, not left behind by the pass
-    # that ran before it.
-    source = (
-        "from managers import make_pool\n\n"
-        "def use():\n"
+        "    forked.send()\n\n"
+        "def local_from_late_target():\n"
         "    pool = make_pool()\n"
         "    with pool as session:\n"
         "        forked = session.fork()\n"
-        "    forked.send()\n"
-    )
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source)
-    assert types["session"] == f"{PROJECT}.managers.Session"
-    assert types["forked"] == "Other"
-    assert calls["use"].get(f"{PROJECT}.managers.Other.send") == EXACT
-
-
-def test_a_chain_of_late_typed_targets_is_typed_to_the_end(tmp_path: Path) -> None:
-    # `again` reads the first late target and is the second one's manager:
-    # each retry types a target whose manager the re-run before it typed.
-    types = _local_types(
-        tmp_path,
-        "from managers import make_pool\n\n"
-        "def use():\n"
+        "    forked.send()\n\n"
+        "def chain_of_late_targets():\n"
         "    pool = make_pool()\n"
         "    with pool as first:\n"
         "        again = first.pool()\n"
         "    with again as second:\n"
         "        forked = second.fork()\n"
-        "    forked.send()\n",
-        "use",
-    )
-    assert types["second"] == f"{PROJECT}.managers.Session"
-    assert types["forked"] == "Other"
-
-
-def test_a_late_typed_target_does_not_retype_an_assignment_already_typed(
-    tmp_path: Path,
-) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import make_pool, Reader\n\n"
-        "def use():\n"
+        "    forked.send()\n\n"
+        "def does_not_retype_already_typed():\n"
         "    pool = make_pool()\n"
         "    with pool as session:\n"
         "        forked = Reader()\n"
-        "    forked.read()\n",
-        "use",
-    )
-    assert types["session"] == f"{PROJECT}.managers.Session"
-    assert types["forked"] == "Reader"
-
-
-def test_a_retry_does_not_type_an_assignment_from_a_later_with_binding(
-    tmp_path: Path,
-) -> None:
-    # `forked = session.fork()` reads the parameter `session`, before the
-    # with statement rebinds the name: the target typed by the retry is not
-    # what it read.
-    types = _local_types(
-        tmp_path,
-        "from managers import make_pool\n\n"
-        "def use(session):\n"
+        "    forked.read()\n\n"
+        "def retry_skips_pre_rebind_read(session):\n"
         "    forked = session.fork()\n"
         "    pool = make_pool()\n"
         "    with pool as session:\n"
         "        later = session.fork()\n"
-        "    forked.send()\n",
-        "use",
-    )
-    assert types["session"] == f"{PROJECT}.managers.Session"
-    assert types["later"] == "Other"
-    assert "forked" not in types
-
-
-def test_a_with_binding_after_an_assignment_takes_over(tmp_path: Path) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import Other, Sub\n\n"
-        "def use():\n"
+        "    forked.send()\n\n"
+        "def with_after_assignment_takes_over():\n"
         "    v = Other()\n"
         "    with Sub() as v:\n"
         "        v.send()\n",
-        "use",
     )
-    assert types["v"] == "Sub"
+    assert types_of("factory_manager")["entered"] == f"{PROJECT}.managers.Sub"
+    assert types_of("local_from_target")["forked"] == "Other"
 
-
-def test_an_external_class_types_the_target_and_stops_the_name_fallback(
-    tmp_path: Path,
-) -> None:
-    # The same treatment `writer = pd.ExcelWriter(p)` already gets: a known
-    # external type, so `writer.send()` is not bound by name to a first-party
-    # `send`.
-    calls = _calls(
-        tmp_path,
-        "import pandas as pd\n\n"
-        "def use(path):\n"
-        "    with pd.ExcelWriter(path) as writer:\n"
-        "        writer.send()\n",
+    late = types_of("local_from_late_target")
+    assert late["session"] == f"{PROJECT}.managers.Session"
+    assert late["forked"] == "Other"
+    assert calls["local_from_late_target"].get(f"{PROJECT}.managers.Other.send") == (
+        EXACT
     )
-    assert not any(callee.endswith(".send") for callee in calls.get("use", {}))
+
+    chain = types_of("chain_of_late_targets")
+    assert chain["second"] == f"{PROJECT}.managers.Session"
+    assert chain["forked"] == "Other"
+
+    keep = types_of("does_not_retype_already_typed")
+    assert keep["session"] == f"{PROJECT}.managers.Session"
+    assert keep["forked"] == "Reader"
+
+    pre = types_of("retry_skips_pre_rebind_read")
+    assert pre["session"] == f"{PROJECT}.managers.Session"
+    assert pre["later"] == "Other"
+    assert "forked" not in pre
+
+    assert types_of("with_after_assignment_takes_over")["v"] == "Sub"
 
 
 # --- negatives: what must stay as it was -----------------------------------------
 
 
-def test_open_leaves_the_target_untyped(tmp_path: Path) -> None:
-    source = (
-        "from managers import Reader\n\n"
-        "def use(path):\n"
-        "    with open(path) as f:\n"
-        "        return f.read()\n"
-    )
-    assert "f" not in _local_types(tmp_path, source, "use")
-
-
-def test_open_does_not_bind_to_a_first_party_method_exactly(tmp_path: Path) -> None:
-    calls = _calls(
+def test_external_untyped_destructuring_rebind_and_nested_with_negatives(
+    tmp_path: Path,
+) -> None:
+    calls, types_of = _analyze(
         tmp_path,
-        "from managers import Reader\n\n"
-        "def use(path):\n"
+        "import pandas as pd\n"
+        "from managers import Holder, Other, Pair, Reader, Silent, Sub\n\n"
+        "def external_with(path):\n"
+        "    with pd.ExcelWriter(path) as writer:\n"
+        "        writer.send()\n\n"
+        "def external_ctor(rows):\n"
+        "    df = pd.DataFrame(rows)\n\n"
+        "def open_target(path):\n"
         "    with open(path) as f:\n"
-        "        return f.read()\n",
-    )
-    assert calls.get("use", {}).get(f"{PROJECT}.managers.Reader.read") != EXACT
-
-
-def test_enter_returning_an_unreadable_value_is_not_the_class(tmp_path: Path) -> None:
-    # `return self._conn` is not the Holder; guessing Holder would bind
-    # `conn.send()` to Holder.send.
-    types = _local_types(
-        tmp_path,
-        "from managers import Holder\n\n"
-        "def use(raw):\n"
+        "        return f.read()\n\n"
+        "def unreadable_enter(raw):\n"
         "    with Holder(raw) as conn:\n"
-        "        conn.send()\n",
-        "use",
-    )
-    assert "conn" not in types
-
-
-def test_enter_returning_none_is_not_the_class(tmp_path: Path) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import Silent\n\n"
-        "def use():\n"
+        "        conn.send()\n\n"
+        "def none_enter():\n"
         "    with Silent() as nothing:\n"
-        "        nothing.send()\n",
-        "use",
-    )
-    assert "nothing" not in types
-
-
-def test_only_the_item_with_the_alias_types_it(tmp_path: Path) -> None:
-    # `with a, b as v` binds v to b's `__enter__`, never a's.
-    types = _local_types(
-        tmp_path,
-        "from managers import Pool, Sub\n\n"
-        "def use():\n"
-        "    with Pool(), Sub() as v:\n"
-        "        v.send()\n",
-        "use",
-    )
-    assert types["v"] == "Sub"
-
-
-def test_a_destructuring_target_is_not_typed(tmp_path: Path) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import Pair\n\n"
-        "def use():\n"
+        "        nothing.send()\n\n"
+        "def destructuring():\n"
         "    with Pair() as (first, second):\n"
-        "        first.send()\n",
-        "use",
-    )
-    assert "first" not in types
-    assert "second" not in types
-
-
-def test_a_name_rebound_later_keeps_the_later_type(tmp_path: Path) -> None:
-    source = (
-        "from managers import Other, Sub\n\n"
-        "def use():\n"
+        "        first.send()\n\n"
+        "def rebound_later():\n"
         "    with Sub() as v:\n"
         "        pass\n"
         "    v = Other()\n"
-        "    v.send()\n"
-    )
-    assert _local_types(tmp_path, source, "use")["v"] == "Other"
-
-
-def test_a_name_rebound_later_calls_the_later_class(tmp_path: Path) -> None:
-    calls = _calls(
-        tmp_path,
-        "from managers import Other, Sub\n\n"
-        "def use():\n"
-        "    with Sub() as v:\n"
-        "        pass\n"
-        "    v = Other()\n"
-        "    v.send()\n",
-    )
-    assert calls["use"].get(f"{PROJECT}.managers.Other.send") == EXACT
-    assert f"{PROJECT}.managers.Sub.send" not in calls["use"]
-
-
-def test_a_with_in_a_nested_def_does_not_type_the_outer_name(tmp_path: Path) -> None:
-    types = _local_types(
-        tmp_path,
-        "from managers import Sub\n\n"
+        "    v.send()\n\n"
         "def outer(v):\n"
         "    def inner():\n"
         "        with Sub() as v:\n"
         "            v.send()\n"
         "    v.send()\n",
-        "outer",
     )
-    assert "v" not in types
+    assert not any(
+        callee.endswith(".send") for callee in calls.get("external_with", {})
+    )
+    assert types_of("external_ctor")["df"] == "pd.DataFrame"
+    assert "f" not in types_of("open_target")
+    assert calls.get("open_target", {}).get(f"{PROJECT}.managers.Reader.read") != EXACT
+    assert "conn" not in types_of("unreadable_enter")
+    assert "nothing" not in types_of("none_enter")
+    assert "first" not in types_of("destructuring")
+    assert "second" not in types_of("destructuring")
+    assert types_of("rebound_later")["v"] == "Other"
+    assert calls["rebound_later"].get(f"{PROJECT}.managers.Other.send") == EXACT
+    assert f"{PROJECT}.managers.Sub.send" not in calls["rebound_later"]
+    assert "v" not in types_of("outer")
 
 
-def test_an_external_module_attribute_constructor_stays_as_written(
+# --- self.attr and local shadowing of imported module ----------------------------
+
+
+def test_self_attribute_and_local_shadowing_of_imported_module(
     tmp_path: Path,
 ) -> None:
-    types = _local_types(
-        tmp_path,
-        "import pandas as pd\n\ndef use(rows):\n    df = pd.DataFrame(rows)\n",
-        "use",
-    )
-    assert types["df"] == "pd.DataFrame"
-
-
-# `self.x = pkg.Client()` is typed through the same resolver, reading the
-# assignment on its own; a `pkg` the method binds itself must still win.
-
-
-def test_a_self_attribute_built_through_the_import_binds_the_method_exactly(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
+    calls, types_of = _analyze(
         tmp_path,
         "import pkg\n\n"
-        "class Service:\n"
+        "class ServiceImport:\n"
         "    def __init__(self):\n"
-        "        self.client = pkg.Client()\n\n"
-        "    def run(self):\n"
-        "        self.client.send('x')\n",
-        managers=False,
-    )
-    assert calls["run"].get(f"{CLIENT}.send") == EXACT
-    assert API_SEND not in calls["run"]
-
-
-def test_a_self_attribute_built_through_a_shadowing_parameter_is_not_the_import(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
-        tmp_path,
-        "import pkg\n\n"
-        "class Service:\n"
+        "        self.client = pkg.Client()\n"
+        "    def run_import(self):\n"
+        "        self.client.send('x')\n\n"
+        "class ServiceParam:\n"
         "    def __init__(self, pkg):\n"
-        "        self.client = pkg.Client()\n\n"
-        "    def run(self):\n"
-        "        self.client.send('x')\n",
-        managers=False,
-    )
-    assert f"{CLIENT}.send" not in calls.get("run", {})
-
-
-def test_a_self_attribute_built_through_a_shadowing_local_keeps_the_written_type(
-    tmp_path: Path,
-) -> None:
-    source = (
-        "import pkg\n\n"
-        "class Service:\n"
-        "    def run(self, factory):\n"
+        "        self.client = pkg.Client()\n"
+        "    def run_param(self):\n"
+        "        self.client.send('x')\n\n"
+        "class ServiceLocal:\n"
+        "    def run_local(self, factory):\n"
         "        pkg = factory()\n"
         "        self.client = pkg.Client()\n"
-        "        self.client.send('x')\n"
-    )
-    types = _local_types(tmp_path / "types", source, "run")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["self.client"] == "pkg.Client"
-    assert f"{CLIENT}.send" not in calls.get("run", {})
-
-
-# A local is typed with the body's type map, which holds no entry for an
-# untyped parameter or a local it could not type: `pkg` is still not the import.
-
-
-def test_a_local_built_through_a_shadowing_parameter_keeps_the_written_type(
-    tmp_path: Path,
-) -> None:
-    source = (
-        "import pkg\n\ndef use(pkg):\n    client = pkg.Client()\n    client.send('x')\n"
-    )
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == "pkg.Client"
-    assert f"{CLIENT}.send" not in calls.get("use", {})
-
-
-def test_a_local_built_through_a_shadowing_local_keeps_the_written_type(
-    tmp_path: Path,
-) -> None:
-    source = (
-        "import pkg\n\n"
-        "def use(make):\n"
+        "        self.client.send('x')\n\n"
+        "def local_param(pkg):\n"
+        "    client = pkg.Client()\n"
+        "    client.send('x')\n\n"
+        "def local_shadow(make):\n"
         "    pkg = make()\n"
         "    client = pkg.Client()\n"
-        "    client.send('x')\n"
-    )
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == "pkg.Client"
-    assert f"{CLIENT}.send" not in calls.get("use", {})
-
-
-def test_a_with_target_entered_through_a_shadowing_parameter_is_not_the_import(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
-        tmp_path,
-        "import pkg\n\n"
-        "def use(pkg):\n"
+        "    client.send('x')\n\n"
+        "def with_param(pkg):\n"
         "    with pkg.Client() as client:\n"
-        "        client.send('x')\n",
-        managers=False,
-    )
-    assert f"{CLIENT}.send" not in calls.get("use", {})
-
-
-def test_a_conditional_built_through_a_shadowing_parameter_is_not_the_import(
-    tmp_path: Path,
-) -> None:
-    # Each branch of a conditional is typed on its own, without the type map.
-    calls = _calls(
-        tmp_path,
-        "import pkg\n\n"
-        "def use(pkg, flag):\n"
+        "        client.send('x')\n\n"
+        "def cond_param(pkg, flag):\n"
         "    client = pkg.Client() if flag else pkg.Client()\n"
-        "    client.send('x')\n",
-        managers=False,
-    )
-    assert f"{CLIENT}.send" not in calls.get("use", {})
-
-
-def test_only_the_function_that_shadows_the_import_keeps_the_written_type(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
-        tmp_path,
-        "import pkg\n\n"
-        "def shadowed(pkg):\n"
-        "    client = pkg.Client()\n"
         "    client.send('x')\n\n"
         "def unshadowed():\n"
         "    client = pkg.Client()\n"
         "    client.send('y')\n",
         managers=False,
     )
+    assert calls["run_import"].get(f"{CLIENT}.send") == EXACT
+    assert API_SEND not in calls["run_import"]
     assert calls["unshadowed"].get(f"{CLIENT}.send") == EXACT
     assert API_SEND not in calls["unshadowed"]
-    assert f"{CLIENT}.send" not in calls.get("shadowed", {})
+
+    for shadowed_fn in (
+        "run_param",
+        "run_local",
+        "local_param",
+        "local_shadow",
+        "with_param",
+        "cond_param",
+    ):
+        assert f"{CLIENT}.send" not in calls.get(shadowed_fn, {}), shadowed_fn
+
+    assert types_of("run_local")["self.client"] == "pkg.Client"
+    assert types_of("local_param")["client"] == "pkg.Client"
+    assert types_of("local_shadow")["client"] == "pkg.Client"
 
 
-# A module's own class named like an import rebinds the name when it comes
-# after the import: `pkg.Client` is then the class's nested class.
-
-LOCAL_PKG_CLASS = (
-    "class pkg:\n"
-    "    class Client:\n"
-    "        def send(self, request):\n"
-    "            return request\n"
-)
+# --- module class vs import precedence & TYPE_CHECKING guards --------------------
 
 
-def test_a_module_class_defined_after_the_import_wins(tmp_path: Path) -> None:
-    source = (
+def test_module_class_vs_import_precedence_and_local_reimport(
+    tmp_path: Path,
+) -> None:
+    # Module class defined after `import pkg` wins for both assignment and `with`.
+    calls, types_of = _analyze(
+        tmp_path / "class_after_import",
         "import pkg\n\n" + LOCAL_PKG_CLASS + "\n"
         "def use():\n"
         "    client = pkg.Client()\n"
-        "    client.send('x')\n"
+        "    client.send('x')\n",
+        managers=False,
     )
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == f"{PROJECT}.app.pkg.Client"
+    assert types_of("use")["client"] == f"{PROJECT}.app.pkg.Client"
     assert calls["use"].get(f"{PROJECT}.app.pkg.Client.send") == EXACT
     assert f"{CLIENT}.send" not in calls["use"]
 
-
-def test_a_module_class_declared_only_for_type_checking_does_not_win(
-    tmp_path: Path,
-) -> None:
-    # A class under `if TYPE_CHECKING:` never runs, so `pkg` stays the import.
-    source = (
-        "import pkg\n"
-        "from typing import TYPE_CHECKING\n\n"
-        "if TYPE_CHECKING:\n"
-        "    class pkg:\n"
-        "        class Client:\n"
-        "            def send(self, request):\n"
-        "                return request\n\n"
+    calls, _ = _analyze(
+        tmp_path / "with_after_import",
+        "import pkg\n\n"
+        "class pkg:\n"
+        "    class Client:\n"
+        "        def __enter__(self):\n"
+        "            return self\n"
+        "        def __exit__(self, *exc):\n"
+        "            pass\n"
+        "        def send(self, request):\n"
+        "            return request\n\n"
         "def use():\n"
-        "    client = pkg.Client()\n"
-        "    client.send('x')\n"
+        "    with pkg.Client() as client:\n"
+        "        client.send('x')\n",
+        managers=False,
     )
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == CLIENT
+    assert calls["use"].get(f"{PROJECT}.app.pkg.Client.send") == EXACT
+    assert f"{CLIENT}.send" not in calls["use"]
+
+    # Local re-import inside `use` reaches the package; sibling `other` sees local class.
+    calls, types_of = _analyze(
+        tmp_path / "local_reimport",
+        "import pkg\n\n" + LOCAL_PKG_CLASS + "\n"
+        "def use():\n"
+        "    import pkg\n"
+        "    client = pkg.Client()\n"
+        "    client.send('x')\n\n"
+        "def other():\n"
+        "    client = pkg.Client()\n"
+        "    client.send('y')\n",
+        managers=False,
+    )
+    assert types_of("use")["client"] == CLIENT
     assert calls["use"].get(f"{CLIENT}.send") == EXACT
     assert f"{PROJECT}.app.pkg.Client.send" not in calls["use"]
+    assert calls["other"].get(f"{PROJECT}.app.pkg.Client.send") == EXACT
 
-
-def test_a_module_class_in_the_runtime_branch_of_type_checking_still_wins(
-    tmp_path: Path,
-) -> None:
-    # The `else:` of `if TYPE_CHECKING:` is what runs.
-    source = (
-        "import pkg\n"
-        "import typing\n\n"
-        "if typing.TYPE_CHECKING:\n"
-        "    pass\n"
-        "else:\n"
-        "    class pkg:\n"
-        "        class Client:\n"
-        "            def send(self, request):\n"
-        "                return request\n\n"
+    # An import after a module class of that name wins.
+    calls, types_of = _analyze(
+        tmp_path / "import_after_class",
+        LOCAL_PKG_CLASS + "\n"
+        "import pkg\n\n"
         "def use():\n"
         "    client = pkg.Client()\n"
-        "    client.send('x')\n"
+        "    client.send('x')\n",
+        managers=False,
     )
-    types = _local_types(tmp_path, source, "use")
-    assert types["client"] == f"{PROJECT}.app.pkg.Client"
+    assert types_of("use")["client"] == CLIENT
+    assert calls["use"].get(f"{CLIENT}.send") == EXACT
 
 
 def _guarded_pkg_class(guard: str) -> str:
@@ -897,96 +609,48 @@ def _guarded_pkg_class(guard: str) -> str:
     )
 
 
-@pytest.mark.parametrize(
-    "guard",
-    [
-        # Greptile on #2582: a negated guard is what runs.
-        pytest.param("not typing.TYPE_CHECKING", id="qualified"),
-        pytest.param("not TYPE_CHECKING", id="bare"),
-    ],
-)
-def test_a_module_class_under_a_negated_type_checking_guard_still_wins(
-    tmp_path: Path, guard: str
-) -> None:
-    source = _guarded_pkg_class(guard)
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == f"{PROJECT}.app.pkg.Client"
-    assert calls["use"].get(f"{PROJECT}.app.pkg.Client.send") == EXACT
-    assert f"{CLIENT}.send" not in calls["use"]
+def test_type_checking_guards_on_shadowing_module_class(tmp_path: Path) -> None:
+    # Type-checking-only branches never run, so the import wins.
+    for case_id, guard in (
+        ("bare_tc", "TYPE_CHECKING"),
+        ("qualified_tc", "typing.TYPE_CHECKING"),
+    ):
+        calls, types_of = _analyze(
+            tmp_path / case_id, _guarded_pkg_class(guard), managers=False
+        )
+        assert types_of("use")["client"] == CLIENT, case_id
+        assert calls["use"].get(f"{CLIENT}.send") == EXACT, case_id
+        assert f"{PROJECT}.app.pkg.Client.send" not in calls["use"], case_id
 
+    # Negated TYPE_CHECKING guards and `else:` branches run at runtime, so local wins.
+    for case_id, guard in (
+        ("not_qualified", "not typing.TYPE_CHECKING"),
+        ("not_bare", "not TYPE_CHECKING"),
+    ):
+        calls, types_of = _analyze(
+            tmp_path / case_id, _guarded_pkg_class(guard), managers=False
+        )
+        assert types_of("use")["client"] == f"{PROJECT}.app.pkg.Client", case_id
+        assert calls["use"].get(f"{PROJECT}.app.pkg.Client.send") == EXACT, case_id
+        assert f"{CLIENT}.send" not in calls["use"], case_id
 
-def test_a_module_class_under_a_qualified_type_checking_guard_does_not_win(
-    tmp_path: Path,
-) -> None:
-    source = _guarded_pkg_class("typing.TYPE_CHECKING")
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == CLIENT
-    assert calls["use"].get(f"{CLIENT}.send") == EXACT
-    assert f"{PROJECT}.app.pkg.Client.send" not in calls["use"]
-
-
-def test_a_function_that_imports_the_name_again_reaches_the_import(
-    tmp_path: Path,
-) -> None:
-    # The module class rebinds `pkg` at module level, but `use` imports it
-    # again into its own scope, so its `pkg.Client` is the package's.
-    source = (
-        "import pkg\n\n" + LOCAL_PKG_CLASS + "\n"
-        "def use():\n"
-        "    import pkg\n"
-        "    client = pkg.Client()\n"
-        "    client.send('x')\n\n"
-        "def other():\n"
-        "    client = pkg.Client()\n"
-        "    client.send('y')\n"
-    )
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == CLIENT
-    assert calls["use"].get(f"{CLIENT}.send") == EXACT
-    assert f"{PROJECT}.app.pkg.Client.send" not in calls["use"]
-    # A function without the re-import still sees the module class.
-    assert calls["other"].get(f"{PROJECT}.app.pkg.Client.send") == EXACT
-
-
-def test_an_import_after_a_module_class_of_that_name_wins(tmp_path: Path) -> None:
-    source = (
-        LOCAL_PKG_CLASS + "\n"
-        "import pkg\n\n"
+    _, types_of = _analyze(
+        tmp_path / "else_branch",
+        "import pkg\n"
+        "import typing\n\n"
+        "if typing.TYPE_CHECKING:\n"
+        "    pass\n"
+        "else:\n"
+        "    class pkg:\n"
+        "        class Client:\n"
+        "            def send(self, request):\n"
+        "                return request\n\n"
         "def use():\n"
         "    client = pkg.Client()\n"
-        "    client.send('x')\n"
-    )
-    types = _local_types(tmp_path / "types", source, "use")
-    calls = _calls(tmp_path / "calls", source, managers=False)
-    assert types["client"] == CLIENT
-    assert calls["use"].get(f"{CLIENT}.send") == EXACT
-
-
-def test_a_with_on_a_module_class_defined_after_the_import_wins(
-    tmp_path: Path,
-) -> None:
-    calls = _calls(
-        tmp_path,
-        "import pkg\n\n"
-        "class pkg:\n"
-        "    class Client:\n"
-        "        def __enter__(self):\n"
-        "            return self\n"
-        "        def __exit__(self, *exc):\n"
-        "            pass\n"
-        "        def send(self, request):\n"
-        "            return request\n"
-        "\n"
-        "def use():\n"
-        "    with pkg.Client() as client:\n"
-        "        client.send('x')\n",
+        "    client.send('x')\n",
         managers=False,
     )
-    assert calls["use"].get(f"{PROJECT}.app.pkg.Client.send") == EXACT
-    assert f"{CLIENT}.send" not in calls["use"]
+    assert types_of("use")["client"] == f"{PROJECT}.app.pkg.Client"
 
 
 # --- incremental: the entered type is read from another file ----------------------

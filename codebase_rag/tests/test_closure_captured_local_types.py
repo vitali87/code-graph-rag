@@ -12,8 +12,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import create_and_run_updater
 
@@ -229,19 +227,16 @@ _CAPTURED = {
 }
 
 
-@pytest.mark.parametrize("case", list(_CAPTURED))
-def test_a_nested_function_types_a_captured_variable(
-    temp_repo: Path, mock_ingestor: MagicMock, case: str
-) -> None:
-    rel, text, caller, target = _CAPTURED[case]
-    calls = _reset_calls(temp_repo, {rel: text}, mock_ingestor)
-    assert calls.get(caller) == {(target, _EXACT)}, calls
+def test_nested_functions_type_captured_variables(tmp_path: Path) -> None:
+    for case, (rel, text, caller, target) in _CAPTURED.items():
+        repo = tmp_path / case
+        repo.mkdir()
+        calls = _reset_calls(repo, {rel: text}, MagicMock())
+        assert calls.get(caller) == {(target, _EXACT)}, (case, calls)
 
 
 _HIDDEN = {
     "js-class-static-block": (
-        # The static block's own `var r` is what the callback reads
-        # (Greptile on #3331).
         "a.js",
         _JS_CLASSES
         + "function outer() {\n  const r = new Range();\n  class C {\n    static {\n"
@@ -275,7 +270,6 @@ _HIDDEN = {
         None,
     ),
     "py-rebound-in-between": (
-        # `mid`'s untyped `r` is the one `inner` reads, not `outer`'s.
         "a.py",
         _PY_CLASSES + "def make():\n    return None\n\n\n"
         "def outer():\n    r = Range()\n\n    def mid():\n        r = make()\n\n"
@@ -324,7 +318,6 @@ _HIDDEN = {
         None,
     ),
     "js-named-function-expression": (
-        # `function r() {}` as an expression binds `r` to itself, inside.
         "c.js",
         _JS_CLASSES + "function outer() {\n  const r = new Range();\n"
         "  const cb = function r() { return r.reset(); };\n  return cb;\n}\n"
@@ -341,7 +334,6 @@ _HIDDEN = {
         None,
     ),
     "js-rewritten-in-the-enclosing-function": (
-        # `inner` may run after `r = new Other()`.
         "c.js",
         _JS_CLASSES + "function outer() {\n  let r = new Range();\n  r = new Other();\n"
         "  function inner() { return r.reset(); }\n  return inner;\n}\n"
@@ -358,8 +350,6 @@ _HIDDEN = {
         None,
     ),
     "js-named-class-expression": (
-        # A class expression's name holds inside its body: `r` there is the
-        # class, not `outer`'s `r` (Greptile on #3331).
         "c.js",
         _JS_CLASSES + "function outer() {\n  const r = new Range();\n"
         "  return class r {\n    static reset() { return 3; }\n"
@@ -377,8 +367,6 @@ _HIDDEN = {
         None,
     ),
     "js-rewritten-past-an-inner-block-let-of-a-static-block": (
-        # The inner block's `let r` holds in that block only: the write after
-        # it is to `outer`'s `r` (Greptile on #3331).
         "c.js",
         _JS_CLASSES + "function outer() {\n  let r = new Range();\n"
         "  class C { static { { let r; } r = new Other(); } }\n"
@@ -399,88 +387,86 @@ _HIDDEN = {
 }
 
 
-@pytest.mark.parametrize("case", list(_HIDDEN))
-def test_a_name_the_nested_function_binds_is_not_captured(
-    temp_repo: Path, mock_ingestor: MagicMock, case: str
-) -> None:
-    # Negatives: a name bound by the nested function, or by a function or
-    # block between it and the binding, is a different variable, and never takes
-    # the captured `Range`. Where that variable has a type of its own, the
-    # call binds it; otherwise whatever resolution it had before stands.
-    rel, text, caller, expected = _HIDDEN[case]
-    calls = _reset_calls(temp_repo, {rel: text}, mock_ingestor)
-    targets = {callee for callee, _resolution in calls.get(caller, set())}
-    module = rel.split(".", 1)[0]
-    assert f"{module}.Range.reset" not in targets, calls
-    if expected is not None:
-        assert calls.get(caller) == expected, calls
+def test_hidden_or_rebound_names_are_not_captured(tmp_path: Path) -> None:
+    for case, (rel, text, caller, expected) in _HIDDEN.items():
+        repo = tmp_path / case
+        repo.mkdir()
+        calls = _reset_calls(repo, {rel: text}, MagicMock())
+        targets = {callee for callee, _resolution in calls.get(caller, set())}
+        module = rel.split(".", 1)[0]
+        assert f"{module}.Range.reset" not in targets, (case, calls)
+        if expected is not None:
+            assert calls.get(caller) == expected, (case, calls)
 
 
-def test_a_variable_bound_twice_lends_no_type(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `inner` may run after `r = Other()` or without it, so neither class is
-    # its certain target; the flat map's last `Other` made the call an exact
-    # `Other.reset` (Greptile on #3331).
-    text = _PY_CLASSES + (
-        "def outer(flag):\n    r = Range()\n    if flag:\n        r = Other()\n\n"
-        "    def inner():\n        return r.reset()\n\n    return inner\n"
+def test_rebound_twice_and_sibling_local_and_enclosing_call(tmp_path: Path) -> None:
+    r1 = tmp_path / "twice"
+    r1.mkdir()
+    calls1 = _reset_calls(
+        r1,
+        {
+            "a.py": _PY_CLASSES
+            + "def outer(flag):\n    r = Range()\n    if flag:\n        r = Other()\n\n"
+            "    def inner():\n        return r.reset()\n\n    return inner\n"
+        },
+        MagicMock(),
     )
-    calls = _reset_calls(temp_repo, {"a.py": text}, mock_ingestor)
-    exact = {c for c, res in calls.get("a.outer.inner", set()) if res == _EXACT}
-    assert not exact, calls
+    assert not {c for c, res in calls1.get("a.outer.inner", set()) if res == _EXACT}
 
-
-def test_the_enclosing_functions_own_call_is_unchanged(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Control: a call written directly in `outer` binds as before.
-    text = _PY_CLASSES + "def outer():\n    r = Range()\n    return r.reset()\n"
-    calls = _reset_calls(temp_repo, {"a.py": text}, mock_ingestor)
-    assert calls == {"a.outer": {("a.Range.reset", _EXACT)}}, calls
-
-
-def test_a_nested_function_types_a_captured_interface_parameter(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `outer(r: IRange)` types `r` by its interface (#2524); a callback that
-    # captures `r` dispatches on it exactly as `outer` itself does.
-    text = _TS_INTERFACE_CLASSES + (
-        "export function outer(r: IRange): () => number {\n"
-        "  const cb = (): number => r.reset();\n  r.reset();\n  return cb;\n}\n"
+    r2 = tmp_path / "ctrl"
+    r2.mkdir()
+    calls2 = _reset_calls(
+        r2,
+        {"a.py": _PY_CLASSES + "def outer():\n    r = Range()\n    return r.reset()\n"},
+        MagicMock(),
     )
-    calls = _reset_calls(temp_repo, {"b.ts": text}, mock_ingestor)
-    assert calls.get("b.outer.cb") == calls.get("b.outer"), calls
-    assert ("b.IRange.reset", _EXACT) in calls.get("b.outer.cb", set()), calls
+    assert calls2 == {"a.outer": {("a.Range.reset", _EXACT)}}
 
-
-def test_a_sibling_writing_its_own_variable_keeps_the_captured_type(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `swap` declares its own `r`, so its write is not to the one `inner`
-    # captures.
-    text = _JS_CLASSES + (
-        "function outer(o) {\n  let r = new Range();\n"
-        "  function swap() { let r; r = o; return r; }\n"
-        "  function inner() { return r.reset(); }\n  return [swap, inner];\n}\n"
-        "module.exports = { outer };\n"
+    r3 = tmp_path / "sib"
+    r3.mkdir()
+    calls3 = _reset_calls(
+        r3,
+        {
+            "c.js": _JS_CLASSES + "function outer(o) {\n  let r = new Range();\n"
+            "  function swap() { let r; r = o; return r; }\n"
+            "  function inner() { return r.reset(); }\n  return [swap, inner];\n}\n"
+            "module.exports = { outer };\n"
+        },
+        MagicMock(),
     )
-    calls = _reset_calls(temp_repo, {"c.js": text}, mock_ingestor)
-    assert calls.get("c.outer.inner") == {("c.Range.reset", _EXACT)}, calls
+    assert calls3.get("c.outer.inner") == {("c.Range.reset", _EXACT)}
 
 
-def test_a_rewritten_annotated_variable_keeps_its_annotation(
-    temp_repo: Path, mock_ingestor: MagicMock
+def test_captured_ts_interface_and_rewritten_annotated_variable(
+    tmp_path: Path,
 ) -> None:
-    # `new Range()` types `r` as the class until `r` is written again; the
-    # declared `IRange` still holds for every value it is given.
-    text = _TS_INTERFACE_CLASSES + (
-        "class Spare implements IRange { reset(): number { return 3; } }\n"
-        "export function outer(): () => number {\n"
-        "  let r: IRange = new Range();\n  r = new Spare();\n"
-        "  const cb = (): number => r.reset();\n  return cb;\n}\n"
+    r1 = tmp_path / "iface"
+    r1.mkdir()
+    calls1 = _reset_calls(
+        r1,
+        {
+            "b.ts": _TS_INTERFACE_CLASSES
+            + "export function outer(r: IRange): () => number {\n"
+            "  const cb = (): number => r.reset();\n  r.reset();\n  return cb;\n}\n"
+        },
+        MagicMock(),
     )
-    calls = _reset_calls(temp_repo, {"b.ts": text}, mock_ingestor)
-    targets = calls.get("b.outer.cb", set())
-    assert ("b.IRange.reset", _EXACT) in targets, calls
-    assert ("b.Range.reset", _EXACT) not in targets, calls
+    assert calls1.get("b.outer.cb") == calls1.get("b.outer")
+    assert ("b.IRange.reset", _EXACT) in calls1.get("b.outer.cb", set())
+
+    r2 = tmp_path / "annot"
+    r2.mkdir()
+    calls2 = _reset_calls(
+        r2,
+        {
+            "b.ts": _TS_INTERFACE_CLASSES
+            + "class Spare implements IRange { reset(): number { return 3; } }\n"
+            "export function outer(): () => number {\n"
+            "  let r: IRange = new Range();\n  r = new Spare();\n"
+            "  const cb = (): number => r.reset();\n  return cb;\n}\n"
+        },
+        MagicMock(),
+    )
+    targets = calls2.get("b.outer.cb", set())
+    assert ("b.IRange.reset", _EXACT) in targets
+    assert ("b.Range.reset", _EXACT) not in targets

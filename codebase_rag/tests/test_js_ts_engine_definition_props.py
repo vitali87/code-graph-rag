@@ -842,9 +842,11 @@ class TestTheEnginesDefinitionsArePythons:
 
         rows = _assert_same(Read(repo, tmp_path))
 
-        # The corpus must not shrink unnoticed.
-        assert len(snippets) > 1500
-        assert rows > 6000
+        # The corpus must not shrink unnoticed. #3958's consolidation of the
+        # suite left 1,026 sources and 5,349 rows; the floors sit some 13%
+        # under them.
+        assert len(snippets) > 900
+        assert rows > 4500
 
     def test_on_generated_files(self, tmp_path: Path) -> None:
         rng = random.Random(_SEED)
@@ -886,7 +888,8 @@ class TestTheReadIsTheSameEverywhere:
     def test_on_one_thread_two_and_every_core(self, corpus: Read) -> None:
         one = _files_on(corpus, 1)
 
-        assert sum(len(file.rows) for file in one if file is not None) > 8000
+        # 7,784 rows since #3958's consolidation of the suite.
+        assert sum(len(file.rows) for file in one if file is not None) > 6800
         assert _files_on(corpus, 2) == one
         assert _files_on(corpus, 0) == one
 

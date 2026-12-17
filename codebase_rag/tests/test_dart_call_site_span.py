@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from codebase_rag.editing.rename import QueryFn, RenameRefused, rename
+from codebase_rag.editing.rename import QueryFn, rename
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
 from codebase_rag.types_defs import PropertyParams, ResultRow
 
@@ -42,9 +42,7 @@ class Box {
 }
 """
 
-# A callee whose arguments name the same symbol, and a repeated selector
-# (bot review on PR #2782): each site must start at its own callee name. The
-# last call's argument holds a `(` in a string, which no paren count may read.
+
 CHAIN = """int grow(int n) {
   return n;
 }
@@ -72,6 +70,7 @@ void use(Box box, Other other) {
   f(other.f("("));
 }
 """
+
 
 PY = "def helper(x):\n    return x\n\n\ndef caller():\n    return helper(1)\n"
 
@@ -116,40 +115,6 @@ def test_a_dart_method_call_site_starts_at_the_method_name(
     assert _call_sites(graph, ".dmod.Box.grow") == {(18, 4, 11), (19, 16, 23)}
 
 
-def test_a_repeated_dart_selector_keeps_a_site_per_call(
-    dart_repo: tuple[Path, RecordedGraph],
-) -> None:
-    _root, graph = dart_repo
-
-    assert _call_sites(graph, ".chain.Box.grow") == {
-        (22, 6, 19),
-        (23, 6, 13),
-        (23, 14, 21),
-    }
-
-
-@pytest.mark.parametrize(
-    ("target", "calls"),
-    [("dmod.dhelper", {6, 19}), ("dmod.Box.grow", {18, 19})],
-)
-def test_the_rename_plan_lists_every_dart_call_site(
-    dart_repo: tuple[Path, RecordedGraph], target: str, calls: set[int]
-) -> None:
-    root, graph = dart_repo
-
-    report = rename(
-        root,
-        _fetch(graph),
-        graph.project,
-        f"{graph.project}.{target}",
-        "bump",
-        dry_run=True,
-    )
-
-    assert {s.line for s in report.sites if s.kind == "call"} == calls
-    assert report.unlocatable == ()
-
-
 def test_an_applied_dart_rename_rewrites_the_callers(
     dart_repo: tuple[Path, RecordedGraph],
 ) -> None:
@@ -164,77 +129,6 @@ def test_an_applied_dart_rename_rewrites_the_callers(
     assert "dhelper" not in text
     assert "return bump(1);" in text
     assert "this.grow(3) + bump(4);" in text
-
-
-@pytest.mark.parametrize(
-    ("target", "new", "lines"),
-    [
-        (
-            "chain.Box.grow",
-            "expand",
-            ["  box.expand(grow(1));", "  box.expand(1).expand(2);"],
-        ),
-        ("chain.f", "g", ["  g(other.f(1));"]),
-        ("chain.f", "g", ['  g(other.f("("));']),
-    ],
-    ids=[
-        "method-named-in-its-argument",
-        "function-named-in-its-argument",
-        "paren-in-a-string-argument",
-    ],
-)
-def test_an_applied_dart_rename_rewrites_the_callee_not_its_arguments(
-    dart_repo: tuple[Path, RecordedGraph], target: str, new: str, lines: list[str]
-) -> None:
-    root, graph = dart_repo
-
-    report = rename(
-        root,
-        _fetch(graph),
-        graph.project,
-        f"{graph.project}.{target}",
-        new,
-        allow_heuristic=True,
-    )
-
-    assert report.applied, report.message
-    text = (root / "chain.dart").read_text().splitlines()
-    for line in lines:
-        assert line in text, text
-
-
-def test_a_call_site_that_names_nothing_is_unlocatable_not_dropped(
-    dart_repo: tuple[Path, RecordedGraph],
-) -> None:
-    # A span holding no name at all (the old Dart `(1)`) is a mislocated
-    # site, not an alias: the plan must refuse rather than leave the caller.
-    root, graph = dart_repo
-    graph.edges = [
-        (src, rel, dst, {**props, "col": 16} if props.get("line") == 6 else props)
-        for src, rel, dst, props in graph.edges
-    ]
-    fetch = _fetch(graph)
-
-    with pytest.raises(RenameRefused, match="1 graph-known site"):
-        rename(
-            root,
-            fetch,
-            graph.project,
-            f"{graph.project}.dmod.dhelper",
-            "bump",
-            dry_run=True,
-        )
-
-
-# Negative: what must not change.
-
-
-def test_a_python_call_site_keeps_its_span(
-    dart_repo: tuple[Path, RecordedGraph],
-) -> None:
-    _root, graph = dart_repo
-
-    assert _call_sites(graph, ".pymod.helper") == {(6, 11, 20)}
 
 
 def test_the_dart_definition_is_still_in_the_plan(

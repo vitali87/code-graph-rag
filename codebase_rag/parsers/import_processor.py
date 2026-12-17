@@ -2837,8 +2837,11 @@ class ImportProcessor:
         # names the package dir and needs the project prefix on top
         # (django.django.http), while in a flat layout (repo root doubles
         # as the installed package) the written path already IS the qn.
-        self._project_named_package = (
-            not repo_is_package and (repo_path / project_name).is_dir()
+        # `os.path.isdir` never raises: `project_name` is a graph identifier
+        # that can exceed filesystem name limits, where `Path.is_dir` raises
+        # ENAMETOOLONG on Python 3.12 and 3.13 (#3687).
+        self._project_named_package = not repo_is_package and os.path.isdir(
+            repo_path / project_name
         )
 
         # Python packages under nested source roots (src-layout, monorepo packages,
@@ -6773,8 +6776,8 @@ class ImportProcessor:
                 declarations.append(import_node)
 
             elif import_node.type == cs.TS_EXPORT_STATEMENT:
-                self._parse_js_reexport(import_node, module_qn)
-                self._record_js_export_bindings(import_node, module_qn)
+                source_module = self._parse_js_reexport(import_node, module_qn)
+                self._record_js_export_bindings(import_node, module_qn, source_module)
         # Once every namespace of the file is bound, wherever it was written.
         for decl_node in declarations:
             self._parse_js_namespace_destructure(decl_node, module_qn)
@@ -7328,11 +7331,11 @@ class ImportProcessor:
                     target.is_package,
                 )
 
-    def _parse_js_reexport(self, export_node: Node, current_module: str) -> None:
+    def _parse_js_reexport(self, export_node: Node, current_module: str) -> str | None:
         source = self._js_statement_source(export_node, current_module)
         source_module = source[1].module_qn if source is not None else None
         if not source_module:
-            return
+            return None
 
         for child in export_node.children:
             if child.type == cs.TS_JS_STAR:
@@ -7352,6 +7355,7 @@ class ImportProcessor:
                 self._record_js_namespace_reexport(
                     child, export_node, current_module, source_module
                 )
+        return source_module
 
     def _record_js_namespace_reexport(
         self,
@@ -7490,7 +7494,9 @@ class ImportProcessor:
         followed = self.follow_js_reexports(qn, module_paths, function_registry)
         return followed if followed in function_registry else qn
 
-    def _record_js_export_bindings(self, statement: Node, module_qn: str) -> None:
+    def _record_js_export_bindings(
+        self, statement: Node, module_qn: str, source_module: str | None
+    ) -> None:
         """Record what each name an `export` statement publishes stands for.
 
         `export { trim as strip }` and `export default upper` publish a local
@@ -7509,15 +7515,20 @@ class ImportProcessor:
                 exported[cs.TS_EXPORT_DEFAULT] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
                 )
-        # `_parse_js_reexport` has just mapped this statement's re-exports.
-        mapped = self.import_mapping.get(module_qn, {})
         for local, name in _js_export_specifiers(statement):
             if not reexport:
                 exported[name] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
                 )
-            elif (target := mapped.get(name)) is not None:
-                exported[name] = JsExport(target, local=False)
+            elif source_module:
+                # A re-export passes on its source's export and binds no
+                # local name, so it is read off the source, never off the
+                # import map: when the source names no module the map's
+                # entry under the name is whatever the module imported for
+                # itself, which it does not export.
+                exported[name] = JsExport(
+                    f"{source_module}{cs.SEPARATOR_DOT}{local}", local=False
+                )
         # An exported declaration is in the table too: `export *` passes on
         # a source's exports, not every function it defines (Greptile, PR
         # #2965).
