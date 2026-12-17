@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import pytest
+
 from codebase_rag import constants as cs
+from codebase_rag.canonical_graph import canonical, difference
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tests.conftest import force_mtime_after_cache
+from codebase_rag.tests.test_handoff import _embedded_graph
 from codebase_rag.types_defs import PropertyDict, PropertyValue, ResultRow
 
 PROJECT = "proj"
+_DEMO_PROJECT = "demo"
 
 FILES = {
     "net/__init__.py": (
@@ -77,7 +85,9 @@ class _Capture:
 
 
 def _index_edges(
-    tmp_path: Path, files: dict[str, str] = FILES
+    tmp_path: Path,
+    files: dict[str, str] = FILES,
+    caller_prefix: str = f"{PROJECT}.use.",
 ) -> list[tuple[str, str, str, object]]:
     for rel, content in files.items():
         path = tmp_path / rel
@@ -95,9 +105,51 @@ def _index_edges(
     return sorted(
         (str(frm), rel, str(to), props.get("resolution"))
         for (frm, rel, to, props) in cap.rels
-        if str(frm).startswith(f"{PROJECT}.use.")
+        if str(frm).startswith(caller_prefix)
         and rel in (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES)
     )
+
+
+def _write_files(repo: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding=cs.ENCODING_UTF8)
+
+
+def _demo_updater(
+    repo: Path, ingestor: MemgraphIngestor, state_dir: Path | None
+) -> GraphUpdater:
+    parsers, queries = load_parsers()
+    return GraphUpdater(
+        ingestor=ingestor,
+        repo_path=repo,
+        parsers=parsers,
+        queries=queries,
+        project_name=_DEMO_PROJECT,
+        skip_embeddings=True,
+        state_dir=state_dir,
+    )
+
+
+def _canonical_lines(ingestor: MemgraphIngestor, repo: Path) -> list[str]:
+    export = json.loads(json.dumps(ingestor.export_graph_to_dict()))
+    return canonical(export, repo)
+
+
+def _fresh_demo_index(repo: Path, scratch: Path) -> list[str]:
+    with _embedded_graph(scratch / "fresh.sqlite") as ingestor:
+        _demo_updater(repo, ingestor, scratch / "fresh-state").run(force=True)
+        return _canonical_lines(ingestor, repo)
+
+
+def _call_targets(lines: list[str], caller_qn: str) -> list[str]:
+    quoted = f'"{caller_qn}"'
+    return [
+        row[5]
+        for line in lines
+        if (row := line.split("\t"))[:4] == ["E", "CALLS", "Function", quoted]
+    ]
 
 
 class TestPythonPackageReexportCalls:
@@ -184,3 +236,151 @@ class TestPythonPackageReexportCalls:
                 cs.EdgeResolution.EXACT,
             ),
         ]
+
+    def test_local_and_typing_imports_do_not_replace_exports(
+        self, tmp_path: Path
+    ) -> None:
+        variants = {
+            "local": (
+                "def install():\n    from .deep.a import build as run\n    return run()\n"
+            ),
+            "typing": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n    from .deep.a import build as run\n"
+            ),
+            "negated_typing_else": (
+                "from typing import TYPE_CHECKING\n"
+                "if not TYPE_CHECKING:\n    pass\n"
+                "else:\n    from .deep.a import build as run\n"
+            ),
+            "class_body": "class Box:\n    from .deep.a import build as run\n",
+        }
+        for case, suffix in variants.items():
+            case_dir = tmp_path / case
+            files = {
+                "net/__init__.py": "from .deep.b import impl as run\n" + suffix,
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            }
+            edges = _index_edges(case_dir, files)
+            assert edges == [
+                (
+                    "proj.use.start",
+                    cs.RelationshipType.CALLS,
+                    "proj.net.deep.b.impl",
+                    cs.EdgeResolution.EXACT,
+                )
+            ], case
+            if case == "local":
+                local_edges = _index_edges(
+                    case_dir, files, caller_prefix="proj.net.install"
+                )
+                assert (
+                    "proj.net.install",
+                    cs.RelationshipType.CALLS,
+                    "proj.net.deep.a.build",
+                    cs.EdgeResolution.EXACT,
+                ) in local_edges
+
+    def test_only_local_or_typing_import_does_not_resolve_exact(
+        self, tmp_path: Path
+    ) -> None:
+        variants = {
+            "local_only": "def install():\n    from .a import run\n    return run()\n",
+            "typing_only": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n    from .a import run\n"
+            ),
+        }
+        for case, init_src in variants.items():
+            edges = _index_edges(
+                tmp_path / case,
+                {
+                    "net/__init__.py": init_src,
+                    "net/a.py": "def run():\n    return 1\n",
+                    "use.py": "import net\n\ndef start():\n    return net.run()\n",
+                },
+            )
+            assert all(res != cs.EdgeResolution.EXACT for _, _, _, res in edges), (
+                case,
+                edges,
+            )
+
+    @pytest.mark.parametrize("reingest", [False, True], ids=["sync", "reingest"])
+    def test_retarget_chained_export(self, tmp_path: Path, reingest: bool) -> None:
+        repo = tmp_path / "repo"
+        key = "net/deep/__init__.py"
+        _write_files(
+            repo,
+            {
+                "net/__init__.py": "from .deep import run\n",
+                key: "from .a import build as run\n",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "def build():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            _demo_updater(repo, ingestor, None).run(force=True)
+            before = _canonical_lines(ingestor, repo)
+            _write_files(repo, {key: "from .b import build as run\n"})
+            force_mtime_after_cache(repo, repo / key)
+            updater = _demo_updater(repo, ingestor, None)
+            if reingest:
+                updater.reingest([key])
+            else:
+                updater.run()
+            synced = _canonical_lines(ingestor, repo)
+
+        fresh = _fresh_demo_index(repo, tmp_path)
+        assert _call_targets(before, "demo.use.start") == ['"demo.net.deep.a.build"']
+        assert _call_targets(fresh, "demo.use.start") == ['"demo.net.deep.b.build"']
+        assert not difference(fresh, synced)
+
+    @pytest.mark.parametrize("reingest", [False, True], ids=["sync", "reingest"])
+    def test_unchanged_exporter_runtime_bindings_survive_rehydration(
+        self, tmp_path: Path, reingest: bool
+    ) -> None:
+        repo = tmp_path / "repo"
+        _write_files(
+            repo,
+            {
+                "net/__init__.py": (
+                    "from .deep.b import impl as run\n\n"
+                    "def install():\n"
+                    "    from .deep.a import build as run\n"
+                    "    return run()\n"
+                ),
+                "net/deep/__init__.py": "",
+                "net/deep/a.py": "def build():\n    return 1\n",
+                "net/deep/b.py": "from .c import impl\n",
+                "net/deep/c.py": "def impl():\n    return 2\n",
+                "use.py": "import net\n\ndef start():\n    return net.run()\n",
+            },
+        )
+        with _embedded_graph(tmp_path / "graph.sqlite") as ingestor:
+            _demo_updater(repo, ingestor, None).run(force=True)
+            _write_files(
+                repo,
+                {
+                    "use.py": (
+                        "import net\n\n"
+                        "def start():\n"
+                        "    # edited\n"
+                        "    return net.run()\n"
+                    )
+                },
+            )
+            force_mtime_after_cache(repo, repo / "use.py")
+            updater = _demo_updater(repo, ingestor, None)
+            if reingest:
+                updater.reingest(["use.py"])
+            else:
+                updater.run()
+            synced = _canonical_lines(ingestor, repo)
+
+        fresh = _fresh_demo_index(repo, tmp_path)
+        assert _call_targets(fresh, "demo.use.start") == ['"demo.net.deep.c.impl"']
+        assert not difference(fresh, synced)

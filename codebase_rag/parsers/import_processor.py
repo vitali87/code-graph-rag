@@ -745,31 +745,53 @@ def _is_conditional_import_node(import_node: Node) -> bool:
     return False
 
 
+def _is_negated_type_checking_test(condition: Node | None) -> bool:
+    if condition is None or condition.type != cs.TS_PY_NOT_OPERATOR:
+        return False
+    operand = condition.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+    return _is_type_checking_test(operand)
+
+
 def _python_import_scope(import_node: Node) -> cs.ImportScope | None:
     """Why a Python import does not run when its module is imported, or None
     when it does.
 
     A function or lambda body runs when it is called, and an `if
-    TYPE_CHECKING:` body never runs; those imports are how two modules refer
-    to each other without a circular import (issue #2685). A class body, and
-    the `else` of a TYPE_CHECKING test, run at import time.
+    TYPE_CHECKING:` body (or the `else` of `if not TYPE_CHECKING:`) never
+    runs; those imports are how two modules refer to each other without a
+    circular import (issue #2685). A class body, and the `else` of a
+    TYPE_CHECKING test, run at import time.
     """
     child = import_node
     current = import_node.parent
     while current is not None:
         if current.type in (cs.TS_PY_FUNCTION_DEFINITION, cs.TS_PY_LAMBDA):
             return cs.ImportScope.FUNCTION
-        if (
-            current.type == cs.TS_PY_IF_STATEMENT
-            and child == current.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
-            and _is_type_checking_test(
-                current.child_by_field_name(cs.TS_FIELD_CONDITION)
-            )
-        ):
-            return cs.ImportScope.TYPE_CHECKING_BLOCK
+        if current.type == cs.TS_PY_IF_STATEMENT:
+            condition = current.child_by_field_name(cs.TS_FIELD_CONDITION)
+            if (
+                child == current.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)
+                and _is_type_checking_test(condition)
+            ) or (
+                child.type == cs.TS_PY_ELSE_CLAUSE
+                and _is_negated_type_checking_test(condition)
+            ):
+                return cs.ImportScope.TYPE_CHECKING_BLOCK
         child = current
         current = current.parent
     return None
+
+
+def _python_populates_module_namespace(import_node: Node) -> bool:
+    """True when `import_node` binds names into the module namespace at runtime."""
+    if _python_import_scope(import_node) is not None:
+        return False
+    current = import_node.parent
+    while current is not None:
+        if current.type == cs.TS_PY_CLASS_DEFINITION:
+            return False
+        current = current.parent
+    return True
 
 
 def _is_type_checking_test(condition: Node | None) -> bool:
@@ -2045,6 +2067,7 @@ class ImportProcessor:
         "python_import_rebinds",
         "python_module_all",
         "python_binding_order",
+        "python_runtime_exports",
         "php_function_imports",
         "php_const_imports",
         "php_module_namespaces",
@@ -2176,6 +2199,8 @@ class ImportProcessor:
         self.python_module_all: dict[str, frozenset[str]] = {}
         # Python import-map keys in last-bound order when different from `import_mapping` insertion order.
         self.python_binding_order: dict[str, tuple[str, ...]] = {}
+        # Python module-namespace runtime imports in last-bound source order (excludes function/class/TYPE_CHECKING imports).
+        self.python_runtime_exports: dict[str, dict[str, str]] = {}
         # Lazy C++ repo-wide file map, built on first `#include`.
         self._cpp_module_qn_map: dict[str, str] | None = None
         self._cpp_qn_to_rel: dict[str, str] = {}
@@ -2614,6 +2639,7 @@ class ImportProcessor:
         self.python_import_rebinds.pop(module_qn, None)
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
+        self.python_runtime_exports.pop(module_qn, None)
         # A re-parse re-derives these from the current source, so the previous
         # run's specifiers must not survive: an import the edit removed, or one
         # whose target now exists, would otherwise keep nominating this file
@@ -3862,6 +3888,27 @@ class ImportProcessor:
                     target = full_name
             if target != full_name:
                 mapping[local_name] = target
+        if language == cs.SupportedLanguage.PYTHON:
+            self._repoint_python_runtime_exports(
+                importer, family, module_paths, siblings
+            )
+
+    def _repoint_python_runtime_exports(
+        self,
+        importer: str,
+        family: LanguageFamily,
+        module_paths: Mapping[str, Path],
+        siblings: StemSiblingModules,
+    ) -> None:
+        runtime = self.python_runtime_exports.get(importer)
+        if not runtime:
+            return
+        for local_name, full_name in runtime.items():
+            target = self._own_language_target(
+                full_name, family, module_paths, siblings
+            )
+            if target != full_name:
+                runtime[local_name] = target
 
     def resolve_scala_project_imports(self, known_module_paths: dict[str, str]) -> None:
         """Point Scala imports of the project's own packages at its modules.
@@ -4296,6 +4343,7 @@ class ImportProcessor:
             cs.CAPTURE_IMPORT_FROM, []
         )
         self._python_displaced_eager_imports.pop(module_qn, None)
+        runtime_events: list[tuple[tuple[int, int], str, str]] = []
         for import_node in all_imports:
             before = dict(self.import_mapping[module_qn])
             sites_before = dict(self._import_sites.get(module_qn, {}))
@@ -4310,9 +4358,41 @@ class ImportProcessor:
                         new_names
                     )
             self._mark_import_scope(import_node, module_qn)
+            self._collect_python_runtime_exports(import_node, module_qn, runtime_events)
             self._keep_displaced_eager_import(module_qn, before, sites_before)
             self._record_python_rebinds(module_qn, before)
+        self._record_python_runtime_exports(module_qn, runtime_events)
         self._record_python_binding_order(module_qn)
+
+    def _collect_python_runtime_exports(
+        self,
+        import_node: Node,
+        module_qn: str,
+        runtime_events: list[tuple[tuple[int, int], str, str]],
+    ) -> None:
+        if not _python_populates_module_namespace(import_node):
+            return
+        start = (import_node.start_point[0] + 1, import_node.start_point[1])
+        mapping = self.import_mapping.get(module_qn, {})
+        for key, site in self._import_sites.get(module_qn, {}).items():
+            if (
+                site.get(cs.KEY_LINE),
+                site.get(cs.KEY_COL),
+            ) == start and key in mapping:
+                runtime_events.append((start, key, mapping[key]))
+
+    def _record_python_runtime_exports(
+        self,
+        module_qn: str,
+        runtime_events: list[tuple[tuple[int, int], str, str]],
+    ) -> None:
+        # Replay runtime module-namespace imports in source order with pop+set
+        # so dict order matches Python's last-bound order for star resolution.
+        runtime_map: dict[str, str] = {}
+        for _start, key, target in sorted(runtime_events, key=lambda event: event[0]):
+            runtime_map.pop(key, None)
+            runtime_map[key] = target
+        self.python_runtime_exports[module_qn] = runtime_map
 
     def _record_python_binding_order(self, module_qn: str) -> None:
         # Each key's import site is the statement that bound it last.
@@ -4325,6 +4405,10 @@ class ImportProcessor:
     @property
     def python_star_rules(self) -> PythonStarRules:
         return PythonStarRules(self.python_module_all, self.python_binding_order)
+
+    @property
+    def python_runtime_star_rules(self) -> PythonStarRules:
+        return PythonStarRules(self.python_module_all, {})
 
     def _mark_import_scope(self, import_node: Node, module_qn: str) -> None:
         """Tag the sites this statement recorded with why it does not run at

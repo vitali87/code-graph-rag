@@ -279,6 +279,14 @@ def _str(value: PropertyValue | None) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _opt_str(value: PropertyValue | None) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _in_project(qn: str, project_name: str, prefix: str) -> bool:
+    return qn == project_name or qn.startswith(prefix)
+
+
 def _result(value: PropertyValue | None) -> ResultValue:
     if isinstance(value, list):
         return [str(item) for item in value]
@@ -1778,6 +1786,13 @@ class _StatefulIngestor:
                         continue
                     callers.add(caller_path)
                 return [{cs.KEY_CALLER_PATH: path} for path in sorted(callers)]
+            case cs.CYPHER_PYTHON_MODULE_IMPORTERS:
+                raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
+                return self._python_module_importer_rows(
+                    set(raw_paths) if isinstance(raw_paths, list) else set(),
+                    _str((params or {}).get(cs.KEY_PROJECT_NAME)),
+                    _str((params or {}).get(cs.KEY_PROJECT_PREFIX)),
+                )
             case cs.CYPHER_FLOW_CALLER_TARGETS:
                 raw_paths = params.get(cs.CYPHER_PARAM_PATHS) if params else None
                 return self._flow_caller_target_rows(
@@ -3128,6 +3143,67 @@ class _StatefulIngestor:
                     {cs.KEY_CALLER_PATH: path, cs.KEY_BROKEN_LINKS: list(links)}
                 )
         return rows
+
+    def _module_import_edge_tuple(
+        self,
+        edge: tuple[str, PropertyValue, str, str, PropertyValue, tuple[object, ...]],
+        project_name: str,
+        prefix: str,
+    ) -> tuple[str, str, str | None, str | None, str | None] | None:
+        from_label, from_val, rel_type, to_label, to_val, _site = edge
+        if (
+            rel_type != cs.RelationshipType.IMPORTS.value
+            or from_label != _MODULE_LABEL
+            or to_label != _MODULE_LABEL
+        ):
+            return None
+        caller = self.nodes.get((from_label, from_val))
+        target = self.nodes.get((to_label, to_val))
+        if caller is None or target is None:
+            return None
+        caller_path = caller.get(cs.KEY_PATH)
+        target_path = target.get(cs.KEY_PATH)
+        from_qn = str(_text(from_val))
+        to_qn = str(_text(to_val))
+        if not (
+            isinstance(caller_path, str)
+            and isinstance(target_path, str)
+            and _in_project(from_qn, project_name, prefix)
+            and _in_project(to_qn, project_name, prefix)
+        ):
+            return None
+        props = self.edge_props.get(edge, {})
+        return (
+            caller_path,
+            target_path,
+            _opt_str(props.get(cs.KEY_ALIAS)),
+            _opt_str(props.get(cs.KEY_IMPORTED_NAME)),
+            _opt_str(props.get(cs.KEY_IMPORT_SCOPE)),
+        )
+
+    def _python_module_importer_rows(
+        self, paths: set[str], project_name: str, prefix: str
+    ) -> list[ResultRow]:
+        """CYPHER_PYTHON_MODULE_IMPORTERS: Module-IMPORTS->Module rows into `paths`."""
+        rows: set[tuple[str, str, str | None, str | None, str | None]] = set()
+        for edge in self._edges_into(paths):
+            if (
+                entry := self._module_import_edge_tuple(edge, project_name, prefix)
+            ) is not None:
+                rows.add(entry)
+        return [
+            {
+                cs.KEY_CALLER_PATH: caller_path,
+                cs.KEY_TARGET_PATH: target_path,
+                cs.KEY_ALIAS: alias,
+                cs.KEY_IMPORTED_NAME: imported_name,
+                cs.KEY_IMPORT_SCOPE: scope,
+            }
+            for caller_path, target_path, alias, imported_name, scope in sorted(
+                rows,
+                key=lambda r: (r[0], r[1], r[2] or "", r[3] or "", r[4] or ""),
+            )
+        ]
 
     def _flow_caller_target_rows(
         self, holders: set[str], prefix: str

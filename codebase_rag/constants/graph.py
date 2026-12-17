@@ -1479,6 +1479,22 @@ CYPHER_AFFECTED_CALLER_PATHS = (
     "AND target.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT caller.path AS caller_path"
 )
+# Module-level IMPORTS edges into $paths with alias, imported name and scope,
+# for walking chained Python re-exports (`net/deep/__init__.py` ->
+# `net/__init__.py` -> `use.py`) during incremental sync and scoped re-ingest.
+CYPHER_PYTHON_MODULE_IMPORTERS = (
+    "MATCH (importer:Module)-[r:IMPORTS]->(target:Module) "
+    "WHERE target.path IN $paths AND importer.path IS NOT NULL "
+    "AND (importer.qualified_name = $project_name "
+    "OR importer.qualified_name STARTS WITH $project_prefix) "
+    "AND (target.qualified_name = $project_name "
+    "OR target.qualified_name STARTS WITH $project_prefix) "
+    "RETURN DISTINCT importer.path AS caller_path, "
+    "target.path AS target_path, "
+    "r.alias AS alias, "
+    "r.imported_name AS imported_name, "
+    "r.import_scope AS import_scope"
+)
 # The same edges with what each one ends at, for the callable-flow closure
 # (issue #3781): a holder's flow edges are written from the bindings of the
 # calls INTO its flow functions, so only the callers holding an edge into one

@@ -7046,25 +7046,21 @@ class CallResolver:
             target, method_name, language
         ):
             return result
-        if (
-            language == cs.SupportedLanguage.PYTHON
-            and (
-                followed := follow_reexports(
-                    method_qn,
-                    self.import_processor.import_mapping,
-                    self.function_registry,
-                    python_stars=self.import_processor.python_star_rules,
+        if language == cs.SupportedLanguage.PYTHON:
+            followed = follow_reexports(
+                method_qn,
+                self.import_processor.python_runtime_exports,
+                self.function_registry,
+                python_stars=self.import_processor.python_runtime_star_rules,
+            )
+            if followed != method_qn and followed in self.function_registry:
+                logger.debug(
+                    "Import-resolved static call: {call_name} -> {method_qn}",
+                    call_name=call_name,
+                    method_qn=followed,
                 )
-            )
-            != method_qn
-            and followed in self.function_registry
-        ):
-            logger.debug(
-                "Import-resolved static call: {call_name} -> {method_qn}",
-                call_name=call_name,
-                method_qn=followed,
-            )
-            return self.function_registry[followed], followed
+                return self.function_registry[followed], followed
+            return None
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(

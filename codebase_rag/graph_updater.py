@@ -1284,6 +1284,85 @@ def _is_c_family(module_qn: str, module_paths: Mapping[str, Path]) -> bool:
     )
 
 
+def _is_python_source_key(key: str) -> bool:
+    return get_language_for_extension(Path(key).suffix) == cs.SupportedLanguage.PYTHON
+
+
+def _reexport_edge_propagates(
+    target_dirty: set[str] | None,
+    alias: str | None,
+    imported_name: str | None,
+) -> tuple[bool, set[str] | None]:
+    """Return `(matched, exported_names)` for one Python module IMPORTS edge."""
+    if (
+        target_dirty is not None
+        and imported_name is not None
+        and imported_name != cs.IMPORTED_NAME_WILDCARD
+        and imported_name not in target_dirty
+    ):
+        return False, None
+    if imported_name == cs.IMPORTED_NAME_WILDCARD:
+        return True, None if target_dirty is None else set(target_dirty)
+    exported = alias or imported_name
+    return True, ({exported} if exported else None)
+
+
+def _merge_dirty_exports(
+    dirty: dict[str, set[str] | None],
+    path: str,
+    added: set[str] | None,
+) -> bool:
+    """Merge `added` dirty exported names into `dirty[path]`; True iff it grew."""
+    if path not in dirty:
+        dirty[path] = None if added is None else set(added)
+        return True
+    existing = dirty[path]
+    if existing is None:
+        return False
+    if added is None:
+        dirty[path] = None
+        return True
+    if new_names := added - existing:
+        existing.update(new_names)
+        return True
+    return False
+
+
+def _step_python_reexport_row(
+    row: ResultRow,
+    dirty: dict[str, set[str] | None],
+    dependents: set[str],
+    next_frontier: set[str],
+) -> None:
+    caller_path = row.get(cs.KEY_CALLER_PATH)
+    target_path = row.get(cs.KEY_TARGET_PATH)
+    if (
+        not isinstance(caller_path, str)
+        or not isinstance(target_path, str)
+        or not _is_python_source_key(caller_path)
+        or target_path not in dirty
+    ):
+        return
+    raw_alias = row.get(cs.KEY_ALIAS)
+    raw_imported = row.get(cs.KEY_IMPORTED_NAME)
+    alias = raw_alias if isinstance(raw_alias, str) and raw_alias else None
+    imported_name = (
+        raw_imported if isinstance(raw_imported, str) and raw_imported else None
+    )
+    matched, forwarded = _reexport_edge_propagates(
+        dirty[target_path], alias, imported_name
+    )
+    if not matched:
+        return
+    dependents.add(caller_path)
+    # Only runtime module-level imports populate `caller_path`'s module
+    # namespace and can re-export the binding to further consumers.
+    if row.get(cs.KEY_IMPORT_SCOPE) is None and _merge_dirty_exports(
+        dirty, caller_path, forwarded
+    ):
+        next_frontier.add(caller_path)
+
+
 def _captured_includers(rows: Iterable[ResultRow]) -> dict[str, set[str]]:
     """{module: the modules whose captured IMPORTS edge ends in it}."""
     includers: dict[str, set[str]] = {}
@@ -3737,6 +3816,7 @@ class GraphUpdater:
         # (`use crate::api::inner::Widget`) leads on from there.
         targets = [
             *import_processor.import_mapping.get(scope, {}).values(),
+            *import_processor.python_runtime_exports.get(scope, {}).values(),
             *displaced.get(scope, ()),
             *import_processor.rust_mod_scope_targets(scope),
             # A Lean import passes the module's own imports on, and its
@@ -6670,7 +6750,7 @@ class GraphUpdater:
         """
         targets = sorted({*target_keys, *waiters})
         if not stable:
-            return self._affected_caller_keys(targets)
+            return sorted(self._affected_with_reexports(targets))
         required, settled = self._settle_stable(targets, stable, waiters)
         candidates = set(self._affected_caller_keys(sorted(settled))) - required
         reparsed = self._callers_holding_unrestorable_edges(settled, candidates)
@@ -6680,6 +6760,46 @@ class GraphUpdater:
                 count=kept,
             )
         return sorted(required | reparsed)
+
+    def _affected_with_reexports(self, target_keys: list[str]) -> set[str]:
+        return set(self._affected_caller_keys(target_keys)) | (
+            self._python_reexport_dependents(target_keys)
+        )
+
+    def _python_reexport_dependents(self, seed_keys: Collection[str]) -> set[str]:
+        """Python files depending on `seed_keys` through chained module re-exports.
+
+        When an intermediate Python module changes which symbol it re-exports
+        (`net/deep/__init__.py` -> `net/__init__.py` -> `use.py`), `use.py` has
+        no direct edge to the edited file. Walk runtime module-level `IMPORTS`
+        edges, tracking which exported names can move so consumers importing
+        unrelated names from an intermediate module are not re-parsed.
+        """
+        py_seeds = {key for key in seed_keys if _is_python_source_key(key)}
+        if not py_seeds or not isinstance(self.ingestor, QueryProtocol):
+            return set()
+        dirty: dict[str, set[str] | None] = dict.fromkeys(py_seeds)
+        frontier = set(py_seeds)
+        dependents: set[str] = set()
+        prefix = self.project_name + cs.SEPARATOR_DOT
+        while frontier:
+            try:
+                rows = self.ingestor.fetch_all(
+                    cs.CYPHER_PYTHON_MODULE_IMPORTERS,
+                    {
+                        cs.CYPHER_PARAM_PATHS: sorted(frontier),
+                        cs.KEY_PROJECT_NAME: self.project_name,
+                        cs.KEY_PROJECT_PREFIX: prefix,
+                    },
+                )
+            except Exception:
+                logger.warning(ls.PRUNE_QUERY_FAILED, label="python re-export callers")
+                break
+            next_frontier: set[str] = set()
+            for row in rows:
+                _step_python_reexport_row(row, dirty, dependents, next_frontier)
+            frontier = next_frontier
+        return dependents - set(seed_keys)
 
     def _settle_stable(
         self,
@@ -6702,7 +6822,7 @@ class GraphUpdater:
         required = set(waiters)
         frontier = [key for key in target_keys if key not in settled]
         while frontier or required & settled.keys():
-            required.update(self._affected_caller_keys(frontier))
+            required.update(self._affected_with_reexports(frontier))
             frontier = sorted(required & settled.keys())
             for key in frontier:
                 del settled[key]
