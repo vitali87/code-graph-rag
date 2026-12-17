@@ -357,15 +357,18 @@ def _settle_flow_step(
     flow: FlowNames,
 ) -> bool:
     grown = False
+    # Every name that holds a slot or produces one, kept as each grows: built
+    # once per step, not once per function, which made a step quadratic in
+    # the functions a large sync re-parses.
+    names = {*positions, *producers}
     for fn in functions:
-        if (reached := _reached(fn, flow)) and _record_flow_slots(
-            positions, keywords, fn, reached
-        ):
-            grown = True
-        if fn.name not in producers and _produces_flow_name(
-            fn, {*positions, *producers}
-        ):
+        if reached := _reached(fn, flow):
+            if _record_flow_slots(positions, keywords, fn, reached):
+                grown = True
+            names.add(fn.name)
+        if fn.name not in producers and _produces_flow_name(fn, names):
             producers.add(fn.name)
+            names.add(fn.name)
             grown = True
     return grown
 
