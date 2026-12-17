@@ -68,6 +68,14 @@ update. A file that keeps changing is still applied after `--max-wait` seconds
 cgr watch --repo-path /path/to/your/repo --debounce 2 --max-wait 10
 ```
 
+With Go on the Rust engine, a Go file can change again between the moment the
+update reads it and the moment the engine reads it. The update then leaves that
+file's package, and the packages that import it, as the graph held them, and
+the watcher tries the file again: first after the debounce (at least a
+second), then after twice as long each time, up to `--max-wait`, five times
+in all. After that the next sync re-reads it. A save in the meantime replaces
+the retry.
+
 ## Multi-Terminal Workflow
 
 `cgr watch` resolves the repository and names the project exactly as

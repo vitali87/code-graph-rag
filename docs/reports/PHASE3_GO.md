@@ -426,8 +426,10 @@ the next run with every file the run re-parsed. Into a graph that holds them,
 a re-parsed file that read cannot read, or reads other bytes of than the
 run's change scan hashed, has its whole package (the re-parsed Go files of
 its folder, whose methods and fold span its files) left alone before
-anything is captured or deleted, as the hash pass leaves a file it cannot
-read: each keeps its subtree, the edges into it and the runtime observations
+anything is captured or deleted, and so has each package of a re-parsed Go
+file that imports one left alone, whose edges into it an index without it
+could not write again (#3988 review), as the hash pass leaves a file it
+cannot read: each keeps its subtree, the edges into it and the runtime observations
 on it, through the run's orphan prune too, none is folded, and the next run
 reads them again with every file the run re-parsed. The route scan, which
 reads Go's files from disk after stage 7, takes only the bytes the index
