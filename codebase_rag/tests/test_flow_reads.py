@@ -172,3 +172,22 @@ def test_a_failed_read_keeps_nothing_and_the_next_lookup_reads_again(
         reads.definitions(["describe"])
 
     assert reads.definitions(["describe"]) == [("registry.py", "describe")]
+
+
+def test_data_flow_peers_include_both_directions_but_only_connected_files() -> None:
+    asked: list[str] = []
+
+    def fetch(query: str, params: PropertyDict) -> list[ResultRow]:
+        asked.append(query)
+        return [
+            {cs.KEY_PATH: a, cs.KEY_TARGET_PATH: b}
+            for a, b in [("a", "b"), ("b", "c"), ("c", "a"), ("d", "c"), ("e", "f")]
+        ]
+
+    reads = FlowReads(fetch, f"{_PROJECT}.")
+    assert reads.flow_peers([]) == set()
+    assert asked == []
+    assert reads.flow_peers(["a"]) == {"b", "c", "d"}
+    assert reads.flow_peers(["d", "c"]) == {"a", "b"}
+    assert reads.flow_peers(["e"]) == {"f"}
+    assert asked == [cs.CYPHER_FLOW_FILE_PAIRS]

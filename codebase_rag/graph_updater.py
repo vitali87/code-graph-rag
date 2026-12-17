@@ -10957,6 +10957,21 @@ class GraphUpdater:
         holds no edge into the call site, so the receivers its calls hand a
         name to, now or before, join too (`FlowCallees`).
         """
+        # Return flows point from callee to caller, so restoring incoming
+        # calls alone cannot rebuild them. Walk both ends before any delete
+        # and let the flow pass decide whether each edge still holds (#3828).
+        flows = (
+            self._held_flow_reads(self.ingestor)
+            if self.capture.rel_enabled(cs.RelationshipType.FLOWS_TO)
+            and isinstance(self.ingestor, QueryProtocol)
+            else None
+        )
+        if flows is not None:
+            keys = {key for _path, key, _data in reparsed}
+            if moves is not None:
+                keys.update(moves.gone)
+            if peers := flows.flow_peers(keys):
+                reparsed = [*reparsed, *queue_callers(sorted(peers))]
         known = {} if flow_functions is None else flow_functions
         self._scan_flow_files(reparsed, known)
         files = {
@@ -10987,9 +11002,10 @@ class GraphUpdater:
             if not joined and not reached:
                 return
             callers = self._flow_caller_keys(joined) if joined else []
-            self._queue_and_scan_flow(
-                sorted({*callers, *reached}), queue_callers, files, known
-            )
+            needed = {*callers, *reached}
+            if flows is not None:
+                needed.update(flows.flow_peers(needed))
+            self._queue_and_scan_flow(sorted(needed), queue_callers, files, known)
 
     def _scan_flow_file(
         self,
