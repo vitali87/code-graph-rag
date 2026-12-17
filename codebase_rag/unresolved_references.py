@@ -822,22 +822,54 @@ _PY_TYPING_MODULES = frozenset({"typing", "typing_extensions"})
 
 
 class _TypeCheckingFlag(NamedTuple):
-    """How a module binds the names a `TYPE_CHECKING` guard reads (issue #3675)."""
+    """How a module binds the names a `TYPE_CHECKING` guard reads.
 
-    bare_is_typing: bool
+    `rebound_at`: the earliest (line, column) from which a bare
+    `TYPE_CHECKING` may be the module's own value rather than typing's
+    constant or `False`, or None if it never is (no binding is taken at its
+    word). A guard before that point reads typing's false flag at import
+    time. `typing_modules`: the names `typing` is imported under, so
+    `t.TYPE_CHECKING` counts and another module's `settings.TYPE_CHECKING`
+    does not. Mirrors `import_processor._is_type_checking_test`.
+    """
+
+    rebound_at: tuple[int, int] | None
     typing_modules: frozenset[str]
 
+    def bare_is_typing(self, guard: ast.stmt) -> bool:
+        """Whether a bare `TYPE_CHECKING` read by `guard` is false at import time."""
+        return self.rebound_at is None or self.rebound_at > (
+            guard.lineno,
+            guard.col_offset,
+        )
 
-def _module_scope_nodes(tree: ast.Module) -> Iterator[ast.AST]:
-    """Yield nodes binding names in module scope (skipping def/class/lambda bodies)."""
-    pending: list[ast.AST] = list(tree.body)
+
+def _module_scope_nodes(
+    tree: ast.Module,
+) -> Iterator[tuple[ast.AST, tuple[int, int]]]:
+    """The nodes that bind names in the module's own namespace, each with
+    the position from which its binding can be seen.
+
+    Descends into `if`, `try`, `with` and loops, not into `def`, `class` or
+    `lambda` bodies: a `TYPE_CHECKING = True` there binds a local name and
+    leaves the module's guard false at import time. A binding inside a
+    module-level loop can be seen from the start of that loop: the next pass
+    runs the guards above it again.
+    """
+    pending: list[tuple[ast.AST, tuple[int, int] | None]] = [
+        (node, None) for node in tree.body
+    ]
     while pending:
-        node = pending.pop()
-        yield node
-        if not isinstance(
+        node, loop_at = pending.pop()
+        here = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+        yield node, loop_at or here
+        if isinstance(
             node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
         ):
-            pending.extend(ast.iter_child_nodes(node))
+            continue
+        if loop_at is None and isinstance(node, ast.For | ast.AsyncFor | ast.While):
+            loop_at = here
+        pending.extend((child, loop_at) for child in ast.iter_child_nodes(node))
 
 
 def _is_false_literal(value: ast.expr | None) -> bool:
@@ -873,7 +905,7 @@ def _node_shadows_type_checking(node: ast.AST) -> bool:
                 isinstance(t, ast.Name) and t.id == cs.PY_TYPE_CHECKING for t in targets
             ) and not _is_false_literal(value)
         case ast.AnnAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING), value=value):
-            return not _is_false_literal(value)
+            return value is not None and not _is_false_literal(value)
         case (
             ast.AugAssign(target=ast.Name(id=cs.PY_TYPE_CHECKING))
             | ast.NamedExpr(target=ast.Name(id=cs.PY_TYPE_CHECKING))
@@ -884,20 +916,22 @@ def _node_shadows_type_checking(node: ast.AST) -> bool:
 
 def _type_checking_flag(tree: ast.Module) -> _TypeCheckingFlag:
     """Resolve what a module's `TYPE_CHECKING` guards read (issue #3675)."""
-    bare_is_typing = True
+    rebound: list[tuple[int, int]] = []
     typing_modules = set(_PY_TYPING_MODULES)
-    for node in _module_scope_nodes(tree):
+    for node, at in _module_scope_nodes(tree):
         if isinstance(node, ast.Import):
             aliases, shadows_bare = _typing_aliases_from_import(node.names)
             typing_modules.update(aliases)
             if shadows_bare:
-                bare_is_typing = False
+                rebound.append(at)
         elif _node_shadows_type_checking(node):
-            bare_is_typing = False
-    return _TypeCheckingFlag(bare_is_typing, frozenset(typing_modules))
+            rebound.append(at)
+    return _TypeCheckingFlag(min(rebound, default=None), frozenset(typing_modules))
 
 
-def _py_is_type_checking(test: ast.expr, flag: _TypeCheckingFlag | None = None) -> bool:
+def _py_is_type_checking(
+    test: ast.expr, flag: _TypeCheckingFlag | None, guard: ast.If
+) -> bool:
     if flag is None:
         match test:
             case (
@@ -908,7 +942,7 @@ def _py_is_type_checking(test: ast.expr, flag: _TypeCheckingFlag | None = None) 
         return False
     match test:
         case ast.Name(id=cs.PY_TYPE_CHECKING):
-            return flag.bare_is_typing
+            return flag.bare_is_typing(guard)
         case ast.Attribute(value=ast.Name(id=head), attr=cs.PY_TYPE_CHECKING):
             return head in flag.typing_modules
     return False
@@ -921,11 +955,11 @@ def _py_type_checking_branches(
     """Return `(typing_only_branch, runtime_branch)` of a `TYPE_CHECKING` guard, or None."""
     if not isinstance(node, ast.If):
         return None
-    if _py_is_type_checking(node.test, flag):
+    if _py_is_type_checking(node.test, flag, node):
         return node.body, node.orelse
     match node.test:
         case ast.UnaryOp(op=ast.Not(), operand=operand) if _py_is_type_checking(
-            operand, flag
+            operand, flag, node
         ):
             return node.orelse, node.body
     return None

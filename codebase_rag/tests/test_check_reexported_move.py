@@ -239,6 +239,31 @@ def test_python_type_checking_guards_on_reexports_and_definitions(
             f"if TYPE_CHECKING:\n    {REEXPORT}",
             True,
         ),
+        # A binding counts from where it runs (CodeRabbit, PR #4019): not for a
+        # guard above it, except in the same loop; an annotation binds nothing.
+        (
+            "true_after_guard",
+            "from typing import TYPE_CHECKING\n\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}\nTYPE_CHECKING = True\n",
+            True,
+        ),
+        (
+            "true_later_in_loop",
+            "from typing import TYPE_CHECKING\n\nfor _ in range(2):\n"
+            f"    if TYPE_CHECKING:\n        {REEXPORT}\n    TYPE_CHECKING = True\n",
+            False,
+        ),
+        (
+            "annotation_only",
+            "from typing import TYPE_CHECKING\n\nTYPE_CHECKING: bool\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "annotated_true",
+            f"TYPE_CHECKING: bool = True\nif TYPE_CHECKING:\n    {REEXPORT}",
+            False,
+        ),
     ]
     for tag, util_src, should_dangle in guard_cases:
         r = tmp_path / tag
