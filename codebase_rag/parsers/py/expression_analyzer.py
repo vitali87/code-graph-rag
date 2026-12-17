@@ -59,6 +59,10 @@ if TYPE_CHECKING:
             self, caller_node: Node, module_qn: str, class_context: str | None = None
         ) -> dict[str, str]: ...
 
+        def _parameter_call_type(
+            self, call: Node, callee: str, module_qn: str
+        ) -> str | None: ...
+
         def _find_method_ast_node(self, method_qn: str) -> Node | None: ...
 
         def _find_function_ast_node(self, fn_qn: str) -> Node | None: ...
@@ -224,6 +228,10 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 and func_node.text is not None
                 and (callee := safe_decode_text(func_node))
             ):
+                if callee in local_var_types and (
+                    result := self._parameter_call_type(node, callee, module_qn)
+                ):
+                    return result
                 # `r = make_widget()`: type the local from the free-function
                 # factory's return so the later `r.run()` does not fall back to
                 # the bare-name trie.

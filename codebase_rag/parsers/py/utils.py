@@ -420,6 +420,28 @@ def class_object_target(annotation: str, imports: Mapping[str, str]) -> str | No
     )
 
 
+def factory_result(annotation: str, imports: Mapping[str, str]) -> str | None:
+    """The named result of a class or callable factory, without guessing unions."""
+    if target := class_object_target(annotation, imports):
+        return target
+    wrapper, _, args = annotation.partition(cs.PY_ANNOTATION_ARGS_OPEN)
+    head, dot, tail = wrapper.strip().partition(SEPARATOR_DOT)
+    if (
+        not args.endswith(cs.PY_ANNOTATION_ARGS_CLOSE)
+        or imports.get(head, head) + dot + tail not in cs.PY_CALLABLE_QNS
+    ):
+        return None
+    parts = split_top_level(args[:-1])
+    if len(parts) != 2:
+        return None
+    result = parts[1].strip(cs.PY_ANNOTATION_QUOTES)
+    return (
+        result
+        if all(part.isidentifier() for part in result.split(SEPARATOR_DOT))
+        else None
+    )
+
+
 def reduce_optional_annotation(text: str) -> str:
     """`T` for an annotation that says "a T or None": `Optional[T]`,
     `typing.Optional[T]`, `Union[T, None]`, `T | None`, any of them quoted as

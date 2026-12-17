@@ -61,16 +61,50 @@ class PythonDefinitionIndex:
     later one. Parts a tree is never asked about are never computed.
     """
 
-    __slots__ = ("_classes", "_functions", "_methods", "_root", "_top_level")
+    __slots__ = (
+        "_aliases",
+        "_classes",
+        "_functions",
+        "_methods",
+        "_root",
+        "_top_level",
+    )
 
     def __init__(self, root: Node) -> None:
         self._root = root
+        self._aliases: dict[str, str | None] | None = None
         self._classes: dict[str, list[Node]] | None = None
         self._functions: dict[str, list[Node]] | None = None
         self._top_level: dict[str, Node | None] = {}
         # Per class name: each method name's first definition across every
         # class of that name, in source order.
         self._methods: dict[str, dict[str, Node]] = {}
+
+    def annotation_alias(self, name: str) -> str | None:
+        """A single module-level assignment such as `Build = Callable[..., T]`."""
+        if self._aliases is None:
+            self._aliases = {}
+            for statement in self._root.named_children:
+                if statement.type != cs.TS_PY_EXPRESSION_STATEMENT:
+                    continue
+                assignment = statement.named_child(0)
+                if assignment is None or assignment.type != cs.TS_PY_ASSIGNMENT:
+                    continue
+                left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+                if left is None or left.type != cs.TS_PY_IDENTIFIER:
+                    continue
+                target = safe_decode_text(left)
+                if not target:
+                    continue
+                right = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+                self._aliases[target] = (
+                    safe_decode_text(right)
+                    if target not in self._aliases
+                    and right is not None
+                    and right.type == cs.TS_PY_SUBSCRIPT
+                    else None
+                )
+        return self._aliases.get(name)
 
     def _classes_named(self, name: str, class_query: Query) -> list[Node]:
         if self._classes is None:
