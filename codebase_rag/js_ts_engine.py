@@ -89,6 +89,17 @@ def js_ts_read(
     return [None if file is None else _definition_file(file) for file in read]
 
 
+def fold_available() -> bool:
+    """Whether the extension holds the fold (`js_ts_index`) and the frame's
+    naming it names a run's modules by."""
+    made = engine_frame.engine()
+    return (
+        made is not None
+        and engine_frame.naming_rules() is not None
+        and hasattr(made, cs.EG_RUST_JS_TS_INDEX)
+    )
+
+
 def js_ts_index(
     repo_path: Path,
     project_name: str,

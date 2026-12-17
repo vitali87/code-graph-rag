@@ -1696,6 +1696,17 @@ GO_ENGINE_ROWS_SOURCE_CHANGED = (
     "(changed or unreadable in between): every Go file keeps pass 2's "
     "definition rows, and the next update reads them again"
 )
+# The JS/TS preview's fold only compares beside pass 2 (js_ts_engine.py), so
+# an extension without it, or a fold that raises, leaves the update Python's.
+JS_TS_PREVIEW_FOLD_MISSING = (
+    "A preview puts JavaScript, TypeScript and TSX on the Rust engine, but this "
+    "cgr-graph-rs holds no JS/TS fold: the update goes on without the engine's "
+    "comparison. Rebuild the extension from this checkout."
+)
+JS_TS_PREVIEW_FOLD_FAILED = (
+    "The Rust engine's JS/TS fold failed ({error}): the update goes on without "
+    "the engine's comparison"
+)
 INDEX_ENGINE_NOT_ON_RUST = (
     "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
     "index it on; {language} indexes on Python"

@@ -2257,6 +2257,9 @@ class GraphUpdater:
         self.js_ts_engine_files: list[JsTsDefinitionFile | None] | None = None
         self.js_ts_engine_index: JsTsIndexParts | None = None
         self._js_ts_engine_walk: list[tuple[Path, str]] | None = None
+        # Whether this run or re-ingest folds its JS/TS files on the engine,
+        # decided before its first write (`_js_ts_preview_ready`).
+        self._js_ts_preview = False
         # The files a stage after the re-parse could not read again, this run
         # or re-ingest (`_mark_unreadable_for_retry`), which a re-ingest
         # marks in the hash cache it publishes.
@@ -3356,12 +3359,26 @@ class GraphUpdater:
         target alone."""
         return cs.JS_TS_LANGUAGES <= self.rust_languages and self._single_file is None
 
+    def _js_ts_preview_ready(self) -> bool:
+        """Whether this run or re-ingest folds its JS/TS files on the engine
+        (`_js_ts_on_the_engine`) with an extension that holds the fold. Asked
+        before the first write: the fold only compares, so without it the
+        preview is dropped with a warning and the update goes on as Python's
+        alone, where meeting its absence at stage 6 stopped the update with
+        the graph half rewritten (#3992 review)."""
+        if not self._js_ts_on_the_engine():
+            return False
+        if js_ts_engine.fold_available():
+            return True
+        logger.warning(ls.JS_TS_PREVIEW_FOLD_MISSING)
+        return False
+
     def _reingest_walk(self) -> list[tuple[Path, str]] | None:
         """The repository's walk for a re-ingest that reads every walked file
         at stage 6, as a run does: one whose Go index is the engine's, or
         whose JS/TS files the preview folds, each whatever the other's
         engine (#3992 review). None for any other."""
-        if self._go_on_the_engine() or self._js_ts_on_the_engine():
+        if self._go_on_the_engine() or self._js_ts_preview:
             return self._walked_files()
         return None
 
@@ -3379,22 +3396,29 @@ class GraphUpdater:
             return
         modules = self.factory.definition_processor.module_qn_to_file_path
         walk_indices = {path: index for index, (path, _key) in enumerate(files)}
-        parts = js_ts_engine.js_ts_index(
-            self.repo_path,
-            self.project_name,
-            self._engine_claims(files),
-            self.exclude_paths,
-            self.unignore_paths,
-            js_ts_engine.held_names(self.function_registry, modules),
-            self.factory.import_processor,
-            partial(
-                js_ts_engine.other_bases,
-                self.function_registry,
-                self.simple_name_lookup,
-                modules,
-                walk_indices,
-            ),
-        )
+        try:
+            parts = js_ts_engine.js_ts_index(
+                self.repo_path,
+                self.project_name,
+                self._engine_claims(files),
+                self.exclude_paths,
+                self.unignore_paths,
+                js_ts_engine.held_names(self.function_registry, modules),
+                self.factory.import_processor,
+                partial(
+                    js_ts_engine.other_bases,
+                    self.function_registry,
+                    self.simple_name_lookup,
+                    modules,
+                    walk_indices,
+                ),
+            )
+        except (RuntimeError, ValueError) as error:
+            # What the wrapper and the extension raise (`js_ts_index`). The
+            # fold only compares, so it is dropped and the update, its
+            # deletes already made on a re-ingest, goes on as Python's.
+            logger.warning(ls.JS_TS_PREVIEW_FOLD_FAILED, error=error)
+            return
         self.js_ts_engine_index = parts
         self.js_ts_engine_files = [folded.file for folded in parts.files]
 
@@ -4163,6 +4187,7 @@ class GraphUpdater:
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._string_calls_declared = None
+        self._js_ts_preview = self._js_ts_preview_ready()
         if self.handoff_dir is not None:
             clear_handoffs(self.handoff_dir)
         self._clear_python_inference_caches()
@@ -9948,9 +9973,7 @@ class GraphUpdater:
         # A file whose tier raised never wrote its row; no later call may.
         structure.file_rows.clear()
         self._go_engine_files = eligible_files if self._go_on_the_engine() else None
-        self._js_ts_engine_walk = (
-            eligible_files if self._js_ts_on_the_engine() else None
-        )
+        self._js_ts_engine_walk = eligible_files if self._js_ts_preview else None
         # A run a file failed in is re-raised below, its map never used.
         self._compare_module_plan(
             eligible_files,
@@ -13142,6 +13165,7 @@ class GraphUpdater:
         self._go_types_degraded = ()
         self._go_index_unreadable = frozenset()
         self._string_calls_declared = None
+        self._js_ts_preview = self._js_ts_preview_ready()
         present, gone, skipped = self._reingest_split(paths, deleted)
         if skipped:
             logger.warning(ls.REINGEST_SKIPPED_IGNORED, paths=sorted(skipped))
@@ -13254,7 +13278,7 @@ class GraphUpdater:
         # of every walked Go file at stage 6, its link, and its calls of the
         # re-parsed ones (go_engine.py).
         self._go_engine_files = go_walked
-        self._js_ts_engine_walk = walked if self._js_ts_on_the_engine() else None
+        self._js_ts_engine_walk = walked if self._js_ts_preview else None
 
         # Past the caller's refusal point, so this may finally WRITE. Re-deriving
         # the structure updates `structural_elements` and emits the container
