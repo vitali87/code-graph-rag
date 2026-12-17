@@ -78,6 +78,15 @@ class FunctionMatch(TypedDict):
     line_number: int
 
 
+class GoTypesOwedRecord(TypedDict):
+    """The Go modules owed a type check, as the state file holds them
+    (go_types_owed.py); its keys are `cs.GoTypesOwedKey`."""
+
+    version: int
+    retry: list[str]
+    unchecked: list[str]
+
+
 class MgclientProbeRequest(TypedDict):
     """One Memgraph probe, as the parent hands it to the probe's own process."""
 

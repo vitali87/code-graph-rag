@@ -6,7 +6,9 @@
 # sites whose callee resolves OUTSIDE the module (stdlib, deps) so the fallback
 # must not fabricate a first-party edge there. Every join key that misses falls
 # back to the heuristics, and no go toolchain, no go.mod, or a build failure all
-# leave the facts empty, so indexing stays pure tree-sitter.
+# leave the facts empty, so indexing stays pure tree-sitter. A build, or a wait
+# for its lock, that ran out of time records every module degraded besides,
+# for the next run to read again (`_without_helper`).
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +39,12 @@ from ...utils.path_utils import (
     is_special_file_entry,
     is_symlink_entry,
 )
-from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
+from ..build_lock import (
+    CachedArtifact,
+    artifact_fresh,
+    build_cached_artifact,
+    newest_source_mtime,
+)
 from ..frontend_mode import resolve_frontend_mode
 from ..go.module_paths import discover_go_module_paths
 from .go_env import go_setting, go_settings
@@ -86,13 +93,15 @@ class GoSemanticFacts(NamedTuple):
     # (issue #2483), since there is no syntactic base list to read.
     implements: list[GoImplements]
     # Module anchors whose tool run FAILED (timeout, crash, unparseable
-    # output). A failed anchor drops only its own module to the heuristics,
-    # which is deliberate -- one wedged build must not blind a ten-module repo
-    # -- but the degradation has to be recorded or it is invisible: a module
-    # the tool never analysed is otherwise indistinguishable from one it
-    # analysed and found nothing in, and the graph ends up compiler-accurate
-    # for some modules and heuristic for others with nothing saying which
-    # (issue #1462). Empty on a fully successful run, so a reader can trust it.
+    # output), or every anchor, when the tool's build or the wait for its
+    # lock ran out of time (`_without_helper`). A failed anchor drops only
+    # its own module to the heuristics, which is deliberate -- one wedged
+    # build must not blind a ten-module repo -- but the degradation has to
+    # be recorded or it is invisible: a module the tool never analysed is
+    # otherwise indistinguishable from one it analysed and found nothing in,
+    # and the graph ends up compiler-accurate for some modules and heuristic
+    # for others with nothing saying which (issue #1462). Empty on a fully
+    # successful run, so a reader can trust it.
     #
     # A TUPLE, not a list, and that is why it can carry a default at all: a
     # NamedTuple default is one shared object, so a mutable `[]` would alias
@@ -453,13 +462,14 @@ def _skip_for_recent_failure(marker: Path, inputs: _BuildInputs) -> bool:
 
 def _compile_and_remember(
     go: str, src: Path, out: Path, marker: Path, inputs: _BuildInputs
-) -> bool:
+) -> bool | None:
     # Runs under the build lock. A worker that passed `_build_tool`'s marker
     # check while another worker's build held the lock checks again here:
     # that build may just have failed and dated the marker, and building
     # anyway would cost every queued sync one more failing build (PR #2417
     # review). A build that succeeded meanwhile never gets here, because
     # build_cached_artifact rechecks the binary's freshness under the lock.
+    # None, as `_compile_tool` answers it, is a build that timed out.
     if _skip_for_recent_failure(marker, inputs):
         return False
     built = _compile_tool(go, src, out)
@@ -470,11 +480,14 @@ def _compile_and_remember(
             _remember_failure(marker, inputs)
     except OSError:
         pass
-    return bool(built)
+    return built
 
 
-def _build_tool(go: str) -> Path | None:
-    """The helper binary, or None after logging exactly one warning.
+def _build_tool(go: str) -> CachedArtifact:
+    """The helper binary, or none after logging exactly one warning, and
+    whether there is none only because time ran out, the build's or the
+    wait for its lock's (`run_go_frontend` records every module degraded
+    then).
 
     The version floor is checked before a build so an old Go is named plainly
     instead of surfacing as `go build`'s stderr, and a failed build is not
@@ -490,7 +503,7 @@ def _build_tool(go: str) -> Path | None:
                 required=_dotted(required), found=(version or "").removeprefix(_GO)
             )
         )
-        return None
+        return CachedArtifact(None)
     try:
         return _cached_tool(
             go,
@@ -506,23 +519,23 @@ def _build_tool(go: str) -> Path | None:
         # marker, and a `go` that cannot start says nothing about whether
         # the helper builds, and costs nothing to try again.
         logger.warning(ls.GO_FRONTEND_BUILD_FAILED.format(stderr=error))
-        return None
+        return CachedArtifact(None)
 
 
-def _cached_tool(go: str, inputs: _BuildInputs) -> Path | None:
+def _cached_tool(go: str, inputs: _BuildInputs) -> CachedArtifact:
     """The helper from the cache, built there first when it is stale, or
-    None after one warning."""
+    none after one warning."""
     cache = _cache_dir()
     src = cache / _BUILD_SRC
     out = cache / "out"
     binary = out / _BINARY_NAME
     if artifact_fresh(binary, _newest_source_mtime):
-        return binary
+        return CachedArtifact(binary)
     marker = cache / _BUILD_FAILED_MARKER
     # The fast path: a remembered failure skips the lock, and any wait on it,
     # entirely. `_compile_and_remember` checks again once the lock is held.
     if _skip_for_recent_failure(marker, inputs):
-        return None
+        return CachedArtifact(None)
     return build_cached_artifact(
         cache,
         binary,
@@ -653,6 +666,47 @@ def _module_anchors(repo_path: Path) -> list[Path]:
     # silently miss every nested module's local calls (issue #1227).
     anchors = {anchor for _, _, anchor in discover_go_module_paths(repo_path)}
     return sorted(anchors)
+
+
+def go_module_roots(repo_path: Path) -> frozenset[str]:
+    """The module roots a run of the type checker covers, either driver's,
+    as its facts name them (`.` for the repository's own): each is analysed
+    or degraded by a run that builds the helper, so a root missing here is
+    one no run will check again."""
+    return frozenset(
+        _recorded_anchor(repo_path, anchor)[1] for anchor in _module_anchors(repo_path)
+    )
+
+
+def _recorded_anchor(repo_path: Path, anchor: Path) -> tuple[str, str]:
+    """`anchor`'s path from the repository's root, empty for the root's own
+    module, and the name the facts record it by, `.` for the root's."""
+    prefix = "" if anchor == repo_path else anchor.relative_to(repo_path).as_posix()
+    return prefix, prefix or cs.PATH_CURRENT_DIR
+
+
+def _without_helper(
+    repo_path: Path, anchors: list[Path], helper: CachedArtifact
+) -> GoSemanticFacts:
+    """The facts of a run with no helper: none, every module of it recorded
+    as degraded when only time ran out.
+
+    A build or a wait for its lock that ran out of time, five minutes each,
+    says nothing of the next run's, which builds again; recorded, the
+    modules are read again by it, as a module whose own run timed out is,
+    instead of keeping the heuristics' links until an edit touches each
+    file (issue #1462). Every other cause holds for the next run too (no
+    toolchain, an old one, a build that failed, which is remembered for an
+    hour, a cache or lock that cannot be written), so recording it would
+    only have every run read the whole repository's Go again.
+    """
+    if not helper.timed_out:
+        return _empty_facts()
+    return _empty_facts()._replace(
+        degraded_modules=tuple(
+            _recorded_anchor(repo_path, anchor)[1] for anchor in anchors
+        )
+    )
 
 
 def _in_repo_modules(repo_path: Path) -> dict[str, frozenset[Path]]:
@@ -1267,11 +1321,12 @@ def run_go_frontend(
     anchors = _module_anchors(repo_path)
     if not anchors:
         return _empty_facts()
-    binary = _build_tool(go)
+    helper = _build_tool(go)
+    binary = helper.path
     if binary is None:
         # `_build_tool` has already said why, with the build's own stderr; a
         # second warning here repeated it with an empty one (issue #2395).
-        return _empty_facts()
+        return _without_helper(repo_path, anchors, helper)
     merged = _empty_facts()
     degraded: list[str] = []
     analysed: list[str] = []
@@ -1284,19 +1339,17 @@ def run_go_frontend(
     }
     with _overlay_without(sorted(special)) as overlay:
         for anchor in anchors:
-            prefix = (
-                "" if anchor == repo_path else anchor.relative_to(repo_path).as_posix()
-            )
+            prefix, recorded = _recorded_anchor(repo_path, anchor)
             raw = _run_tool_once(binary, anchor, ignored_dirs, in_repo_modules, overlay)
             if raw is None:
                 # This module drops to the heuristics, and the others keep
                 # their compiler facts -- one wedged build must not blind a
                 # ten-module repo. Recording it is what stops that
                 # degradation being invisible (issue #1462).
-                degraded.append(prefix or ".")
+                degraded.append(recorded)
                 logger.warning(ls.GO_FRONTEND_ANCHOR_DEGRADED.format(anchor=anchor))
                 continue
-            analysed.append(prefix or ".")
+            analysed.append(recorded)
             facts = _prefix_facts(raw, prefix)
             merged.call_sites.update(facts.call_sites)
             merged.external_sites.update(facts.external_sites)

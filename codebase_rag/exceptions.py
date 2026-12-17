@@ -39,6 +39,7 @@ SEMANTIC_EXTRA = "Semantic search requires 'semantic' extra: uv sync --extra sem
 
 # Input errors
 JSON_TOO_DEEP = "JSON nesting exceeds the decoder's recursion limit"
+GO_TYPES_OWED_NOT_A_RECORD = "not a version {version} record of Go modules"
 
 # The Rust extension (rust/cgr_graph_rs), which cgr does not run without
 RUST_EXTENSION_MISSING = (

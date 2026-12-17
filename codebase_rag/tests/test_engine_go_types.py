@@ -13,6 +13,9 @@ events Python logs. Each is held to `frontend.py` here:
   floor, a failed build and its marker, a timed-out build, a timed-out
   run, a crash, a refused answer and an empty one give the same events, in
   order; and the two share one cache and its lock;
+- a build, or a wait for its lock, that runs out of time records every
+  module degraded alike, for the next run to read again, and no other way
+  there is no helper records any (#1462);
 - the overlay each hands the helper is the same, for pipes in the
   repository, in local `replace` targets and in a go.work's `use` folders,
   and in the `replace` targets of the module file a GOFLAGS -modfile names
@@ -67,6 +70,7 @@ from codebase_rag.go_type_checker import (
     HELPER_SOURCES,
     engine_go_payload,
     engine_go_run,
+    go_facts_from_engine,
     go_type_event_text,
     log_go_type_events,
 )
@@ -479,6 +483,8 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     assert [t for _, t in expected_old[1]] == [
         ls.GO_FRONTEND_TOOLCHAIN_TOO_OLD.format(required="1.27.2", found="1.27.1")
     ]
+    # The next run meets the same Go: no module is recorded for it.
+    assert expected_old[0].degraded_modules == ()
     assert fake_go.builds() == 0
 
     # Failed builds (UTF-8 and non-UTF-8) are warned, shared via marker, and retried past TTL.
@@ -495,6 +501,9 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
         ]
         assert [r[0] for r in actual] == [r[0] for r in expected]
         assert fake_go.builds() == 2
+        # Remembered for an hour, the failure holds for the next run: no
+        # module is recorded for it.
+        assert [r[0].degraded_modules for r in expected] == [(), ()]
         assert _in(py_home, rust_run(repo, engine, cgr_home=py_home)[1]) == _in(
             py_home, expected[1][1]
         )
@@ -531,6 +540,10 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
         ls.GO_FRONTEND_BUILD_FAILED.format(stderr="timed out after 1s")
     ]
     assert not list(timeout_home.rglob(frontend._BUILD_FAILED_MARKER))
+    # Not remembered, and every module linked by name is recorded, so the
+    # next run, which builds again, reads each again (#1462).
+    assert expected_to[0].degraded_modules == (".", "sub")
+    assert expected_to[0].analysed_modules == ()
 
     # Build printing non-UTF-8 that succeeds works alike.
     _reset_builds(fake_go)
@@ -548,17 +561,19 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     home_file.write_text("", encoding=cs.ENCODING_UTF8)
     monkeypatch.setattr(settings, "CGR_HOME", home_file)
     _reset_builds(fake_go)
-    assert [rust_run(repo, engine) for _ in range(2)] == [
-        python_run(repo),
-        python_run(repo),
-    ]
+    actual_unwritable = [rust_run(repo, engine) for _ in range(2)]
+    expected_unwritable = [python_run(repo), python_run(repo)]
+    assert actual_unwritable == expected_unwritable
+    # Nor recorded: the next sync meets the same cache.
+    assert expected_unwritable[0][0].degraded_modules == ()
     assert fake_go.builds() == 0
 
     missing = tmp_path / "no-go-here"
     monkeypatch.setattr(settings, "CGR_HOME", _home(tmp_path, "missing_py"))
     with python_messages() as expected_missing:
-        assert frontend._build_tool(str(missing)) is None
-    _raw, evs = engine.go_type_facts(
+        # Not a timeout: the next sync meets the same `go`.
+        assert frontend._build_tool(str(missing)) == build_lock.CachedArtifact(None)
+    raw, evs = engine.go_type_facts(
         repo,
         discover_go_module_paths(repo),
         missing,
@@ -569,6 +584,7 @@ def test_old_go_failed_timed_out_and_stale_builds_match_python(
     assert [
         text for text in map(go_type_event_text, evs) if text[0] in SHOWN_LEVELS
     ] == expected_missing
+    assert go_facts_from_engine(raw).degraded_modules == ()
 
     # Builds exiting 0 without leaving a fresh artifact warn once alike.
     stale_builds = (
@@ -700,6 +716,9 @@ def test_shared_helper_cache_and_build_lock_parity(
     assert [t for _, t in expected_to[1]] == [
         ls.FRONTEND_BUILD_LOCK_TIMED_OUT.format(lock=_lock(), seconds=0.03)
     ]
+    # Its holder's build may well be done by the next run, which reads
+    # every module linked by name here again (#1462).
+    assert expected_to[0].degraded_modules == (".", "sub")
 
     # Held lock freed mid-wait succeeds alike.
     _reset_builds(fake_go)
@@ -726,7 +745,10 @@ def test_shared_helper_cache_and_build_lock_parity(
     cache = frontend._cache_dir()
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text("", encoding=cs.ENCODING_UTF8)
-    assert rust_run(repo, engine) == python_run(repo)
+    actual_file = rust_run(repo, engine)
+    expected_file = python_run(repo)
+    assert actual_file == expected_file
+    assert expected_file[0].degraded_modules == ()
     assert fake_go.builds() == 0
 
     for refusal in ("dangling-link", "read-only-folder"):
@@ -747,7 +769,10 @@ def test_shared_helper_cache_and_build_lock_parity(
         finally:
             cdir.chmod(0o755)
         assert act == exp
+        # Not remembered: each sync asks the OS again. Nor recorded, as the
+        # next sync meets the same refusal.
         assert exp[1] == exp[0]
+        assert exp[0][0].degraded_modules == ()
         assert fake_go.builds() == 0
         error = OSError(code, os.strerror(code), str(_lock()))
         assert [t for _, t in exp[0][1]] == [
@@ -1383,7 +1408,7 @@ def test_the_pinned_repositories_get_the_same_facts(
     if not pytestconfig.getoption(DEST, default=False):
         pytest.skip(f"runs with {OPTION}, as the Go Frontend job does")
     _needs_go()
-    if frontend._build_tool(shutil.which(cs.GO_TOOLCHAIN_COMMAND) or "") is None:
+    if frontend._build_tool(shutil.which(cs.GO_TOOLCHAIN_COMMAND) or "").path is None:
         pytest.skip("gotypes tool could not build in this environment")
     for name in PINNED:
         repo = fetch(_pinned(name), DEFAULT_CACHE)
