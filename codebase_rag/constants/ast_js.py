@@ -63,6 +63,7 @@ TS_JS_STAR = "*"
 # TypeScript's CommonJS export (`export = value`) is an export_statement whose
 # token after `export` is `=`.
 TS_EXPORT_ASSIGNMENT_TOKEN = "="
+TS_IMPORT_REQUIRE_CLAUSE = "import_require_clause"
 # A type-only export (`export type { T }`, `export interface I`) is erased at
 # runtime, so it says nothing about the module's value exports.
 TS_TYPE_ONLY_TOKEN = "type"

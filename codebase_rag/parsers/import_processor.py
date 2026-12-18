@@ -7287,9 +7287,11 @@ class ImportProcessor:
         # The statement's source string (`from './x'`) and what it resolves
         # to; None when the statement names no source at all.
         for child in statement.children:
-            if child.type == cs.TS_STRING:
-                source_text = safe_decode_with_fallback(child).strip("'\"")
-                target = self._resolve_js_import_target(source_text, module_qn)
+            require = child.type == cs.TS_IMPORT_REQUIRE_CLAUSE
+            literal = child.child_by_field_name(cs.FIELD_SOURCE) if require else child
+            if literal is not None and literal.type == cs.TS_STRING:
+                source_text = safe_decode_with_fallback(literal).strip("'\"")
+                target = self._resolve_js_import_target(source_text, module_qn, require)
                 self._note_unresolved_js_specifier(module_qn, source_text)
                 return source_text, target
         return None
@@ -7303,7 +7305,8 @@ class ImportProcessor:
             return
         is_aliased_scheme = _has_aliased_scheme(source_text)
         if not any(
-            child.type == cs.TS_IMPORT_CLAUSE and _js_clause_binds(child)
+            child.type in (cs.TS_IMPORT_CLAUSE, cs.TS_IMPORT_REQUIRE_CLAUSE)
+            and _js_clause_binds(child)
             for child in import_node.children
         ):
             # `import "./instrument"` or `import {} from "./instrument"`:
@@ -7311,7 +7314,7 @@ class ImportProcessor:
             self._record_js_side_effect_import(module_qn, target.module_qn, import_node)
             return
         for child in import_node.children:
-            if child.type == cs.TS_IMPORT_CLAUSE:
+            if child.type in (cs.TS_IMPORT_CLAUSE, cs.TS_IMPORT_REQUIRE_CLAUSE):
                 self._parse_js_import_clause(
                     child,
                     target.module_qn,
@@ -7503,6 +7506,16 @@ class ImportProcessor:
             if local := _js_default_export_local(statement):
                 exported[cs.TS_EXPORT_DEFAULT] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
+                )
+        if any(
+            child.type == cs.TS_EXPORT_ASSIGNMENT_TOKEN for child in statement.children
+        ):
+            # TypeScript lowers export = { ... } to module.exports. The
+            # CommonJS reader records the members and their aliases, so
+            # make its table the namespace an import assignment reads.
+            if any(child.type == cs.TS_OBJECT for child in statement.named_children):
+                exported[cs.TS_EXPORT_DEFAULT] = JsNamespaceExport(
+                    module_qn, local=False
                 )
         for local, name in _js_export_specifiers(statement):
             if not reexport:

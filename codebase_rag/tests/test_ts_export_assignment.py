@@ -1,0 +1,103 @@
+"""TypeScript's CommonJS import and export assignments (#3306)."""
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
+
+_FILES = {
+    "tsconfig.json": '{"compilerOptions":{"module":"commonjs","strict":true,"esModuleInterop":true}}',
+    "src/box.ts": """class Box {
+  size(): number { return 1; }
+  static make(): Box { return new Box(); }
+}
+export = Box;
+""",
+    "src/fns.ts": """function pad(s: string): string { return s; }
+export = pad;
+""",
+    "src/aaa.ts": """export class Box {
+  size(): number { return 2; }
+  static make(): Box { return new Box(); }
+}
+export function pad(n: number): number { return n; }
+export function trim() { return 0; }
+""",
+    "src/obj.ts": """function trim() { return 3; }
+function adjust() { return 4; }
+export = { trim, pad: adjust };
+""",
+    "src/main.ts": """import Box = require("./box");
+import pad = require("./fns");
+import ops = require("./obj");
+export function run(): string {
+  const b = new Box();
+  return pad("x") + b.size() + Box.make().size();
+}
+export function object() { return ops.trim() + ops.pad(); }
+""",
+    "src/default.ts": """import Size from "./box";
+import format from "./fns";
+export function interop() { return format("ok") + new Size().size(); }
+""",
+    "src/alias.ts": """import Size = require("./box");
+import format = require("./fns");
+export function renamed() { return format("ok") + new Size().size(); }
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def graph(tmp_path_factory: pytest.TempPathFactory) -> MagicMock:
+    root = tmp_path_factory.mktemp("require") / "tseq"
+    (root / "src").mkdir(parents=True)
+    for name, source in _FILES.items():
+        (root / name).write_text(source, encoding="utf-8")
+    mock = MagicMock()
+    create_and_run_updater(root, mock, skip_if_missing="typescript")
+    return mock
+
+
+def _targets(graph: MagicMock, kind: cs.RelationshipType, caller: str) -> set[str]:
+    return {
+        str(call.args[2][2]).removeprefix("tseq.src.")
+        for call in get_relationships(graph, kind)
+        if call.args[0][2] == f"tseq.src.{caller}"
+    }
+
+
+@pytest.mark.parametrize(
+    "module, expected", [("main", {"box", "fns", "obj"}), ("alias", {"box", "fns"})]
+)
+def test_import_assignment_edges(
+    graph: MagicMock, module: str, expected: set[str]
+) -> None:
+    assert _targets(graph, cs.RelationshipType.IMPORTS, module) == expected
+
+
+@pytest.mark.parametrize("caller", ["main.run", "alias.renamed", "default.interop"])
+def test_import_assignment_uses_exported_value(graph: MagicMock, caller: str) -> None:
+    assert _targets(graph, cs.RelationshipType.INSTANTIATES, caller) == {"box.Box"}
+    expected = {"box.Box.size", "fns.pad"}
+    if caller == "main.run":
+        expected.add("box.Box.make")
+    assert _targets(graph, cs.RelationshipType.CALLS, caller) == expected
+
+
+def test_import_assignment_object(graph: MagicMock) -> None:
+    assert _targets(graph, cs.RelationshipType.CALLS, "main.object") == {
+        "obj.trim",
+        "obj.adjust",
+    }
+
+
+def test_import_assignment_chained_static_factory(graph: MagicMock) -> None:
+    calls = [
+        (call.args[2][2], (call.kwargs.get("properties") or {}).get(cs.KEY_RESOLUTION))
+        for call in get_relationships(graph, cs.RelationshipType.CALLS)
+        if call.args[0][2] == "tseq.src.main.run"
+    ]
+    assert calls.count(("tseq.src.box.Box.size", cs.EdgeResolution.EXACT)) == 2
+    assert ("tseq.src.box.Box.make", cs.EdgeResolution.EXACT) in calls

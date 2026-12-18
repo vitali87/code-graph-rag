@@ -842,7 +842,10 @@ class _Exports:
     def apply(self, publication: Node) -> None:
         if publication.type == cs.TS_EXPORT_STATEMENT:
             # TypeScript's `export = value` is `module.exports = value`.
-            self._module_ref = self._object_of(_final_value(publication))
+            value = _final_value(publication)
+            self._module_ref = self._object_of(value)
+            if (binding := _named_value(value)) is not None:
+                self._set(self._module_ref, cs.TS_EXPORT_DEFAULT, binding)
         elif publication.type == cs.TS_CALL_EXPRESSION:
             self._call(publication)
         else:
