@@ -7030,6 +7030,18 @@ class CallResolver:
             )
 
         target = import_map[object_name]
+        if language in cs.JS_TS_LANGUAGES and target.endswith(cs.IMPORT_DEFAULT_SUFFIX):
+            # Both import Box = require("./box") and a default import can
+            # name an exported class. Box.make() reads its static side.
+            exported = self.import_processor.follow_js_default_import(
+                target,
+                self.type_inference.module_qn_to_file_path,
+                self.function_registry,
+            )
+            if self.function_registry.get(exported) == cs.NodeLabel.CLASS and (
+                member := self._js_static_member_target(exported, method_name)
+            ):
+                return member
         if (
             language == cs.SupportedLanguage.RUST
             and cs.SEPARATOR_DOUBLE_COLON not in target
