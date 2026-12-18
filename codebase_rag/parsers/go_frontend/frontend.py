@@ -3,8 +3,8 @@
 # emits location-keyed call facts the tree-sitter name trie cannot derive: the
 # exact first-party callee of every call expression (embedded-struct method
 # promotion and scope shadowing resolved by the real type rules), and the
-# sites whose callee resolves OUTSIDE the module (stdlib, deps) so the fallback
-# must not fabricate a first-party edge there. Every join key that misses falls
+# sites where an external callee or a function value rules out a direct local
+# target of the same name. Every join key that misses falls
 # back to the heuristics, and no go toolchain, no go.mod, or a build failure all
 # leave the facts empty, so indexing stays pure tree-sitter.
 from __future__ import annotations
@@ -76,9 +76,8 @@ class GoSemanticFacts(NamedTuple):
     """Everything one gotypes run learned about the module."""
 
     call_sites: dict[CallSiteKey, GoCallSite]
-    # Sites go/types resolved to a callee OUTSIDE the module (stdlib, deps): the
-    # compiler proof the call leaves the repo, so the name-trie fallback must
-    # not fabricate a first-party edge there.
+    # The compiler found an external callee or a call through a variable.
+    # Neither permits guessing a local declaration from the name.
     external_sites: set[CallSiteKey]
     # First-party concrete-type -> first-party interface pairs the compiler
     # proved. With them loaded they are the only Go IMPLEMENTS edges; without

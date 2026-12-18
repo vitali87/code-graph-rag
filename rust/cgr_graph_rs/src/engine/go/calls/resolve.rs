@@ -158,8 +158,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
         if let Some(found) = self.enclosing_scope(call_name, caller_qn, module_qn) {
             return Some(found);
         }
-        if self.local_in_scope(call_name, caller_qn, call_point) {
-            return self.via_trie(call_name, module_qn, locals, false);
+        if self.local_in_scope(call_name, caller_qn, call_point)
+            || self.calls_field(call_name, module_qn, locals)
+        {
+            return None;
         }
         let cacheable = locals.is_none_or(Vec::is_empty);
         if cacheable {
@@ -948,11 +950,33 @@ impl<'v, 'a> Resolver<'v, 'a> {
         if parts.len() < 3 {
             return None;
         }
+        let class_qn = self.field_receiver(parts, Some(import_map), module_qn, locals)?;
+        let method_name = parts[parts.len() - 1];
+        self.try_resolve_method(&class_qn, method_name)
+    }
+
+    fn calls_field(&self, name: &str, module: &str, locals: Option<&Locals>) -> bool {
+        let Some((_, field)) = name.rsplit_once(DOT) else {
+            return false;
+        };
+        let parts: Vec<_> = name.split(DOT).collect();
+        self.field_receiver(&parts, self.imports(module), module, locals)
+            .and_then(|qn| self.view.field_types(&qn))
+            .is_some_and(|fields| fields.contains_key(field))
+    }
+
+    fn field_receiver(
+        &self,
+        parts: &[&str],
+        import_map: Option<&HashMap<String, String>>,
+        module_qn: &str,
+        locals: Option<&Locals>,
+    ) -> Option<String> {
         let current_type = locals
             .filter(|locals| !locals.is_empty())
             .and_then(|locals| get(locals, parts[0]))
             .filter(|ty| !ty.is_empty())?;
-        let mut class_qn = self.class_qn_from_type(current_type, Some(import_map), module_qn);
+        let mut class_qn = self.class_qn_from_type(current_type, import_map, module_qn);
         for field_name in &parts[1..parts.len() - 1] {
             if class_qn.is_empty() {
                 return None;
@@ -968,11 +992,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
         if class_qn.is_empty() {
             return None;
         }
-        let method_name = parts[parts.len() - 1];
-        if let Some(found) = self.registered(&format!("{class_qn}.{method_name}")) {
-            return Some(found);
-        }
-        self.inherited_method(&class_qn, method_name)
+        Some(class_qn)
     }
 
     /// `_field_type_class_qn`: through the owner's module, else the caller's.

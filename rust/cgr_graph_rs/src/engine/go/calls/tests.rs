@@ -542,9 +542,9 @@ fn a_local_passed_by_name_is_the_local_not_the_package_function() {
             "package p\n\nfunc authors(authors []string) int {\n\treturn len(authors)\n}\n",
         )],
     );
-    // The parameter, which only the name trie can guess at (#2571).
+    // The parameter masks even a name-only guess at the function (#3141).
     assert!(
-        has(&found, "proj.p.authors -CALLS-> proj.p.authors [heuristic]"),
+        !has(&found, "proj.p.authors -CALLS-> proj.p.authors [heuristic]"),
         "{:?}",
         edges(&found)
     );
@@ -592,11 +592,10 @@ fn a_table_entry_shadowed_by_a_parameter_is_a_guess() {
         ],
     );
     // A function value stored in a composite literal is resolved in its
-    // caller, so the parameter it names makes the sibling file's function
-    // only the name trie's guess; with no such local it stays exact.
+    // caller. Only the unshadowed name can reach the sibling file.
     assert_eq!(
         resolutions(&found, "proj.b.TableParam", "CALLS", "proj.a.handler"),
-        BTreeSet::from(["heuristic".to_owned()]),
+        BTreeSet::new(),
         "{:?}",
         edges(&found)
     );
@@ -695,11 +694,10 @@ fn a_name_passed_to_a_first_party_callee_after_the_block_is_exact() {
 #[test]
 fn a_name_passed_inside_the_block_of_its_local_is_a_guess() {
     let found = calls("passed_inside_block", &[("shadow.go", SHADOW)]);
-    // Inside the block the name is the local closure: the package function
-    // is only the name trie's guess.
+    // Inside the block the name is the local closure.
     assert_eq!(
         resolutions(&found, "proj.shadow.Inside", "CALLS", "proj.shadow.helper"),
-        BTreeSet::from(["heuristic".to_owned()]),
+        BTreeSet::new(),
         "{:?}",
         edges(&found)
     );

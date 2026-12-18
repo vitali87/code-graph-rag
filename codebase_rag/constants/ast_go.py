@@ -99,8 +99,9 @@ TS_GO_FOR_STATEMENT = "for_statement"
 # Go composite types a method may return; a chained call lands on the CONTAINER,
 # not its element, so return-type inference must not unwrap these (a `[]Command`
 # return must not resolve `.Run()` to `Command.Run`).
+TS_GO_FUNCTION_TYPE = "function_type"
 TS_GO_CONTAINER_TYPES: frozenset[str] = frozenset(
-    {"slice_type", "array_type", "map_type", "channel_type", "function_type"}
+    {"slice_type", "array_type", "map_type", "channel_type", TS_GO_FUNCTION_TYPE}
 )
 FIELD_OPERAND = "operand"
 # What `for k, v := range xs` binds depends on the container `xs` is declared
