@@ -181,7 +181,12 @@ class _Access(Enum):
     SCOPED = auto()
 
 
-def find_occurrences(repo_root: Path, target: Target) -> list[Occurrence]:
+def find_occurrences(
+    repo_root: Path,
+    target: Target,
+    *,
+    proof_sources: dict[str, bytes] | None = None,
+) -> list[Occurrence]:
     """Every token in the project's sources, in the target's language
     family, that may name the target, in walk order.
 
@@ -225,7 +230,8 @@ def find_occurrences(repo_root: Path, target: Target) -> list[Occurrence]:
             continue
         full_path = Path(directory) / filename
         try:
-            source = grammar_bytes(full_path.read_bytes(), language, full_path)
+            raw = full_path.read_bytes()
+            source = grammar_bytes(raw, language, full_path)
         except OSError:
             continue
         # A plain substring test first: most files never mention the name,
@@ -238,13 +244,18 @@ def find_occurrences(repo_root: Path, target: Target) -> list[Occurrence]:
             for match in pattern.finditer(source)
             if (node := _identifier_at(root, match.start(), match.end())) is not None
         ]
-        found.extend(
+        file_found = list(
             _file_occurrences(
                 _File(
                     root, source, rel_path, language, target, modules, tokens, repo_root
                 )
             )
         )
+        if proof_sources is not None and any(
+            item.proven_decorator for item in file_found
+        ):
+            proof_sources[rel_path] = raw
+        found.extend(file_found)
     return found
 
 
@@ -867,6 +878,86 @@ class _File:
             return True
         return False if _possibly_project(paths) else None
 
+    def _decorator_outer_bindings(
+        self, name: str, at: int
+    ) -> list[tuple[ModulePath, ...] | None]:
+        size = len(self.source)
+        around = [entry for entry in self._bindings(name) if entry[0] <= at < entry[1]]
+        for token in self._names(frozenset({name})):
+            if _import_statement(token) is not None or _binds(token):
+                continue
+            if not (_py_extra_decorator_binds(token) or _py_deletes_name(token)):
+                continue
+            span = _binding_span(token, size)
+            if span is not None and span[0] <= at < span[1]:
+                around.append((*span, None))
+        if not around:
+            return []
+        width = min(end - start for start, end, _ in around)
+        return [paths for start, end, paths in around if end - start == width]
+
+    def _class_token_binding(
+        self, token: Node, name: str
+    ) -> tuple[Node, tuple[ModulePath, ...] | None] | None:
+        statement = _import_statement(token)
+        if statement is not None:
+            bound = self._read(statement).bindings.get(name)
+            return None if bound is None else (statement, bound)
+        if _py_decorator_binds(token):
+            return token, None
+        return None
+
+    def _collect_class_bindings(
+        self, name: str, scope: Node, cutoff: int | None
+    ) -> tuple[list[tuple[Node, tuple[ModulePath, ...] | None]], bool]:
+        found: dict[tuple[int, int], tuple[Node, tuple[ModulePath, ...] | None]] = {}
+        has_del = False
+        for token in self._names(frozenset({name})):
+            if _py_deletes_name(token):
+                if _scope_around(token) == scope and _before_cutoff(token, cutoff):
+                    has_del = True
+                continue
+            entry = self._class_token_binding(token, name)
+            if entry is None:
+                continue
+            owner, bound = entry
+            if _scope_around(owner) == scope and _before_cutoff(owner, cutoff):
+                found[(owner.start_byte, owner.end_byte)] = (owner, bound)
+        return sorted(found.values(), key=lambda item: item[0].start_byte), has_del
+
+    def _class_decorator_bindings(
+        self,
+        name: str,
+        receiver: Node,
+        scope: Node,
+        outer: list[tuple[ModulePath, ...] | None],
+    ) -> list[tuple[ModulePath, ...] | None]:
+        in_loop = _in_class_loop(receiver, scope)
+        cutoff = None if in_loop else receiver.start_byte
+        reachable, has_del = self._collect_class_bindings(name, scope, cutoff)
+        if not reachable:
+            return outer
+        if has_del or in_loop:
+            return [*outer, *(bound for _, bound in reachable)]
+        unconditional = [
+            index
+            for index, (owner, _) in enumerate(reachable)
+            if _is_unconditional_in_class(owner, scope)
+        ]
+        if not unconditional:
+            return [*outer, *(bound for _, bound in reachable)]
+        return [bound for _, bound in reachable[unconditional[-1] :]]
+
+    def _decorator_bindings(
+        self, receiver: Node
+    ) -> list[tuple[ModulePath, ...] | None]:
+        name = _text(receiver)
+        outer = self._decorator_outer_bindings(name, receiver.start_byte)
+        scope = _scope_around(receiver)
+        if scope is None or cs.RENAME_CLASS_MARKER not in scope.type:
+            return outer
+        return self._class_decorator_bindings(name, receiver, scope, outer)
+
     def reexported_decorator(self, token: Node) -> bool | None:
         """Whether a bare Python decorator uses a proven package binding.
 
@@ -885,15 +976,9 @@ class _File:
             or receiver.type != cs.TS_IDENTIFIER
         ):
             return None
-        around = [
-            entry
-            for entry in self._bindings(_text(receiver))
-            if entry[0] <= receiver.start_byte < entry[1]
-        ]
-        if not around:
+        bindings = self._decorator_bindings(receiver)
+        if not bindings:
             return None
-        width = min(end - start for start, end, _ in around)
-        bindings = [paths for start, end, paths in around if end - start == width]
         candidates = self.modules.reexport_candidates
         matches = [
             verdict
@@ -918,7 +1003,8 @@ class _File:
                 path.kind is PathKind.EXACT
                 and path.segments == key
                 or path.kind is PathKind.SUFFIX
-                and path.segments in (key, key[-width:])
+                and max(width, 1) <= len(path.segments) <= len(key)
+                and key[-len(path.segments) :] == path.segments
             )
         ]
         if not any(verdict is not None for verdict in matched):
@@ -1553,6 +1639,87 @@ def _binding_span(binding: Node, size: int) -> tuple[int, int] | None:
     if cs.RENAME_CLASS_MARKER in scope.type:
         return None
     return scope.start_byte, scope.end_byte
+
+
+_PY_CONTROL_FLOW_NODES = frozenset(
+    {
+        "if_statement",
+        "try_statement",
+        "for_statement",
+        "while_statement",
+        "with_statement",
+        "match_statement",
+        "conditional_expression",
+        "boolean_operator",
+        "delete_statement",
+    }
+)
+_PY_LOOP_NODES = frozenset({"for_statement", "while_statement"})
+
+
+def _py_extra_decorator_binds(token: Node) -> bool:
+    parent = token.parent
+    if parent is None:
+        return False
+    if parent.type == "named_expression":
+        return _field(parent, token) == cs.FIELD_NAME
+    if parent.type == "as_pattern":
+        return bool(parent.named_children) and parent.named_children[-1] == token
+    if parent.type == "splat_pattern":
+        return True
+    return (
+        parent.type == "dotted_name"
+        and len(parent.named_children) == 1
+        and parent.parent is not None
+        and parent.parent.type in ("case_pattern", "keyword_pattern")
+    )
+
+
+def _py_decorator_binds(token: Node) -> bool:
+    parent = token.parent
+    if (
+        parent is not None
+        and parent.type == "assignment"
+        and _field(parent, token) == cs.FIELD_LEFT
+        and parent.child_by_field_name(cs.FIELD_RIGHT) is None
+    ):
+        return False
+    return _binds(token) or _py_extra_decorator_binds(token)
+
+
+def _py_deletes_name(token: Node) -> bool:
+    node = token.parent
+    while node is not None and node.type in (
+        "expression_list",
+        "parenthesized_expression",
+    ):
+        node = node.parent
+    return node is not None and node.type == "delete_statement"
+
+
+def _before_cutoff(node: Node, cutoff: int | None) -> bool:
+    return cutoff is None or node.end_byte <= cutoff
+
+
+def _is_unconditional_in_class(owner: Node, class_scope: Node) -> bool:
+    body = class_scope.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return False
+    node: Node | None = owner
+    while node is not None and node.parent != body:
+        if node.type in _PY_CONTROL_FLOW_NODES:
+            return False
+        node = node.parent
+    return node is not None and node.type not in _PY_CONTROL_FLOW_NODES
+
+
+def _in_class_loop(node: Node, class_scope: Node) -> bool:
+    cur = node.parent
+    while cur is not None and cur != class_scope:
+        if cur.type in _PY_LOOP_NODES:
+            return True
+        cur = cur.parent
+    return False
 
 
 def _shadow(binding: Node, own_module: bool, size: int) -> tuple[int, int] | None:

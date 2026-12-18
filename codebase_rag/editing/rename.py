@@ -2560,6 +2560,7 @@ class Renamer:
         ]
         self._stub_preserved: set[tuple[str, int, int]] = set()
         self._stub_reexport_all_paths: set[str] = set()
+        self._decorator_proofs: dict[str, bytes] = {}
         sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
@@ -3313,8 +3314,9 @@ class Renamer:
 
     def _python_decorator_reexports(
         self, imports: list[ImportSite], definition: str, old_name: str
-    ) -> tuple[tuple[str, bool], ...]:
+    ) -> tuple[tuple[tuple[str, bool], ...], dict[str, bytes]]:
         packages: dict[str, bool] = {}
+        sources: dict[str, bytes] = {}
         patcher = Patcher(self.repo_root)
         for site in imports:
             if Path(site.path).name != cs.PY_PACKAGE_INIT_FILES[
@@ -3325,11 +3327,34 @@ class Renamer:
                 parsed = ast.parse(patcher.source(site.path))
             except (SyntaxError, ValueError):
                 packages[site.path] = False
+                sources.pop(site.path, None)
                 continue
-            packages[site.path] = _proves_python_reexport(
+            proven = _proves_python_reexport(
                 parsed, site, module_key(definition), old_name
             ) and packages.get(site.path, True)
-        return tuple(sorted(packages.items()))
+            packages[site.path] = proven
+            if proven:
+                sources[site.path] = patcher.raw_source(site.path)
+            else:
+                sources.pop(site.path, None)
+        return tuple(sorted(packages.items())), sources
+
+    def _record_decorator_proofs(
+        self,
+        sites: list[RenameSite],
+        decorator_sources: dict[str, bytes],
+        reexport_sources: dict[str, bytes],
+    ) -> None:
+        promoted = {s.path for s in sites if s.kind == "decorator"}
+        if not promoted:
+            return
+        proofs = {
+            path: decorator_sources[path]
+            for path in promoted
+            if path in decorator_sources
+        }
+        proofs.update(reexport_sources)
+        self._decorator_proofs = proofs
 
     def _partition_leftover(
         self,
@@ -3383,16 +3408,19 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        target = self._occurrence_target(
+        target, reexport_sources = self._occurrence_target(
             definitions, definition, language, kind, imports, hierarchy, old_name
         )
         planned = {(s.path, s.line, s.col) for s in sites} | getattr(
             self, "_stub_preserved", set()
         )
         statements = [_statement(site) for site in imports]
+        decorator_sources: dict[str, bytes] = {}
         leftover = [
             occurrence
-            for occurrence in find_occurrences(self.repo_root, target)
+            for occurrence in find_occurrences(
+                self.repo_root, target, proof_sources=decorator_sources
+            )
             if (occurrence.path, occurrence.line, occurrence.col) not in planned
             and not _inside(occurrence, statements)
         ]
@@ -3408,6 +3436,7 @@ class Renamer:
         unplanned = self._partition_leftover(
             sites, leftover, foreign, chosen, namesakes
         )
+        self._record_decorator_proofs(sites, decorator_sources, reexport_sources)
         positions = {(s.path, s.line, s.col) for s in unplanned}
         companions = tuple(
             other
@@ -3425,7 +3454,7 @@ class Renamer:
         imports: list[ImportSite],
         hierarchy: list[str],
         old_name: str,
-    ) -> Target:
+    ) -> tuple[Target, dict[str, bytes]]:
         owners = (
             _lua_table_owners(hierarchy, self.project, definition)
             if language == cs.SupportedLanguage.LUA
@@ -3438,22 +3467,25 @@ class Renamer:
             if kind is cs.RenameTargetKind.METHOD
             else frozenset()
         )
-        python_reexports = (
+        python_reexports, reexport_sources = (
             self._python_decorator_reexports(imports, definition, old_name)
             if language is cs.SupportedLanguage.PYTHON
             and kind is cs.RenameTargetKind.FUNCTION
-            else ()
+            else ((), {})
         )
-        return Target(
-            old_name,
-            language,
-            kind,
-            definition,
-            owners,
-            owner_paths,
-            rivals,
-            frozenset((s.path, s.line, s.col) for s in definitions),
-            python_reexports=python_reexports,
+        return (
+            Target(
+                old_name,
+                language,
+                kind,
+                definition,
+                owners,
+                owner_paths,
+                rivals,
+                frozenset((s.path, s.line, s.col) for s in definitions),
+                python_reexports=python_reexports,
+            ),
+            reexport_sources,
         )
 
     def _rivals(
@@ -3690,6 +3722,11 @@ class Renamer:
             site.path, site.line, site.col, old_name, new_name
         )
 
+    def _verify_decorator_proofs(self, patcher: Patcher) -> None:
+        for path, expected in getattr(self, "_decorator_proofs", {}).items():
+            if patcher.raw_source(path) != expected:
+                raise RenameRefused(cs.EDIT_CONFLICT.format(path=path), [], [])
+
     def _stage(
         self, report: RenameReport, new_name: str
     ) -> tuple[EditTransaction, dict[str, object], list[str]]:
@@ -3700,6 +3737,7 @@ class Renamer:
         patcher = Patcher(self.repo_root)
         done: set[tuple[str, int, int]] = set()
         try:
+            self._verify_decorator_proofs(patcher)
             for site in report.sites:
                 key = (site.path, site.line, site.col)
                 if key in done or site.kind in ("unlocatable", "import"):
@@ -3742,9 +3780,12 @@ class Renamer:
             raise RenameRefused(str(error), [], []) from error
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
-            results = patcher.stage_into(tx)
-        except PatcherError as error:
-            # A new name the file's declared encoding cannot hold (#2901).
+            results = patcher.stage_into(
+                tx, check_unchanged=bool(getattr(self, "_decorator_proofs", None))
+            )
+        except (PatcherError, TransactionConflict) as error:
+            # A new name the file's declared encoding cannot hold (#2901),
+            # or a proof input modified concurrently before staging.
             tx.rollback()
             raise RenameRefused(str(error), [], []) from error
         broken = [key for key, result in results.items() if result.parses is False]
@@ -4677,6 +4718,22 @@ def _owner_class(member: str) -> str:
     return head[:cut] if cut >= 0 else ""
 
 
+def _binds_python_name(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
+    if isinstance(
+        node,
+        ast.FunctionDef
+        | ast.AsyncFunctionDef
+        | ast.ClassDef
+        | ast.ExceptHandler
+        | ast.MatchAs
+        | ast.MatchStar,
+    ):
+        return node.name == name
+    return isinstance(node, ast.MatchMapping) and node.rest == name
+
+
 def _proves_python_reexport(
     parsed: ast.Module, site: ImportSite, definition: tuple[str, ...], name: str
 ) -> bool:
@@ -4703,16 +4760,7 @@ def _proves_python_reexport(
         if isinstance(node, ast.alias):
             if node.name == "*" or (node.asname or node.name.split(".")[0]) == name:
                 imported += 1
-        elif (
-            isinstance(node, ast.Name)
-            and node.id == name
-            and isinstance(node.ctx, ast.Store | ast.Del)
-        ):
-            return False
-        elif (
-            isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
-            and node.name == name
-        ):
+        elif _binds_python_name(node, name):
             return False
     return imported == 1
 

@@ -272,7 +272,17 @@ def _replace_entries(
 def _py_rewrite_entry(entry: str, move: SymbolMove) -> str:
     parts = _split_on_as(entry)
     if move.rebind and move.new_name and parts == [move.symbol, move.symbol]:
-        return re.sub(rf"\b{re.escape(move.symbol)}\b", move.new_name, entry)
+        stripped = entry.strip()
+        width = len(move.symbol)
+        if (
+            len(stripped) > 2 * width
+            and stripped.startswith(move.symbol)
+            and stripped.endswith(move.symbol)
+        ):
+            lead = entry[: len(entry) - len(entry.lstrip())]
+            tail = entry[len(entry.rstrip()) :]
+            middle = stripped[width : len(stripped) - width]
+            return f"{lead}{move.new_name}{middle}{move.new_name}{tail}"
     return _rewrite_entry(entry, move.new_name, keep_local=not move.rebind)
 
 
