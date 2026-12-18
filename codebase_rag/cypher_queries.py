@@ -973,15 +973,15 @@ LIMIT 1
 """
 
 
-# Trace-ingestion fetches: every callable (plus Module, for module-level
-# callers) of one project, and the statically discovered CALLS pairs so
-# runtime-only edges can be flagged as static_missed. Edges a previous trace
+# Trace-ingestion fetches: every callable, module and class body of one
+# project (a class frame contributes only its enclosing scope), plus
+# static CALLS pairs to identify static misses. Edges a previous trace
 # ingestion created (static_missed = true) are excluded, otherwise
 # re-ingesting a trace would reclassify its own runtime-only edges as
 # statically confirmed.
 CYPHER_TRACE_CALLABLES = """
 MATCH (n)
-WHERE (n:Function OR n:Method OR n:Module)
+WHERE (n:Function OR n:Method OR n:Module OR n:Class)
   AND n.qualified_name STARTS WITH $prefix
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
        n.path AS path, n.start_line AS start_line, n.end_line AS end_line
@@ -2268,7 +2268,7 @@ DETACH DELETE n"""
 # Both endpoints are labelled, so each confirmation is two label + property
 # index lookups: unlabelled, every one scanned every node of the whole shared
 # graph (issue #3187). A label cannot be a parameter, so only the labels a
-# trace frame resolves to (CYPHER_TRACE_CALLABLES) are formatted in.
+# trace frame resolves to are formatted in. Classes supply scope only.
 _TRACE_CALLABLE_LABELS = frozenset(
     {NodeLabel.FUNCTION.value, NodeLabel.METHOD.value, NodeLabel.MODULE.value}
 )
