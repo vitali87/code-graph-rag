@@ -872,3 +872,46 @@ def _is_raw_attribute_group(group: Node) -> bool:
     if marker is not None and marker.type == cs.TS_RS_TOKEN_BANG:
         marker = marker.prev_sibling
     return marker is not None and marker.type == cs.TS_RS_TOKEN_HASH
+
+
+def callback_binding_spans(caller: Node) -> dict[str, list[tuple[int, int]]]:
+    """Function and closure parameters and let patterns visible at a call.
+
+    An initializer still sees the outer binding. Closures capture it, but
+    an inner fn item has its own environment and is scanned separately.
+    """
+    spans: dict[str, list[tuple[int, int]]] = {}
+
+    def bind(pattern: Node | None, start: int, end: int) -> None:
+        pending = [pattern] if pattern is not None else []
+        while pending:
+            part = pending.pop()
+            if part.type == cs.TS_IDENTIFIER:
+                if name := safe_decode_text(part):
+                    spans.setdefault(name, []).append((start, end))
+            else:
+                typ = part.child_by_field_name(cs.FIELD_TYPE)
+                pending.extend(child for child in part.named_children if child != typ)
+
+    stack = [(caller, caller.end_byte)]
+    while stack:
+        node, end = stack.pop()
+        if node.type == cs.TS_RS_FUNCTION_ITEM and node != caller:
+            continue
+        if node.type in (cs.TS_RS_FUNCTION_ITEM, cs.TS_RS_CLOSURE_EXPRESSION):
+            params = node.child_by_field_name(cs.FIELD_PARAMETERS)
+            body = node.child_by_field_name(cs.FIELD_BODY)
+            if params is not None and body is not None:
+                for param in params.named_children:
+                    pattern = (
+                        param.child_by_field_name(cs.FIELD_PATTERN)
+                        if param.type == cs.TS_RS_PARAMETER
+                        else param
+                    )
+                    bind(pattern, body.start_byte, body.end_byte)
+        elif node.type == cs.TS_RS_BLOCK:
+            end = node.end_byte
+        elif node.type == cs.TS_RS_LET_DECLARATION:
+            bind(node.child_by_field_name(cs.FIELD_PATTERN), node.end_byte, end)
+        stack.extend((child, end) for child in node.named_children)
+    return spans
