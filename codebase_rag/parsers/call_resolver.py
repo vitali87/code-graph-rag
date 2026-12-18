@@ -5764,7 +5764,17 @@ class CallResolver:
         base = self.import_processor._rust_resolve_relative(
             module_qn, list(object_path), module_qn
         )
-        return self._decide_rust_base(base, item)
+        result, decided = self._decide_rust_base(base, item)
+        if decided:
+            return result, True
+        # Only after the local module and use probes can the head name
+        # a Cargo library. Apply the same dependency and lib-name rules
+        # as a use path, including a package's own tests and examples.
+        path = cs.SEPARATOR_DOUBLE_COLON.join(object_path)
+        library = self.import_processor._rewrite_rust_local_use_path(path, module_qn)
+        if library != path:
+            return self._decide_rust_base(library, item)
+        return None, False
 
     def _rust_self_module_head(
         self, head: str, module_qn: str, caller_qn: str | None
