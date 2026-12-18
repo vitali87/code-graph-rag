@@ -404,8 +404,9 @@ MCP_DEAD_CODE = (
 MCP_CHECK = (
     "Report the structural delta of the working tree against a git ref "
     "(`base`, default `HEAD`): symbols added/removed/renamed, dangling callers "
-    "and importers, call-site arity findings, new duplicates, new import "
-    "cycles, and tests reaching the edited symbols. With `isolated=true` "
+    "and importers, endpoint changes and their affected remote callers, "
+    "call-site arity findings, new duplicates, new import cycles, and tests "
+    "reaching the edited symbols. With `isolated=true` "
     "(default), restores the graph and hash cache after measuring so repeated "
     "checks compare against the same baseline; classified as a writer because "
     "measuring re-ingests changed files against the shared store."

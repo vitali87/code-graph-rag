@@ -93,6 +93,7 @@ value elsewhere (`h = helper; h(x)`).
 | `symbols.changed`    | A symbol whose skeleton fingerprint, declared positional parameters, decorators or modifiers moved (`@property` added, `static` dropped, a route's `methods=` changed). A change to a literal alone does not register here. |
 | `dangling_callers`   | Call sites of a removed or renamed symbol that still name it: every caller in a file that was not part of the edit, and callers in edited files that did not re-bind to the new name. The `line`/`col` are the site's recorded position. |
 | `dangling_importers` | Import statements and Python `__all__` entries that still name a removed or renamed symbol (issue #2516): a package `__init__` re-exporting it, say, with no call site to go with the import. `kind` is `import` (the statement's position; `name` is the imported name) or `__all__` (the string entry's position; `name` is the name the module exported it under). An importer the edit did not touch is always listed; one it touched only if it still names the symbol. Nothing is listed while the old module still binds the name, as it does after a move that leaves `from new_home import name` behind. A replacement import is followed to its target, into modules the edit did not touch as well, so one naming nothing there does not count, while a wildcard import of a module that defines the name does; a Python module's assignments are read from its source, and a target outside the project is taken at its word. A string in a comment inside `__all__` exports nothing. An import of a **module** the edit deleted or moved (issue #3266) is listed with `kind` `module`: `import pkg.signals`, `from pkg import util`, `import pkg.util as pu`, an ES `export * from "./util"` or `import * as u from "./util"`. `target` is the module, `name` what the statement binds (`*` for a re-export), and `renamed_to` the module it moved to, taken from the definitions that moved with it or, for a module defining nothing, the one new module with its file name. A Python module turned into a package, or a JS/TS file turned into a directory whose `index` the same specifier resolves to, is not gone. A statement already listed for a removed name it imports is listed once. |
+| `endpoint_changes` | HTTP routes that disappeared, moved or changed method, with the original handler, the old and new identities and the affected remote callers. |
 | `signature_changes`  | Symbols whose positional parameters changed or that turned `async` or back (`async_change`: `added` or `removed`, else null), with every call site and a verdict each, and `remote_callers`: call sites in any project that reach an endpoint the symbol exposes, through a network resource or directly for an RPC or dispatch resource (issue #1603). |
 | `convention_changes` | Methods whose decorators or modifiers changed how they are called, with what changed and every call site with a verdict each (issue #3259); see [calling conventions](#calling-conventions). |
 | `arity_findings`     | Call sites in the edited files the callee certainly rejects: more positional arguments than it declares (`too_many`); a required parameter nothing fills (`too_few`), where the signature declares which parameters are optional (see [signatures outside Python](#signatures-outside-python)) or, for Python, from the header read back; or a keyword it does not accept (`unexpected_keyword`, Python). |
@@ -308,6 +309,16 @@ no longer parses, dangling callers, dangling importers, `too_many`,
 `too_few`, `unexpected_keyword` or `async_changed` sites, a call site
 written for a calling convention its callee left, new duplicates or new
 import cycles.
+When I/O capture is enabled, `endpoint_changes` reports a lost HTTP route as
+`removed`, `moved` or `method_changed`. A move from `GET /users/{id}` to
+`GET /members/{id}` lists the original client and URL under `remote_callers`.
+Only changes that break a remote caller make `--fail-on-found` exit 1.
+Another handler serving the same route and a renamed path parameter both
+preserve the route. A client still served by a compatible template stays
+out of the findings. When several verbs share a URL, read and write edges
+separate GET-style clients from write clients. The graph cannot distinguish
+two write verbs on the same URL from the direction alone.
+
 A project that is not indexed is refused: a scoped re-ingest completes a
 graph, it cannot stand in for the first index.
 
