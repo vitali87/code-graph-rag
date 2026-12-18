@@ -513,6 +513,8 @@ class RustTypeInferenceEngine:
                     if parts
                     else None
                 )
+                if not elem and value.type == cs.TS_RS_CALL_EXPRESSION:
+                    elem = _local_sequence_return(value)
                 return body.start_byte, body.end_byte, name, elem or cs.CHAR_UNDERSCORE
         if node.type == cs.TS_RS_LET_DECLARATION:
             return self._extracted_payload(node, value, scope, payloads)
@@ -1049,6 +1051,31 @@ _PATTERN_NODES = frozenset(
         cs.TS_RS_CALL_EXPRESSION,
     }
 )
+
+
+def _local_sequence_return(call: Node) -> str | None:
+    """Read a bare factory's declared sequence type in its own module."""
+    callee = call.child_by_field_name(cs.FIELD_FUNCTION)
+    if not callee or callee.type != cs.TS_IDENTIFIER:
+        return None
+    scope = call.parent
+    while scope and scope.type not in (cs.TS_RS_MOD_ITEM, cs.TS_RS_SOURCE_FILE):
+        scope = scope.parent
+    if scope and scope.type == cs.TS_RS_MOD_ITEM:
+        scope = scope.child_by_field_name(cs.FIELD_BODY)
+    if not scope:
+        return None
+    functions = [
+        fn
+        for fn in scope.named_children
+        if fn.type == cs.TS_RS_FUNCTION_ITEM
+        and (name := fn.child_by_field_name(cs.FIELD_NAME))
+        and name.text == callee.text
+    ]
+    if len(functions) != 1:
+        return None
+    result = functions[0].child_by_field_name(cs.FIELD_RETURN_TYPE)
+    return _rust_element_type_name(result) if result else None
 
 
 def _wrapper_type(annotation: Node) -> tuple[str, str] | None:

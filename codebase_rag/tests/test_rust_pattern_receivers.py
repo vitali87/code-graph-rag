@@ -157,3 +157,15 @@ pub fn draw(ws: &[external::Widget]) { for w in ws { w.render(); } }
 """,
     )
     assert not calls
+
+
+def test_iteration_over_local_factory(tmp_path: Path, mock_ingestor: MagicMock) -> None:
+    calls = _render_calls(
+        tmp_path,
+        mock_ingestor,
+        """
+fn widgets() -> Vec<Widget> { vec![Widget] }
+pub fn draw() { for w in widgets() { w.render(); } }
+""",
+    )
+    assert calls == {("draw", "Widget.render")}
