@@ -968,3 +968,33 @@ def test_signature_receipt_preserves_all_unmapped_locations_on_applied_edit() ->
     assert sites[0]["col"] == 4
     assert sites[1]["col"] == 18
     assert sites[4]["path"] == "pkg/third.py"
+
+
+def test_python_package_init_reexport_with_unrelated_wildcard_is_acyclic(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "from .impl import helper\nfrom .other import *\n",
+            "pkg/impl.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/other.py": "def unrelated(x: int) -> int:\n    return x + 1\n",
+            "pkg/app.py": (
+                "from pkg import helper\n\ndef run() -> int:\n    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "helper(1, pad=0)" in _read(root, "pkg/app.py")

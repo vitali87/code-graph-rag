@@ -5477,6 +5477,7 @@ class CallResolver:
             while prefix:
                 if prefix in module_paths:
                     deps.add(prefix)
+                    break
                 prefix, sep, _ = prefix.rpartition(cs.SEPARATOR_DOT)
                 if not sep:
                     break
