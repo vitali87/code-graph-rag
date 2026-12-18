@@ -487,11 +487,14 @@ PY_ANNOTATION_SELF = "Self"
 # Homogeneous-container return annotations (`-> list[Widget]`): the container
 # spelling is irrelevant downstream, only "iterable of element" survives, in
 # the canonical `list[<element>]` marker consumed by loop-variable inference.
-PY_GENERIC_CONTAINER_PATTERN = (
-    r"^(?:typing\.)?(?P<name>list|List|set|Set|frozenset|FrozenSet|tuple|Tuple|"
-    r"Sequence|Collection|Iterable|Iterator|Generator|AsyncGenerator|"
-    r"AsyncIterator|AsyncIterable)\[(?P<inner>.+)\]$"
+PY_ITERABLE_LITERALS = frozenset({TS_PY_LIST, TS_PY_SET, TS_PY_TUPLE})
+_PY_CONTAINER_ARGUMENTS = (
+    r"(?P<name>list|List|set|Set|frozenset|FrozenSet|tuple|Tuple|deque|Deque|"
+    r"Sequence|MutableSequence|Collection|Iterable|Iterator|AbstractSet|MutableSet|"
+    r"Generator|AsyncGenerator|AsyncIterator|AsyncIterable)\[(?P<inner>.+)\]$"
 )
+PY_GENERIC_CONTAINER_PATTERN = r"^(?:typing\.)?" + _PY_CONTAINER_ARGUMENTS
+PY_ITERATION_CONTAINER_PATTERN = r"^(?:\w+\.)*" + _PY_CONTAINER_ARGUMENTS
 PY_TUPLE_CONTAINERS = frozenset({"tuple", "Tuple"})
 # Yield type first; Generator[Y, S, R] takes up to three parameters while
 # AsyncGenerator[Y, S] takes up to two.

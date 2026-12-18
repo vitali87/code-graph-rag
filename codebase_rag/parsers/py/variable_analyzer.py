@@ -21,6 +21,7 @@ from ...types_defs import (
 from .. import native_trees
 from ..import_processor import ImportProcessor
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
+from . import utils
 from .ast_analyzer import _homogeneous_element
 from .forward_refs import unquote_forward_refs
 from .utils import (
@@ -355,7 +356,7 @@ def _attribute_annotation_type(annotation: str) -> str | None:
     a `Repo`; left untyped, a call on the attribute fell back to a guess by
     method name and bound to an unrelated class (issue #2742)."""
     text = reduce_optional_annotation(annotation)
-    if container := re.match(cs.PY_GENERIC_CONTAINER_PATTERN, text):
+    if container := re.match(cs.PY_ITERATION_CONTAINER_PATTERN, text):
         element = _homogeneous_element(
             container.group("name"), container.group("inner")
         )
@@ -388,14 +389,20 @@ def _name_spelling(name: str) -> str:
 
 
 def _container_element_type(type_str: str | None) -> str | None:
-    """The element inside a canonical ``list[<element>]`` marker, else ``None``."""
-    if (
-        type_str
-        and type_str.startswith(cs.PY_LIST_TYPE_PREFIX)
-        and type_str.endswith("]")
+    """Read the same homogeneous forms as the return annotation pass."""
+    if not type_str or not (
+        container := re.fullmatch(cs.PY_ITERATION_CONTAINER_PATTERN, type_str)
     ):
-        return type_str[len(cs.PY_LIST_TYPE_PREFIX) : -1] or None
-    return None
+        return None
+    element = _homogeneous_element(container.group("name"), container.group("inner"))
+    if not element:
+        return None
+    name = reduce_optional_annotation(element)
+    return (
+        name
+        if all(part.isidentifier() for part in name.split(cs.SEPARATOR_DOT))
+        else None
+    )
 
 
 def _optional_member(annotation: ASTNode) -> ASTNode | None:
@@ -604,6 +611,56 @@ class PythonVariableAnalyzerMixin(_VarBase):
         logger.debug(lg.PY_NAME_MATCH, param=param_name, match=match)
         return match
 
+    def comprehension_receiver(
+        self, call: ASTNode, name: str, types: dict[str, str], module_qn: str
+    ) -> dict[str, str]:
+        """A comprehension can shadow a local or reuse a sibling's name.
+        The body sees every clause. An iterable or filter sees only the
+        targets of earlier clauses, even though the body is written first.
+        """
+        site = call
+        while (parent := site.parent) is not None:
+            if parent.type in cs.PY_CALLABLE_CLOSURE_TYPES:
+                break
+            if parent.type in cs.PY_COMPREHENSION_TYPES:
+                clauses = [
+                    clause
+                    for clause in parent.named_children
+                    if clause.type == cs.TS_PY_FOR_IN_CLAUSE
+                    and (
+                        site.type not in (cs.TS_PY_FOR_IN_CLAUSE, cs.TS_PY_IF_CLAUSE)
+                        or clause.start_byte < site.start_byte
+                    )
+                ]
+                if any(
+                    (target := clause.child_by_field_name(cs.FIELD_LEFT)) is not None
+                    and target.type == cs.TS_PY_IDENTIFIER
+                    and safe_decode_text(target) == name
+                    for clause in clauses
+                ):
+                    view = types.copy()
+                    for clause in clauses:
+                        target = clause.child_by_field_name(cs.FIELD_LEFT)
+                        source = clause.child_by_field_name(cs.FIELD_RIGHT)
+                        if target is None or source is None:
+                            continue
+                        if (
+                            target.type == cs.TS_PY_IDENTIFIER
+                            and safe_decode_text(target) == name
+                        ):
+                            element = self._infer_iterable_element_type(
+                                source, view, module_qn
+                            )
+                            if element:
+                                view[name] = element
+                            else:
+                                view.pop(name, None)
+                        else:
+                            self._analyze_for_clause(clause, view, module_qn)
+                    return view
+            site = parent
+        return types
+
     def _analyze_comprehension(
         self, comp_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
@@ -645,8 +702,8 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _infer_iterable_element_type(
         self, iterable_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> str | None:
-        if iterable_node.type == cs.TS_PY_LIST:
-            return self._infer_list_element_type(iterable_node)
+        if iterable_node.type in cs.PY_ITERABLE_LITERALS:
+            return utils.literal_element_type(iterable_node)
 
         if iterable_node.type == cs.TS_PY_CALL:
             # `for w in load_widgets():` types through the callee's container
@@ -680,21 +737,6 @@ class PythonVariableAnalyzerMixin(_VarBase):
         ):
             return None
         return self._infer_variable_element_type(var_name, local_var_types, module_qn)
-
-    def _infer_list_element_type(self, list_node: ASTNode) -> str | None:
-        for child in list_node.children:
-            if child.type != cs.TS_PY_CALL:
-                continue
-            func_node = child.child_by_field_name(cs.TS_FIELD_FUNCTION)
-            if (
-                func_node
-                and func_node.type == cs.TS_PY_IDENTIFIER
-                and func_node.text
-                and (class_name := safe_decode_text(func_node))
-                and class_name[0].isupper()
-            ):
-                return class_name
-        return None
 
     def _infer_instance_variable_types_from_assignments(
         self,
@@ -746,6 +788,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 if annotation
                 else None
             )
+            if element := _container_element_type(assigned_type or annotation):
+                # Keep the marker intact. Only the element can name a project class.
+                item = self._get_project_class_qn(element, module_qn) or element
+                local_var_types[attr_name] = cs.PY_LIST_TYPE_FORMAT.format(element=item)
+                return
             if (
                 assigned_type
                 and cs.SEPARATOR_DOT in assigned_type
@@ -1378,7 +1425,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         ):
             # A container-marked variable (`widgets = load_widgets()` with a
             # `-> list[Widget]` annotation) iterates as its element type.
-            return _container_element_type(var_type) or var_type
+            return _container_element_type(var_type)
         return self._infer_method_return_element_type(var_name, module_qn)
 
     def _infer_method_return_element_type(
