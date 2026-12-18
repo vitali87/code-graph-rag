@@ -62,6 +62,7 @@ def default_duplicates_config(
     exclude_patterns: tuple[str, ...] = (),
     max_similar_groups: int = cs.DUPLICATES_MAX_SIMILAR_GROUPS,
     max_candidate_pairs: int = cs.DUPLICATES_MAX_CANDIDATE_PAIRS,
+    include_generated: bool = False,
 ) -> DuplicatesConfig:
     return DuplicatesConfig(
         threshold=threshold,
@@ -70,6 +71,7 @@ def default_duplicates_config(
         exclude_patterns=exclude_patterns,
         max_similar_groups=max_similar_groups,
         max_candidate_pairs=max_candidate_pairs,
+        include_generated=include_generated,
     )
 
 
@@ -97,6 +99,7 @@ def collect_duplicates_with_coverage(
     skipped_rows = ingestor.fetch_all(cq.CYPHER_DUPLICATE_SKIPPED_COUNT, params)
     skipped = int(str(skipped_rows[0].get(cs.KEY_SKIPPED) or 0)) if skipped_rows else 0
 
+    rows, generated = duplicate_sources(rows, config.include_generated)
     order = list(_entries_from_rows(rows, config).values())
     clusters: list[_Cluster] = []
     truncated = False
@@ -117,7 +120,31 @@ def collect_duplicates_with_coverage(
         skipped_symbols=skipped,
         truncated=truncated,
         analyzed_symbols=len(rows),
+        generated_symbols=generated,
     )
+
+
+def duplicate_sources(
+    rows: list[ResultRow], include_generated: bool
+) -> tuple[list[ResultRow], int]:
+    """Drop generated members before clustering, pair budgets and delta matching."""
+    paths = {
+        row.get(cs.KEY_PATH)
+        for row in rows
+        if row.get(cs.KEY_LABEL) == cs.NodeLabel.MODULE and row.get(cs.KEY_GENERATED)
+    }
+    if not paths:
+        return rows, 0
+    kept = []
+    skipped = 0
+    for row in rows:
+        if row.get(cs.KEY_LABEL) == cs.NodeLabel.MODULE:
+            continue
+        if not include_generated and row.get(cs.KEY_PATH) in paths:
+            skipped += 1
+        else:
+            kept.append(row)
+    return kept, skipped
 
 
 def _entries_from_rows(

@@ -39,7 +39,7 @@ from .dead_code import (
     _rust_test_fn_spans,
     _rust_test_modules_from_nodes,
 )
-from .duplicates import _jaccard
+from .duplicates import _jaccard, duplicate_sources
 from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
@@ -4755,6 +4755,7 @@ def _new_duplicates(
     longer_project_prefixes: tuple[str, ...] = (),
     threshold: float = cs.DUPLICATES_DEFAULT_THRESHOLD,
     min_nodes: int = cs.DUPLICATES_DEFAULT_MIN_NODES,
+    include_generated: bool = False,
 ) -> list[NewDuplicate]:
     fresh_set = set(fresh)
     if not fresh_set:
@@ -4772,6 +4773,7 @@ def _new_duplicates(
             _text(row.get(cs.KEY_QUALIFIED_NAME)), longer_project_prefixes
         )
     ]
+    rows, _ = duplicate_sources(rows, include_generated)
     shapes = [
         s for s in (_shape(r) for r in rows) if s.fingerprint and s.nodes >= min_nodes
     ]
@@ -5100,6 +5102,7 @@ def structural_delta(
     longer_project_prefixes: tuple[str, ...] | None = None,
     reshaped_renames: frozenset[tuple[str, str]] = frozenset(),
     base_source: Callable[[str], bytes | None] | None = None,
+    include_generated: bool = False,
 ) -> StructuralDelta:
     """Diff two snapshots of the same paths, then look up what they touch.
 
@@ -5168,7 +5171,13 @@ def structural_delta(
         ),
         convention_changes=_convention_changes(before, after, symbols, repo_root),
         arity_findings=_arity_findings(after, repo_root),
-        new_duplicates=_new_duplicates(fetch_all, project_name, fresh, longer_prefixes),
+        new_duplicates=_new_duplicates(
+            fetch_all,
+            project_name,
+            fresh,
+            longer_prefixes,
+            include_generated=include_generated,
+        ),
         new_import_cycles=_new_import_cycles(before, after),
         stale_importers=_stale_importers(after, symbols),
         tests_reaching=_tests_reaching(
@@ -5291,6 +5300,7 @@ def observe(
     declared_renames: frozenset[tuple[str, str]] = frozenset(),
     base_source: Callable[[str], bytes | None] | None = None,
     reshaped_renames: frozenset[tuple[str, str]] = frozenset(),
+    include_generated: bool = False,
 ) -> StructuralDelta:
     """Snapshot `paths`, run `apply` (the scoped re-ingest), snapshot, diff.
 
@@ -5329,6 +5339,7 @@ def observe(
         longer_project_prefixes=longer_prefixes,
         reshaped_renames=reshaped_renames,
         base_source=base_source,
+        include_generated=include_generated,
     )
     if base_source is not None and repo_root is not None:
         # A path the re-ingest skipped under the project's exclusions is not
