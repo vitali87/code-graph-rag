@@ -660,6 +660,11 @@ class TypeInferenceEngine:
         # or local shadows a field, so the local map wins on conflict.
         fields = self._collect_field_types(class_context) if class_context else {}
         if fields:
+            if language == cs.SupportedLanguage.CPP:
+                fields = {
+                    name: t.rstrip(cs.CPP_FIELD_INDIRECTION)
+                    for name, t in fields.items()
+                }
             local = {**fields, **local}
         if language == cs.SupportedLanguage.GO:
             self._enrich_go_call_locals(caller_node, module_qn, local)

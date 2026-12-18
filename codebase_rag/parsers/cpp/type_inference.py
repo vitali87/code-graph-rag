@@ -295,7 +295,14 @@ class CppTypeInferenceEngine:
             if declarator.type == cs.CppNodeType.FUNCTION_DECLARATOR:
                 continue
             if (name := self._declarator_name(declarator)) is not None:
-                field_types.setdefault(name, type_name)
+                # Keep indirection in the persisted field type. Initializing a
+                # pointer or reference does not construct the pointee (#3135).
+                field_type = type_name
+                if declarator.type == cs.CppNodeType.POINTER_DECLARATOR:
+                    field_type += cs.CPP_POINTER_DECLARATOR
+                elif declarator.type == cs.CppNodeType.REFERENCE_DECLARATOR:
+                    field_type += cs.CPP_ADDRESS_OF
+                field_types.setdefault(name, field_type)
 
     def _function_declarator(self, caller_node: Node) -> Node | None:
         # The parameter_list hangs off the (possibly pointer/reference-wrapped)
