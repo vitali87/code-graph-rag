@@ -906,7 +906,10 @@ MCP_EXPLAIN_TRACEBACK = (
     "runner, a container, a teammate's machine, Windows) is matched by the "
     "checkout root its frames share, reported as inferred_checkout_root; "
     "pass path_prefix_map when that root cannot be inferred. When nothing "
-    "resolves, note says why. For an ExceptionGroup, frames is the stack "
+    "resolves, note says why. For a chain, the frames field describes the final "
+    "exception. Earlier sections appear in causes in printed order, with "
+    "relation set to cause or context according to the link to the next "
+    "exception. For an ExceptionGroup, frames is the stack "
     "that raised the group, and members holds each sub-exception (nested "
     "groups included) with its own frames; omitted_members counts those "
     "the traceback itself left out. Use this to ground a failure report in "
@@ -932,7 +935,10 @@ MCP_RANK_ROOT_CAUSES = (
     "index_repository or update_repository, then reindex after changing it. "
     "Frames from another checkout "
     "resolve as in explain_traceback, and resolution plus note say why a "
-    "ranking is empty. For an ExceptionGroup, the ranking anchors where the "
+    "ranking is empty. For a chain, the causes list gives earlier rankings in printed "
+    "order. The main ranking follows explicit causes back to the original "
+    "failure, keeping wrapper frames as candidates. A context link stops "
+    "that walk. For an ExceptionGroup, the ranking anchors where the "
     "group was raised, and members ranks each sub-exception against its own "
     "failing frame."
 )
@@ -955,9 +961,8 @@ MCP_PARAM_CONTEXT_TARGET = (
 MCP_PARAM_BUDGET_TOKENS = "Token budget for the slice (default 4000)."
 MCP_PARAM_TRACEBACK_TEXT = (
     "The traceback text exactly as Python printed it (the 'Traceback "
-    "(most recent call last):' block; chained tracebacks are fine, the "
-    "final propagated section is used, and an ExceptionGroup's "
-    "sub-exceptions are each analysed under members)"
+    "(most recent call last):' block). Include the entire exception chain "
+    "and any ExceptionGroup members."
 )
 MCP_PARAM_PATH_PREFIX_MAP = (
     "Optional. Maps the checkout root the traceback was recorded under to a "

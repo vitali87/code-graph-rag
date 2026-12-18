@@ -247,6 +247,18 @@ TRACEBACK_NOTE_NOTHING_RESOLVED = (
     'e.g. {{"/app": "."}}.'
 )
 
+
+class TracebackRelation(StrEnum):
+    CAUSE = "cause"
+    CONTEXT = "context"
+
+
+TRACEBACK_NOTE_CAUSES_OMITTED = (
+    "The parser skipped {omitted} earlier section{plural} because the chain "
+    "was incomplete. Ranking uses the final exception."
+)
+
+
 # An ExceptionGroup's report covers the group and, under `members`, each
 # sub-exception it printed (issue #3235).
 TRACEBACK_NOTE_EXCEPTION_GROUP = (
