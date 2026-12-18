@@ -5247,6 +5247,16 @@ class CallResolver:
         if imported_qn in self.function_registry:
             logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=imported_qn)
             return self.function_registry[imported_qn], imported_qn
+        # A named use can import a function the source publishes through
+        # further named or glob re-exports. Follow the same scope chain
+        # as a qualified call before falling back to the name alone.
+        if (
+            language == cs.SupportedLanguage.RUST
+            and cs.SEPARATOR_DOT in imported_qn
+            and (published := self._follow_rust_scope_target(imported_qn))
+            and published[0] == cs.NodeLabel.FUNCTION
+        ):
+            return published
         for target in self._module_import_targets(imported_qn, call_name, language):
             if target in self.function_registry:
                 logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=target)
