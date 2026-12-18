@@ -660,3 +660,179 @@ def test_python_wildcard_diamond_memoizes_reachability(temp_repo: Path) -> None:
     assert report.verdict is not None, report
     assert report.verdict.ok, report
     assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
+
+
+def test_python_reexport_shadowed_by_caller_later_wildcard_not_rewritten(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def helper(y: int) -> int:\n    return y + 1\n",
+            "pkg/facade.py": "from .left import helper\n",
+            "pkg/app.py": (
+                "from pkg.facade import helper\n"
+                "from pkg.right import *\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert "helper(1)" in _read(root, "pkg/app.py")
+    assert "helper(1, pad=0)" not in _read(root, "pkg/app.py")
+    assert report.applied, report
+
+
+def test_python_reexport_unaffected_by_caller_unrelated_wildcard(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/other.py": "def unrelated(y: int) -> int:\n    return y + 1\n",
+            "pkg/facade.py": "from .left import helper\n",
+            "pkg/app.py": (
+                "from pkg.facade import helper\n"
+                "from pkg.other import *\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
+
+
+def test_python_circular_reexport_stays_ambiguous(temp_repo: Path) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/a.py": (
+                "def helper(x: int) -> int:\n    return x\n\nfrom .b import helper\n"
+            ),
+            "pkg/b.py": (
+                "def helper(x: int) -> int:\n"
+                "    return x + 1\n\n"
+                "from .a import helper\n"
+            ),
+            "pkg/facade.py": "from .b import helper\n",
+            "pkg/app.py": (
+                "from pkg.facade import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.b.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_dynamic_dunder_all_shadows_private_reexport(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def _helper(x: int) -> int:\n    return x\n",
+            "pkg/right.py": (
+                "def _helper(x: int) -> int:\n"
+                "    return x + 1\n\n"
+                "__all__ = list(('_helper',))\n"
+            ),
+            "pkg/facade.py": "from .left import _helper\nfrom .right import *\n",
+            "pkg/app.py": (
+                "from pkg.facade import _helper\n\n"
+                "def run() -> int:\n"
+                "    return _helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left._helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "_helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_annotation_only_subscript_walrus_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def helper(y: int) -> int:\n    return y + 1\n",
+            "pkg/facade.py": (
+                "from .left import helper\n"
+                "from .right import helper as replacement\n"
+                "holder: dict[object, int] = {}\n"
+                "holder[(helper := replacement)]: int\n"
+            ),
+            "pkg/app.py": (
+                "from pkg.facade import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "helper(1)" in _read(root, "pkg/app.py")

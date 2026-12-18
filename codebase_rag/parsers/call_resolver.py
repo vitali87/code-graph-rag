@@ -5406,6 +5406,41 @@ class CallResolver:
                 return found, True, hit_cycle
         return None, False, hit_cycle
 
+    def _python_caller_shadowed_by_wildcard(
+        self, module_qn: str, call_name: str
+    ) -> bool:
+        caller_imports = self._python_module_imports(module_qn)
+        if not caller_imports:
+            return False
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        order = (
+            python_stars.binding_order.get(module_qn)
+            if python_stars is not None
+            else None
+        )
+        visited = frozenset({f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"})
+        for key, target in _latest_first(caller_imports, order):
+            if key == call_name:
+                return False
+            if not key.startswith(cs.GLOB_ALL):
+                continue
+            _, shadows, _ = self._follow_python_star_reexport(
+                target, call_name, python_stars, visited
+            )
+            if shadows:
+                return True
+        return False
+
+    def _python_caller_overrides_reexport(self, module_qn: str, call_name: str) -> bool:
+        if self._python_module_path(module_qn) is not None:
+            parsed = self._python_module_ast(module_qn)
+            if parsed is None:
+                return True
+            state, _ = _python_final_module_binding(parsed, call_name)
+            if state not in ("import", "none"):
+                return True
+        return self._python_caller_shadowed_by_wildcard(module_qn, call_name)
+
     def _python_reexport_target(
         self, imported_qn: str, call_name: str, module_qn: str | None
     ) -> str | None:
@@ -5413,6 +5448,8 @@ class CallResolver:
         # definition. Follow Python's latest-binding order (including star
         # re-exports) and keep conditional rebinds ambiguous unless every
         # branch reaches the same registered definition.
+        if module_qn and self._python_caller_overrides_reexport(module_qn, call_name):
+            return None
         rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
         caller_rebinds = (
             rebinds_map.get(module_qn, {}).get(call_name, ())
@@ -5550,9 +5587,7 @@ class CallResolver:
                 imported_qn if imported_qn in self.function_registry else None
             ), False
         if imported_qn in visited:
-            return (
-                imported_qn if imported_qn in self.function_registry else None
-            ), True
+            return None, True
         cache = getattr(self, "_py_reexport_cache", None)
         if isinstance(cache, dict) and imported_qn in cache:
             return cache[imported_qn], False
@@ -5592,13 +5627,29 @@ class CallResolver:
             resolved.add(dest)
         return (next(iter(resolved)) if len(resolved) == 1 else None), hit_cycle
 
-    @staticmethod
-    def _python_star_binds(
-        source: str, name: str, python_stars: PythonStarRules | None
-    ) -> bool | None:
-        if python_stars is not None:
-            return _star_binds(source, name, python_stars.exports)
-        return False if name.startswith(cs.PY_PRIVATE_PREFIX) else None
+    def _python_star_export_status(
+        self, source: str, name: str, python_stars: PythonStarRules | None
+    ) -> str:
+        """Classify whether `from source import *` exports `name`:
+        `include` (listed in literal `__all__`), `exclude` (omitted by literal
+        `__all__` or private with proven-absent `__all__`), `public` (public
+        name with proven-absent `__all__`), or `unknown` (dynamic, unreadable,
+        or external `__all__`)."""
+        if python_stars is not None and source in python_stars.exports:
+            return (
+                "include"
+                if _star_binds(source, name, python_stars.exports)
+                else "exclude"
+            )
+        module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
+        if not isinstance(module_paths, Mapping) or not module_paths:
+            return "exclude" if name.startswith(cs.PY_PRIVATE_PREFIX) else "public"
+        if source not in module_paths:
+            return "unknown"
+        parsed = self._python_module_ast(source)
+        if parsed is None or _py_module_may_define_dunder_all(parsed):
+            return "unknown"
+        return "exclude" if name.startswith(cs.PY_PRIVATE_PREFIX) else "public"
 
     def _compute_python_module_may_bind(
         self,
@@ -5635,8 +5686,8 @@ class CallResolver:
         visited: frozenset[str],
     ) -> tuple[bool, bool]:
         """Whether `source` (with no literal `__all__` excluding `name`) may
-        bind public `name` directly, transitively via star import, or because
-        its source is unavailable. Returns `(may_bind, hit_cycle)`."""
+        bind `name` directly, transitively via star import, or because its
+        source is unavailable. Returns `(may_bind, hit_cycle)`."""
         target_qn = f"{source}{cs.SEPARATOR_DOT}{name}"
         if target_qn in visited:
             return True, True
@@ -5662,18 +5713,18 @@ class CallResolver:
         for key, target in module_imports.items():
             if not key.startswith(cs.GLOB_ALL):
                 continue
-            binds = self._python_star_binds(target, name, python_stars)
-            if binds is False:
+            status = self._python_star_export_status(target, name, python_stars)
+            if status == "exclude":
                 continue
-            if binds is True:
-                return True, False
+            if status == "include":
+                return True, hit_cycle
             may_bind, cycle = self._python_module_may_bind_walk(
                 target, name, python_stars, visited
             )
-            if may_bind and not cycle:
-                return True, False
+            if may_bind:
+                return True, hit_cycle or cycle
             hit_cycle = hit_cycle or cycle
-        return hit_cycle, hit_cycle
+        return False, hit_cycle
 
     def _follow_python_star_reexport(
         self,
@@ -5682,22 +5733,25 @@ class CallResolver:
         python_stars: PythonStarRules | None,
         visited: frozenset[str],
     ) -> tuple[str | None, bool, bool]:
-        binds = self._python_star_binds(source, name, python_stars)
-        if binds is False:
+        status = self._python_star_export_status(source, name, python_stars)
+        if status == "exclude":
             return None, False, False
+        if status == "unknown":
+            may_bind, mb_cycle = self._python_module_may_bind_walk(
+                source, name, python_stars, visited
+            )
+            return None, may_bind, mb_cycle
         found, cycle = self._follow_python_reexports_walk(
             f"{source}{cs.SEPARATOR_DOT}{name}", visited
         )
         if found is not None:
             return found, True, cycle
-        if binds is True:
+        if status == "include":
             return None, True, cycle
         may_bind, mb_cycle = self._python_module_may_bind_walk(
             source, name, python_stars, visited
         )
-        if may_bind:
-            return None, True, cycle or mb_cycle
-        return None, False, cycle or mb_cycle
+        return None, may_bind, cycle or mb_cycle
 
     def _try_resolve_qualified_call(
         self,
@@ -10141,6 +10195,13 @@ def _py_class_body_declares_global(node: ast.ClassDef, name: str) -> bool:
     return False
 
 
+def _py_ann_assign_exprs(node: ast.AnnAssign) -> list[ast.AST]:
+    exprs: list[ast.AST] = [node.annotation]
+    if not isinstance(node.target, ast.Name):
+        exprs.extend(ast.iter_child_nodes(node.target))
+    return exprs
+
+
 def _py_nodes_touch_module_name(nodes: Iterable[ast.AST], name: str) -> bool:
     """Whether evaluating `nodes` in module scope (excluding deferred function
     bodies) may bind, import, star-import, or delete `name`."""
@@ -10159,7 +10220,7 @@ def _py_nodes_touch_module_name(nodes: Iterable[ast.AST], name: str) -> bool:
             stack.extend(_py_def_time_children(node))
             continue
         if isinstance(node, ast.AnnAssign) and node.value is None:
-            stack.append(node.annotation)
+            stack.extend(_py_ann_assign_exprs(node))
             continue
         stack.extend(ast.iter_child_nodes(node))
     return False
@@ -10236,3 +10297,21 @@ def _py_ast_directly_binds_name(parsed: ast.Module, name: str) -> bool:
         elif _py_stmt_touches_module_name(stmt, name):
             return True
     return False
+
+
+def _py_node_mentions_dunder_all(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == cs.PY_DUNDER_ALL
+    if isinstance(node, ast.Constant):
+        return node.value == cs.PY_DUNDER_ALL
+    if isinstance(node, ast.alias):
+        return cs.PY_DUNDER_ALL in {node.name, node.asname}
+    return (
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        and node.name == cs.PY_DUNDER_ALL
+    )
+
+
+def _py_module_may_define_dunder_all(parsed: ast.Module) -> bool:
+    """Whether `parsed` mentions or could dynamically define `__all__`."""
+    return any(_py_node_mentions_dunder_all(node) for node in ast.walk(parsed))
