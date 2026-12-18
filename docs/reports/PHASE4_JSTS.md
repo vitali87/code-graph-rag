@@ -447,8 +447,8 @@ differential test.
   a build output folder (`dist`, `build`, `out`, `lib`) mapped back to its
   source (`_source_module`).
 - **tsconfig** (`_find_tsconfig_files` and the loaders):
-  `tsconfig.json`, `tsconfig.base.json` and `jsconfig.json` at the root and
-  two levels down, skipping `TS_ALIAS_SKIP_DIRS` and dot folders and never
+  `tsconfig.json`, `tsconfig.base.json` and `jsconfig.json` at any depth,
+  skipping `TS_ALIAS_SKIP_DIRS` and dot folders and never
   raising in a folder cgr may not enter (#3748), read as JSONC
   (`strip_jsonc`, a BOM allowed),
   `extends` followed with cycle detection, `paths` with wildcards, `baseUrl`

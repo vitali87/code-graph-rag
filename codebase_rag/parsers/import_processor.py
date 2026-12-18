@@ -48,12 +48,14 @@ from ..utils.path_utils import (
     declaration_extension,
     is_regular_file,
     is_special_file_entry,
+    is_symlink_entry,
     is_utf8_name,
     module_extension,
     rglob_files,
     should_skip_rel_file,
     walk_eligible_files,
     walk_position,
+    walk_tree,
 )
 from ..utils.source_encoding import grammar_bytes
 from .cpp.utils import cpp_include_local_name
@@ -665,40 +667,23 @@ def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
     logger.warning(ls.TSCONFIG_UNPARSEABLE, path=path)
 
 
-def _child_dirs(path: Path) -> list[Path]:
-    # Immediate subdirectories worth searching, pruning dependency/build/VCS trees
-    # at traversal time so we never stat into node_modules (thousands of package
-    # tsconfigs) or hidden dirs. A folder the walk leaves out for its name goes
-    # too: an alias into it would carry that name into the import map (#3722).
-    try:
-        return sorted(
-            child
-            for child in path.iterdir()
-            if child.is_dir()
-            and child.name not in cs.TS_ALIAS_SKIP_DIRS
-            and not child.name.startswith(cs.PATH_CURRENT_DIR)
-            and is_utf8_name(child.name)
-        )
-    except OSError:
-        return []
-
-
 def _find_tsconfig_files(repo_path: Path) -> list[Path]:
-    # tsconfig can live at the repo root OR in a subdirectory (a monorepo's
-    # `frontend/`, `packages/*`), so search the root and up to two levels down; root
-    # first for stable project index output.
-    level_one = _child_dirs(repo_path)
-    search_dirs = [repo_path, *level_one]
-    for child in level_one:
-        search_dirs.extend(_child_dirs(child))
+    # One root-first walk supplies paths, baseUrl and customConditions.
+    # Prune before descent and probe only filenames we actually saw.
     found: list[Path] = []
-    for directory in search_dirs:
+    for directory, subdirs, filenames in walk_tree(repo_path):
+        subdirs[:] = sorted(
+            name
+            for name in subdirs
+            if name not in cs.TS_ALIAS_SKIP_DIRS
+            and not name.startswith(cs.PATH_CURRENT_DIR)
+            and is_utf8_name(name)
+        )
         for name in cs.TSCONFIG_FILENAMES:
-            candidate = directory / name
-            # `is_regular_file` never raises: `Path.is_file` did on Python
-            # 3.12 and 3.13 inside a folder cgr may not enter, which ended
-            # the run before the walk began (#3748).
-            if is_regular_file(candidate):
+            if name not in filenames:
+                continue
+            candidate = Path(directory, name)
+            if not is_symlink_entry(candidate) and is_regular_file(candidate):
                 found.append(candidate)
     return found
 
@@ -814,6 +799,20 @@ def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
         rules.append(_tsconfig_rules(cfg, repo_path, governs=cfg.parent not in seen))
         seen.add(cfg.parent)
     return tuple(rules)
+
+
+def _nearest_tsconfig(
+    configs: Mapping[str, TsconfigRules], directory: Sequence[str]
+) -> TsconfigRules | None:
+    # Walk whole directory segments. A dotted stem (web.test.ts) or a
+    # dotted sibling (web.demo/) must never select web/tsconfig.json.
+    if not configs:
+        return None
+    for depth in range(len(directory), 0, -1):
+        prefix = cs.SEPARATOR_SLASH.join(directory[:depth]) + cs.SEPARATOR_SLASH
+        if rule := configs.get(prefix):
+            return rule
+    return configs.get("")
 
 
 def _has_aliased_scheme(specifier: str) -> bool:
@@ -6732,19 +6731,6 @@ class ImportProcessor:
         if published:
             self.js_export_bindings.setdefault(module_qn, {}).update(published)
 
-    def _js_governing_config(self, current_module: str) -> TsconfigRules | None:
-        # Walk the file's directories. A dotted stem (web.test.ts) or a
-        # dotted sibling (web.demo/) must never select web/tsconfig.json.
-        if not self.js_governing_configs:
-            return None
-        parts = self._js_module_directory_parts(current_module)[1:]
-        while parts:
-            directory = cs.SEPARATOR_SLASH.join(parts) + cs.SEPARATOR_SLASH
-            if rule := self.js_governing_configs.get(directory):
-                return rule
-            parts.pop()
-        return self.js_governing_configs.get("")
-
     def _ts_alias_module_qn(
         self, import_path: str, config: TsconfigRules
     ) -> str | None:
@@ -6903,7 +6889,14 @@ class ImportProcessor:
     def _resolve_js_bare_import_target(
         self, import_path: str, current_module: str, require: bool
     ) -> JsImportTarget:
-        config = self._js_governing_config(current_module)
+        config = (
+            _nearest_tsconfig(
+                self.js_governing_configs,
+                self._js_module_directory_parts(current_module)[1:],
+            )
+            if self.js_governing_configs
+            else None
+        )
         if config is not None:
             if aliased := self._ts_alias_module_qn(import_path, config):
                 return JsImportTarget(aliased, False)
