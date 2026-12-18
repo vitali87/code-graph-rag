@@ -8726,7 +8726,11 @@ class CallResolver:
         if resolved is not None:
             return_type = self._callee_return_type(resolved[1], language)
             if return_type:
-                return self._resolve_type_to_class_qn(return_type, module_qn)
+                return self._resolve_type_to_class_qn(
+                    return_type,
+                    module_qn,
+                    allow_trait=language == cs.SupportedLanguage.RUST,
+                )
         if language in (cs.SupportedLanguage.CPP, cs.SupportedLanguage.DART):
             # Constructor temporary: `X(...)` resolved to a ctor (never a
             # recorded return) or to nothing at all; if X names a registered
@@ -8735,20 +8739,24 @@ class CallResolver:
             return self._resolve_type_to_class_qn(callee, module_qn)
         return None
 
-    def _resolve_type_to_class_qn(self, type_path: str, module_qn: str) -> str | None:
-        # Resolve a recorded return-type path to a registered CLASS qn. A factory
-        # return type names a class, but the plain class-name resolver can return a
-        # same-named factory METHOD (nlohmann's basic_json has both a `parser` class
-        # and a `parser()` factory), so filter to class-labeled nodes. Try the
-        # import-aware resolver first (same-file bare types, imports), then a
-        # class-only suffix match on the qualified path, then on the bare name.
+    def _resolve_type_to_class_qn(
+        self, type_path: str, module_qn: str, *, allow_trait: bool = False
+    ) -> str | None:
+        # A Rust impl Trait or Box<dyn Trait> result dispatches through
+        # the trait (an Interface). Still reject a same-named factory
+        # method, e.g. nlohmann's parser() beside its parser class.
+        kinds = (
+            (cs.NodeLabel.CLASS, cs.NodeLabel.INTERFACE)
+            if allow_trait
+            else (cs.NodeLabel.CLASS,)
+        )
         candidate = self._chain_class_qn(type_path, module_qn)
-        if candidate and self.function_registry.get(candidate) == cs.NodeLabel.CLASS:
+        if candidate and self.function_registry.get(candidate) in kinds:
             return candidate
         matches = [
             qn
             for qn in self.function_registry.find_ending_with(type_path)
-            if self.function_registry.get(qn) == cs.NodeLabel.CLASS
+            if self.function_registry.get(qn) in kinds
             and self._rust_crate_reaches(module_qn, qn)
         ]
         if not matches and cs.SEPARATOR_DOT in type_path:
@@ -8756,7 +8764,7 @@ class CallResolver:
             matches = [
                 qn
                 for qn in self.function_registry.find_ending_with(simple)
-                if self.function_registry.get(qn) == cs.NodeLabel.CLASS
+                if self.function_registry.get(qn) in kinds
                 and self._rust_crate_reaches(module_qn, qn)
             ]
         if not matches:

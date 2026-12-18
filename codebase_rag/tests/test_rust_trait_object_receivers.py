@@ -134,3 +134,58 @@ def test_one_ary_tuple_is_not_grouping_parens() -> None:
     grouped = engine.build_local_variable_type_map(fn_grouped)
     assert grouped.get("s") == "Alpha"
     assert rs_utils.extract_return_type_name(fn_grouped, None) == "Beta"
+
+
+_TRAIT_RESULTS = {
+    "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+    "src/shapes.rs": """pub trait Shape { fn area(&self) -> i32; }
+pub struct Circle;
+impl Shape for Circle { fn area(&self) -> i32 { 1 } }
+pub fn make() -> impl Shape { Circle }
+pub fn boxed() -> Box<dyn Shape> { Box::new(Circle) }
+pub fn concrete() -> Circle { Circle }
+""",
+    "src/lib.rs": """pub mod shapes;
+use shapes::{boxed, concrete, make, Shape};
+pub fn opaque() -> i32 { make().area() }
+pub fn dynamic() -> i32 { boxed().area() }
+pub fn normal() -> i32 { concrete().area() }
+pub fn hoisted() -> i32 { let a = make(); a.area() }
+""",
+}
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+def test_direct_trait_results_match_local_receivers(
+    temp_repo: Path, mock_ingestor: MagicMock, multiple: bool
+) -> None:
+    files = _TRAIT_RESULTS.copy()
+    if multiple:
+        files["src/shapes.rs"] += (
+            "pub struct Square;\n"
+            "impl Shape for Square { fn area(&self) -> i32 { 2 } }\n"
+        )
+    for name, text in files.items():
+        path = temp_repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    run_updater(temp_repo, mock_ingestor, skip_if_missing="rust")
+    calls: dict[str, dict[str, str]] = {}
+    for call in mock_ingestor.ensure_relationship_batch.call_args_list:
+        if call.args[1] != cs.RelationshipType.CALLS or not call.args[2][2].endswith(
+            ".area"
+        ):
+            continue
+        caller = str(call.args[0][2]).rsplit(".", 1)[-1]
+        callee = str(call.args[2][2]).removeprefix(f"{temp_repo.name}.src.shapes.")
+        calls.setdefault(caller, {})[callee] = call.kwargs["properties"][
+            cs.KEY_RESOLUTION
+        ]
+    concrete = {"Circle.area": cs.EdgeResolution.EXACT}
+    expected = {"Shape.area": cs.EdgeResolution.EXACT}
+    if not multiple:
+        expected.update(concrete)
+    assert calls.get("normal") == concrete
+    assert calls.get("hoisted") == expected
+    assert calls.get("opaque") == expected
+    assert calls.get("dynamic") == expected
