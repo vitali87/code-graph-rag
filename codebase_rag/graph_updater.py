@@ -164,6 +164,7 @@ from .parsers.notebook import (
     read_notebook,
 )
 from .parsers.parameter_nodes import PendingParameterType
+from .parsers.php.routes import collect_php_routes
 from .parsers.py.ast_analyzer import clear_scope_facts
 from .parsers.rs import utils as rs_utils
 from .parsers.string_call import load_string_call_specs
@@ -5082,10 +5083,12 @@ class GraphUpdater:
                 ls.EXPOSES_CLEANUP_SNAPSHOT_KEPT.format(path=snapshot, error=e)
             )
 
-    def _emit_route_call_endpoints(self, only: set[str] | None = None) -> None:
+    def _emit_route_call_endpoints(
+        self, only: set[str] | None = None, *, refresh_php: bool = False
+    ) -> None:
         if not self.capture.rel_enabled(cs.RelationshipType.EXPOSES):
             return
-        modules = self._route_module_asts(only=only)
+        modules = self._route_module_asts(only=only, refresh_php=refresh_php)
         if not modules:
             return
         # Cleanup keyed on every scanned module, BEFORE emission:
@@ -5094,7 +5097,15 @@ class GraphUpdater:
         # registrations.
         self._drop_stale_module_exposes(sorted(modules))
         registrations = {
-            module_qn: collect_route_registrations(root, language)
+            module_qn: (
+                collect_php_routes(
+                    root,
+                    path.relative_to(self.repo_path),
+                    self.factory.call_processor._resolver,
+                )
+                if language == cs.SupportedLanguage.PHP
+                else collect_route_registrations(root, language)
+            )
             for module_qn, (root, language, path) in modules.items()
             # Kept in the cleanup above, skipped for emission (#910).
             if not self._is_test_module(path)
@@ -5196,6 +5207,8 @@ class GraphUpdater:
         # module), else the registering call's enclosing function, else the
         # module, so the endpoint stays anchored and the trace lands at the
         # wiring site.
+        if registration.handler_qn is not None:
+            return cs.NodeLabel.METHOD, registration.handler_qn
         if registration.handler_start is not None:
             row, col = registration.handler_start
             source = inline.get((module_qn, row + 1, col))
@@ -5225,7 +5238,7 @@ class GraphUpdater:
         return cs.NodeLabel.MODULE, module_qn
 
     def _route_module_asts(
-        self, only: set[str] | None = None
+        self, only: set[str] | None = None, *, refresh_php: bool = False
     ) -> dict[str, tuple[Node, cs.SupportedLanguage, Path]]:
         dp = self.factory.definition_processor
         files: dict[str, Path] = dict(dp.module_qn_to_file_path)
@@ -5234,6 +5247,12 @@ class GraphUpdater:
                 files.setdefault(qn, path)
         else:
             files = {qn: p for qn, p in files.items() if qn in only}
+            if refresh_php:
+                # A removed registration can leave its EXPOSES on a controller
+                # in another file. Rebuild the PHP set together, including
+                # unchanged registrations pointing to the same controller.
+                for qn, path in self._graph_route_module_paths(cs.PHP_EXTENSIONS):
+                    files.setdefault(qn, path)
         engine_read = self._go_route_digests(files.values())
         out: dict[str, tuple[Node, cs.SupportedLanguage, Path]] = {}
         apart: list[str] = []
@@ -5284,14 +5303,16 @@ class GraphUpdater:
             return False
         return matches_test_path(relative.as_posix())
 
-    def _graph_route_module_paths(self) -> list[tuple[str, Path]]:
+    def _graph_route_module_paths(
+        self, extensions: tuple[str, ...] = ROUTE_MODULE_EXTENSIONS
+    ) -> list[tuple[str, Path]]:
         # Unchanged modules come back from the graph on an incremental run,
         # already narrowed to route-capable extensions at the query.
         if not isinstance(self.ingestor, QueryProtocol):
             return []
         params = {
             cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT,
-            "extensions": list(ROUTE_MODULE_EXTENSIONS),
+            "extensions": list(extensions),
         }
         try:
             rows = list(self.ingestor.fetch_all(CYPHER_PROJECT_MODULES, params))
@@ -13496,7 +13517,7 @@ class GraphUpdater:
         return parsed
 
     def _reingest_resolve(
-        self, reparse: dict[str, Path], captured: list[ResultRow]
+        self, reparse: dict[str, Path], captured: list[ResultRow], *, refresh_php: bool
     ) -> None:
         # The deferred definition-level stages run() applies after Pass 2
         # (C/C++ macros and includes, containment, forward declarations,
@@ -13545,7 +13566,7 @@ class GraphUpdater:
             if module_path in reparsed_paths
         }
         self._emit_pending_endpoints(only=touched_modules)
-        self._emit_route_call_endpoints(only=touched_modules)
+        self._emit_route_call_endpoints(only=touched_modules, refresh_php=refresh_php)
         # A scoped pass covers only the touched modules, so it can owe a
         # cleanup but never settle one owed from elsewhere.
         self._record_exposes_cleanup(cleared_by_this_run=False)
@@ -13940,7 +13961,11 @@ class GraphUpdater:
             # ever parsed and the map would never shrink on the retained
             # updater this fix exists for.
             self._prune_stale_seeded_module_qns(set(reparse.values()))
-            self._reingest_resolve(reparse, captured)
+            self._reingest_resolve(
+                reparse,
+                captured,
+                refresh_php=any(key.endswith(cs.EXT_PHP) for key in (*reparse, *gone)),
+            )
         finally:
             self._reingest_rows_then_trace_edges(captured_trace, gone.keys())
         # AFTER the re-parse, never before: the surviving node of the correct
