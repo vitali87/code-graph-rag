@@ -1,0 +1,74 @@
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from typer.testing import CliRunner
+
+from codebase_rag import constants as cs
+from codebase_rag.capture import CaptureSelection, resolve_capture
+from codebase_rag.cli import app
+from codebase_rag.config import settings
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services import QueryingIngestorProtocol
+
+
+def _updater(
+    root: Path, tokens: list[str] | None, override: CaptureSelection | None = None
+) -> GraphUpdater:
+    store = MagicMock(spec=QueryingIngestorProtocol)
+    recorded = None if tokens is None else sorted(resolve_capture(tokens).enabled_rels)
+    store.fetch_all.return_value = [
+        {
+            "root_path": str(root.resolve()),
+            "captured_relationships": recorded,
+            "python_frontend": "jedi",
+        }
+    ]
+    parsers, queries = load_parsers()
+    return GraphUpdater(store, root, parsers, queries, capture=override)
+
+
+@pytest.mark.parametrize(
+    "tokens", [["io"], ["none"], ["none", "structure", "EXPOSES"], ["all", "-CALLS"]]
+)
+def test_restore_exact_capture(tmp_path: Path, tokens: list[str]) -> None:
+    assert _updater(tmp_path, tokens).capture == resolve_capture(tokens)
+
+
+def test_explicit_capture_and_legacy_projects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    explicit = resolve_capture(["none", "CALLS"])
+    assert _updater(tmp_path, ["io"], explicit).capture == explicit
+    monkeypatch.setattr(settings, "CGR_CAPTURE", "io")
+    assert _updater(tmp_path, None).capture == resolve_capture(["io"])
+
+
+def test_recorded_frontend_is_local_to_the_updater(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "PYTHON_FRONTEND", cs.PythonFrontend.HEURISTIC)
+    updater = _updater(tmp_path, ["io"])
+    assert updater.python_frontend == cs.PythonFrontend.JEDI
+    assert settings.PYTHON_FRONTEND == cs.PythonFrontend.HEURISTIC
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--capture", "none,structure", "--capture", "io"]]
+)
+def test_cli_capture_is_an_explicit_override(tmp_path: Path, args: list[str]) -> None:
+    with (
+        patch("codebase_rag.cli.connect_memgraph") as connection,
+        patch("codebase_rag.structural_check.indexed_scope", return_value=(None, None)),
+        patch("codebase_rag.structural_check.run_check", return_value={}) as check,
+    ):
+        connection.return_value.__enter__.return_value.list_projects.return_value = [
+            "proj"
+        ]
+        result = CliRunner().invoke(
+            app, ["check", "--repo-path", str(tmp_path), "--project", "proj", *args]
+        )
+    assert result.exit_code == 0, result.output
+    expected = resolve_capture(["none", "structure", "io"]) if args else None
+    assert check.call_args.kwargs["capture"] == expected

@@ -101,6 +101,7 @@ CYPHER_PROJECT_ROOT_PATH = (
 CYPHER_PROJECT_CAPTURE = (
     "MATCH (p:Project {name: $project_name}) "
     "RETURN p.captured_relationships AS captured_relationships, "
+    "p.python_frontend AS python_frontend, "
     "p.root_path AS root_path"
 )
 # A sync's claim on a project name (issue #2411): one statement, so two syncs
@@ -402,7 +403,8 @@ WITH p, nested, collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 # into another Memgraph is simply not here. The client-side log `cgr status`
 # read before could reconcile none of that.
 CYPHER_RECORD_PROJECT_SYNC = (
-    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at"
+    "MATCH (p:Project {name: $project_name}) SET p.last_synced_at = $last_synced_at, "
+    "p.python_frontend = coalesce($python_frontend, p.python_frontend)"
 )
 # A project synced before the time was recorded reads back null. The root
 # rides along so `cgr status` can mark one that is gone (#2479).
