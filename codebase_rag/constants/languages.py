@@ -308,6 +308,7 @@ JS_INDEX_STEM = "index"
 # root-only fallbacks.
 JS_PACKAGE_NAME_KEY = "name"
 JS_PACKAGE_EXPORTS_KEY = "exports"
+JS_PACKAGE_TSCONFIG_KEY = "tsconfig"
 JS_PACKAGE_ENTRY_KEYS: tuple[str, ...] = ("main", "module", "types")
 JS_EXPORTS_WILDCARD = "*"
 # The conditions of an `exports` entry an ESM import is allowed to select.
@@ -334,6 +335,7 @@ TS_EXTENDS_KEY = "extends"
 # (issue #2935).
 TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
+TS_CONFIG_CONDITIONS: frozenset[str] = frozenset({"node", "types"})
 PATH_RELATIVE_PREFIX = "./"
 PATH_PARENT_PREFIX = "../"
 CPP_IMPORT_PARTITION_PREFIX = "import :"

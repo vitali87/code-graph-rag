@@ -193,3 +193,24 @@ def test_deep_workspace_config_and_nested_reset(tmp_path: Path) -> None:
             ("Module", "repo.libs.group.mylib.src.v4.index")
             in _imports(rels, "repo.libs.group.mylib.src.v4.tests.object.test")
         ) == bool(expected)
+
+
+def test_workspace_package_supplies_self_import_conditions(tmp_path: Path) -> None:
+    rels = _run(
+        tmp_path,
+        "workspace",
+        {
+            "packages/config/package.json": '{"name": "@org/tsconfig"}',
+            "packages/config/base.json": _tsconfig(customConditions=[_CONDITION]),
+            "packages/mylib/package.json": _SOURCE_FIRST,
+            "packages/mylib/tsconfig.json": '{"extends":"@org/tsconfig/base.json"}',
+            "packages/mylib/src/v4/index.ts": _INDEX,
+            "packages/mylib/src/v4/tests/object.test.ts": _CALLER,
+        },
+    )
+    assert ("Module", "repo.packages.mylib.src.v4.index") in _imports(
+        rels, _TEST_MODULE
+    )
+    assert _calls(rels, "object.test.testObject") == {
+        "repo.packages.mylib.src.v4.index.object"
+    }

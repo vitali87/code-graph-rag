@@ -81,6 +81,7 @@ from .js_ts.commonjs_exports import (
 from .js_ts.module_paths import (
     discover_js_workspace_packages,
     resolve_js_workspace_import,
+    resolve_tsconfig_base,
 )
 from .js_ts.reexports import (
     JsExport,
@@ -725,27 +726,24 @@ def _tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
     return parent.relative_to(repo_path).as_posix() + cs.SEPARATOR_SLASH
 
 
-def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
-    # The in-repo configs `cfg` extends, last (most overriding) first. A
-    # package-shipped base (`@tsconfig/node20`) lives in node_modules, which
-    # is never indexed, so only relative entries are followed.
+def _tsconfig_extends(
+    data: dict, cfg: Path, repo_path: Path, packages: Sequence[tuple[str, Path]] = ()
+) -> list[Path]:
+    # The last entry overrides earlier entries.
     raw = data.get(cs.TS_EXTENDS_KEY)
     entries = raw if isinstance(raw, list) else [raw]
-    found: list[Path] = []
-    for entry in reversed(entries):
-        if not isinstance(entry, str) or not entry.startswith(cs.PATH_CURRENT_DIR):
-            continue
-        target = Path(os.path.normpath(cfg.parent / entry))
-        # `is_regular_file`, as in `_find_tsconfig_files`: a base in a folder
-        # cgr may not enter is not followed, where `Path.is_file` raised (#3748).
-        if not is_regular_file(target):
-            target = target.with_name(f"{target.name}{cs.TSCONFIG_EXTENSION}")
-        if is_regular_file(target) and target.is_relative_to(repo_path):
-            found.append(target)
-    return found
+    return [
+        target
+        for entry in reversed(entries)
+        if isinstance(entry, str)
+        and (target := resolve_tsconfig_base(entry, cfg, repo_path, packages))
+        is not None
+    ]
 
 
-def _tsconfig_options(cfg: Path, repo_path: Path) -> Iterator[tuple[str, dict]]:
+def _tsconfig_options(
+    cfg: Path, repo_path: Path, packages: Sequence[tuple[str, Path]]
+) -> Iterator[tuple[str, dict]]:
     # Visit overrides first. Each option is inherited separately, and paths
     # and customConditions each replace their entire inherited value.
     pending = [cfg]
@@ -760,15 +758,17 @@ def _tsconfig_options(cfg: Path, repo_path: Path) -> Iterator[tuple[str, dict]]:
         options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
         if isinstance(options, dict):
             yield _tsconfig_dir_prefix(current, repo_path), options
-        pending.extend(reversed(_tsconfig_extends(data, current, repo_path)))
+        pending.extend(reversed(_tsconfig_extends(data, current, repo_path, packages)))
 
 
-def _tsconfig_rules(cfg: Path, repo_path: Path, governs: bool = True) -> TsconfigRules:
+def _tsconfig_rules(
+    cfg: Path, repo_path: Path, packages: Sequence[tuple[str, Path]], governs: bool
+) -> TsconfigRules:
     base_url: str | None = None
     conditions: frozenset[str] | None = None
     paths: dict | None = None
     paths_dir = ""
-    for directory, options in _tsconfig_options(cfg, repo_path):
+    for directory, options in _tsconfig_options(cfg, repo_path, packages):
         if paths is None and isinstance(mapping := options.get(cs.TS_PATHS_KEY), dict):
             paths, paths_dir = mapping, directory
         if base_url is None and isinstance(options.get(cs.TS_BASE_URL_KEY), str):
@@ -790,13 +790,19 @@ def _tsconfig_rules(cfg: Path, repo_path: Path, governs: bool = True) -> Tsconfi
     )
 
 
-def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
+def _load_tsconfig_rules(
+    repo_path: Path, packages: Sequence[tuple[str, Path]] | None = None
+) -> tuple[TsconfigRules, ...]:
     # Keep discovery order for the project index. The first file in a
     # directory governs it, even when it defines no aliases.
     seen: set[Path] = set()
     rules: list[TsconfigRules] = []
     for cfg in _find_tsconfig_files(repo_path):
-        rules.append(_tsconfig_rules(cfg, repo_path, governs=cfg.parent not in seen))
+        if packages is None:
+            packages = discover_js_workspace_packages(repo_path)
+        rules.append(
+            _tsconfig_rules(cfg, repo_path, packages, governs=cfg.parent not in seen)
+        )
         seen.add(cfg.parent)
     return tuple(rules)
 
@@ -2707,9 +2713,9 @@ class ImportProcessor:
         # JsImportTarget.is_package), keyed by module: what they name lives in
         # node_modules, so a member of one never binds a first-party symbol.
         self.js_ts_package_imports: dict[str, set[str]] = {}
-        # Every tsconfig and jsconfig found, with the rules resolution reads
-        # of each, which the project index hand-off writes.
-        self.js_tsconfigs = _load_tsconfig_rules(repo_path)
+        # Config inheritance and imports share the workspace package list.
+        self.js_workspace_packages = discover_js_workspace_packages(repo_path)
+        self.js_tsconfigs = _load_tsconfig_rules(repo_path, self.js_workspace_packages)
         self.js_governing_configs = {
             rule.directory: rule for rule in self.js_tsconfigs if rule.governs
         }
@@ -2765,8 +2771,6 @@ class ImportProcessor:
         # (`@acme/sdk/admin`), which no relative-path arithmetic resolves, so
         # map every first-party package.json name to its directory once, the
         # same way go.mod module directives are mapped above (issue #945).
-        # Kept for the project index hand-off, which writes them.
-        self.js_workspace_packages = discover_js_workspace_packages(repo_path)
         js_workspace_packages = self.js_workspace_packages
 
         @lru_cache(maxsize=4096)
