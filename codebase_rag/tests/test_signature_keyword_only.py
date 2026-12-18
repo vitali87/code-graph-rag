@@ -331,3 +331,126 @@ def test_python_reexport_honors_later_wildcard_over_earlier_named(
     assert report.verdict is not None, report
     assert report.verdict.ok, report
     assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
+
+
+def test_python_reexport_follows_later_import_over_earlier_def(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/right.py": "def helper(x: int) -> int:\n    return x + 1\n",
+            "pkg/api.py": (
+                "def helper(x: int) -> int:\n"
+                "    return x\n\n"
+                "from .right import helper\n"
+            ),
+            "pkg/facade.py": "from .api import helper\n",
+            "pkg/app.py": (
+                "from pkg.facade import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.api.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+    right_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.right.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert right_report.applied, right_report
+    assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
+
+
+def test_python_reexport_with_conditional_override_after_def_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/right.py": "def helper(x: int) -> int:\n    return x + 1\n",
+            "pkg/api.py": (
+                "import sys\n\n"
+                "def helper(x: int) -> int:\n"
+                "    return x\n\n"
+                "if sys.version_info >= (3, 12):\n"
+                "    from .right import helper\n"
+            ),
+            "pkg/facade.py": "from .api import helper\n",
+            "pkg/app.py": (
+                "from pkg.facade import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.api.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_signature_receipt_keeps_affected_tests_and_rollback_tail() -> None:
+    from codebase_rag.mcp.signature_receipt import signature_receipt
+
+    long_msg = ("verifier failure " * 60) + "ROLLBACK_REFUSED: working tree modified"
+    payload: dict[str, object] = {
+        "qualified_name": "proj.pkg.helper",
+        "applied": False,
+        "undone": False,
+        "transaction_id": "tx-keep-me",
+        "graph_incomplete": False,
+        "message": long_msg,
+        "files": [f"pkg/f_{i}.py" for i in range(40)],
+        "sites": [{"path": f"pkg/f_{i}.py"} for i in range(40)],
+        "unmapped": [],
+        "diff": "+x\n" * 5000,
+        "verdict": {
+            "ok": False,
+            "failures": ["bad arity"],
+            "affected_tests": [
+                {"qualified_name": f"proj.tests.test_case_{i}", "path": "tests/t.py"}
+                for i in range(12)
+            ],
+        },
+    }
+    compact = signature_receipt(payload, dry_run=False, include_details=None)
+    assert compact["compact"] is True
+    assert compact["transaction_id"] == "tx-keep-me"
+    assert compact["undone"] is False
+    msg = compact["message"]
+    assert isinstance(msg, str)
+    assert "ROLLBACK_REFUSED: working tree modified" in msg
+    verdict = compact["verdict"]
+    assert isinstance(verdict, dict)
+    assert verdict["affected_test_count"] == 12
+    assert len(verdict["affected_tests"]) == 10
+    assert verdict["affected_tests"][0] == "proj.tests.test_case_0"

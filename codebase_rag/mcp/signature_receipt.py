@@ -9,21 +9,51 @@ _RECEIPT_THRESHOLD = 8192
 _TEXT_LIMIT = 500
 _SITE_FIELD_LIMIT = 250
 _FAILURE_LIMIT = 400
+_TEST_LIMIT = 180
 _SAMPLE_COUNT = 3
+_TEST_SAMPLE_COUNT = 10
 
 
 def _seq(value: object) -> Sequence[object]:
-    return value if isinstance(value, Sequence) and not isinstance(value, str) else ()
+    return (
+        value
+        if isinstance(value, Sequence) and not isinstance(value, str | bytes)
+        else ()
+    )
+
+
+def _test_samples(values: Sequence[object]) -> list[str]:
+    samples: list[str] = []
+    for item in values[:_TEST_SAMPLE_COUNT]:
+        if isinstance(item, dict):
+            value = item.get("qualified_name") or item.get("path", "")
+        else:
+            value = item
+        if isinstance(value, str) and value:
+            samples.append(value[:_TEST_LIMIT])
+    return samples
+
+
+def _bounded_text(text: str, *, keep_tail: bool) -> str:
+    if len(text) <= _TEXT_LIMIT:
+        return text
+    if not keep_tail:
+        return text[:_TEXT_LIMIT]
+    half = (_TEXT_LIMIT - 5) // 2
+    return f"{text[:half]} ... {text[-half:]}"
 
 
 def _compact_verdict(verdict: object) -> dict[str, object] | None:
     if not isinstance(verdict, dict):
         return None
     failures = _seq(verdict.get("failures"))
+    affected_tests = _seq(verdict.get("affected_tests"))
     return {
         "ok": verdict.get("ok"),
         "failure_count": len(failures),
         "failures": [str(f)[:_FAILURE_LIMIT] for f in failures[:_SAMPLE_COUNT]],
+        "affected_tests": _test_samples(affected_tests),
+        "affected_test_count": len(affected_tests),
     }
 
 
@@ -41,12 +71,15 @@ def signature_receipt(
 
     out: dict[str, object] = {
         k: payload[k]
-        for k in ("qualified_name", "applied", "transaction_id", "graph_incomplete")
+        for k in ("qualified_name", "applied", "undone", "graph_incomplete")
         if k in payload
     }
+    if payload.get("undone") is not True and (tx_id := payload.get("transaction_id")):
+        out["transaction_id"] = tx_id
+    keep_tail = payload.get("undone") is False
     for k in ("message", "error"):
         if k in payload:
-            out[k] = str(payload[k])[:_TEXT_LIMIT]
+            out[k] = _bounded_text(str(payload[k]), keep_tail=keep_tail)
     unmapped = _seq(payload.get("unmapped"))
     out.update(
         compact=True,
