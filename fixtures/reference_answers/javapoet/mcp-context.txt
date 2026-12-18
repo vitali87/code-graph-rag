@@ -154,7 +154,7 @@ isError: false
     "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addAnnotation(Class<?>) (direct caller: the call line)",
     "javapoet.src.main.java.com.squareup.javapoet.Util.Util.checkArgument(boolean,String,Object...) (direct callee: its signature)"
   ],
-  "omitted_count": 92,
+  "omitted_count": 97,
   "truncated": false,
   "source_unavailable": false,
   "warning": null

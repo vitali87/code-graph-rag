@@ -1299,6 +1299,38 @@ class JavaMethodResolverMixin:
                     return class_qn
         return None
 
+    def _instance_type_ref(self, type_name: str, module_qn: str) -> str:
+        # The inheritance walk needs the registered receiver even when the
+        # method occurs only on an ancestor. Searching files for a Box that
+        # declares the method can select a different package's Box instead.
+        resolved = self._java_type_ref(type_name, module_qn)
+        if self.function_registry.get(resolved) in JAVA_TYPE_DECL_NODE_TYPES:
+            return resolved
+        if cs.SEPARATOR_DOT in resolved:
+            return self._static_import_class_qn(resolved, module_qn) or resolved
+        # A package can span source roots (src/main/java and src/test/java).
+        # Its own types take precedence over on-demand imports.
+        caller = self._declared_java_fqn(module_qn)
+        package = caller.rpartition(cs.SEPARATOR_DOT)[0] if caller else None
+        if package and (
+            sibling := self._static_import_class_qn(
+                f"{package}{cs.SEPARATOR_DOT}{resolved}", module_qn
+            )
+        ):
+            return sibling
+        imports = self.import_processor.import_mapping.get(module_qn, {})
+        candidates = {
+            target
+            for name, prefix in imports.items()
+            if name.startswith(cs.IMPORTED_NAME_WILDCARD)
+            and (
+                target := self._static_import_class_qn(
+                    f"{prefix}{cs.SEPARATOR_DOT}{resolved}", module_qn
+                )
+            )
+        }
+        return candidates.pop() if len(candidates) == 1 else resolved
+
     def _resolve_instance_method(
         self,
         object_type: str,
@@ -1307,12 +1339,9 @@ class JavaMethodResolverMixin:
         arg_count: int | None = None,
         arg_types: tuple[str | None, ...] = (),
     ) -> tuple[str, str] | None:
-        resolved_type = self._resolve_java_type_name(object_type, module_qn)
-
-        # The family needs the receiver's registered class, which a
-        # package-private type in a sibling file only has through the package.
+        resolved_type = self._instance_type_ref(object_type, module_qn)
         if method_result := self._pick_from_overload_family(
-            self._java_type_ref(object_type, module_qn),
+            resolved_type,
             method_name,
             module_qn,
             arg_types,
@@ -1899,6 +1928,11 @@ class JavaMethodResolverMixin:
         if not (superclass_qn := self._get_superclass_name(class_qn)):
             return None
 
+        # The superclass spelling belongs to the declaring file, not the
+        # caller. Resolve every hop there, including an intermediate class
+        # with no declaration of the requested method.
+        if owner := module_qn_for_entity(class_qn, self.module_qn_to_file_path):
+            superclass_qn = self._instance_type_ref(superclass_qn, owner)
         if method_result := self._find_method_with_any_signature(
             superclass_qn, method_name, module_qn, arg_count, arg_types
         ):
