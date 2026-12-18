@@ -8614,6 +8614,10 @@ class CallProcessor:
             # whether it may reach a method its class inherits, or none.
             receiver=self._call_receiver(ctx, call_node, call_name),
         )
+        if ctx.language == cs.SupportedLanguage.CPP:
+            return self._resolver.cpp_namespace_callee(
+                call_node, ctx.module_qn, callee_info
+            )
         return self._judge_resolved_callee(ctx, call_node, call_name, callee_info)
 
     @staticmethod
@@ -14642,8 +14646,21 @@ class CallProcessor:
         # External/builtin callees keep the CALLS edge; first-party callees
         # record the pass as REFERENCES (the precise invocation edge, if any,
         # comes from callable-param flow).
+        # When a namespace-qualified callee stays external, a parameter
+        # such as size in ::crc32c::Extend(..., size) still names the
+        # caller's parameter, never an unrelated size() callback.
+        parameters = (
+            self._flow_param_names.get(caller_qn, ())
+            if language == cs.SupportedLanguage.CPP
+            and caller_qn
+            and (func := call_node.child_by_field_name(cs.FIELD_FUNCTION)) is not None
+            and func.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
+            else ()
+        )
         positional, keyword = self._parse_call_arguments(call_node)
         for arg_node in (*positional, *keyword.values()):
+            if parameters and safe_decode_text(arg_node) in parameters:
+                continue
             # A container-literal or conditional argument
             # (`validators=[_simple_domain_name_validator]`, django's Site;
             # `... if single else local_setter_noop`, its SQLCompiler) hides
