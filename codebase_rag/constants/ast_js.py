@@ -77,6 +77,7 @@ TS_JS_DYNAMIC_IMPORT = "import"
 JS_CALL_STATEMENT_QUERY = (
     "(expression_statement [(call_expression) (await_expression) "
     "(unary_expression)]) @statement"
+    " (call_expression function: (import)) @dynamic_import"
 )
 # `void import("./cache")` discards the promise as a bare call does.
 JS_VOID_OPERATOR = "void"
@@ -84,6 +85,8 @@ JS_VOID_OPERATOR = "void"
 JS_CREATE_REQUIRE = "createRequire"
 JS_NODE_MODULE_SPECIFIERS = frozenset({"module", "node:module"})
 CAPTURE_JS_CALL_STATEMENT = "statement"
+CAPTURE_JS_DYNAMIC_IMPORT = "dynamic_import"
+JS_PROMISE_THEN = "then"
 # What a `createRequire` loader resolves from: the module's own file when it
 # is given `import.meta.url`, `import.meta.filename` or CommonJS's
 # `__filename`, or the file a `new URL("../plugins/entry.js",
