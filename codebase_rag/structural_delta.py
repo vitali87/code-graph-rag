@@ -4707,6 +4707,33 @@ def _py_has_global_mutation(parsed: ast.Module, name: str) -> bool:
     )
 
 
+def _py_alias_effect(node: ast.alias, name: str) -> str | None:
+    if node.name == "*":
+        return "conflict"
+    if (node.asname or node.name.split(cs.SEPARATOR_DOT)[0]) == name:
+        return "import"
+    return None
+
+
+def _py_count_affecting_bindings(
+    parsed: ast.Module, name: str, site_line: int
+) -> tuple[int, int] | None:
+    imports = 0
+    classes = 0
+    for node in _py_affecting_nodes(parsed, site_line):
+        if isinstance(node, ast.alias):
+            effect = _py_alias_effect(node, name)
+            if effect == "conflict":
+                return None
+            if effect == "import":
+                imports += 1
+        elif isinstance(node, ast.ClassDef) and node.name == name:
+            classes += 1
+        elif _py_binds_other_than(node, name):
+            return None
+    return imports, classes
+
+
 def _py_name_is_uniquely_bound(
     parsed: ast.Module,
     name: str,
@@ -4725,21 +4752,13 @@ def _py_name_is_uniquely_bound(
         return False
     if _py_has_global_mutation(parsed, name):
         return False
-    imports = 0
-    classes = 0
-    for node in _py_affecting_nodes(parsed, site_line):
-        if isinstance(node, ast.alias):
-            if node.name == "*":
-                return False
-            if (node.asname or node.name.split(cs.SEPARATOR_DOT)[0]) == name:
-                imports += 1
-        elif isinstance(node, ast.ClassDef) and node.name == name:
-            classes += 1
-        elif _py_binds_other_than(node, name):
-            return False
-    expected_imports = 1 if import_line is not None else 0
-    expected_classes = 1 if class_line is not None else 0
-    return imports == expected_imports and classes == expected_classes
+    counts = _py_count_affecting_bindings(parsed, name, site_line)
+    if counts is None:
+        return False
+    imports, classes = counts
+    return imports == int(import_line is not None) and classes == int(
+        class_line is not None
+    )
 
 
 def _py_imported_class_targets(

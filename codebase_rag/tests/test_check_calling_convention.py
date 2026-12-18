@@ -659,3 +659,102 @@ def test_property_to_method_in_edited_caller_file_reestablishes_explicit_receive
     )
     assert _verdicts(delta, "total") == {"subtotal": verdict}
     assert has_findings(delta) == (verdict == cs.DELTA_CONVENTION_READS_METHOD)
+
+
+@pytest.mark.parametrize(
+    ("source", "site_line", "class_line", "import_line", "expected"),
+    [
+        pytest.param(
+            "class Cart:\n    pass\n\nx: int\n\ndef f():\n    return Cart()\n",
+            7,
+            1,
+            None,
+            True,
+            id="top-level-class-with-bare-annotation",
+        ),
+        pytest.param(
+            "class Cart:\n    pass\n\nclass Outer:\n    def m(self):\n        return Cart()\n",
+            6,
+            1,
+            None,
+            True,
+            id="class-method-reads-top-level-class",
+        ),
+        pytest.param(
+            "from cart import Cart\nfrom other import helper\nfn = lambda x: Cart()\n",
+            3,
+            None,
+            1,
+            True,
+            id="lambda-and-unrelated-import",
+        ),
+        pytest.param(
+            "from cart import Cart\nfrom other import *\ndef f():\n    return Cart()\n",
+            4,
+            None,
+            1,
+            False,
+            id="wildcard-import-invalidates",
+        ),
+        pytest.param(
+            "from cart import Cart\nxs = [Cart := object for _ in range(1)]\ndef f():\n    return Cart()\n",
+            4,
+            None,
+            1,
+            False,
+            id="comprehension-walrus-invalidates",
+        ),
+        pytest.param(
+            "from cart import Cart\ndef f(Cart):\n    return Cart()\n",
+            3,
+            None,
+            1,
+            False,
+            id="parameter-shadowing-invalidates",
+        ),
+        pytest.param(
+            "from cart import Cart\ndef f():\n    return [Cart() for Cart in range(1)]\n",
+            3,
+            None,
+            1,
+            False,
+            id="enclosing-comprehension-target-invalidates",
+        ),
+        pytest.param(
+            "class Cart:\n    pass\n",
+            2,
+            99,
+            None,
+            False,
+            id="mismatched-class-line",
+        ),
+        pytest.param(
+            "from cart import Cart\n",
+            1,
+            None,
+            99,
+            False,
+            id="mismatched-import-line",
+        ),
+    ],
+)
+def test_py_name_is_uniquely_bound_scopes_and_edge_cases(
+    source: str,
+    site_line: int,
+    class_line: int | None,
+    import_line: int | None,
+    expected: bool,
+) -> None:
+    import ast
+
+    from codebase_rag.structural_delta import _py_name_is_uniquely_bound
+
+    parsed = ast.parse(source)
+    result = _py_name_is_uniquely_bound(
+        parsed,
+        "Cart",
+        site_line,
+        class_line=class_line,
+        import_line=import_line,
+    )
+    assert result is expected
