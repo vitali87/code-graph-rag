@@ -555,3 +555,108 @@ def test_python_reexport_unaffected_by_unrelated_later_wildcard(
     assert report.verdict is not None, report
     assert report.verdict.ok, report
     assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
+
+
+def test_python_reexport_shadowed_by_default_walrus_in_wildcard_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def replacement(x: int) -> int:\n    return x + 1\n",
+            "pkg/other.py": (
+                "from .right import replacement\n\n"
+                "def setup(x=(helper := replacement)):\n"
+                "    return x\n"
+            ),
+            "pkg/api.py": "from .left import helper\nfrom .other import *\n",
+            "pkg/app.py": (
+                "from pkg.api import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_reexport_overwritten_by_class_base_walrus_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/facade.py": (
+                "from .left import helper\n\nclass Box((helper := object)):\n    pass\n"
+            ),
+            "pkg/app.py": (
+                "from pkg.facade import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_wildcard_diamond_memoizes_reachability(temp_repo: Path) -> None:
+    depth = 14
+    files: dict[str, str] = {
+        "pkg/__init__.py": "",
+        "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+        f"pkg/l{depth}_a.py": "def leaf_a() -> int:\n    return 1\n",
+        f"pkg/l{depth}_b.py": "def leaf_b() -> int:\n    return 2\n",
+    }
+    for level in range(depth):
+        body = f"from .l{level + 1}_a import *\nfrom .l{level + 1}_b import *\n"
+        files[f"pkg/l{level}_a.py"] = body
+        files[f"pkg/l{level}_b.py"] = body
+    files["pkg/api.py"] = (
+        "from .left import helper\nfrom .l0_a import *\nfrom .l0_b import *\n"
+    )
+    files["pkg/app.py"] = (
+        "from pkg.api import helper\n\ndef run() -> int:\n    return helper(1)\n"
+    )
+    root = _project(temp_repo, files)
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
