@@ -67,3 +67,23 @@ def test_reference_timeout_follows_runner_selection() -> None:
     gate, separator, _ = reference["runs-on"].partition("format('cgr-aci-")
     assert separator
     assert reference["timeout-minutes"] == gate + "45 || 30 }}"
+
+
+def test_newer_python_versions_run_the_installed_wheel_checks() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    job = jobs["wheel-fresh-resolution"]
+    setup = next(
+        step["with"]
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/setup-python@")
+    )
+    assert setup["python-version"] == "${{ matrix.python-version }}"
+    versions = job["strategy"]["matrix"]["python-version"]
+    assert {"3.12", "3.14", "3.15"} <= set(versions)
+    commands = [step["run"] for step in job["steps"] if "run" in step]
+    assert any("python -m venv .fresh-venv" in command for command in commands)
+    assert any(
+        ".fresh-venv/bin/python scripts/smoke_wheel.py" in command
+        for command in commands
+    )
+    assert "wheel-fresh-resolution" in jobs["all-checks-pass"]["needs"]
