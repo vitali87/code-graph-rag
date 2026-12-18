@@ -597,10 +597,37 @@ class SignatureChanger:
                 repo_root=self.repo_root,
                 reingest=self.reingest,
                 expected_renames=expected_renames,
+                edited_spans=_post_edit_spans(edits, staged_after),
             )
             if not report.applied:
                 report = report._replace(unmapped=pre_unmapped)
         return report
+
+
+def _post_edit_spans(
+    edits: Sequence[_Edit],
+    staged_after: Mapping[str, bytes | None],
+) -> tuple[tuple[str, int, int, int, int], ...]:
+    """Post-edit `(path, start_line, start_col, end_line, end_col)` per applied edit."""
+    by_path: dict[str, list[_Edit]] = {}
+    for edit in edits:
+        by_path.setdefault(edit.path, []).append(edit)
+    spans: list[tuple[str, int, int, int, int]] = []
+    for path, path_edits in sorted(by_path.items()):
+        after = staged_after.get(path)
+        if after is None:
+            continue
+        delta = 0
+        for edit in sorted(path_edits, key=lambda e: e.span[0]):
+            old_start, old_end = edit.span
+            new_len = len(edit.text.encode(cs.ENCODING_UTF8))
+            new_start = old_start + delta
+            new_end = new_start + new_len
+            start_line, start_col = _byte_to_line_col(after, new_start)
+            end_line, end_col = _byte_to_line_col(after, new_end)
+            spans.append((path, start_line, start_col, end_line, end_col))
+            delta += new_len - (old_end - old_start)
+    return tuple(spans)
 
 
 def _line_col_to_byte(source: bytes, line: int, col: int) -> int | None:

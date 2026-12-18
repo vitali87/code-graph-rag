@@ -5,6 +5,7 @@ new parameter list and rendering the rewritten text, for `change_signature`
 
 from __future__ import annotations
 
+import ast
 import re
 import symtable
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -320,6 +321,22 @@ def _bind_arguments(
     return bound
 
 
+def _is_inert_text(text: str) -> bool:
+    """Whether folded Python argument text is still a name or plain literal."""
+    try:
+        expr = ast.parse(text, mode="eval").body
+    except SyntaxError:
+        return False
+    if isinstance(expr, ast.Name | ast.Constant):
+        return True
+    return (
+        isinstance(expr, ast.UnaryOp)
+        and isinstance(expr.operand, ast.Constant)
+        and isinstance(expr.operand.value, int | float | complex)
+        and not isinstance(expr.operand.value, bool)
+    )
+
+
 def _fold(
     candidate: _Candidate, edits: Sequence[_Edit]
 ) -> tuple[dict[int, _Binding], list[_Edit]]:
@@ -352,7 +369,8 @@ def _fold(
             raw[edit.span[0] - lo : edit.span[1] - lo] = edit.text.encode(
                 cs.ENCODING_UTF8
             )
-        folded[index] = binding._replace(text=raw.decode(cs.ENCODING_UTF8))
+        new_text = raw.decode(cs.ENCODING_UTF8)
+        folded[index] = binding._replace(text=new_text, inert=_is_inert_text(new_text))
         consumed.extend(nested)
     if len(consumed) != len(inside):
         raise _Unmapped(cs.SIGNATURE_SITE_OVERLAPS)

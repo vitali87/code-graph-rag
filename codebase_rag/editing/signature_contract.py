@@ -38,6 +38,7 @@ def enforce_contract(
     repo_root: Path,
     reingest: Reingest,
     expected_renames: Iterable[tuple[str, str]] = (),
+    edited_spans: Iterable[tuple[str, int, int, int, int]] = (),
 ) -> SignatureReport:
     """Measure an applied change and undo it when its postcondition fails."""
     renames = tuple(sorted(set(expected_renames)))
@@ -78,6 +79,7 @@ def enforce_contract(
             heuristic_allowed=allow_heuristic,
             renames=renames,
             affected_callers=(*report.hierarchy, *(new for _, new in renames)),
+            edited_spans=edited_spans,
         ),
         delta,
         rewritten=[

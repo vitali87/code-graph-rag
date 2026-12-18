@@ -61,7 +61,13 @@ from .py.receiver_rebinding import instance_attribute_names
 from .rs import utils as rs_utils
 from .semantic_call_join import call_site_key, declared_location
 from .type_inference import TypeInferenceEngine
-from .utils import module_qn_for_entity, safe_decode_text
+from .utils import (
+    PythonStarRules,
+    _latest_first,
+    _star_binds,
+    module_qn_for_entity,
+    safe_decode_text,
+)
 
 if TYPE_CHECKING:
     from .csharp.type_inference import CSharpTypeInferenceEngine
@@ -5247,7 +5253,9 @@ class CallResolver:
         if imported_qn in self.function_registry:
             logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=imported_qn)
             return self.function_registry[imported_qn], imported_qn
-        for target in self._module_import_targets(imported_qn, call_name, language):
+        for target in self._module_import_targets(
+            imported_qn, call_name, language, module_qn
+        ):
             if target in self.function_registry:
                 logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=target)
                 return self.function_registry[target], target
@@ -5258,21 +5266,17 @@ class CallResolver:
         imported_qn: str,
         call_name: str,
         language: cs.SupportedLanguage | None,
+        module_qn: str | None = None,
     ) -> Iterator[str]:
         """The definitions an import that names no definition stands for.
 
         In the order the call should try them; the caller keeps the first
         one that is registered.
         """
-        if language == cs.SupportedLanguage.PYTHON:
-            # A named import can address a package's re-export rather than a
-            # definition. Follow the import map before the heuristic trie;
-            # it carries the actual target, including aliases in src layouts.
-            module, separator, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
-            if separator and name in self.import_processor.import_mapping.get(
-                module, {}
-            ):
-                yield self._follow_reexports(imported_qn)
+        if language == cs.SupportedLanguage.PYTHON and (
+            target := self._python_reexport_target(imported_qn, call_name, module_qn)
+        ):
+            yield target
         if language == cs.SupportedLanguage.JULIA:
             # A Julia selected import (`using .api: alpha`) binds the local
             # name to the source MODULE; resolve the member exactly before
@@ -5305,6 +5309,112 @@ class CallResolver:
         # `worker/index.ts`; `worker.ts` wins when both exist, as on disk.
         found = js_ts_module_qn(module_qn, self.type_inference.module_qn_to_file_path)
         return found or module_qn
+
+    def _python_reexport_target(
+        self, imported_qn: str, call_name: str, module_qn: str | None
+    ) -> str | None:
+        # A named import can address a package's re-export rather than a
+        # definition. Follow Python's latest-binding order (including star
+        # re-exports) and keep conditional rebinds ambiguous unless every
+        # branch reaches the same registered definition.
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        caller_rebinds = (
+            rebinds_map.get(module_qn, {}).get(call_name, ())
+            if module_qn and isinstance(rebinds_map, Mapping)
+            else ()
+        )
+        candidates = {imported_qn, *caller_rebinds}
+        resolved: set[str] = set()
+        for candidate in candidates:
+            dest = self._follow_python_reexports(candidate)
+            if dest is None:
+                return None
+            resolved.add(dest)
+        return next(iter(resolved)) if len(resolved) == 1 else None
+
+    def _follow_python_reexports(
+        self, imported_qn: str, visited: frozenset[str] = frozenset()
+    ) -> str | None:
+        if imported_qn in self.function_registry:
+            return imported_qn
+        module_qn, separator, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+        if not separator or imported_qn in visited:
+            return None
+        import_mapping = getattr(self.import_processor, "import_mapping", None)
+        if not isinstance(import_mapping, Mapping):
+            return None
+        module_imports = import_mapping.get(module_qn)
+        if not module_imports:
+            return None
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        order = (
+            python_stars.binding_order.get(module_qn)
+            if python_stars is not None
+            else None
+        )
+        next_visited = visited | {imported_qn}
+        for key, target in _latest_first(module_imports, order):
+            if key == name:
+                return self._follow_python_named_reexport(
+                    module_qn, name, target, next_visited
+                )
+            if not key.startswith(cs.GLOB_ALL):
+                continue
+            found, shadows = self._follow_python_star_reexport(
+                target, name, python_stars, next_visited
+            )
+            if shadows:
+                return found
+        return None
+
+    def _follow_python_named_reexport(
+        self,
+        module_qn: str,
+        name: str,
+        target: str,
+        visited: frozenset[str],
+    ) -> str | None:
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        rebinds = (
+            rebinds_map.get(module_qn, {}).get(name, ())
+            if isinstance(rebinds_map, Mapping)
+            else ()
+        )
+        resolved: set[str] = set()
+        for candidate in {target, *rebinds}:
+            dest = self._follow_python_reexports(candidate, visited)
+            if dest is None:
+                return None
+            resolved.add(dest)
+        return next(iter(resolved)) if len(resolved) == 1 else None
+
+    def _follow_python_star_reexport(
+        self,
+        source: str,
+        name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> tuple[str | None, bool]:
+        binds = (
+            _star_binds(source, name, python_stars.exports)
+            if python_stars is not None
+            else (False if name.startswith(cs.PY_PRIVATE_PREFIX) else None)
+        )
+        if binds is False:
+            return None, False
+        found = self._follow_python_reexports(
+            f"{source}{cs.SEPARATOR_DOT}{name}", visited
+        )
+        if found is not None:
+            return found, True
+        if binds is True:
+            return None, True
+        import_mapping = getattr(self.import_processor, "import_mapping", None)
+        if isinstance(import_mapping, Mapping) and name in import_mapping.get(
+            source, ()
+        ):
+            return None, True
+        return None, False
 
     def _try_resolve_qualified_call(
         self,
