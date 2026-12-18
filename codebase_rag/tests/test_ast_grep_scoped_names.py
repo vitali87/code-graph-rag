@@ -366,7 +366,7 @@ def test_only_the_three_named_languages_opt_in() -> None:
         for config in load_pattern_configs().values()
         if config.scoped_names
     }
-    assert scoped == {"swift", "kotlin", "solidity", "nix", "haskell"}
+    assert scoped == {"swift", "kotlin", "solidity", "nix", "haskell", "elixir"}
 
 
 def test_every_definition_is_reachable_from_its_module(tmp_path: Path) -> None:
