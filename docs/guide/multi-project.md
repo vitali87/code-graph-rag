@@ -118,7 +118,7 @@ What the route extractors recognise, and what the links can and cannot say:
 
 | Language | Routes recognised |
 |----------|-------------------|
-| Python | FastAPI and Flask style decorators (`@app.get`, `@router.post`, `@app.route`), with `include_router` mount prefixes resolved |
+| Python | FastAPI and Flask style decorators (`@app.get`, `@router.post`, `@app.route`), with `include_router` mount prefixes resolved. Django `path`, `re_path` and `include` entries in `urlpatterns` link to function views and HTTP methods on class-based views. REST framework routers contribute the actions defined on local viewsets |
 | JavaScript / TypeScript | Express and `express.Router` handlers (`app.get(...)`, `router.post(...)`), including handlers registered as options. The handler is the last argument after the path (earlier ones are middleware); an inline function or arrow is its own handler node |
 | Go | `http.HandleFunc` / `Handle`, and the `echo`, `gin`, `chi` and `mux` router factories |
 

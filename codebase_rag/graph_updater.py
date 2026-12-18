@@ -75,6 +75,7 @@ from .language_spec import (
 from .name_partners import DiscardingIngestor, NamePartners
 from .parser_fingerprint import compute_parser_fingerprint
 from .parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
+from .parsers import django_routes
 from .parsers import utils as parser_utils
 from .parsers.ast_grep_tier import AstGrepTier
 from .parsers.callable_flow_scope import (
@@ -4913,7 +4914,8 @@ class GraphUpdater:
                     entries, only, known_files, module_asts
                 )
             )
-        if not entries:
+        django = self._django_routes(known_files, module_asts, only)
+        if not entries and not django:
             return
         self._drop_stale_handler_exposes(
             [qn for _label, qn, _decorators, _module in entries]
@@ -4940,7 +4942,61 @@ class GraphUpdater:
                 module_qn=module_qn,
                 prefix_resolver=registry.mount_prefixes,
             )
+        for endpoint in django:
+            _emit_endpoint(
+                self._sink,
+                endpoint.label,
+                endpoint.handler,
+                endpoint.identity,
+                origin=django_routes.ORIGIN,
+            )
         dp.pending_endpoints.clear()
+
+    def _django_routes(
+        self,
+        known: Mapping[str, Path],
+        loaded: Mapping[str, Node],
+        only: set[str] | None,
+    ) -> list[django_routes.Endpoint]:
+        # An include may refer to another URLconf by a string, with no
+        # Python import to follow. A prefix edit moves every view below it.
+        previous: list[str] = []
+        if isinstance(self.ingestor, QueryProtocol):
+            try:
+                rows = self.ingestor.fetch_all(
+                    django_routes.CYPHER_PREVIOUS,
+                    {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+                )
+                previous = [
+                    qn
+                    for row in self._owned_rows(rows, cs.KEY_QUALIFIED_NAME)
+                    if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+                ]
+            except Exception:
+                self._exposes_cleanup_skipped = True
+        if previous:
+            self._drop_stale_exposes(django_routes.CYPHER_DROP, {"qns": previous})
+        if (
+            only is not None
+            and not previous
+            and not any(django_routes.candidate(root) for root in loaded.values())
+        ):
+            return []
+        asts = dict(loaded)
+        if only is not None:
+            asts.update(
+                self._python_module_asts(
+                    {qn: p for qn, p in known.items() if qn not in asts}
+                )
+            )
+        return django_routes.collect(
+            {
+                qn: root
+                for qn, root in asts.items()
+                if not self._is_test_module(known.get(qn))
+            },
+            _package_modules(known),
+        )
 
     def _scoped_module_closure(
         self, only: set[str], known: Mapping[str, Path]
