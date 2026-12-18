@@ -8580,7 +8580,7 @@ class CallProcessor:
         if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
             return self._resolve_java_callee(ctx, call_node, call_var_types)
         if ctx.language == cs.SupportedLanguage.LUA:
-            handled, result = self._resolver.resolve_lua_call_result(
+            handled, result = self._resolver.resolve_lua_call(
                 call_node, ctx.module_qn, call_name, call_var_types
             )
             if handled:
