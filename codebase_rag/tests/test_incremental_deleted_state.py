@@ -841,7 +841,12 @@ def test_a_reused_updater_relearns_a_renamed_module_under_jedi(
     # renamed file loses its declared location.
     pytest.importorskip("jedi")
     from codebase_rag.config import settings
+    from codebase_rag.parsers.py_frontend import frontend as py_fe
 
+    # Cold typeshed inference under loaded CI workers can exceed the 10s
+    # default budget and degrade to heuristics; budget degradation is not
+    # what this test exercises.
+    monkeypatch.setattr(py_fe, "_FILE_BUDGET_SECONDS", 60.0)
     monkeypatch.setattr(settings, "PYTHON_FRONTEND", cs.PythonFrontend.JEDI)
     root = temp_repo / "proj"
     _materialise(
@@ -864,6 +869,18 @@ def test_a_reused_updater_relearns_a_renamed_module_under_jedi(
         {"core.py": JEDI_CORE, "main.py": JEDI_MAIN.format(module="core")},
         cs.SupportedLanguage.PYTHON,
     )
+
+
+def test_jedi_cache_directory_is_isolated_under_session_temp(
+    tmp_path: Path,
+) -> None:
+    # Each pytest process (including xdist workers and nested pytest
+    # subprocesses) must keep Jedi's parso pickle cache under its own temp
+    # root so concurrent workers never race non-atomic writes in ~/.cache/jedi.
+    jedi = pytest.importorskip("jedi")
+    cache_dir = Path(jedi.settings.cache_directory).resolve()
+    session_tmp = tmp_path.resolve().parent
+    assert cache_dir.is_relative_to(session_tmp)
 
 
 # Two resolver indexes are derived from module_qn_to_file_path and rebuilt
@@ -975,6 +992,10 @@ def test_a_reused_updater_joins_a_go_fact_against_the_renamed_module(
     monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
     monkeypatch.setattr(
         go_fe, "run_go_frontend", lambda repo_path, ignored_dirs: holder["facts"]
+    )
+    # The same answer from the engine's driver, which Go on Rust reads.
+    monkeypatch.setattr(
+        go_fe, "engine_go_facts", lambda repo_path, ignored_dirs: holder["facts"]
     )
 
     root = temp_repo / "proj"
@@ -1198,3 +1219,37 @@ def test_renaming_the_go_file_holding_a_receiver_type_keeps_the_method_calls(
     clean = _clean(temp_repo, GO_TYPE_RENAMED, cs.SupportedLanguage.GO)
     assert _calls(after) == _calls(clean)
     assert after == clean
+
+
+def _scanned_ownership(locations: dict, touched: set[str]) -> tuple[set[str], set[str]]:
+    owned = {loc.qualified_name for key, loc in locations.items() if key[0] in touched}
+    foreign = {
+        loc.qualified_name for key, loc in locations.items() if key[0] not in touched
+    }
+    return owned, foreign
+
+
+def test_the_ownership_indexes_answer_as_reading_every_span() -> None:
+    # A re-parsed file's sweep asks which qns its modules' spans record, and
+    # whether another module records a qn, off the map's indexes rather than
+    # reading every span for each file (issue #3781); a record replaced in
+    # place or dropped with its module leaves both.
+    from codebase_rag.types_defs import FunctionLocation, FunctionLocations
+
+    def method(qn: str) -> FunctionLocation:
+        return FunctionLocation(label="Method", qualified_name=qn, container_qn=None)
+
+    locations = FunctionLocations()
+    locations[("m", 1, 0)] = method("p.T.a")
+    locations[("m", 2, 0)] = method("p.T.b")
+    locations[("n", 1, 0)] = method("p.T.b")
+    locations[("n", 2, 0)] = method("p.U.c")
+    locations.setdefault(("o", 1, 0), method("p.T.a"))
+    locations[("m", 2, 0)] = method("p.T.renamed")
+    locations.drop_module("o")
+    qns = {"p.T.a", "p.T.b", "p.T.renamed", "p.U.c", "p.none"}
+
+    for touched in ({"m"}, {"n"}, {"m", "n"}, {"o"}, set()):
+        owned, foreign = _scanned_ownership(locations, touched)
+        assert locations.recorded_by(touched) == owned
+        assert {qn for qn in qns if locations.recorded_outside(qn, touched)} == foreign

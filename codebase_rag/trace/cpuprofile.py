@@ -17,6 +17,7 @@ scheduled it.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from .records import (
     FramePoint,
     TraceFormatError,
     TraceHeader,
+    read_bounded_trace_text,
     write_trace_file,
 )
 from .sourcemap import SourceMapIndex, SourceMapOutcome
@@ -99,6 +101,27 @@ def _is_index(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _is_lexically_in_root(path: str, root_prefix: str) -> bool:
+    """Whether ``path`` stays lexically inside ``root_prefix`` with no escape.
+
+    Also rejects UNC paths when ``root_prefix`` is local (and vice versa) so
+    non-localhost ``file://`` URLs never reach filesystem or SMB calls.
+    """
+    if not path or "\x00" in path:
+        return False
+    is_unc = path.startswith(cs.TRACE_UNC_PREFIX)
+    root_is_unc = root_prefix.startswith(cs.TRACE_UNC_PREFIX)
+    if is_unc != root_is_unc:
+        return False
+    if is_unc:
+        normalised = cs.TRACE_UNC_PREFIX + posixpath.normpath(
+            path[len(cs.TRACE_UNC_PREFIX) :]
+        ).lstrip("/")
+    else:
+        normalised = posixpath.normpath(path)
+    return normcase(normalised).startswith(normcase(root_prefix))
+
+
 def _project_frame(
     call_frame: dict[str, object],
     root_prefix: str,
@@ -109,6 +132,13 @@ def _project_frame(
     if not isinstance(url, str) or not url.startswith(cs.TRACE_JS_FILE_URL_PREFIX):
         return None
     generated_path = _url_to_path(url)
+    # Gate out-of-root, UNC-host, and excluded-dir URLs BEFORE any source-map
+    # lookup so untrusted profile URLs cannot trigger out-of-root file reads
+    # or Windows SMB/NTLM coercion.
+    if not _is_lexically_in_root(generated_path, root_prefix):
+        return None
+    if not cs.TRACE_EXCLUDED_DIR_NAMES.isdisjoint(Path(normcase(generated_path)).parts):
+        return None
     line = call_frame.get("lineNumber")
     if not _is_index(line):
         return None
@@ -133,7 +163,7 @@ def _project_frame(
         path, source_line = remapped
     else:
         path, source_line = generated_path, line + 1
-    if not normcase(path).startswith(normcase(root_prefix)):
+    if not _is_lexically_in_root(path, root_prefix):
         return None
     if not cs.TRACE_EXCLUDED_DIR_NAMES.isdisjoint(Path(normcase(path)).parts):
         return None
@@ -216,7 +246,7 @@ def convert_cpuprofile(
 ) -> int:
     """Write ``profile_path``'s project call edges to ``output``; returns count."""
     try:
-        raw = json.loads(profile_path.read_text(encoding="utf-8"))
+        raw = json.loads(read_bounded_trace_text(profile_path))
     except json.JSONDecodeError as e:
         raise TraceFormatError(
             cs.TRACE_ERR_BAD_CPUPROFILE.format(path=profile_path)
@@ -225,10 +255,15 @@ def convert_cpuprofile(
     if not isinstance(nodes, list) or not nodes:
         raise TraceFormatError(cs.TRACE_ERR_BAD_CPUPROFILE.format(path=profile_path))
 
-    root_prefix = repo_root.resolve().as_posix() + "/"
+    resolved_root = repo_root.resolve()
+    root_prefix = resolved_root.as_posix() + "/"
     resolution: Counter[SourceMapOutcome] = Counter()
     frames, children, hits = _parse_nodes(
-        nodes, root_prefix, profile_path, SourceMapIndex(), resolution
+        nodes,
+        root_prefix,
+        profile_path,
+        SourceMapIndex(repo_root=resolved_root),
+        resolution,
     )
     _report_resolution(resolution)
 

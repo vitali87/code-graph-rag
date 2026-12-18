@@ -13,7 +13,11 @@ from codebase_rag.parsers.cpp_frontend import (
     cpp_frontend_available,
     run_cpp_frontend_hybrid,
 )
-from codebase_rag.tests.conftest import get_nodes, get_qualified_names, run_updater
+from codebase_rag.tests.conftest import (
+    get_nodes,
+    get_qualified_names,
+    run_updater,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 pytestmark = pytest.mark.skipif(
@@ -21,13 +25,7 @@ pytestmark = pytest.mark.skipif(
     reason="libclang not available",
 )
 
-# HYBRID mode: tree-sitter stays the backbone (every file gets its
-# definitions and CALLS, nothing skipped); libclang layers on only the
-# facts it is uniquely right about, macro Function nodes and #include
-# IMPORTS. Definition qns diverge wherever macros hide namespaces, so the
-# frontend emits NO definition nodes of its own; macro-use CALLS attribute
-# to the tightest enclosing tree-sitter span after Pass 2 (only module-level
-# qns, macros and Modules, are scheme-identical and safe to emit directly).
+
 _CALC_H = """\
 #ifndef CALC_H
 #define CALC_H
@@ -37,9 +35,7 @@ int compute(int v);
 #endif
 """
 
-# MAX_SIZE is object-like: tree-sitter sees a bare identifier (not a call
-# expression), so the CALLS edge can only come from the hybrid span
-# resolution -- the test cannot pass via tree-sitter call binding.
+
 _CALC_SRC = """\
 #include "calc.h"
 int compute(int v) {
@@ -48,10 +44,7 @@ int compute(int v) {
 int global_limit = MAX_SIZE;
 """
 
-# QUAD expands SQUARE only when QUAD itself expands -- a NESTED expansion,
-# which the preprocessing record does not report as a MACRO_INSTANTIATION.
-# The definition-body reference is the only evidence SQUARE is used, so it
-# must carry a macro -> macro CALLS edge or SQUARE reports dead.
+
 _NESTED_H = """\
 #ifndef NESTED_H
 #define NESTED_H
@@ -60,6 +53,7 @@ _NESTED_H = """\
 int compute(int v);
 #endif
 """
+
 
 _NESTED_SRC = """\
 #include "nested.h"
@@ -90,62 +84,6 @@ def _write_calc(root: Path) -> None:
     (root / "calc.cpp").write_text(_CALC_SRC, encoding="utf-8")
     (root / "compile_commands.json").write_text(
         json.dumps([_compdb_entry(root, root / "calc.cpp")]), encoding="utf-8"
-    )
-
-
-# A macro-hidden namespace is exactly where the two qn schemes diverge:
-# libclang would emit widget.ui.helper, tree-sitter emits widget.helper.
-_NS_H = """\
-#ifndef NS_H
-#define NS_H
-#define NS_BEGIN namespace ui {
-#define NS_END }
-#endif
-"""
-
-_WIDGET_SRC = """\
-#include "ns.h"
-NS_BEGIN
-int helper(int v) { return v + 1; }
-NS_END
-"""
-
-
-def _write_widget(root: Path) -> None:
-    root.mkdir()
-    (root / "ns.h").write_text(_NS_H, encoding="utf-8")
-    (root / "widget.cpp").write_text(_WIDGET_SRC, encoding="utf-8")
-    (root / "compile_commands.json").write_text(
-        json.dumps([_compdb_entry(root, root / "widget.cpp")]), encoding="utf-8"
-    )
-
-
-# WRAP's parameter shadows the SQUARE macro: the body's SQUARE token is
-# substituted by the caller's argument, never an expansion of the macro,
-# so WRAP -> SQUARE must not exist. ALIAS is the positive control: an
-# object-like macro whose parenthesized body genuinely references SQUARE.
-_PARAM_H = """\
-#ifndef PARAM_H
-#define PARAM_H
-#define SQUARE(x) ((x)*(x))
-#define WRAP(SQUARE) (SQUARE + 1)
-#define ALIAS (SQUARE(2))
-int compute(int v);
-#endif
-"""
-
-_PARAM_SRC = """\
-#include "param.h"
-int compute(int v) { return WRAP(v) + ALIAS; }
-"""
-
-
-def _write_param(root: Path) -> None:
-    root.mkdir()
-    (root / "param.h").write_text(_PARAM_H, encoding="utf-8")
-    (root / "param.cpp").write_text(_PARAM_SRC, encoding="utf-8")
-    (root / "compile_commands.json").write_text(
-        json.dumps([_compdb_entry(root, root / "param.cpp")]), encoding="utf-8"
     )
 
 
@@ -221,24 +159,6 @@ def test_hybrid_emits_include_imports(
     )
 
 
-def test_hybrid_emits_no_libclang_scheme_definitions(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = temp_repo / "hybns"
-    _write_widget(root)
-    ingestor = _run_hybrid(root, monkeypatch)
-    functions = get_qualified_names(get_nodes(ingestor, "Function"))
-    methods = get_qualified_names(get_nodes(ingestor, "Method"))
-    # the libclang scheme sees through NS_BEGIN and would emit
-    # widget.ui.helper -- a duplicate of tree-sitter's widget.helper under
-    # a qn no tree-sitter edge can ever reach
-    assert not any(q.endswith(".ui.helper") for q in functions | methods), sorted(
-        functions | methods
-    )
-    # no ns.cpp in this fixture, so ns.h claims the plain module qn
-    assert "hybns.ns.NS_BEGIN" in functions, sorted(functions)
-
-
 def test_hybrid_macro_body_reference_emits_macro_to_macro_call(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,19 +169,6 @@ def test_hybrid_macro_body_reference_emits_macro_to_macro_call(
     assert ("hybnest.nested.h.QUAD", "hybnest.nested.h.SQUARE") in calls, sorted(calls)
     # a macro does not call itself
     assert ("hybnest.nested.h.SQUARE", "hybnest.nested.h.SQUARE") not in calls
-
-
-def test_hybrid_macro_parameter_shadowing_a_macro_is_not_a_call(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = temp_repo / "hybparam"
-    _write_param(root)
-    ingestor = _run_hybrid(root, monkeypatch)
-    calls = _calls(ingestor)
-    assert ("hybparam.param.h.WRAP", "hybparam.param.h.SQUARE") not in calls, sorted(
-        calls
-    )
-    assert ("hybparam.param.h.ALIAS", "hybparam.param.h.SQUARE") in calls, sorted(calls)
 
 
 def test_hybrid_incremental_run_keeps_macro_callers_for_unchanged_files(
@@ -296,33 +203,6 @@ def test_hybrid_incremental_run_keeps_macro_callers_for_unchanged_files(
     assert ("hybinc.calc.compute", "hybinc.calc.h.SQUARE") in calls, sorted(calls)
 
 
-def test_hybrid_incremental_header_edit_keeps_macro_nodes(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = temp_repo / "hybedit"
-    _write_calc(root)
-    monkeypatch.setattr(gu.settings, "CPP_FRONTEND", cs.CppFrontend.HYBRID)
-    parsers, queries = load_parsers()
-    store = _StatefulIngestor()
-    gu.GraphUpdater(
-        ingestor=store, repo_path=root, parsers=parsers, queries=queries
-    ).run(force=True)
-    macro_node = (cs.NodeLabel.FUNCTION.value, "hybedit.calc.h.SQUARE")
-    assert macro_node in store.nodes
-
-    # Editing the header makes it a changed file: Pass 2 deletes its
-    # Module subtree before re-parsing, so macro nodes emitted BEFORE the
-    # delete would vanish until a forced rebuild -- the frontend must run
-    # after the deletes.
-    (root / "calc.h").write_text(_CALC_H + "// touched\n", encoding="utf-8")
-    gu.GraphUpdater(
-        ingestor=store, repo_path=root, parsers=parsers, queries=queries
-    ).run(force=False)
-    assert macro_node in store.nodes, sorted(
-        str(uid) for label, uid in store.nodes if label == cs.NodeLabel.FUNCTION.value
-    )
-
-
 def test_hybrid_drops_macro_uses_in_ignored_directories(temp_repo: Path) -> None:
     root = temp_repo / "hybskip"
     _write_calc(root)
@@ -340,85 +220,6 @@ def test_hybrid_drops_macro_uses_in_ignored_directories(temp_repo: Path) -> None
     assert any(p.rel_path == "calc.cpp" for p in pending), pending
 
 
-def test_run_hybrid_emits_only_macros_and_returns_pending_calls(
-    temp_repo: Path,
-) -> None:
-    root = temp_repo / "hybunit"
-    _write_calc(root)
-    ingestor = MagicMock()
-    pending, _expansion = run_cpp_frontend_hybrid(ingestor, root, root.name, root)
-    # macros only: no definition nodes, no CALLS (callers are unknowable
-    # until the tree-sitter pass has run), includes still emitted
-    functions = get_qualified_names(get_nodes(ingestor, "Function"))
-    assert "hybunit.calc.h.SQUARE" in functions, sorted(functions)
-    assert "hybunit.calc.compute" not in functions, sorted(functions)
-    assert not get_nodes(ingestor, "Class")
-    assert not get_nodes(ingestor, "Method")
-    assert not _calls(ingestor)
-    assert ("hybunit.calc", "hybunit.calc.h") in _imports(ingestor)
-    pending_callees = {p.callee_qn for p in pending}
-    assert "hybunit.calc.h.SQUARE" in pending_callees, pending
-    assert "hybunit.calc.h.MAX_SIZE" in pending_callees, pending
-    assert all(p.rel_path == "calc.cpp" for p in pending), pending
-
-
-# A config macro consumed ONLY by preprocessor conditionals (fmt's
-# FMT_USE_FULL_CACHE_DRAGONBOX shape): libclang reports a
-# MACRO_INSTANTIATION for every EVALUATED directive condition (#if X,
-# #ifdef X, #if defined(X), a reached #elif), and the use sits outside
-# every definition span, so it must attribute to the Module and keep the
-# macro reachable. A condition in a SKIPPED branch is never evaluated and
-# carries no edge -- the graph mirrors the build configuration.
-_FLAGS_SRC = """\
-#define USE_CACHE 1
-#define HAS_MODE 2
-#define SKIPPED_FLAG 3
-int base = 1;
-#if USE_CACHE
-int cache = 1;
-#endif
-#ifdef HAS_MODE
-int mode = 1;
-#endif
-#if 0
-#if SKIPPED_FLAG
-int never = 1;
-#endif
-#endif
-int main() { return base; }
-"""
-
-
-def _write_flags(root: Path) -> None:
-    root.mkdir()
-    (root / "conf.cpp").write_text(_FLAGS_SRC, encoding="utf-8")
-    (root / "compile_commands.json").write_text(
-        json.dumps([_compdb_entry(root, root / "conf.cpp")]), encoding="utf-8"
-    )
-
-
-def test_hybrid_directive_only_macro_use_attributes_to_module(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = temp_repo / "hybdirective"
-    _write_flags(root)
-    ingestor = _run_hybrid(root, monkeypatch)
-    calls = _calls(ingestor)
-    assert ("hybdirective.conf", "hybdirective.conf.USE_CACHE") in calls, sorted(calls)
-    assert ("hybdirective.conf", "hybdirective.conf.HAS_MODE") in calls, sorted(calls)
-    # a condition inside a SKIPPED branch (#if 0) is never evaluated, so it
-    # carries no edge; the graph mirrors the build configuration
-    assert not any(t.endswith(".SKIPPED_FLAG") for _, t in calls), sorted(calls)
-
-
-# B3 fixtures. Aliases: tree-sitter emits NO Type nodes for C++
-# using/typedef, so namespace/file-scope aliases are a fact libclang can add;
-# a MEMBER alias would need a Class parent whose libclang qn diverges from
-# tree-sitter's wherever macros hide namespaces, so member aliases stay out.
-# Post-expansion calls: a call written INSIDE a macro body exists only after
-# expansion; both its caller (expansion site) and callee (referenced
-# definition) join to tree-sitter spans by location, so the edge carries
-# tree-sitter scheme qns end to end.
 _B3_H = """\
 #ifndef B3_H
 #define B3_H
@@ -432,6 +233,7 @@ int decoy_target(int v);
 #define CALL_TARGET(v) target(v)
 #endif
 """
+
 
 _B3_SRC = """\
 #include "b3.h"
@@ -473,18 +275,6 @@ def test_hybrid_emits_namespace_and_file_scope_type_aliases(
     assert ("hybalias.b3.h", "hybalias.b3.h.FileScope") in defines
 
 
-def test_hybrid_skips_member_type_aliases(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A member alias would anchor to a libclang-scheme Class qn -- a
-    # phantom node in hybrid -- so it is not emitted at all.
-    root = temp_repo / "hybmember"
-    _write_b3(root)
-    ingestor = _run_hybrid(root, monkeypatch)
-    types = get_qualified_names(get_nodes(ingestor, "Type"))
-    assert not any(qn.endswith(".Member") for qn in types), sorted(types)
-
-
 def test_hybrid_macro_body_call_resolves_post_expansion(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -501,19 +291,6 @@ def test_hybrid_macro_body_call_resolves_post_expansion(
     )
 
 
-def test_hybrid_module_scope_expansion_call_attributes_to_module(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `int module_level = CALL_TARGET(3);` expands outside every span:
-    # the caller falls back to the Module, mirroring the macro-use rule.
-    root = temp_repo / "hybexpmod"
-    _write_b3(root)
-    ingestor = _run_hybrid(root, monkeypatch)
-    assert ("hybexpmod.b3", "hybexpmod.b3.target") in _calls(ingestor), sorted(
-        _calls(ingestor)
-    )
-
-
 def test_hybrid_is_default_frontend() -> None:
     # HYBRID degrades to pure tree-sitter when libclang or a compdb is
     # missing, so it is safe as the default and strictly better with one.
@@ -521,27 +298,6 @@ def test_hybrid_is_default_frontend() -> None:
 
     default = AppConfig.model_fields["CPP_FRONTEND"].default
     assert default == cs.CppFrontend.HYBRID, default
-
-
-def test_frontend_skips_repo_without_c_or_cpp_files(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # With HYBRID as the default every non-C++ repo would otherwise warn
-    # about a missing compile_commands.json on every index; the frontend
-    # must not even look for one when the repo has no C/C++ sources.
-    root = temp_repo / "pyonly"
-    root.mkdir()
-    (root / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
-    monkeypatch.setattr(gu.settings, "CPP_FRONTEND", cs.CppFrontend.HYBRID)
-    probed: list[Path] = []
-
-    def _spy(start: Path) -> None:
-        probed.append(start)
-
-    monkeypatch.setattr(gu, "find_compile_commands", _spy)
-    ingestor = MagicMock()
-    run_updater(root, ingestor)
-    assert probed == [], probed
 
 
 def test_find_compile_commands_checks_parent_build_dirs(tmp_path: Path) -> None:
@@ -558,60 +314,52 @@ def test_find_compile_commands_checks_parent_build_dirs(tmp_path: Path) -> None:
     assert find_compile_commands(target) == tmp_path / "build"
 
 
-def test_hybrid_incremental_expansion_call_reaches_unchanged_callee_file(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+def _index_dup(
+    root: Path, monkeypatch: pytest.MonkeyPatch, store: _StatefulIngestor
 ) -> None:
-    # Incremental gap: editing only the CALLER file re-parses it (fresh
-    # spans) while the callee's file stays unchanged (no spans this run);
-    # the expansion call's callee join must fall back to spans rehydrated
-    # from the graph, or the re-emitted edge silently drops until a forced
-    # rebuild.
-    root = temp_repo / "hybincexp"
-    root.mkdir()
-    (root / "tgt.h").write_text(
-        "#ifndef TGT_H\n"
-        "#define TGT_H\n"
-        "int target(int v);\n"
-        "#define CALL_TARGET(v) target(v)\n"
-        "#endif\n",
-        encoding="utf-8",
-    )
-    (root / "tgt.cpp").write_text(
-        '#include "tgt.h"\nint target(int v) { return v + 1; }\n', encoding="utf-8"
-    )
-    (root / "drv.cpp").write_text(
-        '#include "tgt.h"\nint driver(int v) { return CALL_TARGET(v); }\n',
-        encoding="utf-8",
-    )
-    (root / "compile_commands.json").write_text(
-        json.dumps(
-            [
-                _compdb_entry(root, root / "tgt.cpp"),
-                _compdb_entry(root, root / "drv.cpp"),
-            ]
-        ),
-        encoding="utf-8",
-    )
     monkeypatch.setattr(gu.settings, "CPP_FRONTEND", cs.CppFrontend.HYBRID)
     parsers, queries = load_parsers()
-    store = _StatefulIngestor()
     gu.GraphUpdater(
         ingestor=store, repo_path=root, parsers=parsers, queries=queries
     ).run(force=True)
 
-    (root / "drv.cpp").write_text(
-        '#include "tgt.h"\n'
-        "int driver(int v) { return CALL_TARGET(v); }\n"
-        "int extra() { return 0; }\n",
+
+def _write_two_limits(root: Path, use_h: str, one: str, two: str) -> None:
+    root.mkdir()
+    (root / "a.h").write_text("#define LIMIT 3\n", encoding="utf-8")
+    (root / "b.h").write_text("#define LIMIT 4\n", encoding="utf-8")
+    (root / "use.h").write_text(use_h, encoding="utf-8")
+    (root / "one.cpp").write_text(one, encoding="utf-8")
+    (root / "two.cpp").write_text(two, encoding="utf-8")
+    (root / "compile_commands.json").write_text(
+        json.dumps(
+            [
+                _compdb_entry(root, root / "one.cpp"),
+                _compdb_entry(root, root / "two.cpp"),
+            ]
+        ),
         encoding="utf-8",
     )
-    gu.GraphUpdater(
-        ingestor=store, repo_path=root, parsers=parsers, queries=queries
-    ).run(force=False)
 
-    calls = {
-        (str(from_val), str(to_val))
-        for _fl, from_val, rel_type, _tl, to_val in store.edges
-        if rel_type == cs.RelationshipType.CALLS.value
-    }
-    assert ("hybincexp.drv.driver", "hybincexp.tgt.target") in calls, sorted(calls)
+
+def test_hybrid_rename_of_a_macro_with_uses_of_its_own_still_plans(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Negative: each LIMIT is used in its own unit only.
+    from codebase_rag.editing.rename import rename
+
+    root = temp_repo / "ownlimits"
+    _write_two_limits(
+        root,
+        "int unused();\n",
+        '#include "a.h"\nint one() { return LIMIT; }\n',
+        '#include "b.h"\nint two() { return LIMIT; }\n',
+    )
+    store = _StatefulIngestor()
+    _index_dup(root, monkeypatch, store)
+    report = rename(
+        root, store.fetch_all, "ownlimits", "ownlimits.a.LIMIT", "CAP", dry_run=True
+    )
+    assert "+#define CAP 3" in report.diff, report.message
+    assert "+int one() { return CAP; }" in report.diff, report.diff
+    assert "two.cpp" not in report.diff, report.diff

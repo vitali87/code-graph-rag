@@ -7,6 +7,7 @@ from .ast_nodes import (
     TS_INTERFACE_DECLARATION,
     TS_MEMBER_EXPRESSION,
     TS_NEW_EXPRESSION,
+    TS_PARENTHESIZED_EXPRESSION,
     TS_STRING,
     TS_TYPE_ALIAS_DECLARATION,
 )
@@ -126,8 +127,14 @@ TS_CAST_WRAPPER_TYPES = frozenset(
     {TS_AS_EXPRESSION, TS_SATISFIES_EXPRESSION, TS_NON_NULL_EXPRESSION}
 )
 # The angle-bracket cast `<T>x`: transparent too, but its value is its LAST
-# named child (the first is the type).
+# named child (the first is the type, held in its type_arguments).
 TS_TYPE_ASSERTION = "type_assertion"
+TS_TYPE_ARGUMENTS = "type_arguments"
+# What a call receiver passes through without changing its type: parens,
+# `x!` and `x satisfies T` (issue #2890).
+TS_TYPE_KEEPING_WRAPPERS = frozenset(
+    {"parenthesized_expression", TS_NON_NULL_EXPRESSION, TS_SATISFIES_EXPRESSION}
+)
 
 # JS/TS ingest node types
 TS_PAIR = "pair"
@@ -135,6 +142,22 @@ TS_OBJECT = "object"
 TS_TEMPLATE_STRING = "template_string"
 TS_TEMPLATE_SUBSTITUTION = "template_substitution"
 TS_ARRAY = "array"
+# Literal values no call can run on (`export default { ... }`), as Python's
+# `name = None` is.
+JS_LITERAL_VALUE_TYPES = frozenset(
+    {
+        TS_OBJECT,
+        TS_ARRAY,
+        TS_TEMPLATE_STRING,
+        "string",
+        "number",
+        "regex",
+        "true",
+        "false",
+        "null",
+        "undefined",
+    }
+)
 
 # When a variable_declarator's value is one of these, the variable binds the
 # call/construction RESULT, not a function, so an arrow inside its arguments
@@ -146,6 +169,7 @@ TS_FUNCTION_EXPRESSION = "function_expression"
 # (`get thing() {...}`); its presence marks the method as a property whose
 # reads are member accesses, not invocations.
 TS_GET_ACCESSOR_KEYWORD = "get"
+TS_SET_ACCESSOR_KEYWORD = "set"
 TS_SET_ACCESSOR_KEYWORD = "set"
 TS_ARROW_FUNCTION = "arrow_function"
 TS_REQUIRED_PARAMETER = "required_parameter"
@@ -316,6 +340,8 @@ TS_JS_TERNARY_EXPRESSION = "ternary_expression"
 # spelled `await` with X as its argument (the TS grammar does not); climbs
 # treat that call as the transparent await it denotes.
 JS_AWAIT_IDENTIFIER = "await"
+JS_ASYNC_KEYWORD = "async"
+JS_ARGUMENTS_OBJECT = "arguments"
 # tree-sitter-typescript binds `await` / a unary operator tighter than a call
 # with type arguments: `await f<T>(x)` is a call whose `function` is the
 # await_expression `await f` (issue #2930).
@@ -357,6 +383,8 @@ TS_JS_SWITCH_BODY = "switch_body"
 # `for (var x of xs)` hoists x to the function; only this `kind` widens the
 # loop binding's scope past the for statement itself.
 TS_JS_VAR_KIND = "var"
+JS_LET_KIND = "let"
+JS_CONST_KIND = "const"
 TS_JS_FINALLY_CLAUSE = "finally_clause"
 FIELD_ALTERNATIVE = "alternative"
 FIELD_CONSEQUENCE = "consequence"
@@ -486,6 +514,12 @@ TS_FIELD_INDEX = "index"
 TS_FUNCTION_DECLARATION = "function_declaration"
 TS_GENERATOR_FUNCTION_DECLARATION = "generator_function_declaration"
 TS_GENERATOR_FUNCTION = "generator_function"
+# The values that make an object-literal `pair` a function definition
+# (`arrowProp: () => 1`, `fnProp: function () {}`): its `key` is then the
+# function's name token, which `rename` must rewrite (issue #2768).
+JS_PAIR_FUNCTION_VALUE_TYPES = frozenset(
+    {TS_ARROW_FUNCTION, TS_FUNCTION_EXPRESSION, TS_GENERATOR_FUNCTION}
+)
 
 # The callable-parameter scan (`parsers/utils.py`, and the tree bridge's port
 # of it for the interface fingerprint): the scopes that capture an enclosing
@@ -582,6 +616,11 @@ CAPTURE_EXPORTS_PROP = "exports_prop"
 CAPTURE_EXPORT_NAME = "export_name"
 CAPTURE_EXPORT_FUNCTION = "export_function"
 
+# Inline-function evaluation checks (PR #2058).
+TS_JS_YIELD_EXPRESSION = "yield_expression"
+TS_JS_ARGUMENTS_NAME = "arguments"
+TS_ASYNC_KEYWORD = "async"
+TS_GENERATOR_STAR = "*"
 # Value nodes a call argument can be without running code, and the methods
 # through which a function is called with an explicit receiver, for
 # change_signature (issue #1908).
@@ -602,3 +641,27 @@ JS_SKIPPED_ARGUMENT = "void 0"
 # A function body opening with either of these, exactly as written, runs in
 # strict mode, and JavaScript then refuses a default among its parameters.
 JS_USE_STRICT_DIRECTIVES = frozenset({"'use strict'", '"use strict"'})
+# How the structural check reads an `export default` value (#3312). An
+# expression that evaluates to one of its operands, by that operand's index:
+# the first for `(x)`, `x as T`, `x satisfies T`, `x!` and `f<T>`, the last
+# for `<T>x`, `(a, x)` and `y = x`.
+TS_SEQUENCE_EXPRESSION = "sequence_expression"
+TS_INSTANTIATION_EXPRESSION = "instantiation_expression"
+JS_VALUE_WRAPPER_OPERAND: dict[str, int] = {
+    TS_PARENTHESIZED_EXPRESSION: 0,
+    TS_AS_EXPRESSION: 0,
+    TS_SATISFIES_EXPRESSION: 0,
+    TS_NON_NULL_EXPRESSION: 0,
+    TS_INSTANTIATION_EXPRESSION: 0,
+    TS_TYPE_ASSERTION: -1,
+    TS_SEQUENCE_EXPRESSION: -1,
+    TS_JS_ASSIGNMENT_EXPRESSION: -1,
+}
+# Values no call can run on: a literal, or the primitive a unary or update
+# operator yields.
+JS_INERT_VALUE_TYPES = JS_LITERAL_VALUE_TYPES | {
+    TS_JS_UNARY_EXPRESSION,
+    TS_JS_UPDATE_EXPRESSION,
+}
+# The binary operators that yield one of their operands, not a primitive.
+JS_OPERAND_OPERATORS = frozenset({"&&", "||", "??"})

@@ -1,0 +1,12 @@
+> tools/call resolve {"target": "optStr"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Option.optStr",
+    "path": "Cli/Basic.lean",
+    "start_line": 180,
+    "end_line": 182
+  }
+]

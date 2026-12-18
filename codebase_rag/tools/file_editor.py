@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import codecs
 import difflib
 import re
 from pathlib import Path
+from typing import BinaryIO
 
 import diff_match_patch
 from loguru import logger
@@ -15,12 +17,23 @@ from .. import constants as cs
 from .. import logs as ls
 from .. import tool_errors as te
 from ..decorators import validate_project_path
+from ..editing.transaction import repo_write_lock
 from ..language_spec import get_language_for_extension, get_language_spec
 from ..models import LanguageSpec
 from ..parser_loader import load_parsers
 from ..schemas import EditResult
+from ..secure_files import ProjectFiles
 from ..sensitive_paths import is_git_internal
 from ..types_defs import AfterWrite, FunctionMatch
+from ..utils.source_encoding import (
+    SourceEncodingError,
+    decode_for_edit,
+    encode_for_edit,
+    encode_full_file,
+    grammar_bytes,
+    legacy_display_span_to_bytes,
+    reconstruct_legacy_bytes,
+)
 from . import tool_descriptions as td
 
 _LINE_BREAK = re.compile(r"\r\n?")
@@ -85,14 +98,79 @@ def _ambiguous_lines(text: _StoredText, starts: list[int]) -> str:
     return shown
 
 
+def _locate_unique_span(
+    text: _StoredText,
+    file_path: str,
+    target_block: str,
+    failed: EditResult,
+) -> tuple[int, int] | EditResult:
+    target = _in_view(target_block)
+    starts = text.match_starts(target)
+    if not starts:
+        logger.error(ls.EDITOR_BLOCK_NOT_FOUND.format(path=file_path))
+        logger.debug(ls.EDITOR_LOOKING_FOR, block=repr(target_block))
+        return failed
+    # Replacing the first of several matches edits a place the caller
+    # may not have meant, so an ambiguous target changes nothing.
+    if len(starts) > 1:
+        logger.warning(
+            ls.EDITOR_MULTIPLE_OCCURRENCES.format(path=file_path, count=len(starts))
+        )
+        return EditResult(
+            file_path=file_path,
+            error_message=cs.MSG_SURGICAL_AMBIGUOUS.format(
+                path=file_path,
+                count=len(starts),
+                lines=_ambiguous_lines(text, starts),
+            ),
+        )
+    return text.stored_offset(starts[0]), text.stored_offset(starts[0] + len(target))
+
+
+def _apply_legacy_surgical_edit(
+    handle: BinaryIO,
+    file_path: str,
+    raw_bytes: bytes,
+    target_block: str,
+    replacement_block: str,
+    failed: EditResult,
+) -> EditResult:
+    """Match a surgical target against the reader's U+FFFD display view of a
+    legacy non-UTF-8 file, splicing exact original bytes outside the match."""
+    bom = codecs.BOM_UTF8 if raw_bytes.startswith(codecs.BOM_UTF8) else b""
+    body = raw_bytes[len(bom) :]
+    display_text = body.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
+    text = _StoredText(display_text)
+    located = _locate_unique_span(text, file_path, target_block, failed)
+    if isinstance(located, EditResult):
+        return located
+    disp_begin, disp_end = located
+    byte_begin, byte_end = legacy_display_span_to_bytes(body, disp_begin, disp_end)
+    raw_slice = body[byte_begin:byte_end]
+    replacement = _in_view(replacement_block).replace(cs.LINE_FEED, text.newline())
+    replacement_bytes = reconstruct_legacy_bytes(
+        raw_slice, replacement, display_path=file_path, preserve_bom=False
+    )
+    if replacement_bytes == raw_slice:
+        logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
+        return failed
+    handle.seek(0)
+    handle.truncate(0)
+    handle.write(bom + body[:byte_begin] + replacement_bytes + body[byte_end:])
+    logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
+    return EditResult(file_path=file_path)
+
+
 def _node_source(node: Node) -> str | None:
-    return node.text.decode(cs.ENCODING_UTF8) if node.text is not None else None
+    if node.text is None:
+        return None
+    return node.text.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
 
 
 def _node_name(node: Node) -> str | None:
     name_node = node.child_by_field_name(cs.FIELD_NAME)
     if name_node and name_node.text:
-        return name_node.text.decode(cs.ENCODING_UTF8)
+        return name_node.text.decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_REPLACE)
     return None
 
 
@@ -174,10 +252,13 @@ def _select_function_match(
 
 
 class FileEditor:
-    __slots__ = ("project_root", "dmp", "parsers", "_write_lock")
+    __slots__ = ("project_root", "files", "dmp", "parsers", "_write_lock")
 
-    def __init__(self, project_root: str = ".") -> None:
-        self.project_root = Path(project_root).resolve()
+    def __init__(
+        self, project_root: str = ".", *, files: ProjectFiles | None = None
+    ) -> None:
+        self.files = files if files is not None else ProjectFiles(Path(project_root))
+        self.project_root = self.files.root
         self.dmp = diff_match_patch.diff_match_patch()
         self.parsers, _ = load_parsers()
         # ponytail: one lock serialises all async writes; per-path locks if
@@ -206,9 +287,11 @@ class FileEditor:
             logger.warning(ls.EDITOR_NO_PARSER.format(path=file_path))
             return None
 
-        with open(file_path, "rb") as f:
-            content = f.read()
-
+        file_path_obj = Path(file_path)
+        lang_name = get_language_for_extension(self._get_real_extension(file_path_obj))
+        content = grammar_bytes(
+            self.files.read_bytes(file_path), lang_name, file_path_obj
+        )
         tree = parser.parse(content)
         return tree.root_node
 
@@ -262,19 +345,36 @@ class FileEditor:
 
     def apply_patch_to_file(self, file_path: str, patch_text: str) -> bool:
         try:
-            with open(file_path, encoding=cs.ENCODING_UTF8) as f:
-                original_content = f.read()
-
-            patches = self.dmp.patch_fromText(patch_text)
-
-            new_content, results = self.dmp.patch_apply(patches, original_content)
-
-            if not all(results):
-                logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
+            resolved = self.files.resolve_path(file_path)
+            if is_git_internal(resolved, self.project_root):
+                logger.warning(te.GIT_INTERNAL_WRITE_REFUSED.format(path=file_path))
                 return False
+            with (
+                repo_write_lock(self.project_root),
+                self.files.open_bytes(resolved, writable=True, resolve=False) as handle,
+            ):
+                original_content, codec, errors = decode_for_edit(
+                    handle.read(), resolved, display_path=file_path
+                )
 
-            with open(file_path, "w", encoding=cs.ENCODING_UTF8) as f:
-                f.write(new_content)
+                patches = self.dmp.patch_fromText(patch_text)
+
+                new_content, results = self.dmp.patch_apply(patches, original_content)
+
+                if not all(results):
+                    logger.warning(ls.EDITOR_PATCH_FAILED.format(path=file_path))
+                    return False
+
+                encoded = encode_for_edit(
+                    new_content,
+                    codec,
+                    resolved,
+                    errors=errors,
+                    display_path=file_path,
+                )
+                handle.seek(0)
+                handle.truncate(0)
+                handle.write(encoded)
 
             logger.success(ls.EDITOR_PATCH_SUCCESS.format(path=file_path))
             return True
@@ -287,6 +387,59 @@ class FileEditor:
         self, file_path: str, target_block: str, replacement_block: str
     ) -> bool:
         return self.apply_code_block(file_path, target_block, replacement_block).success
+
+    def _apply_surgical_edit(
+        self,
+        full_path: Path,
+        file_path: str,
+        target_block: str,
+        replacement_block: str,
+        failed: EditResult,
+    ) -> EditResult:
+        with self.files.open_bytes(full_path, writable=True, resolve=False) as handle:
+            raw_bytes = handle.read()
+            decoded, codec, errors = decode_for_edit(
+                raw_bytes, full_path, display_path=file_path
+            )
+            if errors == cs.DECODE_ERRORS_SURROGATEESCAPE:
+                return _apply_legacy_surgical_edit(
+                    handle,
+                    file_path,
+                    raw_bytes,
+                    target_block,
+                    replacement_block,
+                    failed,
+                )
+            text = _StoredText(decoded)
+            located = _locate_unique_span(text, file_path, target_block, failed)
+            if isinstance(located, EditResult):
+                return located
+            begin, end = located
+            replacement = _in_view(replacement_block).replace(
+                cs.LINE_FEED, text.newline()
+            )
+            original_content = text.stored
+            modified_content = (
+                original_content[:begin] + replacement + original_content[end:]
+            )
+            if original_content == modified_content:
+                logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
+                return failed
+
+            patches = self.dmp.patch_make(original_content, modified_content)
+            patched_content, results = self.dmp.patch_apply(patches, original_content)
+            if not all(results):
+                logger.error(ls.EDITOR_SURGICAL_FAILED)
+                return failed
+
+            encoded = encode_for_edit(
+                patched_content, codec, full_path, errors=errors, display_path=file_path
+            )
+            handle.seek(0)
+            handle.truncate(0)
+            handle.write(encoded)
+        logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
+        return EditResult(file_path=file_path)
 
     def apply_code_block(
         self, file_path: str, target_block: str, replacement_block: str
@@ -305,71 +458,17 @@ class FileEditor:
                 logger.warning(refused)
                 return EditResult(file_path=file_path, error_message=refused)
 
-            if not full_path.is_file():
-                logger.error(ls.EDITOR_FILE_NOT_FOUND.format(path=file_path))
-                return failed
-
-            with open(
-                full_path, encoding=cs.ENCODING_UTF8, newline=cs.NEWLINE_UNTRANSLATED
-            ) as f:
-                text = _StoredText(f.read())
-
-            target = _in_view(target_block)
-            starts = text.match_starts(target)
-            if not starts:
-                logger.error(ls.EDITOR_BLOCK_NOT_FOUND.format(path=file_path))
-                logger.debug(ls.EDITOR_LOOKING_FOR, block=repr(target_block))
-                return failed
-
-            # Replacing the first of several matches edits a place the caller
-            # may not have meant, so an ambiguous target changes nothing.
-            if len(starts) > 1:
-                logger.warning(
-                    ls.EDITOR_MULTIPLE_OCCURRENCES.format(
-                        path=file_path, count=len(starts)
-                    )
-                )
-                return EditResult(
-                    file_path=file_path,
-                    error_message=cs.MSG_SURGICAL_AMBIGUOUS.format(
-                        path=file_path,
-                        count=len(starts),
-                        lines=_ambiguous_lines(text, starts),
-                    ),
+            with repo_write_lock(self.project_root):
+                return self._apply_surgical_edit(
+                    full_path, file_path, target_block, replacement_block, failed
                 )
 
-            begin = text.stored_offset(starts[0])
-            end = text.stored_offset(starts[0] + len(target))
-            replacement = _in_view(replacement_block).replace(
-                cs.LINE_FEED, text.newline()
-            )
-            original_content = text.stored
-            modified_content = (
-                original_content[:begin] + replacement + original_content[end:]
-            )
-
-            if original_content == modified_content:
-                logger.warning(ls.EDITOR_NO_CHANGES_IDENTICAL)
-                return failed
-
-            patches = self.dmp.patch_make(original_content, modified_content)
-            patched_content, results = self.dmp.patch_apply(patches, original_content)
-
-            if not all(results):
-                logger.error(ls.EDITOR_SURGICAL_FAILED)
-                return failed
-
-            with open(
-                full_path,
-                "w",
-                encoding=cs.ENCODING_UTF8,
-                newline=cs.NEWLINE_UNTRANSLATED,
-            ) as f:
-                f.write(patched_content)
-
-            logger.success(ls.TOOL_FILE_EDIT_SURGICAL_SUCCESS.format(path=file_path))
-            return EditResult(file_path=file_path)
-
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            logger.error(ls.EDITOR_FILE_NOT_FOUND.format(path=file_path))
+            return failed
+        except SourceEncodingError as e:
+            logger.warning(ls.EDITOR_SURGICAL_ERROR.format(error=e))
+            return EditResult(file_path=file_path, error_message=str(e))
         except ValueError:
             logger.error(ls.FILE_OUTSIDE_ROOT.format(action=cs.FileAction.EDIT))
             return failed
@@ -396,23 +495,33 @@ class FileEditor:
             logger.warning(refused)
             return EditResult(file_path=str(file_path), error_message=refused)
         try:
-            if not file_path.is_file():
-                error_msg = te.FILE_NOT_FOUND_OR_DIR.format(path=file_path)
-                logger.warning(ls.FILE_EDITOR_WARN.format(msg=error_msg))
-                return EditResult(file_path=str(file_path), error_message=error_msg)
-
             async with self._write_lock:
-                await asyncio.to_thread(
-                    file_path.write_text, new_content, encoding=cs.ENCODING_UTF8
-                )
+                await asyncio.to_thread(self._write_full_file, file_path, new_content)
 
             logger.success(ls.TOOL_FILE_EDIT_SUCCESS.format(path=file_path))
             return EditResult(file_path=str(file_path), success=True)
 
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            error_msg = te.FILE_NOT_FOUND_OR_DIR.format(path=file_path)
+            logger.warning(ls.FILE_EDITOR_WARN.format(msg=error_msg))
+            return EditResult(file_path=str(file_path), error_message=error_msg)
+        except SourceEncodingError as e:
+            logger.warning(ls.FILE_EDITOR_ERR_EDIT.format(path=file_path, error=e))
+            return EditResult(file_path=str(file_path), error_message=str(e))
         except Exception as e:
             error_msg = ls.UNEXPECTED.format(error=e)
             logger.error(ls.FILE_EDITOR_ERR_EDIT.format(path=file_path, error=e))
             return EditResult(file_path=str(file_path), error_message=error_msg)
+
+    def _write_full_file(self, file_path: Path, new_content: str) -> None:
+        with (
+            repo_write_lock(self.project_root),
+            self.files.open_bytes(file_path, writable=True, resolve=False) as handle,
+        ):
+            encoded = encode_full_file(new_content, handle.read(), file_path)
+            handle.seek(0)
+            handle.truncate(0)
+            handle.write(encoded)
 
 
 def create_file_editor_tool(

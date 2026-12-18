@@ -1,0 +1,23 @@
+$ cgr -q duplicates --project lean4-cli
+status: 0
+--- stdout
+                                        Duplicate Code Groups (lean4-cli)                                        
+┏━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Group ┃ Kind  ┃ Similarity ┃ Member                                                ┃ Location                 ┃
+┡━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ 1     │ exact │       100% │ Cli.Basic.Cli.Parsed.Cmd.subCmd?                      │ Cli/Basic.lean:520-520   │
+│       │       │            │ Cli.Basic.Cli.Parsed.flag?                            │ Cli/Basic.lean:551-551   │
+│       │       │            │ Cli.Basic.Cli.Parsed.positionalArg?                   │ Cli/Basic.lean:553-553   │
+│       │       │            │ Cli.Basic.Cli.ExtendableCmd.subCmd?                   │ Cli/Basic.lean:791-791   │
+│       │       │            │ Cli.Basic.Cli.Cmd.subCmd?                             │ Cli/Basic.lean:929-929   │
+├───────┼───────┼────────────┼───────────────────────────────────────────────────────┼──────────────────────────┤
+│ 2     │ exact │       100% │ Cli.Basic.Cli.ParseM.pushParsedFlag                   │ Cli/Basic.lean:1338-1339 │
+│       │       │            │ Cli.Basic.Cli.ParseM.pushParsedPositionalArg          │ Cli/Basic.lean:1340-1341 │
+│       │       │            │ Cli.Basic.Cli.ParseM.pushParsedVariableArg            │ Cli/Basic.lean:1342-1343 │
+├───────┼───────┼────────────┼───────────────────────────────────────────────────────┼──────────────────────────┤
+│ 3     │ exact │       100% │ Cli.Basic.Cli.ExtendableCmd.mk                        │ Cli/Basic.lean:693-708   │
+│       │       │            │ Cli.Basic.Cli.ExtendableCmd.mkWithHelpAndVersionFlags │ Cli/Basic.lean:724-739   │
+└───────┴───────┴────────────┴───────────────────────────────────────────────────────┴──────────────────────────┘
+3 duplicate group(s) covering 10 function(s).
+12 symbol(s) were not analyzed (no structural fingerprint: pattern-tier language or bodiless declaration).
+--- stderr

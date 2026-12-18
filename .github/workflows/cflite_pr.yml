@@ -1,10 +1,15 @@
 # ClusterFuzzLite on pull requests.
 #
-# Runs each harness in fuzz/ for a short budget against the PR's head, seeded
-# from the corpus in fuzz/corpus/, and each cargo-fuzz target in
-# rust/cgr_graph_rs/fuzz in a job of its own (see .clusterfuzzlite/build.sh for
-# why a job builds one language). A crash fails the job with the reproducing
-# input attached as an artifact.
+# Runs each harness in fuzz/ for a short budget against the PR's head, and
+# each cargo-fuzz target in rust/cgr_graph_rs/fuzz in a job of its own (see
+# .clusterfuzzlite/build.sh for why a job builds one language), seeded from
+# the corpus the nightly batch has grown (or fuzz/corpus/ before there is
+# one). A crash fails the job with the reproducing input attached as an
+# artifact, and its report goes to code scanning.
+#
+# Each job is bounded so it never holds a pull request for long: about
+# twenty minutes of build and corpus download, ten of fuzzing on every core,
+# and a hard stop at forty-five. The long runs belong to cflite_batch.yml.
 #
 # See https://google.github.io/clusterfuzzlite/
 
@@ -22,9 +27,119 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ClusterFuzzLite looks each target's corpus up by paging through every
+  # artifact in the repository, with no name filter, until it finds
+  # `cifuzz-corpus-<target>` or has seen as many artifacts as the first page's
+  # `total_count` (cifuzz's filestore/github_actions/github_api.py). Here the
+  # listing returns a few fewer artifacts than that count, so for a name that
+  # has no artifact it pages on through empty pages until the API refuses it
+  # for the rate limit: twenty minutes and nearly 5,000 requests, after which
+  # every other workflow in the repository is refused too. A target new in
+  # this pull request has no corpus until the nightly batch on main gives it
+  # one, so these two jobs upload an empty one for it first. That changes
+  # nothing it fuzzes from: a target the build ships a seed corpus for still
+  # gets it, as below. A target that already has a corpus is left alone, so
+  # the corpus the batch has grown is never replaced.
+  corpora:
+    name: Find targets with no corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Checking out the targets and listing artifacts by name is all the
+    # token does here.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      missing: ${{ steps.find.outputs.missing }}
+    steps:
+      - name: Check out the fuzz targets
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            fuzz
+            rust/cgr_graph_rs/fuzz
+
+      # One request per target, filtered by name. A target whose lookup
+      # fails is left out rather than seeded, since an empty corpus uploaded
+      # beside a real one would be the newer, and so the one cifuzz takes.
+      - name: Find targets with no corpus
+        id: find
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          targets=$(python3 - <<'EOF'
+          import pathlib
+          import tomllib
+
+          for harness in sorted(pathlib.Path("fuzz").glob("fuzz_*.py")):
+              print(harness.stem)
+          with open("rust/cgr_graph_rs/fuzz/Cargo.toml", "rb") as manifest:
+              for target in tomllib.load(manifest)["bin"]:
+                  print(target["name"])
+          EOF
+          )
+          missing=()
+          for target in $targets; do
+            if [[ ! "$target" =~ ^[A-Za-z0-9_]+$ ]]; then
+              echo "::warning::Not a fuzz target name: $target"
+              continue
+            fi
+            if ! live=$(gh api \
+                "repos/$REPO/actions/artifacts?name=cifuzz-corpus-$target&per_page=100" \
+                --jq '[.artifacts[] | select(.expired | not)] | length'); then
+              echo "::warning::Could not look up the corpus of $target"
+              continue
+            fi
+            if [ "$live" = 0 ]; then
+              echo "$target has no corpus yet"
+              missing+=("$target")
+            fi
+          done
+          echo "missing=$(jq -cn '$ARGS.positional' --args "${missing[@]}")" >> "$GITHUB_OUTPUT"
+
+  seed-corpora:
+    name: Seed an empty corpus (${{ matrix.target }})
+    needs: corpora
+    if: needs.corpora.outputs.missing != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The upload goes with the runner's own credentials, not the token.
+    permissions: {}
+    strategy:
+      matrix:
+        target: ${{ fromJSON(needs.corpora.outputs.missing) }}
+    steps:
+      # The layout cifuzz uploads a corpus in and reads one back from: a zip
+      # holding cifuzz-corpus-<target>.tar, the corpus directory tarred as `.`.
+      # Empty, not the target's seeds: before fuzzing, ClusterFuzz's libFuzzer
+      # engine unpacks <target>_seed_corpus.zip from the build into any
+      # corpus of five files or fewer (unpack_seed_corpus_if_needed), so a
+      # harness with a fuzz/corpus/ directory starts from its seeds, here and
+      # in the nightly batch, as it would with no corpus at all.
+      - name: Pack an empty corpus
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir empty seed
+          tar -C empty -cf "seed/cifuzz-corpus-$TARGET.tar" .
+
+      - name: Upload it as cifuzz-corpus-${{ matrix.target }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cifuzz-corpus-${{ matrix.target }}
+          path: seed/cifuzz-corpus-${{ matrix.target }}.tar
+          if-no-files-found: error
+
   fuzzing:
     name: Fuzz (${{ matrix.language }}, ${{ matrix.sanitizer }})
+    # Fuzz once every new target has a corpus to find, and still fuzz when
+    # there was none to seed or the seeding failed.
+    needs: seed-corpora
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       security-events: write
     strategy:
@@ -41,6 +156,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run fuzzers (${{ matrix.language }}, ${{ matrix.sanitizer }})
+        id: fuzz
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -54,4 +170,28 @@ jobs:
           # so dropping this risks real crashes being written off as
           # unreproducible.
           language: ${{ matrix.language }}
+          # -jobs/-workers on every core of the runner, for the same ten
+          # minutes of wall time.
+          parallel-fuzzing: true
           output-sarif: true
+
+      # output-sarif only writes the report into the workspace; this step is
+      # what puts it in front of code scanning. It runs after a crash has
+      # failed the step above, and is skipped when fuzzing never got as far
+      # as writing a report. Each language reports under a category of its
+      # own, so one job's upload does not replace the other's.
+      #
+      # The report is written on every run, empty when nothing crashed, and
+      # the upload calls the REST API, so an API rate limit reached anywhere
+      # in the repository failed jobs that had found nothing. It fails this
+      # job only when the step above failed: a crash makes cifuzz exit 2,
+      # which fails the job on its own, and a failed upload stays red beside
+      # it.
+      - name: Upload SARIF
+        if: always() && hashFiles('cifuzz-sarif/results.sarif') != ''
+        continue-on-error: ${{ steps.fuzz.outcome == 'success' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: cifuzz-sarif/results.sarif
+          checkout_path: cifuzz-sarif
+          category: clusterfuzzlite-pr-${{ matrix.language }}

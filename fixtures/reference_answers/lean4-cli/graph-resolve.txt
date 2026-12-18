@@ -1,0 +1,13 @@
+$ cgr -q graph resolve optStr --project lean4-cli
+status: 0
+--- stdout
+[
+  {
+    "end_line": 182,
+    "label": "Function",
+    "path": "Cli/Basic.lean",
+    "qualified_name": "lean4-cli.Cli.Basic.Cli.Option.optStr",
+    "start_line": 180
+  }
+]
+--- stderr

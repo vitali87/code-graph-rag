@@ -8,6 +8,7 @@ from ..types_defs import (
     ASTCacheProtocol,
     FunctionRegistryTrieProtocol,
     LanguageQueries,
+    ModuleFilePaths,
     SimpleNameLookup,
 )
 from .call_processor import CallProcessor
@@ -62,7 +63,7 @@ class ProcessorFactory:
         self.exclude_paths = exclude_paths
         self.capture = capture if capture is not None else ALL_ENABLED
 
-        self.module_qn_to_file_path: dict[str, Path] = {}
+        self.module_qn_to_file_path: dict[str, Path] = ModuleFilePaths()
         self._func_class_captures_cache: dict[Path, dict] = {}
 
         self._import_processor: ImportProcessor | None = None
@@ -166,6 +167,11 @@ class ProcessorFactory:
                 class_field_types=self.definition_processor.class_field_types,
                 class_field_guard_inner=self.definition_processor.class_field_guard_inner,
                 class_field_element_types=self.definition_processor.class_field_element_types,
+                rust_variant_payload_types=self.definition_processor.rust_variant_payload_types,
+                class_owner_module=self.definition_processor.class_owner_module,
+                rehydrated_definition_paths=(
+                    self.definition_processor.rehydrated_definition_paths
+                ),
                 method_return_types=self.definition_processor.method_return_types,
                 go_function_return_types=self.definition_processor.go_function_return_types,
                 go_package_names=self.definition_processor.go_package_names,
@@ -193,6 +199,8 @@ class ProcessorFactory:
                 csharp_class_namespaced=self.definition_processor.csharp_class_namespaced,
                 csharp_namespaced_qns=self.definition_processor.csharp_namespaced_qns,
                 csharp_method_return_types=self.definition_processor.csharp_method_return_types,
+                csharp_generic_shapes=self.definition_processor.csharp_generic_shapes,
+                csharp_implicit_conversions=self.definition_processor.csharp_implicit_conversions,
                 function_locations=self.definition_processor.function_locations,
                 dart_extends_type_args=self.definition_processor.dart_extends_type_args,
                 dart_constructor_qns=self.definition_processor.dart_constructor_qns,

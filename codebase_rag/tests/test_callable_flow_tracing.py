@@ -262,3 +262,20 @@ def test_a_callback_passed_through_a_local_reaches_the_receiver(
     # Qualified names carry the temporary project's name; compare the tail.
     got = {".".join(b.split(".")[-2:]) for a, b in calls if a.endswith(".m.run")}
     assert got == reached
+
+
+def test_python_factory_returning_star_imported_callable_keeps_edges(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "handlers.py": "def run(cb):\n    cb()\n",
+        "m.py": (
+            "from handlers import *\n\n\n"
+            "def target():\n    pass\n\n\n"
+            "def factory():\n    return run\n\n\n"
+            "def use():\n    f = factory()\n    f(target)\n"
+        ),
+    }
+    calls = _run_calls(tmp_path, files)
+    assert _has(calls, ".m.use", ".handlers.run"), calls
+    assert _has(calls, ".handlers.run", ".m.target"), calls

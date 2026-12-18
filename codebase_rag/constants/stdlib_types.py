@@ -156,6 +156,34 @@ JS_BUILTIN_PATTERNS: frozenset[str] = frozenset(
     }
 )
 
+# The JS/TS global namespace objects: values, but no call runs on one
+# (Greptile review on PR #3312).
+JS_GLOBAL_NAMESPACE_NAMES: frozenset[str] = frozenset(
+    {"Math", "JSON", "Reflect", "Intl", "Atomics", "globalThis", "console"}
+)
+# The JS/TS global values a module can name with no declaration or import:
+# `export default String;` exports one, and it outlives any edit to the
+# module (Greptile review on PR #3312). Types alone (`Iterable`) are none.
+JS_GLOBAL_VALUE_NAMES: frozenset[str] = (
+    JS_BUILTIN_TYPES
+    | JS_GLOBAL_CLASS_NAMES
+    | JS_GLOBAL_NAMESPACE_NAMES
+    | frozenset(name for name in JS_BUILTIN_PATTERNS if "." not in name)
+    | frozenset(
+        {
+            "Symbol",
+            "BigInt",
+            "WeakRef",
+            "Proxy",
+            "encodeURI",
+            "decodeURI",
+            "queueMicrotask",
+            "structuredClone",
+            "fetch",
+        }
+    )
+)
+
 JS_METHOD_BIND = "bind"
 JS_METHOD_CALL = "call"
 JS_METHOD_APPLY = "apply"
@@ -175,6 +203,30 @@ JS_FUNCTION_PROTOTYPE_METHODS = frozenset(
     {JS_METHOD_BIND, JS_METHOD_CALL, JS_METHOD_APPLY}
 )
 
+# Python stdlib module attributes that are themselves submodules (not leaf entities).
+PY_STDLIB_SUBMODULE_ATTRS: frozenset[tuple[str, str]] = frozenset(
+    {("os", "path"), ("collections", "abc")}
+)
+PY_DUNDER_ALL = "__all__"
+PY_SYSCONFIG_STDLIB_KEY = "stdlib"
+PY_SYSCONFIG_PLATSTDLIB_KEY = "platstdlib"
+PY_SYSCONFIG_PURELIB_KEY = "purelib"
+PY_SYSCONFIG_PLATLIB_KEY = "platlib"
+PY_SYSCONFIG_DESTSHARED_VAR = "DESTSHARED"
+PY_LIB_DYNLOAD_DIR = "lib-dynload"
+PY_WINDOWS_DLLS_DIR = "DLLs"
+PY_EXT_PYI = ".pyi"
+PY_PKG_INIT_PYI = "__init__.pyi"
+PY_WILDCARD_IMPORT = "*"
+PY_WILDCARD_MAX_DEPTH = 2
+PY_MULTIPROCESSING_MOD = "multiprocessing"
+PY_MULTIPROCESSING_CONTEXT_FILE = "context.py"
+PY_MULTIPROCESSING_CONTEXT_CLASSES = frozenset({"BaseContext", "DefaultContext"})
+TOOL_VERSION_FLAG = "--version"
+GO_TOOL_NAME = "go"
+GO_ENV_GOTOOLCHAIN = "GOTOOLCHAIN"
+GO_ENV_GOTOOLCHAIN_LOCAL = "local"
+
 # Lua stdlib module names
 LUA_STDLIB_MODULES = frozenset(
     {
@@ -190,6 +242,190 @@ LUA_STDLIB_MODULES = frozenset(
         "bit32",
     }
 )
+
+# Static Lua 5.1-5.4 stdlib table members so Lua classification never spawns `lua -e`.
+LUA_STDLIB_MEMBERS: dict[str, frozenset[str]] = {
+    "string": frozenset(
+        {
+            "byte",
+            "char",
+            "dump",
+            "find",
+            "format",
+            "gfind",
+            "gmatch",
+            "gsub",
+            "len",
+            "lower",
+            "match",
+            "pack",
+            "packsize",
+            "rep",
+            "reverse",
+            "sub",
+            "unpack",
+            "upper",
+        }
+    ),
+    "math": frozenset(
+        {
+            "abs",
+            "acos",
+            "asin",
+            "atan",
+            "atan2",
+            "ceil",
+            "cos",
+            "cosh",
+            "deg",
+            "exp",
+            "floor",
+            "fmod",
+            "frexp",
+            "huge",
+            "ldexp",
+            "log",
+            "log10",
+            "max",
+            "maxinteger",
+            "min",
+            "mininteger",
+            "modf",
+            "pi",
+            "pow",
+            "rad",
+            "random",
+            "randomseed",
+            "sin",
+            "sinh",
+            "sqrt",
+            "tan",
+            "tanh",
+            "tointeger",
+            "type",
+            "ult",
+        }
+    ),
+    "table": frozenset(
+        {
+            "concat",
+            "insert",
+            "maxn",
+            "move",
+            "pack",
+            "remove",
+            "sort",
+            "unpack",
+        }
+    ),
+    "os": frozenset(
+        {
+            "clock",
+            "date",
+            "difftime",
+            "execute",
+            "exit",
+            "getenv",
+            "remove",
+            "rename",
+            "setlocale",
+            "time",
+            "tmpname",
+        }
+    ),
+    "io": frozenset(
+        {
+            "close",
+            "flush",
+            "input",
+            "lines",
+            "open",
+            "output",
+            "popen",
+            "read",
+            "stderr",
+            "stdin",
+            "stdout",
+            "tmpfile",
+            "type",
+            "write",
+        }
+    ),
+    "debug": frozenset(
+        {
+            "debug",
+            "getfenv",
+            "gethook",
+            "getinfo",
+            "getlocal",
+            "getmetatable",
+            "getregistry",
+            "getupvalue",
+            "getuservalue",
+            "setfenv",
+            "sethook",
+            "setlocal",
+            "setmetatable",
+            "setupvalue",
+            "setuservalue",
+            "traceback",
+            "upvalueid",
+            "upvaluejoin",
+        }
+    ),
+    "package": frozenset(
+        {
+            "config",
+            "cpath",
+            "loaded",
+            "loaders",
+            "loadlib",
+            "path",
+            "preload",
+            "searchers",
+            "searchpath",
+            "seeall",
+        }
+    ),
+    "coroutine": frozenset(
+        {
+            "close",
+            "create",
+            "isyieldable",
+            "resume",
+            "running",
+            "status",
+            "wrap",
+            "yield",
+        }
+    ),
+    "utf8": frozenset(
+        {
+            "char",
+            "charpattern",
+            "codepoint",
+            "codes",
+            "len",
+            "offset",
+        }
+    ),
+    "bit32": frozenset(
+        {
+            "arshift",
+            "band",
+            "bnot",
+            "bor",
+            "btest",
+            "bxor",
+            "extract",
+            "lrotate",
+            "lshift",
+            "replace",
+            "rrotate",
+            "rshift",
+        }
+    ),
+}
 
 # C++ stdlib namespace and type inference prefixes
 CPP_STD_NAMESPACE = "std"
@@ -343,6 +579,21 @@ JAVA_LANG_CLASS_NAMES = JAVA_WRAPPER_TYPES | frozenset(
         "Readable",
     }
 )
+
+# The methods a JDK supertype declares for its subtypes and calls by name
+# (`Thread.start()` runs `run()`, `try`-with-resources calls `close()`).
+# Java asks no @Override of an implementation, so an unmarked one is known
+# by its name alone; the keys are the qualified names the Java pass gives
+# these supertypes.
+JAVA_STDLIB_CONTRACT_METHODS: dict[str, frozenset[str]] = {
+    "java.lang.Runnable": frozenset({"run"}),
+    "java.lang.Thread": frozenset({"run"}),
+    "java.lang.Comparable": frozenset({"compareTo"}),
+    "java.lang.Iterable": frozenset({"iterator"}),
+    "java.lang.AutoCloseable": frozenset({"close"}),
+    "java.io.Closeable": frozenset({"close"}),
+    "java.util.concurrent.Callable": frozenset({"call"}),
+}
 
 # C# base class library / framework roots. A qualified name under one of
 # these namespaces (`System.Collections.Generic.List`) is external stdlib,

@@ -96,21 +96,20 @@ def _callees(graph: RecordedGraph, caller: str) -> set[str]:
     }
 
 
-@pytest.mark.parametrize(
-    ("caller", "package"),
-    [
+def test_star_and_explicit_reexport_receivers_and_private_names(
+    graph: RecordedGraph,
+) -> None:
+    for caller, package in (
         ("via_star", "star._client"),
         ("via_star_with", "star._client"),
         ("via_star_chain", "chain.sub._impl"),
-    ],
-    ids=["assignment", "with", "two-level-chain"],
-)
-def test_a_star_re_exported_receiver_binds_its_methods(
-    graph: RecordedGraph, caller: str, package: str
-) -> None:
-    callees = _callees(graph, caller)
-    assert f"{package}.Client.send" in callees
-    assert f"{package}.BaseClient.build_request" in callees
+        ("via_explicit", "explicit._client"),
+    ):
+        callees = _callees(graph, caller)
+        assert f"{package}.Client.send" in callees, caller
+        assert f"{package}.BaseClient.build_request" in callees, caller
+
+    assert "star._client._Hidden.send" not in _callees(graph, "via_private_name")
 
 
 # Binding order and `__all__` (bot review on PR #2989): Python keeps a name's
@@ -248,9 +247,10 @@ def order_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     return _index(root, MagicMock())
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_the_binding_python_keeps_types_the_receiver(
+    order_graph: RecordedGraph,
+) -> None:
+    for caller, callee in (
         ("via_later_star", "later_star._b.Client.send"),
         ("via_star_after_named", "star_after_named._b.Client.send"),
         ("via_named_after_star", "named_after_star._a.Client.send"),
@@ -260,66 +260,20 @@ def order_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
         ("via_named_rebound_past_a_star", "named_rebound_past_a_star._c.Client.send"),
         ("via_star_repeated_past_a_named", "star_repeated_past_a_named._a.Client.send"),
         ("via_later_star_without_it", "later_star_without_it._a.Client.send"),
-    ],
-    ids=[
-        "the-later-star-wins",
-        "a-star-after-a-named-import-wins",
-        "a-named-import-after-a-star-wins",
-        "a-star-whose-all-leaves-it-out-binds-nothing",
-        "a-star-whose-all-lists-it-binds-it",
-        "a-star-repeated-after-another-wins-again",
-        "a-named-import-rebound-after-a-star-wins",
-        "a-star-repeated-after-a-named-import-wins",
-        "a-later-star-whose-module-lacks-it-keeps-the-earlier",
-    ],
-)
-def test_the_binding_python_keeps_types_the_receiver(
-    order_graph: RecordedGraph, caller: str, callee: str
-) -> None:
-    callees = _callees(order_graph, caller)
-    assert callees == {callee}, callees
+    ):
+        callees = _callees(order_graph, caller)
+        assert callees == {callee}, (caller, callees)
 
 
-def test_a_star_whose_all_leaves_the_name_out_binds_nothing(
+def test_excluded_and_external_later_bindings_leave_receiver_untyped(
     order_graph: RecordedGraph,
 ) -> None:
-    # `excluded_only/__init__.py` stars `_a`, whose `__all__` is ["Other"],
-    # so `excluded_only.Client` is unbound and the receiver stays untyped.
     assert "excluded_only._a.Client.send" not in _callees(
         order_graph, "via_excluded_only"
     )
-
-
-@pytest.mark.parametrize(
-    "package",
-    ["plain_import_after_star", "external_later_star"],
-    ids=[
-        "a-plain-import-after-a-star-wins",
-        "a-later-star-binding-it-outside-the-project-wins",
-    ],
-)
-def test_a_later_binding_outside_the_project_leaves_the_receiver_untyped(
-    order_graph: RecordedGraph, package: str
-) -> None:
-    # `Client` is last bound to httpx's, which the project does not hold,
-    # so no edge may reach the earlier star's `_a.Client`.
-    callees = _callees(order_graph, f"via_{package}")
-    assert f"{package}._a.Client.send" not in callees, callees
-
-
-# Negative: what must not change.
-
-
-def test_a_by_name_re_export_still_binds(graph: RecordedGraph) -> None:
-    callees = _callees(graph, "via_explicit")
-    assert "explicit._client.Client.send" in callees
-    assert "explicit._client.BaseClient.build_request" in callees
-
-
-def test_a_private_name_is_not_taken_through_a_star(graph: RecordedGraph) -> None:
-    # `from ._client import *` binds no `_Hidden`, so `star._Hidden` names
-    # nothing and its receiver stays untyped.
-    assert "star._client._Hidden.send" not in _callees(graph, "via_private_name")
+    for package in ("plain_import_after_star", "external_later_star"):
+        callees = _callees(order_graph, f"via_{package}")
+        assert f"{package}._a.Client.send" not in callees, (package, callees)
 
 
 # How `__all__` is read. Each package below stars `_b` and then `_a`, both
@@ -330,6 +284,9 @@ def test_a_private_name_is_not_taken_through_a_star(graph: RecordedGraph) -> Non
 # falls back to binding every public name, and statements that do not touch
 # `__all__` leave it readable.
 OTHER = "class Other:\n    pass\n\n\n"
+# Public in every `_a`, listed in no `__all__` but one: bound only when a
+# star falls back to every public name, so it tells a read list from that.
+SPARE = "\n\nclass Spare:\n    def send(self, request):\n        return request\n"
 ALL_FORMS = {
     "appended": '__all__ = ["Other"]\n__all__.append("Client")\n',
     "extended": '__all__ = ["Other"]\n__all__.extend(["Client"])\n',
@@ -477,6 +434,143 @@ ALL_FORMS = {
     "walrus_in_a_comprehension": (
         '__all__ = ["Other"]\n[(__all__ := ["Other", "Client"]) for _ in (1,)]\n'
     ),
+    # A parameter default runs as its def or lambda is defined, in the
+    # enclosing scope, so its append or extend is the module's (#3578).
+    "default_appended": (
+        '__all__ = ["Other"]\n\n\ndef _helper(__all__=__all__.append("Client")):\n'
+        "    pass\n"
+    ),
+    "default_extended": (
+        '__all__ = ["Other"]\n\n\ndef _helper(flag=(__all__.extend(["Client"]))):\n'
+        "    pass\n"
+    ),
+    "lambda_default_appended": (
+        '__all__ = ["Other"]\n_helper = lambda __all__=__all__.append("Client"): None\n'
+    ),
+    "two_defaults_appended": (
+        "__all__ = []\n\n\n"
+        'def _helper(a=__all__.append("Client"), *, b=__all__.append("Spare")):\n'
+        "    pass\n"
+    ),
+    "default_appended_name": (
+        'NAME = "Client"\n__all__ = ["Other"]\n\n\n'
+        "def _helper(__all__=__all__.append(NAME)):\n    pass\n"
+    ),
+    "default_walrus": (
+        '__all__ = ["Other"]\n\n\n'
+        'def _helper(flag=(__all__ := ["Other", "Client"])):\n    pass\n'
+    ),
+    "default_concatenated": (
+        '__all__ = ["Other"]\n\n\ndef _helper(flag=(__all__ + ["Client"])):\n    pass\n'
+    ),
+    "nested_default_appended": (
+        '__all__ = ["Other"]\n\n\ndef _outer():\n'
+        '    def _inner(flag=__all__.append("Client")):\n        pass\n'
+    ),
+    # A def in a branch never runs, so its default does not spell the list
+    # (Greptile and CodeRabbit, PR #3624).
+    "skipped_branch_default": (
+        '__all__ = ["Other"]\nif False:\n'
+        '    def _helper(flag=__all__.append("Client")):\n'
+        "        pass\n"
+    ),
+    # A class body reads a name from the scopes around it until it binds it,
+    # so this default changes the module's `__all__` before the class binds
+    # its own (CodeRabbit, PR #3624).
+    "class_body_default": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    def add(self, flag=__all__.append("Client")):\n'
+        "        pass\n\n"
+        "    __all__ = []\n"
+    ),
+    # Once the class body assigns its own `__all__`, a mutation after it
+    # changes the class's list and the module's stays readable, while one
+    # after an assignment in a block may still reach the module's
+    # (CodeRabbit, PR #3624).
+    "class_body_bound_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n    __all__ = []\n'
+        '    __all__.append("Client")\n'
+    ),
+    # A parenthesized list and a `list()` call are fresh class lists too
+    # (Greptile, PR #3624).
+    "class_body_paren_bound_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n    __all__ = ([])\n'
+        '    __all__.append("Client")\n'
+    ),
+    "class_body_list_call_bound_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n    __all__ = list()\n'
+        '    __all__.append("Client")\n'
+    ),
+    "class_body_bound_in_a_branch_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n    if False:\n'
+        '        __all__ = []\n    __all__.append("Client")\n'
+    ),
+    # `__all__ = __all__` binds the class name to the module's own list, so
+    # the append after it still changes the module's (CodeRabbit, PR #3624).
+    "class_body_aliased_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n    __all__ = __all__\n'
+        '    __all__.append("Client")\n'
+    ),
+    # The value runs before the class binds its own `__all__`, so a mutation
+    # inside it changes the module's list (CodeRabbit, PR #3624).
+    "class_body_append_in_assigned_list": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    __all__ = [__all__.append("Client")]\n'
+    ),
+    "class_body_append_as_assigned_value": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    __all__ = __all__.append("Client")\n'
+    ),
+    # `del` unbinds the class's own `__all__`, so the append after it reads
+    # the module's list again (CodeRabbit, PR #3624).
+    "class_body_bound_deleted_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n    __all__ = []\n'
+        '    del __all__\n    __all__.append("Client")\n'
+    ),
+    # A `del` under `if False:` never runs, so the class keeps its own list
+    # (Greptile, PR #3624).
+    "class_body_bound_skipped_delete_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n    __all__ = []\n'
+        '    if False:\n        del __all__\n    __all__.append("Client")\n'
+    ),
+    # A `list` the module or class rebinds may hand back the module's own
+    # list, so `list()` is a fresh one only while it names the builtin
+    # (Greptile, PR #3624).
+    "class_body_rebound_list_call_then_appended": (
+        '__all__ = ["Other"]\nlist = lambda: __all__\n\n\nclass _Registry:\n'
+        '    __all__ = list()\n    __all__.append("Client")\n'
+    ),
+    "class_body_class_rebound_list_call_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n'
+        "    list = lambda: __all__\n"
+        '    __all__ = list()\n    __all__.append("Client")\n'
+    ),
+    # A `list` bound only after the class body runs cannot reach its call,
+    # but one bound later in the same loop can (Greptile, PR #3624).
+    "class_body_later_rebound_list_call_then_appended": (
+        '__all__ = ["Other"]\n\n\nclass _Registry:\n'
+        '    __all__ = list()\n    __all__.append("Client")\n\n\n'
+        "list = lambda: __all__\n"
+    ),
+    "class_body_loop_rebound_list_call_then_appended": (
+        '__all__ = ["Other"]\nfor _ in range(2):\n'
+        "    class _Registry:\n        __all__ = list()\n"
+        '        __all__.append("Client")\n'
+        "    list = lambda: __all__\n"
+    ),
+}
+# The packages whose `Spare` is checked, and whether their star binds it.
+SPARE_BOUND = {
+    "default_appended": False,
+    "default_extended": False,
+    "lambda_default_appended": False,
+    "two_defaults_appended": True,
+    "default_appended_name": True,
+    "default_walrus": True,
+    "default_concatenated": False,
+    "nested_default_appended": True,
+    "skipped_branch_default": True,
+    "class_body_default": True,
 }
 
 # `Pool.__enter__` hands back a `Connection`, so typing `with Pool() as c`
@@ -522,6 +616,11 @@ ALL_APP = (
         "    client.send(1)\n"
         for package in (*ALL_FORMS, "later_named")
     )
+    + "".join(
+        f"\n\ndef via_{package}_spare():\n    spare = {package}.Spare()\n"
+        "    spare.send(1)\n"
+        for package in SPARE_BOUND
+    )
     + """
 
 def via_bare_with():
@@ -535,7 +634,7 @@ def via_bare_with():
 def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     root = tmp_path_factory.mktemp("starall") / "starall"
     for package, dunder_all in ALL_FORMS.items():
-        _write(root, f"{package}/_a.py", f"{dunder_all}\n\n{OTHER}{KLASS}")
+        _write(root, f"{package}/_a.py", f"{dunder_all}\n\n{OTHER}{KLASS}{SPARE}")
         _write(root, f"{package}/_b.py", KLASS)
         _write(root, f"{package}/__init__.py", "from ._b import *\nfrom ._a import *\n")
     _write(root, "imported_all/_base.py", '__all__ = ["Client"]\n')
@@ -554,9 +653,10 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
     return _index(root, MagicMock())
 
 
-@pytest.mark.parametrize(
-    ("caller", "callee"),
-    [
+def test_the_all_a_module_builds_decides_what_its_star_binds(
+    all_graph: RecordedGraph,
+) -> None:
+    cases: tuple[tuple[str, str | frozenset[str]], ...] = (
         ("via_appended", "appended._a.Client.send"),
         ("via_extended", "extended._a.Client.send"),
         ("via_augmented", "augmented._a.Client.send"),
@@ -615,6 +715,68 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
             "via_walrus_in_a_comprehension",
             "walrus_in_a_comprehension._a.Client.send",
         ),
+        ("via_default_appended", "default_appended._a.Client.send"),
+        ("via_default_extended", "default_extended._a.Client.send"),
+        ("via_lambda_default_appended", "lambda_default_appended._a.Client.send"),
+        ("via_two_defaults_appended", "two_defaults_appended._a.Client.send"),
+        ("via_default_appended_name", "default_appended_name._a.Client.send"),
+        ("via_default_walrus", "default_walrus._a.Client.send"),
+        ("via_default_concatenated", "default_concatenated._b.Client.send"),
+        ("via_nested_default_appended", "nested_default_appended._a.Client.send"),
+        ("via_skipped_branch_default", "skipped_branch_default._a.Client.send"),
+        ("via_class_body_default", "class_body_default._a.Client.send"),
+        (
+            "via_class_body_bound_then_appended",
+            "class_body_bound_then_appended._b.Client.send",
+        ),
+        (
+            "via_class_body_paren_bound_then_appended",
+            "class_body_paren_bound_then_appended._b.Client.send",
+        ),
+        (
+            "via_class_body_list_call_bound_then_appended",
+            "class_body_list_call_bound_then_appended._b.Client.send",
+        ),
+        (
+            "via_class_body_bound_in_a_branch_then_appended",
+            "class_body_bound_in_a_branch_then_appended._a.Client.send",
+        ),
+        (
+            "via_class_body_aliased_then_appended",
+            "class_body_aliased_then_appended._a.Client.send",
+        ),
+        (
+            "via_class_body_append_in_assigned_list",
+            "class_body_append_in_assigned_list._a.Client.send",
+        ),
+        (
+            "via_class_body_append_as_assigned_value",
+            "class_body_append_as_assigned_value._a.Client.send",
+        ),
+        (
+            "via_class_body_bound_deleted_then_appended",
+            "class_body_bound_deleted_then_appended._a.Client.send",
+        ),
+        (
+            "via_class_body_bound_skipped_delete_then_appended",
+            "class_body_bound_skipped_delete_then_appended._b.Client.send",
+        ),
+        (
+            "via_class_body_rebound_list_call_then_appended",
+            "class_body_rebound_list_call_then_appended._a.Client.send",
+        ),
+        (
+            "via_class_body_class_rebound_list_call_then_appended",
+            "class_body_class_rebound_list_call_then_appended._a.Client.send",
+        ),
+        (
+            "via_class_body_later_rebound_list_call_then_appended",
+            "class_body_later_rebound_list_call_then_appended._b.Client.send",
+        ),
+        (
+            "via_class_body_loop_rebound_list_call_then_appended",
+            "class_body_loop_rebound_list_call_then_appended._a.Client.send",
+        ),
         ("via_later_named", "later_named._impl.Client.send"),
         (
             "via_bare_with",
@@ -626,62 +788,17 @@ def all_graph(tmp_path_factory: pytest.TempPathFactory) -> RecordedGraph:
                 }
             ),
         ),
-    ],
-    ids=[
-        "append-lists-it",
-        "extend-lists-it",
-        "plus-equals-lists-it",
-        "append-of-another-name-leaves-it-out",
-        "extend-of-other-names-leaves-it-out",
-        "a-comment-in-the-list-is-no-entry",
-        "a-comment-in-an-extend-is-no-entry",
-        "a-comment-in-an-append-is-no-entry",
-        "another-list-method-falls-back-to-every-public-name",
-        "append-of-a-non-literal-falls-back-to-every-public-name",
-        "a-computed-all-falls-back-to-every-public-name",
-        "a-reassignment-replaces-the-earlier-list",
-        "a-literal-reassignment-replaces-a-computed-all",
-        "unrelated-statements-keep-all-readable",
-        "an-append-in-an-if-falls-back",
-        "an-extend-in-a-try-falls-back",
-        "an-append-in-a-with-falls-back",
-        "an-append-in-a-for-falls-back",
-        "a-plus-equals-in-a-while-falls-back",
-        "an-append-in-a-match-falls-back",
-        "a-reassignment-in-nested-blocks-falls-back",
-        "an-append-by-a-function-defined-first-falls-back",
-        "an-append-in-a-comprehension-falls-back",
-        "an-item-assignment-falls-back",
-        "a-tuple-assignment-falls-back",
-        "a-walrus-falls-back",
-        "a-del-falls-back",
-        "an-imported-all-falls-back",
-        "reads-in-blocks-keep-all-readable",
-        "a-later-reassignment-replaces-a-block-change",
-        "another-objects-all-is-not-the-modules",
-        "a-functions-local-is-not-the-modules",
-        "a-parameter-is-not-the-modules",
-        "a-typed-default-parameter-is-not-the-modules",
-        "a-star-parameter-is-not-the-modules",
-        "a-class-attribute-is-not-the-modules",
-        "a-comprehension-target-is-not-the-modules",
-        "a-lambda-parameter-is-not-the-modules",
-        "a-lambdas-walrus-is-not-the-modules",
-        "a-nonlocal-is-the-enclosing-defs",
-        "a-closure-reads-its-enclosing-defs-local",
-        "a-method-skips-its-class-body-and-falls-back",
-        "a-global-in-a-def-falls-back",
-        "a-global-in-a-class-body-falls-back",
-        "an-item-assignment-in-a-def-falls-back",
-        "a-walrus-in-a-comprehension-falls-back",
-        "a-later-by-name-import-of-another-name-keeps-the-star",
-        "with-on-a-bare-name-imported-through-a-star",
-    ],
-)
-def test_the_all_a_module_builds_decides_what_its_star_binds(
-    all_graph: RecordedGraph, caller: str, callee: str | frozenset[str]
+    )
+    for caller, callee in cases:
+        expected = {callee} if isinstance(callee, str) else set(callee)
+        callees = _callees(all_graph, caller)
+        assert callees == expected, (caller, callees)
+
+
+def test_a_default_that_changes_all_binds_exactly_what_it_lists(
+    all_graph: RecordedGraph,
 ) -> None:
-    # A `with` statement also calls its manager's `__enter__` and `__exit__`.
-    expected = {callee} if isinstance(callee, str) else set(callee)
-    callees = _callees(all_graph, caller)
-    assert callees == expected, callees
+    for package, bound in SPARE_BOUND.items():
+        expected = {f"{package}._a.Spare.send"} if bound else set()
+        callees = _callees(all_graph, f"via_{package}_spare")
+        assert callees == expected, (package, callees)

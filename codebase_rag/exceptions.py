@@ -86,12 +86,44 @@ SETTING_PROBLEMS = {
 }
 SETTING_PROBLEM_OTHER = "{input!r}: {msg}"
 SETTING_NOT_JSON_LIST = '{value!r} is not a JSON list, such as ["ls", "cat"].'
+MCP_HTTP_AUTH_TOKEN_INVALID = "MCP_HTTP_AUTH_TOKEN must be a non-empty string without leading or trailing whitespace."
 SETTING_JSON_LIST_TOO_DEEP = (
     '{value} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
 )
 # A `.env` value `os.environ` refused, such as one past the 32,767 characters
 # Windows holds in a variable. The error names the limit, not the value.
 SETTING_NOT_SETTABLE = "the operating system refused it ({error})."
+# CGR_INDEX_ENGINE, refused at start-up like any invalid setting
+# (docs/reports/PHASE1_SEAMS.md, section 1).
+INDEX_ENGINE_UNKNOWN_ENGINE = "{engine!r} is not an engine; use one of {engines}."
+INDEX_ENGINE_UNKNOWN_LANGUAGE = (
+    "{language!r} is not a language; use one of {languages}."
+)
+INDEX_ENGINE_NO_ENGINE = "{token!r} names no engine after '='; use one of {engines}."
+INDEX_ENGINE_LANGUAGE_TWICE = "{language!r} is named twice; name each language once."
+INDEX_ENGINE_TWO_DEFAULTS = (
+    "{first!r} and {second!r} are both engines on their own; give at most one."
+)
+INDEX_ENGINE_FAMILY_SPLIT = (
+    "{family} take one engine together, as they resolve each other's imports "
+    "and includes; this value gives them {asked}."
+)
+# A preview names whole families only (docs/reports/PHASE3_GO.md, section 10).
+INDEX_ENGINE_PREVIEW_SPLIT = (
+    "{family} take one engine together, as they resolve each other's imports "
+    "and includes; this preview names only {asked}."
+)
+# The preview runs Go on an engine the extension must hold (go_engine.py).
+GO_ENGINE_MISSING = (
+    "A preview puts Go on the Rust engine, but this cgr-graph-rs holds no Go "
+    "engine; rebuild the extension from this checkout."
+)
+# The Go type checker's driver asked of an extension built before the engine
+# (go_type_checker.py); a checkout always builds its own.
+GO_TYPES_NO_ENGINE = (
+    "The Rust extension has no engine to drive the Go type checker; rebuild "
+    "cgr-graph-rs."
+)
 CONFIG = "{role} configuration error: {error}"
 EMPTY_PROJECT_SCOPE = (
     "The assistant has no project to work on: an empty project scope would "
@@ -166,6 +198,16 @@ NODES_NOT_LOADED = "Nodes should be loaded"
 RELATIONSHIPS_NOT_LOADED = "Relationships should be loaded"
 DATA_NOT_LOADED = "Data should be loaded"
 
+# A graph export the reference graphs' line format cannot read
+# (codebase_rag/canonical_graph.py, raised as SystemExit)
+CANONICAL_NO_LISTS = "export without node and relationship lists"
+CANONICAL_NO_NODE_ID = "export node without a node_id: {node}"
+CANONICAL_NO_PROPERTIES = "export record without a properties map: {record}"
+CANONICAL_RELATIONSHIP_NOT_A_RECORD = (
+    "export relationship is not a record: {relationship}"
+)
+CANONICAL_UNKNOWN_ENDPOINT = "relationship to a node the export lacks: {relationship}"
+
 # Parser errors
 NO_LANGUAGES = "No Tree-sitter languages available."
 
@@ -184,6 +226,9 @@ LLM_UNBOUNDED_PATH = (
     "LLM generated an unbounded variable-length path pattern "
     "(e.g. [:TYPE*] or [:TYPE*N..]) which causes memory exhaustion on cyclic graphs. "
     "Add an upper bound such as [:TYPE*1..6]. Query rejected: {query}"
+)
+LLM_MEMORY_LIMIT_OVERRIDE = (
+    "LLM generated a QUERY MEMORY LIMIT clause; query rejected: {query}"
 )
 LLM_DISALLOWED_PROCEDURE = (
     "LLM generated a CALL to procedure '{name}' which is outside the read-only "
@@ -354,3 +399,15 @@ class SyncInterrupted(KeyboardInterrupt):  # NOSONAR
     from a plain interrupt so the command can say so: that would be false of
     one that landed before the sync wrote anything.
     """
+
+
+# Public surface snapshot (scripts/public_surface.py, issue #3629)
+SURFACE_UNMAPPED_DELEGATE = (
+    "`{command}` hands its arguments to a click group the public surface "
+    "snapshot does not know; add it to _DELEGATED_GROUPS in "
+    "scripts/public_surface.py"
+)
+
+# A source read after the walk listed it, found to be no regular file: a
+# named pipe put in its place would block the read until something wrote it.
+SOURCE_NOT_REGULAR = "not a regular file"

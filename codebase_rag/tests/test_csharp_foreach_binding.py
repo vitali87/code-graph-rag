@@ -312,9 +312,10 @@ def _callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize(
-    "caller",
-    [
+def test_a_foreach_binding_is_typed_by_the_collection_element(
+    graph: RecordedGraph,
+) -> None:
+    for caller in (
         "VarOverArrayField",
         "ExplicitOverArrayField",
         "VarOverListField",
@@ -322,17 +323,22 @@ def _callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
         "VarOverParam",
         "VarOverEnumerableParam",
         "VarOverLocal",
-    ],
-)
-def test_a_foreach_binding_is_typed_by_the_collection_element(
-    graph: RecordedGraph, caller: str
+        "Direct",
+    ):
+        assert _callees(graph, caller).get(EMIT) == "exact", caller
+    for caller in (
+        "GenericArray",
+        "JaggedGenericArray",
+        "RectangularGenericArray",
+        "NullableGenericArray",
+    ):
+        assert _callees(graph, caller).get(WIDGET_RUN) == "exact", caller
+
+
+def test_unread_bindings_and_unreadable_elements_do_not_leak_types(
+    graph: RecordedGraph,
 ) -> None:
-    assert _callees(graph, caller).get(EMIT) == "exact"
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    for caller in (
         "UntypedLoopAfterTypedLoop",
         "LocalHidesField",
         "LocalFromCallWithCreationArgument",
@@ -341,19 +347,26 @@ def test_a_foreach_binding_is_typed_by_the_collection_element(
         "CatchVariableHidesField",
         "UsingVariableHidesField",
         "UsingStatementHidesField",
-    ],
-)
-def test_an_unread_binding_of_the_name_is_not_typed_by_another(
-    graph: RecordedGraph, caller: str
+    ):
+        assert _callees(graph, caller).get(EMIT) != "exact", caller
+    for caller in (
+        "ImplicitOutProbe",
+        "ImplicitLambdaProbe",
+        "DeconstructionProbe",
+        "LetProbe",
+        "IntoProbe",
+    ):
+        callees = _callees(graph, caller)
+        assert callees.get(EMIT) != "exact", (caller, callees)
+        assert callees.get(NAME) != "exact", (caller, callees)
+    for caller in ("VarOverCall", "VarOverDictionary"):
+        assert "src.Sinks.Acme.Other.Emit(string)" not in _callees(graph, caller)
+
+
+def test_a_binding_that_hides_the_field_types_the_loop(
+    graph: RecordedGraph,
 ) -> None:
-    # The second loop's `sink`, and the `_sinks` binder that hides the field,
-    # are of a type not read here: neither takes the other binding's ISink.
-    assert _callees(graph, caller).get(EMIT) != "exact"
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    for caller in (
         "OuterLoopHidesField",
         "ImplicitOuterLoopHidesField",
         "ParamsHidesField",
@@ -364,53 +377,35 @@ def test_an_unread_binding_of_the_name_is_not_typed_by_another(
         "OutVariableHidesField",
         "DeconstructionHidesField",
         "LambdaParameterHidesField",
-    ],
-)
-def test_a_binding_that_hides_the_field_types_the_loop(
-    graph: RecordedGraph, caller: str
+        "FieldBeforeLoop",
+        "FieldAfterLoop",
+    ):
+        callees = _callees(graph, caller)
+        assert callees.get(OTHER_EMIT) == "exact", (caller, callees)
+        assert EMIT not in callees, (caller, callees)
+
+
+def test_out_of_scope_binders_and_nested_callables_preserve_scopes(
+    graph: RecordedGraph,
 ) -> None:
-    # The loop reads the `Other[]` binder in scope (an enclosing loop's
-    # variable, a parameter, a pattern, out or deconstruction variable), not
-    # the `ISink[]` field of the same name.
-    callees = _callees(graph, caller)
-    assert callees.get(OTHER_EMIT) == "exact", callees
-    assert EMIT not in callees
+    for caller in (
+        "UsingStatementEndsItsScope",
+        "WhilePatternEndsItsScope",
+        "LocalInAnotherBlock",
+    ):
+        callees = _callees(graph, caller)
+        assert callees.get(EMIT) == "exact", (caller, callees)
+        assert OTHER_EMIT not in callees, (caller, callees)
+    for caller in ("LoopBesideLocalFunction", "LoopBesideLambda"):
+        assert _callees(graph, caller).get(EMIT) == "exact", caller
+    for caller in ("LoopBesideLocalFunction.Inspect", "LoopBesideLambda"):
+        assert _callees(graph, caller).get(OTHER_EMIT) == "exact", caller
 
 
-@pytest.mark.parametrize(
-    "caller", ["UsingStatementEndsItsScope", "WhilePatternEndsItsScope"]
-)
-def test_a_binder_out_of_scope_leaves_the_field_to_the_loop(
-    graph: RecordedGraph, caller: str
+def test_receiver_binder_types_and_query_variable_scopes(
+    graph: RecordedGraph,
 ) -> None:
-    # A `using` statement's variable and a `while` condition's pattern
-    # variable are gone after the statement: the loop reads the field.
-    callees = _callees(graph, caller)
-    assert callees.get(EMIT) == "exact", callees
-    assert OTHER_EMIT not in callees
-
-
-@pytest.mark.parametrize("caller", ["LoopBesideLocalFunction", "LoopBesideLambda"])
-def test_a_nested_callable_parameter_leaves_the_loop_typed(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert _callees(graph, caller).get(EMIT) == "exact"
-
-
-@pytest.mark.parametrize(
-    "caller", ["LoopBesideLocalFunction.Inspect", "LoopBesideLambda"]
-)
-def test_a_nested_callable_parameter_keeps_its_own_type(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # `(Other sink) => sink.Emit(m)` and `void Inspect(Other sink)` call
-    # `Other.Emit`, whatever the loop beside them binds `sink` to.
-    assert _callees(graph, caller).get(OTHER_EMIT) == "exact"
-
-
-@pytest.mark.parametrize(
-    ("caller", "target"),
-    [
+    for caller, target in (
         ("FieldProbe", EMIT),
         ("LoopProbe", OTHER_EMIT),
         ("PatternProbe", OTHER_EMIT),
@@ -419,90 +414,23 @@ def test_a_nested_callable_parameter_keeps_its_own_type(
         ("LambdaProbe", OTHER_EMIT),
         ("FromProbe", OTHER_NAME),
         ("JoinProbe", OTHER_NAME),
-    ],
-)
-def test_a_receiver_takes_the_type_of_its_binder_in_scope(
-    graph: RecordedGraph, caller: str, target: str
-) -> None:
-    callees = _callees(graph, caller)
-    assert callees.get(target) == "exact", callees
-    if target != EMIT:
-        assert EMIT not in callees
-        assert NAME not in callees
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
+    ):
+        callees = _callees(graph, caller)
+        assert callees.get(target) == "exact", (caller, callees)
+        if target != EMIT:
+            assert EMIT not in callees
+            assert NAME not in callees
+    for caller in (
         "FromSourceReadsField",
         "SecondFromSourceReadsField",
         "LetValueReadsField",
         "JoinSourceReadsField",
         "ContinuationEndsTheScope",
         "JoinIntoEndsTheScope",
-    ],
-)
-def test_a_query_variable_out_of_scope_leaves_the_field(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # `feed.GetItems()` there reads the `Source feed` field, not the query's
-    # `Other feed` variable.
-    callees = _callees(graph, caller)
-    assert callees.get(SOURCE_GET_ITEMS) == "exact", callees
-    assert OTHER_GET_ITEMS not in callees
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
-        "ImplicitOutProbe",
-        "ImplicitLambdaProbe",
-        "DeconstructionProbe",
-        "LetProbe",
-        "IntoProbe",
-    ],
-)
-def test_a_receiver_bound_without_a_read_type_does_not_take_the_field(
-    graph: RecordedGraph, caller: str
-) -> None:
-    callees = _callees(graph, caller)
-    assert callees.get(EMIT) != "exact", callees
-    assert callees.get(NAME) != "exact", callees
-
-
-@pytest.mark.parametrize(
-    "caller",
-    [
-        "GenericArray",
-        "JaggedGenericArray",
-        "RectangularGenericArray",
-        "NullableGenericArray",
-    ],
-)
-def test_an_array_of_a_generic_project_type_types_the_loop(
-    graph: RecordedGraph, caller: str
-) -> None:
-    assert _callees(graph, caller).get(WIDGET_RUN) == "exact"
-
-
-@pytest.mark.parametrize("caller", ["FieldBeforeLoop", "FieldAfterLoop"])
-def test_a_loop_type_does_not_reach_the_field_of_its_name(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # Before and after the loop `spare` is the `Other` field, not the loop's
-    # ISink variable.
-    callees = _callees(graph, caller)
-    assert callees.get(OTHER_EMIT) == "exact", callees
-    assert EMIT not in callees
-
-
-def test_a_local_in_another_block_does_not_type_the_loop(
-    graph: RecordedGraph,
-) -> None:
-    # The `Other[]` local is out of scope at the loop, which reads the field.
-    callees = _callees(graph, "LocalInAnotherBlock")
-    assert callees.get(EMIT) == "exact"
-    assert OTHER_EMIT not in callees
+    ):
+        callees = _callees(graph, caller)
+        assert callees.get(SOURCE_GET_ITEMS) == "exact", (caller, callees)
+        assert OTHER_GET_ITEMS not in callees
 
 
 OWN_LIST = """\
@@ -555,32 +483,14 @@ def _own_list_callees(graph: RecordedGraph, caller: str) -> dict[str, str]:
     }
 
 
-def test_a_project_type_named_like_a_collection_is_not_read_as_one(
+def test_project_collection_name_vs_system_qualified_collection(
     own_list_graph: RecordedGraph,
 ) -> None:
     callees = _own_list_callees(own_list_graph, "User.Run")
     assert callees.get("src.Mine.Mine.ISink.Emit(string)") != "exact", callees
-
-
-@pytest.mark.parametrize("caller", ["QualifiedUser.Run", "QualifiedUser.RunGlobal"])
-def test_a_system_qualified_collection_is_read_beside_a_same_named_type(
-    own_list_graph: RecordedGraph, caller: str
-) -> None:
-    callees = _own_list_callees(own_list_graph, caller)
-    assert callees.get("src.Mine.Mine.ISink.Emit(string)") == "exact", callees
-
-
-# Negative: what must not change.
-
-
-def test_a_parameter_receiver_still_binds(graph: RecordedGraph) -> None:
-    assert _callees(graph, "Direct").get(EMIT) == "exact"
-
-
-@pytest.mark.parametrize("caller", ["VarOverCall", "VarOverDictionary"])
-def test_an_element_type_it_cannot_read_binds_no_other_class(
-    graph: RecordedGraph, caller: str
-) -> None:
-    # A call's result and a dictionary's KeyValuePair are not read: the
-    # binding stays untyped, and the same-named `Other.Emit` is not guessed.
-    assert "src.Sinks.Acme.Other.Emit(string)" not in _callees(graph, caller)
+    for caller in ("QualifiedUser.Run", "QualifiedUser.RunGlobal"):
+        callees = _own_list_callees(own_list_graph, caller)
+        assert callees.get("src.Mine.Mine.ISink.Emit(string)") == "exact", (
+            caller,
+            callees,
+        )

@@ -424,11 +424,14 @@ class GoInterfaceMixin:
             self.repo_path, analysed_roots, checked_files, compared
         )
         types = self._go_implementer_types(owners)
-        linked = self._link_implicit_implementations(pair_builds, compiler, types)
+        covered = list(go_ifaces.covering(full.sets, types))
+        linked = self._link_implicit_implementations(
+            pair_builds, compiler, types, covered
+        )
         self._link_go_overrides(owners.method_sets, checked_files, pair_builds)
         self._link_go_embedded_methods(embeds, owners, files)
         self._record_go_pair_builds(pair_builds)
-        self._record_go_implementers_unknown(full, pair_builds, types)
+        self._record_go_implementers_unknown(full, pair_builds, covered)
         if linked:
             logger.info(ls.GO_IMPLICIT_IMPLEMENTS_LINKED.format(count=linked))
         return linked
@@ -446,7 +449,7 @@ class GoInterfaceMixin:
         self,
         full: go_ifaces.GoFullMethodSets,
         pair_builds: _GoPairBuilds,
-        types: dict[str, go_ifaces.GoMethodSet],
+        covered: list[tuple[str, str, go_ifaces.GoBuildSet]],
     ) -> None:
         """Mark each Go interface whose implementers cgr cannot tell, and
         why, on its node (#3360): one of unknown method set, or one some type
@@ -463,7 +466,7 @@ class GoInterfaceMixin:
             for interface_qn, sets in full.sets.items()
             if sets is None
         }
-        for type_qn, interface_qn, found in go_ifaces.covering(full.sets, types):
+        for type_qn, interface_qn, found in covered:
             if interface_qn not in unknown and pair_builds.undecided(type_qn, found):
                 unknown[interface_qn] = cs.GoImplementersUnknown.CONSTRAINT
         for interface_qn in sorted(full.sets):
@@ -480,6 +483,7 @@ class GoInterfaceMixin:
         pair_builds: _GoPairBuilds,
         compiler: _GoCompilerView,
         types: dict[str, go_ifaces.GoMethodSet],
+        covered: list[tuple[str, str, go_ifaces.GoBuildSet]],
     ) -> int:
         owners, interfaces = pair_builds.owners, pair_builds.interfaces
         # An interface whose method set differs between builds (it embeds
@@ -513,7 +517,7 @@ class GoInterfaceMixin:
         pairs = [
             (type_qn, interface_qn)
             for type_qn, interface_qn in go_ifaces.implicit_implementations(
-                interfaces, types, pair_builds.in_some_build
+                interfaces, types, pair_builds.in_some_build, covered=covered
             )
             if (interface_qn, type_qn) not in self.go_proven_pairs
             and not compiler_owned(type_qn, interface_qn)

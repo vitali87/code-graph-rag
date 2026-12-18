@@ -1,0 +1,2325 @@
+//! The Python face of `engine`: the `Engine`, `IgnoreRules`,
+//! `ChangeBaseline` and `ModuleNaming` classes that
+//! `codebase_rag/engine_frame.py` wraps. They are internal to cgr, not part
+//! of its public surface.
+//!
+//! A row the frame builds for the ingestor crosses as the tuple
+//! `(label, [(key, value), ...], start, rel_type, end)`: the node's label
+//! and its properties in order, then the edge from what contains it, each
+//! end a `(label, key, value)` node identifier.
+//!
+//! The Go engine's methods (`go_*`, `engine::go`), which nothing a user
+//! runs calls yet: only a run under the preview asks for Go's index. A Go
+//! build constraint crosses as `builds.Expr`'s fields in order, `(op, name,
+//! parts, size, depth)`, each of `parts` the same. The type checker's facts
+//! (`go_type_facts`) cross as `GoSemanticFacts`' fields in order, each a
+//! list: call sites as `(file, line, col, name, target_file, target_line,
+//! target_col)`, external sites as `(file, line, col, name)`, pairs as
+//! `(file, line, col, interface_file, interface_line, interface_col)`, the
+//! degraded and analysed anchors, the checked files and the compared types
+//! as `(file, line, col)`; each event as `(template, level, {field: value})`.
+//! `go_index` hands the index back with a `GoIndex`, which holds it until
+//! stage 6 hands it to `go_link`, the type checker's join and the interface
+//! link. Read with the tree walks' rules, the `GoIndex` also hands each Go
+//! file's node properties back (`go_definition_props`), its node and
+//! relationship rows (`go_definition_rows`), and what its pass 2 and its
+//! receiver methods queue for after stage 6 (`go_definition_facts`).
+//! `go_read` reads a run's Go files ahead of pass 2 into a `GoRead`, which
+//! hands each file's definitions to pass 2 (`go_definitions`) and its reads
+//! to `go_index`'s fold; the `GoIndex` then hands back what pass 2 records
+//! of Go's definitions besides the registry (`go_records`).
+
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
+
+use super::discover;
+use super::go::builds::Expr;
+use super::go::facts::{self as go_facts, Groups, Pending, PendingFacts, PendingType, Span};
+use super::go::flow_scan::FlowScan;
+use super::go::gotypes::events::{Event, Field};
+use super::go::gotypes::payload::{self as gotypes_payload, Facts, InRepoModules};
+use super::go::gotypes::{self, Limits, Request};
+use super::go::imports::ModulePath;
+use super::go::link::{self, Property};
+use super::go::props::{self as go_props, NodeRow, Value};
+use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
+use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
+use super::ignore::{self, PatternError};
+use super::merge::{self, FileSummary, Held, NamingInputs};
+use super::rows::{self, ContainedRow, NodeId};
+use super::state::{self, json, Entries};
+use super::structure;
+use crate::trees::python::rules_from;
+use crate::trees::{describe, Described};
+
+#[pyclass(frozen, name = "Engine", module = "cgr_graph_rs")]
+pub struct PyEngine {
+    engine: super::Engine,
+}
+
+#[pymethods]
+impl PyEngine {
+    /// An engine on `threads` worker threads; 0, the default, means one per
+    /// available core.
+    #[new]
+    #[pyo3(signature = (threads = 0))]
+    fn new(threads: usize) -> PyResult<Self> {
+        super::Engine::new(threads)
+            .map(|engine| PyEngine { engine })
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// How many worker threads the engine runs.
+    #[getter]
+    fn threads(&self) -> usize {
+        self.engine.threads()
+    }
+
+    /// The languages this build indexes, whole families only
+    /// (`index_engine.rust_engine_languages()`, docs/reports/PHASE3_GO.md,
+    /// section 6): Go.
+    #[staticmethod]
+    fn languages() -> Vec<&'static str> {
+        vec![GO_LANGUAGE]
+    }
+
+    /// Each file's md5 as lowercase hex, in the order given, or `None` for a
+    /// file that cannot be read. The interpreter lock is released while the
+    /// files are read.
+    fn md5_files(&self, py: Python<'_>, paths: Vec<PathBuf>) -> Vec<Option<String>> {
+        py.detach(|| self.engine.md5_files(&paths))
+    }
+
+    /// `cs.CGR_STATE_FILENAMES` as the walk holds it.
+    #[classattr]
+    #[pyo3(name = "STATE_FILENAMES")]
+    fn state_filenames() -> Vec<&'static str> {
+        discover::STATE_FILENAMES.to_vec()
+    }
+
+    /// `cs.ROOT_DIR_KEY` as the walk holds it.
+    #[classattr]
+    #[pyo3(name = "ROOT_DIR_KEY")]
+    fn root_dir_key() -> &'static str {
+        discover::ROOT_DIR_KEY
+    }
+
+    /// `cs.TRACKED_SOURCE_DIR_NAMES` as the rescue holds it.
+    #[classattr]
+    #[pyo3(name = "TRACKED_SOURCE_DIR_NAMES")]
+    fn tracked_source_dir_names() -> Vec<&'static str> {
+        ignore::TRACKED_SOURCE_DIR_NAMES.to_vec()
+    }
+
+    /// The characters `cs.TRACKED_PATH_PATTERN_CHARS` finds, as one str.
+    #[classattr]
+    #[pyo3(name = "TRACKED_PATH_PATTERN_CHARS")]
+    fn tracked_path_pattern_chars() -> String {
+        ignore::TRACKED_PATH_PATTERN_CHARS.iter().collect()
+    }
+
+    /// `cs.GIT_LS_FILES_TIMEOUT_S` as the rescue holds it.
+    #[classattr]
+    #[pyo3(name = "GIT_LS_FILES_TIMEOUT_S")]
+    fn git_ls_files_timeout_s() -> u64 {
+        ignore::GIT_LS_FILES_TIMEOUT.as_secs()
+    }
+
+    /// The repository's file plan: what `walk_eligible_files(root, exclude,
+    /// unignore)` yields and reports, and each file's md5, as the tuple
+    /// `(files, dirs, symlinks, special, undecodable, hashes)`. `files`
+    /// holds `(dirpath, filename, rel_path)` in walk order, `dirs` what
+    /// `on_dir` receives, in order, and each report list the path from the
+    /// root of every entry reported, a name that is not UTF-8 spelled as
+    /// Python spells it. Raises `ValueError` where Python's walk raises on
+    /// a pattern pathspec refuses. The interpreter lock is released for the
+    /// walk and the hashing.
+    #[pyo3(signature = (root, exclude = None, unignore = None))]
+    fn file_plan<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let plan = py
+            .detach(|| self.engine.file_plan(root.as_os_str(), &rules))
+            .map_err(value_error)?;
+        // One str per folder, shared by its files' tuples.
+        let dirpaths: Vec<Bound<'py, PyString>> = plan
+            .dirs
+            .iter()
+            .map(|dir| {
+                let Ok(dirpath) = dir.dirpath.as_os_str().into_pyobject(py);
+                dirpath
+            })
+            .collect();
+        let files = PyList::new(
+            py,
+            plan.files.iter().map(|file| {
+                (
+                    dirpaths[file.dir].clone(),
+                    file.name.as_str(),
+                    file.rel_path.as_str(),
+                )
+            }),
+        )?;
+        let dirs = PyList::new(
+            py,
+            plan.dirs
+                .iter()
+                .zip(&dirpaths)
+                .map(|(dir, dirpath)| (dir.key.as_str(), dirpath.clone())),
+        )?;
+        let reported = |paths: &[OsString]| PyList::new(py, paths.iter().map(OsString::as_os_str));
+        PyTuple::new(
+            py,
+            [
+                files.into_any(),
+                dirs.into_any(),
+                reported(&plan.links)?.into_any(),
+                reported(&plan.special)?.into_any(),
+                reported(&plan.undecodable)?.into_any(),
+                PyList::new(py, plan.hashes)?.into_any(),
+            ],
+        )
+    }
+
+    /// `cs.HASH_CACHE_FILENAME`, `cs.DIR_MTIMES_FILENAME`,
+    /// `cs.HASH_CACHE_UNREADABLE`, `cs.CGR_STATE_DIRNAME`,
+    /// `cs.CGR_STATE_LOCK_FILENAMES`, `cs.EDIT_HISTORY_FILENAME`,
+    /// `cs.PROJECT_NAME_DIGEST_MARKER` and `cs.PROJECT_NAME_DIGEST_LEN` as
+    /// the state files hold them, and the digit limit the reader takes as
+    /// `sys.get_int_max_str_digits()`.
+    #[classattr]
+    #[pyo3(name = "HASH_CACHE_FILENAME")]
+    fn hash_cache_filename() -> &'static str {
+        state::HASH_CACHE_FILENAME
+    }
+
+    #[classattr]
+    #[pyo3(name = "DIR_MTIMES_FILENAME")]
+    fn dir_mtimes_filename() -> &'static str {
+        state::DIR_MTIMES_FILENAME
+    }
+
+    #[classattr]
+    #[pyo3(name = "HASH_CACHE_UNREADABLE")]
+    fn hash_cache_unreadable() -> &'static str {
+        state::UNREADABLE
+    }
+
+    #[classattr]
+    #[pyo3(name = "STATE_DIRNAME")]
+    fn state_dirname() -> &'static str {
+        state::STATE_DIRNAME
+    }
+
+    #[classattr]
+    #[pyo3(name = "STATE_LOCK_FILENAMES")]
+    fn state_lock_filenames() -> Vec<&'static str> {
+        state::LOCK_FILENAMES.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "EDIT_HISTORY_FILENAME")]
+    fn edit_history_filename() -> &'static str {
+        state::EDIT_HISTORY_FILENAME
+    }
+
+    #[classattr]
+    #[pyo3(name = "PROJECT_NAME_DIGEST_MARKER")]
+    fn project_name_digest_marker() -> &'static str {
+        state::DIGEST_MARKER
+    }
+
+    #[classattr]
+    #[pyo3(name = "PROJECT_NAME_DIGEST_LEN")]
+    fn project_name_digest_len() -> usize {
+        state::DIGEST_LEN
+    }
+
+    #[classattr]
+    #[pyo3(name = "INT_MAX_STR_DIGITS")]
+    fn int_max_str_digits() -> usize {
+        json::INT_MAX_STR_DIGITS
+    }
+
+    /// The checkout's state folder, `state_dir(repo)` under `cgr_home`
+    /// (CGR_HOME, its `~` expanded), or None for a path Python cannot name.
+    /// Nothing is created.
+    fn state_dir(&self, py: Python<'_>, cgr_home: PathBuf, repo: PathBuf) -> Option<OsString> {
+        py.detach(|| state::state_dir(&cgr_home, &repo).map(PathBuf::into_os_string))
+    }
+
+    /// `prepare_state_dir(repo)` under `cgr_home`, but for the edit
+    /// history, which stays Python's: `(dir, adopted, failed,
+    /// unavailable)`, the names moved in, each name left in the checkout
+    /// with why, and why the folder could not be created. None for a path
+    /// Python cannot name.
+    #[allow(clippy::type_complexity)]
+    fn prepare_state_dir(
+        &self,
+        py: Python<'_>,
+        cgr_home: PathBuf,
+        repo: PathBuf,
+    ) -> Option<(OsString, Vec<String>, Vec<(String, String)>, Option<String>)> {
+        let prepared = py.detach(|| state::prepare_state_dir(&cgr_home, &repo))?;
+        Some((
+            prepared.dir.into_os_string(),
+            prepared.adopted,
+            prepared
+                .failed
+                .into_iter()
+                .map(|(name, error)| (name, error.to_string()))
+                .collect(),
+            prepared.unavailable.map(|error| error.to_string()),
+        ))
+    }
+
+    /// The hash cache at `path` as `_load_hash_cache` reads it: `(entries,
+    /// error)`, each `(name, hash)` in the file's order, and why a file
+    /// that is there could not be used.
+    fn read_hash_cache(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+    ) -> (Vec<(String, String)>, Option<String>) {
+        let read = py.detach(|| state::read_hash_cache(&path));
+        (read.entries.into_items(), read.error)
+    }
+
+    /// The folder times at `path` as `_load_dir_mtimes` reads them.
+    fn read_dir_mtimes(&self, py: Python<'_>, path: PathBuf) -> Vec<(String, f64)> {
+        py.detach(|| state::read_dir_mtimes(&path)).into_items()
+    }
+
+    /// `json.dumps(dict(entries), indent=2)`, as the frame writes the cache.
+    fn hash_cache_text(&self, entries: Vec<(String, String)>) -> String {
+        state::hash_cache_text(&entries.into_iter().collect())
+    }
+
+    /// `json.dumps(dict(entries))`, as the frame writes the folder times.
+    fn dir_mtimes_text(&self, entries: Vec<(String, f64)>) -> String {
+        state::dir_mtimes_text(&entries.into_iter().collect())
+    }
+
+    /// `_publish_hash_cache(path, dict(entries), stamp)`: written to a
+    /// temporary file, stamped, forced to disk and renamed. Raises OSError,
+    /// the previous cache left as it was.
+    fn publish_hash_cache(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        entries: Vec<(String, String)>,
+        stamp: f64,
+    ) -> PyResult<()> {
+        let entries: Entries<String> = entries.into_iter().collect();
+        Ok(py.detach(|| state::publish_hash_cache(&path, &entries, stamp))?)
+    }
+
+    /// `_save_dir_mtimes(path, dict(entries))`. Raises OSError.
+    fn save_dir_mtimes(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        entries: Vec<(String, f64)>,
+    ) -> PyResult<()> {
+        let entries: Entries<f64> = entries.into_iter().collect();
+        Ok(py.detach(|| state::save_dir_mtimes(&path, &entries))?)
+    }
+
+    /// `_is_already_in_sync`'s file half for the repository whose hash
+    /// cache and folder times are at these paths, under these sets;
+    /// `discard_cache` for a run that ignores the cache. Raises
+    /// `ValueError` where Python raises on a pattern pathspec refuses. The
+    /// interpreter lock is released meanwhile.
+    #[pyo3(signature = (repo, cache_path, dir_mtimes_path, discard_cache, exclude = None, unignore = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn in_sync<'py>(
+        &self,
+        py: Python<'py>,
+        repo: PathBuf,
+        cache_path: PathBuf,
+        dir_mtimes_path: PathBuf,
+        discard_cache: bool,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<bool> {
+        let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let inputs = state::SyncInputs {
+            repo: repo.as_os_str(),
+            cache_path: &cache_path,
+            dir_mtimes_path: &dir_mtimes_path,
+            discard_cache,
+        };
+        py.detach(|| self.engine.in_sync(&inputs, &rules))
+            .map_err(value_error)
+    }
+
+    /// A run's baseline, read as `_hash_baseline` reads it, before the run
+    /// writes its placeholder cache: the hash cache at `cache_path` unless
+    /// the run is forced (`force`), ignores it (`cache_dead`) or the cache
+    /// is another project's (`project_mismatch`), less `stale_keys`, every
+    /// file forced when `parser_changed`.
+    #[allow(clippy::too_many_arguments)]
+    fn change_baseline(
+        &self,
+        py: Python<'_>,
+        cache_path: PathBuf,
+        force: bool,
+        single: bool,
+        cache_dead: bool,
+        project_mismatch: bool,
+        parser_changed: bool,
+        stale_keys: &Bound<'_, PyAny>,
+    ) -> PyResult<PyChangeBaseline> {
+        let stale: BTreeSet<String> = strings(Some(stale_keys))?.into_iter().collect();
+        let baseline = py.detach(|| {
+            state::baseline(state::BaselineInputs {
+                cache_path: &cache_path,
+                force,
+                single,
+                cache_dead,
+                project_mismatch,
+                parser_changed,
+                stale,
+            })
+        });
+        Ok(PyChangeBaseline { baseline })
+    }
+
+    /// A run's change detection from `baseline`: the repository walked under
+    /// these sets, or for a single-file run its target (`single_key` None
+    /// when the rules leave it out), with the graph's module paths when the
+    /// run asked the graph (None when it could not answer): what
+    /// `engine_frame.FileChanges` holds but the state folder, in its order,
+    /// the cache to publish and the folder times as the text the frame
+    /// would write. Raises
+    /// `ValueError` where Python's walk raises on a pattern. The
+    /// interpreter lock is released for the walk and the hashing.
+    #[pyo3(signature = (baseline, repo, exclude = None, unignore = None, single_path = None, single_key = None, graph_paths = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn changes<'py>(
+        &self,
+        py: Python<'py>,
+        baseline: &PyChangeBaseline,
+        repo: PathBuf,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+        single_path: Option<PathBuf>,
+        single_key: Option<String>,
+        graph_paths: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let graph_paths: Option<HashSet<String>> = match graph_paths {
+            Some(paths) if !paths.is_none() => Some(strings(Some(paths))?.into_iter().collect()),
+            _ => None,
+        };
+        let inputs = state::ChangeInputs {
+            repo: repo.as_os_str(),
+            single: single_path.map(|path| state::SingleTarget {
+                path,
+                key: single_key,
+            }),
+            graph_paths,
+        };
+        let changes = py
+            .detach(|| self.engine.changes(&baseline.baseline, inputs, &rules))
+            .map_err(value_error)?;
+        let baseline = &baseline.baseline;
+        let fields: [Bound<'py, PyAny>; 15] = [
+            baseline.cache_mtime.into_pyobject(py)?.into_any(),
+            baseline.full_build.into_pyobject(py)?.to_owned().into_any(),
+            sorted(py, &baseline.forced)?,
+            PyList::new(py, changes.hashes.iter())?.into_any(),
+            sorted(py, &changes.unreadable)?,
+            sorted(py, &changes.current)?,
+            PyList::new(py, changes.changed)?.into_any(),
+            changes.gone.into_pyobject(py)?.into_any(),
+            PyList::new(py, changes.deleted_first)?.into_any(),
+            sorted(py, &changes.deleted)?,
+            changes
+                .merge_base
+                .map(Entries::into_items)
+                .into_pyobject(py)?
+                .into_any(),
+            changes.stamp.into_pyobject(py)?.into_any(),
+            changes
+                .mtimes
+                .as_ref()
+                .map(|mtimes| mtimes.iter().map(|(k, &v)| (k, v)).collect::<Vec<_>>())
+                .into_pyobject(py)?
+                .into_any(),
+            changes
+                .prepared
+                .as_ref()
+                .map(state::hash_cache_text)
+                .into_pyobject(py)?
+                .into_any(),
+            changes
+                .mtimes
+                .as_ref()
+                .map(state::dir_mtimes_text)
+                .into_pyobject(py)?
+                .into_any(),
+        ];
+        PyTuple::new(py, fields)
+    }
+
+    /// The graph schema's names the frame's rows carry, as it holds them:
+    /// `cs.NodeLabel`'s, the property keys and `cs.RelationshipType`'s.
+    #[classattr]
+    #[pyo3(name = "NODE_LABELS")]
+    fn node_labels() -> Vec<&'static str> {
+        rows::NODE_LABELS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "PROPERTY_KEYS")]
+    fn property_keys() -> Vec<&'static str> {
+        rows::PROPERTY_KEYS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "RELATIONSHIP_TYPES")]
+    fn relationship_types() -> Vec<&'static str> {
+        rows::RELATIONSHIP_TYPES.to_vec()
+    }
+
+    /// The structure pass over the repository at `root`, for the project
+    /// `project_name`, a folder holding a file named as any of `markers` a
+    /// package: `(elements, rows)`, the `structural_elements` map as
+    /// `(path from the root, qualified name or None)` pairs in Python's
+    /// order, and the Package and Folder rows in the order Python writes
+    /// them. `case_table`, `str.lower`'s table of each character it
+    /// changes as `(character, lowered)` pairs, is given where Python's
+    /// paths compare without case, and folders are then compared as their
+    /// lowered names. Raises `ValueError` where Python's walk raises on a
+    /// pattern. The interpreter lock is released for the walk.
+    #[pyo3(signature = (root, project_name, markers, exclude = None, unignore = None, case_table = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn structure<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        markers: &Bound<'py, PyAny>,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+        case_table: Option<Vec<(char, String)>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let markers = strings(Some(markers))?;
+        let paths = structure::PathRules {
+            case: case_table.map(structure::CaseTable::new),
+            ..structure::PathRules::default()
+        };
+        let found = py
+            .detach(|| {
+                self.engine
+                    .structure(root.as_os_str(), &project_name, &markers, &rules, &paths)
+            })
+            .map_err(value_error)?;
+        let rows = found
+            .rows
+            .iter()
+            .map(|row| row_tuple(py, row))
+            .collect::<PyResult<Vec<_>>>()?;
+        (found.elements, rows).into_pyobject(py)
+    }
+
+    /// The File row of each of `paths`, in order, as `process_generic_file`
+    /// writes it for a repository at `root` whose structure map is
+    /// `elements`; None for a path not under `root`, or one whose folder
+    /// `Path.resolve()` raises on. The running Python's rules: whether a
+    /// name ending in a dot has a suffix (`dot_suffix`), whether resolving
+    /// a loop of links raises (`loop_raises`), and `case_table`, as
+    /// `structure` takes it. The interpreter lock is released meanwhile.
+    #[pyo3(signature = (root, project_name, elements, paths, dot_suffix, loop_raises = false, case_table = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn file_rows<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        elements: Vec<(String, Option<String>)>,
+        paths: Vec<PathBuf>,
+        dot_suffix: bool,
+        loop_raises: bool,
+        case_table: Option<Vec<(char, String)>>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let rules = structure::PathRules {
+            case: case_table.map(structure::CaseTable::new),
+            dot_suffix,
+            loop_raises,
+        };
+        let found = py.detach(|| {
+            self.engine
+                .file_rows(&root, &project_name, &elements, &paths, &rules)
+        });
+        let rows = found
+            .iter()
+            .map(|row| row.as_ref().map(|row| row_tuple(py, row)).transpose())
+            .collect::<PyResult<Vec<_>>>()?;
+        PyList::new(py, rows)
+    }
+
+    /// The module-name plan for the files a run parsed into the module map,
+    /// each claim `(walk_index, path from the root, language)`: the modules
+    /// as `(qualified name, path, language)`, by name, as the frame's merge
+    /// folds them in walk order under `naming`. `dot_suffix` is whether the
+    /// running Python gives a name ending in a dot a suffix. Raises
+    /// `ValueError` where Python raises on a pattern pathspec refuses. The
+    /// interpreter lock is released for the folders' listings and the fold.
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude = None, unignore = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn module_plan<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        naming: &PyModuleNaming,
+        claims: Vec<(usize, String, String)>,
+        dot_suffix: bool,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Vec<(String, String, String)>> {
+        let rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let summaries = claims
+            .into_iter()
+            .map(|(walk_index, path, language)| FileSummary::new(walk_index, path, language))
+            .collect();
+        let inputs = NamingInputs {
+            root: &root,
+            project_name: &project_name,
+            rules: &rules,
+            naming: &naming.naming,
+            dot_suffix,
+        };
+        let index = py
+            .detach(|| self.engine.merge(summaries, &inputs))
+            .map_err(value_error)?;
+        Ok(index
+            .modules
+            .into_iter()
+            .map(|(qn, module)| (qn, module.path, module.language))
+            .collect())
+    }
+
+    /// `keys`, folders' paths from `root` as `as_posix()` spells them (`.`
+    /// for the root), in the order the structure pass writes them, compared
+    /// as `case_table` says (see `structure`). The order alone, for a test
+    /// to hold to `sorted()` over each flavour of path on any system.
+    #[staticmethod]
+    #[pyo3(signature = (root, keys, case_table = None))]
+    fn folder_order(
+        root: PathBuf,
+        keys: Vec<String>,
+        case_table: Option<Vec<(char, String)>>,
+    ) -> Vec<String> {
+        let case = case_table.map(structure::CaseTable::new);
+        super::Engine::folder_order(&root, &keys, case.as_ref())
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The Go grammar's node kinds, tokens and field names the Go engine
+    /// reads (`engine::go::syntax`), each checked against the grammar.
+    #[classattr]
+    #[pyo3(name = "GO_NODE_KINDS")]
+    fn go_node_kinds() -> Vec<&'static str> {
+        syntax::NODE_KINDS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "GO_TOKENS")]
+    fn go_tokens() -> Vec<&'static str> {
+        syntax::TOKENS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "GO_FIELDS")]
+    fn go_fields() -> Vec<&'static str> {
+        syntax::FIELDS.to_vec()
+    }
+
+    /// The graph's names the interface link's rows carry, each as `(name in
+    /// codebase_rag/constants, value)` (`engine::go::link::NAMES`).
+    #[classattr]
+    #[pyo3(name = "GO_LINK_NAMES")]
+    fn go_link_names() -> Vec<(&'static str, &'static str)> {
+        link::NAMES.to_vec()
+    }
+
+    /// The graph's names and constants the call pass's rows carry, each as
+    /// `(name in codebase_rag/constants, value)` (`engine::go::calls::NAMES`).
+    #[classattr]
+    #[pyo3(name = "GO_CALL_NAMES")]
+    fn go_call_names() -> Vec<(&'static str, &'static str)> {
+        calls::NAMES.to_vec()
+    }
+
+    /// The graph's names the definitions' node rows carry, each as `(name
+    /// in codebase_rag/constants, value)` (`engine::go::props::NAMES`), and
+    /// the keywords that are never a modifier (`cs.EXCLUDED_KEYWORDS`).
+    #[classattr]
+    #[pyo3(name = "GO_DEFINITION_NAMES")]
+    fn go_definition_names() -> (Vec<(&'static str, &'static str)>, Vec<&'static str>) {
+        (
+            go_props::NAMES.to_vec(),
+            go_props::EXCLUDED_KEYWORDS.to_vec(),
+        )
+    }
+
+    /// The graph's names the definitions' relationship rows carry, each as
+    /// `(name in codebase_rag/constants, value)` (`engine::go::rows::NAMES`).
+    #[classattr]
+    #[pyo3(name = "GO_DEFINITION_ROW_NAMES")]
+    fn go_definition_row_names() -> Vec<(&'static str, &'static str)> {
+        go_rows::NAMES.to_vec()
+    }
+
+    /// The graph's names the parameters' and fields' rows and the pending
+    /// facts carry, each as `(name in codebase_rag/constants, value)`
+    /// (`engine::go::facts::NAMES`), and the node kinds of other languages'
+    /// annotations that no Go tree holds (`OTHER_LANGUAGES_KINDS`).
+    #[classattr]
+    #[pyo3(name = "GO_DEFINITION_FACT_NAMES")]
+    fn go_definition_fact_names() -> (Vec<(&'static str, &'static str)>, Vec<&'static str>) {
+        (
+            go_facts::NAMES.to_vec(),
+            go_facts::OTHER_LANGUAGES_KINDS.to_vec(),
+        )
+    }
+
+    /// The limits the call pass shares with Python's, each as `(name in
+    /// codebase_rag/constants, value)` (`engine::go::calls::LIMITS`).
+    #[classattr]
+    #[pyo3(name = "GO_CALL_LIMITS")]
+    fn go_call_limits() -> Vec<(&'static str, usize)> {
+        calls::LIMITS.to_vec()
+    }
+
+    /// Go's predeclared types, its predeclared aliases with the types they
+    /// stand for, and its predeclared interfaces with their methods'
+    /// `(name, params, results)`, as the link holds them
+    /// (`engine::go::interfaces`).
+    #[classattr]
+    #[pyo3(name = "GO_PREDECLARED")]
+    #[allow(clippy::type_complexity)]
+    fn go_predeclared() -> (
+        Vec<&'static str>,
+        Vec<(&'static str, &'static str)>,
+        Vec<(&'static str, Vec<interfaces::BuiltinMethod>)>,
+    ) {
+        (
+            interfaces::PREDECLARED_TYPES.to_vec(),
+            interfaces::PREDECLARED_ALIASES.to_vec(),
+            interfaces::BUILTIN_INTERFACES
+                .iter()
+                .map(|(name, methods)| (*name, methods.to_vec()))
+                .collect(),
+        )
+    }
+
+    /// Each Go file of `paths` read and parsed on the pool, one parser per
+    /// worker, with the Go grammar compiled in: its tree as
+    /// `Grammar.describe` reports one, or None for a file that cannot be
+    /// read. The interpreter lock is released meanwhile.
+    fn go_parse(&self, py: Python<'_>, paths: Vec<PathBuf>) -> Vec<Option<Vec<Described>>> {
+        py.detach(|| {
+            self.engine.go_parse_map(&paths, |file| {
+                file.map(|file| describe(file.tree.root_node()))
+            })
+        })
+    }
+
+    /// `GoBuilds(root).constraint(rel_path)` for each of `rel_paths`, in
+    /// order (see the module's doc for its form). The interpreter lock is
+    /// released while the files are read.
+    fn go_build_constraints<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        rel_paths: Vec<String>,
+    ) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+        let found = py.detach(|| self.engine.go_build_constraints(&root, &rel_paths));
+        found
+            .iter()
+            .map(|constraint| constraint_tuple(py, constraint))
+            .collect()
+    }
+
+    /// For each group of paths from `root`, whether one build compiles every
+    /// file in it: True where `GoBuilds(root).together(group)`, False where
+    /// `apart(group)`, None where neither, in order. What
+    /// `editing/rename.py` asks of two declarations of one name. The
+    /// interpreter lock is released meanwhile.
+    fn go_build_decisions(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        groups: Vec<Vec<String>>,
+    ) -> Vec<Option<bool>> {
+        py.detach(|| self.engine.go_build_decisions(&root, &groups))
+    }
+
+    /// The Go files of `paths` (from `root`, in walk order) read and
+    /// extracted on the pool, for `go_index` to fold at stage 6 (`read`):
+    /// with `rules`, as `go_index` takes them, each file of `rows_paths`
+    /// (every one when it is None) read for its rows too, and with
+    /// `members`, `(parameters, fields)`, for its callables' parameters and
+    /// its structs' fields. What each file registers
+    /// is known from the read meanwhile (`GoRead.go_definitions`). The
+    /// interpreter lock is released meanwhile.
+    #[pyo3(signature = (root, paths, rules = None, rows_paths = None, members = (false, false)))]
+    fn go_read(
+        &self,
+        py: Python<'_>,
+        root: PathBuf,
+        paths: Vec<String>,
+        rules: Option<&Bound<'_, PyDict>>,
+        rows_paths: Option<Vec<String>>,
+        members: (bool, bool),
+    ) -> PyResult<PyGoRead> {
+        let tree_rules = rules.map(rules_from).transpose()?;
+        let (parameters, fields) = members;
+        let groups = Groups { parameters, fields };
+        let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());
+        let read = py.detach(|| {
+            self.engine
+                .go_read(&root, &paths, tree_rules.as_ref(), only.as_ref(), groups)
+        });
+        Ok(PyGoRead { read })
+    }
+
+    /// The project's index with Go's part filled, for the files a run
+    /// parses (`claims`, each `(walk_index, path from the root, language)`,
+    /// as `module_plan` takes them), Go's imports mapped through
+    /// `module_paths` (`(module path, dotted folder, folder)`, as the module
+    /// discovery found them). Go's part crosses as `GoIndexParts`' fields
+    /// (`codebase_rag/go_engine.py`): the Go modules, the registrations in
+    /// order, each class's parents, each Go module's imports, the package
+    /// clauses, the method signatures, the first results, each Go file's
+    /// build constraint and each interface's declaration `(qn, embeds,
+    /// package, file)`, and the Go files it could not read; then the
+    /// `GoIndex` that holds the index for `go_link`. `held` are the names other languages' definitions hold,
+    /// each `(qualified name, natural name, line, column, file)` as
+    /// `merge::Held` reads them. With `rules`, the tree walks' rules as
+    /// `native_trees.rules()` gives them, each Go file is also read for the
+    /// properties pass 2 writes on its nodes, which the `GoIndex` hands back
+    /// (`go_definition_props`, `go_definition_rows`); with `rows_paths` too,
+    /// only the Go files of those paths from the root are. Those files are
+    /// read for what pass 2 queues for after stage 6 as well
+    /// (`go_definition_facts`), and with `members`, `(parameters, fields)`
+    /// as the capture groups are on, for the rows of each callable's
+    /// parameters and each struct's fields. Raises `ValueError` where Python
+    /// raises on a pattern pathspec refuses. With `read`, a `GoRead`
+    /// `go_read` made, its files are folded, read once, and the read is left
+    /// as it was: it must be of `root`, read with the same rules where they
+    /// are given, for the same `rows_paths` and `members`, or `ValueError`
+    /// is raised.
+    /// The interpreter lock is released meanwhile.
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, module_paths, exclude = None, unignore = None, held = None, rules = None, rows_paths = None, members = (false, false), read = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn go_index<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        project_name: String,
+        naming: &PyModuleNaming,
+        claims: Vec<(usize, String, String)>,
+        dot_suffix: bool,
+        module_paths: Vec<(String, String, PathBuf)>,
+        exclude: Option<&Bound<'py, PyAny>>,
+        unignore: Option<&Bound<'py, PyAny>>,
+        held: Option<HeldNames>,
+        rules: Option<&Bound<'py, PyDict>>,
+        rows_paths: Option<Vec<String>>,
+        members: (bool, bool),
+        read: Option<&PyGoRead>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let tree_rules = rules.map(rules_from).transpose()?;
+        let (parameters, fields) = members;
+        let groups = Groups { parameters, fields };
+        let only: Option<BTreeSet<String>> = rows_paths.map(|paths| paths.into_iter().collect());
+        let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
+        let inputs = NamingInputs {
+            root: &root,
+            project_name: &project_name,
+            rules: &ignore_rules,
+            naming: &naming.naming,
+            dot_suffix,
+        };
+        let module_paths: Vec<ModulePath> = module_paths
+            .into_iter()
+            .map(|(module_path, dotted, anchor)| ModulePath {
+                module_path,
+                dotted,
+                anchor,
+            })
+            .collect();
+        let held: Vec<Held> = held
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(qualified_name, natural, line, column, origin)| Held {
+                qualified_name,
+                natural,
+                line,
+                column,
+                origin,
+            })
+            .collect();
+        // Borrowed, not taken: a fold that stops before the run holds its
+        // index folds the same read again. One that does not cover this fold
+        // is refused.
+        let unread = GoRead::default();
+        let read = match read {
+            Some(held)
+                if !held
+                    .read
+                    .covers(&root, tree_rules.as_ref(), only.as_ref(), groups) =>
+            {
+                return Err(PyValueError::new_err(GO_READ_NOT_COVERED));
+            }
+            Some(held) => &held.read,
+            None => &unread,
+        };
+        let index = py
+            .detach(|| {
+                self.engine.go_index_read(
+                    read,
+                    claims,
+                    &inputs,
+                    &module_paths,
+                    held,
+                    (tree_rules.as_ref(), only.as_ref(), groups),
+                )
+            })
+            .map_err(value_error)?;
+        let parts = go_index_tuple(py, &index)?;
+        let handle = Bound::new(
+            py,
+            PyGoIndex {
+                index,
+                root,
+                project_name,
+                linked: std::sync::Mutex::new(None),
+            },
+        )?;
+        let mut items: Vec<Bound<'py, PyAny>> = parts.iter().collect();
+        items.push(handle.into_any());
+        PyTuple::new(py, items)
+    }
+
+    /// Stages 5 and 6 for Go over `index`, the one `go_index` handed back:
+    /// the type checker's proven pairs joined by position and the interface
+    /// link (`engine::go::link`). `imports` are each Go module's import map
+    /// as the run holds it at stage 6, `others` every definition directly
+    /// under a Go module's name in the run's registry then, each `(qualified
+    /// name, label)` (`link::Others` keeps other languages'), `implements`
+    /// each proven pair as two `(file, line, column)` positions (the
+    /// implementer's, the interface's), `analysed` the module roots the type
+    /// checker analysed, `checked` the files it type-checked and `compared`
+    /// the declarations it compared. Crosses as `GoLinkParts`' fields (`go_engine.py`): the
+    /// relationship rows `(start label, start qn, rel_type, end label, end
+    /// qn, properties or None)` and the node rows `(label, properties)`, in
+    /// the order Python writes them, then the proven and guessed pairs, each
+    /// interface's bases, the builds of each pair, the predeclared names each
+    /// package declares, the build variants' methods and the interfaces
+    /// declared per build. The interpreter lock is released meanwhile.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn go_link<'py>(
+        &self,
+        py: Python<'py>,
+        index: &PyGoIndex,
+        imports: Vec<(String, Vec<(String, String)>)>,
+        others: Vec<(String, String)>,
+        implements: Vec<((String, usize, usize), (String, usize, usize))>,
+        analysed: Vec<String>,
+        checked: Vec<String>,
+        compared: Vec<(String, usize, usize)>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let imports: HashMap<String, HashMap<String, String>> = imports
+            .into_iter()
+            .map(|(module_qn, mapping)| (module_qn, mapping.into_iter().collect()))
+            .collect();
+        let facts = link::Facts {
+            implements,
+            analysed_roots: analysed.into_iter().collect(),
+            checked_files: checked.into_iter().collect(),
+            compared,
+        };
+        let (found, others) = py.detach(|| {
+            let others = link::Others::new(&index.index, others);
+            let found = link::link(
+                &index.index,
+                &index.root,
+                &index.project_name,
+                &imports,
+                &others,
+                &facts,
+            );
+            (found, others)
+        });
+        let tuple = go_link_tuple(py, &found)?;
+        if let Ok(mut held) = index.linked.lock() {
+            *held = Some(std::sync::Arc::new(Linked {
+                link: found,
+                imports,
+                others,
+            }));
+        }
+        Ok(tuple)
+    }
+
+    /// Stage 7 for Go over `index`, after `go_link` ran on it: each Go file
+    /// of `paths` (from the root, in walk order) parsed again and its calls
+    /// walked against the index and the link (`engine::go::calls`).
+    /// `calls` are the type checker's exact sites as `(file, line, col,
+    /// name, target_file, target_line, target_col)`, `externals` its
+    /// external sites as `(file, line, col, name)`, `checked` the files it
+    /// type-checked. Crosses as one `(path, module_qn, rows, unresolved,
+    /// callers, digest)` per file read, `digest` the md5 of the bytes the
+    /// walk read, then the rows the callable flow's finalize
+    /// writes, each row `(start label, start qn, rel_type, end label, end
+    /// qn, [(key, value), ...])` in the order Python emits them, then the
+    /// paths that could not be read again, then those read again as other
+    /// bytes than the index was read from, whose calls and callable flow
+    /// are left out (`calls::Calls::apart`). With `io`, `callers` lists each
+    /// caller as the I/O group's walks read it (`engine::go::calls::io`), as
+    /// `(kind, start byte, end byte, qn, label, class context, [(name,
+    /// type), ...], ([slot, ...], variadic), [((line, col, name), (label,
+    /// qn) or None, verdict), ...])`; without it, nothing.
+    /// The interpreter lock is released meanwhile. Raises `RuntimeError`
+    /// before `go_link` has run on the index.
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    #[pyo3(signature = (index, paths, calls, externals, checked, io = false))]
+    fn go_calls<'py>(
+        &self,
+        py: Python<'py>,
+        index: &PyGoIndex,
+        paths: Vec<String>,
+        calls: Vec<(String, usize, usize, String, String, usize, usize)>,
+        externals: Vec<(String, usize, usize, String)>,
+        checked: Vec<String>,
+        io: bool,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let linked = index
+            .linked
+            .lock()
+            .ok()
+            .and_then(|held| held.clone())
+            .ok_or_else(|| PyRuntimeError::new_err(GO_CALLS_BEFORE_LINK))?;
+        let facts = calls::view::SiteFacts {
+            calls: calls
+                .into_iter()
+                .map(
+                    |(file, line, col, name, target_file, target_line, target_col)| {
+                        (
+                            (file, line, col, name),
+                            (target_file, target_line, target_col),
+                        )
+                    },
+                )
+                .collect(),
+            externals: externals.into_iter().collect(),
+        };
+        let checked: BTreeSet<String> = checked.into_iter().collect();
+        let found = py.detach(|| {
+            let inputs = calls::CallInputs {
+                index: &index.index,
+                link: &linked.link,
+                root: &index.root,
+                project: &index.project_name,
+                imports: &linked.imports,
+                others: &linked.others,
+                facts: &facts,
+                checked_files: &checked,
+                io,
+            };
+            self.engine.go_calls(&inputs, &paths)
+        });
+        let rows_tuple = |rows: &[calls::Row]| -> PyResult<Vec<_>> {
+            rows.iter()
+                .map(|row| {
+                    let written = row
+                        .properties
+                        .iter()
+                        .map(|(key, value)| Ok((*key, call_property(py, value)?)))
+                        .collect::<PyResult<Vec<_>>>()?;
+                    Ok((
+                        row.start.0,
+                        row.start.1.clone(),
+                        row.rel_type,
+                        row.end.0,
+                        row.end.1.clone(),
+                        written,
+                    ))
+                })
+                .collect()
+        };
+        let files = PyList::empty(py);
+        for file in &found.files {
+            let unresolved: Vec<&String> = file.unresolved.iter().collect();
+            let callers = file
+                .callers
+                .iter()
+                .map(|caller| io_caller_tuple(py, caller))
+                .collect::<PyResult<Vec<_>>>()?;
+            files.append((
+                file.path.as_str(),
+                file.module_qn.as_str(),
+                rows_tuple(&file.rows)?,
+                unresolved,
+                callers,
+                file.digest.as_deref(),
+            ))?;
+        }
+        (
+            files,
+            rows_tuple(&found.flow_rows)?,
+            found.unreadable,
+            found.apart,
+        )
+            .into_pyobject(py)
+    }
+
+    /// Go's same-folder rule (`engine::go::changes`): the walked files a
+    /// sync re-parses as dependents beside its Go files, sorted. A Go file
+    /// of `changed`, the keys whose source changed, the new ones and the
+    /// deleted ones, brings every walked Go file of its folder; a Go file of
+    /// `reparsed`, the keys the sync re-parses, brings the owner of each of
+    /// its `(member, owner)` pairs in `owners`, the files declaring the types
+    /// its methods hang off, which Python reads from the graph. `walked` are
+    /// the run's files, each by its path from the root.
+    #[staticmethod]
+    fn go_package_siblings(
+        changed: Vec<String>,
+        reparsed: Vec<String>,
+        owners: Vec<(String, String)>,
+        walked: Vec<String>,
+    ) -> Vec<String> {
+        changes::package_siblings(&changed, &reparsed, &owners, &walked)
+    }
+
+    /// `read_package_clause(path)` for each Go file of `paths`, in order.
+    /// The interpreter lock is released while the files are read.
+    fn go_package_clauses(&self, py: Python<'_>, paths: Vec<PathBuf>) -> Vec<Option<String>> {
+        py.detach(|| self.engine.go_package_clauses(&paths))
+    }
+
+    /// What the callable-flow closure reads of each Go file of `sources`
+    /// (`engine::go::flow_scan`), in order; None for a parse that did not
+    /// finish. The interpreter lock is released while the files are read.
+    fn go_flow_scans(&self, py: Python<'_>, sources: Vec<Vec<u8>>) -> Vec<Option<FlowScanTuple>> {
+        py.detach(|| self.engine.go_flow_scans(&sources))
+            .into_iter()
+            .map(|found| found.map(flow_scan_tuple))
+            .collect()
+    }
+
+    /// The type checker driver's bounds (`engine::go::gotypes::Limits`), by
+    /// the names `go_type_facts` takes them under: seconds, entries and
+    /// tries.
+    #[classattr]
+    #[pyo3(name = "GO_TYPES_LIMITS")]
+    fn go_types_limits(py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let limits = Limits::default();
+        let found = PyDict::new(py);
+        found.set_item(LIMIT_PROBE, limits.probe.as_secs_f64())?;
+        found.set_item(LIMIT_BUILD, limits.build.as_secs_f64())?;
+        found.set_item(LIMIT_RUN, limits.run.as_secs_f64())?;
+        found.set_item(LIMIT_QUERY, limits.query.as_secs_f64())?;
+        found.set_item(LIMIT_LISTING, limits.listing)?;
+        found.set_item(LIMIT_FAILURE_TTL, limits.failure_ttl)?;
+        found.set_item(LIMIT_LOCK_TRIES, limits.lock_tries)?;
+        found.set_item(LIMIT_LOCK_POLL, limits.lock_poll.as_secs_f64())?;
+        Ok(found.unbind())
+    }
+
+    /// The `logs.py` templates the driver's events name.
+    #[classattr]
+    #[pyo3(name = "GO_TYPES_EVENTS")]
+    fn go_types_events() -> Vec<&'static str> {
+        gotypes::events::KEYS.to_vec()
+    }
+
+    /// `run_go_frontend(repo, ignored_dirs)` once Python has found `go`:
+    /// the helper in `helper` built under `cgr_home` (or reused), run on
+    /// each module anchor of `module_paths` (`discover_go_module_paths`'s
+    /// `(module, dotted, folder)`), and its answers read, as `(facts,
+    /// events)` (see the module's doc). `limits` overrides any of
+    /// `GO_TYPES_LIMITS`. The interpreter lock is released meanwhile.
+    #[pyo3(signature = (repo, module_paths, go, helper, cgr_home, ignored_dirs, limits = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn go_type_facts<'py>(
+        &self,
+        py: Python<'py>,
+        repo: PathBuf,
+        module_paths: Vec<(String, String, PathBuf)>,
+        go: PathBuf,
+        helper: PathBuf,
+        cgr_home: PathBuf,
+        ignored_dirs: Vec<String>,
+        limits: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let limits = limits_from(limits)?;
+        let modules: Vec<(String, PathBuf)> = module_paths
+            .into_iter()
+            .map(|(module, _, anchor)| (module, anchor))
+            .collect();
+        let request = Request {
+            repo: &repo,
+            modules: &modules,
+            go: &go,
+            helper: &helper,
+            cgr_home: &cgr_home,
+            ignored_dirs: &ignored_dirs,
+            limits,
+        };
+        let outcome = py.detach(|| gotypes::type_facts(&request));
+        (
+            facts_tuple(py, &outcome.facts)?,
+            events_list(py, &outcome.events.0)?,
+        )
+            .into_pyobject(py)
+    }
+
+    /// What `_run_tool_once` makes of the raw output of a run that exited
+    /// 0, the UTF-8 check and then `_parse_payload(stdout, stderr,
+    /// in_repo_modules)`, each in-repo module mapped to its resolved
+    /// folders: `(facts, events)`, `facts` None where the answer is refused.
+    fn go_types_payload<'py>(
+        &self,
+        py: Python<'py>,
+        stdout: &[u8],
+        stderr: &[u8],
+        in_repo_modules: Vec<(String, Vec<PathBuf>)>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let in_repo: InRepoModules = in_repo_modules
+            .into_iter()
+            .map(|(module, folders)| (module, folders.into_iter().collect()))
+            .collect();
+        let mut events = gotypes::events::Events::default();
+        let facts = gotypes_payload::read_output(stdout, stderr, &in_repo, &mut events);
+        let facts = facts.map(|facts| facts_tuple(py, &facts)).transpose()?;
+        (facts, events_list(py, &events.0)?).into_pyobject(py)
+    }
+
+    /// `load_ignore_patterns(root)` as the frame reads the two ignore files
+    /// and runs the tracked-source rescue: `(exclude, unignore,
+    /// refused_lines, unreadable, tracked_dirs)`, the sets sorted,
+    /// `refused_lines` each `(file name, line number)` Python warns of,
+    /// `unreadable` each file name it warns of, and `tracked_dirs` the
+    /// folders it logs. The interpreter lock is released meanwhile.
+    fn ignore_patterns<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let found = py.detach(|| ignore::load_ignore_patterns(&root));
+        (
+            found.exclude.into_iter().collect::<Vec<_>>(),
+            found.unignore.into_iter().collect::<Vec<_>>(),
+            found.refused_lines,
+            found.unreadable,
+            found.tracked_dirs.into_iter().collect::<Vec<_>>(),
+        )
+            .into_pyobject(py)
+    }
+}
+
+/// The names `GO_TYPES_LIMITS` and `go_type_facts`' `limits` use.
+const LIMIT_PROBE: &str = "probe_timeout";
+const LIMIT_BUILD: &str = "build_timeout";
+const LIMIT_RUN: &str = "run_timeout";
+const LIMIT_QUERY: &str = "query_timeout";
+const LIMIT_LISTING: &str = "listing_limit";
+const LIMIT_FAILURE_TTL: &str = "failure_ttl";
+const LIMIT_LOCK_TRIES: &str = "lock_tries";
+const LIMIT_LOCK_POLL: &str = "lock_poll";
+
+fn seconds(value: &Bound<'_, PyAny>) -> PyResult<std::time::Duration> {
+    let seconds: f64 = value.extract()?;
+    std::time::Duration::try_from_secs_f64(seconds)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// The default bounds with `overrides` applied; `ValueError` for a name
+/// `GO_TYPES_LIMITS` lacks.
+fn limits_from(overrides: Option<&Bound<'_, PyDict>>) -> PyResult<Limits> {
+    let mut limits = Limits::default();
+    let Some(overrides) = overrides else {
+        return Ok(limits);
+    };
+    for (name, value) in overrides.iter() {
+        let name: String = name.extract()?;
+        match name.as_str() {
+            LIMIT_PROBE => limits.probe = seconds(&value)?,
+            LIMIT_BUILD => limits.build = seconds(&value)?,
+            LIMIT_RUN => limits.run = seconds(&value)?,
+            LIMIT_QUERY => limits.query = seconds(&value)?,
+            LIMIT_LISTING => limits.listing = value.extract()?,
+            LIMIT_FAILURE_TTL => limits.failure_ttl = value.extract()?,
+            LIMIT_LOCK_TRIES => limits.lock_tries = value.extract()?,
+            LIMIT_LOCK_POLL => limits.lock_poll = seconds(&value)?,
+            _ => return Err(PyValueError::new_err(format!("no limit named {name}"))),
+        }
+    }
+    Ok(limits)
+}
+
+/// The type checker's facts as they cross to Python (see the module's doc).
+fn facts_tuple<'py>(py: Python<'py>, facts: &Facts) -> PyResult<Bound<'py, PyTuple>> {
+    let calls: Vec<_> = facts
+        .call_sites
+        .iter()
+        .map(|(site, callee)| {
+            (
+                site.file.as_str(),
+                site.line,
+                site.col,
+                site.name.as_str(),
+                callee.file.as_str(),
+                callee.line,
+                callee.col,
+            )
+        })
+        .collect();
+    let externals: Vec<_> = facts
+        .external_sites
+        .iter()
+        .map(|site| (site.file.as_str(), site.line, site.col, site.name.as_str()))
+        .collect();
+    let implements: Vec<_> = facts
+        .implements
+        .iter()
+        .map(|pair| {
+            (
+                pair.implementer.file.as_str(),
+                pair.implementer.line,
+                pair.implementer.col,
+                pair.interface.file.as_str(),
+                pair.interface.line,
+                pair.interface.col,
+            )
+        })
+        .collect();
+    let compared: Vec<_> = facts
+        .compared_types
+        .iter()
+        .map(|at| (at.file.as_str(), at.line, at.col))
+        .collect();
+    let checked: Vec<&str> = facts.checked_files.iter().map(String::as_str).collect();
+    (
+        calls,
+        externals,
+        implements,
+        &facts.degraded_modules,
+        &facts.analysed_modules,
+        checked,
+        compared,
+    )
+        .into_pyobject(py)
+}
+
+/// The driver's events as they cross to Python (see the module's doc).
+fn events_list<'py>(py: Python<'py>, events: &[Event]) -> PyResult<Bound<'py, PyList>> {
+    let rows = events
+        .iter()
+        .map(|event| {
+            let fields = PyDict::new(py);
+            for (name, value) in &event.fields {
+                match value {
+                    Field::Text(text) => fields.set_item(name, text)?,
+                    Field::Int(number) => fields.set_item(name, number)?,
+                    Field::Float(number) => fields.set_item(name, number)?,
+                    Field::Path(path) => fields.set_item(name, path.as_os_str())?,
+                    Field::Optional(text) => fields.set_item(name, text)?,
+                }
+            }
+            (event.key, event.level.name(), fields).into_pyobject(py)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    PyList::new(py, rows)
+}
+
+/// A Go build constraint as it crosses to Python (see the module's doc).
+/// Its nesting is capped (`builds::MAX_EXPR_DEPTH`), which bounds the
+/// recursion.
+fn constraint_tuple<'py>(py: Python<'py>, constraint: &Expr) -> PyResult<Bound<'py, PyTuple>> {
+    let parts = constraint
+        .parts()
+        .iter()
+        .map(|part| constraint_tuple(py, part))
+        .collect::<PyResult<Vec<_>>>()?;
+    (
+        constraint.op().name(),
+        constraint.name(),
+        PyTuple::new(py, parts)?,
+        constraint.size(),
+        constraint.depth(),
+    )
+        .into_pyobject(py)
+}
+
+/// A run's Go files `go_read` read, held for `go_index` to fold at stage 6.
+#[pyclass(frozen, name = "GoRead", module = "cgr_graph_rs")]
+pub struct PyGoRead {
+    read: GoRead,
+}
+
+/// A definition as `GoRead.go_definitions` hands it over.
+type DefinitionTuple = (
+    String,
+    Vec<String>,
+    &'static str,
+    usize,
+    usize,
+    Option<usize>,
+    bool,
+);
+
+#[pymethods]
+impl PyGoRead {
+    /// Each Go file of `paths` (from the root) with its definitions in the
+    /// order pass 2 registers them, each `(name, scope parts, label, line,
+    /// column, container, per file)` as `merge::Definition` holds it (its
+    /// container the place of an earlier definition of the file, or None
+    /// for the module); None for a file the read could not read or parse,
+    /// or does not hold.
+    fn go_definitions(&self, paths: Vec<String>) -> Vec<Option<Vec<DefinitionTuple>>> {
+        paths
+            .iter()
+            .map(|path| {
+                let found = self.read.definitions(path)?;
+                Some(
+                    found
+                        .iter()
+                        .map(|definition| {
+                            (
+                                definition.name.clone(),
+                                definition.scope.clone(),
+                                definition.label.name(),
+                                definition.line,
+                                definition.column,
+                                definition.container,
+                                definition.per_file,
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The md5 of the bytes the read read of each Go file of `paths` (from
+    /// the root), as the hash cache records one; None for a file it could
+    /// not read, or does not hold.
+    fn go_digests(&self, paths: Vec<String>) -> Vec<Option<String>> {
+        paths
+            .iter()
+            .map(|path| self.read.digest(path).map(str::to_owned))
+            .collect()
+    }
+}
+
+/// A Go project index `go_index` read, held for `go_link` at stage 6: the
+/// index, the repository's root and its project.
+#[pyclass(frozen, name = "GoIndex", module = "cgr_graph_rs")]
+pub struct PyGoIndex {
+    index: merge::ProjectIndex,
+    root: PathBuf,
+    project_name: String,
+    /// The link `go_link` ran on the index, with the import maps it was
+    /// given, held for `go_calls` at stage 7.
+    linked: std::sync::Mutex<Option<std::sync::Arc<Linked>>>,
+}
+
+/// What stage 6 hands stage 7: the link, the run's Go import maps and what
+/// other languages hold under the Go modules' names.
+struct Linked {
+    link: link::Link,
+    imports: HashMap<String, HashMap<String, String>>,
+    others: link::Others,
+}
+
+/// What `go_index` says of a read of another root, or one read with other
+/// rules or for other rows or members than the fold asks for.
+const GO_READ_NOT_COVERED: &str =
+    "go_index was handed a read of another root, or one read with other rules or for other rows or members";
+
+/// What `go_calls` says when stage 6 has not run on the index.
+const GO_CALLS_BEFORE_LINK: &str = "go_calls needs the link go_link runs on the index first";
+/// What `go_definition_props`, `go_definition_rows` and
+/// `go_definition_facts` say of an index read without the rules.
+const GO_PROPS_NOT_READ: &str =
+    "go_definition_props, go_definition_rows and go_definition_facts need an index go_index read with the rules";
+
+#[pymethods]
+impl PyGoIndex {
+    /// Each Go file of `paths` (from the root) with its node rows, as
+    /// `(path, [(label, qualified name, [(key, value), ...]), ...])`: its
+    /// Module's, its definitions' in registration order, then its receiver
+    /// methods' as stage 6 placed them, each with the properties pass 2
+    /// writes on that node but the file's path; none for a file the index
+    /// did not read. Raises `RuntimeError` on an index `go_index` read
+    /// without the rules.
+    #[allow(clippy::type_complexity)]
+    fn go_definition_props<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<String>,
+    ) -> PyResult<
+        Vec<(
+            String,
+            Vec<(&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>)>,
+        )>,
+    > {
+        if !self.index.go.props_read {
+            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
+        }
+        paths
+            .into_iter()
+            .map(|path| {
+                let rows = self
+                    .index
+                    .go
+                    .definition_rows
+                    .get(&path)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|row| node_row(py, row))
+                    .collect::<PyResult<Vec<_>>>()?;
+                Ok((path, rows))
+            })
+            .collect()
+    }
+
+    /// The md5 of the bytes each Go file of `paths` (from the root) held
+    /// when the index read it, as lowercase hex, in order; None for a file
+    /// it did not read.
+    fn go_read_digests(&self, paths: Vec<String>) -> Vec<Option<String>> {
+        paths
+            .iter()
+            .map(|path| self.index.go.read_digests.get(path).cloned())
+            .collect()
+    }
+
+    /// Each Go file of `paths` (from the root) with its rows, as `(path,
+    /// nodes, relationships)`: its node rows as `go_definition_props` hands
+    /// them, then its parameters' and fields' (`engine::go::facts`); then
+    /// what contains its Module and each of its definitions, in that order,
+    /// and what declares each member, as `(start, rel_type, end,
+    /// properties)` with each end a `(label, key, value)` node identifier
+    /// and `properties` None or `[(key, value), ...]`, as Python passes
+    /// them (`engine::go::rows`). `elements` is the
+    /// run's structure map, `(folder from the root, package qn or None)`,
+    /// `.` for the root; `others` what other languages hold in the run's
+    /// registry under a Go module's name, `(qualified name, label)`;
+    /// `case_table` as `Engine.structure` takes it. None for a file the
+    /// index did not read. Raises `RuntimeError` on an index `go_index`
+    /// read without the rules.
+    #[pyo3(signature = (paths, elements, others, case_table = None))]
+    fn go_definition_rows<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<String>,
+        elements: Vec<(String, Option<String>)>,
+        others: Vec<(String, String)>,
+        case_table: Option<Vec<(char, String)>>,
+    ) -> PyResult<Vec<DefinitionRows<'py>>> {
+        if !self.index.go.props_read {
+            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
+        }
+        let case = case_table.map(structure::CaseTable::new);
+        let relationships = py.detach(|| {
+            let inputs = RowInputs {
+                root: &self.root,
+                project_name: &self.project_name,
+                elements: &elements,
+                others: &others,
+                case: case.as_ref(),
+            };
+            go_rows::relationships(&self.index, &inputs, &paths)
+        });
+        paths
+            .into_iter()
+            .zip(relationships)
+            .map(|(path, found)| {
+                let members = self
+                    .index
+                    .go
+                    .containment
+                    .get(&path)
+                    .map_or(&[][..], |contained| contained.members.as_slice());
+                let nodes = self
+                    .index
+                    .go
+                    .definition_rows
+                    .get(&path)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .chain(members.iter().map(|member| &member.row))
+                    .map(|row| node_row(py, row))
+                    .collect::<PyResult<Vec<_>>>()?;
+                let links = found
+                    .into_iter()
+                    .map(|row| relationship_tuple(py, row))
+                    .collect::<PyResult<Vec<_>>>()?;
+                Ok((path, nodes, links))
+            })
+            .collect()
+    }
+
+    /// Each Go file of `paths` (from the root) with what its pass 2 queues
+    /// for after stage 6, and what its receiver methods queue at stage 6, as
+    /// `(path, (type_facts, parameter_types, field_types, imports),
+    /// (type_facts, parameter_types))`, each list in the order Python queues
+    /// it (`engine::go::facts`): a type fact as `(label, qualified name,
+    /// module qn, path, return type or None, parameter types or None, the
+    /// return's span or None, each parameter's span or None)`, a span as
+    /// `(text, row, column)`; a parameter's or field's type as `(qualified
+    /// name, module qn, type, path)`; an import as `(module qn, target,
+    /// (line, col, end_line, end_col), alias or None)`. Empty for a file the
+    /// index did not read. Raises `RuntimeError` on an index `go_index`
+    /// read without the rules.
+    fn go_definition_facts<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Vec<String>,
+    ) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+        if !self.index.go.props_read {
+            return Err(PyRuntimeError::new_err(GO_PROPS_NOT_READ));
+        }
+        let none = Pending::default();
+        paths
+            .into_iter()
+            .map(|path| {
+                let contained = self.index.go.containment.get(&path);
+                let pending = contained.map_or(&none, |contained| &contained.pending);
+                let receivers = contained.map_or(&none, |contained| &contained.receivers);
+                let imports = pending
+                    .imports
+                    .iter()
+                    .map(|import| {
+                        (
+                            import.module_qn.as_str(),
+                            import.full_name.as_str(),
+                            import.site,
+                            import.alias.as_deref(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let file = (
+                    pending_facts(py, &pending.type_facts)?,
+                    pending_types(&pending.parameter_types),
+                    pending_types(&pending.field_types),
+                    imports,
+                )
+                    .into_pyobject(py)?;
+                let placed = (
+                    pending_facts(py, &receivers.type_facts)?,
+                    pending_types(&receivers.parameter_types),
+                )
+                    .into_pyobject(py)?;
+                (path, file, placed).into_pyobject(py)
+            })
+            .collect()
+    }
+
+    /// What pass 2 and stage 6 record of Go's definitions besides the
+    /// registry, as the index holds them: each function's and method's
+    /// location by `(module, line, column)` as `(label, qualified name,
+    /// container or None)` (`function_locations`), each single result's
+    /// type name under the name it asked for (`method_return_types`), each
+    /// struct's fields and their types (`class_field_types`), and each
+    /// callable's parameters its body calls, with their places
+    /// (`mark_callable_params`); each sorted.
+    #[allow(clippy::type_complexity)]
+    fn go_records(
+        &self,
+    ) -> (
+        Vec<((&str, usize, usize), (&'static str, &str, Option<&str>))>,
+        Vec<(&str, &str)>,
+        Vec<(&str, Vec<(&str, &str)>)>,
+        Vec<(&str, Vec<(&str, usize)>)>,
+    ) {
+        let go = &self.index.go;
+        let mut locations: Vec<_> = go
+            .locations
+            .iter()
+            .map(|((module, line, column), location)| {
+                (
+                    (module.as_str(), *line, *column),
+                    (
+                        location.label.name(),
+                        location.qualified_name.as_str(),
+                        location.container.as_deref(),
+                    ),
+                )
+            })
+            .collect();
+        locations.sort_unstable();
+        let returns = go
+            .chain_returns
+            .iter()
+            .map(|(qn, name)| (qn.as_str(), name.as_str()))
+            .collect();
+        let fields = go
+            .field_types
+            .iter()
+            .map(|(qn, found)| {
+                (
+                    qn.as_str(),
+                    found
+                        .iter()
+                        .map(|(name, kind)| (name.as_str(), kind.as_str()))
+                        .collect(),
+                )
+            })
+            .collect();
+        let params = go
+            .callable_params
+            .iter()
+            .map(|(qn, found)| {
+                (
+                    qn.as_str(),
+                    found
+                        .iter()
+                        .map(|(name, at)| (name.as_str(), *at))
+                        .collect(),
+                )
+            })
+            .collect();
+        (locations, returns, fields, params)
+    }
+}
+
+/// Each type fact as `go_definition_facts` hands it over.
+fn pending_facts<'py>(
+    py: Python<'py>,
+    found: &[PendingFacts],
+) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+    fn span(span: &Span) -> (&str, usize, usize) {
+        (span.text.as_str(), span.row, span.column)
+    }
+    found
+        .iter()
+        .map(|pending| {
+            let facts = &pending.facts;
+            (
+                pending.label.name(),
+                pending.qualified_name.as_str(),
+                pending.module_qn.as_str(),
+                pending.path.as_str(),
+                facts.return_type.as_deref(),
+                facts.param_types.as_deref(),
+                facts.return_span.as_ref().map(span),
+                facts.param_spans.as_ref().map(|spans| {
+                    spans
+                        .iter()
+                        .map(|found| found.as_ref().map(span))
+                        .collect::<Vec<_>>()
+                }),
+            )
+                .into_pyobject(py)
+        })
+        .collect()
+}
+
+/// Each parameter's or field's type as `go_definition_facts` hands it over.
+fn pending_types(found: &[PendingType]) -> Vec<(&str, &str, &str, &str)> {
+    found
+        .iter()
+        .map(|pending| {
+            (
+                pending.qualified_name.as_str(),
+                pending.module_qn.as_str(),
+                pending.type_name.as_str(),
+                pending.path.as_str(),
+            )
+        })
+        .collect()
+}
+
+/// A Go file's rows as `go_definition_rows` hands them over: its path, its
+/// node rows and its relationship rows.
+type DefinitionRows<'py> = (
+    String,
+    Vec<(&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>)>,
+    Vec<RelationshipTuple<'py>>,
+);
+
+/// A relationship row as it crosses to Python: `(start, rel_type, end,
+/// properties)`, each end a `(label, key, value)` node identifier and the
+/// properties None or `[(key, value), ...]`.
+type RelationshipTuple<'py> = (
+    (String, &'static str, OsString),
+    &'static str,
+    (String, &'static str, OsString),
+    Option<Vec<(&'static str, Bound<'py, PyAny>)>>,
+);
+
+fn relationship_tuple<'py>(py: Python<'py>, row: Relationship) -> PyResult<RelationshipTuple<'py>> {
+    let identifier = |end: Endpoint| (end.label, end.key, end.value);
+    let properties = row
+        .properties
+        .map(|properties| {
+            properties
+                .iter()
+                .map(|(key, value)| Ok((*key, definition_value(py, value)?)))
+                .collect::<PyResult<Vec<_>>>()
+        })
+        .transpose()?;
+    Ok((
+        identifier(row.start),
+        row.rel_type,
+        identifier(row.end),
+        properties,
+    ))
+}
+
+/// A node row as `go_definition_props` hands it over.
+#[allow(clippy::type_complexity)]
+fn node_row<'py>(
+    py: Python<'py>,
+    row: &NodeRow,
+) -> PyResult<(&'static str, String, Vec<(&'static str, Bound<'py, PyAny>)>)> {
+    let properties = row
+        .properties
+        .iter()
+        .map(|(key, value)| Ok((*key, definition_value(py, value)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((row.label, row.qualified_name.clone(), properties))
+}
+
+/// A definition's property value as Python's dict holds it.
+fn definition_value<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        Value::Text(text) => PyString::new(py, text).into_any(),
+        Value::Number(number) => number.into_pyobject(py)?.into_any(),
+        Value::Bool(flag) => flag.into_pyobject(py)?.to_owned().into_any(),
+        Value::Null => py.None().into_bound(py),
+        Value::List(items) => PyList::new(py, items)?.into_any(),
+    })
+}
+
+/// A call row's property value as Python's dict holds it.
+fn call_property<'py>(py: Python<'py>, value: &calls::Property) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        calls::Property::Number(number) => number.into_pyobject(py)?.into_any(),
+        calls::Property::Text(text) => PyString::new(py, text).into_any(),
+        calls::Property::Bool(flag) => flag.into_pyobject(py)?.to_owned().into_any(),
+        calls::Property::List(items) => PyList::new(py, items)?.into_any(),
+    })
+}
+
+/// A Go caller as the I/O group's walks read it (`go_calls`).
+fn io_caller_tuple<'py>(
+    py: Python<'py>,
+    caller: &calls::io::IoCaller,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let callees: Vec<_> = caller
+        .callees
+        .iter()
+        .map(|(key, callee, verdict)| {
+            (
+                key.clone(),
+                callee
+                    .as_ref()
+                    .map(|(label, qn)| (label.name(), qn.as_str())),
+                verdict.name(),
+            )
+        })
+        .collect();
+    (
+        caller.kind.as_str(),
+        caller.start_byte,
+        caller.end_byte,
+        caller.qualified_name.as_str(),
+        caller.label,
+        caller.class_context.as_deref(),
+        caller.locals.clone(),
+        caller.slots.clone(),
+        callees,
+    )
+        .into_pyobject(py)
+}
+
+/// A row's property value as Python's dict holds it.
+fn property<'py>(py: Python<'py>, value: &Property) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        Property::Text(text) => PyString::new(py, text).into_any(),
+        Property::Number(number) => number.into_pyobject(py)?.into_any(),
+    })
+}
+
+fn properties<'py>(
+    py: Python<'py>,
+    found: &[(&'static str, Property)],
+) -> PyResult<Vec<(&'static str, Bound<'py, PyAny>)>> {
+    found
+        .iter()
+        .map(|(key, value)| Ok((*key, property(py, value)?)))
+        .collect()
+}
+
+/// The join's and the link's answers as they cross to Python (see
+/// `go_link`).
+fn go_link_tuple<'py>(py: Python<'py>, found: &link::Link) -> PyResult<Bound<'py, PyTuple>> {
+    let relationships = found
+        .relationships
+        .iter()
+        .map(|row| {
+            let written = match &row.properties {
+                None => None,
+                Some(found) => Some(properties(py, found)?),
+            };
+            Ok((
+                row.start.0,
+                row.start.1.as_str(),
+                row.rel_type,
+                row.end.0,
+                row.end.1.as_str(),
+                written,
+            ))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let nodes = found
+        .nodes
+        .iter()
+        .map(|row| Ok((row.label, properties(py, &row.properties)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let pair_builds = found
+        .pair_builds
+        .iter()
+        .map(|(pair, builds)| Ok((pair.clone(), constraint_tuple(py, builds)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    (
+        relationships,
+        nodes,
+        found.proven.clone(),
+        found.guessed.clone(),
+        found.parents.clone(),
+        pair_builds,
+        found.shadows.clone(),
+        found.variant_methods.clone(),
+        found.declaration_variants.clone(),
+    )
+        .into_pyobject(py)
+}
+
+/// The names other languages' definitions hold, as they cross from Python
+/// (see `go_index`).
+type HeldNames = Vec<(String, String, usize, usize, Option<String>)>;
+
+/// A Go file as the callable-flow closure reads it, `FlowScan`'s fields in
+/// order: each function as `(name, parameters, invoked, forwards,
+/// returned)`, each forward as `(callee, position, keyword, parameter)`;
+/// the type names; the factories; each handed argument as `(callee,
+/// position, keyword, name)`; and the assigned locals. A forward and a
+/// handed argument cross in the fields of Python's `_Forward` and
+/// `_Handed`, whose keyword no Go argument has, so each is made from its
+/// tuple as it is.
+type FlowScanTuple = (
+    Vec<FlowFunctionTuple>,
+    Vec<String>,
+    Vec<String>,
+    Vec<(String, usize, Option<String>, Option<String>)>,
+    Vec<String>,
+);
+type FlowFunctionTuple = (
+    String,
+    Vec<String>,
+    Vec<usize>,
+    Vec<(String, usize, Option<String>, usize)>,
+    Vec<String>,
+);
+
+fn flow_scan_tuple(found: FlowScan) -> FlowScanTuple {
+    (
+        found
+            .functions
+            .into_iter()
+            .map(|function| {
+                (
+                    function.name,
+                    function.parameters,
+                    function.invoked,
+                    function
+                        .forwards
+                        .into_iter()
+                        .map(|forward| (forward.callee, forward.position, None, forward.parameter))
+                        .collect(),
+                    function.returned,
+                )
+            })
+            .collect(),
+        found.classes,
+        found.factories,
+        found
+            .handed
+            .into_iter()
+            .map(|handed| (handed.callee, handed.position, None, handed.name))
+            .collect(),
+        found.assigned,
+    )
+}
+
+/// Go's part of a project index as it crosses to Python (see `go_index`).
+fn go_index_tuple<'py>(
+    py: Python<'py>,
+    index: &merge::ProjectIndex,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let go_modules: Vec<(String, String)> = index
+        .modules
+        .iter()
+        .filter(|(_, module)| module.language == GO_LANGUAGE)
+        .map(|(qn, module)| (qn.clone(), module.path.clone()))
+        .collect();
+    let registered: Vec<_> = index
+        .registry
+        .registered()
+        .iter()
+        .map(|entry| {
+            (
+                entry.qualified_name.clone(),
+                entry.natural.clone(),
+                entry.label.name(),
+                entry.name.clone(),
+                entry.line,
+                entry.column,
+                entry.origin.clone(),
+            )
+        })
+        .collect();
+    let imports: Vec<(String, Vec<(String, String)>)> = go_modules
+        .iter()
+        .filter_map(|(qn, _)| Some((qn.clone(), index.imports.get(qn)?.clone())))
+        .collect();
+    let methods: Vec<_> = index
+        .go
+        .methods
+        .iter()
+        .map(|(qn, spec)| {
+            (
+                qn.as_str(),
+                &spec.signature.params,
+                &spec.signature.results,
+                spec.package.as_str(),
+                spec.file.as_str(),
+            )
+        })
+        .collect();
+    let builds = index
+        .go
+        .builds
+        .iter()
+        .map(|(path, constraint)| Ok((path.clone(), constraint_tuple(py, constraint)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let interfaces: Vec<_> = index
+        .go
+        .interfaces
+        .iter()
+        .map(|(qn, decl)| {
+            (
+                qn.as_str(),
+                &decl.embeds,
+                decl.package.as_str(),
+                decl.file.as_str(),
+            )
+        })
+        .collect();
+    (
+        go_modules,
+        registered,
+        index.parents.iter().collect::<Vec<_>>(),
+        imports,
+        index.go.packages.iter().collect::<Vec<_>>(),
+        methods,
+        index.go.return_types.iter().collect::<Vec<_>>(),
+        builds,
+        interfaces,
+        index.go.unreadable.clone(),
+    )
+        .into_pyobject(py)
+}
+
+/// A row as it crosses to Python (see the module's doc).
+fn row_tuple<'py>(py: Python<'py>, row: &ContainedRow) -> PyResult<Bound<'py, PyTuple>> {
+    let identifier = |node: &NodeId| (node.label, node.key, node.value.clone());
+    let properties = PyList::new(
+        py,
+        row.node
+            .properties
+            .iter()
+            .map(|(key, value)| (*key, value.as_os_str())),
+    )?;
+    (
+        row.node.label,
+        properties,
+        identifier(&row.relationship.start),
+        row.relationship.rel_type,
+        identifier(&row.relationship.end),
+    )
+        .into_pyobject(py)
+}
+
+/// A run's change-detection baseline (`engine::state::Baseline`), read
+/// before the run writes its placeholder cache and handed back to
+/// `Engine.changes` once the run's own scan is done.
+#[pyclass(frozen, name = "ChangeBaseline", module = "cgr_graph_rs")]
+pub struct PyChangeBaseline {
+    baseline: state::Baseline,
+}
+
+#[pymethods]
+impl PyChangeBaseline {
+    /// The cache's mtime the run's files are compared against.
+    #[getter]
+    fn cache_mtime(&self) -> f64 {
+        self.baseline.cache_mtime
+    }
+
+    /// Whether the run re-parses every file as a first build.
+    #[getter]
+    fn full_build(&self) -> bool {
+        self.baseline.full_build
+    }
+}
+
+fn sorted<'py>(py: Python<'py>, keys: &BTreeSet<String>) -> PyResult<Bound<'py, PyAny>> {
+    Ok(PyList::new(py, keys)?.into_any())
+}
+
+/// The language tables module names are derived by
+/// (`engine::merge::NamingRules`), passed in from the language specs and
+/// `codebase_rag/constants`.
+#[pyclass(frozen, name = "ModuleNaming", module = "cgr_graph_rs")]
+pub struct PyModuleNaming {
+    naming: merge::NamingRules,
+}
+
+#[pymethods]
+impl PyModuleNaming {
+    /// The tables: each `(extension, language)` as
+    /// `get_language_for_extension` answers, the language families, the
+    /// module extensions a stem drops whole, the prefix marking a
+    /// declaration among them, the files named after their folder, and a
+    /// notebook's suffix.
+    #[new]
+    fn new(
+        languages: Vec<(String, String)>,
+        families: Vec<Vec<String>>,
+        module_extensions: Vec<String>,
+        declaration_prefix: String,
+        package_files: Vec<String>,
+        notebook_suffix: String,
+    ) -> Self {
+        PyModuleNaming {
+            naming: merge::NamingRules::new(
+                languages,
+                &families,
+                module_extensions,
+                &declaration_prefix,
+                package_files,
+                notebook_suffix,
+            ),
+        }
+    }
+}
+
+/// The ignore rules over one exclude set and one unignore set
+/// (`engine::ignore::IgnoreRules`). Each method answers what the
+/// path_utils function of its name answers for those sets, and raises
+/// `ValueError` where that function raises on a pattern pathspec refuses.
+#[pyclass(frozen, name = "IgnoreRules", module = "cgr_graph_rs")]
+pub struct PyIgnoreRules {
+    rules: ignore::IgnoreRules,
+}
+
+#[pymethods]
+impl PyIgnoreRules {
+    /// The rules for `exclude` and `unignore`, any iterables of str (None
+    /// for none). A pattern that cannot compile raises only when a method
+    /// reaches its set, as in Python.
+    #[new]
+    #[pyo3(signature = (exclude = None, unignore = None))]
+    fn new(
+        exclude: Option<&Bound<'_, PyAny>>,
+        unignore: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        Ok(PyIgnoreRules {
+            rules: ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?),
+        })
+    }
+
+    /// `cs.IGNORE_PATTERNS` as the rules hold it.
+    #[classattr]
+    #[pyo3(name = "BUILTIN_IGNORED_DIRS")]
+    fn builtin_ignored_dirs() -> Vec<&'static str> {
+        ignore::BUILTIN_IGNORED_DIRS.to_vec()
+    }
+
+    /// `cs.VCS_METADATA_DIRS` as the rules hold it.
+    #[classattr]
+    #[pyo3(name = "VCS_METADATA_DIRS")]
+    fn vcs_metadata_dirs() -> Vec<&'static str> {
+        ignore::VCS_METADATA_DIRS.to_vec()
+    }
+
+    /// `cs.UNCONDITIONAL_IGNORE_SUFFIXES` as the rules hold it.
+    #[classattr]
+    #[pyo3(name = "UNCONDITIONAL_IGNORE_SUFFIXES")]
+    fn unconditional_ignore_suffixes() -> Vec<&'static str> {
+        ignore::UNCONDITIONAL_IGNORE_SUFFIXES.to_vec()
+    }
+
+    /// `cs.RESCUABLE_IGNORE_SUFFIXES` as the rules hold it.
+    #[classattr]
+    #[pyo3(name = "RESCUABLE_IGNORE_SUFFIXES")]
+    fn rescuable_ignore_suffixes() -> Vec<&'static str> {
+        ignore::RESCUABLE_IGNORE_SUFFIXES.to_vec()
+    }
+
+    /// `matches_ignore_patterns(rel_path, exclude)`.
+    fn matches_exclude(&self, rel_path: Text<'_>) -> PyResult<bool> {
+        self.rules.matches_exclude(&rel_path).map_err(value_error)
+    }
+
+    /// `matches_ignore_patterns(rel_path, unignore)`.
+    fn matches_unignore(&self, rel_path: Text<'_>) -> PyResult<bool> {
+        self.rules.matches_unignore(&rel_path).map_err(value_error)
+    }
+
+    /// `should_keep_dir(dirname, dir_prefix, exclude, unignore)`.
+    fn should_keep_dir(&self, dirname: Text<'_>, dir_prefix: Text<'_>) -> PyResult<bool> {
+        self.rules
+            .should_keep_dir(&dirname, &dir_prefix)
+            .map_err(value_error)
+    }
+
+    /// `should_skip_rel_file(rel_path, dir_parts, exclude, unignore)`.
+    fn should_skip_rel_file(
+        &self,
+        rel_path: Text<'_>,
+        dir_parts: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        let dir_parts = strings(Some(dir_parts))?;
+        self.rules
+            .should_skip_rel_file(&rel_path, &dir_parts)
+            .map_err(value_error)
+    }
+
+    /// `should_skip_path(root / rel_path, root, exclude, unignore, is_file)`
+    /// for a path already known to resolve inside the root.
+    fn should_skip_rel_path(&self, rel_path: Text<'_>, is_file: bool) -> PyResult<bool> {
+        self.rules
+            .should_skip_rel_path(&rel_path, is_file)
+            .map_err(value_error)
+    }
+
+    /// `unignore_names_this_file(rel_path, unignore)`.
+    fn unignore_names_this_file(&self, rel_path: Text<'_>) -> bool {
+        self.rules.unignore_names_this_file(&rel_path)
+    }
+
+    /// `any(unignore_could_match_within(u, rel_dir) for u in unignore)`.
+    fn unignore_could_match_within(&self, rel_dir: Text<'_>) -> bool {
+        self.rules.unignore_could_match_within(&rel_dir)
+    }
+
+    /// `unignore_names_vcs_dir(rel_dir, unignore)`.
+    fn unignore_names_vcs_dir(&self, rel_dir: Text<'_>) -> PyResult<bool> {
+        self.rules
+            .unignore_names_vcs_dir(&rel_dir)
+            .map_err(value_error)
+    }
+}
+
+/// The str items of an iterable; a lone str is refused rather than read as
+/// its characters.
+fn strings(values: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+    let Some(values) = values.filter(|values| !values.is_none()) else {
+        return Ok(Vec::new());
+    };
+    if values.is_instance_of::<PyString>() {
+        return Err(PyTypeError::new_err(
+            "expected an iterable of str, not a str",
+        ));
+    }
+    values
+        .try_iter()?
+        .map(|value| Ok(value?.extract::<Text<'_>>()?.0.into_owned()))
+        .collect()
+}
+
+/// `str.encode`'s codec and error handler for a str holding a lone
+/// surrogate: four bytes per code point, the surrogates kept.
+const UTF_32_LE: &str = "utf-32-le";
+const SURROGATEPASS: &str = "surrogatepass";
+const CODE_POINT_BYTES: usize = 4;
+
+/// A str crossing into the rules, as `ignore::string_from_code_points`
+/// holds it: one char per code point, so a name with a byte that is not
+/// UTF-8, which reaches Python holding a lone surrogate, is judged as
+/// Python judges it rather than refused as `&str` refuses it. Every str the
+/// rules take, patterns and method arguments alike, comes through here; no
+/// method hands a str back. A str with no surrogate is read in place.
+struct Text<'a>(Cow<'a, str>);
+
+impl<'a> FromPyObject<'a, '_> for Text<'a> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, '_, PyAny>) -> PyResult<Self> {
+        if let Ok(text) = <&'a str as FromPyObject<'a, '_>>::extract(obj) {
+            return Ok(Text(Cow::Borrowed(text)));
+        }
+        let text = obj.cast::<PyString>()?;
+        // `str.encode` itself, so a subclass is read as the fast path reads it.
+        let encoded = obj.py().get_type::<PyString>().call_method1(
+            pyo3::intern!(obj.py(), "encode"),
+            (text, UTF_32_LE, SURROGATEPASS),
+        )?;
+        let code_points = encoded
+            .cast::<PyBytes>()?
+            .as_bytes()
+            .chunks_exact(CODE_POINT_BYTES)
+            .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+        ignore::string_from_code_points(code_points)
+            .map(|text| Text(Cow::Owned(text)))
+            .ok_or_else(|| PyValueError::new_err("a str with a number that is no code point"))
+    }
+}
+
+impl std::ops::Deref for Text<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+fn value_error(error: PatternError) -> PyErr {
+    PyValueError::new_err(error.to_string())
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyEngine>()?;
+    m.add_class::<PyIgnoreRules>()?;
+    m.add_class::<PyChangeBaseline>()?;
+    m.add_class::<PyModuleNaming>()?;
+    m.add_class::<PyGoIndex>()?;
+    m.add_class::<PyGoRead>()
+}

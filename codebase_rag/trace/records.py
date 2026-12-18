@@ -8,14 +8,17 @@ re-anchors them against the header's ``repo_root`` (or an override).
 from __future__ import annotations
 
 import json
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import constants as cs
+from ..utils.json_io import loads_json
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Mapping
 
 
 class TraceFormatError(ValueError):
@@ -59,7 +62,7 @@ def _frame_to_json(point: FramePoint) -> dict[str, str | int]:
     }
 
 
-def _frame_from_json(raw: dict[str, object]) -> FramePoint:
+def _frame_from_json(raw: Mapping[str, object]) -> FramePoint:
     path = raw.get(cs.TRACE_KEY_PATH)
     qualname = raw.get(cs.TRACE_KEY_QUALNAME)
     line = raw.get(cs.TRACE_KEY_LINE)
@@ -101,13 +104,17 @@ def write_trace_file(
 
 def _parse_header(trace_path: Path, line: str) -> TraceHeader:
     try:
-        raw = json.loads(line)
+        raw = loads_json(line)
     except json.JSONDecodeError as e:
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
     if not isinstance(raw, dict) or raw.get(cs.TRACE_KEY_KIND) != cs.TRACE_KIND_HEADER:
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path))
     version = raw.get(cs.TRACE_KEY_VERSION)
-    if version != cs.TRACE_FORMAT_VERSION:
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != cs.TRACE_FORMAT_VERSION
+    ):
         raise TraceFormatError(
             cs.TRACE_ERR_VERSION.format(
                 path=trace_path,
@@ -139,7 +146,7 @@ def _parse_header(trace_path: Path, line: str) -> TraceHeader:
 
 def _parse_record(trace_path: Path, line_no: int, line: str) -> CallRecord:
     try:
-        raw = json.loads(line)
+        raw = loads_json(line)
     except json.JSONDecodeError as e:
         raise TraceFormatError(
             cs.TRACE_ERR_BAD_RECORD.format(path=trace_path, line=line_no)
@@ -177,18 +184,75 @@ def _parse_record(trace_path: Path, line_no: int, line: str) -> CallRecord:
         ) from e
 
 
+def ensure_regular_trace_file(trace_path: Path) -> os.stat_result:
+    """Stat ``trace_path`` and reject FIFOs, devices, or directories."""
+    st = trace_path.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise TraceFormatError(cs.TRACE_ERR_NOT_REGULAR_FILE.format(path=trace_path))
+    return st
+
+
+def read_bounded_trace_text(trace_path: Path, max_bytes: int | None = None) -> str:
+    """Read a regular UTF-8 trace file up to ``max_bytes`` without hanging."""
+    limit = cs.TRACE_MAX_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
+    st = ensure_regular_trace_file(trace_path)
+    if st.st_size > limit:
+        raise TraceFormatError(
+            cs.TRACE_ERR_FILE_TOO_LARGE.format(path=trace_path, limit=limit)
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(trace_path, flags)
+    try:
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with fh:
+        fst = os.fstat(fh.fileno())
+        if not stat.S_ISREG(fst.st_mode):
+            raise TraceFormatError(
+                cs.TRACE_ERR_NOT_REGULAR_FILE.format(path=trace_path)
+            )
+        if fst.st_size > limit:
+            raise TraceFormatError(
+                cs.TRACE_ERR_FILE_TOO_LARGE.format(path=trace_path, limit=limit)
+            )
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise TraceFormatError(
+            cs.TRACE_ERR_FILE_TOO_LARGE.format(path=trace_path, limit=limit)
+        )
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
+
+
 def read_trace_file(trace_path: Path) -> tuple[TraceHeader, Iterator[CallRecord]]:
     """Parse a trace file, returning its header and a lazy record iterator."""
-    with trace_path.open("r", encoding="utf-8") as fh:
+    # Lines are read as bytes and decoded one at a time: a text-mode read
+    # decodes a whole buffered chunk, so a bad byte further on would fail the
+    # header, and a UnicodeDecodeError is not a TraceFormatError.
+    with trace_path.open("rb") as fh:
         first = fh.readline()
-    if not first.strip():
+    try:
+        first_text = first.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
+    if not first_text.strip():
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path))
-    header = _parse_header(trace_path, first)
+    header = _parse_header(trace_path, first_text)
 
     def _records() -> Iterator[CallRecord]:
-        with trace_path.open("r", encoding="utf-8") as fh:
+        with trace_path.open("rb") as fh:
             fh.readline()
-            for line_no, line in enumerate(fh, start=2):
+            for line_no, raw_line in enumerate(fh, start=2):
+                try:
+                    line = raw_line.decode("utf-8")
+                except UnicodeDecodeError as e:
+                    raise TraceFormatError(
+                        cs.TRACE_ERR_BAD_RECORD.format(path=trace_path, line=line_no)
+                    ) from e
                 if line.strip():
                     yield _parse_record(trace_path, line_no, line)
 

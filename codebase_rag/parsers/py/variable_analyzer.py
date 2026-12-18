@@ -20,9 +20,17 @@ from ...types_defs import (
 )
 from .. import native_trees
 from ..import_processor import ImportProcessor
-from ..utils import get_cached_query, safe_decode_text
+from ..utils import get_cached_query, safe_decode_text, sorted_captures
+from .ast_analyzer import _homogeneous_element
 from .forward_refs import unquote_forward_refs
-from .utils import resolve_class_name, resolve_dotted_class
+from .utils import (
+    annotation_text,
+    python_literal_type,
+    reduce_optional_annotation,
+    resolve_class_name,
+    resolve_dotted_class,
+    unshadowed_literal_type,
+)
 
 # Deepest operand chain `_value_leaves` will walk. Each term of `a or b or c`
 # or `x + y + z` is one level. Measured over every assignment in this repo the
@@ -261,18 +269,105 @@ else:
     _VarBase = object
 
 
+_UNION_WRAPPER_RE = re.compile(r"^(?:[\w.]+\.)?(?:Union|Optional)\[(.+)\]$")
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    """Split `text` on `sep` only outside `[...]` / `(...)` nesting."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+        elif ch == sep and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _strip_outer_parens(text: str) -> str:
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        balanced = True
+        for idx, ch in enumerate(text[:-1]):
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth -= 1
+                if depth == 0:
+                    balanced = False
+                    break
+        if not balanced:
+            break
+        text = text[1:-1].strip()
+    return text
+
+
+def _collect_union_parts(text: str, out: list[str]) -> None:
+    cleaned = _strip_outer_parens(text.strip())
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = _strip_outer_parens(cleaned[1:-1].strip())
+    if not cleaned or cleaned == cs.PY_NONE:
+        return
+    pipe_parts = _split_top_level(cleaned, cs.PY_UNION_SEPARATOR)
+    if len(pipe_parts) > 1:
+        for part in pipe_parts:
+            _collect_union_parts(part, out)
+        return
+    if match := _UNION_WRAPPER_RE.match(cleaned):
+        for part in _split_top_level(match.group(1), ","):
+            _collect_union_parts(part, out)
+        return
+    if cleaned not in out:
+        out.append(cleaned)
+
+
+def python_union_members(type_str: str) -> list[str]:
+    """Non-None members of a Python union annotation, preserving order (#3639).
+
+    Handles PEP 604 `A | B`, `A | None`, `Union[A, B]`, `typing.Union[A, B]`,
+    `Optional[A | B]`, quoted forward refs, and nested generics without
+    splitting inside brackets.
+    """
+    out: list[str] = []
+    _collect_union_parts(type_str, out)
+    return out
+
+
 def _union_members(type_str: str) -> list[str]:
     """The non-None members of a type as written, in order: `A | None | B` -> [A, B]."""
-    return [
-        member
-        for part in type_str.split(cs.PY_UNION_SEPARATOR)
-        if (member := part.strip()) and member != cs.PY_NONE
-    ]
+    return python_union_members(type_str)
 
 
 def _non_none_members(type_str: str) -> frozenset[str]:
     """`Widget | None` and `Widget` name the same receiver; compare them as such."""
     return frozenset(_union_members(type_str))
+
+
+def _attribute_annotation_type(annotation: str) -> str | None:
+    """The type a class-level annotation gives `self.<name>`: a class name,
+    or the `list[<element>]` marker loop-variable inference reads for a
+    homogeneous container. `Optional[Repo]`, `Repo | None` and `"Repo"` are
+    a `Repo`; left untyped, a call on the attribute fell back to a guess by
+    method name and bound to an unrelated class (issue #2742)."""
+    text = reduce_optional_annotation(annotation)
+    if container := re.match(cs.PY_GENERIC_CONTAINER_PATTERN, text):
+        element = _homogeneous_element(
+            container.group("name"), container.group("inner")
+        )
+        if element is None:
+            return None
+        element = reduce_optional_annotation(element)
+        return (
+            cs.PY_LIST_TYPE_FORMAT.format(element=element)
+            if element.isidentifier()
+            else None
+        )
+    return text if text.isidentifier() else None
 
 
 class _DunderLookup(NamedTuple):
@@ -303,6 +398,66 @@ def _container_element_type(type_str: str | None) -> str | None:
     return None
 
 
+def _optional_member(annotation: ASTNode) -> ASTNode | None:
+    """The one type an optional annotation allows besides None (`X` of
+    `X | None`, `None | X`, `Optional[X]`), the annotation itself when it is
+    no union, or None for any other union."""
+    node = annotation
+    if node.type == cs.TS_PY_TYPE and node.named_children:
+        node = node.named_children[0]
+    if node.type == cs.TS_PY_BINARY_OPERATOR:
+        members = [
+            node.child_by_field_name(cs.TS_FIELD_LEFT),
+            node.child_by_field_name(cs.TS_FIELD_RIGHT),
+        ]
+        others = [m for m in members if m is not None and m.type != cs.TS_PY_NONE]
+        return others[0] if len(others) == 1 and None not in members else None
+    if node.type == cs.TS_PY_GENERIC_TYPE:
+        head = next(iter(node.named_children), None)
+        params = next(
+            (c for c in node.named_children if c.type == cs.TS_PY_TYPE_PARAMETER), None
+        )
+        if (
+            head is None
+            or safe_decode_text(head) != cs.PY_TYPING_OPTIONAL
+            or params is None
+        ):
+            return node
+        return params.named_children[0] if len(params.named_children) == 1 else None
+    return node
+
+
+def _builtin_annotation(annotation: ASTNode) -> str | None:
+    """The builtin an attribute annotation names (`dict`, `list[int]`, and
+    `dict | None` or `Optional[dict]`: the value is that builtin whenever it
+    is not None), or None for any other type."""
+    member = _optional_member(annotation)
+    if member is None:
+        return None
+    text = (safe_decode_text(member) or "").split(cs.PY_GENERIC_ARGS_OPEN, 1)[0]
+    name = text.strip()
+    return name if name in cs.PY_BUILTIN_VALUE_TYPES else None
+
+
+def _attributes_bound_to_non_literals(assignments: list[ASTNode]) -> set[str]:
+    """The `self.` attributes the assignments give anything but a literal
+    (`self.cache = Bag()`, `self.cache = load()`)."""
+    names: set[str] = set()
+    for assignment in assignments:
+        left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+        value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+        if (
+            left is not None
+            and left.type == cs.TS_PY_ATTRIBUTE
+            and value is not None
+            and python_literal_type(value) is None
+            and (name := safe_decode_text(left))
+            and name.startswith(cs.PY_SELF_PREFIX)
+        ):
+            names.add(name)
+    return names
+
+
 class PythonVariableAnalyzerMixin(_VarBase):
     __slots__ = ()
     import_processor: ImportProcessor
@@ -311,6 +466,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
     _available_classes_cache: dict[str, list[str]]
     _class_member_type_cache: dict[str, dict[str, str]]
     class_inheritance: dict[str, list[str]]
+
+    def annotated_parameter_types(self, caller_node: ASTNode) -> dict[str, str]:
+        """Declared parameter annotations on `caller_node` (excluding name guesses)."""
+        params_node = caller_node.child_by_field_name(cs.TS_FIELD_PARAMETERS)
+        if not params_node:
+            return {}
+        declared: dict[str, str] = {}
+        for param in params_node.children:
+            self._process_parameter(param, declared)
+        return declared
 
     def _infer_parameter_types(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -350,10 +515,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
             and param_name_node.text
             and param_type_node.text
             and (param_name := safe_decode_text(param_name_node))
-            and (param_type := safe_decode_text(param_type_node))
+            and (param_type := annotation_text(param_type_node))
         ):
             return
-        local_var_types[param_name] = unquote_forward_refs(param_type)
+        # `Optional[Repo]` and `"Repo"` type the parameter as `Repo`, as the
+        # return-annotation reader already does; stored verbatim they name no
+        # class and the call on the parameter got no edge (issue #2646). Forward
+        # references are read first (#2837), so `Dict[str, "Repo"]` unquotes too.
+        local_var_types[param_name] = reduce_optional_annotation(
+            unquote_forward_refs(param_type)
+        )
 
     def _process_typed_default_parameter(
         self, param: ASTNode, local_var_types: dict[str, str]
@@ -366,10 +537,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
             and param_name_node.text
             and param_type_node.text
             and (param_name := safe_decode_text(param_name_node))
-            and (param_type := safe_decode_text(param_type_node))
+            and (param_type := annotation_text(param_type_node))
         ):
             return
-        local_var_types[param_name] = unquote_forward_refs(param_type)
+        # `Optional[Repo]` and `"Repo"` type the parameter as `Repo`, as the
+        # return-annotation reader already does; stored verbatim they name no
+        # class and the call on the parameter got no edge (issue #2646). Forward
+        # references are read first (#2837), so `Dict[str, "Repo"]` unquotes too.
+        local_var_types[param_name] = reduce_optional_annotation(
+            unquote_forward_refs(param_type)
+        )
 
     def _infer_type_from_parameter_name(
         self, param_name: str, module_qn: str
@@ -525,12 +702,21 @@ class PythonVariableAnalyzerMixin(_VarBase):
         local_var_types: dict[str, str],
         module_qn: str,
     ) -> None:
+        rebound = _attributes_bound_to_non_literals(assignments)
         for assignment in assignments:
-            self._process_self_assignment(assignment, local_var_types, module_qn)
+            self._process_self_assignment(
+                assignment, local_var_types, module_qn, rebound
+            )
 
     def _process_self_assignment(
-        self, assignment: ASTNode, local_var_types: dict[str, str], module_qn: str
+        self,
+        assignment: ASTNode,
+        local_var_types: dict[str, str],
+        module_qn: str,
+        rebound: set[str] | None = None,
     ) -> None:
+        """`rebound`: the `self.` attributes some assignment among those read
+        gives a value other than a literal, which a literal does not type."""
         left_node = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
         right_node = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
         if not (
@@ -544,7 +730,9 @@ class PythonVariableAnalyzerMixin(_VarBase):
             return
         annotation_node = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
         if annotation_node is not None:
-            annotation = safe_decode_text(annotation_node)
+            # Through any `Annotated[T, ...]` to `T`, as the other annotation
+            # readers are (issue #2873).
+            annotation = annotation_text(annotation_node)
             if annotation:
                 annotation = unquote_forward_refs(annotation)
                 # The shared normalizer accepts optional pipe unions, but not
@@ -573,6 +761,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 )
             if assigned_type and self._get_project_class_qn(assigned_type, module_qn):
                 local_var_types[attr_name] = assigned_type
+            elif builtin := _builtin_annotation(annotation_node):
+                # `self.cache: dict = {}` is the builtin its annotation names,
+                # so `self.cache.get(k)` is `dict.get` (issue #2859, CodeRabbit
+                # on PR #2912).
+                local_var_types[attr_name] = builtin
             else:
                 local_var_types.pop(attr_name, None)
             return
@@ -590,6 +783,17 @@ class PythonVariableAnalyzerMixin(_VarBase):
             # (already-seeded) parameter or local, so flow it onto the attribute.
             ident = safe_decode_text(right_node)
             assigned_type = local_var_types.get(ident) if ident else None
+        if not assigned_type and (rebound is None or attr_name not in rebound):
+            # `self.cache = {}`: the builtin, so `self.cache.get(k)` is
+            # `dict.get` (issue #2859). An annotated assignment never gets
+            # here: its annotation decided the type above. As for a local, a
+            # literal types the attribute only when every assignment to it
+            # is one: the map is flat, so `self.cache = Bag()`, a call, then
+            # `self.cache = {}` must not let the literal decide that call
+            # (Greptile, PR #2912).
+            assigned_type = unshadowed_literal_type(
+                right_node, module_qn, self.import_processor, self.function_registry
+            )
         if not assigned_type:
             return
         local_var_types[attr_name] = assigned_type
@@ -604,20 +808,26 @@ class PythonVariableAnalyzerMixin(_VarBase):
             try:
                 q = get_cached_query(py_lang_obj, cs.PY_ASSIGNMENT_QUERY)
                 cursor = QueryCursor(q)
-                captures = cursor.captures(node)
-                for assign_node in captures.get("assignment", []):
+                captures = sorted_captures(cursor, node)
+                assignments = captures.get("assignment", [])
+                rebound = _attributes_bound_to_non_literals(assignments)
+                for assign_node in assignments:
                     self._process_self_assignment(
-                        assign_node, local_var_types, module_qn
+                        assign_node, local_var_types, module_qn, rebound
                     )
                 return
             except Exception:  # noqa: S110 - a failed query falls back to the walk below
                 pass
+        walked: list[ASTNode] = []
         stack: list[ASTNode] = [node]
         while stack:
             current = stack.pop()
             if current.type == cs.TS_PY_ASSIGNMENT:
-                self._process_self_assignment(current, local_var_types, module_qn)
+                walked.append(current)
             stack.extend(reversed(current.children))
+        rebound = _attributes_bound_to_non_literals(walked)
+        for current in walked:
+            self._process_self_assignment(current, local_var_types, module_qn, rebound)
 
     def _self_method_element_type(
         self, call_node: ASTNode, module_qn: str
@@ -756,12 +966,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 name_node
                 and (name_text := name_node.text)
                 and return_node
-                and (return_text := return_node.text)
+                and (return_type := annotation_text(return_node))
             ):
                 continue
             # The return_type field wraps a type node; only a bare class name (not
             # a union, subscripted generic, or string forward ref) seeds a type.
-            return_type = return_text.decode(cs.ENCODING_UTF8)
             if return_type.isidentifier():
                 out.setdefault(
                     f"{cs.PY_SELF_PREFIX}{name_text.decode(cs.ENCODING_UTF8)}",
@@ -797,8 +1006,8 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 and left_node.type == cs.TS_PY_IDENTIFIER
                 and type_node
                 and (name := safe_decode_text(left_node))
-                and (type_text := safe_decode_text(type_node))
-                and type_text.isidentifier()
+                and (raw_type := annotation_text(type_node))
+                and (type_text := _attribute_annotation_type(raw_type))
             ):
                 continue
             out.setdefault(f"{cs.PY_SELF_PREFIX}{name}", type_text)
@@ -909,7 +1118,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
         results: dict[str, None] = {}
         left_members = _union_members(left) if left else []
         right_classes = self._get_project_classes(right, module_qn)
-        forward_missing = not left_members
+        # `"root" / builder`: a builtin's operator does not take a project
+        # class, so Python runs the right operand's reflected method, as for
+        # an untyped left operand (Greptile, PR #2912).
+        builtins = (
+            self._builtin_members(left_members, dunder, module_qn, right_classes)
+            if right_classes
+            else []
+        )
+        left_members = [member for member in left_members if member not in builtins]
+        forward_missing = not left_members or bool(builtins)
         for member in left_members:
             class_qn = self._get_project_class_qn(member, module_qn)
             if class_qn is None:
@@ -925,6 +1143,43 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not results:
             return None
         return f" {cs.PY_UNION_SEPARATOR} ".join(results)
+
+    def _builtin_members(
+        self,
+        members: list[str],
+        dunder: str,
+        module_qn: str,
+        right_classes: list[str],
+    ) -> list[str]:
+        """The builtin value types (`str`, `list`) among `members` that no
+        project class of the name shadows and that leave `dunder` to the
+        right operand: `str` answers `%` itself, for any operand, unless the
+        right operand subclasses `str` and provides its own `__rmod__`."""
+        return [
+            member
+            for member in members
+            if member in cs.PY_BUILTIN_VALUE_TYPES
+            and (
+                dunder not in cs.PY_BUILTIN_TOTAL_OPERATORS.get(member, frozenset())
+                or self._subclass_reflects(member, right_classes, dunder)
+            )
+            and self._get_project_class_qn(member, module_qn) is None
+        ]
+
+    def _subclass_reflects(
+        self, builtin: str, right_classes: list[str], dunder: str
+    ) -> bool:
+        """Whether a right operand's class subclasses `builtin` and provides
+        the reflected method, which Python then runs before the builtin's own
+        operator: `"%s" % Template("x")` with `Template(str).__rmod__`
+        (Greptile, PR #2912). The builtin's own reflected method is no
+        project method, so any owner found is the subclass's."""
+        reflected = _reflected_dunder(dunder)
+        return any(
+            builtin in self._get_mro(right_qn)
+            and self._get_dunder_return_type(right_qn, reflected).owner is not None
+            for right_qn in right_classes
+        )
 
     def _get_project_classes(self, union: str | None, module_qn: str) -> list[str]:
         return [
@@ -1014,15 +1269,26 @@ class PythonVariableAnalyzerMixin(_VarBase):
         CallResolver._mro still uses; a wrong order there costs an operator's
         result type, never a crash.
         """
-        return self._get_c3_mro(class_qn, ()) or self._get_bfs_mro(class_qn)
+        return self._get_c3_mro(class_qn, (), {}) or self._get_bfs_mro(class_qn)
 
-    def _get_c3_mro(self, class_qn: str, stack: tuple[str, ...]) -> list[str] | None:
+    def _get_c3_mro(
+        self,
+        class_qn: str,
+        stack: tuple[str, ...],
+        memo: dict[tuple[str, int], tuple[str, ...]],
+    ) -> list[str] | None:
         if class_qn in stack or len(stack) > _MAX_ALIAS_DEPTH:
             return None
+        # The hierarchy can change between lookups. Within one lookup the
+        # same base has the same order at the same remaining depth. C3
+        # consumes its input lists, so never lend it the saved sequence.
+        key = (class_qn, len(stack))
+        if key in memo:
+            return list(memo[key])
         bases = list(self.class_inheritance.get(class_qn, []))
         sequences: list[list[str]] = []
         for base in bases:
-            linear = self._get_c3_mro(base, (*stack, class_qn))
+            linear = self._get_c3_mro(base, (*stack, class_qn), memo)
             if linear is None:
                 return None
             sequences.append(linear)
@@ -1044,6 +1310,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             for seq in sequences:
                 if seq[0] == head:
                     seq.pop(0)
+        memo[key] = tuple(order)
         return order
 
     def _get_bfs_mro(self, class_qn: str) -> list[str]:
@@ -1100,10 +1367,14 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _infer_variable_element_type(
         self, var_name: str, local_var_types: dict[str, str], module_qn: str
     ) -> str | None:
+        if local_var_types.get(var_name) == cs.PY_TYPE_STR:
+            # A string iterates as one-character strings (CodeRabbit, PR #2912).
+            return cs.PY_TYPE_STR
         if (
             var_name in local_var_types
             and (var_type := local_var_types[var_name])
-            and var_type != cs.TYPE_INFERENCE_LIST
+            # A builtin value (`d = {}`) does not iterate as itself.
+            and var_type not in cs.PY_BUILTIN_VALUE_TYPES
         ):
             # A container-marked variable (`widgets = load_widgets()` with a
             # `-> list[Widget]` annotation) iterates as its element type.

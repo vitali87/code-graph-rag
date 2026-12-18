@@ -25,6 +25,11 @@ class CLICommandName(StrEnum):
     RENAME = "rename"
     CHANGE_SIGNATURE = "change-signature"
     MOVE = "move"
+    EXTRACT = "extract"
+    INLINE = "inline"
+    ADD_SYMBOL = "add-symbol"
+    REPLACE_SYMBOL = "replace-symbol"
+    DELETE_SYMBOL = "delete-symbol"
     CONTEXT = "context"
     PORT = "port"
     STOP = "stop"
@@ -145,9 +150,21 @@ CMD_GRAPH_TESTS_REACHING = (
 )
 EPILOG_GRAPH = (
     "Run 'cgr help graph COMMAND' for command-specific help.\n\n"
+    "A command that takes a qualified name also takes anything 'resolve' "
+    "does (a bare name, a dotted suffix, path:line) that names exactly one "
+    "definition.\n\n"
     "Exit status: 0 with the JSON answer, where [] means the name is in the "
     "graph and nothing matches it; 3 when the project is not indexed; 4 when "
-    "a qualified name is not in the graph."
+    "a name is not in the graph; 5 when it names several definitions."
+)
+EPILOG_GRAPH_COLUMNS = (
+    "Columns: col and end_col are 0-based UTF-8 byte offsets into the line, as "
+    "the graph stores them. col_char and end_col_char are the same positions "
+    "counted in characters (Unicode code points), read from the file under "
+    "--repo-path when the project was indexed from it; they are left out when "
+    "the file cannot be read there, when it is a Java source of a Lombok build "
+    "(which may have been parsed from its delombok expansion), or when the "
+    "offset does not fall on a character of that line."
 )
 HELP_GRAPH_PROJECT = "Project name in the graph (default: derived from --repo-path)."
 HELP_GRAPH_REPO_PATH = (
@@ -174,9 +191,9 @@ HELP_CHECK_BASE = (
 HELP_CHECK_FAIL_ON_FOUND = (
     "Exit with status 1 when the delta reports dangling callers, dangling "
     "importers, calls with too many arguments, too few for a required "
-    "parameter or a keyword the callee does not accept, new duplicates or new "
-    "import cycles. A possibly_missing site is reported but does not fail the "
-    "check."
+    "parameter or a keyword the callee does not accept, calls to a Python def "
+    "that turned async or back, new duplicates or new import cycles. A "
+    "possibly_missing site is reported but does not fail the check."
 )
 HELP_CHECK_ISOLATED = (
     "Measure the edit, then put the graph and the hash cache back so the "
@@ -200,12 +217,16 @@ HELP_RENAME_ALLOW_HEURISTIC = (
     "Rewrite through heuristic, overload and trace-only sites, and through "
     "occurrences of the old name the graph has no site for, as well."
 )
+HELP_RENAME_ALLOW_EXTERNAL_OVERRIDE = (
+    "Rename a method that overrides a base outside the project, carries an "
+    "unmatched @Override/override, or is a Python protocol method."
+)
 HELP_RENAME_DRY_RUN = "Print the plan and diff without writing anything."
 CMD_CHANGE_SIGNATURE = (
-    "Change a Python or JavaScript definition's parameter list and rewrite "
-    "every call site "
-    "the graph knows; sites the mapping cannot complete are listed, not touched; "
-    "refuses on a graph a stopped sync left partial."
+    "Change a definition's parameter list (Python, JS/TS, Go, Rust, Java, "
+    "C#, C, C++) and rewrite every call site the graph knows; sites the "
+    "mapping cannot complete are listed, not touched; refuses on a graph a "
+    "stopped sync left partial."
 )
 EXAMPLES_CHANGE_SIGNATURE = (
     "Examples:\n"
@@ -216,8 +237,10 @@ EXAMPLES_CHANGE_SIGNATURE = (
 )
 HELP_CHANGE_SIGNATURE_QN = "Qualified name of the function or method to change."
 HELP_CHANGE_SIGNATURE_PARAMS = (
-    "The new parameters in order: NAME, 'NAME: TYPE', 'NAME = DEFAULT' or "
-    "'NAME: TYPE = DEFAULT'; a bare old name carries it over unchanged."
+    "The new parameters in order using the definition's language syntax "
+    "(e.g. 'name: type = default' in Python/TS, 'name = default' in JS, "
+    "'name type' in Go, 'name: Type' in Rust, 'Type name' in Java/C/C#/C++); "
+    "a bare old name carries it over unchanged."
 )
 HELP_CHANGE_SIGNATURE_MAP = (
     "NEW=SOURCE, repeatable: SOURCE is an old parameter name, its 0-based "
@@ -239,6 +262,71 @@ EXAMPLES_MOVE = (
 HELP_MOVE_QN = "Qualified name of the module-level definition to move."
 HELP_MOVE_DRY_RUN = (
     "Print the plan (files, importers, copied imports) without writing anything."
+)
+CMD_ADD_SYMBOL = (
+    "Create a new function, method, or class in a module, class, or new file "
+    "atomically with collision checks, parse gate, and postcondition verification."
+)
+EXAMPLES_ADD_SYMBOL = (
+    "Examples:\n"
+    "  cgr add-symbol myproj.pkg.Service --source 'def ping(self): return True'\n"
+    "  cgr add-symbol pkg/helpers.py --source-file snippet.py --dry-run"
+)
+HELP_ADD_TARGET = (
+    "Target container: a module or class qualified name (or unique short name), "
+    "or a repo-relative source file path (created if absent)."
+)
+HELP_CRUD_SOURCE = (
+    "Source code for the new or replacement symbol (pass '-' to read stdin)."
+)
+HELP_CRUD_SOURCE_FILE = "Read the new or replacement symbol source from this file."
+HELP_CRUD_IMPORT = "Import statement to insert at the top of the file if not already present. Repeatable."
+HELP_ADD_ALLOW_DUPLICATES = (
+    "Allow adding a symbol even if its structure duplicates an existing function."
+)
+CMD_REPLACE_SYMBOL = (
+    "Replace an existing symbol definition by qualified name in one transaction "
+    "with automatic indentation, parse gate, and structural delta verdict."
+)
+EXAMPLES_REPLACE_SYMBOL = (
+    "Examples:\n"
+    "  cgr replace-symbol myproj.pkg.util.helper --source 'def helper(x): return x + 1'\n"
+    "  cgr replace-symbol myproj.pkg.util.helper --source-file helper.py --strict"
+)
+HELP_REPLACE_QN = "Qualified name of the symbol definition to replace."
+HELP_REPLACE_STRICT = (
+    "Roll back the replacement if the postcondition contract reports dangling "
+    "callers, new import cycles, or new duplicates."
+)
+CMD_DELETE_SYMBOL = (
+    "Safely delete a symbol definition after verifying no live callers, "
+    "references, type annotations, overrides, or implementors remain."
+)
+EXAMPLES_DELETE_SYMBOL = (
+    "Examples:\n"
+    "  cgr delete-symbol myproj.pkg.util.unused_helper --dry-run\n"
+    "  cgr delete-symbol myproj.pkg.util.legacy --force"
+)
+HELP_DELETE_QN = "Qualified name of the symbol definition to delete."
+HELP_DELETE_FORCE = "Delete the symbol even when live usages remain in the graph."
+CMD_EXTRACT = (
+    "Extract whole statements of a function (a line span) into a new function "
+    "placed after it; inputs become parameters, outputs are returned."
+)
+EXAMPLES_EXTRACT = (
+    "Examples:\n  cgr extract myproj.pkg.report.build 12 21 summarise --dry-run\n"
+    "  cgr extract myproj.pkg.report.build 12 21 summarise"
+)
+HELP_EXTRACT_START = "First line of the span (1-based, inclusive)."
+HELP_EXTRACT_END = "Last line of the span (1-based, inclusive)."
+HELP_EXTRACT_NEW_NAME = "Name of the new function."
+CMD_INLINE = (
+    "Inline a single-return function at every call site the graph knows and "
+    "delete the definition once no caller remains."
+)
+EXAMPLES_INLINE = (
+    "Examples:\n  cgr inline myproj.pkg.util.wrapper --dry-run\n"
+    "  cgr inline myproj.pkg.util.wrapper"
 )
 HELP_MOVE_TARGET = "Destination module: dotted name (pkg.core) or repo-relative path."
 HELP_MOVE_KEEP_ALIAS = (
@@ -467,6 +555,15 @@ EXAMPLES_TRACE_PULL = (
     "      --header Authorization=Bearer $TOKEN\n\n"
     "  cgr trace ingest cgr-trace.jsonl --repo-path ./my-repo"
 )
+CMD_TRACE_AGENT = (
+    "Print where the installed tracer for a language is: the C/C++ shim, the "
+    "Lua module, or the Dart collector or JVM agent source directory."
+)
+EXAMPLES_TRACE_AGENT = (
+    "EXAMPLE\n\n"
+    '  cc -pthread -finstrument-functions -g -O0 main.c "$(cgr trace agent c)" -o app\n\n'
+    '  LUA_PATH="$(dirname "$(cgr trace agent lua)")/?.lua;;" lua -l cgr_trace main.lua'
+)
 ERR_TRACE_CONVERT_BAD_FORMAT = "Unknown --format '{format}'; supported: ebpf."
 ERR_TRACE_CONVERT_BAD_PATH_MAP = (
     "Invalid --path-map '{value}'; expected BUILD_PREFIX=REPO_PREFIX."
@@ -667,7 +764,8 @@ HELP_SCAN_REPO_PATH = (
     "(default: the current directory)."
 )
 HELP_DEADCODE_ENTRY_POINT = (
-    "Mark symbols ending with this qualified-name suffix as entry points. Repeatable."
+    "Mark symbols whose qualified name ends with these whole dotted segments "
+    "(main, cli.run) as entry points. Repeatable."
 )
 HELP_DEADCODE_DECORATOR_ROOT = (
     "Mark symbols with this decorator as entry points. Extends the built-in set."
@@ -686,7 +784,10 @@ HELP_DEADCODE_CLASSES = (
     "types used only by annotations or dynamic lookups."
 )
 HELP_DEADCODE_FORMAT = "Report format: table or json."
-HELP_DEADCODE_OUTPUT = "Write the report to this file instead of stdout."
+HELP_DEADCODE_OUTPUT = (
+    "Write the report to this file instead of stdout, creating its directory "
+    "if missing."
+)
 HELP_DEADCODE_ENDPOINT_ROOTS = (
     "Treat a decorator-routed handler (FastAPI, Flask) as reachable by its "
     "route decorator alone (default). With --no-endpoint-roots, such a "
@@ -730,7 +831,10 @@ HELP_DUPLICATES_EXCLUDE = (
     "ones) so the shell cannot expand it first. Repeatable."
 )
 HELP_DUPLICATES_FORMAT = "Report format: table or json."
-HELP_DUPLICATES_OUTPUT = "Write the report to this file instead of stdout."
+HELP_DUPLICATES_OUTPUT = (
+    "Write the report to this file instead of stdout, creating its directory "
+    "if missing."
+)
 HELP_DUPLICATES_FAIL_ON_FOUND = (
     "Exit with status 1 when any duplicate is found. Useful in CI."
 )
@@ -775,6 +879,11 @@ CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.RENAME: CMD_RENAME,
     CLICommandName.CHANGE_SIGNATURE: CMD_CHANGE_SIGNATURE,
     CLICommandName.MOVE: CMD_MOVE,
+    CLICommandName.EXTRACT: CMD_EXTRACT,
+    CLICommandName.INLINE: CMD_INLINE,
+    CLICommandName.ADD_SYMBOL: CMD_ADD_SYMBOL,
+    CLICommandName.REPLACE_SYMBOL: CMD_REPLACE_SYMBOL,
+    CLICommandName.DELETE_SYMBOL: CMD_DELETE_SYMBOL,
     CLICommandName.CONTEXT: CMD_CONTEXT,
     CLICommandName.PORT: CMD_PORT,
     CLICommandName.WORKSPACE: CMD_WORKSPACE,

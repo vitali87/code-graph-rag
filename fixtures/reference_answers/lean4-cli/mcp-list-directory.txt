@@ -1,0 +1,5 @@
+> tools/call list_directory {"directory_path": "Cli"}
+isError: false
+--- text
+Basic.lean
+Extensions.lean

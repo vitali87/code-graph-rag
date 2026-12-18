@@ -28,8 +28,10 @@ rewritten: prose is not a graph edge.
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Callable, Iterable
+import unicodedata
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -39,13 +41,21 @@ from tree_sitter import Node
 from .. import constants as cs
 from .. import cypher_queries as cq
 from .. import graph_query
+from ..config import load_ignore_patterns
 from ..function_registry import TYPE_SPACE_KINDS
 from ..graph_updater import ReingestAborted
-from ..language_spec import csharp_partial_key_from_graph, get_language_for_extension
+from ..language_spec import (
+    LANGUAGE_SPECS,
+    csharp_namespaced_from_graph,
+    csharp_partial_key_from_graph,
+    get_language_for_extension,
+)
 from ..parser_loader import load_parsers
+from ..parsers.csharp import utils as csharp_utils
 from ..parsers.go import utils as go_utils
 from ..parsers.go.builds import GoBuilds
 from ..parsers.go.module_paths import read_package_clause
+from ..parsers.java import utils as java_utils
 from ..parsers.js_ts.overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
 from ..types_defs import PropertyParams, ResultRow
@@ -53,10 +63,33 @@ from ..utils import qn_markers
 from ..utils.path_utils import (
     base_module_qn,
     declaration_implementations,
+    is_eligible_rel_file,
+    is_regular_file,
     python_stub_implementations,
+    walk_eligible_files,
 )
-from .contract import Reingest, Verdict, measure, rename_expectation, verify
-from .imports import ANY_MODULE, ImportRewriter, ImportSite, SymbolMove, _imported
+from ..utils.source_encoding import python_source_view
+from .contract import (
+    Reingest,
+    Verdict,
+    has_signature_qn,
+    measure,
+    measuring_transaction,
+    rename_expectation,
+    rewrite_signature_qn,
+    rewrite_signature_qn_from_params,
+    verify,
+)
+from .imports import (
+    _JS_DECLARATIONS,
+    ANY_MODULE,
+    ImportRewriter,
+    ImportSite,
+    SymbolMove,
+    _imported,
+    _js_destructured_keys,
+    _node_text,
+)
 from .occurrences import (
     Occurrence,
     Target,
@@ -64,7 +97,13 @@ from .occurrences import (
     declares_target,
     find_occurrences,
 )
-from .patcher import Patcher, PatcherError, byte_to_line_col, line_col_to_byte
+from .patcher import (
+    Patcher,
+    PatcherError,
+    byte_to_line_col,
+    line_col_to_byte,
+)
+from .pyi_stubs import StubSite, stub_declaration_sites, stub_reexport_sites
 from .sites import AMBIGUOUS, Hierarchy, call_node_at, calls_starting_at, hierarchy
 from .transaction import (
     EditTransaction,
@@ -79,6 +118,297 @@ QueryFn = Callable[[str, PropertyParams | None], list[ResultRow]]
 
 _IDENTIFIER_RE = r"(?<![\w])%s(?![\w])"
 _ANY_IDENTIFIER_RE = r"[^\W\d]\w*"
+
+# Reserved words a new name may not take, by the definition's language
+# (issue #3225); a language not listed is held to the identifier rule only.
+_RESERVED_WORDS: dict[cs.SupportedLanguage, frozenset[str]] = {
+    cs.SupportedLanguage.PYTHON: cs.PY_RESERVED_WORDS,
+    cs.SupportedLanguage.JS: cs.JS_RESERVED_WORDS,
+    cs.SupportedLanguage.TS: cs.JS_RESERVED_WORDS,
+    cs.SupportedLanguage.TSX: cs.JS_RESERVED_WORDS,
+    cs.SupportedLanguage.JAVA: cs.JAVA_RESERVED_WORDS,
+    cs.SupportedLanguage.GO: cs.GO_RESERVED_WORDS,
+    cs.SupportedLanguage.RUST: cs.RUST_RESERVED_WORDS,
+    cs.SupportedLanguage.C: cs.C_RESERVED_WORDS,
+    cs.SupportedLanguage.CPP: cs.CPP_RESERVED_WORDS,
+    cs.SupportedLanguage.CSHARP: cs.CSHARP_RESERVED_KEYWORDS,
+    cs.SupportedLanguage.LUA: cs.LUA_RESERVED_WORDS,
+}
+# Languages where a method's name is an IdentifierName, which a reserved
+# word may be: `class Store { delete() {} }` and `this.delete()` are valid.
+_RESERVED_METHOD_NAME_LANGUAGES = frozenset(
+    {cs.SupportedLanguage.JS, cs.SupportedLanguage.TS, cs.SupportedLanguage.TSX}
+)
+# An ES module by its extension alone; any other JS/TS file is one when it
+# has a top-level `import` or `export`.
+_JS_MODULE_SUFFIXES = frozenset({cs.EXT_MJS, cs.EXT_MTS})
+_JS_MODULE_STATEMENTS = frozenset({cs.TS_IMPORT_STATEMENT, cs.TS_EXPORT_STATEMENT})
+_JS_GENERATOR_TYPES = frozenset(
+    {cs.TS_GENERATOR_FUNCTION_DECLARATION, cs.TS_GENERATOR_FUNCTION}
+)
+# A token that reads the symbol's value: a plain name, or a shorthand
+# property (`{ fetch }`), whose value the rename rewrites.
+_JS_VALUE_REFERENCE_TYPES = frozenset(
+    {cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER}
+)
+# A script by its extension, whatever its package.json says.
+_JS_SCRIPT_SUFFIXES = frozenset({cs.EXT_CJS, cs.EXT_CTS})
+# The statements an import site is: `import`, `export ... from` and a
+# `require` destructure (`const { fetch } = require("./api")`).
+_JS_IMPORTING_STATEMENTS = _JS_MODULE_STATEMENTS | _JS_DECLARATIONS
+# The patterns between a destructured binding and its declarator.
+_JS_BINDING_PATTERNS = frozenset(
+    {
+        cs.TS_OBJECT_PATTERN,
+        cs.TS_ARRAY_PATTERN,
+        cs.TS_PAIR_PATTERN,
+        cs.TS_ASSIGNMENT_PATTERN,
+        cs.TS_OBJECT_ASSIGNMENT_PATTERN,
+    }
+)
+# The words reserved only in some code, which a use site is checked for.
+_JS_CONTEXT_RESERVED_WORDS = cs.JS_STRICT_RESERVED_WORDS | {cs.JS_AWAIT}
+# Languages whose identifiers may contain `$` (`$emit`, jQuery's `$`).
+_DOLLAR_IDENTIFIER_LANGUAGES = frozenset(
+    {
+        cs.SupportedLanguage.JS,
+        cs.SupportedLanguage.TS,
+        cs.SupportedLanguage.TSX,
+        cs.SupportedLanguage.JAVA,
+        cs.SupportedLanguage.SCALA,
+        cs.SupportedLanguage.DART,
+    }
+)
+# Languages whose identifiers are ASCII alone: Lua's lexer reads letters and
+# digits as the C locale does, so `数据`, `Größe` and `x٣` do not load.
+_ASCII_IDENTIFIER_LANGUAGES = frozenset({cs.SupportedLanguage.LUA})
+
+
+class _JsFile(NamedTuple):
+    root: Node
+    source: bytes
+    module: bool
+    strict: bool
+
+    def token_at(self, line: int, col: int) -> Node | None:
+        point = (line - 1, col)
+        return self.root.descendant_for_point_range(point, point)
+
+    def statement_at(self, site: ImportSite) -> Node | None:
+        """The import, re-export or declaration an import site spans."""
+        node = self.root.descendant_for_point_range(
+            (site.line - 1, site.col), (site.end_line - 1, site.end_col)
+        )
+        while node is not None and node.type not in _JS_IMPORTING_STATEMENTS:
+            node = node.parent
+        return node
+
+
+def _js_is_member_name(node: Node) -> bool:
+    """Whether an identifier is an IdentifierName a reserved word may be:
+    a property after `.`, or a key."""
+    parent = node.parent
+    if parent is None:
+        return False
+    field = parent.child_by_field_name(cs.FIELD_PROPERTY)
+    return field is not None and field == node
+
+
+def _js_words_at(
+    file: _JsFile, token: Node | None, *, binding: bool, is_class: bool
+) -> frozenset[str]:
+    """The context-dependent words reserved where `token` sits.
+
+    Strict code reserves `let`, `static`, `yield` and the rest wherever the
+    file, a class or an enclosing "use strict" body makes it so; a module
+    reserves `await`; the nearest enclosing function reserves `await` when
+    async and `yield` when a generator. A binding's own function is not its
+    enclosing one: `async function await() {}` binds outside its body.
+    """
+    holder = token.parent if token is not None else None
+    words = _js_function_words(holder, binding=binding)
+    if _js_binds_lexically(holder, binding=binding):
+        words.add(cs.JS_LET)
+    if _js_is_strict_at(file, holder, is_class=is_class):
+        words |= cs.JS_STRICT_RESERVED_WORDS
+        if binding:
+            # Strict code may read `eval` and `arguments` but bind neither.
+            words |= cs.JS_STRICT_RESTRICTED_BINDINGS
+    if file.module:
+        words.add(cs.JS_AWAIT)
+    return frozenset(words)
+
+
+def _js_is_strict_at(file: _JsFile, holder: Node | None, *, is_class: bool) -> bool:
+    """Whether the file, a class or an enclosing "use strict" body makes
+    the code at `holder` strict."""
+    strict = file.strict or is_class
+    current = holder
+    while current is not None:
+        if current.type == cs.TS_CLASS_BODY:
+            strict = True
+        elif current.type in cs.JS_TS_FUNCTION_NODES:
+            body = current.child_by_field_name(cs.FIELD_BODY)
+            if body is not None and _js_opens_with_use_strict(body, file.source):
+                strict = True
+        current = current.parent
+    return strict
+
+
+def _js_function_words(holder: Node | None, *, binding: bool) -> set[str]:
+    """The words the nearest enclosing function reserves at `holder`:
+    `await` when async, `yield` when a generator."""
+    words: set[str] = set()
+    # A binding's own function is not its enclosing one: `async function
+    # await() {}` binds outside its body, so the search starts above it.
+    enclosing = holder.parent if binding and holder is not None else holder
+    while enclosing is not None and enclosing.type not in cs.JS_TS_FUNCTION_NODES:
+        enclosing = enclosing.parent
+    if enclosing is not None:
+        keywords = {child.type for child in enclosing.children}
+        if cs.TS_JS_ASYNC_KEYWORD in keywords:
+            words.add(cs.JS_AWAIT)
+        if enclosing.type in _JS_GENERATOR_TYPES or cs.JS_GENERATOR_STAR in keywords:
+            words.add(cs.JS_YIELD)
+    return words
+
+
+def _js_binds_lexically(holder: Node | None, *, binding: bool) -> bool:
+    """Whether a binding at `holder` is declared by `let` or `const`, which
+    may not bind `let`."""
+    declarator = holder if binding else None
+    # `const { fetch } = ...` binds in a pattern inside the declarator.
+    while declarator is not None and declarator.type in _JS_BINDING_PATTERNS:
+        declarator = declarator.parent
+    return (
+        declarator is not None
+        and declarator.parent is not None
+        and declarator.parent.type == cs.TS_LEXICAL_DECLARATION
+    )
+
+
+def _js_has_module_syntax(root: Node) -> bool:
+    """Whether the file holds syntax only a module parses, by which Node
+    loads an untyped `.js` file as one: an `await` outside any function, or
+    `import.meta` anywhere, a function body included."""
+    stack = [(child, False) for child in root.children]
+    while stack:
+        node, nested = stack.pop()
+        if (
+            node.type == cs.TS_META_PROPERTY
+            and node.child_count
+            and node.children[0].type == cs.TS_JS_IMPORT_META_KEYWORD
+        ):
+            return True
+        if node.type == cs.TS_JS_AWAIT_EXPRESSION and not nested:
+            return True
+        nested = (
+            nested
+            or node.type in cs.JS_TS_FUNCTION_NODES
+            or node.type == cs.TS_CLASS_BODY
+        )
+        stack.extend((child, nested) for child in node.children)
+    return False
+
+
+def _js_destructured_local(statement: Node, name: str) -> Node | None:
+    """The local a destructure (`const { fetch } = require("./api")`) binds
+    the export `name` to under that same name, or None."""
+    if statement.type not in _JS_DECLARATIONS:
+        return None
+    for declarator in statement.named_children:
+        pattern = declarator.child_by_field_name(cs.FIELD_NAME)
+        if pattern is None or pattern.type != cs.TS_OBJECT_PATTERN:
+            continue
+        for key, local, _shorthand in _js_destructured_keys(pattern):
+            if _node_text(key) == name == _node_text(local):
+                return local
+    return None
+
+
+def _js_import_reserves(
+    file: _JsFile, site: ImportSite, old_name: str, new_name: str
+) -> bool:
+    """Whether `new_name` is reserved where an unaliased import site binds
+    the symbol under `old_name`."""
+    statement = file.statement_at(site)
+    if (
+        statement is not None
+        and statement.type == cs.TS_EXPORT_STATEMENT
+        and statement.child_by_field_name(cs.FIELD_SOURCE) is not None
+    ):
+        # `export { await } from "./api"` is valid: an export name
+        # may be any IdentifierName when it forwards one.
+        return False
+    # A destructure's words depend on its declaration (`let` in a
+    # `const` one) and the function it sits in.
+    token = (
+        _js_destructured_local(statement, old_name) if statement is not None else None
+    )
+    return new_name in _js_words_at(file, token, binding=True, is_class=False)
+
+
+def _js_opens_with_use_strict(scope: Node, source: bytes) -> bool:
+    """Whether a program or function body's directive prologue, the string
+    statements that open it, holds `'use strict'`."""
+    for statement in scope.named_children:
+        # A `#!` line opens a script before its prologue, like a comment.
+        if statement.type in (cs.TS_COMMENT, cs.TS_JS_HASH_BANG_LINE):
+            continue
+        values = [c for c in statement.named_children if c.type != cs.TS_COMMENT]
+        if (
+            statement.type != cs.TS_EXPRESSION_STATEMENT
+            or len(values) != 1
+            or values[0].type != cs.TS_STRING
+        ):
+            return False
+        text = source[values[0].start_byte : values[0].end_byte]
+        if text.decode(cs.ENCODING_UTF8, errors="replace") in (
+            cs.JS_USE_STRICT_DIRECTIVES
+        ):
+            return True
+    return False
+
+
+def _is_go_identifier(name: str) -> bool:
+    # Go's letters are `_` and Unicode category L, its digits category Nd
+    # alone; `isidentifier` also admits `a·b`, a letter number (`Ⅻ`) and a
+    # combining mark.
+    return bool(name) and all(
+        char == cs.CHAR_UNDERSCORE
+        or unicodedata.category(char).startswith(cs.UNICODE_LETTER_CATEGORY_PREFIX)
+        or (index and unicodedata.category(char) == cs.UNICODE_DECIMAL_DIGIT_CATEGORY)
+        for index, char in enumerate(name)
+    )
+
+
+def _is_spelled_for(language: cs.SupportedLanguage | None, name: str) -> bool:
+    """Whether `name` is an identifier of the definition's language.
+
+    Python's rule (`isidentifier`) is the base: JS/TS also take `$`, a
+    ZWNJ/ZWJ after the first character and the few ID_Start characters
+    XID leaves out (`aͺ`), Scala, Dart and Java `$`. Go is
+    held to its letters and digits as well, Lua to ASCII. A name another
+    language's own rule takes beyond these (`aͺ` in Go, `€total` in Java)
+    is one its tree-sitter grammar refuses too, so the rewrite could not be
+    checked.
+    """
+    spelled = (
+        name.replace("$", "_") if language in _DOLLAR_IDENTIFIER_LANGUAGES else name
+    )
+    if language in _RESERVED_METHOD_NAME_LANGUAGES and spelled:
+        # Each ID-only character is an ID_Start, so `_` stands in for it.
+        spelled = "".join(
+            cs.CHAR_UNDERSCORE if c in cs.JS_ID_ONLY_CHARACTERS else c for c in spelled
+        )
+        spelled = spelled[0] + "".join(
+            c for c in spelled[1:] if c not in cs.JS_IDENTIFIER_JOINERS
+        )
+    return (
+        spelled.isidentifier()
+        and (language not in _ASCII_IDENTIFIER_LANGUAGES or name.isascii())
+        and (language != cs.SupportedLanguage.GO or _is_go_identifier(name))
+    )
 
 
 _STRUCTURAL = "structural"
@@ -98,6 +428,15 @@ _Span = tuple[str, tuple[int, int], tuple[int, int]]
 _MEMBER_NAME_TYPES = frozenset(
     {cs.TS_IDENTIFIER, cs.TS_PROPERTY_IDENTIFIER, "field_identifier"}
 )
+# A Python `__name__` method is called by the interpreter (`str()`, `with`,
+# `len()`), never by a site the graph records.
+_PY_PROTOCOL_NAME = re.compile(r"__\w+__")
+# The module-level functions the interpreter calls by name (PEP 562); any
+# other module-level `__name__` function or class is an ordinary name.
+_PY_MODULE_HOOKS = frozenset({"__getattr__", "__dir__"})
+# `@Override` / `@java.lang.Override` (Java, Kotlin, Scala, Dart `@override`)
+# and the `override` modifier (Kotlin, C#, TypeScript, Swift).
+_OVERRIDE_MARKER = "override"
 
 
 # The same shapes `ImportRewriter.rename_in_all` rewrites. Kept identical so
@@ -126,7 +465,7 @@ _TS_LANGUAGES = frozenset({cs.SupportedLanguage.TS, cs.SupportedLanguage.TSX})
 class RenameSite(NamedTuple):
     """One place the old name is written and must become the new one."""
 
-    kind: str  # definition | call | reference | import
+    kind: str  # definition | decorator | call | reference | import
     path: str
     line: int
     col: int
@@ -181,21 +520,256 @@ class RenameReport(NamedTuple):
 # --- site collection -----------------------------------------------------------
 
 
+def renamed_qualified_name(member: str, new_name: str) -> str:
+    # Java and C# method names end in their parameter types, `greet(String)`,
+    # and a type may be dotted itself (`put(Map.Entry)`). Only the name before
+    # the signature changes; dropping the signature made the contract expect a
+    # name the graph never has, so every such rename was undone.
+    # A property's setter is registered as `balance@10`, after its getter.
+    # The rename moves no line, so the marker stays: dropping it made the
+    # contract expect the getter's name for the setter (issue #2667).
+    natural = qn_markers.strip_dup_marker(member)
+    marker = member[len(natural) :]
+    start = _signature_start(natural)
+    head, signature = (
+        (natural[:start], natural[start:]) if start >= 0 else (natural, "")
+    )
+    dot = head.rfind(cs.SEPARATOR_DOT)
+    colon = head.rfind(cs.LUA_METHOD_SEPARATOR)
+    cut = max(dot, colon)
+    if cut < 0:
+        return f"{new_name}{signature}{marker}"
+    sep = cs.LUA_METHOD_SEPARATOR if colon > dot else cs.SEPARATOR_DOT
+    return f"{head[:cut]}{sep}{new_name}{signature}{marker}"
+
+
+def _marker_order(qn: str) -> tuple[int, int]:
+    # Registration order of same-named definitions: the unmarked one came
+    # first, the others by the line their `@line` marker names.
+    marker = qn[len(qn_markers.strip_dup_marker(qn)) :]
+    line = marker[len(cs.DUP_QN_MARKER) :].split(cs.DUP_QN_COLUMN_MARKER, 1)[0]
+    return (1, int(line)) if line.isdigit() else (0, 0)
+
+
+def reindexed_names(
+    members: Iterable[str], new_name: str | None = None
+) -> list[tuple[str, str]]:
+    """Each member with the name a re-index gives it once its group of
+    same-named definitions of one owner is all that holds the name: the
+    first takes the plain name, the others keep their markers.
+
+    A plain `def` before a property's accessors held the plain name, so the
+    renamed getter loses its marker; one that keeps the old name after the
+    accessors are renamed away takes the plain name back (bot review on PR
+    #2725). `new_name` None keeps each member's own name.
+    """
+    groups: dict[str, list[str]] = {}
+    for member in members:
+        groups.setdefault(qn_markers.natural_qn(member), []).append(member)
+
+    def renamed(member: str) -> str:
+        return member if new_name is None else renamed_qualified_name(member, new_name)
+
+    out: list[tuple[str, str]] = []
+    for natural, group in groups.items():
+        ordered = sorted(group, key=_marker_order)
+        out.append((ordered[0], renamed(natural)))
+        out += [(member, renamed(member)) for member in ordered[1:]]
+    return out
+
+
+def _text_or_none(node: Node | None) -> str | None:
+    if node is None or node.text is None:
+        return None
+    return node.text.decode(cs.ENCODING_UTF8, errors="replace")
+
+
+def _lang_root(language: cs.SupportedLanguage, source: bytes) -> Node | None:
+    parser = load_parsers()[0].get(language)
+    return None if parser is None else parser.parse(source).root_node
+
+
+def _python_root(source: bytes) -> Node | None:
+    return _lang_root(cs.SupportedLanguage.PYTHON, source)
+
+
+def _marker_col(qn: str) -> int | None:
+    marker = qn[len(qn_markers.strip_dup_marker(qn)) :]
+    if cs.DUP_QN_COLUMN_MARKER not in marker:
+        return None
+    col = marker.split(cs.DUP_QN_COLUMN_MARKER, 1)[1]
+    return int(col) if col.isdigit() else None
+
+
+def _js_ts_method_first_pos(node: Node) -> tuple[int, int]:
+    first = (node.start_point[0] + 1, node.start_point[1])
+    sibling = node.prev_named_sibling
+    while sibling is not None and sibling.type == cs.TS_DECORATOR:
+        first = (sibling.start_point[0] + 1, sibling.start_point[1])
+        sibling = sibling.prev_named_sibling
+    return first
+
+
+def _js_ts_method_first_line(node: Node) -> int:
+    return _js_ts_method_first_pos(node)[0]
+
+
+def _js_ts_method_matches_col(node: Node, col: int) -> bool:
+    if node.start_point[1] == col or _js_ts_method_first_pos(node)[1] == col:
+        return True
+    name_node = node.child_by_field_name(cs.FIELD_NAME)
+    return name_node is not None and name_node.start_point[1] == col
+
+
+def _js_ts_method_kind_and_static(node: Node) -> tuple[str | None, bool]:
+    kind: str | None = None
+    is_static = False
+    for child in node.children:
+        if child.is_named:
+            continue
+        if child.type in (cs.TS_GET_ACCESSOR_KEYWORD, cs.TS_SET_ACCESSOR_KEYWORD):
+            kind = child.type
+        elif child.type == cs.TS_STATIC:
+            is_static = True
+    return kind, is_static
+
+
+def _js_ts_accessor_info(
+    root: Node | None,
+    start_line: int,
+    name: str,
+    col: int | None = None,
+) -> tuple[str | None, bool]:
+    """`(kind, is_static)` of the JS/TS `method_definition` named `name` at `start_line`."""
+    matches: list[Node] = []
+    stack: list[Node] = [root] if root is not None else []
+    while stack:
+        node = stack.pop()
+        if (
+            node.type == cs.TS_METHOD_DEFINITION
+            and _text_or_none(node.child_by_field_name(cs.FIELD_NAME)) == name
+            and _js_ts_method_first_line(node) <= start_line <= node.start_point[0] + 1
+        ):
+            matches.append(node)
+        if node.start_point[0] < start_line <= node.end_point[0] + 1 or (
+            node.type in (cs.TS_CLASS_BODY, cs.TS_PROGRAM)
+            and node.start_point[0] <= start_line <= node.end_point[0] + 1
+        ):
+            stack.extend(reversed(node.children))
+    if not matches:
+        return None, False
+    chosen = matches[0]
+    if col is not None and len(matches) > 1:
+        chosen = next(
+            (m for m in matches if _js_ts_method_matches_col(m, col)),
+            matches[0],
+        )
+    return _js_ts_method_kind_and_static(chosen)
+
+
+def _def_line(definition: graph_query.DefinitionRow) -> int:
+    """The line of a definition's own `def`.
+
+    `start_line` opens at the first decorator, as `inspect.getsource` does,
+    wherever the graph records one; `_decorators` finds the `def` by its
+    own line, so a decorated getter read from `start_line` found none and
+    its setter was left out of the rename.
+    """
+    return definition["name_line"] or definition["start_line"] or 1
+
+
+def _decorators(root: Node | None, start_line: int, name: str) -> list[Node]:
+    """The decorator expressions of the Python `def name` on `start_line`."""
+    stack: list[Node] = [root] if root is not None else []
+    while stack:
+        node = stack.pop()
+        if not node.start_point[0] < start_line <= node.end_point[0] + 1:
+            continue
+        if (
+            node.type == cs.TS_PY_FUNCTION_DEFINITION
+            and node.start_point[0] + 1 == start_line
+            and _text_or_none(node.child_by_field_name(cs.FIELD_NAME)) == name
+        ):
+            decorated = node.parent
+            if decorated is None or decorated.type != cs.TS_PY_DECORATED_DEFINITION:
+                return []
+            return [
+                decorator.named_children[0]
+                for decorator in decorated.children
+                if decorator.type == cs.TS_PY_DECORATOR and decorator.named_children
+            ]
+        stack.extend(node.children)
+    return []
+
+
+def _accessor_tokens(decorators: list[Node], name: str) -> list[tuple[int, int]]:
+    """(line, col) of `name` in each `@name.setter`, `@name.getter` or
+    `@name.deleter` among `decorators`.
+
+    The decorator names the property the `def` adds an accessor to, so it is
+    as much a site of the name as the `def` itself.
+    """
+    tokens: list[tuple[int, int]] = []
+    for expression in decorators:
+        if expression.type != cs.TS_PY_ATTRIBUTE:
+            continue
+        owner = expression.child_by_field_name(cs.FIELD_OBJECT)
+        accessor = expression.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
+        if (
+            owner is not None
+            and owner.type == cs.TS_PY_IDENTIFIER
+            and _text_or_none(owner) == name
+            and _text_or_none(accessor) in cs.PY_PROPERTY_ACCESSOR_ATTRS
+        ):
+            tokens.append((owner.start_point[0] + 1, owner.start_point[1]))
+    return tokens
+
+
+def _signature_start(member: str) -> int:
+    """Where `member`'s trailing parameter signature opens, or -1 if it has none.
+
+    The signature is the group closing the name, and it is glued to that
+    name. A Next.js route-group directory, `p.app.(auth).page.helper`, also
+    puts parentheses in the path, but as a dotted segment of its own, so the
+    first `(` is not where a signature starts."""
+    if not member.endswith(cs.CHAR_PAREN_CLOSE):
+        return -1
+    depth = 0
+    for index in range(len(member) - 1, -1, -1):
+        char = member[index]
+        if char == cs.CHAR_PAREN_CLOSE:
+            depth += 1
+        elif char == cs.CHAR_PAREN_OPEN:
+            depth -= 1
+            if depth == 0:
+                glued = index > 0 and member[index - 1] != cs.SEPARATOR_DOT
+                return index if glued else -1
+    return -1
+
+
 def _hierarchy(
-    fetch_all: QueryFn, project: str, qn: str, repo_root: Path | None = None
+    fetch_all: QueryFn,
+    project: str,
+    qn: str,
+    repo_root: Path | None = None,
+    linked: Callable[[str], list[str]] | None = None,
 ) -> Hierarchy:
     """`qn`, every other part of the C# partial type `qn` is a part of, and
     every method `qn` overrides or is overridden by, transitively, with the
-    members only a guessed OVERRIDES edge reaches."""
+    members only a guessed OVERRIDES edge reaches. `linked` names the members
+    each one certainly joins besides (a Python property's other accessors)."""
     parts = _csharp_partial_parts(fetch_all, project, qn)
     found = hierarchy(
         fetch_all,
         project,
         qn,
         lambda member: (
-            _go_build_variants(fetch_all, project, member, repo_root)
-            if repo_root is not None
-            else []
+            (
+                _go_build_variants(fetch_all, project, member, repo_root)
+                if repo_root is not None
+                else []
+            )
+            + (linked(member) if linked is not None else [])
         ),
     )
     members = list(dict.fromkeys([qn, *parts, *found.members]))
@@ -364,35 +938,198 @@ def _generic_arity(row: ResultRow) -> int:
     return arity if isinstance(arity, int) else 0
 
 
+def _nodes_in_span(root: Node, start_line: int, end_line: int) -> Iterator[Node]:
+    stack: list[Node] = [root]
+    while stack:
+        node = stack.pop()
+        if node.end_point[0] + 1 < start_line or node.start_point[0] + 1 > end_line:
+            continue
+        yield node
+        stack.extend(node.children)
+
+
+def _spelling(node: Node | None, name: str, start_line: int) -> Node | None:
+    """`node` when it spells `name` and starts inside the span, else None."""
+    if (
+        node is not None
+        and node.text is not None
+        and node.text.decode(cs.ENCODING_UTF8, errors="replace") == name
+        and node.start_point[0] + 1 >= start_line
+    ):
+        return node
+    return None
+
+
+def _declared_name(node: Node) -> Node | None:
+    """The name token of a definition that has no `name` field (issue #2768).
+
+    C and C++ name a function as the `declarator` of its `function_declarator`
+    (under any pointer or reference wrapper), a Lua `function M.f` names it as
+    the last `field` of an index expression whose whole text is `M.f`, and a
+    JS/TS object literal names a function value with the pair's `key`.
+    """
+    match node.type:
+        case cs.TS_CPP_FUNCTION_DECLARATOR:
+            return node.child_by_field_name(cs.FIELD_DECLARATOR)
+        case cs.TS_PAIR:
+            value = node.child_by_field_name(cs.FIELD_VALUE)
+            if value is not None and value.type in cs.JS_PAIR_FUNCTION_VALUE_TYPES:
+                return node.child_by_field_name(cs.FIELD_KEY)
+            return None
+    named = node.child_by_field_name(cs.FIELD_NAME)
+    if named is not None:
+        if named.type == cs.TS_DOT_INDEX_EXPRESSION:
+            return named.child_by_field_name(cs.FIELD_FIELD)
+        if named.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            return named.child_by_field_name(cs.TS_LUA_FIELD_METHOD)
+    return None
+
+
+def _pair_key_of(
+    nodes: list[Node], start_line: int, end_line: int, name: str
+) -> Node | None:
+    """The key of the object pair whose function value is the definition
+    spanning exactly `start_line`..`end_line`, when it spells `name`."""
+    for node in nodes:
+        parent = node.parent
+        if (
+            node.type in cs.JS_PAIR_FUNCTION_VALUE_TYPES
+            and node.start_point[0] + 1 == start_line
+            and node.end_point[0] + 1 == end_line
+            and parent is not None
+            and parent.type == cs.TS_PAIR
+            and parent.child_by_field_name(cs.FIELD_VALUE) == node
+        ):
+            key = parent.child_by_field_name(cs.FIELD_KEY)
+            if (
+                key is not None
+                and key.text is not None
+                and key.text.decode(cs.ENCODING_UTF8, errors="replace") == name
+            ):
+                return key
+    return None
+
+
+def _definition_name_node(
+    nodes: list[Node], start_line: int, end_line: int, name: str
+) -> Node | None:
+    """The name token among `nodes` that a definition spells: an object
+    pair's key, else a `name` field (unwrapping compound names like Lua
+    `Account:fmt` or `M.f` before searching nested body declarations)."""
+    if (key := _pair_key_of(nodes, start_line, end_line, name)) is not None:
+        return key
+    for node in nodes:
+        if (
+            named := _spelling(
+                node.child_by_field_name(cs.FIELD_NAME), name, start_line
+            )
+            or _spelling(_declared_name(node), name, start_line)
+        ) is not None:
+            return named
+    return None
+
+
+def _anchored_declarator_name(
+    anchored: list[Node], name: str, start_line: int
+) -> Node | None:
+    """The name token in the declarator of a definition starting exactly
+    where the graph says it does, through any pointer or reference wrapper:
+    a `name` field (`Widget::size`) or a function declarator's own name."""
+    for definition in anchored:
+        declarator = definition.child_by_field_name(cs.FIELD_DECLARATOR)
+        if declarator is None:
+            continue
+        header = list(
+            _nodes_in_span(declarator, start_line, declarator.end_point[0] + 1)
+        )
+        tokens = [
+            token
+            for node in header
+            if (
+                token := _spelling(
+                    node.child_by_field_name(cs.FIELD_NAME), name, start_line
+                )
+                or _spelling(_declared_name(node), name, start_line)
+            )
+            is not None
+        ]
+        if tokens:
+            return min(tokens, key=lambda token: token.start_byte)
+    return None
+
+
+def _tree_name_token(
+    root: Node,
+    start_line: int,
+    end_line: int,
+    name: str,
+    start_col: int | None,
+) -> Node | None:
+    """The definition's own name token in the parsed tree, inside its span."""
+    in_span = list(_nodes_in_span(root, start_line, end_line))
+    anchored = [
+        node
+        for node in in_span
+        if start_col is not None and node.start_point == (start_line - 1, start_col)
+    ]
+    if anchored and (
+        token := _definition_name_node(anchored, start_line, end_line, name)
+    ):
+        return token
+    # A C/C++ definition names itself in its declarator: read the anchored
+    # one's before the rest of the line, where a prototype or another
+    # namespace's definition can spell the name first (bot reviews on PR
+    # #2895).
+    if (token := _anchored_declarator_name(anchored, name, start_line)) is not None:
+        return token
+    # A function that is a JS/TS object pair's value is the property its
+    # key names: the key comes first, though the value may start on the
+    # next line (outside the span) or spell the name itself, or declare
+    # a same-named function inside (bot review on PR #2895).
+    if (key := _pair_key_of(in_span, start_line, end_line, name)) is not None:
+        return key
+    for node in in_span:
+        named = _spelling(node.child_by_field_name(cs.FIELD_NAME), name, start_line)
+        if named is not None:
+            return named
+    # Only when no `name` field spells it, so every shape located before
+    # is located exactly as before. Earliest in the source, because the
+    # header comes before anything in the body that could spell it too.
+    declared = [
+        token
+        for node in in_span
+        if (token := _spelling(_declared_name(node), name, start_line)) is not None
+    ]
+    if declared:
+        return min(declared, key=lambda token: token.start_byte)
+    return None
+
+
 def _name_token(
     source: bytes,
     language: cs.SupportedLanguage | None,
     start_line: int,
     end_line: int,
     name: str,
+    start_col: int | None = None,
 ) -> tuple[int, int] | None:
-    """(line, col) of the definition's own name identifier inside its span."""
+    """(line, col) of the definition's own name identifier inside its span.
+
+    `start_col` is where the definition starts on `start_line`: two can share
+    a line span (`function foo() {}` and `{ foo: () => 1 }` on one line), so
+    the nodes starting exactly there are asked first (bot review on PR
+    #2895)."""
     parser = None
     if language is not None:
         parsers, _queries = load_parsers()
         parser = parsers.get(language)
     if parser is not None:
-        root = parser.parse(source).root_node
-        stack: list[Node] = [root]
-        while stack:
-            node = stack.pop()
-            if node.end_point[0] + 1 < start_line or node.start_point[0] + 1 > end_line:
-                continue
-            named = node.child_by_field_name(cs.FIELD_NAME)
-            if (
-                named is not None
-                and named.text is not None
-                and named.text.decode(cs.ENCODING_UTF8, errors="replace") == name
-                and named.start_point[0] + 1 >= start_line
-            ):
-                return named.start_point[0] + 1, named.start_point[1]
-            stack.extend(node.children)
-        return None
+        token = _tree_name_token(
+            parser.parse(source).root_node, start_line, end_line, name, start_col
+        )
+        if token is None:
+            return None
+        return token.start_point[0] + 1, token.start_point[1]
     # No grammar: the first whole-word occurrence inside the span.
     text = source.decode(cs.ENCODING_UTF8, errors="replace")
     lines = text.split("\n")
@@ -436,8 +1173,13 @@ def _callee_span(
     if best is None:
         return None
     func = best.child_by_field_name(cs.FIELD_FUNCTION)
-    assert func is not None
-    return func.start_byte, func.end_byte
+    if func is not None:
+        return func.start_byte, func.end_byte
+    if best.type == cs.TS_JAVA_METHOD_INVOCATION:
+        name_node = best.child_by_field_name(cs.FIELD_NAME)
+        if name_node is not None:
+            return best.start_byte, name_node.end_byte
+    return None
 
 
 def _calls_start_at(
@@ -488,6 +1230,41 @@ def _chain_links(
         if any(node.start_point[0] <= row <= node.end_point[0] for row, _ in starts):
             stack.extend(node.children)
     return sorted(found)
+
+
+def _is_inside_python_string(source: bytes, line: int, col: int, old_name: str) -> bool:
+    tree = _python_tree(source)
+    if tree is None:
+        return False
+    start = line_col_to_byte(source, line, col)
+    end = start + len(old_name.encode(cs.ENCODING_UTF8))
+    node = tree.descendant_for_byte_range(start, end)
+    while node is not None:
+        if node.type == cs.TS_PY_STRING:
+            return True
+        node = node.parent
+    return False
+
+
+def _replace_in_string(
+    patcher: Patcher, site: RenameSite, old_name: str, new_name: str
+) -> None:
+    # Inside a string the name is no identifier node, so the identifier
+    # check cannot vouch for it; the bytes must still spell the old name.
+    source = patcher.source(site.path)
+    start = line_col_to_byte(source, site.line, site.col)
+    end = start + len(old_name.encode(cs.ENCODING_UTF8))
+    if source[start:end] != old_name.encode(cs.ENCODING_UTF8):
+        raise PatcherError(
+            cs.PATCH_IDENTIFIER_MISMATCH.format(
+                path=site.path,
+                line=site.line,
+                col=site.col,
+                expected=old_name,
+                found=source[start:end].decode(cs.ENCODING_UTF8, errors="replace"),
+            )
+        )
+    patcher.replace_span(site.path, (start, end), new_name)
 
 
 def _called_member(call: Node, name: str) -> Node | None:
@@ -613,6 +1390,42 @@ def _names_something(
     return re.search(_ANY_IDENTIFIER_RE, callee) is not None
 
 
+def _is_inline_pair_value(
+    source: bytes,
+    language: cs.SupportedLanguage | None,
+    span: tuple[int, int, int | None, int | None],
+) -> bool:
+    """Whether a site's span is exactly a JS/TS object pair's function value.
+
+    The scope holding `{ onSuccess: () => {} }` references that value where
+    it is written, so the site spells no name: the pair's key does, and the
+    key is the definition's own site when the value is the one renamed. The
+    site is neither an alias nor a mislocated use, and nothing in it is
+    rewritten (issue #2768).
+    """
+    line, col, end_line, end_col = span
+    if language not in cs.JS_TS_LANGUAGES or end_line is None or end_col is None:
+        return False
+    parser = load_parsers()[0].get(language)
+    if parser is None:
+        return False
+    try:
+        start = line_col_to_byte(source, line, col)
+        end = line_col_to_byte(source, end_line, end_col)
+    except PatcherError:
+        return False
+    node = parser.parse(source).root_node.descendant_for_byte_range(start, end)
+    parent = node.parent if node is not None else None
+    return (
+        node is not None
+        and parent is not None
+        and node.type in cs.JS_PAIR_FUNCTION_VALUE_TYPES
+        and (node.start_byte, node.end_byte) == (start, end)
+        and parent.type == cs.TS_PAIR
+        and parent.child_by_field_name(cs.FIELD_VALUE) == node
+    )
+
+
 def _int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) else None
 
@@ -712,11 +1525,13 @@ def _last_identifier(
         # or at its member name (issue #3166): never inside the arguments.
         end = callee[1]
     text = source[start:end].decode(cs.ENCODING_UTF8, errors="replace")
-    if callee is None:
+    if callee is None and (is_call or text.rstrip().endswith(cs.CHAR_PAREN_CLOSE)):
         # No call node to read (no grammar, or Dart's, whose call is only a
         # selector): cut where the argument list the span ends with opens,
         # so the arguments are excluded (`helper(helper=2)`), even a nested
         # call of the same name (`f(other.f(1))`, bot review on PR #2782).
+        # Skip non-call spans that do not end with `)` (e.g. `makeBox().value`
+        # or `(x as Box).value`), where an earlier `(` belongs to the receiver.
         paren = _call_paren(source, language, start, end)
         if paren >= 0:
             text = text[:paren]
@@ -778,6 +1593,8 @@ class Renamer:
         after_apply: Callable[[list[str]], None] | None = None,
         reingest: Reingest | None = None,
         heuristic_opt_in: str = cs.MCPParamName.ALLOW_HEURISTIC,
+        allow_external_override: bool = False,
+        external_override_opt_in: str = cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.fetch_all = fetch_all
@@ -794,9 +1611,33 @@ class Renamer:
         # How the caller spells the opt-in the heuristic refusal tells the
         # user to pass: a CLI flag is not an MCP parameter (issue #2886).
         self.heuristic_opt_in = heuristic_opt_in
+        self.allow_external_override = allow_external_override
+        self.external_override_opt_in = external_override_opt_in
         # The members of the hierarchy being planned that only a guessed
         # OVERRIDES edge reaches: their declarations are guessed sites.
         self._guessed_members: frozenset[str] = frozenset()
+        # Read once per rename: planning asks per property accessor and the
+        # contract once more (Copilot review on PR #2725).
+        self._longer_prefixes: tuple[str, ...] | None = None
+        # One parse per (language, source), however many members it is asked about.
+        self._parsed_roots: dict[tuple[cs.SupportedLanguage, bytes], Node | None] = {}
+
+    def _project_prefixes(self) -> tuple[str, ...]:
+        if self._longer_prefixes is None:
+            self._longer_prefixes = graph_query._longer_project_prefixes(
+                self.fetch_all, self.project
+            )
+        return self._longer_prefixes
+
+    def _parsed(
+        self,
+        source: bytes,
+        language: cs.SupportedLanguage = cs.SupportedLanguage.PYTHON,
+    ) -> Node | None:
+        key = (language, source)
+        if key not in self._parsed_roots:
+            self._parsed_roots[key] = _lang_root(language, source)
+        return self._parsed_roots[key]
 
     def _module_of(self, qn: str) -> tuple[str, str | None]:
         # The defining module's qn and path, from the definition's own path:
@@ -807,6 +1648,174 @@ class Renamer:
         if not path:
             return qn.rsplit(cs.SEPARATOR_DOT, 1)[0], None
         return base_module_qn(Path(path), self.project), path
+
+    def _rename_set(self, qn: str) -> Hierarchy:
+        """`qn`, its override hierarchy, and the other accessors of any
+        Python or JS/TS property among them, with their hierarchies in turn."""
+        return _hierarchy(
+            self.fetch_all, self.project, qn, self.repo_root, self._property_accessors
+        )
+
+    def _js_ts_method_col(self, qn: str, known_col: int | None = None) -> int | None:
+        if known_col is not None:
+            return known_col
+        col = graph_query.definition(self.fetch_all, self.project, qn, None)[
+            "start_col"
+        ]
+        return col if col is not None else _marker_col(qn)
+
+    def _js_ts_property_accessors(
+        self,
+        qn: str,
+        path: str,
+        name: str,
+        language: cs.SupportedLanguage,
+        own_line: int,
+        own_col: int | None = None,
+    ) -> list[str]:
+        """The paired `get`/`set` accessor(s) of a concrete JS/TS class property (#2457)."""
+        try:
+            source = Patcher(self.repo_root).source(path)
+        except PatcherError:
+            return []
+        root = self._parsed(source, language)
+        own_kind, own_static = _js_ts_accessor_info(
+            root, own_line, name, col=self._js_ts_method_col(qn, own_col)
+        )
+        if own_kind is None:
+            return []
+        natural = qn_markers.natural_qn(qn)
+        twins = self._same_named_methods(path, natural)
+        if len(twins) < 2:
+            return []
+        same_space = {
+            other: (kind, line)
+            for other, line in twins.items()
+            for kind, is_static in [
+                _js_ts_accessor_info(
+                    root,
+                    line,
+                    name,
+                    col=self._js_ts_method_col(other, own_col if other == qn else None),
+                )
+            ]
+            if is_static == own_static
+        }
+        if not any(
+            kind is not None and kind != own_kind for kind, _line in same_space.values()
+        ):
+            return []
+        accessors = sorted(
+            other for other, (kind, _line) in same_space.items() if other != qn and kind
+        )
+        plain = sorted(
+            (line, other)
+            for other, (kind, line) in same_space.items()
+            if other != qn and kind is None
+        )
+        if plain and natural in (qn, *accessors):
+            raise RenameRefused(
+                cs.RENAME_PROPERTY_REDEFINED.format(qn=natural, line=plain[0][0]),
+                [],
+                [],
+            )
+        return accessors
+
+    def _property_accessors(self, qn: str) -> list[str]:
+        """The other accessors of the Python or JS/TS property `qn` is one of.
+
+        A property with a setter or deleter is several methods sharing one
+        name (`balance`, `balance@10`) that no OVERRIDES edge links. Renaming
+        one alone leaves `@balance.setter` naming a property that is gone, or
+        splits a JS/TS `get`/`set` pair into two properties (issues #2667, #2457).
+        """
+        definition = graph_query.definition(self.fetch_all, self.project, qn, None)
+        path, name = definition["path"], definition["name"]
+        if not path or not name or definition["label"] != cs.NodeLabel.METHOD.value:
+            return []
+        language = get_language_for_extension(Path(path).suffix)
+        if language in cs.JS_TS_LANGUAGES:
+            return self._js_ts_property_accessors(
+                qn,
+                path,
+                name,
+                language,
+                _def_line(definition),
+                definition["start_col"],
+            )
+        if language != cs.SupportedLanguage.PYTHON:
+            return []
+        try:
+            source = Patcher(self.repo_root).source(path)
+        except PatcherError:
+            return []
+        root = self._parsed(source)
+        own = _decorators(root, _def_line(definition), name)
+        # Only a `def` that is part of a property can have accessor twins;
+        # every other method skips the graph read below.
+        if not _accessor_tokens(own, name) and not any(
+            _text_or_none(expression) in cs.PY_PROPERTY_DECORATORS for expression in own
+        ):
+            return []
+        natural = qn_markers.natural_qn(qn)
+        twins = self._same_named_methods(path, natural)
+        if len(twins) < 2:
+            return []
+        decorators = {
+            other: _decorators(root, line, name) for other, line in twins.items()
+        }
+        # Same-named methods are one property only when one of them adds an
+        # accessor to it; a getter redefined as a plain method is not, and a
+        # plain `def` beside the accessors is no accessor either (bot review
+        # on PR #2725).
+        if not any(_accessor_tokens(found, name) for found in decorators.values()):
+            return []
+        accessors = sorted(
+            other
+            for other, found in decorators.items()
+            if other != qn
+            and (
+                _accessor_tokens(found, name)
+                or any(
+                    _text_or_none(expression) in cs.PY_PROPERTY_DECORATORS
+                    for expression in found
+                )
+            )
+        )
+        plain = sorted(
+            (line, other)
+            for other, line in twins.items()
+            if other != qn and other not in accessors
+        )
+        if plain and natural in (qn, *accessors):
+            raise RenameRefused(
+                cs.RENAME_PROPERTY_REDEFINED.format(qn=natural, line=plain[0][0]),
+                [],
+                [],
+            )
+        return accessors
+
+    def _same_named_methods(self, path: str, natural: str) -> dict[str, int]:
+        """Each method in `path` whose natural qn is `natural`, by start line."""
+        twins: dict[str, int] = {}
+        for row in self.fetch_all(
+            cq.CYPHER_DELTA_DEFINITIONS,
+            {
+                cs.KEY_PROJECT_PREFIX: f"{self.project}{cs.SEPARATOR_DOT}",
+                cs.KEY_LONGER_PROJECT_PREFIXES: list(self._project_prefixes()),
+                cs.CYPHER_PARAM_PATHS: [path],
+            },
+        ):
+            other = row.get(cs.KEY_QUALIFIED_NAME)
+            line = row.get(cs.KEY_START_LINE)
+            if (
+                row.get(cs.KEY_LABEL) == cs.NodeLabel.METHOD.value
+                and isinstance(other, str)
+                and isinstance(line, int)
+                and qn_markers.natural_qn(other) == natural
+            ):
+                twins[other] = line
+        return twins
 
     def _collect(self, qn: str) -> tuple[list[RenameSite], list[str], str, str | None]:
         definition = graph_query.definition(
@@ -822,6 +1831,18 @@ class Renamer:
             self._definition_site(qn, definition, path, old_name, patcher)
         ]
         sites.extend(_overload_stub_sites(sites[0], patcher))
+        if get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON:
+            sites.extend(
+                RenameSite("decorator", path, line, col, qn, cs.EdgeResolution.EXACT)
+                for line, col in _accessor_tokens(
+                    _decorators(
+                        self._parsed(patcher.source(path)),
+                        _def_line(definition),
+                        old_name,
+                    ),
+                    old_name,
+                )
+            )
         # Calls, references and constructions.
         for row in graph_query.callers(self.fetch_all, self.project, qn):
             self._add_site(sites, unlocatable, "call", row, old_name, patcher)
@@ -1023,7 +2044,12 @@ class Renamer:
         start = definition["name_line"] or definition["start_line"] or 1
         end = definition["end_line"] or start
         token = _name_token(
-            source, get_language_for_extension(Path(path).suffix), start, end, old_name
+            source,
+            get_language_for_extension(Path(path).suffix),
+            start,
+            end,
+            old_name,
+            definition.get("start_col"),
         )
         if token is None:
             raise RenameRefused(
@@ -1051,13 +2077,22 @@ class Renamer:
         for row in rows:
             if not owns(str(row.get(cs.KEY_QUALIFIED_NAME) or "")):
                 continue
-            if not isinstance(row.get("path"), str) or not isinstance(
-                row.get("line"), int
-            ):
+            path = row.get("path")
+            if not isinstance(path, str) or not isinstance(row.get("line"), int):
+                # Go interface satisfaction is structural (implicit): the
+                # implementing struct never spells the interface name in source,
+                # so there is no token to rewrite there.
+                if (
+                    row.get(cs.KEY_REL_TYPE) == cs.RelationshipType.IMPLEMENTS.value
+                    and isinstance(path, str)
+                    and get_language_for_extension(Path(path).suffix)
+                    == cs.SupportedLanguage.GO
+                ):
+                    continue
                 sites.append(
                     RenameSite(
                         "unlocatable",
-                        str(row.get("path") or ""),
+                        str(path or ""),
                         0,
                         0,
                         str(row.get("qualified_name") or ""),
@@ -1113,6 +2148,12 @@ class Renamer:
             # The site spells the symbol under an alias (`h(1, 2)` for
             # `import helper as h`); the alias keeps binding, so nothing
             # to rewrite here.
+            return
+        if _is_inline_pair_value(
+            source,
+            get_language_for_extension(Path(path).suffix),
+            (line, col, end_line, end_col),
+        ):
             return
         # A span with no name in it at all is a mislocated site, not an
         # alias: dropping it would leave the caller under the old name
@@ -1337,7 +2378,19 @@ class Renamer:
                 resolution_text=resolution_text,
             )
             return
-        sites.append(RenameSite(kind, path, token[0], token[1], owner, resolution_text))
+        site_kind = kind
+        if (
+            kind == "reference"
+            and row.get(cs.KEY_REL_TYPE)
+            in (cs.RelationshipType.ACCEPTS.value, cs.RelationshipType.RETURNS.value)
+            and get_language_for_extension(Path(path).suffix)
+            == cs.SupportedLanguage.PYTHON
+            and _is_inside_python_string(source, token[0], token[1], old_name)
+        ):
+            site_kind = cs.RENAME_SITE_KIND_STRING
+        sites.append(
+            RenameSite(site_kind, path, token[0], token[1], owner, resolution_text)
+        )
         _add_jsx_closing_site(sites, kind, path, source, token, owner, resolution_text)
         if kind == "call":
             sites.extend(
@@ -1457,8 +2510,13 @@ class Renamer:
     def _doc_mentions(self, old_name: str) -> list[str]:
         pattern = re.compile(_IDENTIFIER_RE % re.escape(old_name))
         found: list[str] = []
-        for path in sorted(self.repo_root.rglob("*.md")):
-            if any(
+        doc_files = sorted(
+            {*self.repo_root.rglob("*.md"), *self.repo_root.rglob("*.rst")}
+        )
+        for path in doc_files:
+            # This scan lists the repository itself, and opening a named pipe
+            # it finds blocks until something writes to it (issue #3737).
+            if not is_regular_file(path) or any(
                 part in cs.IGNORE_PATTERNS
                 for part in path.relative_to(self.repo_root).parts
             ):
@@ -1482,38 +2540,15 @@ class Renamer:
         self, qn: str, new_name: str, allow_heuristic: bool = False
     ) -> RenameReport:
         """Collect everything a rename touches; refuse on ambiguity."""
-        if not re.fullmatch(r"[A-Za-z_]\w*", new_name):
-            raise RenameRefused(cs.RENAME_BAD_NAME.format(name=new_name), [], [])
-        found = _hierarchy(self.fetch_all, self.project, qn, self.repo_root)
+        if (refusal := self._identifier_refusal(qn, new_name)) is not None:
+            raise RenameRefused(refusal, [], [])
+        found = self._rename_set(qn)
         members = found.members
         self._guessed_members = found.guessed
-        unknown = _go_implementers_unknown(self.fetch_all, self.project, members)
-        if unknown is not None:
-            interface, why, name = unknown
-            raise RenameRefused(
-                cs.RENAME_GO_IMPLEMENTERS_UNKNOWN.format(
-                    qn=qn,
-                    interface=interface,
-                    name=name,
-                    why=cs.RENAME_GO_IMPLEMENTERS_UNKNOWN_WHY.get(
-                        why, cs.RENAME_GO_IMPLEMENTERS_UNKNOWN_WHY_OTHER
-                    ),
-                ),
-                [],
-                [],
-            )
-        sites: list[RenameSite] = []
-        unlocatable: list[str] = []
-        old_name: str | None = None
-        label: str | None = None
-        for member in members:
-            member_sites, member_unlocatable, member_name, member_label = self._collect(
-                member
-            )
-            old_name = old_name or member_name
-            label = label or member_label
-            sites.extend(member_sites)
-            unlocatable.extend(member_unlocatable)
+        self._refuse_go_implementers_unknown(qn, members)
+        if not self.allow_external_override:
+            self._refuse_external_overrides(qn, members)
+        sites, unlocatable, old_name, label = self._collect_members(members)
         assert old_name is not None
         covered = {(s.path, s.line, s.col) for s in sites if s.resolution != _CHAIN}
         sites = [
@@ -1521,23 +2556,10 @@ class Renamer:
             for s in sites
             if s.resolution != _CHAIN or (s.path, s.line, s.col) not in covered
         ]
-        structural = [s for s in sites if s.resolution == _STRUCTURAL]
-        if structural:
-            raise RenameRefused(
-                cs.RENAME_STRUCTURAL_UNLOCATABLE.format(qn=qn, count=len(structural)),
-                structural,
-                unlocatable,
-            )
-        # Every graph-known occurrence without a rewrite location blocks,
-        # whatever bound it: `allow_heuristic` accepts rewriting through a
-        # guessed site, not leaving a known one under the old name.
-        siteless = [s for s in sites if s.kind == "unlocatable"]
-        if siteless:
-            raise RenameRefused(
-                cs.RENAME_SITELESS.format(qn=qn, count=len(siteless)),
-                siteless,
-                unlocatable,
-            )
+        self._stub_preserved: set[tuple[str, int, int]] = set()
+        self._stub_reexport_all_paths: set[str] = set()
+        sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
+        self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
             s for s in sites if s.resolution in AMBIGUOUS or s.resolution == _CHAIN
         ]
@@ -1578,6 +2600,20 @@ class Renamer:
                 unplanned,
             )
         sites.extend(unplanned)
+        if reserving := self._js_sites_reserving(
+            sites, new_name
+        ) + self._js_imports_reserving(imports, old_name, new_name):
+            raise RenameRefused(
+                cs.RENAME_RESERVED_AT_SITES.format(
+                    name=new_name,
+                    language=get_language_for_extension(Path(reserving[0].path).suffix),
+                    count=len(reserving),
+                    locations=_locations(reserving),
+                ),
+                reserving,
+                unlocatable,
+            )
+        sites.extend(self._dotted_path_sites(members, old_name))
         if crossing := self._go_sites_losing_visibility(qn, sites, old_name, new_name):
             raise RenameRefused(
                 cs.RENAME_GO_UNEXPORTS.format(
@@ -1597,6 +2633,7 @@ class Renamer:
             )
             for site, module in imports
         )
+        doc_mentions = tuple(self._doc_mentions(old_name))
         return RenameReport(
             qualified_name=qn,
             old_name=old_name,
@@ -1611,13 +2648,633 @@ class Renamer:
             sites=tuple(sites),
             ambiguous=tuple(ambiguous),
             unlocatable=tuple(unlocatable),
-            doc_mentions=tuple(self._doc_mentions(old_name)),
+            doc_mentions=doc_mentions,
             hierarchy=tuple(members),
             diff="",
             message=cs.RENAME_PLANNED.format(count=len(sites)),
             unplanned=tuple(unplanned),
             companions=companions,
         )
+
+    @staticmethod
+    def _stub_site_kind(item: StubSite) -> str:
+        if item.in_string:
+            return cs.RENAME_SITE_KIND_STRING
+        if item.keep_alias:
+            return "stub_keep_alias"
+        return "stub" if item.rebinds_local else "stub_alias"
+
+    def _collect_stub_sites(
+        self,
+        items: Iterable[StubSite],
+        seen: set[tuple[str, int, int]],
+        planned: list[RenameSite],
+    ) -> None:
+        for item in items:
+            key = (item.path, item.line, item.col)
+            if item.preserve_only:
+                self._stub_preserved.add(key)
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            planned.append(
+                RenameSite(
+                    self._stub_site_kind(item),
+                    item.path,
+                    item.line,
+                    item.col,
+                    item.owner,
+                    cs.EdgeResolution.EXACT,
+                )
+            )
+
+    def _pyi_stub_sites(
+        self,
+        qn: str,
+        members: list[str],
+        old_name: str,
+        new_name: str,
+        existing: list[RenameSite],
+    ) -> list[RenameSite]:
+        """Exact sites in skipped sibling `.pyi` stubs and cross-stub re-exports (#3333)."""
+        py_parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
+        if py_parser is None:
+            return []
+        seen = {(s.path, s.line, s.col) for s in existing}
+        planned: list[RenameSite] = []
+        issues: list[str] = []
+        unmatched_stubs: set[str] = set()
+        for member in members:
+            module_qn, module_path = self._module_of(member)
+            if (
+                not module_qn
+                or not module_path
+                or Path(module_path).suffix != cs.EXT_PY
+            ):
+                continue
+            stubs = _stubs_of(self.repo_root, module_path)
+            decl_scan = stub_declaration_sites(
+                self.repo_root,
+                stubs,
+                member,
+                module_qn,
+                py_parser,
+                new_name=new_name,
+            )
+            unmatched_stubs.update(decl_scan.unmatched)
+            issues.extend(decl_scan.issues)
+            reexport_scan = stub_reexport_sites(
+                self.repo_root,
+                self.project,
+                module_qn,
+                module_path,
+                member,
+                old_name,
+                py_parser,
+                new_name=new_name,
+            )
+            self._stub_reexport_all_paths.update(reexport_scan.reexporting_paths)
+            issues.extend(reexport_scan.issues)
+            self._collect_stub_sites(
+                (*decl_scan.sites, *reexport_scan.sites), seen, planned
+            )
+        if issues:
+            raise RenameRefused(
+                f"Refusing to rename {qn} to {new_name}: {'; '.join(issues)}",
+                [],
+                [],
+            )
+        if unmatched_stubs:
+            stub_list = ", ".join(sorted(unmatched_stubs))
+            raise RenameRefused(
+                f"Refusing to rename {qn}: sibling stub(s) {stub_list} contain no "
+                f"matching declaration for `{old_name}`; update the stub manually "
+                "before renaming",
+                [],
+                [],
+            )
+        return planned
+
+    def _refuse_go_implementers_unknown(self, qn: str, members: list[str]) -> None:
+        """Refuse when a Go interface whose implementers cgr cannot tell
+        declares the members' name: the hierarchy cannot show what the
+        rename must take along, so any part it leaves behind stops
+        compiling."""
+        unknown = _go_implementers_unknown(self.fetch_all, self.project, members)
+        if unknown is None:
+            return
+        interface, why, name = unknown
+        raise RenameRefused(
+            cs.RENAME_GO_IMPLEMENTERS_UNKNOWN.format(
+                qn=qn,
+                interface=interface,
+                name=name,
+                why=cs.RENAME_GO_IMPLEMENTERS_UNKNOWN_WHY.get(
+                    why, cs.RENAME_GO_IMPLEMENTERS_UNKNOWN_WHY_OTHER
+                ),
+            ),
+            [],
+            [],
+        )
+
+    def _collect_members(
+        self, members: list[str]
+    ) -> tuple[list[RenameSite], list[str], str | None, str | None]:
+        """Every member's sites and unlocatable uses, with the first name and
+        label a member reports."""
+        sites: list[RenameSite] = []
+        unlocatable: list[str] = []
+        old_name: str | None = None
+        label: str | None = None
+        for member in members:
+            member_sites, member_unlocatable, member_name, member_label = self._collect(
+                member
+            )
+            old_name = old_name or member_name
+            label = label or member_label
+            sites.extend(member_sites)
+            unlocatable.extend(member_unlocatable)
+        return sites, unlocatable, old_name, label
+
+    def _identifier_refusal(self, qn: str, new_name: str) -> str | None:
+        """Why `new_name` cannot name the definition, or None.
+
+        Held to the definition's language: Unicode identifiers (`Größe`,
+        `数据`) are valid nearly everywhere and `$` is valid in JS/TS, Java,
+        Scala and Dart, yet an ASCII-only first character refused both while
+        `aünï` passed; and a reserved word passed this check only to fail
+        the post-rewrite parse, if that parse failed at all (issue #3225).
+        """
+        found = graph_query.definition(self.fetch_all, self.project, qn, None)
+        path = found["path"]
+        language = get_language_for_extension(Path(path).suffix) if path else None
+        if not _is_spelled_for(language, new_name):
+            return cs.RENAME_BAD_NAME.format(name=new_name)
+        if (
+            language == cs.SupportedLanguage.PYTHON
+            and (
+                normal := unicodedata.normalize(cs.PY_IDENTIFIER_NORMAL_FORM, new_name)
+            )
+            != new_name
+        ):
+            # Python binds the normalised name, but `__all__`, a patch target
+            # or a keyword argument keep the spelling: `K` (Kelvin) binds
+            # `K`, and `__all__ = ["K"]` names nothing.
+            return cs.RENAME_PY_NORMALISED_NAME.format(name=new_name, normal=normal)
+        if language is None or (
+            language in _RESERVED_METHOD_NAME_LANGUAGES
+            and found["label"] == cs.NodeLabel.METHOD.value
+        ):
+            return None
+        reserved = _RESERVED_WORDS.get(language, frozenset())
+        if language in _RESERVED_METHOD_NAME_LANGUAGES and path is not None:
+            reserved = reserved | self._js_reserved_here(found, language, path)
+        if new_name in reserved:
+            return cs.RENAME_RESERVED_WORD.format(name=new_name, language=language)
+        return None
+
+    def _js_reserved_here(
+        self,
+        found: graph_query.DefinitionRow,
+        language: cs.SupportedLanguage,
+        path: str,
+    ) -> frozenset[str]:
+        """The JS/TS words reserved only in some code that the definition's
+        name sits in.
+
+        Strict code (a module, a class, a "use strict" prologue, TypeScript)
+        reserves `let`, `static`, `yield` and the rest; a module or an async
+        body reserves `await`; a generator body `yield`; a `let`/`const`
+        declaration `let`. A CommonJS script may name a function `await` or
+        `let`, so those were refused there before they could fail.
+        """
+        file = self._js_file(path, language)
+        if file is None:
+            return frozenset()
+        token = (
+            _name_token(
+                file.source,
+                language,
+                found["start_line"],
+                found["end_line"] or found["start_line"],
+                found["name"],
+            )
+            if found["name"] and found["start_line"]
+            else None
+        )
+        node = file.token_at(token[0], token[1]) if token is not None else None
+        return _js_words_at(
+            file,
+            node,
+            binding=True,
+            is_class=found["label"] == cs.NodeLabel.CLASS.value,
+        )
+
+    def _js_file(self, path: str, language: cs.SupportedLanguage) -> _JsFile | None:
+        parser = load_parsers()[0].get(language)
+        if parser is None:
+            return None
+        try:
+            source = (self.repo_root / path).read_bytes()
+        except OSError:
+            source = b""
+        root = parser.parse(source).root_node
+        suffix = Path(path).suffix
+        package_type = (
+            self._package_type(path) if suffix not in _JS_SCRIPT_SUFFIXES else None
+        )
+        module = (
+            suffix in _JS_MODULE_SUFFIXES
+            or any(child.type in _JS_MODULE_STATEMENTS for child in root.named_children)
+            or package_type == cs.JS_PACKAGE_TYPE_MODULE
+            # Node detects a module from module-only syntax in a file no
+            # extension or package type calls CommonJS.
+            or (
+                suffix not in _JS_SCRIPT_SUFFIXES
+                and package_type != cs.JS_PACKAGE_TYPE_COMMONJS
+                and _js_has_module_syntax(root)
+            )
+        )
+        strict = (
+            module
+            or language != cs.SupportedLanguage.JS
+            or _js_opens_with_use_strict(root, source)
+        )
+        return _JsFile(root, source, module, strict)
+
+    def _package_type(self, path: str) -> str | None:
+        """The `type` of the package.json nearest the file, as Node reads it
+        to tell a `.js` module (`"type": "module"`) from a script."""
+        root = self.repo_root.resolve()
+        directory = (self.repo_root / path).resolve().parent
+        while directory.is_relative_to(root):
+            manifest = directory / cs.DEP_FILE_PACKAGE_JSON
+            if manifest.is_file():
+                try:
+                    data = json.loads(manifest.read_text(encoding=cs.ENCODING_UTF8))
+                except (OSError, ValueError):
+                    return None
+                kind = data.get(cs.KEY_TYPE) if isinstance(data, dict) else None
+                return kind if isinstance(kind, str) else None
+            if directory == root:
+                break
+            directory = directory.parent
+        return None
+
+    def _js_imports_reserving(
+        self,
+        imports: list[tuple[ImportSite, str]],
+        old_name: str,
+        new_name: str,
+    ) -> list[RenameSite]:
+        """JS/TS imports that bind the symbol under its own name, where the
+        new name may not be bound: `import { fetch }` would become
+        `import { await }`, which no module accepts, and `const { fetch } =
+        require(...)` `const { let }`, which no code does. One with an alias
+        (`import { fetch as run }`, `{ fetch: run }`) keeps its local name
+        and is not one, nor is a re-export, which binds none."""
+        if (
+            new_name
+            not in _JS_CONTEXT_RESERVED_WORDS | cs.JS_STRICT_RESTRICTED_BINDINGS
+        ):
+            return []
+        files: dict[str, _JsFile | None] = {}
+        found: list[RenameSite] = []
+        for site, module in imports:
+            language = get_language_for_extension(Path(site.path).suffix)
+            if language not in _RESERVED_METHOD_NAME_LANGUAGES or site.alias not in (
+                None,
+                old_name,
+            ):
+                continue
+            if site.path not in files:
+                files[site.path] = self._js_file(site.path, language)
+            file = files[site.path]
+            if file is None:
+                continue
+            if _js_import_reserves(file, site, old_name, new_name):
+                found.append(
+                    RenameSite("import", site.path, site.line, site.col, module, None)
+                )
+        return found
+
+    def _js_sites_reserving(
+        self, sites: list[RenameSite], new_name: str
+    ) -> list[RenameSite]:
+        """JS/TS uses of the symbol where `new_name` is reserved.
+
+        A CommonJS script may define `function await() {}`, but its
+        `fetch(1)` inside an async function becomes `await(1)`: still valid,
+        and no longer a call. The same holds for `yield` in a generator and
+        every strict-only word in a module that imports the function.
+        """
+        if new_name not in _JS_CONTEXT_RESERVED_WORDS:
+            return []
+        files: dict[str, _JsFile | None] = {}
+        found: list[RenameSite] = []
+        for site in sites:
+            language = get_language_for_extension(Path(site.path).suffix)
+            if (
+                site.kind == "definition"
+                or language not in _RESERVED_METHOD_NAME_LANGUAGES
+            ):
+                continue
+            if site.path not in files:
+                files[site.path] = self._js_file(site.path, language)
+            file = files[site.path]
+            node = file.token_at(site.line, site.col) if file is not None else None
+            # `{ fetch }` reads `fetch` too: its key stays, its value is the
+            # rewritten use (`{ fetch: yield }`).
+            if (
+                file is None
+                or node is None
+                or node.type not in _JS_VALUE_REFERENCE_TYPES
+                or _js_is_member_name(node)
+            ):
+                continue
+            if new_name in _js_words_at(file, node, binding=False, is_class=False):
+                found.append(site)
+        return found
+
+    def _refuse_external_overrides(self, qn: str, members: list[str]) -> None:
+        """Refuse a rename that would silently stop an override (issue #3226).
+
+        The graph's override hierarchy holds project methods only, so
+        renaming it whole keeps those consistent. A member that overrides a
+        library base (`Thread.run`, `TestCase.setUp`), declares an override
+        the project does not define (`@Override toString()`), or is a Python
+        protocol method is called by code outside the project under its old
+        name: after the rename nothing calls it, and no site shows why.
+        """
+        prefix = f"{self.project}{cs.SEPARATOR_DOT}"
+        facts = {
+            member: row
+            for member in members
+            for row in self.fetch_all(
+                cq.CYPHER_RENAME_OVERRIDE_FACTS,
+                {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QN: member},
+            )[:1]
+        }
+        # A class that defines a member of the hierarchy answers for the
+        # supertypes above it through that member's own facts.
+        owners = {
+            owner
+            for row in facts.values()
+            if isinstance(owner := row.get(cs.RENAME_FACT_OWNER), str)
+        }
+        reasons = [
+            reason
+            for member, row in facts.items()
+            if (reason := self._member_override_reason(member, row, owners, prefix))
+            is not None
+        ]
+        if reasons:
+            raise RenameRefused(
+                cs.RENAME_EXTERNAL_OVERRIDE.format(
+                    qn=qn,
+                    reasons="; ".join(reasons),
+                    option=self.external_override_opt_in,
+                ),
+                [],
+                [],
+            )
+
+    def _member_override_reason(
+        self, member: str, row: ResultRow, owners: set[str], prefix: str
+    ) -> str | None:
+        """Why renaming `member` would stop it answering something outside
+        the project, or None."""
+        owner = row.get(cs.RENAME_FACT_OWNER)
+        if not isinstance(owner, str):
+            return _external_override_reason(member, row)
+        row = dict(row)
+        # A display, not the bare `sorted` list: the row's lists hold
+        # `ResultScalar`, and a `list[str]` is not one (lists are invariant).
+        row[cs.RENAME_FACT_OUTSIDE_SUPERTYPES] = [
+            *sorted(self._outside_supertypes(owner, owners, prefix))
+        ]
+        if (reason := _external_override_reason(member, row)) is not None:
+            return reason
+        name = str(row.get(cs.KEY_NAME) or member.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+        return self._inherited_contract_reason(member, name, owner, owners, prefix)
+
+    def _inherited_contract_reason(
+        self, qn: str, name: str, owner: str, owners: set[str], prefix: str
+    ) -> str | None:
+        """Why a project class that inherits `qn` needs its name, or None.
+
+        `Task extends Base implements Runnable` declares no `run()`: the one
+        it inherits from `Base` implements `Runnable`, so renaming `Base.run()`
+        leaves `Task` owing it, though `Base` itself implements nothing. A
+        class that declares a member of the hierarchy answers for itself and
+        the classes below it. Only a JDK contract method's name can be owed
+        this way, so other names skip the walk.
+        """
+        if not any(name in names for names in cs.JAVA_STDLIB_CONTRACT_METHODS.values()):
+            return None
+        seen = {owner}
+        frontier = [owner]
+        while frontier:
+            step: list[str] = []
+            for row in self.fetch_all(
+                cq.CYPHER_RENAME_SUBTYPES,
+                {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QNS: frontier},
+            ):
+                subclass = row.get(cs.KEY_QUALIFIED_NAME)
+                if not isinstance(subclass, str) or subclass in seen | owners:
+                    continue
+                seen.add(subclass)
+                declaring = _contract_declarers(
+                    name, sorted(self._outside_supertypes(subclass, owners, prefix))
+                )
+                if declaring:
+                    return cs.RENAME_INHERITED_IMPLEMENTS_OUTSIDE.format(
+                        qn=qn,
+                        subclass=subclass,
+                        name=name,
+                        supertypes=cs.SEPARATOR_COMMA_SPACE.join(declaring),
+                    )
+                step.append(subclass)
+            frontier = step
+        return None
+
+    def _outside_supertypes(self, owner: str, stops: set[str], prefix: str) -> set[str]:
+        """The supertypes outside the project that `owner` extends or
+        implements, directly or through project classes up its chain.
+
+        `Task extends Bridge` and `Bridge implements Runnable`: renaming
+        `Task.run` with its project base `Base.run` leaves `Task` owing
+        `Runnable.run`. The walk does not climb past a class in `stops`,
+        which defines a member of the hierarchy itself.
+        """
+        outside: set[str] = set()
+        seen = {owner}
+        frontier = [owner]
+        while frontier:
+            step: list[str] = []
+            for row in self.fetch_all(
+                cq.CYPHER_RENAME_SUPERTYPES,
+                {cs.KEY_PROJECT_PREFIX: prefix, cs.KEY_QNS: frontier},
+            ):
+                supertype = row.get(cs.RENAME_FACT_SUPERTYPE)
+                if not isinstance(supertype, str) or supertype in seen:
+                    continue
+                seen.add(supertype)
+                labels = row.get(cs.KEY_LABELS)
+                if not supertype.startswith(prefix) or (
+                    isinstance(labels, list)
+                    and cs.NodeLabel.EXTERNAL_MODULE.value in labels
+                ):
+                    outside.add(supertype)
+                elif supertype not in stops:
+                    step.append(supertype)
+            frontier = step
+        return outside
+
+    def _dotted_path_sites(self, members: list[str], old_name: str) -> list[RenameSite]:
+        """Strings spelling a member's whole import path, at its name.
+
+        `mock.patch("pkg.core.helper")`, `monkeypatch.setattr("pkg.mod.fn")`
+        and a `[project.scripts]` entry point `"pkg.core:main"` name the
+        definition by path, not by a code reference, so the rename rewrote
+        every code site and left them: the patching test raised
+        `AttributeError` and the console script pointed nowhere (issue
+        #2810). Only a string that IS the path, a whole string literal or
+        config value, is a site; a longer path, another module's, a bare name
+        or prose around the path stays as written. So does a path another
+        module of the repository spells too (`apps/b/pkg/core.py` beside
+        `apps/a/pkg/core.py`), unless the file sits under this module's
+        import root and not under the other's.
+        """
+        spelled = self._spelled_import_paths(members, old_name)
+        if not spelled:
+            return []
+        longest_first = sorted(spelled, key=len, reverse=True)
+        alternatives = "|".join(re.escape(path) for path in longest_first)
+        entry_points = "|".join(
+            re.escape(path)
+            for path in longest_first
+            if cs.RENAME_ENTRY_POINT_SEPARATOR in path
+        )
+        quoted = re.compile(rf"""(["'])(?P<path>{alternatives})\1""")
+        bare = re.compile(rf"(?<![\w.:])(?P<path>{entry_points})(?![\w.:])")
+        files = self._string_site_files()
+        rivals = self._rival_roots(files, spelled)
+        name_length = len(old_name.encode(cs.ENCODING_UTF8))
+        found: dict[tuple[str, int, int], RenameSite] = {}
+        for file in files:
+            rel = PurePosixPath(file.relative_to(self.repo_root).as_posix())
+            try:
+                raw = file.read_bytes()
+            except OSError:
+                continue
+            # The view the patcher edits: a Python file declaring Latin-1 is
+            # its UTF-8 text, where `é` is two bytes, so a column counted in
+            # the file's own bytes misses the name there.
+            source, _codec = python_source_view(
+                raw, get_language_for_extension(file.suffix), file
+            )
+            patterns = [(quoted, False)]
+            if file.suffix in cs.RENAME_BARE_ENTRY_POINT_SUFFIXES:
+                patterns.append((bare, True))
+            for path, end in _whole_value_paths(source, file.suffix, patterns):
+                spelling = spelled[path]
+                if not _owns_spelling(rel, spelling, rivals.get(spelling.module, [])):
+                    continue
+                line, col = byte_to_line_col(source, end - name_length)
+                found.setdefault(
+                    (rel.as_posix(), line, col),
+                    RenameSite(
+                        cs.RENAME_SITE_KIND_STRING,
+                        rel.as_posix(),
+                        line,
+                        col,
+                        spelling.member,
+                        cs.EdgeResolution.EXACT,
+                    ),
+                )
+        return list(found.values())
+
+    def _spelled_import_paths(
+        self, members: list[str], old_name: str
+    ) -> dict[str, _Spelling]:
+        """Each dotted (`pkg.core.helper`) and entry point (`pkg.core:helper`)
+        path spelling a Python member, mapped to that member."""
+        spelled: dict[str, _Spelling] = {}
+        for member in members:
+            module_qn, module_path = self._module_of(member)
+            inner = member.removeprefix(f"{module_qn}{cs.SEPARATOR_DOT}")
+            if (
+                module_path is None
+                or inner == member
+                or inner.rsplit(cs.SEPARATOR_DOT, 1)[-1] != old_name
+                or get_language_for_extension(Path(module_path).suffix)
+                != cs.SupportedLanguage.PYTHON
+            ):
+                continue
+            for import_path, root in self._python_import_paths(module_path):
+                spelling = _Spelling(member, module_path, import_path, root)
+                spelled[f"{import_path}{cs.SEPARATOR_DOT}{inner}"] = spelling
+                spelled[f"{import_path}{cs.RENAME_ENTRY_POINT_SEPARATOR}{inner}"] = (
+                    spelling
+                )
+        return spelled
+
+    def _rival_roots(
+        self, files: list[Path], spelled: dict[str, _Spelling]
+    ) -> dict[str, list[PurePosixPath]]:
+        """The import roots from which another Python file of the repository
+        is a spelled module path too, by that path."""
+        modules = {spelling.module for spelling in spelled.values()}
+        own = {spelling.path for spelling in spelled.values()}
+        tails = {module.rsplit(cs.SEPARATOR_DOT, 1)[-1] for module in modules}
+        rivals: dict[str, list[PurePosixPath]] = {}
+        for file in files:
+            rel = file.relative_to(self.repo_root).as_posix()
+            stem = file.parent.name if file.stem == cs.PY_PACKAGE_INIT else file.stem
+            if file.suffix != cs.EXT_PY or rel in own or stem not in tails:
+                continue
+            for import_path, root in self._python_import_paths(rel):
+                if import_path in modules:
+                    rivals.setdefault(import_path, []).append(root)
+        return rivals
+
+    def _string_site_files(self) -> list[Path]:
+        # The indexer's own walk, under the repository's `.cgrignore` and
+        # `.gitignore`: a file the project leaves out (a saved fixture) is not
+        # the rename's to edit. It prunes `node_modules` and virtualenvs as it
+        # goes, and skips a symlink, whose in-repository target is walked as
+        # itself and patched once.
+        ignore = load_ignore_patterns(self.repo_root)
+        return [
+            Path(directory) / name
+            for directory, name, _rel in walk_eligible_files(
+                self.repo_root, ignore.exclude or None, ignore.unignore or None
+            )
+            if Path(name).suffix in cs.RENAME_STRING_SUFFIXES
+        ]
+
+    def _python_import_paths(self, module_path: str) -> list[tuple[str, PurePosixPath]]:
+        """The dotted names a Python file imports as, one per import root,
+        with that root.
+
+        A root is the repository or a directory that is not itself a package,
+        so `src/pkg/core.py` imports as `pkg.core` (and `src.pkg.core`), and
+        `pkg/core.py` as `pkg.core`.
+        """
+        parts = list(Path(module_path).with_suffix("").parts)
+        if parts and parts[-1] == cs.PY_PACKAGE_INIT:
+            parts.pop()
+        paths: list[tuple[str, PurePosixPath]] = []
+        for start in range(len(parts)):
+            root = self.repo_root.joinpath(*parts[:start])
+            if start and (root / f"{cs.PY_PACKAGE_INIT}.py").is_file():
+                continue
+            paths.append(
+                (cs.SEPARATOR_DOT.join(parts[start:]), PurePosixPath(*parts[:start]))
+            )
+        return paths
 
     def _go_sites_losing_visibility(
         self, qn: str, sites: list[RenameSite], old_name: str, new_name: str
@@ -1676,7 +3333,12 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        owners = _owners(hierarchy)
+        owners = (
+            _lua_table_owners(hierarchy, self.project, definition)
+            if language == cs.SupportedLanguage.LUA
+            and kind is cs.RenameTargetKind.FUNCTION
+            else _owners(hierarchy)
+        )
         owner_paths = frozenset(s.path for s in definitions)
         target = Target(
             old_name,
@@ -1690,7 +3352,9 @@ class Renamer:
             else frozenset(),
             frozenset((s.path, s.line, s.col) for s in definitions),
         )
-        planned = {(s.path, s.line, s.col) for s in sites}
+        planned = {(s.path, s.line, s.col) for s in sites} | getattr(
+            self, "_stub_preserved", set()
+        )
         statements = [_statement(site) for site in imports]
         leftover = [
             occurrence
@@ -1792,6 +3456,95 @@ class Renamer:
                 )
         return paths
 
+    def _refuse_unrewritable_sites(
+        self,
+        qn: str,
+        members: list[str],
+        old_name: str,
+        sites: list[RenameSite],
+        unlocatable: list[str],
+    ) -> None:
+        """Refuse a rename whose planned sites cannot all be rewritten.
+
+        `allow_heuristic` opts into guessed sites, and none of these is a
+        guess: each is a known site the rename would leave behind or break.
+        """
+        structural = [s for s in sites if s.resolution == _STRUCTURAL]
+        if structural:
+            raise RenameRefused(
+                cs.RENAME_STRUCTURAL_UNLOCATABLE.format(qn=qn, count=len(structural)),
+                structural,
+                unlocatable,
+            )
+        # Every graph-known occurrence without a rewrite location blocks,
+        # whatever bound it: `allow_heuristic` accepts rewriting through a
+        # guessed site, not leaving a known one under the old name.
+        siteless = [s for s in sites if s.kind == "unlocatable"]
+        if siteless:
+            raise RenameRefused(
+                cs.RENAME_SITELESS.format(qn=qn, count=len(siteless)),
+                siteless,
+                unlocatable,
+            )
+        if shared := self._sites_another_namesake_binds(members, old_name, sites):
+            raise RenameRefused(
+                cs.RENAME_SHARED_SITE.format(
+                    qn=qn,
+                    count=len(shared),
+                    name=old_name,
+                    locations=_locations(shared),
+                ),
+                shared,
+                unlocatable,
+            )
+
+    def _sites_another_namesake_binds(
+        self, hierarchy: list[str], old_name: str, sites: list[RenameSite]
+    ) -> list[RenameSite]:
+        """C/C++ use sites the graph also binds to another definition of
+        `old_name`.
+
+        A header expanded in two translation units binds one `LIMIT` token
+        to `a.h`'s `#define LIMIT` in one and to `b.h`'s in the other, and
+        the hybrid frontend records both, at that one site. Rewriting the
+        token for one leaves the other's units without the name.
+        """
+        definitions = [s.path for s in sites if s.kind == "definition"]
+        if not definitions or not all(
+            get_language_for_extension(Path(path).suffix) in cs.C_FAMILY_LANGUAGES
+            for path in definitions
+        ):
+            return []
+        # An overload fan-out's guessed sibling is the ambiguity
+        # `allow_heuristic` decides, not a second definition. A function-like
+        # macro's use keeps tree-sitter's `heuristic` label over libclang's
+        # `exact` one, so only the fan-out label is left out.
+        uses = {
+            (s.path, s.line, s.col): s
+            for s in sites
+            if s.kind != "definition" and s.resolution != cs.EdgeResolution.OVERLOAD
+        }
+        if not uses:
+            return []
+        shared: dict[tuple[str, int, int], RenameSite] = {}
+        for symbol in graph_query.resolve(self.fetch_all, self.project, old_name):
+            other = symbol["qualified_name"]
+            if other in hierarchy:
+                continue
+            try:
+                other_sites, _unlocatable, _name, _label = self._collect(other)
+            except (RenameRefused, PatcherError):
+                continue
+            for site in other_sites:
+                position = (site.path, site.line, site.col)
+                if (
+                    site.kind != "definition"
+                    and site.resolution != cs.EdgeResolution.OVERLOAD
+                    and position in uses
+                ):
+                    shared.setdefault(position, uses[position])
+        return [shared[position] for position in sorted(shared)]
+
     def _namesakes(
         self, old_name: str, hierarchy: list[str], target: Target
     ) -> _Namesakes:
@@ -1858,6 +3611,25 @@ class Renamer:
             == cs.SupportedLanguage.PYTHON
         }
 
+    def _patch_site(
+        self, patcher: Patcher, site: RenameSite, old_name: str, new_name: str
+    ) -> None:
+        if site.kind == cs.RENAME_SITE_KIND_STRING:
+            _replace_in_string(patcher, site, old_name, new_name)
+            return
+        if site.kind == "stub_keep_alias":
+            patcher.replace_identifier_at(
+                site.path,
+                site.line,
+                site.col,
+                old_name,
+                f"{new_name} as {old_name}",
+            )
+            return
+        patcher.replace_identifier_at(
+            site.path, site.line, site.col, old_name, new_name
+        )
+
     def _stage(
         self, report: RenameReport, new_name: str
     ) -> tuple[EditTransaction, dict[str, object], list[str]]:
@@ -1867,43 +3639,48 @@ class Renamer:
         self._refuse_twin_bound_imports(report)
         patcher = Patcher(self.repo_root)
         done: set[tuple[str, int, int]] = set()
-        for site in report.sites:
-            key = (site.path, site.line, site.col)
-            if key in done or site.kind in ("unlocatable", "import"):
-                continue
-            done.add(key)
-            patcher.replace_identifier_at(
-                site.path, site.line, site.col, old_name, new_name
+        try:
+            for site in report.sites:
+                key = (site.path, site.line, site.col)
+                if key in done or site.kind in ("unlocatable", "import"):
+                    continue
+                done.add(key)
+                self._patch_site(patcher, site, old_name, new_name)
+            rewriter = ImportRewriter(self.repo_root, patcher)
+            import_sites = [
+                site
+                for member in report.hierarchy
+                for site, _module in self._import_sites(member, old_name)
+            ]
+            rewriter.retarget(
+                import_sites,
+                SymbolMove(
+                    old_name, ANY_MODULE, ANY_MODULE, new_name=new_name, rebind=True
+                ),
             )
-        rewriter = ImportRewriter(self.repo_root, patcher)
-        import_sites = [
-            site
-            for member in report.hierarchy
-            for site, _module in self._import_sites(member, old_name)
-        ]
-        rewriter.retarget(
-            import_sites,
-            SymbolMove(
-                old_name, ANY_MODULE, ANY_MODULE, new_name=new_name, rebind=True
-            ),
-        )
-        # `__all__` entries live in the defining module and in any Python
-        # module re-exporting the name (a package `__init__`); only a
-        # module-level member can be listed there.
-        # Record HOW MANY entries each file had rewritten. The restoration
-        # check needs to know what this rename touched, not what the file
-        # contains: a whole-file existence question cannot answer a per-site
-        # one, and both earlier phrasings of that check failed for exactly
-        # that reason -- "does the old name appear anywhere" accepted a
-        # partial undo, and "does the new name appear anywhere" rejected a
-        # complete one when the new name was ALREADY exported before the
-        # rename ran (Greptile and CGR-3, PR #1547).
-        self._all_rewrites = {}
-        for path in sorted(self._all_paths(list(report.hierarchy), old_name)):
-            offsets = rewriter.rename_in_all(path, old_name, new_name)
-            if offsets:
-                self._all_rewrites[path] = offsets
-        tx = EditTransaction(self.repo_root)
+            # `__all__` entries live in the defining module and in any Python
+            # module re-exporting the name (a package `__init__`); only a
+            # module-level member can be listed there.
+            # Record HOW MANY entries each file had rewritten. The restoration
+            # check needs to know what this rename touched, not what the file
+            # contains: a whole-file existence question cannot answer a per-site
+            # one, and both earlier phrasings of that check failed for exactly
+            # that reason -- "does the old name appear anywhere" accepted a
+            # partial undo, and "does the new name appear anywhere" rejected a
+            # complete one when the new name was ALREADY exported before the
+            # rename ran (Greptile and CGR-3, PR #1547).
+            self._all_rewrites = {}
+            all_paths = self._all_paths(list(report.hierarchy), old_name)
+            if all_paths:
+                all_paths.update(s.path for s in report.sites if s.kind == "stub")
+                all_paths.update(self._stub_reexport_all_paths)
+            for path in sorted(all_paths):
+                offsets = rewriter.rename_in_all(path, old_name, new_name)
+                if offsets:
+                    self._all_rewrites[path] = offsets
+        except PatcherError as error:
+            raise RenameRefused(str(error), [], []) from error
+        tx = EditTransaction(self.repo_root, project=self.project)
         try:
             results = patcher.stage_into(tx)
         except PatcherError as error:
@@ -2218,50 +3995,219 @@ class Renamer:
                 return False
         return True
 
+    def _expected_namespace_for(self, old: str, row: ResultRow | None) -> str | None:
+        path = row.get(cs.KEY_PATH) if row is not None else None
+        if isinstance(path, str) and path.endswith(cs.EXT_CS):
+            ns = row.get(cs.KEY_NAMESPACE) if row is not None else None
+            declared = csharp_namespaced_from_graph(
+                old, path, self.project, ns if isinstance(ns, str) else None
+            )
+            if declared is not None:
+                return declared.rpartition(cs.SEPARATOR_DOT)[0]
+        mod_qn = self._module_of(old)[0]
+        if old.startswith(mod_qn + cs.SEPARATOR_DOT):
+            tail = old[len(mod_qn) + 1 :]
+            return tail.rpartition(cs.SEPARATOR_DOT)[0]
+        return None
+
+    def _expected_namespaces(
+        self, parents: list[tuple[str, str]], rows: list[ResultRow]
+    ) -> dict[str, str]:
+        row_by_qn = {
+            qn: row
+            for row in rows
+            if isinstance(qn := row.get(cs.KEY_QUALIFIED_NAME), str)
+        }
+        namespaces: dict[str, str] = {}
+        for old, _new in parents:
+            ns = self._expected_namespace_for(old, row_by_qn.get(old))
+            if ns is not None:
+                namespaces[old] = ns
+        return namespaces
+
+    def _parse_patched_file(
+        self,
+        path: str,
+        parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None],
+    ) -> tuple[Node, cs.SupportedLanguage] | None:
+        if path not in parsed_files:
+            lang = get_language_for_extension(Path(path).suffix)
+            parser = load_parsers()[0].get(lang) if lang is not None else None
+            if lang is None or parser is None:
+                parsed_files[path] = None
+            else:
+                try:
+                    raw = (self.repo_root / path).read_bytes()
+                except OSError:
+                    parsed_files[path] = None
+                else:
+                    parsed_files[path] = (parser.parse(raw).root_node, lang)
+        return parsed_files[path]
+
+    @staticmethod
+    def _sig_params_on_node(
+        cur: Node,
+        lang: cs.SupportedLanguage,
+        allowed_names: set[str] | None,
+    ) -> list[str] | None:
+        if lang == cs.SupportedLanguage.CSHARP:
+            if cur.type not in LANGUAGE_SPECS[lang].function_node_types:
+                return None
+            name, params = csharp_utils.extract_method_signature(cur)
+        elif lang == cs.SupportedLanguage.JAVA:
+            info = java_utils.extract_method_info(cur)
+            name, params = info[cs.FIELD_NAME], info[cs.FIELD_PARAMETERS]
+        else:
+            return None
+        if not name or not params:
+            return None
+        if allowed_names is not None and name not in allowed_names:
+            return None
+        return params
+
+    def _patched_sig_candidates(
+        self,
+        qn: str,
+        row: ResultRow,
+        ctx: _SigRewriteContext,
+    ) -> list[list[str]]:
+        path = row.get(cs.KEY_PATH)
+        start_line = row.get(cs.KEY_START_LINE)
+        if not isinstance(path, str) or not isinstance(start_line, int):
+            return []
+        entry = self._parse_patched_file(path, ctx.parsed_files)
+        if entry is None:
+            return []
+        root, lang = entry
+        allowed_names = _declared_owner_names(row, ctx.parents)
+        owner_pts = ctx.owner_points.get(qn, ())
+        target_row = start_line - 1
+        matches: list[list[str]] = []
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if cur.end_point[0] < target_row or cur.start_point[0] > target_row:
+                continue
+            if cur.start_point[0] == target_row and (
+                not owner_pts
+                or all(cur.start_point <= pt < cur.end_point for pt in owner_pts)
+            ):
+                params = self._sig_params_on_node(cur, lang, allowed_names)
+                if params is not None:
+                    matches.append(params)
+            stack.extend(reversed(cur.named_children))
+        return matches
+
+    def _rewrite_sig_owner(
+        self,
+        qn: str,
+        row: ResultRow,
+        ctx: _SigRewriteContext,
+    ) -> str:
+        candidates = {
+            derived
+            for params in self._patched_sig_candidates(qn, row, ctx)
+            if (
+                derived := rewrite_signature_qn_from_params(
+                    qn,
+                    ctx.parents,
+                    params,
+                    expected_namespaces=ctx.expected_namespaces,
+                )
+            )
+            is not None
+        }
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        return rewrite_signature_qn(
+            qn, ctx.parents, expected_namespaces=ctx.expected_namespaces
+        )
+
+    def _collect_row_declared_renames(
+        self,
+        row: ResultRow,
+        sig_owners: frozenset[str],
+        sig_ctx: _SigRewriteContext,
+        parents: list[tuple[str, str]],
+        pairs: list[tuple[str, str]],
+        sig_pairs: list[tuple[str, str]],
+    ) -> None:
+        qn = row.get(cs.KEY_QUALIFIED_NAME)
+        if not isinstance(qn, str) or row.get(cs.KEY_AST_FINGERPRINT):
+            return
+        if qn in sig_owners:
+            rewritten = self._rewrite_sig_owner(qn, row, sig_ctx)
+            if rewritten != qn:
+                sig_pairs.append((qn, rewritten))
+            return
+        for old, new in parents:
+            if qn.startswith(old + cs.SEPARATOR_DOT):
+                pairs.append((qn, new + qn[len(old) :]))
+
     def _declared_renames(
         self, report: RenameReport, new_name: str
-    ) -> list[tuple[str, str]]:
-        parents = [
-            (
-                member,
-                member.rsplit(cs.SEPARATOR_DOT, 1)[0] + cs.SEPARATOR_DOT + new_name,
-            )
-            for member in (*report.hierarchy, *report.companions)
-        ]
+    ) -> tuple[
+        list[tuple[str, str]],
+        list[tuple[str, str]],
+        frozenset[str],
+        dict[str, str],
+    ]:
+        parents = reindexed_names((*report.hierarchy, *report.companions), new_name)
         pairs = list(parents)
-        longer_project_prefixes = graph_query._longer_project_prefixes(
-            self.fetch_all, self.project
+        sig_owners = frozenset(
+            site.owner
+            for site in report.sites
+            if has_signature_qn(site.owner) and site.kind != "unlocatable"
         )
-        for row in self.fetch_all(
+        rows = self.fetch_all(
             cq.CYPHER_DELTA_DEFINITIONS,
             {
                 cs.KEY_PROJECT_PREFIX: f"{self.project}{cs.SEPARATOR_DOT}",
-                cs.KEY_LONGER_PROJECT_PREFIXES: list(longer_project_prefixes),
+                cs.KEY_LONGER_PROJECT_PREFIXES: list(self._project_prefixes()),
                 cs.CYPHER_PARAM_PATHS: list(report.files),
             },
-        ):
+        )
+        expected_namespaces = self._expected_namespaces(parents, rows)
+        sig_ctx = _SigRewriteContext(
+            parents=parents,
+            expected_namespaces=expected_namespaces,
+            owner_points=_owner_patched_points(report, new_name),
+            parsed_files={},
+        )
+        renamed = set(report.hierarchy)
+        groups = {qn_markers.natural_qn(member) for member in renamed}
+        left_behind: list[str] = []
+        sig_pairs: list[tuple[str, str]] = []
+        for row in rows:
             qn = row.get(cs.KEY_QUALIFIED_NAME)
-            if not isinstance(qn, str) or row.get(cs.KEY_AST_FINGERPRINT):
+            if not isinstance(qn, str):
                 continue
-            for old, new in parents:
-                if qn.startswith(old + cs.SEPARATOR_DOT):
-                    pairs.append((qn, new + qn[len(old) :]))
-        return pairs
+            if qn not in renamed and qn_markers.natural_qn(qn) in groups:
+                # A plain `def` of the old name the rename left alone.
+                left_behind.append(qn)
+            self._collect_row_declared_renames(
+                row, sig_owners, sig_ctx, parents, pairs, sig_pairs
+            )
+        pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
+        return pairs, sig_pairs, sig_owners, expected_namespaces
 
     def _enforce_contract(
         self, report: RenameReport, new_name: str, allow_heuristic: bool
     ) -> RenameReport:
         assert self.reingest is not None
         try:
-            pairs = self._declared_renames(report, new_name)
-            delta = measure(
-                self.fetch_all,
-                self.project,
-                self.repo_root,
-                report.files,
-                self.reingest,
-                declared_renames=pairs,
+            pairs, sig_pairs, sig_owners, expected_namespaces = self._declared_renames(
+                report, new_name
             )
+            with measuring_transaction(report.transaction_id):
+                delta = measure(
+                    self.fetch_all,
+                    self.project,
+                    self.repo_root,
+                    report.files,
+                    self.reingest,
+                    declared_renames=[*pairs, *sig_pairs],
+                )
         # The transaction has landed; a graph that cannot be measured is
         # reported, never raised past the committed edit.
         except Exception as error:  # noqa: BLE001
@@ -2293,7 +4239,12 @@ class Renamer:
                 message=cs.RENAME_CONTRACT_UNMEASURED.format(error=error),
             )
         verdict = verify(
-            rename_expectation(pairs, allow_heuristic),
+            rename_expectation(
+                pairs,
+                allow_heuristic,
+                authorized_sig_owners=sig_owners,
+                expected_namespaces=expected_namespaces,
+            ),
             delta,
             rewritten=[
                 (f"{site.path}:{site.line}", site.resolution)
@@ -2361,6 +4312,178 @@ class Renamer:
         )
 
 
+def _external_override_reason(qn: str, row: ResultRow) -> str | None:
+    if row.get(cs.KEY_OVERRIDES_EXTERNAL) is True:
+        return cs.RENAME_OVERRIDES_EXTERNAL.format(qn=qn)
+    name = str(row.get(cs.KEY_NAME) or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+    path = row.get(cs.KEY_PATH)
+    if (
+        isinstance(path, str)
+        and get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON
+        and _PY_PROTOCOL_NAME.fullmatch(name)
+        and (
+            row.get(cs.KEY_LABEL) == cs.NodeLabel.METHOD
+            or (
+                row.get(cs.KEY_LABEL) == cs.NodeLabel.FUNCTION
+                and name in _PY_MODULE_HOOKS
+            )
+        )
+    ):
+        return cs.RENAME_PROTOCOL_METHOD.format(qn=qn, name=name)
+    outside = row.get(cs.RENAME_FACT_OUTSIDE_SUPERTYPES)
+    supertypes = sorted(str(s) for s in outside) if isinstance(outside, list) else []
+    # A project base explains an override marker only when the class has no
+    # supertype outside the project that may declare the method as well
+    # (`Task extends Base implements Runnable`).
+    if row.get(cs.RENAME_FACT_BASES) and not supertypes:
+        return None
+    marker = _override_marker(row)
+    if marker is None:
+        return _implemented_outside(qn, name, supertypes)
+    if row.get(cs.RENAME_FACT_BASES):
+        return cs.RENAME_OVERRIDE_ALSO_OUTSIDE.format(
+            qn=qn, marker=marker, supertypes=cs.SEPARATOR_COMMA_SPACE.join(supertypes)
+        )
+    return cs.RENAME_UNMATCHED_OVERRIDE.format(qn=qn, marker=marker)
+
+
+def _implemented_outside(qn: str, name: str, supertypes: list[str]) -> str | None:
+    """Why an unmarked member is the implementation of a JDK contract.
+
+    `Base implements Runnable` with an unmarked `run()`, and `Leaf extends
+    Base` with `@Override run()`: `Base.run()` explains the marker, so no
+    marker points at `Runnable`. Carrying `Base`'s supertypes down to the
+    marked `Leaf.run()` would also refuse `Sub.plain()` over `Task
+    implements Runnable`, the same shape; only the name tells them apart.
+    """
+    declaring = _contract_declarers(name, supertypes)
+    if not declaring:
+        return None
+    return cs.RENAME_IMPLEMENTS_OUTSIDE.format(
+        qn=qn, name=name, supertypes=cs.SEPARATOR_COMMA_SPACE.join(declaring)
+    )
+
+
+def _contract_declarers(name: str, supertypes: list[str]) -> list[str]:
+    """The JDK types among `supertypes` whose contract requires `name`."""
+    return [
+        supertype
+        for supertype in supertypes
+        if name in cs.JAVA_STDLIB_CONTRACT_METHODS.get(supertype, frozenset())
+    ]
+
+
+def _override_marker(row: ResultRow) -> str | None:
+    decorators = row.get(cs.KEY_DECORATORS)
+    for decorator in decorators if isinstance(decorators, list) else ():
+        text = str(decorator).lstrip("@").split("(", 1)[0].strip()
+        if text.rsplit(cs.SEPARATOR_DOT, 1)[-1].lower() == _OVERRIDE_MARKER:
+            return str(decorator)
+    modifiers = row.get(cs.KEY_MODIFIERS)
+    if isinstance(modifiers, list) and _OVERRIDE_MARKER in modifiers:
+        return _OVERRIDE_MARKER
+    return None
+
+
+class _Spelling(NamedTuple):
+    """A string spelling of a member's import path: the member, its module's
+    file, the dotted module path it goes through and the import root that
+    path is read from (`src` for `src/pkg/core.py` as `pkg.core`)."""
+
+    member: str
+    path: str
+    module: str
+    root: PurePosixPath
+
+
+# A quoted config value is the whole value: after `key =`, an array's `[` or
+# `,`, or alone on its line, and followed by nothing but a separator or a
+# comment. An unquoted entry point (`setup.cfg`) is everything after `=`, an
+# extras list and a comment aside. The space after the extras list belongs to
+# the list, so a run of spaces with no list has one way to match, not one per
+# split between two `\s*`, and a long one is read in linear time.
+_VALUE_BEFORE = re.compile(r"(?:^|[=\[,{])\s*$")
+_VALUE_AFTER = re.compile(r"\s*(?:$|[,\]}#;])")
+_BARE_VALUE_AFTER = re.compile(r"\s*(?:\[[^\]]*\]\s*)?(?:[#;].*)?$")
+# Keeps every byte a lone undecodable byte occupied, so an offset in the
+# decoded text maps back to the same offset in the file.
+_EXACT_BYTES = "surrogateescape"
+
+
+def _whole_value_paths(
+    source: bytes, suffix: str, patterns: list[tuple[re.Pattern[str], bool]]
+) -> Iterator[tuple[str, int]]:
+    """The spelled paths `patterns` find in a file that are a whole string
+    literal (Python) or a whole config value, each with the byte offset
+    where it ends. Each pattern says whether it finds unquoted values."""
+    text = source.decode(cs.ENCODING_UTF8, errors=_EXACT_BYTES)
+    tree: Node | None = None
+    for pattern, bare in patterns:
+        for match in pattern.finditer(text):
+            path = match.group("path")
+            start = len(
+                text[: match.start("path")].encode(
+                    cs.ENCODING_UTF8, errors=_EXACT_BYTES
+                )
+            )
+            end = start + len(path.encode(cs.ENCODING_UTF8, errors=_EXACT_BYTES))
+            if suffix == cs.EXT_PY:
+                tree = tree or _python_tree(source)
+                whole = tree is not None and _whole_python_string(tree, start, end)
+            else:
+                whole = _whole_config_value(text, match, bare)
+            if whole:
+                yield path, end
+
+
+def _python_tree(source: bytes) -> Node | None:
+    parser = load_parsers()[0].get(cs.SupportedLanguage.PYTHON)
+    return None if parser is None else parser.parse(source).root_node
+
+
+def _whole_python_string(tree: Node, start: int, end: int) -> bool:
+    # The bytes between the string's own quotes: `"Do not call
+    # 'pkg.core.helper' directly"` holds the path, but is not it.
+    # A fragment of `"pkg.core.helper" "_v2"` is a whole string node, but
+    # the value is the concatenation, a longer path.
+    node = tree.descendant_for_byte_range(start, end)
+    while node is not None and node.type != cs.TS_PY_STRING:
+        node = node.parent
+    if (
+        node is None
+        or node.child_count < 2
+        or (
+            node.parent is not None and node.parent.type == cs.TS_PY_CONCATENATED_STRING
+        )
+    ):
+        return False
+    return node.children[0].end_byte == start and node.children[-1].start_byte == end
+
+
+def _whole_config_value(text: str, match: re.Match[str], bare: bool) -> bool:
+    line_start = text.rfind("\n", 0, match.start()) + 1
+    line_end = text.find("\n", match.end())
+    before = text[line_start : match.start()]
+    after = text[match.end() : len(text) if line_end < 0 else line_end]
+    if bare:
+        return before.rstrip().endswith("=") and bool(_BARE_VALUE_AFTER.match(after))
+    return bool(_VALUE_BEFORE.search(before)) and bool(_VALUE_AFTER.match(after))
+
+
+def _owns_spelling(
+    rel: PurePosixPath, spelling: _Spelling, rivals: list[PurePosixPath]
+) -> bool:
+    """Whether a string in `rel` spelling a path another module spells too
+    means this member: the nearest import root holding `rel` is its own."""
+    if not rivals:
+        return True
+    holding = [root for root in (spelling.root, *rivals) if rel.is_relative_to(root)]
+    if not holding:
+        return False
+    depth = max(len(root.parts) for root in holding)
+    return [root for root in holding if len(root.parts) == depth] == [spelling.root]
+
+
 class _Namesakes(NamedTuple):
     positions: set[tuple[str, int, int]]
     statements: list[_Span]
@@ -2381,8 +4504,11 @@ def _declares_one_of(path: str, implementations: frozenset[str]) -> bool:
 
 
 def _stubs_of(repo_root: Path, path: str) -> set[str]:
-    """The `.pyi` stubs on disk that declare the module `path` implements:
+    """The eligible `.pyi` stubs on disk that declare the module `path` implements:
     `x.pyi` for `x.py`, and `x/__init__.pyi` or `x.pyi` for `x/__init__.py`."""
+    ignore = load_ignore_patterns(repo_root)
+    exclude = ignore.exclude or None
+    unignore = ignore.unignore or None
     implementation = PurePosixPath(path)
     candidates = [implementation.with_suffix(cs.EXT_PYI)]
     if implementation.parent.name:
@@ -2392,6 +4518,54 @@ def _stubs_of(repo_root: Path, path: str) -> set[str]:
         for stub in candidates
         if implementation in python_stub_implementations(stub)
         and (repo_root / stub).is_file()
+        and is_eligible_rel_file(stub.as_posix(), exclude, unignore)
+    }
+
+
+class _SigRewriteContext(NamedTuple):
+    parents: list[tuple[str, str]]
+    expected_namespaces: dict[str, str]
+    owner_points: dict[str, list[tuple[int, int]]]
+    parsed_files: dict[str, tuple[Node, cs.SupportedLanguage] | None]
+
+
+def _owner_patched_points(
+    report: RenameReport, new_name: str
+) -> dict[str, list[tuple[int, int]]]:
+    """Post-patch `(row, byte_col)` positions for each owner's rewritten sites."""
+    delta = len(new_name.encode(cs.ENCODING_UTF8)) - len(
+        report.old_name.encode(cs.ENCODING_UTF8)
+    )
+    by_line: dict[tuple[str, int], set[int]] = {}
+    owner_sites: dict[str, list[tuple[str, int, int]]] = {}
+    for site in report.sites:
+        if site.kind in ("unlocatable", "import") or site.line <= 0:
+            continue
+        by_line.setdefault((site.path, site.line), set()).add(site.col)
+        owner_sites.setdefault(site.owner, []).append((site.path, site.line, site.col))
+    sorted_cols = {key: sorted(cols) for key, cols in by_line.items()}
+    points: dict[str, list[tuple[int, int]]] = {}
+    for owner, sites in owner_sites.items():
+        points[owner] = [
+            (
+                line - 1,
+                col + sum(1 for c in sorted_cols[(path, line)] if c < col) * delta,
+            )
+            for path, line, col in sites
+        ]
+    return points
+
+
+def _declared_owner_names(
+    row: ResultRow, parents: list[tuple[str, str]]
+) -> set[str] | None:
+    old_name = row.get(cs.KEY_NAME)
+    if not isinstance(old_name, str):
+        return None
+    return {old_name} | {
+        en.rpartition(cs.SEPARATOR_DOT)[2]
+        for eo, en in parents
+        if eo.rpartition(cs.SEPARATOR_DOT)[2] == old_name
     }
 
 
@@ -2405,19 +4579,42 @@ def _target_kind(label: str | None) -> cs.RenameTargetKind:
             return cs.RenameTargetKind.TYPE
 
 
-def _owners(hierarchy: list[str]) -> frozenset[str]:
-    # The class segment of each member's name; a Java or C# signature may
-    # hold dots of its own (`put(Map.Entry)`), so it is cut off first.
+def _lua_table_owners(
+    hierarchy: list[str], project: str, definition_path: str
+) -> frozenset[str]:
+    """Table names owning a Lua table/colon function, empty for plain functions."""
+    rel_parts = Path(definition_path).with_suffix("").parts
+    module_qns = {cs.SEPARATOR_DOT.join((project, *rel_parts))}
+    if rel_parts and rel_parts[-1] == "init":
+        module_qns.add(cs.SEPARATOR_DOT.join((project, *rel_parts[:-1])))
     owners: set[str] = set()
     for member in hierarchy:
-        segments = member.partition(cs.CHAR_PAREN_OPEN)[0].split(cs.SEPARATOR_DOT)
-        if len(segments) > 1:
-            owners.add(segments[-2])
+        owner_qn = _owner_class(member)
+        if not owner_qn:
+            continue
+        if cs.LUA_METHOD_SEPARATOR not in member and owner_qn in module_qns:
+            continue
+        owners.add(owner_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
+    return frozenset(owners)
+
+
+def _owners(hierarchy: list[str]) -> frozenset[str]:
+    # The class/table segment of each member's name; a Java or C# signature may
+    # hold dots of its own (`put(Map.Entry)`), and Lua colon methods separate
+    # the table with `:`, so `_owner_class` extracts the owner first.
+    owners: set[str] = set()
+    for member in hierarchy:
+        if owner := _owner_class(member):
+            owners.add(owner.rsplit(cs.SEPARATOR_DOT, 1)[-1])
     return frozenset(owners)
 
 
 def _owner_class(member: str) -> str:
-    return member.partition(cs.CHAR_PAREN_OPEN)[0].rpartition(cs.SEPARATOR_DOT)[0]
+    head = member.partition(cs.CHAR_PAREN_OPEN)[0]
+    dot = head.rfind(cs.SEPARATOR_DOT)
+    colon = head.rfind(cs.LUA_METHOD_SEPARATOR)
+    cut = max(dot, colon)
+    return head[:cut] if cut >= 0 else ""
 
 
 def _statement(site: ImportSite) -> _Span:
@@ -2484,6 +4681,8 @@ def rename(
     after_apply: Callable[[list[str]], None] | None = None,
     reingest: Reingest | None = None,
     heuristic_opt_in: str = cs.MCPParamName.ALLOW_HEURISTIC,
+    allow_external_override: bool = False,
+    external_override_opt_in: str = cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE,
 ) -> RenameReport:
     """The op: plan (and refuse on ambiguity) or plan and apply.
 
@@ -2498,6 +4697,8 @@ def rename(
         after_apply=after_apply,
         reingest=reingest,
         heuristic_opt_in=heuristic_opt_in,
+        allow_external_override=allow_external_override,
+        external_override_opt_in=external_override_opt_in,
     )
     if dry_run:
         return renamer.preview(qualified_name, new_name, allow_heuristic)

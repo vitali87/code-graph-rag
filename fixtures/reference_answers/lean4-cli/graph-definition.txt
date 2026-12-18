@@ -1,0 +1,18 @@
+$ cgr -q graph definition lean4-cli.Cli.Basic.Cli.Cmd.help --project lean4-cli --repo-path '<root>'
+status: 0
+--- stdout
+{
+  "decorators": [],
+  "docstring": "Renders the help for `c`.",
+  "end_line": 1184,
+  "found": true,
+  "label": "Function",
+  "name": "help",
+  "name_line": 1176,
+  "path": "Cli/Basic.lean",
+  "qualified_name": "lean4-cli.Cli.Basic.Cli.Cmd.help",
+  "source": "def help (c : Cmd) : String :=\n      lines #[\n        c.metaDataInfo,\n        \"\\n\" ++ c.usageInfo,\n        \"\\n\" ++ c.flagInfo,\n        (if \u00acc.meta.positionalArgs.isEmpty \u2228 c.meta.hasVariableArg then \"\\n\" else \"\") ++ c.positionalArgInfo,\n        (if \u00acc.subCmds.isEmpty then \"\\n\" else \"\") ++ c.subCommandInfo,\n        (if c.meta.hasFurtherInformation then \"\\n\" else \"\") ++ optStr c.meta.furtherInformation?\n      ]",
+  "start_col": 4,
+  "start_line": 1176
+}
+--- stderr

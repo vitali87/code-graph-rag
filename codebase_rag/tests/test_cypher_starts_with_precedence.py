@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 
@@ -39,10 +37,10 @@ def test_the_scan_sees_the_query_that_shipped_broken() -> None:
     assert not _UNPARENTHESISED.search("x STARTS WITH (name + '.')")
 
 
-@pytest.mark.parametrize(
-    "query",
-    [query for _, query in _cypher_strings()],
-    ids=[name for name, _ in _cypher_strings()],
-)
-def test_concatenation_after_a_string_operator_is_parenthesised(query: str) -> None:
-    assert not _UNPARENTHESISED.search(query), query
+def test_concatenation_after_a_string_operator_is_parenthesised() -> None:
+    offenders = [
+        (name, query)
+        for name, query in _cypher_strings()
+        if _UNPARENTHESISED.search(query)
+    ]
+    assert not offenders, offenders

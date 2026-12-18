@@ -299,10 +299,14 @@ class TestVersionPair:
     def test_the_crate_pins_the_runtime_checked_with_it(self) -> None:
         checked = getattr(RUST, cs.EG_RUST_TREE_BRIDGE).TREE_SITTER_CRATE
         pinned = _toml(CRATE_DIR / "Cargo.toml")["dependencies"]["tree-sitter"]
+        # A package with a source is one Cargo fetched and compiled as the
+        # runtime. The lock also holds a source-less `tree-sitter`: the path
+        # crate standing in for the 0.25 runtime tree-sitter-lean4 names,
+        # which compiles no C (test_grammar_pins.py holds it to that).
         locked = [
             package["version"]
             for package in _toml(CRATE_DIR / "Cargo.lock")["package"]
-            if package["name"] == "tree-sitter"
+            if package["name"] == "tree-sitter" and "source" in package
         ]
         assert (pinned, locked) == (f"={checked}", [checked]), (
             f"rust/cgr_graph_rs must pin and lock the tree-sitter crate at "

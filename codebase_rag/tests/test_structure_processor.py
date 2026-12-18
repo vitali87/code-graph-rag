@@ -8,6 +8,12 @@ import pytest
 from codebase_rag.constants import SupportedLanguage
 from codebase_rag.models import LanguageSpec
 from codebase_rag.parsers.structure_processor import StructureProcessor
+from codebase_rag.tests.conftest import (
+    create_and_run_updater,
+    entry_denied,
+    get_node_names,
+    needs_binding_permissions,
+)
 
 
 def _make_mock_queries(
@@ -344,6 +350,85 @@ class TestIdentifyStructure:
         assert processor.structural_elements[Path("pkg")] == "test_project.pkg"
         assert processor.structural_elements[Path("folder")] is None
 
+    def test_a_skipped_directory_is_not_entered(
+        self,
+        temp_repo: Path,
+        processor: StructureProcessor,
+    ) -> None:
+        # CodeRabbit review of #3644: `rglob` listed all of `.git/objects`
+        # only to reject each entry; the Rust frame's walk prunes before
+        # descending (#3766).
+        for folder in ("objects/12", "objects/34", "refs/heads"):
+            (temp_repo / ".git" / folder).mkdir(parents=True)
+        (temp_repo / "valid" / "inner").mkdir(parents=True)
+        from codebase_rag import engine_frame
+
+        plan = engine_frame.require_file_plan(temp_repo)
+        visited = [visited.key for visited in plan.dirs]
+        processor.identify_structure(emit=False)
+
+        assert not [
+            key for key in visited if key == ".git" or key.startswith(".git/")
+        ], visited
+        assert not [
+            key
+            for key in processor.structural_elements
+            if key == Path(".git") or ".git" in key.parts
+        ]
+        assert Path("valid/inner") in processor.structural_elements
+
+    def test_a_scoped_walk_reaches_a_directory_under_an_unnamed_one(
+        self, temp_repo: Path, processor: StructureProcessor
+    ) -> None:
+        (temp_repo / "a" / "b" / "c").mkdir(parents=True)
+
+        processor.identify_structure(only={"a/b"}, emit=False)
+
+        assert Path("a/b") in processor.structural_elements
+        assert Path("a") not in processor.structural_elements
+        assert Path("a/b/c") not in processor.structural_elements
+
+    @needs_binding_permissions
+    @pytest.mark.parametrize(
+        "locked_rel",
+        ["locked", "pkg/sub/locked"],
+        ids=["one-level-below-the-root", "inside-a-nested-package"],
+    )
+    def test_a_folder_the_walk_may_not_enter_is_not_a_package(
+        self, temp_repo: Path, mock_ingestor: MagicMock, locked_rel: str
+    ) -> None:
+        # Issue #3748: the parent lists the folder but nothing in it can be
+        # stat'ed, and on Python 3.12 and 3.13 asking for its `__init__.py`
+        # raised PermissionError out of the whole run. Python 3.14 reads it
+        # as absent, so the folder is a Folder on every version. One level
+        # down, the run's setup (the tsconfig search) raised before this.
+        package = temp_repo / "pkg" / "sub"
+        package.mkdir(parents=True)
+        locked = temp_repo / locked_rel
+        locked.mkdir(exist_ok=True)
+        for directory in (package.parent, package, locked):
+            (directory / "__init__.py").touch()
+        (package / "mod.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        with entry_denied(locked):
+            updater = create_and_run_updater(
+                temp_repo, mock_ingestor, skip_if_missing="python"
+            )
+            is_package = updater.factory.structure_processor.is_package_dir(locked)
+
+        assert is_package is False
+        recorded = {
+            (c.args[0], c.args[1].get("path"))
+            for c in mock_ingestor.ensure_node_batch.call_args_list
+            if c.args[0] in ("Package", "Folder")
+        }
+        assert recorded == {
+            ("Package", "pkg"),
+            ("Package", "pkg/sub"),
+            ("Folder", locked_rel),
+        }
+        modules = get_node_names(mock_ingestor, "Module")
+        assert any(name.endswith(".pkg.sub.mod") for name in modules), modules
+
 
 class TestProcessGenericFile:
     def test_file_in_package(
@@ -362,7 +447,7 @@ class TestProcessGenericFile:
         processor.identify_structure()
         mock_ingestor.reset_mock()
 
-        processor.process_generic_file(file_path, "data.json")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c
@@ -400,7 +485,7 @@ class TestProcessGenericFile:
         link = temp_repo / "alias.md"
         link.symlink_to(target)
 
-        processor.process_generic_file(link, "alias.md")
+        processor.process_generic_file(link)
 
         node_calls = [
             c
@@ -432,7 +517,7 @@ class TestProcessGenericFile:
         processor.identify_structure()
         mock_ingestor.reset_mock()
 
-        processor.process_generic_file(file_path, "readme.txt")
+        processor.process_generic_file(file_path)
 
         rel_calls = [
             c
@@ -459,7 +544,7 @@ class TestProcessGenericFile:
         processor.identify_structure()
         mock_ingestor.reset_mock()
 
-        processor.process_generic_file(file_path, "config.yaml")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c
@@ -488,7 +573,7 @@ class TestProcessGenericFile:
         file_path = temp_repo / "script.sh"
         file_path.touch()
 
-        processor.process_generic_file(file_path, "script.sh")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c
@@ -506,7 +591,7 @@ class TestProcessGenericFile:
         file_path = temp_repo / "Makefile"
         file_path.touch()
 
-        processor.process_generic_file(file_path, "Makefile")
+        processor.process_generic_file(file_path)
 
         node_calls = [
             c
@@ -570,3 +655,69 @@ class TestStructureProcessorSlots:
         assert hasattr(processor, "project_name")
         assert hasattr(processor, "queries")
         assert hasattr(processor, "structural_elements")
+
+
+def test_scoped_identify_structure_rebinds_parent_to_retained_container_identity(
+    temp_repo: Path,
+    processor: StructureProcessor,
+    mock_ingestor: MagicMock,
+) -> None:
+    """A scoped `identify_structure(only=...)` must attach scoped rows to the
+    parent container's RETAINED identity when the parent is outside `only`."""
+    outer = temp_repo / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    (outer / "__init__.py").touch()
+    (inner / "__init__.py").touch()
+
+    processor.identify_structure()
+    assert processor.structural_elements[Path("outer")] == "test_project.outer"
+    assert (
+        processor.structural_elements[Path("outer/inner")] == "test_project.outer.inner"
+    )
+
+    # Both packages lose `__init__.py`, but only `outer/inner` is in scope.
+    (outer / "__init__.py").unlink()
+    (inner / "__init__.py").unlink()
+    mock_ingestor.reset_mock()
+
+    processor.identify_structure(only={"outer/inner"})
+
+    assert processor.structural_elements[Path("outer")] == "test_project.outer"
+    assert processor.structural_elements[Path("outer/inner")] is None
+    emitted_nodes = [
+        (call.args[0], call.args[1]["path"])
+        for call in mock_ingestor.ensure_node_batch.call_args_list
+    ]
+    assert emitted_nodes == [("Folder", "outer/inner")]
+    emitted_rels = [
+        (call.args[0], call.args[1], call.args[2])
+        for call in mock_ingestor.ensure_relationship_batch.call_args_list
+    ]
+    assert len(emitted_rels) == 1
+    start, rel_type, _end = emitted_rels[0]
+    assert start == ("Package", "qualified_name", "test_project.outer")
+    assert rel_type == "CONTAINS_FOLDER"
+
+    # Reverse direction: outer was a Folder, gains `__init__.py` out of scope,
+    # while `outer/inner` gains `__init__.py` in scope.
+    processor.identify_structure()
+    assert processor.structural_elements[Path("outer")] is None
+    (outer / "__init__.py").touch()
+    (inner / "__init__.py").touch()
+    mock_ingestor.reset_mock()
+
+    processor.identify_structure(only={"outer/inner"})
+
+    assert processor.structural_elements[Path("outer")] is None
+    assert (
+        processor.structural_elements[Path("outer/inner")] == "test_project.outer.inner"
+    )
+    emitted_rels = [
+        (call.args[0], call.args[1], call.args[2])
+        for call in mock_ingestor.ensure_relationship_batch.call_args_list
+    ]
+    assert len(emitted_rels) == 1
+    start, rel_type, _end = emitted_rels[0]
+    assert start == ("Folder", "absolute_path", outer.resolve().as_posix())
+    assert rel_type == "CONTAINS_PACKAGE"

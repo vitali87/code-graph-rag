@@ -29,7 +29,9 @@ from collections.abc import Iterable
 from .constants import (
     ANCHOR_HASH_VERSION,
     CYPHER_DEFAULT_LIMIT,
+    CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS,
     DEFINITION_NODE_LABELS,
+    GLOSS_UNATTACHED_STATES,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
     KEY_ROW_INDEX,
@@ -37,6 +39,7 @@ from .constants import (
     KEY_TO_VAL,
     NODE_UNIQUE_CONSTRAINTS,
     SNIPPET_NODE_LABELS,
+    TRACE_CONFIRMED_PROPS,
     GlossAnchorState,
     NodeLabel,
     RelationshipType,
@@ -53,8 +56,17 @@ CYPHER_DELETE_ALL = "MATCH (n) DETACH DELETE n;"
 # `:IncompleteRun` is the CLI's own sync marker, unattached to any project
 # tree on purpose (see CYPHER_MARK_PROJECT_INCOMPLETE); doctor reports it as
 # an interrupted sync, not as an orphan (issue #2394).
+# A LOST or AMBIGUOUS gloss keeps its note with no edge by design (#1808),
+# so it is no orphan either (issue #2652). The state is coalesced: a gloss
+# with none would make the test null, and WHERE drops a null row before the
+# degree check (bot review on PR #2697).
+_UNATTACHED_GLOSS_STATES = ", ".join(
+    f"'{state}'" for state in sorted(GLOSS_UNATTACHED_STATES)
+)
 CYPHER_AUDIT_ORPHANS = (
     "MATCH (n) WHERE NOT n:Project AND NOT n:IncompleteRun "
+    "AND NOT (n:Gloss AND coalesce(n.anchor_state, '') "
+    f"IN [{_UNATTACHED_GLOSS_STATES}]) "
     "OPTIONAL MATCH (n)--(x) "
     "WITH n, count(x) AS degree "
     "WHERE degree = 0 "
@@ -327,14 +339,18 @@ _DEFINITION_RELS = (
 
 
 def _belongs_to_p(var: str) -> str:
+    return _name_belongs_to_p(f"{var}.qualified_name")
+
+
+def _name_belongs_to_p(name: str) -> str:
     # A qualified name is `p`'s when it is `p` or sits under `p.`, but not
     # under a longer registered name such as `p.v2` (issue #1985): the rule
     # CYPHER_DELETE_MODULE applies. `nested` is bound to those longer names.
     return (
-        f"({var}.qualified_name = p.name "
-        f"OR {var}.qualified_name STARTS WITH (p.name + '.')) "
-        f"AND NOT any(q IN nested WHERE {var}.qualified_name = q "
-        f"OR {var}.qualified_name STARTS WITH (q + '.'))"
+        f"({name} = p.name "
+        f"OR {name} STARTS WITH (p.name + '.')) "
+        f"AND NOT any(q IN nested WHERE {name} = q "
+        f"OR {name} STARTS WITH (q + '.'))"
     )
 
 
@@ -406,33 +422,24 @@ CYPHER_PROJECT_SYNC_TIMES = (
 # Module's qn the bare project name, so the prefix test alone would miss them
 # (review of PR 2497); the trailing dot of the prefix still keeps a project
 # whose name only starts with this one (`acme.webapp` beside `acme.web`).
-CYPHER_RETIRE_PROJECT = """
+CYPHER_RETIRE_PROJECT = (
+    """
 MATCH (p:Project {name: $project_name})
 OPTIONAL MATCH (p)-[:CONTAINS_PACKAGE|CONTAINS_FOLDER|CONTAINS_FILE|CONTAINS_MODULE|CONTAINS_SECTION*]->(container)
 WHERE container.qualified_name = $project_name
    OR container.qualified_name STARTS WITH $project_prefix
 OPTIONAL MATCH (container)-[:DEFINES|DEFINES_METHOD|HAS_PARAMETER|HAS_FIELD|HAS_VARIANT*]->(defined)
-DETACH DELETE p, container, defined
+WITH collect(DISTINCT p) + collect(DISTINCT container) + collect(DISTINCT defined) AS owned
 """
+    + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
+)
 
 
-# Deletes what `p` claims, except a Folder or File another project claims
-# too: that one only loses `p`'s edges. The named nodes go first, so the
-# check that follows walks up from each Folder/File over what is left; no
-# large list is ever a grouping key, which cost seconds per thousand nodes.
-# Another project `q` claims a Folder/File it reaches through Folders and
-# Files from itself or from one of its own Packages, the same two walks as
-# _CYPHER_PROJECT_CLAIMS taken upward.
-def _delete_project(match_filter: str = "") -> str:
-    return f"""
-MATCH (p:Project {{name: $project_name}}){match_filter}
-{_CYPHER_PROJECT_CLAIMS}
-WITH [c IN owned WHERE c:Folder OR c:File] AS shareable,
-[c IN owned WHERE NOT (c:Folder OR c:File)] AS named
-FOREACH (n IN named | DETACH DELETE n)
-WITH shareable
-UNWIND shareable AS c
-OPTIONAL MATCH (c)<-[:{_SHARED_ENTRY_RELS}*]-(holder)
+# Deletes the Folder/File bound to `c` unless a project other than
+# `$project_name` claims it. Another project `q` claims a Folder/File it
+# reaches through Folders and Files from itself or from one of its own
+# Packages, the same two walks as _CYPHER_PROJECT_CLAIMS taken upward.
+_DELETE_UNLESS_CLAIMED_ELSEWHERE = f"""OPTIONAL MATCH (c)<-[:{_SHARED_ENTRY_RELS}*]-(holder)
 WHERE NOT (holder:Folder OR holder:File)
 OPTIONAL MATCH (holder)<-[:{_CONTAINMENT_RELS}*0..]-(q:Project)
 WHERE q.name <> $project_name
@@ -442,6 +449,37 @@ WITH c, count(q) AS other_claims
 WHERE other_claims = 0
 DETACH DELETE c
 """
+
+
+# Deletes what `p` claims, except a Folder or File another project claims
+# too: that one only loses `p`'s edges. The named nodes go first, so the
+# check that follows walks up from each Folder/File over what is left; no
+# large list is ever a grouping key, which cost seconds per thousand nodes.
+# The resource-to-resource flows go before any of that: both ends of one are
+# shared Resource nodes, so no detach of what `p` claims reaches it, and its
+# `scope` names the function or module that produced it, one of `p`'s
+# qualified names (issue #2746).
+# Matching the scope by name rather than against `owned` takes a flow of a
+# unit cut off from `p` too, and keeps `owned` out of a grouping key. The
+# step follows `match_filter`, so prune's guarded variant removes no flow of
+# a project it leaves alone.
+def _delete_project(match_filter: str = "") -> str:
+    return f"""
+MATCH (p:Project {{name: $project_name}}){match_filter}
+OPTIONAL MATCH (longer:Project) WHERE longer.name STARTS WITH (p.name + '.')
+WITH p, collect(longer.name) AS nested
+OPTIONAL MATCH (:Resource)-[rf:FLOWS_TO]->(:Resource)
+WHERE {_name_belongs_to_p("rf.scope")}
+WITH p, collect(rf) AS flows
+FOREACH (r IN flows | DELETE r)
+WITH p
+{_CYPHER_PROJECT_CLAIMS}
+WITH [c IN owned WHERE c:Folder OR c:File] AS shareable,
+[c IN owned WHERE NOT (c:Folder OR c:File)] AS named
+FOREACH (n IN named | DETACH DELETE n)
+WITH shareable
+UNWIND shareable AS c
+{_DELETE_UNLESS_CLAIMED_ELSEWHERE}"""
 
 
 CYPHER_DELETE_PROJECT = _delete_project()
@@ -520,6 +558,28 @@ def _sweep_detached() -> str:
         "WITH nested\n"
         for label in _DETACHABLE_LABELS
     )
+
+
+# The orphan prune's delete for a Folder whose directory is still on disk but
+# outside this project's walk (`.cgrignore`, `--exclude`; issue #2884). Folder
+# identity is the absolute path, so one checkout indexed under two names, or a
+# project nested in another, shares the node, and DETACH DELETE took it out of
+# the other project's tree too. This project's own containment edges go first
+# (from its Project or one of its Packages), then the Folder, only when no
+# other project still claims it. A Package under a longer registered name
+# (`demo.copy.pkg` beside `demo`) is that project's, so its edge stays: taken,
+# the claim check would find no other holder and delete the Folder from it.
+CYPHER_RELEASE_FOLDER = f"""
+OPTIONAL MATCH (longer:Project) WHERE longer.name STARTS WITH $project_prefix
+WITH collect(longer.name) AS nested
+MATCH (holder)-[r:CONTAINS_FOLDER]->(:Folder {{absolute_path: $path}})
+WHERE (holder:Project AND holder.name = $project_name)
+OR (holder:Package AND ({_belongs_to_named("holder")}))
+DELETE r
+"""
+CYPHER_DELETE_UNCLAIMED_FOLDER = (
+    "MATCH (c:Folder {absolute_path: $path})\n" + _DELETE_UNLESS_CLAIMED_ELSEWHERE
+)
 
 
 # Run after CYPHER_DELETE_PROJECT: the project's Packages and Modules that no
@@ -866,13 +926,6 @@ CYPHER_RETURN_COUNT = (
 )
 CYPHER_SET_PROPS_RETURN_COUNT = f"SET r += row.props\n{CYPHER_RETURN_COUNT}"
 
-CYPHER_GET_FUNCTION_SOURCE_LOCATION = """
-MATCH (m:Module)-[:DEFINES]->(n)
-WHERE id(n) = $node_id
-RETURN n.qualified_name AS qualified_name, n.start_line AS start_line,
-       n.end_line AS end_line, m.path AS path, n.absolute_path AS absolute_path
-"""
-
 # One source for every definition lookup (issue #1925): see
 # DEFINITION_NODE_LABELS. Sorted so the generated Cypher is stable across runs
 # rather than varying with frozenset iteration order.
@@ -945,6 +998,29 @@ OPTIONAL MATCH (m:Module)-[:{_SNIPPET_CONTAINMENT}*1..{SNIPPET_MODULE_FALLBACK_M
 RETURN n.name AS name, n.start_line AS start, n.end_line AS end, coalesce(n.path, m.path) AS path,
        n.absolute_path AS absolute_path, n.docstring AS docstring
 ORDER BY labels(n)[0], coalesce(n.path, m.path), n.start_line
+LIMIT 1
+"""
+
+# Any definition by node id, read as the lookup above reads it (issue #3677).
+# Matching only what a Module DEFINES directly missed every method (its class
+# DEFINES_METHOD it) and every nested or local function (its parent DEFINES
+# it), so in a method-only language almost no id had source. The node's own
+# path comes first; the module reached through the containment edges serves a
+# node without one.
+CYPHER_GET_FUNCTION_SOURCE_LOCATION = f"""
+MATCH (n) WHERE id(n) = $node_id AND {_any_label("n", _GRAPH_DEFINITION_LABELS)}
+OPTIONAL MATCH (m:Module)-[:{_SNIPPET_CONTAINMENT}*1..{SNIPPET_MODULE_FALLBACK_MAX_DEPTH}]->(n)
+RETURN n.qualified_name AS qualified_name, n.start_line AS start_line,
+       n.end_line AS end_line, coalesce(n.path, m.path) AS path,
+       n.absolute_path AS absolute_path
+ORDER BY coalesce(n.path, m.path)
+LIMIT 1
+"""
+
+CYPHER_GET_DEFINITION_NODE_ID = f"""
+MATCH (n) WHERE n.qualified_name = $qn AND {_any_label("n", _GRAPH_DEFINITION_LABELS)}
+RETURN id(n) AS node_id
+ORDER BY id(n)
 LIMIT 1
 """
 
@@ -1120,11 +1196,21 @@ _DEAD_CODE_REL_TYPES = "|".join(
     )
 )
 
+CYPHER_MODULE_QN_BY_PATH = """
+MATCH (m:Module)
+WHERE m.path = $path
+  AND (m.qualified_name = $project_name OR m.qualified_name STARTS WITH $project_prefix)
+RETURN m.qualified_name AS qualified_name
+ORDER BY m.qualified_name
+LIMIT 1
+"""
+
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
 WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
        n.name AS name, n.path AS path, n.namespace AS namespace,
        n.start_line AS start_line, n.end_line AS end_line,
+       n.decorated_start_line AS decorated_start_line,
        n.decorators AS decorators, n.is_exported AS is_exported,
        n.overrides_external AS overrides_external,
        n.is_program_main AS is_program_main,
@@ -1238,6 +1324,45 @@ def build_merge_relationship_query(
     return query
 
 
+def build_update_site_less_relationship_query(
+    from_label: str,
+    from_key: str,
+    rel_type: str,
+    to_label: str,
+    to_key: str,
+    site_keys: tuple[str, ...],
+) -> str:
+    # A row without its relationship's site keys belongs on the pair's
+    # site-less edge. A MERGE cannot name "the edge with none of these", and
+    # on the endpoints alone it matches every located edge too (issue #2879).
+    site_less = " AND ".join(f"r.{key} IS NULL" for key in site_keys)
+    return (
+        f"MATCH (a:{from_label} {{{from_key}: row.from_val}})"
+        f"-[r:{rel_type}]->(b:{to_label} {{{to_key}: row.to_val}})\n"
+        f"WHERE {site_less}\n"
+        "SET r += row.props\n"
+        f"RETURN DISTINCT row.{KEY_ROW_INDEX} AS {KEY_ROW_INDEX}"
+    )
+
+
+def build_create_site_less_relationship_query(
+    from_label: str,
+    from_key: str,
+    rel_type: str,
+    to_label: str,
+    to_key: str,
+) -> str:
+    # Returns each written row's ordinal, so a caller that folded several
+    # rows into one edge can count every row it stands for.
+    return (
+        f"MATCH (a:{from_label} {{{from_key}: row.from_val}}), "
+        f"(b:{to_label} {{{to_key}: row.to_val}})\n"
+        f"CREATE (a)-[r:{rel_type}]->(b)\n"
+        "SET r += row.props\n"
+        f"RETURN row.{KEY_ROW_INDEX} AS {KEY_ROW_INDEX}"
+    )
+
+
 def build_create_node_query(label: str, id_key: str) -> str:
     return f"CREATE (n:{label} {{{id_key}: row.id}})\nSET n += row.props"
 
@@ -1321,6 +1446,7 @@ CYPHER_GRAPH_DEFINITION = f"""MATCH (n)
 WHERE {_any_label("n", _GRAPH_DEFINITION_LABELS)} AND n.qualified_name = $qn AND n.qualified_name STARTS WITH $project_prefix
 RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.name AS name,
        n.path AS path, n.start_line AS start_line, n.end_line AS end_line,
+       n.start_col AS start_col,
        n.decorated_start_line AS decorated_start_line, n.decorators AS decorators,
        n.name_start_line AS name_start_line, n.docstring AS docstring
 {_DEFINITION_TIEBREAK}
@@ -1603,6 +1729,11 @@ _GLOSS_ROW = (
 CYPHER_GLOSS_READ = f"""MATCH (g:{_GLOSS} {{qualified_name: $qn}})
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)
 RETURN {_GLOSS_ROW}"""
+CYPHER_GLOSS_DELETE = (
+    f"MATCH (g:{_GLOSS} {{qualified_name: $qn}}) "
+    "WHERE coalesce(g.target_qn, '') = $target_qn "
+    "DETACH DELETE g"
+)
 CYPHER_GLOSSES_ANNOTATING = f"""MATCH (g:{_GLOSS})-[:{_ANNOTATES}]->(t)
 WHERE t.qualified_name = $qn
 OPTIONAL MATCH (g)-[:{_MENTIONS}]->(m)
@@ -1753,6 +1884,39 @@ CYPHER_GRAPH_IMPLEMENTORS = """MATCH (impl)-[r:INHERITS|IMPLEMENTS]->(base)
 WHERE base.qualified_name = $qn AND impl.qualified_name STARTS WITH $project_prefix
 RETURN labels(impl)[0] AS label, impl.qualified_name AS qualified_name,
        impl.path AS path, type(r) AS rel_type"""
+# What a rename must not silently break (issue #3226): whether a method
+# overrides something outside the project, the override markers it carries,
+# how many project methods it overrides, its class, and the supertypes outside
+# the project that class extends or implements, any of which may declare it
+# too. A library type is an ExternalModule even when its name starts like the
+# project's (`java.lang.Runnable` in a project named `java`).
+CYPHER_RENAME_OVERRIDE_FACTS = f"""MATCH (n)
+WHERE {_any_label("n", _GRAPH_DEFINITION_LABELS)} AND n.qualified_name = $qn AND n.qualified_name STARTS WITH $project_prefix
+OPTIONAL MATCH (n)-[:OVERRIDES]->(base)
+WITH n, count(base) AS bases
+OPTIONAL MATCH (owner)-[:DEFINES_METHOD]->(n)
+OPTIONAL MATCH (owner)-[:INHERITS|IMPLEMENTS]->(outside)
+WHERE outside:{NodeLabel.EXTERNAL_MODULE.value}
+   OR NOT outside.qualified_name STARTS WITH $project_prefix
+WITH n, bases, owner, collect(DISTINCT outside.qualified_name) AS outside_supertypes
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+       n.name AS name, n.path AS path,
+       n.overrides_external AS overrides_external, n.decorators AS decorators,
+       n.modifiers AS modifiers, bases, outside_supertypes,
+       owner.qualified_name AS owner"""
+# The direct supertypes of project classes, a step of the rename's walk up a
+# class chain for contracts declared further up (`Task extends Bridge`, where
+# `Bridge implements Runnable`).
+CYPHER_RENAME_SUPERTYPES = """MATCH (c)-[:INHERITS|IMPLEMENTS]->(s)
+WHERE c.qualified_name IN $qns AND c.qualified_name STARTS WITH $project_prefix
+RETURN DISTINCT c.qualified_name AS qualified_name,
+       s.qualified_name AS supertype, labels(s) AS labels"""
+# The project classes that directly extend or implement any of `$qns`, a
+# step of the rename's walk down to the classes that inherit a renamed member
+# (`Task extends Base implements Runnable`, where only `Base` declares `run()`).
+CYPHER_RENAME_SUBTYPES = """MATCH (c)-[:INHERITS|IMPLEMENTS]->(s)
+WHERE s.qualified_name IN $qns AND c.qualified_name STARTS WITH $project_prefix
+RETURN DISTINCT c.qualified_name AS qualified_name"""
 CYPHER_GRAPH_OVERRIDES = """MATCH (a)-[r:OVERRIDES]-(b)
 WHERE b.qualified_name = $qn AND a.qualified_name STARTS WITH $project_prefix
 RETURN labels(a)[0] AS label, a.qualified_name AS qualified_name, a.path AS path,
@@ -1773,6 +1937,14 @@ CYPHER_GRAPH_IMPLEMENTORS_OF = """MATCH (impl)-[r:INHERITS|IMPLEMENTS]->(base)
 WHERE base.qualified_name IN $qns AND impl.qualified_name STARTS WITH $project_prefix
 RETURN base.qualified_name AS through, labels(impl)[0] AS label,
        impl.qualified_name AS qualified_name, impl.path AS path, type(r) AS rel_type"""
+# One BFS hop for deterministic shortest-path traversal (`find_path`, #3869).
+CYPHER_GRAPH_OUTGOING_EDGES = f"""UNWIND $qns AS qn
+MATCH (a)-[r:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS|FLOWS_TO]->(b)
+WHERE {_any_label("a", _GRAPH_DEFINITION_LABELS)}
+  AND a.qualified_name = qn
+  AND b.qualified_name STARTS WITH $project_prefix
+RETURN a.qualified_name AS src, b.qualified_name AS dst, type(r) AS rel_type,
+       a.path AS path, r.line AS line, r.col AS col"""
 CYPHER_GRAPH_OVERRIDERS_OF = """MATCH (a)-[r:OVERRIDES]->(b)
 WHERE b.qualified_name IN $qns AND a.qualified_name STARTS WITH $project_prefix
 RETURN b.qualified_name AS through, labels(a)[0] AS label,
@@ -1824,7 +1996,8 @@ _DELTA_DEFINITION_FIELDS = """RETURN labels(n)[0] AS label, n.qualified_name AS 
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
        n.ast_branch_fingerprints AS ast_branch_fingerprints,
-       n.decorators AS decorators, n.modifiers AS modifiers"""
+       n.decorators AS decorators, n.modifiers AS modifiers,
+       n.namespace AS namespace"""
 CYPHER_DELTA_DEFINITIONS = f"""MATCH (n)
 WHERE {_any_label("n", _DELTA_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
@@ -1838,6 +2011,9 @@ WHERE {_any_label("n", _DELTA_DEFINITION_LABELS)} AND n.qualified_name STARTS WI
 # is not prefix-scoped, so an unresolved or external target name can reach
 # this lookup, and a shared graph holding several projects would otherwise
 # let a same-named definition from another project decide the arity verdict.
+# The shared fields carry `decorators`: a caller a renamed symbol left
+# dangling is looked up here, and a Rust `#[test]` fn is a test by its
+# attribute alone (bot review on PR #2913).
 CYPHER_DELTA_DEFINITIONS_BY_QN = f"""MATCH (n)
 WHERE {_any_label("n", _DELTA_DEFINITION_LABELS)} AND n.qualified_name IN $qns
   AND n.qualified_name STARTS WITH $project_prefix
@@ -1878,8 +2054,14 @@ WHERE NOT c.qualified_name STARTS WITH $project_prefix
 RETURN DISTINCT h.qualified_name AS handler, e.name AS endpoint,
        labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        e.name AS url"""
-CYPHER_DELTA_CALLERS_OF = """MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
-WHERE b.qualified_name IN $qns AND a.qualified_name STARTS WITH $project_prefix
+# Start each hop from indexed `(label, qualified_name)` point lookups on the
+# frontier (issue #2655, matching CYPHER_GRAPH_CALLERS_OF from #2597): matching
+# unlabelled `b` with `b.qualified_name IN $qns` forced a full scan per hop.
+CYPHER_DELTA_CALLERS_OF = f"""UNWIND $qns AS qn
+MATCH (b {{qualified_name: qn}})
+WHERE {_any_label("b", _GRAPH_DEFINITION_LABELS)}
+MATCH (a)-[:CALLS|REFERENCES|INSTANTIATES]->(b)
+WHERE a.qualified_name STARTS WITH $project_prefix
   AND ALL(longer_project IN $longer_project_prefixes
           WHERE a.qualified_name <> longer_project
             AND NOT a.qualified_name STARTS WITH (longer_project + '.'))
@@ -1917,7 +2099,8 @@ WHERE m.qualified_name STARTS WITH $project_prefix
           WHERE t.qualified_name <> longer_project
             AND NOT t.qualified_name STARTS WITH (longer_project + '.'))
 RETURN DISTINCT m.qualified_name AS from_qn, m.path AS from_path,
-       t.qualified_name AS to_qn, r.imported_name AS imported_name"""
+       t.qualified_name AS to_qn, t.path AS to_path,
+       r.imported_name AS imported_name, r.import_scope AS import_scope"""
 # The import statements that bind a symbol BY NAME into or out of the
 # touched files (issue #2516), one row per bound name: an importer of a
 # touched module still naming a symbol the edit removed, and a touched
@@ -1946,6 +2129,14 @@ WHERE n.qualified_name STARTS WITH $project_prefix
             AND NOT n.qualified_name STARTS WITH (longer_project + '.'))
   AND n.path IN $paths
 RETURN n.qualified_name AS qualified_name, n.path AS path"""
+# The bases of the named classes, one level of a walk up from the classes
+# the snapshot's callers are written in: they decide what `this` or `self`
+# reaches there, and an edit can change them while every method keeps its
+# shape (bot reviews on PR #3632).
+CYPHER_DELTA_BASES = f"""MATCH (c)-[:INHERITS]->(b)
+WHERE {_any_label("c", _DELTA_DEFINITION_LABELS)} AND c.qualified_name IN $qns
+RETURN DISTINCT c.qualified_name AS from_qn,
+       coalesce(b.qualified_name, b.name) AS to_qn"""
 CYPHER_DELTA_MODULE_IMPORTERS = """MATCH (m:Module)-[r:IMPORTS]->(t:Module)
 WHERE m.qualified_name STARTS WITH $project_prefix
   AND t.qualified_name STARTS WITH $project_prefix
@@ -1981,6 +2172,11 @@ WITH DISTINCT doc
 MATCH (doc)-[:CONTAINS_SECTION]->(s:Section)
 RETURN doc.qualified_name AS from_qn, s.qualified_name AS qualified_name, s.name AS name,
        s.path AS path, s.start_line AS start_line, s.end_line AS end_line"""
+# Graph-only lexical fallback and hybrid RRF for free-text context targets (#3159).
+CYPHER_CONTEXT_LEXICAL_CANDIDATES = f"""MATCH (n)
+WHERE {_any_label("n", _GRAPH_DEFINITION_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.name AS name,
+       n.path AS path, n.docstring AS docstring"""
 # What one module imports, with each statement's site (issue #1534).
 CYPHER_GRAPH_IMPORTS_OF = """MATCH (m:Module)-[r:IMPORTS]->(target)
 WHERE m.qualified_name = $qn AND m.qualified_name STARTS WITH $project_prefix
@@ -2113,7 +2309,11 @@ DETACH DELETE n"""
 
 # Trace write-back (issue #1526): a static edge the runtime observed is
 # upgraded in place, on every site it has, so the upgrade never creates a
-# site-less duplicate beside the located ones.
+# site-less duplicate beside the located ones. It carries the whole
+# observation, `resolution` and the `dynamic_*` properties alike: a
+# site-less row would land on a site-less edge of its own (issue #2879).
+# Each property is named, with `coalesce` so one the observation lacks
+# keeps the edge's value, as `SET r += map` would.
 # Only the static edge(s) of the pair are confirmed: a trace-only edge from
 # an earlier run can sit beside a static one on the same pair and must keep
 # its `dynamic` label.
@@ -2126,6 +2326,11 @@ _TRACE_CALLABLE_LABELS = frozenset(
 )
 
 
+_TRACE_CONFIRM_ASSIGNMENTS = ", ".join(
+    f"r.{key} = coalesce(${key}, r.{key})" for key in TRACE_CONFIRMED_PROPS
+)
+
+
 def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
     for label in (from_label, to_label):
         if label not in _TRACE_CALLABLE_LABELS:
@@ -2134,7 +2339,7 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
         f"MATCH (a:{from_label} {{qualified_name: $from_qn}})"
         f"-[r:CALLS]->(b:{to_label} {{qualified_name: $to_qn}})\n"
         "WHERE coalesce(r.static_missed, false) = false\n"
-        "SET r.resolution = $resolution"
+        f"SET {_TRACE_CONFIRM_ASSIGNMENTS}"
     )
 
 
@@ -2146,12 +2351,13 @@ def build_trace_confirm_calls_query(from_label: str, to_label: str) -> str:
 # Both are scoped to the renamed node's label: a TS `type input` and `function
 # input` are two nodes under one qualified name (issue #2520), and the return
 # annotation naming the type is not a site of the function.
-CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|ACCEPTS|RETURNS]->(target)
+CYPHER_GRAPH_TYPE_EDGES = """MATCH (src)-[r:INHERITS|IMPLEMENTS|ACCEPTS|RETURNS]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)
   AND src.qualified_name STARTS WITH $project_prefix
 RETURN labels(src)[0] AS label, src.qualified_name AS qualified_name,
-       src.path AS path, type(r) AS rel_type, r.line AS line, r.col AS col,
-       r.end_line AS end_line, r.end_col AS end_col, r.resolution AS resolution"""
+       coalesce(r.path, src.path) AS path, type(r) AS rel_type, r.line AS line,
+       r.col AS col, r.end_line AS end_line, r.end_col AS end_col,
+       r.resolution AS resolution"""
 
 CYPHER_GRAPH_REFERENCES = """MATCH (src)-[r:REFERENCES|INSTANTIATES]->(target)
 WHERE target.qualified_name = $qn AND $label IN labels(target)

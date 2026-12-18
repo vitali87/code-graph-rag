@@ -25,6 +25,7 @@ from .utils import get_js_ts_language_obj
 if TYPE_CHECKING:
     from ...services import IngestorProtocol
     from ...types_defs import (
+        FunctionLocation,
         FunctionLocations,
         FunctionRegistryTrieProtocol,
         LanguageQueries,
@@ -118,6 +119,12 @@ class JsTsModuleSystemMixin:
         language: cs.SupportedLanguage,
         queries: Mapping[cs.SupportedLanguage, LanguageQueries],
     ) -> None:
+        # The pairs only keep one parse of this module from queuing an edge
+        # twice, and every key names the module. A held updater (the watcher,
+        # the MCP server) re-parses the file on a sync after the old edges
+        # went with its rows, so a pair kept from an earlier parse would stop
+        # the edge from being queued again.
+        self._processed_imports.clear()
         language_obj = get_js_ts_language_obj(language, queries)
         if not language_obj:
             return
@@ -221,6 +228,20 @@ class JsTsModuleSystemMixin:
         except Exception as e:
             logger.debug(ls.JS_COMMONJS_VAR_DECLARATOR_FAILED, error=e)
 
+    def _bound_by_parse_imports(
+        self, local_name: str, module_qn: str, source_module: str
+    ) -> bool:
+        # `parse_imports` ran first and bound the name to the module at its
+        # statement, so the pair's IMPORTS edge is queued with that site. A
+        # second row without one would keep a site-less edge of its own
+        # (issue #2879), which `importers` reads as an import of the whole
+        # module.
+        bound = self.import_processor.import_mapping.get(module_qn, {}).get(local_name)
+        return isinstance(bound, str) and (
+            bound == source_module
+            or bound.startswith(f"{source_module}{cs.SEPARATOR_DOT}")
+        )
+
     def _process_commonjs_import(
         self,
         imported_name: str,
@@ -235,6 +256,10 @@ class JsTsModuleSystemMixin:
             resolved_source_module = self.import_processor._resolve_js_module_path(
                 module_name, module_qn, require=True
             )
+            if self._bound_by_parse_imports(
+                imported_name, module_qn, resolved_source_module
+            ):
+                return
 
             import_key = f"{module_qn}->{resolved_source_module}"
             if import_key not in self._processed_imports:
@@ -364,6 +389,21 @@ class JsTsModuleSystemMixin:
         # a name collision or refused registration can never point the edge
         # or the alias map at an unrelated namesake.
         pending: list[tuple[ASTNode, bool]] = []
+        for export_function in self._direct_module_export_values(
+            root_node, language_obj
+        ):
+            entry = self._pending_direct_export_entry(
+                export_function, module_qn, language
+            )
+            if entry is not None:
+                pending.append(entry)
+        return pending
+
+    def _direct_module_export_values(
+        self, root_node: ASTNode, language_obj: Language
+    ) -> list[ASTNode]:
+        # The values `module.exports = ...` assigns at module load, in
+        # source order.
         try:
             cursor = QueryCursor(
                 get_cached_query(language_obj, cs.JS_COMMONJS_DIRECT_EXPORT_QUERY)
@@ -371,7 +411,8 @@ class JsTsModuleSystemMixin:
             captures = sorted_captures(cursor, root_node)
         except Exception as e:
             logger.debug(ls.JS_COMMONJS_EXPORTS_QUERY_FAILED, error=e)
-            return pending
+            return []
+        values: list[ASTNode] = []
         for module_obj, exports_prop, export_function in zip(
             captures.get(cs.CAPTURE_MODULE_OBJ, []),
             captures.get(cs.CAPTURE_EXPORTS_PROP, []),
@@ -385,12 +426,8 @@ class JsTsModuleSystemMixin:
                 # Assigned when the enclosing function runs, not at module
                 # load: neither a load-time call nor the module's export.
                 continue
-            entry = self._pending_direct_export_entry(
-                export_function, module_qn, language
-            )
-            if entry is not None:
-                pending.append(entry)
-        return pending
+            values.append(export_function)
+        return values
 
     def _pending_direct_export_entry(
         self,
@@ -436,11 +473,8 @@ class JsTsModuleSystemMixin:
         # minted qn is now in the span registry. An unregistered span means
         # the node was refused everywhere; emit nothing rather than guess.
         for node, invoked in pending:
-            loc = self.function_locations.get(function_span_key(module_qn, node))
-            if loc is None or loc.qualified_name not in self.function_registry:
-                # No claim, or a STALE claim from before a watch-mode removal
-                # purged the registry: writing anything would resurrect a
-                # sparse node for a function that no longer exists.
+            loc = self._registered_span(module_qn, node)
+            if loc is None:
                 continue
             if invoked:
                 self.ingestor.ensure_relationship_batch(
@@ -460,6 +494,46 @@ class JsTsModuleSystemMixin:
                         cs.KEY_IS_EXPORTED: True,
                     },
                 )
+                self.import_processor.commonjs_direct_exports[module_qn] = (
+                    loc.qualified_name
+                )
+
+    def _registered_span(
+        self, module_qn: str, node: ASTNode
+    ) -> FunctionLocation | None:
+        loc = self.function_locations.get(function_span_key(module_qn, node))
+        if loc is None or loc.qualified_name not in self.function_registry:
+            # No claim, or a STALE claim from before a watch-mode removal
+            # purged the registry: writing anything would resurrect a sparse
+            # node for a function that no longer exists.
+            return None
+        return loc
+
+    def record_commonjs_direct_export(
+        self,
+        root_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+    ) -> None:
+        """Remember the function `module.exports = function ...` makes an
+        unchanged module, without registering it or writing it again.
+
+        Pass 2 records it as it ingests the module. An incremental run parses
+        only the changed files and reads the others' definitions back from
+        the graph, so it calls this for each unchanged module a re-parsed file
+        imports from: `const f = require("./m"); f()` resolves through it.
+        """
+        language_obj = get_js_ts_language_obj(language, queries)
+        if not language_obj:
+            return
+        for value in self._direct_module_export_values(root_node, language_obj):
+            if value.type == cs.TS_CALL_EXPRESSION:
+                # The call's result is the export, not a function of the
+                # module (`_pending_direct_export_entry`).
+                continue
+            loc = self._registered_span(module_qn, value)
+            if loc is not None:
                 self.import_processor.commonjs_direct_exports[module_qn] = (
                     loc.qualified_name
                 )

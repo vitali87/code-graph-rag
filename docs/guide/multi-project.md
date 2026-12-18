@@ -71,9 +71,10 @@ scope the assistant to; without `--update-graph`, `--projects` can still name
 the projects to chat about.
 
 A workspace is saved as `~/.cgr/workspaces/<name>.toml`, so its name is an
-identifier, not a path: it starts with a letter or digit and uses only
-letters, digits, `.`, `_` and `-`. Any other name (empty, `a/b`, `../x`) is
-refused with exit 1 before a file is touched.
+identifier, not a path: it starts with a letter or digit, uses only
+letters, digits, `.`, `_` and `-`, and is at most 250 characters long. Any other
+name (empty, `a/b`, `../x`, or over 250 characters) is refused with exit 1 before
+a file is touched.
 
 ## Semantic search within one project
 
@@ -168,7 +169,10 @@ that handler's project's own flow edges once the walk reaches the hop, and
 reports the pairs where the path crossed into another project as
 `remote_hops` (a service calling itself over HTTP is not a boundary). A
 `NO_FLOW` verdict needs full coverage of every project the walk entered,
-not only the asked one. The structural delta after a write lists, on a
+not only the asked one. The graph does not record where a handler sends
+the request it receives, so a question with a resource sink names every
+handler the walk entered and answers `UNKNOWN` rather than `NO_FLOW`, and
+a walk from a resource stops at the handler. The structural delta after a write lists, on a
 signature change, the `remote_callers`: call sites in other projects
 reaching the changed handler's endpoint, which no `CALLS` edge would ever
 name.

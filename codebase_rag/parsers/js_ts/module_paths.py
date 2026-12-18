@@ -11,6 +11,7 @@ from ... import constants as cs
 from ... import logs as ls
 from ...types_defs import JsonValue
 from ...utils.json_io import loads_json
+from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
 
 
 class _ManifestTargets(NamedTuple):
@@ -22,6 +23,25 @@ class _ManifestTargets(NamedTuple):
     claimed: bool
 
 
+def _read_workspace_package_name(package_dir: Path, resolved_root: Path) -> str | None:
+    """Return the package name for a contained, non-symlink package.json, or None."""
+    manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
+    # This walk is not the indexer's, so it must leave out symlinks, pipes,
+    # and manifests resolving outside repo_path (#3721).
+    try:
+        if manifest.is_symlink() or not is_regular_file(manifest):
+            return None
+        if not manifest.resolve().is_relative_to(resolved_root):
+            return None
+        manifest_data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest_data, dict):
+        return None
+    name = manifest_data.get(cs.JS_PACKAGE_NAME_KEY)
+    return name if isinstance(name, str) and name else None
+
+
 def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
     # A monorepo application imports a sibling package by its manifest NAME
     # (`@acme/sdk/admin`), which no relative-path arithmetic can resolve, the
@@ -29,25 +49,23 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
     # package.json name to its directory, longest name first so a nested
     # package shadows an enclosing one whose name is a prefix of it.
     packages: list[tuple[str, Path]] = []
-    for directory, subdirs, filenames in os.walk(repo_path):
+    try:
+        resolved_root = repo_path.resolve()
+    except OSError:
+        return packages
+    for directory, subdirs, filenames in walk_tree(repo_path):
         # Prune rather than filter afterwards: node_modules holds more
         # package.json files than the repo does, and every project pays this
-        # walk, including ones with no JavaScript at all.
-        subdirs[:] = [d for d in subdirs if d not in cs.IGNORE_PATTERNS]
+        # walk, including ones with no JavaScript at all. A folder the walk
+        # leaves out for its name goes too: the import map cannot store its
+        # path (#3722).
+        subdirs[:] = [
+            d for d in subdirs if d not in cs.IGNORE_PATTERNS and is_utf8_name(d)
+        ]
         if cs.DEP_FILE_PACKAGE_JSON not in filenames:
             continue
         package_dir = Path(directory)
-        manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
-        try:
-            manifest_data = loads_json(
-                manifest.read_text(encoding=cs.ENCODING_UTF8_SIG)
-            )
-        except (OSError, ValueError):
-            continue
-        if not isinstance(manifest_data, dict):
-            continue
-        name = manifest_data.get(cs.JS_PACKAGE_NAME_KEY)
-        if isinstance(name, str) and name:
+        if name := _read_workspace_package_name(package_dir, resolved_root):
             packages.append((name, package_dir))
             logger.debug(
                 ls.IMP_JS_WORKSPACE_PACKAGE, package=name, path=str(package_dir)
@@ -96,7 +114,7 @@ def _package_module(
     conditions: frozenset[str] = frozenset(),
 ) -> str | None:
     targets = _manifest_targets(
-        _read_manifest(package_dir), subpath, require, conditions
+        _read_manifest(package_dir, repo_path), subpath, require, conditions
     )
     for target in targets.paths:
         if (module := _source_module(package_dir, target, repo_path)) is not None:
@@ -118,13 +136,22 @@ def _package_module(
     return None
 
 
-def _read_manifest(package_dir: Path) -> dict[str, JsonValue]:
+def _read_manifest(
+    package_dir: Path, repo_path: Path | None = None
+) -> dict[str, JsonValue]:
+    manifest = package_dir / cs.DEP_FILE_PACKAGE_JSON
+    # The watcher keeps the packages it found at start-up and reads one's
+    # manifest again on a later import; reject symlinks, pipes, and escapes.
+    if manifest.is_symlink() or not is_regular_file(manifest):
+        return {}
+    if repo_path is not None:
+        try:
+            if not manifest.resolve().is_relative_to(repo_path.resolve()):
+                return {}
+        except OSError:
+            return {}
     try:
-        data = loads_json(
-            (package_dir / cs.DEP_FILE_PACKAGE_JSON).read_text(
-                encoding=cs.ENCODING_UTF8_SIG
-            )
-        )
+        data = loads_json(manifest.read_text(encoding=cs.ENCODING_UTF8_SIG))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -283,7 +310,9 @@ def _source_module(package_dir: Path, target: str, repo_path: Path) -> str | Non
         if _has_source_file(base):
             return _repo_relative(base, repo_path)
         index = base / cs.JS_INDEX_STEM
-        if base.is_dir() and _has_source_file(index):
+        # `os.path.isdir` never raises: `Path.is_dir` did on Python 3.12 and
+        # 3.13 inside a folder cgr may not enter (#3750).
+        if os.path.isdir(base) and _has_source_file(index):
             return _repo_relative(index, repo_path)
     return None
 

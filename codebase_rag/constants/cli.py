@@ -79,12 +79,18 @@ CLI_ERR_SYNC_HOME_OR_ROOT = (
 CLI_ERR_INVALID_SETTING = "Error: {problem}"
 # click's own exit status for a bad parameter value.
 CLI_EXIT_USAGE_ERROR = 2
+# `--fail-on-found` on check, dead-code and duplicates: the command found what
+# it looks for. CI scripts gate on this status.
+CLI_EXIT_FOUND = 1
 # `-o` checks, made before a graph is read or indexed (issue #2410).
 CLI_ERR_OUTPUT_IS_DIR = "Error: --output is a directory, not a file: {path}"
 CLI_ERR_OUTPUT_PARENT_NOT_DIR = (
     "Error: --output cannot be created, this is not a directory: {parent}"
 )
 CLI_ERR_OUTPUT_NOT_WRITABLE = "Error: --output cannot be written here: {target}"
+# The probe itself failed (a component over the file name limit, a parent
+# that cannot be searched); `reason` is the OS's own wording (issue #3688).
+CLI_ERR_OUTPUT_UNUSABLE = "Error: --output cannot be used, {reason}: {path}"
 # `cgr export` scope and retired options (issue #2410).
 CLI_EXPORT_SCOPE = "Scoped to: {projects}"
 CLI_ERR_EXPORT_EMPTY_SCOPE = (
@@ -184,6 +190,11 @@ CLI_MSG_CALL_PASS_FAILURES = (
     "incomplete (see the errors above): {files}"
 )
 CLI_CALL_PASS_FAILURES_SHOWN = 10
+CLI_MSG_GO_TYPES_DEGRADED = (
+    "Go type check did not finish for {count} module(s); their IMPLEMENTS, "
+    "OVERRIDES and calls are matched by name until the next sync reads their "
+    "files again (see the warnings above): {modules}"
+)
 CLI_MSG_AND_MORE = "... {count} more"
 CLI_MSG_SYNC_INTERRUPTED = (
     "Interrupted: the graph for '{project}' is incomplete; re-run "
@@ -255,9 +266,15 @@ CLI_STATUS_SYNC_INCOMPLETE = (
 CLI_STATUS_SYNCS_HEADER = "syncs:"
 CLI_STATUS_SYNCS_NONE = "syncs:    (no projects in the graph at {endpoint})"
 CLI_STATUS_SYNCS_NEED_GRAPH = (
-    "syncs:    unknown -- sync times are kept in the graph, and Memgraph at "
+    "syncs:    unknown -- sync times are kept in the graph, and {engine} at "
     "{endpoint} could not be read"
 )
+# The graph the backend selects, as those lines name it (issue #3676).
+CLI_STATUS_GRAPH_ENGINES = {
+    "memgraph": "Memgraph",
+    "neo4j": "Neo4j",
+    "sqlite": "the embedded graph",
+}
 CLI_STATUS_SYNC_ROW = "  - {project}: {detail}"
 CLI_STATUS_SYNC_TIME = "last sync {time}"
 CLI_STATUS_SYNC_NOT_RECORDED = "last sync not recorded (the next sync records it)"
@@ -529,6 +546,10 @@ CLI_ERR_DUPLICATES_FAILED = "Failed to scan for duplicates: {error}"
 # them apart.
 GRAPH_EXIT_UNKNOWN_PROJECT = 3
 GRAPH_EXIT_UNKNOWN_TARGET = 4
+# A name given in place of a qualified name that names several definitions
+# (issue #2861): picking one would answer about a symbol the caller may not
+# have meant.
+GRAPH_EXIT_AMBIGUOUS_TARGET = 5
 CLI_ERR_GRAPH_UNKNOWN_PROJECT = "Project '{project}' is not indexed."
 CLI_ERR_GRAPH_INDEXED_PROJECTS = " Indexed projects: {projects}."
 CLI_ERR_GRAPH_NOTHING_INDEXED = (
@@ -542,6 +563,12 @@ CLI_ERR_GRAPH_UNKNOWN_TARGET = "'{qualified_name}' is not in the graph."
 CLI_ERR_GRAPH_RESOLVE_HINT = (
     " 'cgr graph resolve NAME' lists the qualified names a name matches."
 )
+CLI_ERR_GRAPH_AMBIGUOUS_TARGET = (
+    "'{target}' names {count} definitions: {names}{more}. "
+    "Pass one of their qualified names."
+)
+CLI_ERR_GRAPH_AMBIGUOUS_MORE = " and {more} more ('cgr graph resolve' lists them all)"
+GRAPH_AMBIGUOUS_LIST_LIMIT = 10
 
 # Clickable report locations (OSC 8 hyperlinks) and `duplicates --open`.
 # A template receives {path} (absolute, URL-quoted for URLs) and {line};
@@ -864,6 +891,44 @@ INTERACTIVE_INSTRUCTIONS_NESTED = (
 INTERACTIVE_PROMPT_KEEP = "Keep"
 INTERACTIVE_KEEP_ALL = "all"
 INTERACTIVE_KEEP_NONE = "none"
+# Saving keeps from interactive setup (issue #2448).
+CGRIGNORE_UNIGNORE_PREFIX = "!"
+CGRIGNORE_KEEPS_HEADER = "# Kept by `cgr --interactive-setup`"
+# The mode of a `.cgrignore` the save creates: an ordinary checkout file.
+CGRIGNORE_FILE_MODE = 0o644
+INTERACTIVE_PROMPT_SAVE_KEEPS = (
+    "Save {lines} to .cgrignore so every later sync keeps them too?"
+)
+INTERACTIVE_MSG_KEEPS_SAVED = "Saved {lines} to {file}; every later sync keeps them."
+# A kept path `.cgrignore` itself excludes: its excludes beat its `!` lines,
+# so keeping it means removing that line (review of PR 2510).
+INTERACTIVE_PROMPT_SAVE_KEEPS_LIFTING = (
+    "Save {lines} to .cgrignore and remove its {lifted} exclusion, so every "
+    "later sync keeps them too?"
+)
+INTERACTIVE_MSG_KEEPS_SAVED_LIFTING = (
+    "Saved {lines} to {file} and removed its {lifted} exclusion; every later "
+    "sync keeps them."
+)
+INTERACTIVE_MSG_KEEPS_STILL_EXCLUDED = (
+    "{lifted} is still excluded: {file} excludes it, and its exclusions win "
+    "over any keep. To keep it, remove that line from {file}."
+)
+INTERACTIVE_MSG_KEEPS_THIS_RUN = (
+    "Kept for this run only: the next sync without --interactive-setup excludes "
+    "them again. To keep them, add {lines} to {file}."
+)
+INTERACTIVE_MSG_KEEPS_NOT_SAVED = (
+    "Could not write {file} ({error}); the choice is kept for this run only."
+)
+# A kept path another exclusion still matches: a `!` line cannot keep it, and
+# saving one would report a keep that never happens (review of PR 2510).
+INTERACTIVE_MSG_KEEPS_BLOCKED = (
+    "Not kept: {blocked}. Each is still excluded by the line shown in "
+    ".cgrignore or .gitignore, and an exclusion wins over any keep. To keep "
+    "one, narrow or remove that line."
+)
+INTERACTIVE_BLOCKED_KEEP = "{path} (excluded by {patterns})"
 INTERACTIVE_EXPAND_SUFFIX = "e"
 INTERACTIVE_BFS_MAX_DEPTH = 10
 INTERACTIVE_DEFAULT_GROUP = "."
@@ -948,6 +1013,44 @@ EDIT_UNDO_GRAPH_NOT_INDEXED = (
     "No graph to update: project {project} is not indexed "
     "(pass --project if the edit was made under another name)"
 )
+# MCP file lifecycle & undo operations (issue #3868).
+FILE_OP_OUTSIDE_ROOT = "Path {path!r} is outside the repository root"
+FILE_OP_RESTRICTED = "Refusing to modify restricted or sensitive path {path!r}"
+FILE_OP_NOT_FOUND = "File {path!r} does not exist"
+FILE_OP_IS_DIR = "Path {path!r} is a directory, not a regular file"
+FILE_OP_SAME_PATH = "Source and destination paths are identical: {path!r}"
+FILE_OP_DEST_INSIDE_SOURCE = "Destination {dest!r} cannot be inside source path {src!r}"
+FILE_OP_DEST_EXISTS = (
+    "Destination {path!r} already exists; pass overwrite=true to replace it"
+)
+FILE_OP_DELETE_HAS_USAGES = "Refusing to delete {path!r}: {count} live usage(s) remain; pass force=true to delete anyway"
+FILE_OP_DELETE_PLANNED = "Delete file {path!r}"
+FILE_OP_MOVE_PLANNED = "Move {src!r} -> {dst!r}"
+FILE_OP_MOVE_PARSE_FAILED = (
+    "Move aborted: rewriting imports would leave {files} unparsable"
+)
+FILE_OP_MOVE_UNREWRITABLE_IMPORTS = (
+    "Move aborted: cannot safely retarget import(s) in {sites}; "
+    "update them manually or pass rewrite_imports=false"
+)
+FILE_OP_MOVE_UNVERIFIABLE_PY_IMPORT = (
+    "Move aborted: cannot verify Python import path for {src!r} -> {dst!r}; "
+    "update imports manually or pass rewrite_imports=false"
+)
+FILE_OP_AMBIGUOUS_PROJECTS = (
+    "Multiple indexed projects match this repository ({projects}); "
+    "pass project explicitly"
+)
+MCP_DIFF_SENSITIVE_REDACTED = "[diff redacted: sensitive path {path!r}]"
+EDIT_KEY_AFTER_MODE = "after_mode"
+MCP_EDITS_COUNT_INVALID = "count must be at least 1, got {count}"
+KEY_REWRITTEN_IMPORTS = "rewritten_imports"
+KEY_RESTORED_FILES = "restored_files"
+KEY_GRAPH_SYNCED = "graph_synced"
+KEY_TRANSACTIONS = "transactions"
+KEY_UNDONE = "undone"
+KEY_USAGES = "usages"
+KEY_DELTA = "delta"
 EDIT_UNDO_GRAPH_STALE = (
     "The files are restored but the graph was not updated ({error}); it still "
     "describes the undone edit. Run '{command}' to bring it in line."
@@ -956,14 +1059,45 @@ EDIT_UNDO_RESYNC_COMMAND = "cgr start --repo-path {repo} --update-graph"
 EDIT_UNDO_RESYNC_PROJECT = " --project-name {project}"
 EDIT_SHOW_NONE = "No recorded edit transactions"
 EDIT_SHOW_HEADER = "{tx}  {at}  {count} file(s)  verification={ok}"
+EDIT_SHOW_PROJECT = "  project={project}"
+# Messages every graph-driven edit operation shares.
+EDIT_UNKNOWN_DEFINITION = "No definition named {qn} in the graph"
+EDIT_NO_DEFINITION = "Could not locate the definition of {qn} in {path}"
+EDIT_WRONG_ROOT_CLI = (
+    "Project {project} was not indexed from {root}; "
+    "pass the --repo-path it was indexed from"
+)
 # Rename (issue #1532).
-RENAME_UNKNOWN = "No definition named {qn} in the graph"
+RENAME_UNKNOWN = EDIT_UNKNOWN_DEFINITION
 RENAME_NO_DEFINITION_TOKEN = "Could not locate the name of {qn} in {path}"
 RENAME_DEFINITION_UNREADABLE = (
     "Cannot rename {qn}: its file {path} cannot be read ({error}). "
     "The index names a file the tree no longer has; re-index and retry."
 )
 RENAME_BAD_NAME = "Not a valid identifier: {name}"
+# A plain `def` after a property's accessors replaces the property, and once
+# they are renamed it would take the plain qualified name they held, so the
+# re-index could not tell the rename from a different definition (bot review
+# on PR #2725).
+RENAME_PROPERTY_REDEFINED = (
+    "{qn} is redefined by a plain def on line {line}, which replaces the "
+    "property; rename or remove that def first"
+)
+# Refused up front with the reason, rather than as a rewrite that "would no
+# longer parse" (issue #3225).
+RENAME_RESERVED_WORD = "Not a valid identifier: {name} is a reserved word in {language}"
+# A word the definition may take, but some of its uses may not: `fetch(1)`
+# inside an async function would become `await(1)`.
+RENAME_RESERVED_AT_SITES = (
+    "Not a valid identifier: {name} is a reserved word in {language} where "
+    "{count} use(s) sit ({locations})"
+)
+# Python reads an identifier NFKC-normalised, while strings that name it
+# (`__all__`, a patch target) keep the spelling, so the two would disagree.
+RENAME_PY_NORMALISED_NAME = (
+    "Not a valid identifier: {name} is read by Python as {normal}; "
+    "rename to {normal} instead"
+)
 # `{option}` is the opt-in as the caller spells it: `--allow-heuristic` on the
 # command line, `allow_heuristic` in MCP (issue #2886).
 RENAME_AMBIGUOUS = (
@@ -997,6 +1131,46 @@ RENAME_UNPLANNED_ALSO_GUESSED = (
 RENAME_UNPLANNED_SHOWN = 10
 RENAME_UNPLANNED_MORE = "{shown}, and {more} more"
 RENAME_CLI_ALLOW_HEURISTIC = "--allow-heuristic"
+# A method that overrides or implements something the project does not define
+# stops doing so when renamed, and nothing at a call site shows it (issue
+# #3226). `{option}` is spelled as for RENAME_AMBIGUOUS.
+RENAME_EXTERNAL_OVERRIDE = (
+    "Refusing to rename {qn}: {reasons}. The renamed method would no longer "
+    "override it, and nothing would call it in its place; pass {option} to "
+    "rename it anyway"
+)
+RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE = "--allow-external-override"
+RENAME_OVERRIDES_EXTERNAL = "{qn} overrides a method outside the project"
+RENAME_PROTOCOL_METHOD = "{qn} is the Python protocol method {name}"
+RENAME_UNMATCHED_OVERRIDE = (
+    "{qn} is marked {marker} but overrides no method in the project"
+)
+RENAME_OVERRIDE_ALSO_OUTSIDE = (
+    "{qn} is marked {marker} and its class also extends or implements "
+    "{supertypes}, outside the project, which may declare it"
+)
+RENAME_IMPLEMENTS_OUTSIDE = (
+    "{qn} implements {name} of {supertypes}, outside the project"
+)
+RENAME_INHERITED_IMPLEMENTS_OUTSIDE = (
+    "{qn} is inherited by {subclass}, which implements {name} of {supertypes}, "
+    "outside the project, through it"
+)
+# The columns of CYPHER_RENAME_OVERRIDE_FACTS that are no node property.
+RENAME_FACT_BASES = "bases"
+RENAME_FACT_OUTSIDE_SUPERTYPES = "outside_supertypes"
+RENAME_FACT_OWNER = "owner"
+# The column of CYPHER_RENAME_SUPERTYPES naming the supertype.
+RENAME_FACT_SUPERTYPE = "supertype"
+# A rename site inside a string that spells the symbol's import path:
+# `mock.patch("pkg.core.helper")`, an entry point `"pkg.core:main"` (issue
+# #2810). Read in Python sources and in the config files that hold entry
+# points; `setup.cfg` and `.ini` spell an entry point without quotes.
+RENAME_SITE_KIND_STRING = "string"
+RENAME_STRING_SUFFIXES = frozenset({".py", ".toml", ".cfg", ".ini"})
+RENAME_BARE_ENTRY_POINT_SUFFIXES = frozenset({".cfg", ".ini", ".toml"})
+RENAME_ENTRY_POINT_SEPARATOR = ":"
+PY_PACKAGE_INIT = "__init__"
 RENAME_UNLOCATABLE_SITE = "{owner}: site cannot be located ({resolution})"
 RENAME_RESOLUTION_BAD_POSITION = "position outside its file"
 RENAME_RESOLUTION_CLASS_VIA_PARAM = (
@@ -1006,6 +1180,13 @@ RENAME_RESOLUTION_CLASS_VIA_PARAM = (
 RENAME_SITELESS = (
     "Cannot rename {qn}: {count} graph-known site(s) carry no rewrite location, "
     "so the rename would leave them under the old name"
+)
+# A token one translation unit binds to the target and another to a namesake
+# (two headers' `#define LIMIT`, review of PR #3002).
+RENAME_SHARED_SITE = (
+    "Refusing to rename {qn}: {count} site(s) also name another definition of "
+    "{name} the graph binds there ({locations}); rewriting them would leave "
+    "that definition's users without the name"
 )
 # Go reads an identifier's first letter as its visibility (issue #2813).
 RENAME_GO_UNEXPORTS = (
@@ -1083,13 +1264,14 @@ SIGNATURE_CLI_WRONG_ROOT = (
 )
 SIGNATURE_UNSUPPORTED_LANGUAGE = (
     "Cannot change the signature of {qn}: {path} is in a language it does not "
-    "support yet; Python and JavaScript are supported (issue #{issue})"
+    "support yet; Python, JavaScript, TypeScript, Go, Rust, Java, C#, C and "
+    "C++ are supported (issue #{issue})"
 )
 SIGNATURE_DEFINITION_UNREADABLE = (
     "Cannot change the signature of {qn}: its file {path} cannot be read "
     "({error}). The index names a file the tree no longer has; re-index and retry."
 )
-SIGNATURE_NO_HEADER = "Could not locate the definition of {qn} in {path}"
+SIGNATURE_NO_HEADER = EDIT_NO_DEFINITION
 SIGNATURE_UNSUPPORTED_PARAMS = (
     "Cannot change the signature of {qn}: `{text}` is not a plain "
     "positional-or-keyword parameter, and only those can be remapped"
@@ -1140,6 +1322,10 @@ SIGNATURE_NEW_NAME_TAKEN = (
 SIGNATURE_HIERARCHY_MISMATCH = (
     "Cannot change the signature of {qn}: its override {member} declares "
     "({theirs}) where {qn} declares ({ours}); make the hierarchy agree first"
+)
+SIGNATURE_GUESSED_HIERARCHY = (
+    "Cannot change the signature of {qn}: its override hierarchy includes "
+    "guessed member(s) ({members}); pass allow_heuristic to rewrite them"
 )
 SIGNATURE_MAPPING_UNKNOWN_NEW = (
     "The mapping names {name}, which is not a new parameter ({names})"
@@ -1247,6 +1433,72 @@ SIGNATURE_JS_STRICT_DEFAULTS = (
     "directive, and JavaScript refuses that directive in a function with a "
     "default parameter, so the new header would not load"
 )
+SIGNATURE_DIALECT_RENAME = (
+    "Cannot rename parameter {old} of {qn} to {new}: renaming is not supported "
+    "for {language} yet (issue #{issue})"
+)
+SIGNATURE_DIALECT_BAD_LITERAL = (
+    "The value `{literal}` mapped to {name} is not one {language} expression; "
+    "written into a call it would not be exactly one argument"
+)
+SIGNATURE_DIALECT_BAD_PARAM = (
+    "Not one plain {language} parameter: `{text}` (expected {expected})"
+)
+SIGNATURE_DIALECT_INVALID_HEADER = (
+    "The new parameter list of {qn} is not valid {language}: `{text}`"
+)
+SIGNATURE_DIALECT_DROPPED_STILL_READ = (
+    "Cannot drop parameter {name} of {qn}: its body still uses `{name}`; "
+    "remove that use by hand first"
+)
+SIGNATURE_TS_OVERLOADED = (
+    "Cannot change the signature of {qn}: it has TypeScript overload "
+    "declarations whose parameter lists must be updated together"
+)
+SIGNATURE_TS_DROPPED_EFFECTFUL_DEFAULT = (
+    "Cannot drop parameter {name} of {qn}: its default `{default}` may run "
+    "code when callers omit `{name}`; remove that side effect by hand first"
+)
+SIGNATURE_GO_RECEIVER_CONFLICT = (
+    "Cannot add parameter {name} to {qn}: its receiver is already named `{name}`"
+)
+SIGNATURE_GO_RETURN_CONFLICT = (
+    "Cannot add parameter {name} to {qn}: a named result is already named `{name}`"
+)
+SIGNATURE_RUST_SELF_CONFLICT = (
+    "Cannot add parameter `self` to {qn}: `self` is reserved for the method receiver"
+)
+SIGNATURE_OVERLOAD_COLLISION = (
+    "Cannot change the signature of {qn}: another definition `{target}` "
+    "already has that parameter signature"
+)
+SIGNATURE_OVERLOAD_AMBIGUOUS = (
+    "Cannot change the signature of {qn}: existing calls could bind to sibling "
+    "overload `{sibling}` instead"
+)
+SIGNATURE_C_PROTOTYPE_UNSAFE = (
+    "Cannot change the signature of {qn}: matching declaration at {path}:{line} "
+    "({text}) cannot be updated safely"
+)
+SIGNATURE_C_SHARED_PRIVATE_PROTO = (
+    "Cannot change the signature of {qn}: private declaration in shared header "
+    "`{path}` is also included by `{other}`"
+)
+SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS = (
+    "Cannot add a default argument to {qn}: multiple declarations exist and C++ "
+    "forbids redefining default arguments"
+)
+SIGNATURE_C_PARAM_ORDER = (
+    "Cannot reorder parameter `{name}` of {qn} before `{dep}`: `{name}` "
+    "references `{dep}` in its declaration"
+)
+SIGNATURE_C_DUPLICATE_PROTO_PARAM = (
+    "Cannot change the signature of {qn}: prototype at {path}:{line} "
+    "declares `{name}` more than once"
+)
+SIGNATURE_DIALECT_OPERATOR = (
+    "Cannot change the signature of {qn}: an operator overload has fixed arity"
+)
 SIGNATURE_PLANNED = "{count} site(s) would be rewritten, {skipped} left unmapped"
 SIGNATURE_PARSE_FAILED = "Signature change rolled back: {files} would no longer parse"
 SIGNATURE_CONTRACT_FAILED = (
@@ -1272,6 +1524,14 @@ SIGNATURE_CONTRACT_UNMEASURED = (
 )
 # context slice (issue #1536).
 CONTEXT_WHY_TARGET = "target"
+# How many of the candidates left out of a context slice it names; the rest
+# are only counted in `omitted_count` (issue #3243).
+CONTEXT_OMITTED_SAMPLE = 10
+# How deep a context slice prints each piece: inside the slice and its
+# `pieces` list, each level one MCP_JSON_INDENT more.
+CONTEXT_PIECE_DEPTH = 2
+# Files whose decoded lines a context slice keeps between quotes of them.
+CONTEXT_SOURCE_CACHE_FILES = 256
 CONTEXT_WHY_CALLER = "direct caller: the call line"
 CONTEXT_WHY_CALLEE = "direct callee: its signature"
 CONTEXT_WHY_RETURNS = "type it returns"
@@ -1279,16 +1539,206 @@ CONTEXT_WHY_ACCEPTS = "type it accepts"
 CONTEXT_WHY_TEST = "test reaching it at depth {depth} through {through}"
 CONTEXT_WHY_DOC = "documentation section whose file links to it"
 CONTEXT_UNRESOLVED = "Nothing in the graph matches {target}"
+CONTEXT_UNRESOLVED_REASON = "Nothing in the graph matches {target} (reason: {reason})"
+CONTEXT_RESOLVED_BY_NAME = "name"
+CONTEXT_RESOLVED_BY_EMBEDDING = "embedding"
+CONTEXT_RESOLVED_BY_LEXICAL = "lexical"
+CONTEXT_RESOLVED_BY_HYBRID = "hybrid"
+CONTEXT_REASON_NO_EMBEDDING = "no_embedding_search"
+CONTEXT_REASON_NO_MATCH = "no_match"
+CONTEXT_SOURCE_UNAVAILABLE_WARNING = (
+    "source not read: {repo_path} is not the indexed root of {project} ({stored_root})"
+)
+CONTEXT_SOURCE_UNAVAILABLE_NO_ROOT = (
+    "source not read: no local repository root matched {project} ({stored_root})"
+)
+CONTEXT_SOURCE_FILE_MISSING_WARNING = (
+    "source not read: {path} is missing or unreadable under {repo_path} for {project}"
+)
+CONTEXT_AMBIGUOUS = "Ambiguous target {target}; specify one of: {candidates}"
 CONTEXT_TARGET_OVER_BUDGET = (
     "The first line of {target} does not fit in {budget} tokens, so the slice "
     "is empty; raise --budget"
 )
+# extract and inline (issue #1535).
+EXTRACT_UNKNOWN = EDIT_UNKNOWN_DEFINITION
+EXTRACT_NO_GRAMMAR = "No grammar for {path}; the span cannot be extracted"
+EXTRACT_NO_DEFINITION_TOKEN = EDIT_NO_DEFINITION
+EXTRACT_SPLITS_STATEMENT = "The span cuts through the statement at lines {line}-{end}; extract whole statements"
+EXTRACT_EMPTY_SPAN = "No statement of the function lies within lines {start}-{end}"
+EXTRACT_EARLY_EXIT = (
+    "The span leaves the function early ({kind} at line {line}) and cannot be one call"
+)
+EXTRACT_PLANNED = (
+    "{inputs} input(s) become parameters, {outputs} output(s) are returned"
+)
+EXTRACT_PARSE_FAILED = "Extract rolled back: {files} would no longer parse"
+EXTRACT_CONTRACT_FAILED = "Extract rolled back, postcondition failed: {reasons}"
+EXTRACT_NOT_CALLABLE = (
+    "{qn} is a {label}, not a function or method; only a function body can be extracted"
+)
+EXTRACT_AWAITS = (
+    "The span awaits (`{token}` at line {line}); a synchronous helper cannot hold it"
+)
+EXTRACT_JS_CONTEXT = (
+    "The span uses `{word}` at line {line}, which the extracted function would not see"
+)
+EXTRACT_JS_UNSUPPORTED_METHOD = (
+    "{qn} is not a method of a named class; extracting from it is not supported"
+)
+EXTRACT_MAYBE_UNBOUND = (
+    "The span may leave `{name}` unchanged, and `{name}` may be unbound before "
+    "it; the extracted function could neither take it nor hand it back"
+)
+EXTRACT_SHARED_NAME = (
+    "The span writes `{name}`, which the function declares {keyword}; the "
+    "extracted function would bind a local of its own"
+)
+EXTRACT_SHARED_DECLARATION = (
+    "The span holds the {keyword} declaration at line {line}, which the rest of "
+    "the function would lose"
+)
+EXTRACT_PY_UNSUPPORTED_METHOD = (
+    "{qn} has no receiver the extracted method could be called through"
+)
+EXTRACT_TS_UNTYPED_INPUT = (
+    "The span reads `{name}`, whose type is not declared; the extracted "
+    "function's parameter would be an implicit any"
+)
+EXTRACT_JS_OUTER_WRITE = (
+    "The span writes `{name}`, which the function does not declare; the "
+    "extracted function would write a local of its own instead"
+)
+EXTRACT_SHADOWED_NAME = (
+    "The function already binds `{name}`; a call to the extracted function by "
+    "that name would reach that binding instead"
+)
+EXTRACT_EXISTING_NAME = (
+    "The enclosing scope already defines `{name}`; extracting a helper with "
+    "that name would overwrite or collide with it"
+)
+EXTRACT_SHARED_LINE = (
+    "The span shares line {line} with code outside it; only statements on "
+    "lines of their own can be extracted"
+)
+EXTRACT_STALE_CLOSURE = (
+    "A function defined in the span reads `{name}`, which later code rebinds; "
+    "moved out, it would keep reading the old value"
+)
+# Symbol CRUD edit operations (issue #3867).
+CRUD_EMPTY_SOURCE = "Replacement or new symbol source must not be empty"
+CRUD_NO_DEFINITION_IN_SOURCE = "Source contains no supported symbol definition to add"
+CRUD_STRICT_REQUIRES_REINGEST = (
+    "strict=True requires a re-ingest callback to verify postconditions before writing"
+)
+CRUD_DELETE_CAPTURE_INCOMPLETE = (
+    "Refusing safe delete in {project!r}: index omitted usage relationships "
+    "({relationships}; re-index with {groups}) or pass force"
+)
+CRUD_DELETE_IMPORTER_UNREMOVABLE = (
+    "Refusing to delete {qn}: importer(s) could not be cleaned safely ({sites}); "
+    "pass force to delete anyway"
+)
+CRUD_UNMEASURED_ROLLED_BACK = (
+    "Edit rolled back because re-ingest could not measure the graph ({error})"
+)
+CRUD_UNMEASURED_ROLLBACK_REFUSED = (
+    "Edit remains on disk because re-ingest failed ({error}) and rollback was "
+    "refused ({rollback_error}); rebuild the graph and check the working tree"
+)
+CRUD_TARGET_UNKNOWN = (
+    "No module, class, or file matches {target!r} in project {project!r}"
+)
+CRUD_TARGET_AMBIGUOUS = (
+    "Target {target!r} matches multiple definitions ({candidates}); "
+    "pass a qualified name to disambiguate"
+)
+CRUD_TARGET_NOT_CONTAINER = "{target!r} is a {label}; add_symbol requires a class, interface, enum, module, or file path"
+CRUD_TARGET_OUTSIDE_ROOT = "Target path {path!r} is outside the repository root"
+CRUD_TARGET_RESTRICTED = "Refusing to edit restricted or sensitive path {path!r}"
+CRUD_UNSUPPORTED_EXTENSION = "No parser grammar for {path!r}; unsupported source file"
+CRUD_NOT_EDITABLE = (
+    "{qn} is a {label}, which cannot be replaced or deleted as a symbol definition"
+)
+CRUD_NAME_COLLISION = "Target {target!r} already defines {names}; use replace_symbol to update an existing definition"
+CRUD_NO_CLASS_BODY = "Could not locate body of container {qn} in {path}"
+CRUD_LATE_CJS_BINDING = (
+    "Cannot safely move late CommonJS binding {binding!r} before an eager reference "
+    "without changing module initialization order"
+)
+CRUD_REINGEST_SKIPPED = "Re-ingest skipped edited file(s): {paths}"
+CRUD_ADD_PLANNED = "Add symbol into {path}"
+CRUD_ADD_PARSE_FAILED = "Add symbol rolled back: {files} would no longer parse"
+CRUD_ADD_CONTRACT_FAILED = "Add symbol rolled back, postcondition failed: {reasons}"
+CRUD_REPLACE_PLANNED = "Replace {qn} in {path}"
+CRUD_REPLACE_PARSE_FAILED = "Replace symbol rolled back: {files} would no longer parse"
+CRUD_REPLACE_CONTRACT_FAILED = (
+    "Replace symbol rolled back, postcondition failed: {reasons}"
+)
+CRUD_DELETE_PLANNED = "Delete {qn} from {path}"
+CRUD_DELETE_HAS_USAGES = (
+    "Refusing to delete {qn}: {count} live usage(s) remain; pass force to delete anyway"
+)
+CRUD_DELETE_PARSE_FAILED = "Delete symbol rolled back: {files} would no longer parse"
+CRUD_DELETE_CONTRACT_FAILED = (
+    "Delete symbol rolled back, postcondition failed: {reasons}"
+)
+KEY_USAGES = "usages"
+KEY_REMOVED_IMPORTS = "removed_imports"
+KEY_ADDED_SYMBOLS = "added_symbols"
+CLI_ERR_CRUD_SOURCE_REQUIRED = (
+    "Error: pass either --source or --source-file to supply the symbol source."
+)
+CLI_ERR_CRUD_SOURCE_BOTH = (
+    "Error: pass only one of --source or --source-file, not both."
+)
+EDIT_ROLLBACK_REFUSED = (
+    "Edit failed its postcondition ({reasons}) and was not rolled back "
+    "({error}); its files may remain modified; check the working tree"
+)
+EDIT_CLI_WRONG_ROOT = EDIT_WRONG_ROOT_CLI
+EDIT_CONTRACT_UNMEASURED = (
+    "Edit applied, but its postcondition could not be measured: {error}"
+)
+EDIT_ROLLBACK_UNMEASURED = (
+    "Edit rolled back after its postcondition failed ({reasons}), but the "
+    "graph could not be re-ingested afterwards ({error}); rebuild the graph "
+    "before the next graph-backed operation"
+)
+INLINE_NOT_SINGLE_RETURN = "{qn} is not a single-return function; only those inline"
+INLINE_GUESSED_CALLERS = (
+    "Refusing to inline: callers resolved by guesswork or trace only: {sites}"
+)
+INLINE_PLANNED = "{count} call site(s) would be inlined; definition removed: {removed}"
+INLINE_PARSE_FAILED = "Inline rolled back: {files} would no longer parse"
+INLINE_CONTRACT_FAILED = "Inline rolled back, postcondition failed: {reasons}"
+INLINE_REFUSED_ASYNC = (
+    "{qn} is async; inlining would replace its coroutine or promise with a bare value"
+)
+INLINE_REFUSED_GENERATOR = (
+    "{qn} is a generator; inlining would replace its iterator with a bare value"
+)
+INLINE_REFUSED_IMPLICIT = (
+    "{qn} reads `{name}`, which would bind to the call site instead of the callee"
+)
+INLINE_REFUSED_DECORATED = (
+    "{qn} is decorated; inlining would replace the decorated call with its bare body"
+)
+INLINE_REFUSED_TYPE_PARAMETER = (
+    "{qn} returns an expression naming its type parameter `{name}`, which no "
+    "call site declares"
+)
+INLINE_REFUSED_PARAMETER = "{qn} has a parameter inlining cannot bind: {parameter}"
+INLINE_REFUSED_OVERRIDDEN = (
+    "{qn} overrides or is overridden by {others}; a call may dispatch to "
+    "another body at runtime"
+)
 # move (issue #1534).
-MOVE_UNKNOWN = "No definition named {qn} in the graph"
+MOVE_UNKNOWN = EDIT_UNKNOWN_DEFINITION
 MOVE_METHOD = "{qn} is a method; move its class instead"
 MOVE_SAME_MODULE = "{path} already holds the definition"
 MOVE_NO_GRAMMAR = "No grammar for {path}; the definition cannot be moved"
-MOVE_NO_DEFINITION_TOKEN = "Could not locate the definition of {qn} in {path}"
+MOVE_NO_DEFINITION_TOKEN = EDIT_NO_DEFINITION
 MOVE_CYCLE = "Refusing to move: it would create the import cycle {cycle}"
 MOVE_IMPORT_COLLISION = (
     "{path} already binds {name}; the import the moved definition needs would rebind it"
@@ -1354,19 +1804,52 @@ MOVE_WRONG_ROOT = (
     "Project {project} was not indexed from this server's repository; "
     "move from the MCP server rooted at its source tree"
 )
-MOVE_CLI_WRONG_ROOT = (
-    "Project {project} was not indexed from {root}; "
-    "pass the --repo-path it was indexed from"
-)
+MOVE_CLI_WRONG_ROOT = EDIT_WRONG_ROOT_CLI
 # Postcondition contract (issue #1531).
 CONTRACT_OP_RENAME = "rename"
 CONTRACT_OP_CHANGE_SIGNATURE = "change_signature"
 CONTRACT_OP_MOVE = "move"
+CONTRACT_OP_EXTRACT = "extract"
+CONTRACT_OP_INLINE = "inline"
+CONTRACT_OP_ADD_SYMBOL = "add_symbol"
+CONTRACT_OP_REPLACE_SYMBOL = "replace_symbol"
+CONTRACT_OP_DELETE_SYMBOL = "delete_symbol"
 CONTRACT_RENAME_MISSING = "{old} was not renamed to {new}"
 CONTRACT_RENAME_UNEXPECTED = "unexpected rename: {pairs}"
 CONTRACT_SYMBOLS_MOVED = "symbol set changed: added {added}; removed {removed}"
-CONTRACT_CALLERS_MOVED = "call site count changed: {before} before, {after} after"
+CONTRACT_CALLERS_MOVED = (
+    "call and reference site count changed: {before} before, {after} after"
+)
+# A touched file that no longer parses (issue #3232).
+DELTA_PARSE_ERROR = "{path}:{line}:{col}: {detail}"
+DELTA_PARSE_MISSING = "missing {token!r}"
+DELTA_PARSE_UNEXPECTED = "syntax error at {token!r}"
+DELTA_PARSE_TOKEN_CHARS = 24
+# What declares a definition the broken tree lost, read off its base line:
+# the word before the name and the marks between them (`def `, `function* `,
+# a Go receiver's `T) `), or nothing but the line's start (a TypeScript
+# method). A call left behind (`return f(`) holds neither.
+DELTA_DECLARATION_LEAD_PATTERN = rb"(\w+)(\W*)$"
+DELTA_DECLARATION_LINE_START_PATTERN = rb"(?m)^[^\w\n]*"
+# Node types whose text is no code, in any grammar: a declaration a comment or
+# a string spells declares nothing (`comment`, `line_comment`, `string`,
+# `string_literal`, `template_string`, ...).
+DELTA_NON_CODE_NODE_WORDS = ("comment", "string")
 CONTRACT_DANGLING = "dangling callers: {sites}"
+CONTRACT_DANGLING_IMPORTERS = "dangling importers: {sites}"
+CONTRACT_ADDED_MISSING = "expected added symbol(s) missing from graph: {names}"
+# A dangling caller's `line_from` when its line is the base ref's: the call
+# could not be moved to where it is in the working tree (issue #3171).
+DANGLING_LINE_FROM_BASE = "base"
+KEY_LINE_FROM = "line_from"
+# What a dangling call's text starts with before the callee's name: a `new`
+# and any qualifier chain (`self.`, `util::`, `obj->`, `a?.`, Lua's `t:`).
+DANGLING_CALL_QUALIFIER_PATTERN = r"(?:new\s+)?(?:[\w$]+(?:\.|::|->|\?\.|:))*"
+DANGLING_CALL_NAME_END_PATTERN = r"(?![\w$])"
+# The tree-sitter node types, by substring, whose text a dangling call's
+# name can be read inside without being a call: a comment's, a string
+# literal's (`string_content`, `string_fragment`, ...).
+DANGLING_CALL_TEXT_NODE_SUBSTRINGS = ("comment", "string")
 CONTRACT_SITES_UNMAPPED = "call sites neither mapped nor listed as unmapped: {sites}"
 CONTRACT_HEURISTIC_REWRITTEN = "sites resolved by guesswork were rewritten: {sites}"
 CONTRACT_NEW_CYCLE = "new import cycle: {cycles}"
@@ -1487,7 +1970,10 @@ MSG_SEMANTIC_SOURCE_UNAVAILABLE = (
 )
 MSG_SEMANTIC_SOURCE_FORMAT = "Source code for node ID {id}:\n\n```\n{code}\n```"
 MSG_SEMANTIC_RESULT_HEADER = "Found {count} semantic matches for '{query}':\n\n"
-MSG_SEMANTIC_RESULT_FOOTER = "\n\nUse the qualified names above with other tools to get more details or source code."
+MSG_SEMANTIC_RESULT_FOOTER = (
+    "\n\nUse the qualified names or node IDs above with get_function_source or "
+    "other tools to get more details or source code."
+)
 SEMANTIC_BATCH_SIZE = 100
 SEMANTIC_TYPE_UNKNOWN = "Unknown"
 

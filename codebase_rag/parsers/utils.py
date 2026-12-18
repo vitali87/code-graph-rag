@@ -11,6 +11,7 @@ from tree_sitter import Language, Node, Query, QueryCursor
 from .. import constants as cs
 from .. import logs
 from ..language_spec import decode_node_text
+from ..query_predicates import compile_query, query_captures
 from ..types_defs import (
     ASTNode,
     CppDefinitionSpan,
@@ -24,6 +25,7 @@ from ..types_defs import (
     PropertyValue,
     ResultValue,
     SimpleNameLookup,
+    SpanBinding,
     TreeSitterNodeProtocol,
 )
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
@@ -31,11 +33,33 @@ from . import native_trees
 from .anchor_hash import anchor_hash_props
 from .ast_fingerprint import fingerprint_props
 from .endpoints import emit_endpoints, queue_endpoints
+from .lean import utils as lean_utils
 
 if TYPE_CHECKING:
     from ..language_spec import LanguageSpec
     from ..services import IngestorProtocol
     from ..types_defs import FunctionRegistryTrieProtocol
+
+
+def direct_methods_by_name(
+    class_qn: str, function_registry: FunctionRegistryTrieProtocol
+) -> dict[str, tuple[str, ...]]:
+    """The methods `class_qn` itself declares, by name, in registry order.
+
+    Read off the registry once and asked by name after: finding one name's
+    methods by enumerating every member of the class on each ask made a
+    class's lookups cost O(asks x members) (issue #2453). A nested type's
+    method, whose name holds a dot, is not the class's own.
+    """
+    prefix = f"{class_qn}{cs.SEPARATOR_DOT}"
+    grouped: dict[str, list[str]] = {}
+    for qn, node_type in function_registry.find_with_prefix(class_qn):
+        if node_type != NodeType.METHOD or not qn.startswith(prefix):
+            continue
+        base = qn[len(prefix) :].split(cs.CHAR_PAREN_OPEN, 1)[0]
+        if cs.SEPARATOR_DOT not in base:
+            grouped.setdefault(base, []).append(qn)
+    return {name: tuple(qns) for name, qns in grouped.items()}
 
 
 def _member_name_start_point(node: Node) -> tuple[int, int]:
@@ -44,6 +68,13 @@ def _member_name_start_point(node: Node) -> tuple[int, int]:
     rehydrate both the span key and Go's name-token alias, whose name can
     sit on a later line than the declaration start)."""
     name_node = node.child_by_field_name(cs.FIELD_NAME)
+    if name_node is not None:
+        if name_node.type == cs.TS_LUA_METHOD_INDEX_EXPRESSION:
+            name_node = (
+                name_node.child_by_field_name(cs.TS_LUA_FIELD_METHOD) or name_node
+            )
+        elif name_node.type == cs.TS_DOT_INDEX_EXPRESSION:
+            name_node = name_node.child_by_field_name(cs.FIELD_FIELD) or name_node
     anchor = name_node if name_node is not None else node
     return anchor.start_point[0] + 1, anchor.start_point[1]
 
@@ -213,6 +244,9 @@ class _ImportMapWalk:
         return None, cut
 
 
+_MODULE_PRIVATE_LANGUAGES = cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.LEAN}
+
+
 def mark_js_ts_module_private(
     function_registry: FunctionRegistryTrieProtocol,
     qualified_name: str,
@@ -222,7 +256,9 @@ def mark_js_ts_module_private(
     # `export * from` passes on only what a module exports, so the star lookup
     # in follow_reexports must tell a private declaration from an exported
     # one; the flag the node already carries is recorded where it can ask.
-    if language in cs.JS_TS_LANGUAGES and not is_exported:
+    # A Lean `private` declaration is likewise its own file's alone, which
+    # a name written in another file must not resolve to (issue #3838).
+    if language in _MODULE_PRIVATE_LANGUAGES and not is_exported:
         function_registry.mark_module_private(qualified_name)
 
 
@@ -264,7 +300,12 @@ def record_cpp_definition_span(
     rel = cached_relative_path(file_path, repo_path).as_posix()
     spans.setdefault(rel, []).append(
         CppDefinitionSpan(
-            node.start_point[0] + 1, node.end_point[0] + 1, label, qualified_name
+            node.start_point[0] + 1,
+            node.end_point[0] + 1,
+            label,
+            qualified_name,
+            node.start_point[1],
+            node.end_point[1],
         )
     )
 
@@ -282,7 +323,7 @@ def get_cached_query(language_obj: Language, query_text: str) -> Query:
     if _QUERY_LAST is not None and _QUERY_LAST[0] == key:
         return _QUERY_LAST[1]
     if key not in _QUERY_CACHE:
-        _QUERY_CACHE[key] = Query(language_obj, query_text)
+        _QUERY_CACHE[key] = compile_query(language_obj, query_text)
     result = _QUERY_CACHE[key]
     _QUERY_LAST = (key, result)
     return result
@@ -293,12 +334,55 @@ class FunctionCapturesResult(NamedTuple):
     captures: dict[str, list[ASTNode]]
 
 
+def conflicting_declaration_spans(
+    name: str,
+    declarations: Sequence[tuple[int, int, str | None]],
+    assignments: Sequence[tuple[int, int, str | None]] = (),
+) -> list[SpanBinding]:
+    """Span bindings for the declarations of one local name, each `(start,
+    end, type)` over the part of the body where the name reads it, when they
+    give the name two types or more (issue #3332).
+
+    The flat per-function map holds one of those types for the whole body,
+    so it is wrong wherever another declaration is in scope; each
+    declaration's span then carries its own type, untyped where it has
+    none. Where they agree, or only one has a type, the flat map's type
+    stands: an untyped inner `x, err := f()` under a typed `var err error`
+    is far likelier the same type than a reason to drop it.
+
+    `assignments` are `(site, function end, type)` for each `name =
+    value`: the variable it assigns (the narrowest declaration holding the
+    site) holds that type from the site to the end of its scope. So `Shape s
+    = new Circle(); s = new Square(); s.area()` calls Square's, as the flat
+    map has it, and of two assignments the later one's span is the
+    narrower, so it wins. An assignment with no type it can read changes
+    nothing, as in the flat map. One written in a nested function holds no
+    further than that function's end: `later(() => { s = new B(); s.m();
+    })` calls B's inside the callback, which may run later or never, and
+    says nothing about the `s` the line after it reads.
+    """
+    spans = list(declarations)
+    for site, function_end, type_name in assignments:
+        owners = [
+            (start, end) for start, end, _type in declarations if start <= site < end
+        ]
+        if owners and type_name:
+            _start, end = min(owners, key=lambda span: span[1] - span[0])
+            spans.append((site, min(end, function_end), type_name))
+    if len({type_name for _start, _end, type_name in spans if type_name}) < 2:
+        return []
+    return [
+        (start, end, name, type_name or cs.UNTYPED_SPAN_BINDING)
+        for start, end, type_name in spans
+    ]
+
+
 def sorted_captures(cursor: QueryCursor, node: ASTNode) -> dict[str, list[ASTNode]]:
     # tree-sitter v0.25 captures() returns nodes in non-deterministic order;
     # sort by (start_byte, end_byte) for reproducibility. start_byte alone leaves
     # nested same-start captures (the outer `Greeter().greet()` chain and its
     # inner `Greeter()` call) in raw order, flipping between runs.
-    raw = cursor.captures(node)
+    raw = query_captures(cursor, node)
     result: dict[str, list[ASTNode]] = {}
     for name, nodes in raw.items():
         if len(nodes) <= 1:
@@ -339,6 +423,11 @@ def get_function_captures(
 def extract_modifiers_and_decorators(
     node: ASTNode, lang_queries: LanguageQueries
 ) -> tuple[list[str], list[str]]:
+    if lang_queries[cs.QUERY_CONFIG].language == cs.SupportedLanguage.LEAN:
+        # Lean's modifiers are tokens before the declaration, and its
+        # attributes sit in a wrapper around it: read from the tree, not
+        # from a highlights query (the grammar's crate packages none).
+        return lean_utils.lean_modifiers_and_decorators(node)
     query = lang_queries.get(cs.QUERY_HIGHLIGHTS)
     if not query:
         return [], []
@@ -386,7 +475,9 @@ def _annotated_nodes(node: ASTNode) -> list[ASTNode]:
     return nodes
 
 
-def decorated_start_props(node: ASTNode) -> PropertyDict:
+def decorated_start_props(
+    node: ASTNode, language: cs.SupportedLanguage | None = None
+) -> PropertyDict:
     """`decorated_start_line` when decorators or attributes sit above `node`
     but outside its own span, else nothing (issue #2428).
 
@@ -395,7 +486,10 @@ def decorated_start_props(node: ASTNode) -> PropertyDict:
     on the definition's own line (`export class`) widens nothing. The node's
     `start_line` stays where it is: everything line-based keys on it.
     """
-    first_row = _annotated_nodes(node)[0].start_point[0]
+    if language == cs.SupportedLanguage.LEAN:
+        first_row = lean_utils.lean_decorated_start_row(node)
+    else:
+        first_row = _annotated_nodes(node)[0].start_point[0]
     if first_row >= node.start_point[0]:
         return {}
     return {cs.KEY_DECORATED_START_LINE: first_row + 1}
@@ -444,6 +538,16 @@ def _cached_decode_bytes(text_bytes: bytes) -> str:
     # UnicodeDecodeError and abandoned the whole file -- one bad byte in a
     # Python decorator dropped every definition in it (issue #1797).
     return decode_node_text(text_bytes)
+
+
+def has_internal_linkage(props: Mapping[str, object]) -> bool:
+    """A C/C++ function declared `static` at file scope (issue #3154).
+
+    Only its own translation unit can call it. Read from the node's
+    `modifiers`, so ingest and an incremental rehydration agree.
+    """
+    modifiers = props.get(cs.KEY_MODIFIERS)
+    return isinstance(modifiers, list) and cs.CPP_KEYWORD_STATIC in modifiers
 
 
 # The member-name fields a call's callee carries: JS/TS `property`, Python
@@ -500,7 +604,8 @@ def node_site_properties(node: Node) -> PropertyDict:
 
     1-based lines, 0-based columns, end exclusive, matching the node
     `start_line`/`start_col` convention so a site can be sliced straight
-    out of the file.
+    out of the bytes the grammar parsed. tree-sitter counts a column in
+    UTF-8 bytes, not characters (issue #3162).
     """
     return {
         cs.KEY_LINE: node.start_point[0] + 1,
@@ -826,6 +931,39 @@ def _js_ts_parameter_name(param: Node) -> str | None:
     return None
 
 
+def _all_invoked(
+    candidates: set[str], invoked: set[str], sites: dict[str, list[Node]] | None
+) -> bool:
+    return sites is None and candidates <= invoked
+
+
+def _scan_invoked_child(
+    child: Node,
+    candidates: set[str],
+    invoked: set[str],
+    config: _CallableScanConfig,
+    bound_names: Callable[[Node], set[str]],
+    sites: dict[str, list[Node]] | None,
+    stack: list[Node],
+) -> bool:
+    # Inspect one non-leaf named child; return True when every candidate has
+    # been found and callers need no call sites.
+    child_type = child.type
+    if child_type == config.call_type:
+        _record_invocation(child, candidates, invoked, config, sites)
+        if _all_invoked(candidates, invoked, sites):
+            return True
+    if child_type in config.closure_types:
+        inner = candidates - bound_names(child)
+        if inner and not _all_invoked(inner, invoked, sites):
+            _scan_invoked_parameters(child, inner, invoked, config, bound_names, sites)
+            if _all_invoked(candidates, invoked, sites):
+                return True
+    elif child_type not in config.opaque_types:
+        stack.append(child)
+    return False
+
+
 def _scan_invoked_parameters(
     scope_node: Node,
     candidates: set[str],
@@ -841,20 +979,18 @@ def _scan_invoked_parameters(
     # bound names are removed first so a shadowing local cannot masquerade as the
     # captured outer parameter. Class-like scopes are skipped entirely. `sites`,
     # when given, also collects every invoking call node per parameter.
-    if not candidates:
+    if not candidates or _all_invoked(candidates, invoked, sites):
         return
     stack: list[Node] = [scope_node]
     while stack:
         node = stack.pop()
-        for child in node.children:
-            _record_invocation(child, candidates, invoked, config, sites)
-            if child.type in config.closure_types:
-                inner = candidates - bound_names(child)
-                _scan_invoked_parameters(
-                    child, inner, invoked, config, bound_names, sites
-                )
-            elif child.type not in config.opaque_types:
-                stack.append(child)
+        for child in node.named_children:
+            if child.named_child_count == 0:
+                continue
+            if _scan_invoked_child(
+                child, candidates, invoked, config, bound_names, sites, stack
+            ):
+                return
 
 
 def _record_invocation(
@@ -1693,6 +1829,19 @@ def _method_is_property(
     )
 
 
+def _named_by_its_bare_name(
+    method_node: ASTNode, language: cs.SupportedLanguage
+) -> bool:
+    # A C# explicit interface implementation (`int IValidator.Validate(Ctx)`)
+    # is reachable only through an `IValidator` receiver, never by its bare
+    # name, so no name-only fallback may offer it (issue #2619). The registry
+    # still finds it under its own `IValidator#Validate(Ctx)` leaf.
+    return language != cs.SupportedLanguage.CSHARP or not any(
+        child.type == cs.TS_CSHARP_EXPLICIT_INTERFACE_SPECIFIER
+        for child in method_node.children
+    )
+
+
 def _method_container_label(
     function_registry: FunctionRegistryTrieProtocol,
     container_qn: str,
@@ -1738,6 +1887,31 @@ def _record_method_overrides(
     ):
         annotated_override_sink.setdefault(container_qn, []).append(
             (method_qn, method_name)
+        )
+
+
+def _ingest_method_endpoints(
+    ingestor: IngestorProtocol,
+    pending_endpoints: list | None,
+    method_qn: str,
+    decorators: object,
+    module_qn: str | None,
+) -> None:
+    if pending_endpoints is not None:
+        # Deferred so router mount prefixes can resolve after Pass 2 (#877).
+        queue_endpoints(
+            pending_endpoints,
+            cs.NodeLabel.METHOD,
+            method_qn,
+            decorators,
+            module_qn,
+        )
+    else:
+        emit_endpoints(
+            ingestor,
+            cs.NodeLabel.METHOD,
+            method_qn,
+            decorators,
         )
 
 
@@ -1874,9 +2048,13 @@ def _language_method_props(
     """The Method properties only one language records."""
     if language == cs.SupportedLanguage.CSHARP:
         # Local import: the C# helpers import this module.
+        from .csharp import graph_facts as csharp_graph_facts
         from .csharp import utils as csharp_utils
 
-        return csharp_utils.extension_method_props(method_node)
+        return {
+            **csharp_utils.extension_method_props(method_node),
+            **csharp_graph_facts.method_props(method_node),
+        }
     if language == cs.SupportedLanguage.JAVA:
         # Local import: the Java helpers import this module.
         from .java import utils as java_utils
@@ -1886,6 +2064,26 @@ def _language_method_props(
     if language == cs.SupportedLanguage.GO:
         return _go_chain_return_props(method_node)
     return {}
+
+
+def _mark_registered_method(
+    function_registry: FunctionRegistryTrieProtocol,
+    method_qn: str,
+    method_node: ASTNode,
+    language: cs.SupportedLanguage,
+    decorators: list[str],
+    modifiers: list[str],
+    is_property: bool,
+) -> None:
+    if is_property:
+        function_registry.mark_property(method_qn)
+    if language in cs.JS_TS_LANGUAGES:
+        if cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
+            function_registry.mark_setter(method_qn)
+        if cs.TS_STATIC in modifiers:
+            function_registry.mark_static(method_qn)
+    if _is_abstract_member(decorators, method_node, language):
+        function_registry.mark_abstract(method_qn)
 
 
 def ingest_method(
@@ -2025,31 +2223,28 @@ def ingest_method(
         method_props,
         has_receiver=not _is_static_decorator(decorators),
     )
-    if pending_endpoints is not None:
-        # Deferred so router mount prefixes can resolve after Pass 2 (#877).
-        queue_endpoints(
-            pending_endpoints,
-            cs.NodeLabel.METHOD,
-            method_qn,
-            method_props.get(cs.KEY_DECORATORS),
-            module_qn,
-        )
-    else:
-        emit_endpoints(
-            ingestor,
-            cs.NodeLabel.METHOD,
-            method_qn,
-            method_props.get(cs.KEY_DECORATORS),
-        )
+    _ingest_method_endpoints(
+        ingestor,
+        pending_endpoints,
+        method_qn,
+        method_props.get(cs.KEY_DECORATORS),
+        module_qn,
+    )
     function_registry[method_qn] = NodeType.METHOD
-    if is_property:
-        function_registry.mark_property(method_qn)
-    if _is_abstract_member(decorators, method_node, language):
-        function_registry.mark_abstract(method_qn)
+    _mark_registered_method(
+        function_registry,
+        method_qn,
+        method_node,
+        language,
+        decorators,
+        modifiers,
+        is_property,
+    )
     function_registry.mark_callable_params(
         method_qn, callable_parameter_indices(method_node, language)
     )
-    simple_name_lookup[method_name].add(method_qn)
+    if _named_by_its_bare_name(method_node, language):
+        simple_name_lookup[method_name].add(method_qn)
 
     # A container that may never register (a Rust impl on a primitive type)
     # defers so the edge is verified once every pass has run, falling back
@@ -2430,7 +2625,12 @@ def _node_source_bytes(node: Node) -> bytes | None:
     while (parent := getattr(root, "parent", None)) is not None:
         root = parent
     raw = getattr(root, "text", None)
-    return raw if isinstance(raw, bytes) else None
+    if not isinstance(raw, bytes):
+        return None
+    # The root starts at the first token, not at byte 0: leading whitespace is
+    # padding outside every node, so the root's text is the file minus it.
+    # Restore that width, or every probe reads bytes shifted by the padding.
+    return b" " * root.start_byte + raw
 
 
 def written_simple_name(name: str) -> str:

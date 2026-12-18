@@ -123,6 +123,16 @@ def _is_root_decorator(decorator: str, root_decorators: frozenset[str]) -> bool:
     )
 
 
+def _names_entry_point(qn: str, entry: str) -> bool:
+    """Whether `entry` is the qualified name or its trailing whole segments.
+
+    A plain suffix test let `-e main` root `_remain` and `domain`, and
+    `-e cli.run` root `mycli.run`, with everything they call, so the report
+    silently lost real dead code (issue #2641).
+    """
+    return qn == entry or qn.endswith(cs.SEPARATOR_DOT + entry)
+
+
 def _is_dunder(name: str) -> bool:
     # A __dunder__ method is invoked by the Python runtime (async with,
     # iteration, operators), never by an explicit call the graph can see, so it
@@ -404,6 +414,16 @@ def _is_java_serialization_root(name: str, is_method: bool, path: str) -> bool:
     )
 
 
+def _is_java_annotation_root(props: PropertyDict, path: str) -> bool:
+    # A Java method carrying a container/runtime annotation (@PostConstruct,
+    # @Scheduled, @EventListener, @Bean, @GetMapping) is invoked reflectively,
+    # never by a call the graph sees, so it is a reachability root. Gated to
+    # .java so a Python `@bean` keeps its own meaning.
+    return path.endswith(cs.EXT_JAVA) and _has_root_decorator(
+        props, cs.JAVA_ROOT_ANNOTATIONS
+    )
+
+
 def _is_csharp_attribute_root(props: PropertyDict, path: str) -> bool:
     # A C# method carrying a framework/runtime attribute ([Fact], [HttpGet],
     # [OnDeserialized]) is invoked reflectively, never by a call the graph sees,
@@ -514,6 +534,68 @@ _WELL_KNOWN_SYMBOL_KEY_RE = re.compile(r"\[Symbol\.(?P<name>[A-Za-z_$][\w$]*)\]$
 def is_well_known_symbol_member(name: str) -> bool:
     m = _WELL_KNOWN_SYMBOL_KEY_RE.search(name)
     return m is not None and m.group("name") in cs.JS_WELL_KNOWN_SYMBOLS
+
+
+def _dispatch_registration(qn: str, decorator: str) -> str | None:
+    """The qualified name `@<generic>.register` names, beside `qn`, or None."""
+    head = decorator.replace(cs.DECORATOR_AT, "").strip().split(cs.CHAR_PAREN_OPEN)[0]
+    generic, dot, last = head.strip().rpartition(cs.SEPARATOR_DOT)
+    if not dot or last != cs.DISPATCH_REGISTER_DECORATOR or not generic:
+        return None
+    owner = qn_markers.natural_qn(qn).rpartition(cs.SEPARATOR_DOT)[0]
+    return f"{owner}{cs.SEPARATOR_DOT}{generic}"
+
+
+def _is_singledispatch(props: PropertyDict | None) -> bool:
+    return props is not None and any(
+        _norm_decorator(d) in cs.SINGLEDISPATCH_DECORATORS
+        for d in _str_items(props.get(cs.KEY_DECORATORS))
+    )
+
+
+def _dispatch_generics(
+    props_by_qn: dict[str, PropertyDict],
+) -> dict[str, frozenset[str]]:
+    """Each singledispatch implementation mapped to its generics.
+
+    `@render.register` on an implementation names a `@singledispatch`
+    function (or `@singledispatchmethod` method) in the same scope; the
+    generic calls the implementation at runtime by argument type, so the
+    implementation is live exactly when the generic is (issue #2736). An
+    implementation stacked on several generics is live when any of them is.
+    """
+    generics: dict[str, frozenset[str]] = {}
+    for qn, props in props_by_qn.items():
+        confirmed = frozenset(
+            generic
+            for decorator in _str_items(props.get(cs.KEY_DECORATORS))
+            if (generic := _dispatch_registration(qn, decorator)) is not None
+            and _is_singledispatch(props_by_qn.get(generic))
+        )
+        if confirmed:
+            generics[qn] = confirmed
+    return generics
+
+
+def _without_dispatch_registration(
+    qn: str,
+    props: PropertyDict,
+    generics: frozenset[str],
+    explicit_roots: frozenset[str],
+) -> PropertyDict:
+    """`props` minus the `@generic.register` decorators naming one of
+    `generics`, which must not root a singledispatch implementation by a
+    default rule: that would keep the implementations of a dead generic
+    alive. Any other `.register` decorator (`@atexit.register`) still roots,
+    and so does one matching a root the user added (`--decorator-root
+    register`), which asks for exactly that."""
+    decorators = [
+        d
+        for d in _str_items(props.get(cs.KEY_DECORATORS))
+        if _dispatch_registration(qn, d) not in generics
+        or _is_root_decorator(d, explicit_roots)
+    ]
+    return {**props, cs.KEY_DECORATORS: decorators}
 
 
 def _has_root_decorator(props: PropertyDict, root_decorators: frozenset[str]) -> bool:
@@ -784,6 +866,7 @@ def _is_root(
             or _is_c_cpp_entry_root(leaf, is_method, path, qn, project_prefix)
         ),
         lambda: _is_java_serialization_root(bare_leaf, is_method, path),
+        lambda: _is_java_annotation_root(props, path),
         lambda: _is_csharp_attribute_root(props, path),
         lambda: _is_csharp_dispose_root(bare_leaf, is_method, path),
         lambda: _is_csharp_operator_or_finalizer_root(leaf, path),
@@ -825,7 +908,7 @@ def _is_root(
 
 
 def _is_named_entry_point(qn: str, config: DeadCodeConfig) -> bool:
-    return any(qn.endswith(entry) for entry in config.entry_points)
+    return any(_names_entry_point(qn, entry) for entry in config.entry_points)
 
 
 def _is_rooted_test_symbol(
@@ -1337,12 +1420,22 @@ def dead_code_from_graph(
     # Every rule in _is_root makes `qn` a root; they are alternatives, not a
     # priority order, so one membership test replaces a chain of identical
     # branches (Sonar S1871, #1669).
+    dispatch_generics = _dispatch_generics(scan.props_by_qn)
+    # The roots the user added: a confirmed dispatch registration is left to
+    # its generic by the default rules only (issue #2736).
+    explicit_roots = config.root_decorators - frozenset(
+        d.lower() for d in cs.DEFAULT_ROOT_DECORATORS
+    )
     roots |= {
         qn
         for qn in scan.candidates - roots
         if _is_root(
             qn,
-            scan.props_by_qn[qn],
+            _without_dispatch_registration(
+                qn, scan.props_by_qn[qn], dispatch_generics[qn], explicit_roots
+            )
+            if qn in dispatch_generics
+            else scan.props_by_qn[qn],
             config,
             scan.method_qns,
             declaration_roots,
@@ -1357,6 +1450,9 @@ def dead_code_from_graph(
     }
 
     adjacency, override_rev = _traversal_maps(rels, traversal)
+    for implementation, generics in dispatch_generics.items():
+        for generic in generics:
+            adjacency[generic].add(implementation)
     live = set(roots)
     _walk(roots, adjacency, live)
 
@@ -1416,6 +1512,9 @@ def _node_props(row: ResultRow) -> PropertyDict:
         # non-int values coalesce to 0 so the containment checks skip them.
         cs.KEY_START_LINE: _as_line(row.get(cs.KEY_START_LINE)),
         cs.KEY_END_LINE: _as_line(row.get(cs.KEY_END_LINE)),
+        # The first decorator's line: a reaching test is quoted from it, as
+        # `definition()` quotes a decorated def (issue #2428).
+        cs.KEY_DECORATED_START_LINE: _as_line(row.get(cs.KEY_DECORATED_START_LINE)),
         cs.KEY_RUST_CFG_TEST_MODS: _as_str_list(row.get(cs.KEY_RUST_CFG_TEST_MODS)),
         cs.KEY_RUST_UNGATED_MODS: _as_str_list(row.get(cs.KEY_RUST_UNGATED_MODS)),
         # The signature the C# entry-point rule checks (issue #2471).
@@ -1498,8 +1597,19 @@ def collect_dead_code(
     return collect_dead_code_with_coverage(ingestor, project_name, config)[0]
 
 
+def _in_nested_project(qn: str, nested_projects: tuple[str, ...]) -> bool:
+    return any(
+        qn == nested or qn.startswith(nested + cs.SEPARATOR_DOT)
+        for nested in nested_projects
+    )
+
+
 def collect_dead_code_with_coverage(
-    ingestor: GraphQueryClient, project_name: str, config: DeadCodeConfig
+    ingestor: GraphQueryClient,
+    project_name: str,
+    config: DeadCodeConfig,
+    *,
+    nested_projects: tuple[str, ...] = (),
 ) -> tuple[list[ResultRow], int]:
     """Dead-code rows plus the count of symbols no analysis could cover.
 
@@ -1509,7 +1619,11 @@ def collect_dead_code_with_coverage(
     prefix = project_name + cs.SEPARATOR_DOT
     params: dict[str, PropertyValue] = {cs.KEY_PROJECT_PREFIX: prefix}
 
-    node_rows = ingestor.fetch_all(cq.CYPHER_DEAD_CODE_NODES, params)
+    node_rows = [
+        row
+        for row in ingestor.fetch_all(cq.CYPHER_DEAD_CODE_NODES, params)
+        if not _in_nested_project(_row_qn(row), nested_projects)
+    ]
     nodes: dict[_NodeId, PropertyDict] = {
         (str(row.get(cs.KEY_LABEL) or ""), _row_qn(row)): _node_props(row)
         for row in node_rows
@@ -1518,17 +1632,29 @@ def collect_dead_code_with_coverage(
     rels: list[_RelTuple] = [
         (
             str(row.get(cs.KEY_FROM_LABEL) or ""),
-            str(row.get(cs.KEY_FROM_QN) or ""),
+            from_qn,
             str(row.get(cs.KEY_REL_TYPE) or ""),
             str(row.get(cs.KEY_TO_LABEL) or ""),
-            str(row.get(cs.KEY_TO_QN) or ""),
+            to_qn,
         )
         for row in ingestor.fetch_all(cq.CYPHER_DEAD_CODE_RELS, params)
         if _passes_floor(row, config.min_resolution)
+        and not _in_nested_project(
+            from_qn := str(row.get(cs.KEY_FROM_QN) or ""), nested_projects
+        )
+        and not _in_nested_project(
+            to_qn := str(row.get(cs.KEY_TO_QN) or ""), nested_projects
+        )
     ]
 
     endpoint_links = (
-        None if config.endpoint_roots else _endpoint_links(ingestor, params)
+        None
+        if config.endpoint_roots
+        else {
+            handler: count
+            for handler, count in _endpoint_links(ingestor, params).items()
+            if not _in_nested_project(handler, nested_projects)
+        }
     )
     # No endpoint at all is what a project indexed without the io group
     # holds; the route decorator would then root every handler as if the

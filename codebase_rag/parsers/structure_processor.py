@@ -1,26 +1,27 @@
-from collections.abc import Mapping
+import os
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from loguru import logger
-
 from .. import constants as cs
-from .. import logs
+from .. import engine_frame
+from ..engine_frame import ContainedRow, RelationshipRow
 from ..language_spec import LANGUAGE_SPECS
 from ..services import IngestorProtocol
 from ..types_defs import LanguageQueries, NodeIdentifier
-from ..utils.path_utils import (
-    cached_file_identity_posix,
-    cached_relative_path,
-    cached_resolve_posix,
-    is_symlink_entry,
-    should_skip_path,
-)
+from ..utils.path_utils import cached_resolve_posix
 
 
 class StructureSummary(NamedTuple):
     packages: int
     folders: int
+
+
+def _row_path(row: ContainedRow) -> str | None:
+    for key, value in row.node.properties:
+        if key == cs.KEY_PATH:
+            return value
+    return None
 
 
 class StructureProcessor:
@@ -32,6 +33,8 @@ class StructureProcessor:
         "structural_elements",
         "unignore_paths",
         "exclude_paths",
+        "frame_elements",
+        "file_rows",
     )
 
     def __init__(
@@ -50,21 +53,12 @@ class StructureProcessor:
         self.structural_elements: dict[Path, str | None] = {}
         self.unignore_paths = unignore_paths
         self.exclude_paths = exclude_paths
-
-    def _get_parent_identifier(
-        self, parent_rel_path: Path, parent_container_qn: str | None
-    ) -> NodeIdentifier:
-        if parent_rel_path == Path(cs.PATH_CURRENT_DIR):
-            return (cs.NodeLabel.PROJECT, cs.KEY_NAME, self.project_name)
-        if parent_container_qn:
-            return (cs.NodeLabel.PACKAGE, cs.KEY_QUALIFIED_NAME, parent_container_qn)
-        # Folder identity is the absolute path: relative paths collide across
-        # same-layout projects in the shared graph (issue #897).
-        return (
-            cs.NodeLabel.FOLDER,
-            cs.KEY_ABSOLUTE_PATH,
-            cached_resolve_posix(self.repo_path / parent_rel_path),
-        )
+        # The frame's map from the last structure derivation, which its File
+        # rows read (engine_frame.py).
+        self.frame_elements: tuple[tuple[str, str | None], ...] | None = None
+        # The File rows a run built for the files it is indexing, each
+        # written as its file is processed.
+        self.file_rows: dict[Path, ContainedRow] = {}
 
     @staticmethod
     def package_indicator_names() -> set[str]:
@@ -94,200 +88,163 @@ class StructureProcessor:
         two container nodes for one directory while reporting that nothing
         changed (greptile-local, issue #1798).
         """
-        return any(
-            (directory / indicator).exists()
-            for indicator in self.package_indicator_names()
-        )
+        return self._has_package_indicator(directory, self.package_indicator_names())
 
-    def _directories_to_derive(self, only: set[str] | None) -> set[Path]:
-        """Every walkable directory, or just the ones `only` names.
+    @staticmethod
+    def _has_package_indicator(directory: Path, indicators: Iterable[str]) -> bool:
+        """Whether any of these indicator files is in the directory.
 
-        The repo root is always included: every directory's parent lookup
-        resolves against it, and it is the fallback container.
+        `os.path.exists`, never `Path.exists`: on Python 3.12 and 3.13 the
+        latter raised PermissionError for a directory the walk lists but
+        may not enter (mode 000), which ended the whole run. Python 3.14 and
+        `os.path.exists` read that as absent, so such a directory is a
+        Folder on every version (issue #3748).
         """
-        directories = {self.repo_path}
-        for path in self.repo_path.rglob(cs.GLOB_ALL):
-            # A linked directory is not walked (issue #2451), so it gets no
-            # container either: an in-repo one was an empty Package whose
-            # absolute path was its target's.
-            if not path.is_dir() or is_symlink_entry(path):
-                continue
-            if only is not None and (
-                cached_relative_path(path, self.repo_path).as_posix() not in only
-            ):
-                continue
-            if not should_skip_path(
-                path,
-                self.repo_path,
-                exclude_paths=self.exclude_paths,
-                unignore_paths=self.unignore_paths,
-            ):
-                directories.add(path)
-        return directories
+        return any(os.path.exists(directory / indicator) for indicator in indicators)
 
-    def _emit_package(
-        self,
-        root: Path,
-        relative_root: Path,
-        package_qn: str,
-        parent_rel_path: Path,
-        parent_container_qn: str | None,
-    ) -> None:
-        """Write the Package node and its parent containment edge."""
-        self.ingestor.ensure_node_batch(
-            cs.NodeLabel.PACKAGE,
-            {
-                cs.KEY_QUALIFIED_NAME: package_qn,
-                cs.KEY_NAME: root.name,
-                cs.KEY_PATH: relative_root.as_posix(),
-                cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(root),
-            },
-        )
-        self.ingestor.ensure_relationship_batch(
-            self._get_parent_identifier(parent_rel_path, parent_container_qn),
-            cs.RelationshipType.CONTAINS_PACKAGE,
-            (cs.NodeLabel.PACKAGE, cs.KEY_QUALIFIED_NAME, package_qn),
+    def _elements_for_frame(self) -> tuple[tuple[str, str | None], ...]:
+        if self.frame_elements is not None:
+            return self.frame_elements
+        return tuple(
+            (key.as_posix(), qn) for key, qn in self.structural_elements.items()
         )
 
-    def _emit_folder(
-        self,
-        root: Path,
-        relative_root: Path,
-        parent_rel_path: Path,
-        parent_container_qn: str | None,
-    ) -> None:
-        """Write the Folder node and its parent containment edge.
-
-        Folder identity is the absolute path, not the relative one: relative
-        paths collide across same-layout projects in the shared graph
-        (issue #897).
-        """
-        self.ingestor.ensure_node_batch(
+    def _get_parent_identifier(
+        self, parent_rel_path: Path, parent_container_qn: str | None
+    ) -> NodeIdentifier:
+        if parent_rel_path == Path(cs.PATH_CURRENT_DIR):
+            return (cs.NodeLabel.PROJECT, cs.KEY_NAME, self.project_name)
+        if parent_container_qn:
+            return (cs.NodeLabel.PACKAGE, cs.KEY_QUALIFIED_NAME, parent_container_qn)
+        return (
             cs.NodeLabel.FOLDER,
-            {
-                cs.KEY_PATH: relative_root.as_posix(),
-                cs.KEY_NAME: root.name,
-                cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(root),
-            },
+            cs.KEY_ABSOLUTE_PATH,
+            cached_resolve_posix(self.repo_path / parent_rel_path),
         )
-        self.ingestor.ensure_relationship_batch(
-            self._get_parent_identifier(parent_rel_path, parent_container_qn),
-            cs.RelationshipType.CONTAINS_FOLDER,
-            (
-                cs.NodeLabel.FOLDER,
-                cs.KEY_ABSOLUTE_PATH,
-                cached_resolve_posix(root),
+
+    def _rebind_scoped_row(
+        self, row: ContainedRow, kept_keys: set[str]
+    ) -> ContainedRow:
+        rel = _row_path(row)
+        if rel is None or rel == cs.PATH_CURRENT_DIR:
+            return row
+        parent_rel = Path(rel).parent
+        if (
+            parent_rel == Path(cs.PATH_CURRENT_DIR)
+            or parent_rel.as_posix() in kept_keys
+            or parent_rel not in self.structural_elements
+        ):
+            return row
+        start = self._get_parent_identifier(
+            parent_rel, self.structural_elements[parent_rel]
+        )
+        if start == row.relationship.start:
+            return row
+        return ContainedRow(
+            node=row.node,
+            relationship=RelationshipRow(
+                start=start,
+                rel_type=row.relationship.rel_type,
+                end=row.relationship.end,
             ),
+        )
+
+    def _write(self, row: ContainedRow) -> None:
+        """Write a node, then the edge from what contains it."""
+        self.ingestor.ensure_node_batch(row.node.label, dict(row.node.properties))
+        relationship = row.relationship
+        self.ingestor.ensure_relationship_batch(
+            relationship.start, relationship.rel_type, relationship.end
         )
 
     def identify_structure(
         self, only: set[str] | None = None, *, emit: bool = True
     ) -> StructureSummary:
-        """Derive every directory's kind, emitting Package and Folder nodes.
+        """Derive every directory's kind in the Rust frame (#3766), emitting
+        Package and Folder nodes.
 
-        `only` restricts BOTH the walk and the emission to the given
-        repo-relative directories (and the repo root, which every parent
-        lookup needs). A scoped re-ingest uses it: the unrestricted walk emits
-        a node for every directory that changed on disk since the last
-        derivation, including ones the call never named, so an unrelated
-        directory whose `__init__.py` had been removed elsewhere gained a
-        Folder node while keeping its Package node -- two container identities
-        for one directory (Greptile, PR #1835).
+        `only` restricts updates and emission to the given repo-relative
+        directories (and the repo root, which every parent lookup needs).
+        A scoped re-ingest uses it so unrelated directories on disk do not
+        gain duplicate container nodes (Greptile, PR #1835).
 
-        `emit=False` populates `structural_elements` and writes NOTHING. A
-        re-ingest's hydration needs the whole map, because a re-parsed
-        module's parent lookup reads it for the enclosing package, so it
-        cannot use `only` -- but it has no business emitting a node for every
-        directory in the repository. Doing both in one pass gave a directory
-        the scoped call never named a second container identity, which is the
-        same defect `only` exists to prevent arriving from the hydration path
+        `emit=False` populates `structural_elements` and writes NOTHING
         (issue #1872).
 
         Returns how many packages and folders it derived, which a full run
         reports in place of one line per directory (issue #2398).
         """
-        directories = self._directories_to_derive(only)
+        self.file_rows.clear()
         package_indicators = self.package_indicator_names()
-
-        packages = folders = 0
-        for root in sorted(directories):
-            match self._derive_one_directory(root, package_indicators, emit=emit):
-                case cs.NodeLabel.PACKAGE:
-                    packages += 1
-                case cs.NodeLabel.FOLDER:
-                    folders += 1
-        return StructureSummary(packages=packages, folders=folders)
-
-    def _derive_one_directory(
-        self, root: Path, package_indicators: set[str], *, emit: bool
-    ) -> cs.NodeLabel | None:
-        """Record one directory's kind in the map, and emit it when asked.
-
-        Split out of `identify_structure` to keep it under the
-        cognitive-complexity limit: the loop, the indicator scan and the two
-        emission branches nest three deep together, and the per-directory
-        decision stands on its own.
-        """
-        relative_root = cached_relative_path(root, self.repo_path)
-        parent_rel_path = relative_root.parent
-        parent_container_qn = self.structural_elements.get(parent_rel_path)
-
-        is_package = any(
-            (root / indicator).exists() for indicator in package_indicators
+        found = engine_frame.require_structure(
+            self.repo_path,
+            self.project_name,
+            package_indicators,
+            self.exclude_paths,
+            self.unignore_paths,
         )
-
-        if is_package:
-            package_qn = cs.SEPARATOR_DOT.join(
-                [self.project_name] + list(relative_root.parts)
+        if only is None:
+            # The whole map is re-derived, so it holds only what this walk
+            # admits (#2884).
+            self.structural_elements.clear()
+            self.structural_elements.update(
+                (Path(key), qn) for key, qn in found.elements
             )
-            self.structural_elements[relative_root] = package_qn
-            logger.debug(logs.STRUCT_IDENTIFIED_PACKAGE.format(package_qn=package_qn))
-            if emit:
-                self._emit_package(
-                    root,
-                    relative_root,
-                    package_qn,
-                    parent_rel_path,
-                    parent_container_qn,
-                )
-            return cs.NodeLabel.PACKAGE
-
-        # Recorded for the ROOT too, which the Folder emission below
-        # deliberately skips. Without this the root's stale package qn
-        # survived a re-derivation, so a root that stopped being a package
-        # still read as one and its Package node was never pruned
-        # (greptile-local, issue #1798). The repo root gets no Folder node --
-        # its parent is the Project -- but it still needs an accurate entry.
-        self.structural_elements[relative_root] = None
-        if root == self.repo_path:
-            return None
-        logger.debug(logs.STRUCT_IDENTIFIED_FOLDER.format(relative_root=relative_root))
+            self.frame_elements = found.elements
+            rows = list(found.rows)
+        else:
+            kept_keys = {cs.PATH_CURRENT_DIR, *only}
+            self.structural_elements.update(
+                (Path(key), qn) for key, qn in found.elements if key in kept_keys
+            )
+            self.frame_elements = tuple(
+                (key.as_posix(), qn) for key, qn in self.structural_elements.items()
+            )
+            rows = [
+                self._rebind_scoped_row(row, kept_keys)
+                for row in found.rows
+                if _row_path(row) in kept_keys
+            ]
         if emit:
-            self._emit_folder(root, relative_root, parent_rel_path, parent_container_qn)
-        return cs.NodeLabel.FOLDER
-
-    def process_generic_file(self, file_path: Path, file_name: str) -> None:
-        relative_filepath = cached_relative_path(file_path, self.repo_path).as_posix()
-        relative_root = cached_relative_path(file_path.parent, self.repo_path)
-
-        parent_container_qn = self.structural_elements.get(relative_root)
-        parent_identifier = self._get_parent_identifier(
-            relative_root, parent_container_qn
+            for row in rows:
+                self._write(row)
+        return StructureSummary(
+            packages=sum(row.node.label == cs.NodeLabel.PACKAGE for row in rows),
+            folders=sum(row.node.label == cs.NodeLabel.FOLDER for row in rows),
         )
 
-        file_identity = cached_file_identity_posix(file_path)
-        self.ingestor.ensure_node_batch(
-            cs.NodeLabel.FILE,
-            {
-                cs.KEY_PATH: relative_filepath,
-                cs.KEY_NAME: file_name,
-                cs.KEY_EXTENSION: file_path.suffix,
-                cs.KEY_ABSOLUTE_PATH: file_identity,
-            },
-        )
+    def process_generic_file(self, file_path: Path) -> None:
+        """Write the file's File node and its parent containment edge from the
+        Rust frame (#3766)."""
+        row = self.file_rows.pop(file_path, None)
+        if row is None:
+            (row,) = engine_frame.require_file_rows(
+                self.repo_path,
+                self.project_name,
+                self._elements_for_frame(),
+                [file_path],
+            )
+        if row is None:
+            # Surface the same path error a bad path raises (outside repo_path
+            # or an unresolvable link loop).
+            file_path.relative_to(self.repo_path)
+            file_path.parent.resolve()
+            raise ValueError(f"Cannot derive File row for {file_path}")
+        self._write(row)
 
-        self.ingestor.ensure_relationship_batch(
-            parent_identifier,
-            cs.RelationshipType.CONTAINS_FILE,
-            (cs.NodeLabel.FILE, cs.KEY_ABSOLUTE_PATH, file_identity),
+    def settle_file_rows(self, paths: Sequence[Path]) -> None:
+        """Build the File rows of the files a run is about to index in the
+        Rust frame (#3766), for `process_generic_file` to write as each file
+        is processed."""
+        self.file_rows.clear()
+        rows = engine_frame.require_file_rows(
+            self.repo_path,
+            self.project_name,
+            self._elements_for_frame(),
+            paths,
+        )
+        self.file_rows.update(
+            (path, row)
+            for path, row in zip(paths, rows, strict=True)
+            if row is not None
         )

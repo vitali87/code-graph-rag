@@ -100,16 +100,35 @@ class TraceIngestSummary:
         return self.resolution.total
 
 
-def load_callables(fetch_all: QueryFn, project_prefix: str) -> list[CallableNode]:
+def load_callables(
+    fetch_all: QueryFn,
+    project_prefix: str,
+    *,
+    excluded_projects: tuple[str, ...] = (),
+) -> list[CallableNode]:
     """The Function/Method/Module nodes of one project, ready for resolution.
 
     Shared with the crash-correlation query layer, which resolves traceback
-    frames against the same node shapes trace ingestion does.
+    frames against the same node shapes trace ingestion does. Pass
+    ``excluded_projects`` to exclude nodes belonging to separately indexed
+    projects whose names extend this project's prefix (e.g. ``svc.private``).
     """
     rows: list[ResultRow] = fetch_all(
         CYPHER_TRACE_CALLABLES, {cs.KEY_PREFIX: project_prefix}
     )
-    return [node for row in rows if (node := callable_node(row)) is not None]
+    excluded_set = frozenset(excluded_projects)
+    excluded_prefixes = tuple(
+        f"{other}{cs.SEPARATOR_DOT}" for other in excluded_projects
+    )
+    return [
+        node
+        for row in rows
+        if (node := callable_node(row)) is not None
+        and node.qualified_name not in excluded_set
+        and not (
+            excluded_prefixes and node.qualified_name.startswith(excluded_prefixes)
+        )
+    ]
 
 
 def callable_node(row: ResultRow) -> CallableNode | None:
@@ -197,6 +216,12 @@ def ingest_trace(
         callee = resolver.resolve(rebase.apply(record.callee), summary.resolution)
         if callee is None:
             continue
+        if callee.folded and callee == caller:
+            # A lambda body, anonymous function or closure folded into the very
+            # node that runs it: the call happens inside that node, not from it
+            # to itself (issue #2709). Genuine recursion names both frames.
+            summary.resolution.record(cs.TraceUnresolvedReason.INTRA_NODE)
+            continue
         edge = resolved_frames.setdefault((caller, callee), _EdgeStats())
         edge.count += record.count
         edge.workloads.update(record.workloads)
@@ -249,10 +274,10 @@ def write_trace_edge(
     current body.
     """
     properties[cs.TRACE_PROP_STATIC_MISSED] = static_missed
-    if static_missed:
-        _mark_dynamic(properties, repo_root, caller_node, callee)
-    else:
+    if not static_missed:
         _confirm_static(ingestor, caller, callee, properties)
+        return
+    _mark_dynamic(properties, repo_root, caller_node, callee)
     ingestor.ensure_relationship_batch(
         (caller.label, cs.KEY_QUALIFIED_NAME, caller.qualified_name),
         cs.RelationshipType.CALLS,
@@ -296,14 +321,17 @@ def _confirm_static(
     callee: ResolvedFrame,
     properties: PropertyDict,
 ) -> None:
-    """Upgrade the pair's static edge(s) in place, on every site they have;
-    the trace decoration merges onto the site-less carrier as before."""
+    """Write the observation onto the pair's static edge(s) in place, on
+    every site they have. It goes through no relationship row: one
+    without a site lands on a site-less edge of its own beside the
+    located ones, never on them (issue #2879). A key the observation
+    lacks is passed as null and keeps the edge's value."""
     properties[cs.KEY_RESOLUTION] = cs.EdgeResolution.TRACE_CONFIRMED
     ingestor.execute_write(
         build_trace_confirm_calls_query(caller.label, callee.label),
         {
             cs.KEY_FROM_QN: caller.qualified_name,
             cs.KEY_TO_QN: callee.qualified_name,
-            cs.KEY_RESOLUTION: cs.EdgeResolution.TRACE_CONFIRMED,
+            **{key: properties.get(key) for key in cs.TRACE_CONFIRMED_PROPS},
         },
     )

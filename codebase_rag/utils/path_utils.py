@@ -1,3 +1,4 @@
+import fnmatch
 import hashlib
 import os
 import posixpath
@@ -7,9 +8,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
+from typing import NamedTuple
 
-from pathspec import PathSpec
+from pathspec import GitIgnoreSpec, PathSpec, RegexPattern
 
 from .. import constants as cs
 
@@ -101,20 +103,47 @@ def unwritable_output_reason(path: Path) -> str | None:
     Run before the graph is read or indexed, so a mistyped `-o` fails at once
     instead of after the work it was meant to save (issue #2410). Missing
     parent directories are fine: the writer creates them.
+
+    The probes use `stat()` directly so only missing-entry errors count as
+    absent (Python 3.14 makes `Path.exists()`/`is_dir()` swallow every
+    `OSError`): a component over the file name limit or a parent that cannot
+    be searched raises instead, and the callers only handle a returned reason,
+    so the check meant to replace a traceback produced one (issue #3688). Such
+    an error is itself the reason nothing can be written there.
     """
-    if path.is_dir():
-        return cs.CLI_ERR_OUTPUT_IS_DIR.format(path=path)
-    if path.exists():
+    try:
+        return _unwritable_output_reason(path)
+    except OSError as error:
+        return cs.CLI_ERR_OUTPUT_UNUSABLE.format(
+            reason=error.strerror or str(error), path=path
+        )
+
+
+def _stat_if_present(path: Path) -> os.stat_result | None:
+    """Stat `path`, returning None only when the entry or a parent is missing."""
+    try:
+        return path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _unwritable_output_reason(path: Path) -> str | None:
+    entry = _stat_if_present(path)
+    if entry is not None:
+        if stat.S_ISDIR(entry.st_mode):
+            return cs.CLI_ERR_OUTPUT_IS_DIR.format(path=path)
         if os.access(path, os.W_OK):
             return None
         return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=path)
-    ancestor = next((parent for parent in path.parents if parent.exists()), None)
-    if ancestor is None:
+    for ancestor in path.parents:
+        ancestor_stat = _stat_if_present(ancestor)
+        if ancestor_stat is None:
+            continue
+        if not stat.S_ISDIR(ancestor_stat.st_mode):
+            return cs.CLI_ERR_OUTPUT_PARENT_NOT_DIR.format(parent=ancestor)
+        if not os.access(ancestor, os.W_OK | os.X_OK):
+            return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=ancestor)
         return None
-    if not ancestor.is_dir():
-        return cs.CLI_ERR_OUTPUT_PARENT_NOT_DIR.format(parent=ancestor)
-    if not os.access(ancestor, os.W_OK | os.X_OK):
-        return cs.CLI_ERR_OUTPUT_NOT_WRITABLE.format(target=ancestor)
     return None
 
 
@@ -155,17 +184,161 @@ def portable_posix(path: str) -> str:
     return posixpath.normpath(path.replace(cs.SEPARATOR_BACKSLASH, cs.SEPARATOR_SLASH))
 
 
+def ordered_ignore_block(lines: Iterable[str]) -> str:
+    """One exclude-set entry that evaluates `lines` in order, as git does.
+
+    A `.gitignore` exclude followed by `!` lines is not a set of independent
+    patterns: the last matching line decides (issue #2835). Patterns cannot
+    hold a line break, so the joined lines are one entry, compiled apart from
+    the rest of the set; a set without such an entry behaves as before.
+    """
+    return cs.IGNORE_BLOCK_SEPARATOR.join(lines)
+
+
+def ordered_block_lines(pattern: str) -> list[str]:
+    return pattern.split(cs.IGNORE_BLOCK_SEPARATOR)
+
+
+class _BlockLine(NamedTuple):
+    line: str
+    pattern: RegexPattern
+
+
+class _OrderedBlock(NamedTuple):
+    lines: tuple[_BlockLine, ...]
+    # The block's excludes alone: a path none of them reaches is kept, so
+    # most paths cost one match, not one per line and directory level.
+    excludes: GitIgnoreSpec
+
+
+class _IgnoreMatcher(NamedTuple):
+    patterns: PathSpec
+    ordered_blocks: tuple[_OrderedBlock, ...]
+
+    def match_file(self, rel_path_str: str) -> bool:
+        return self.patterns.match_file(rel_path_str) or any(
+            _git_ignores(block, rel_path_str) for block in self.ordered_blocks
+        )
+
+
+def _ordered_block(lines: list[str]) -> _OrderedBlock:
+    spec = GitIgnoreSpec.from_lines(lines)
+    return _OrderedBlock(
+        lines=tuple(
+            _BlockLine(line, pattern)
+            for line, pattern in zip(lines, spec.patterns, strict=True)
+        ),
+        excludes=GitIgnoreSpec.from_lines(
+            line for line in lines if not line.startswith(cs.GITIGNORE_NEGATION)
+        ),
+    )
+
+
+def _git_ignores(block: _OrderedBlock, rel_path_str: str) -> bool:
+    """Whether git ignores the path: at the path itself or at one of its
+    parent directories, the last line matching that level is an exclude.
+
+    So an excluded directory keeps everything beneath it excluded (`gen/`
+    then `!gen/keep.py` keeps nothing), and a `!` line re-includes only what
+    it matches itself: `!pkgs/` leaves `pkgs/a/gen/` excluded by `gen/`,
+    while `src/**` then `!src/gen/` and `!src/gen/keep.py` keeps that file,
+    since `src/**` excludes what is inside `src`, not `src`.
+    """
+    if not block.excludes.match_file(rel_path_str):
+        return False
+    is_dir = rel_path_str.endswith(cs.SEPARATOR_SLASH)
+    parts = rel_path_str.rstrip(cs.SEPARATOR_SLASH).split(cs.SEPARATOR_SLASH)
+    for depth in range(1, len(parts) + 1):
+        level = cs.SEPARATOR_SLASH.join(parts[:depth])
+        level_is_dir = is_dir or depth < len(parts)
+        ignored = False
+        for entry in block.lines:
+            if entry.pattern.include is not None and _matches_level(
+                entry, level, level_is_dir
+            ):
+                ignored = entry.pattern.include
+        if ignored:
+            return True
+    return False
+
+
+def _matches_level(entry: _BlockLine, level: str, is_dir: bool) -> bool:
+    # Whether the line matches `level` itself. pathspec's regexes also match
+    # every path beneath a matched directory, marking where that directory
+    # ends, and git judges a path beneath it by its own lines.
+    probe = f"{level}{cs.SEPARATOR_SLASH}" if is_dir else level
+    found = entry.pattern.match_file(probe)
+    if found is None:
+        return False
+    match = found.match
+    if match.re.pattern == cs.PATHSPEC_ANY_DIR_REGEX:
+        return is_dir
+    mark = cs.PATHSPEC_DIR_MARK_GROUP
+    start = match.start(mark) if mark in match.re.groupindex else -1
+    if entry.line.endswith(cs.GITIGNORE_DIRS_INSIDE_SUFFIX):
+        return is_dir and 0 <= start < len(level)
+    if start >= 0:
+        return start == len(level)
+    # `x/**` matches what is inside x, which the probe `x/` is not.
+    return not (is_dir and match.end() == len(probe))
+
+
 # #495: .cgrignore lines and --exclude values are interpreted with
 # .gitignore (gitwildmatch) semantics: bare names match at any depth (as
 # before), and globs / anchoring / dir-only trailing slash now work. The
 # spec is compiled once per pattern set (frozensets are hashable).
 @lru_cache(maxsize=64)
-def compiled_ignore_spec(patterns: frozenset[str]) -> PathSpec:
-    return PathSpec.from_lines(cs.GITWILDMATCH_STYLE, sorted(patterns))
+def compiled_ignore_spec(patterns: frozenset[str]) -> _IgnoreMatcher:
+    blocks = {p for p in patterns if cs.IGNORE_BLOCK_SEPARATOR in p}
+    return _IgnoreMatcher(
+        patterns=PathSpec.from_lines(cs.GITWILDMATCH_STYLE, sorted(patterns - blocks)),
+        ordered_blocks=tuple(
+            _ordered_block(ordered_block_lines(b)) for b in sorted(blocks)
+        ),
+    )
+
+
+def ignore_line_error(line: str) -> ValueError | re.error | None:
+    """Why pathspec refuses `line` as an ignore pattern, or None if it takes it.
+
+    `compiled_ignore_spec` compiles a pattern set at once, so a single line it
+    refuses, such as one ending in a backslash with nothing left to escape,
+    failed the whole run (#3723). The ignore files are checked line by line as
+    they are read, so such a line is left out on its own. A line can end up
+    among the plain patterns or in an ordered `.gitignore` block, so it is
+    compiled the way each of them compiles it. pathspec refuses some lines
+    itself (ValueError) and hands others, such as the backwards range
+    `[z-a]`, to `re.compile`, which raises `re.error`.
+    """
+    try:
+        PathSpec.from_lines(cs.GITWILDMATCH_STYLE, [line])
+        GitIgnoreSpec.from_lines([line])
+    except (ValueError, re.error) as error:
+        return error
+    return None
 
 
 def matches_ignore_patterns(rel_path_str: str, patterns: frozenset[str]) -> bool:
     return compiled_ignore_spec(patterns).match_file(rel_path_str)
+
+
+def exclusions_matching(
+    match_path: str, exclude_paths: frozenset[str]
+) -> frozenset[str]:
+    """The exclude lines that match `match_path` (a directory ends in `/`).
+
+    The walk's decision made pattern by pattern, so a caller can name the
+    line that keeps a path out. An ordered `.gitignore` block is named by its
+    exclude lines that match, not as one multi-line entry.
+    """
+    return frozenset(
+        line
+        for pattern in exclude_paths
+        if matches_ignore_patterns(match_path, frozenset({pattern}))
+        for line in ordered_block_lines(pattern)
+        if not line.startswith(cs.GITIGNORE_NEGATION)
+        and matches_ignore_patterns(match_path, frozenset({line}))
+    )
 
 
 _GLOB_MAGIC = re.compile(r"[*?\[]")
@@ -232,6 +405,8 @@ def should_keep_dir(
     # at the file level too), so prune the subtree outright.
     if exclude_paths and matches_ignore_patterns(f"{rel_dir}/", exclude_paths):
         return False
+    if dirname in cs.VCS_METADATA_DIRS:
+        return unignore_names_vcs_dir(rel_dir, unignore_paths)
     if dirname not in cs.IGNORE_PATTERNS:
         return True
     # Cargo's src/bin/ holds first-party binaries, not build output;
@@ -260,8 +435,199 @@ def is_symlink_entry(path: str | os.PathLike[str]) -> bool:
     already declined to enter linked directories. `os.path.islink` judges the
     entry itself and answers False on any error, and a dangling link or a
     cycle is a link like any other.
+
+    A Windows directory junction is no link to `os.path.islink`, so the walk
+    enters one; `is_junction_left_out` leaves out, as a link, one that names
+    a folder outside the repository or one the walk entered on its way to it.
     """
     return os.path.islink(path)
+
+
+def is_junction_left_out(path: str | os.PathLike[str], repo_path: Path) -> bool:
+    """Whether a repository walk leaves this entry out as a junction, reporting
+    it as it reports a link: one naming a folder outside the repository, or
+    one naming a folder the walk entered on its way to the junction.
+
+    `os.walk` enters a Windows directory junction, so the walk indexed what
+    one named wherever it pointed, while the structure pass leaves out a
+    folder that resolves outside the root: those files became modules with
+    no parent (issue #3740). Content beyond `--repo-path` is never indexed
+    through a link (issue #2451), nor through a junction. And one naming its
+    own folder or an ancestor was entered again at every level until the
+    path grew too long, two of them doubling the walk each time. The way
+    down is the root and each folder below it to the junction's own, each
+    by its real path, so a cycle through other junctions is a loop too.
+
+    A junction is judged by its target as `os.readlink` reads it, so a
+    dangling one by where it points, and one whose target cannot be read is
+    left out. Any other junction is entered, as before. Always False off
+    Windows, where `os.path.isjunction` is.
+    """
+    if not os.path.isjunction(path):
+        return False
+    try:
+        target = os.readlink(path)
+        folder = Path(os.path.dirname(path))
+        resolved = Path(folder, without_verbatim_prefix(target)).resolve()
+        way_down = [entered.resolve() for entered in _way_down(folder, repo_path)]
+        return junction_left_out(resolved, way_down, repo_path.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def junction_left_out(
+    target: PurePath, way_down: Iterable[PurePath], root: PurePath
+) -> bool:
+    """Whether a junction whose resolved target is `target` is left out: it
+    is outside the resolved `root`, or the same folder as one of `way_down`,
+    the real paths of the folders entered to reach it.
+
+    Each path is compared without the `\\\\?\\` prefix where a drive or share
+    follows it and as its flavour compares (without case on Windows):
+    `Path.resolve()` keeps a prefix it is given, so a root spelled with one
+    held no target spelled without it.
+    """
+    spelled = _comparable(target)
+    return not spelled.is_relative_to(_comparable(root)) or any(
+        spelled == _comparable(entered) for entered in way_down
+    )
+
+
+def _comparable(path: PurePath) -> PurePath:
+    return type(path)(without_verbatim_prefix(str(path)))
+
+
+def _way_down(folder: Path, repo_path: Path) -> list[Path]:
+    """The folders a walk of `repo_path` entered to reach `folder`: the root,
+    each folder below it, `folder` last."""
+    try:
+        parts = folder.relative_to(repo_path).parts
+    except ValueError:
+        return [folder]
+    way_down = [repo_path]
+    for part in parts:
+        way_down.append(way_down[-1] / part)
+    return way_down
+
+
+def without_verbatim_prefix(path: str) -> str:
+    """`path` without the `\\\\?\\` prefix `os.readlink` gives a junction's target,
+    where a drive or a share follows it.
+
+    `Path.resolve()` keeps a prefix it is given, so a target spelled with
+    one would never compare as inside the root. Any other path keeps it: a
+    volume's name after it is no path on a drive.
+    """
+    if path.startswith(cs.WINDOWS_VERBATIM_UNC_PREFIX):
+        return cs.WINDOWS_UNC_PREFIX + path[len(cs.WINDOWS_VERBATIM_UNC_PREFIX) :]
+    rest = path[len(cs.WINDOWS_VERBATIM_PREFIX) :]
+    if (
+        path.startswith(cs.WINDOWS_VERBATIM_PREFIX)
+        and rest[1:2] == cs.WINDOWS_DRIVE_SEPARATOR
+    ):
+        return rest
+    return path
+
+
+def walk_tree(
+    top: str | os.PathLike[str],
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """`os.walk(top)`, top-down, entering no Windows junction the repository
+    walk leaves out (`is_junction_left_out`, judged against `top`).
+
+    `os.walk` and `rglob` enter every junction, as one is no link to
+    `os.path.islink`, so each walk of the repository besides the indexer's
+    (the import maps', the build files', the contracts') went on down one
+    naming a folder on its own way down until the path grew too long, two
+    of them doubling the walk at every level: the run never ended (issue
+    #3740). The caller prunes the folders it is given as it would
+    `os.walk`'s. Off Windows it is `os.walk`.
+    """
+    root = Path(top)
+    for dirpath, dirnames, filenames in os.walk(top):
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not is_junction_left_out(os.path.join(dirpath, name), root)
+        ]
+        yield dirpath, dirnames, filenames
+
+
+def rglob_files(top: Path, pattern: str) -> Iterator[Path]:
+    """What `top.rglob(pattern)` finds that is no folder, walked by
+    `walk_tree`, as `rglob` enters every junction too.
+
+    A folder whose name matches is left out: each caller keeps only the
+    regular files it finds.
+    """
+    for dirpath, _dirnames, filenames in walk_tree(top):
+        for name in fnmatch.filter(filenames, pattern):
+            yield Path(dirpath, name)
+
+
+def is_special_file_entry(path: str | os.PathLike[str]) -> bool:
+    """Whether a repository walk leaves this entry out as a pipe, socket or device.
+
+    Opening a named pipe blocks until something writes to it, so hashing one
+    hung the run for good (issue #3721), and a device can be read forever.
+    Judged by `os.lstat`, which never opens the entry. A regular file and a
+    directory are not special, nor is a link, which `is_symlink_entry` judges
+    on its own. An entry `lstat` cannot read is not special either: the
+    unreadable-file handling deals with it, as it did before.
+    """
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
+
+
+def is_regular_file(path: str | os.PathLike[str]) -> bool:
+    """Whether a file a reader found by listing a directory itself may be read.
+
+    The walk leaves pipes, sockets and devices out (`is_special_file_entry`),
+    but a resolver that lists folders on its own sees them, and opening a
+    named pipe blocks until something writes to it: one manifest or source
+    of that name hung the whole run (issue #3721). `os.path.isfile` follows
+    a link, so a link to a pipe counts as the pipe, and holds for a regular
+    file only; a path it cannot stat reads as absent, as a failed read did.
+    """
+    return os.path.isfile(path)
+
+
+def is_enterable_dir(path: str | os.PathLike[str]) -> bool:
+    """Whether the walk would list this directory and reach what is in it.
+
+    `os.walk` indexes a directory's contents only when it may both read
+    (list) and search (reach the entries of) it, and passes over one it may
+    not without a word, so nothing inside such a directory reaches the
+    graph. A reader that maps names to directories on its own, such as
+    source-root discovery, asks this to agree with the walk: an import
+    resolved into a folder cgr may not enter names nothing the graph holds
+    (issues #3748, #3750). Never raises. Root, and Windows, where the mode
+    bits do not bind, read every directory as enterable.
+    """
+    return os.path.isdir(path) and os.access(path, os.R_OK | os.X_OK)
+
+
+def is_utf8_name(name: str) -> bool:
+    """Whether a name from a repository walk can be stored as text.
+
+    `os.walk` decodes bytes that are not valid UTF-8 as lone surrogates
+    (PEP 383), and no surrogate encodes: one such file or directory name
+    reached the graph's keys and the hand-off files, and failing to write it
+    ended the whole run (issue #3722). The walk leaves such an entry out.
+    """
+    try:
+        name.encode(cs.ENCODING_UTF8)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def readable_name(name: str) -> str:
+    """A path `is_utf8_name` rejects, spelled for a log: each bad byte as `\\xff`."""
+    return os.fsencode(name).decode(cs.ENCODING_UTF8, cs.DECODE_ERRORS_BACKSLASHREPLACE)
 
 
 def is_ignored_filename(name: str) -> bool:
@@ -319,6 +685,13 @@ def should_skip_path(
     match_path = rel_path_str if _is_file else f"{rel_path_str}/"
     if exclude_paths and matches_ignore_patterns(match_path, exclude_paths):
         return True
+    dir_parts = rel_path.parent.parts if _is_file else rel_path.parts
+    if (
+        verdict := _vcs_metadata_verdict(
+            dir_parts, rel_path_str, _is_file, unignore_paths
+        )
+    ) is not None:
+        return verdict
     # The rescuable half, decided BEFORE the general unignore below: that check
     # returns False for a directory-level `!` too, since gitwildmatch matches
     # `build/js/jquery.min.js` against the pattern `build`. Requiring a pattern
@@ -328,20 +701,152 @@ def should_skip_path(
         return not (
             unignore_paths and unignore_names_this_file(rel_path_str, unignore_paths)
         )
-    # unignore rescues only built-in ignores, never explicit user excludes.
-    if unignore_paths and matches_ignore_patterns(match_path, unignore_paths):
+    if _unignore_rescues(match_path, rel_path_str, _is_file, unignore_paths):
         return False
-    if (
-        not _is_file
-        and unignore_paths
-        and any(unignore_could_match_within(u, rel_path_str) for u in unignore_paths)
-    ):
-        # structure traversal must descend into a built-in-ignored dir when
-        # an unignore pattern can match beneath it (mirrors _should_keep_dir),
-        # or rescued files get no Folder/Package ancestry in the graph.
-        return False
-    dir_parts = rel_path.parent.parts if _is_file else rel_path.parts
     return has_ignored_dir_part(dir_parts)
+
+
+def _vcs_metadata_verdict(
+    dir_parts: tuple[str, ...],
+    rel_path_str: str,
+    is_file: bool,
+    unignore_paths: frozenset[str] | None,
+) -> bool | None:
+    # Whether to skip a path for the version-control metadata dirs on it:
+    # True or False when they decide, None when they do not.
+    if has_unrescued_vcs_part(dir_parts, unignore_paths):
+        return True
+    # A metadata dir a `!` line names, and a directory in it that the line
+    # spells a path through, are kept as the walk keeps them: the built-in
+    # check after this counts `.git` itself as ignored, so a file rescued
+    # there had no Folder ancestry (CodeRabbit review of #3644).
+    if (
+        not is_file
+        and not cs.VCS_METADATA_DIRS.isdisjoint(dir_parts)
+        and unignore_names_vcs_dir(rel_path_str, unignore_paths)
+    ):
+        return False
+    return None
+
+
+def _unignore_rescues(
+    match_path: str,
+    rel_path_str: str,
+    is_file: bool,
+    unignore_paths: frozenset[str] | None,
+) -> bool:
+    if not unignore_paths:
+        return False
+    # unignore rescues only built-in ignores, never explicit user excludes.
+    if matches_ignore_patterns(match_path, unignore_paths):
+        return True
+    # structure traversal must descend into a built-in-ignored dir when
+    # an unignore pattern can match beneath it (mirrors _should_keep_dir),
+    # or rescued files get no Folder/Package ancestry in the graph.
+    return not is_file and any(
+        unignore_could_match_within(u, rel_path_str) for u in unignore_paths
+    )
+
+
+def unignore_names_vcs_dir(rel_dir: str, unignore_paths: frozenset[str] | None) -> bool:
+    """Whether an unignore spells out a path through this directory.
+
+    Asked of a version-control metadata dir, and of a directory inside one.
+    Only such a line (`!submodule1/.git`) rescues anything in it. A line that
+    can match at any depth (`!*.[Cc]ache/`, `!**/packages/build/`, both in
+    .NET's standard `.gitignore`) keeps every other built-in-ignored
+    directory walkable, but walking `.git` for it recorded Git's own folders
+    as Folder nodes (issue #3642).
+    """
+    if not unignore_paths:
+        return False
+    dir_parts = tuple(rel_dir.split(cs.SEPARATOR_SLASH))
+    for pattern in unignore_paths:
+        bare = pattern.strip(cs.SEPARATOR_SLASH)
+        if cs.SEPARATOR_SLASH not in bare:
+            # `!.git/` names a `.git` at any depth, `!/.git/` only the root's.
+            anchored = pattern.startswith(cs.SEPARATOR_SLASH)
+            if bare == dir_parts[-1] and (not anchored or len(dir_parts) == 1):
+                return True
+            continue
+        if _pattern_reaches_dir(tuple(bare.split(cs.SEPARATOR_SLASH)), dir_parts):
+            return True
+    return False
+
+
+def _pattern_reaches_dir(
+    pattern_parts: tuple[str, ...], dir_parts: tuple[str, ...]
+) -> bool:
+    # Whether the pattern's leading segments match the whole directory path.
+    # Any segment may be a glob or `**`, except a metadata dir that ends the
+    # path: it must be spelled out, since a wildcard standing in for it
+    # (`*/*/x.py`) is a broad line, not a rescue.
+    #
+    # One dir segment at a time, keeping the set of pattern positions that
+    # can stand there, so each (pattern, dir) position pair is visited once:
+    # recursing on `**` both ways was exponential in the number of `**`
+    # segments (CodeRabbit review of #3644).
+    last = len(dir_parts) - 1
+    positions = _past_empty_double_stars({0}, pattern_parts)
+    for index, part in enumerate(dir_parts):
+        literal = index == last and part in cs.VCS_METADATA_DIRS
+        positions = _past_empty_double_stars(
+            _positions_after(positions, pattern_parts, part, literal), pattern_parts
+        )
+        if not positions:
+            return False
+    return True
+
+
+def _positions_after(
+    positions: set[int], pattern_parts: tuple[str, ...], part: str, literal: bool
+) -> set[int]:
+    # The pattern positions that can follow `positions` once a directory
+    # segment `part` is consumed. A `literal` part (a metadata dir ending the
+    # path) only an identical segment matches; a `**` never stands for it.
+    advanced: set[int] = set()
+    for position in positions:
+        if position == len(pattern_parts):
+            continue
+        segment = pattern_parts[position]
+        if segment == cs.GLOB_DOUBLE_STAR:
+            if not literal:
+                advanced.add(position)
+        elif segment == part if literal else fnmatch.fnmatchcase(part, segment):
+            advanced.add(position + 1)
+    return advanced
+
+
+def _past_empty_double_stars(
+    positions: set[int], pattern_parts: tuple[str, ...]
+) -> set[int]:
+    # A `**` may match no segment at all, so the position after it is
+    # reachable wherever it is.
+    reachable = set(positions)
+    pending = list(positions)
+    while pending:
+        position = pending.pop()
+        if (
+            position < len(pattern_parts)
+            and pattern_parts[position] == cs.GLOB_DOUBLE_STAR
+            and position + 1 not in reachable
+        ):
+            reachable.add(position + 1)
+            pending.append(position + 1)
+    return reachable
+
+
+def has_unrescued_vcs_part(
+    dir_parts: tuple[str, ...], unignore_paths: frozenset[str] | None
+) -> bool:
+    # Ahead of the general unignore: the same rule `should_keep_dir` applies
+    # to the walk, so the file predicates and the walk agree (issue #3642).
+    for index, part in enumerate(dir_parts):
+        if part in cs.VCS_METADATA_DIRS and not unignore_names_vcs_dir(
+            cs.SEPARATOR_SLASH.join(dir_parts[: index + 1]), unignore_paths
+        ):
+            return True
+    return False
 
 
 def has_ignored_dir_part(dir_parts: tuple[str, ...]) -> bool:
@@ -372,6 +877,8 @@ def should_skip_rel_file(
     if is_unconditionally_ignored_filename(filename):
         return True
     if exclude_paths and matches_ignore_patterns(rel_path_str, exclude_paths):
+        return True
+    if has_unrescued_vcs_part(dir_parts, unignore_paths):
         return True
     # Same position and rule as `should_skip_path`: the rescuable half needs a
     # pattern naming the FILE, decided before the general unignore below, or a
@@ -614,12 +1121,64 @@ def _skipped_link(
     return True
 
 
+def _skipped_dir_link(
+    dirpath: str,
+    name: str,
+    rel_path_str: str,
+    on_symlink: Callable[[str], None] | None,
+    repo_path: Path,
+) -> bool:
+    """Whether the walk leaves this folder out as a link or as a junction
+    naming one outside the repository or on its way down, reporting it if
+    so."""
+    path = os.path.join(dirpath, name)
+    if not (is_symlink_entry(path) or is_junction_left_out(path, repo_path)):
+        return False
+    if on_symlink is not None:
+        on_symlink(rel_path_str)
+    return True
+
+
+def _skipped_name(
+    name: str, rel_path_str: str, on_undecodable: Callable[[str], None] | None
+) -> bool:
+    """Whether the walk leaves this entry out by its name, reporting it if so."""
+    if is_utf8_name(name):
+        return False
+    if on_undecodable is not None:
+        on_undecodable(rel_path_str)
+    return True
+
+
+def _skipped_special(
+    dirpath: str,
+    name: str,
+    rel_path_str: str,
+    on_special: Callable[[str], None] | None,
+) -> bool:
+    """Whether the walk leaves this file out as a pipe, socket or device."""
+    if not is_special_file_entry(os.path.join(dirpath, name)):
+        return False
+    if on_special is not None:
+        on_special(rel_path_str)
+    return True
+
+
+def walk_position(rel_path: str) -> tuple[tuple[str, ...], str]:
+    """Where `walk_eligible_files` yields a file, which is the order a clean
+    build parses in: a directory's files by name, then its subdirectories'."""
+    path = PurePosixPath(rel_path)
+    return path.parent.parts, path.name
+
+
 def walk_eligible_files(
     repo_path: Path,
     exclude_paths: frozenset[str] | None = None,
     unignore_paths: frozenset[str] | None = None,
     on_dir: Callable[[str, str], None] | None = None,
     on_symlink: Callable[[str], None] | None = None,
+    on_special: Callable[[str], None] | None = None,
+    on_undecodable: Callable[[str], None] | None = None,
 ) -> Iterator[tuple[str, str, str]]:
     """Yield ``(dirpath, filename, rel_path)`` for every indexable file, in order.
 
@@ -637,9 +1196,15 @@ def walk_eligible_files(
     ``on_dir`` receives ``(dir_key, dirpath)`` per visited directory, for the
     indexer's mtime bookkeeping; it must not mutate the walk.
 
-    A symbolic link is never walked (`is_symlink_entry`), and ``on_symlink``
-    receives the repo-relative path of each one the ignore rules would
-    otherwise have let through, file or directory.
+    A symbolic link is never walked (`is_symlink_entry`), nor a Windows
+    junction naming a folder outside the repository or one the walk entered
+    on its way to it (`is_junction_left_out`),
+    and ``on_symlink`` receives the repo-relative path of each one the ignore
+    rules would otherwise have let through, file or directory. The same goes for a pipe,
+    socket or device (`is_special_file_entry`, reported to ``on_special``)
+    and for a file or directory whose name is not valid UTF-8
+    (`is_utf8_name`, reported to ``on_undecodable``): only regular files the
+    graph can name are yielded.
     """
     repo_str = str(repo_path)
     # A repo path that already ends in a separator (the filesystem root, "/")
@@ -655,19 +1220,28 @@ def walk_eligible_files(
             d
             for d in dirnames
             if should_keep_dir(d, dir_prefix, exclude_paths, unignore_paths)
-            and not _skipped_link(dirpath, d, f"{dir_prefix}{d}", on_symlink)
+            and not _skipped_dir_link(
+                dirpath, d, f"{dir_prefix}{d}", on_symlink, repo_path
+            )
+            and not _skipped_name(d, f"{dir_prefix}{d}", on_undecodable)
         )
         for fname in sorted(filenames):
             if fname in state_filenames:
                 continue
             rel_path_str = f"{dir_prefix}{fname}"
-            if not should_skip_rel_file(
-                rel_path_str,
-                dir_parts,
-                exclude_paths=exclude_paths,
-                unignore_paths=unignore_paths,
-            ) and not _skipped_link(dirpath, fname, rel_path_str, on_symlink):
-                yield dirpath, fname, rel_path_str
+            if (
+                should_skip_rel_file(
+                    rel_path_str,
+                    dir_parts,
+                    exclude_paths=exclude_paths,
+                    unignore_paths=unignore_paths,
+                )
+                or _skipped_link(dirpath, fname, rel_path_str, on_symlink)
+                or _skipped_name(fname, rel_path_str, on_undecodable)
+                or _skipped_special(dirpath, fname, rel_path_str, on_special)
+            ):
+                continue
+            yield dirpath, fname, rel_path_str
 
 
 def rescued_files(
@@ -716,11 +1290,14 @@ def is_walked_dir(
     """Whether `walk_eligible_files` descends into this repo-relative directory.
 
     The walk prunes one level at a time, so a directory is reached only when
-    every ancestor passes `should_keep_dir` too.
+    every ancestor passes `should_keep_dir` too, under a name `is_utf8_name`
+    accepts.
     """
     prefix = ""
     for part in dir_parts:
-        if not should_keep_dir(part, prefix, exclude_paths, unignore_paths):
+        if not is_utf8_name(part) or not should_keep_dir(
+            part, prefix, exclude_paths, unignore_paths
+        ):
             return False
         prefix = f"{prefix}{part}{cs.SEPARATOR_SLASH}"
     return True
@@ -740,7 +1317,7 @@ def is_eligible_rel_file(
     under one the user had excluded.
     """
     *dirs, filename = rel_path_str.split(cs.SEPARATOR_SLASH)
-    if filename in cs.CGR_STATE_FILENAMES:
+    if filename in cs.CGR_STATE_FILENAMES or not is_utf8_name(filename):
         return False
     dir_parts = tuple(dirs)
     if not is_walked_dir(dir_parts, exclude_paths, unignore_paths):

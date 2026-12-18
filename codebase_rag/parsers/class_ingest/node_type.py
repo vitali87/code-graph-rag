@@ -6,6 +6,7 @@ from tree_sitter import Node
 from ... import constants as cs
 from ... import logs
 from ...types_defs import NodeType
+from ..lean import utils as lean_utils
 from ..utils import safe_decode_with_fallback
 
 
@@ -15,6 +16,8 @@ def determine_node_type(
     class_qn: str,
     language: cs.SupportedLanguage,
 ) -> NodeType:
+    if language == cs.SupportedLanguage.LEAN:
+        return _lean_type_node_type(class_node, class_name, class_qn)
     match class_node.type:
         case cs.TS_GO_TYPE_SPEC | cs.TS_GO_TYPE_ALIAS if (
             language == cs.SupportedLanguage.GO
@@ -56,6 +59,22 @@ def determine_node_type(
         case _:
             logger.debug(logs.CLASS_FOUND_CLASS.format(name=class_name, qn=class_qn))
             return NodeType.CLASS
+
+
+def _lean_type_node_type(
+    class_node: Node, class_name: str | None, class_qn: str
+) -> NodeType:
+    # A type class (`class`, `class inductive`) is what its instances
+    # implement; an `inductive` is the type its constructors are the cases
+    # of; a `structure` is a record.
+    if lean_utils.lean_is_type_class(class_node):
+        logger.debug(logs.CLASS_FOUND_INTERFACE.format(name=class_name, qn=class_qn))
+        return NodeType.INTERFACE
+    if class_node.type == cs.TS_LEAN_INDUCTIVE:
+        logger.debug(logs.CLASS_FOUND_ENUM.format(name=class_name, qn=class_qn))
+        return NodeType.ENUM
+    logger.debug(logs.CLASS_FOUND_STRUCT.format(name=class_name, qn=class_qn))
+    return NodeType.CLASS
 
 
 def _go_type_node_type(

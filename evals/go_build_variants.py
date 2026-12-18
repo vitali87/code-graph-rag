@@ -60,6 +60,7 @@ import typer
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_query import QueryFn
+from evals import constants as ec
 from evals.cgr_graph import _StatefulIngestor
 
 if TYPE_CHECKING:
@@ -1416,8 +1417,14 @@ def main(
         typer.Option(help="Share of cases adding interfaces no type implements."),
     ] = 0.1,
     details: Annotated[bool, typer.Option(help="Print every finding.")] = False,
+    preview: Annotated[str, typer.Option(help=ec.PREVIEW_HELP)] = "",
 ) -> None:
     from loguru import logger
+
+    from codebase_rag import index_engine
+
+    if preview:
+        index_engine.PREVIEW = index_engine.parse_preview(preview)
 
     logger.remove()
     with tempfile.TemporaryDirectory() as tmp:

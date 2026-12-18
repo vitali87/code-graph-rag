@@ -10,12 +10,12 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Coroutine, Generator, Iterable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from fnmatch import fnmatch
 from functools import partial, wraps
 from importlib.metadata import version as get_version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, TextIO
 
 import click
 import typer
@@ -50,6 +50,12 @@ from .cli_runtime import app_context, connect_memgraph, dim, style
 from .config import load_ignore_patterns, settings, settings_errors
 from .console_marks import status_mark
 from .editing.cli import cli as edits_cli
+from .editing.crud_types import (
+    AddSymbolReport,
+    DeleteSymbolReport,
+    ReplaceSymbolReport,
+)
+from .editing.extract_types import ExtractReport, InlineReport
 from .editor_links import (
     EditorTemplateError,
     diff_command,
@@ -58,8 +64,10 @@ from .editor_links import (
     resolve_editor,
     url_template_problem,
 )
+from .embedded_graph.connection import EmbeddedConnection
+from .embedded_graph.executor import Result as EmbeddedResult
 from .graph_cli import cli as graph_cli
-from .graph_dialects import DIALECT_MEMGRAPH
+from .graph_dialects import DIALECT_MEMGRAPH, DIALECT_NEO4J, DIALECT_SQLITE
 from .parser_loader import load_parsers
 from .port_cli import cli as port_cli
 from .project_selection import ProjectChoice, choose_project, scope_refusal
@@ -212,10 +220,11 @@ class _CgrGroup(TyperGroup):
         # Every command reaches the graph through the ingestor, which raises
         # this at connect time with the fix in its message; printing it here
         # covers them all, the delegated groups and the chat included (#2443).
+        # On stderr, where a report command's stdout is its report (#2642).
         try:
             result = super().invoke(ctx)
         except GraphUnavailableError as e:
-            app_context.console.print(style(str(e), cs.Color.RED))
+            app_context.err_console.print(style(str(e), cs.Color.RED))
             raise typer.Exit(1) from e
         # Only a command that finished gets here: a failure exits by raising.
         pledge = sponsor_pledge(ctx.invoked_subcommand, sys.stderr.isatty())
@@ -299,7 +308,9 @@ def validate_models_early() -> None:
         cypher_config = settings.active_cypher_config
         cypher_config.validate_api_key(cs.ModelRole.CYPHER)
     except ValueError as e:
-        app_context.console.print(style(str(e), cs.Color.RED))
+        app_context.err_console.print(
+            style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
+        )
         raise typer.Exit(1) from e
 
 
@@ -307,7 +318,9 @@ def _update_and_validate_models(orchestrator: str | None, cypher: str | None) ->
     try:
         update_model_settings(orchestrator, cypher)
     except ValueError as e:
-        app_context.console.print(style(str(e), cs.Color.RED))
+        app_context.err_console.print(
+            style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
+        )
         raise typer.Exit(1) from e
 
     validate_models_early()
@@ -664,11 +677,13 @@ def _launch_session(
                 )
             )
     except KeyboardInterrupt:
-        app_context.console.print(style(cs.CLI_MSG_APP_TERMINATED, cs.Color.RED))
+        app_context.err_console.print(style(cs.CLI_MSG_APP_TERMINATED, cs.Color.RED))
+        raise typer.Exit(130)
     except ValueError as e:
-        app_context.console.print(
+        app_context.err_console.print(
             style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
         )
+        raise typer.Exit(1) from e
 
 
 def _sync_before_session(no_sync: bool, update_graph: bool, answering: bool) -> bool:
@@ -1172,12 +1187,16 @@ def _run_graph_sync(
 
     cgrignore = load_ignore_patterns(repo)
     cli_excludes = frozenset(exclude) if exclude else frozenset()
-    exclude_paths = cli_excludes | cgrignore.exclude or None
     unignore_paths: frozenset[str] | None
     if interactive_setup:
         unignore_paths = prompt_for_unignored_directories(repo, exclude)
+        # Read again: a keep saved at the prompt may have lifted an exclusion
+        # (a `.cgrignore` line it removed, or a `.gitignore` line its `!` line
+        # cancels), and this run keeps it too (review of PR 2510).
+        cgrignore = load_ignore_patterns(repo)
     else:
         unignore_paths = cgrignore.unignore or None
+    exclude_paths = cli_excludes | cgrignore.exclude or None
 
     elapsed = time.monotonic()
     with (
@@ -1266,6 +1285,7 @@ def _run_graph_sync(
             )
         )
         _report_call_pass_failures(repo, list(updater.call_pass_failures))
+        _report_go_types_degraded(updater.go_types_degraded)
     if interrupted is not None:
         raise interrupted
 
@@ -1286,6 +1306,22 @@ def _report_call_pass_failures(repo: Path, failed: list[Path]) -> None:
         style(
             cs.CLI_MSG_CALL_PASS_FAILURES.format(
                 count=len(names), files=", ".join(shown)
+            ),
+            cs.Color.YELLOW,
+        )
+    )
+
+
+def _report_go_types_degraded(modules: tuple[str, ...]) -> None:
+    # A Go module whose type check did not finish (a timeout, a helper the
+    # kernel killed for memory) was linked by name while the sync still
+    # reads "done": the warning scrolls away, so the summary names it.
+    if not modules:
+        return
+    app_context.console.print(
+        style(
+            cs.CLI_MSG_GO_TYPES_DEGRADED.format(
+                count=len(modules), modules=", ".join(modules)
             ),
             cs.Color.YELLOW,
         )
@@ -1641,13 +1677,15 @@ def index(
 
     cgrignore = load_ignore_patterns(repo_to_index)
     cli_excludes = frozenset(exclude) if exclude else frozenset()
-    exclude_paths = cli_excludes | cgrignore.exclude or None
     unignore_paths: frozenset[str] | None = None
     if interactive_setup:
         unignore_paths = prompt_for_unignored_directories(repo_to_index, exclude)
+        # As in `start`: a saved keep may have lifted an exclusion.
+        cgrignore = load_ignore_patterns(repo_to_index)
     else:
         _info(style(cs.CLI_MSG_AUTO_EXCLUDE, cs.Color.YELLOW))
         unignore_paths = cgrignore.unignore or None
+    exclude_paths = cli_excludes | cgrignore.exclude or None
 
     try:
         indexed_source = source_state(Path(repo_to_index))
@@ -1700,7 +1738,7 @@ def index(
 
 
 @app.command(
-    name=ch.CLICommandName.WATCH,
+    name=ch.CLICommandName.WATCH.value,
     help=ch.CMD_WATCH,
     short_help=ch.CMD_WATCH,
     epilog=ch.EXAMPLES_WATCH,
@@ -1769,7 +1807,7 @@ def watch_command(
 
 
 @app.command(
-    name="verify-index",
+    name=ch.CLICommandName.VERIFY_INDEX.value,
     help=ch.CMD_VERIFY_INDEX,
     short_help=ch.CMD_VERIFY_INDEX,
     rich_help_panel=ch.PANEL_GRAPH,
@@ -1795,7 +1833,7 @@ def verify_index_command(
 
 
 @app.command(
-    name="diff-index",
+    name=ch.CLICommandName.DIFF_INDEX.value,
     help=ch.CMD_DIFF_INDEX,
     short_help=ch.CMD_DIFF_INDEX,
     rich_help_panel=ch.PANEL_GRAPH,
@@ -1815,9 +1853,15 @@ def diff_index_command(
         Path(json_out).write_text(rendered + "\n", encoding="utf-8")
         _info(style(cs.CLI_MSG_DIFF_WRITTEN.format(path=json_out), cs.Color.CYAN))
     else:
-        app_context.console.print(rendered)
+        # Data, not console text: Rich would read `[id]` path segments as
+        # markup and highlight the JSON, so stdout would differ from the
+        # --json-out file (issue #2662).
+        typer.echo(rendered)
     if diff_is_empty(diff):
-        _info(style(cs.CLI_MSG_DIFF_EMPTY, cs.Color.GREEN))
+        # Without --json-out, stdout is the JSON and nothing else: a status
+        # line after it would stop `json.loads(stdout)` from parsing it.
+        with _console_on_stderr() if json_out is None else nullcontext():
+            _info(style(cs.CLI_MSG_DIFF_EMPTY, cs.Color.GREEN))
 
 
 @app.command(
@@ -2005,11 +2049,13 @@ def optimize(
             )
         )
     except KeyboardInterrupt:
-        app_context.console.print(style(cs.CLI_MSG_APP_TERMINATED, cs.Color.RED))
+        app_context.err_console.print(style(cs.CLI_MSG_APP_TERMINATED, cs.Color.RED))
+        raise typer.Exit(130)
     except ValueError as e:
-        app_context.console.print(
+        app_context.err_console.print(
             style(cs.CLI_ERR_STARTUP.format(error=e), cs.Color.RED)
         )
+        raise typer.Exit(1) from e
 
 
 def _mcp_server_notice(message: str) -> None:
@@ -2022,7 +2068,7 @@ def _mcp_server_notice(message: str) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.MCP_SERVER,
+    name=ch.CLICommandName.MCP_SERVER.value,
     help=ch.CMD_MCP_SERVER,
     short_help=ch.CMD_MCP_SERVER,
     epilog=ch.EXAMPLES_MCP_SERVER,
@@ -2080,7 +2126,7 @@ def mcp_server(
 
 
 @app.command(
-    name=ch.CLICommandName.GRAPH_LOADER,
+    name=ch.CLICommandName.GRAPH_LOADER.value,
     help=ch.CMD_GRAPH_LOADER,
     short_help=ch.CMD_GRAPH_LOADER,
     epilog=ch.EXAMPLES_GRAPH_LOADER,
@@ -2145,7 +2191,7 @@ def _run_delegated_group(group: click.Group, ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.LANGUAGE,
+    name=ch.CLICommandName.LANGUAGE.value,
     help=ch.CMD_LANGUAGE,
     short_help=ch.CMD_LANGUAGE,
     add_help_option=False,
@@ -2157,7 +2203,7 @@ def language_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.DAEMON,
+    name=ch.CLICommandName.DAEMON.value,
     help=ch.CMD_DAEMON,
     short_help=ch.CMD_DAEMON,
     add_help_option=False,
@@ -2169,7 +2215,7 @@ def daemon_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.WORKSPACE,
+    name=ch.CLICommandName.WORKSPACE.value,
     help=ch.CMD_WORKSPACE,
     short_help=ch.CMD_WORKSPACE,
     add_help_option=False,
@@ -2181,7 +2227,7 @@ def workspace_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.TRACE,
+    name=ch.CLICommandName.TRACE.value,
     help=ch.CMD_TRACE,
     short_help=ch.CMD_TRACE,
     add_help_option=False,
@@ -2193,7 +2239,7 @@ def trace_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.EDITS,
+    name=ch.CLICommandName.EDITS.value,
     help=ch.CMD_EDITS,
     short_help=ch.CMD_EDITS,
     add_help_option=False,
@@ -2205,7 +2251,7 @@ def edits_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.GRAPH,
+    name=ch.CLICommandName.GRAPH.value,
     help=ch.CMD_GRAPH,
     short_help=ch.CMD_GRAPH,
     add_help_option=False,
@@ -2217,7 +2263,7 @@ def graph_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.PORT,
+    name=ch.CLICommandName.PORT.value,
     help=ch.CMD_PORT,
     short_help=ch.CMD_PORT,
     add_help_option=False,
@@ -2229,7 +2275,7 @@ def port_command(ctx: typer.Context) -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.CHECK,
+    name=ch.CLICommandName.CHECK.value,
     help=ch.CMD_CHECK,
     short_help=ch.CMD_CHECK,
     epilog=ch.EXAMPLES_CHECK,
@@ -2284,7 +2330,7 @@ def check_command(
             raise typer.Exit(code=1) from error
     typer.echo(json.dumps(delta, indent=cs.MCP_JSON_INDENT))
     if fail_on_found and has_findings(delta):
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=cs.CLI_EXIT_FOUND)
 
 
 EditReingest = Callable[[list[str]], ReingestReport]
@@ -2357,7 +2403,7 @@ def _mark_edit_partial(marker: "WriteMarker", project_name: str) -> str | None:
 
 
 @app.command(
-    name=ch.CLICommandName.RENAME,
+    name=ch.CLICommandName.RENAME.value,
     help=ch.CMD_RENAME,
     short_help=ch.CMD_RENAME,
     epilog=ch.EXAMPLES_RENAME,
@@ -2380,6 +2426,11 @@ def rename_command(
         False, cs.RENAME_CLI_ALLOW_HEURISTIC, help=ch.HELP_RENAME_ALLOW_HEURISTIC
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+    allow_external_override: bool = typer.Option(
+        False,
+        cs.RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE,
+        help=ch.HELP_RENAME_ALLOW_EXTERNAL_OVERRIDE,
+    ),
 ) -> None:
     from .editing.rename import RenameRefused, rename, sites_for
     from .graph_cli import _project_and_fetch
@@ -2411,6 +2462,8 @@ def rename_command(
                     dry_run=dry_run,
                     reingest=reingest,
                     heuristic_opt_in=cs.RENAME_CLI_ALLOW_HEURISTIC,
+                    allow_external_override=allow_external_override,
+                    external_override_opt_in=cs.RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE,
                 )
             except RenameRefused as refused:
                 typer.echo(str(refused), err=True)
@@ -2436,7 +2489,7 @@ def rename_command(
 
 
 @app.command(
-    name=ch.CLICommandName.MOVE,
+    name=ch.CLICommandName.MOVE.value,
     help=ch.CMD_MOVE,
     short_help=ch.CMD_MOVE,
     epilog=ch.EXAMPLES_MOVE,
@@ -2504,8 +2557,415 @@ def move_command(
         raise typer.Exit(code=1)
 
 
+def _emit_edit_report(
+    report: (
+        ExtractReport
+        | InlineReport
+        | AddSymbolReport
+        | ReplaceSymbolReport
+        | DeleteSymbolReport
+    ),
+    dry_run: bool,
+    marker_error: str | None = None,
+) -> None:
+    payload = dict(report._asdict())
+    payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
+    typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT, sort_keys=True))
+    if marker_error is not None:
+        typer.echo(marker_error, err=True)
+        raise typer.Exit(code=1)
+    if getattr(report, "rollback_failed", False):
+        typer.echo(report.message, err=True)
+        raise typer.Exit(code=1)
+    if not report.applied and not dry_run:
+        raise typer.Exit(code=1)
+
+
 @app.command(
-    name=ch.CLICommandName.CHANGE_SIGNATURE,
+    name=ch.CLICommandName.EXTRACT.value,
+    help=ch.CMD_EXTRACT,
+    short_help=ch.CMD_EXTRACT,
+    epilog=ch.EXAMPLES_EXTRACT,
+    rich_help_panel=ch.PANEL_USE,
+)
+def extract_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_RENAME_QN),
+    start_line: int = typer.Argument(..., min=1, help=ch.HELP_EXTRACT_START),
+    end_line: int = typer.Argument(..., min=1, help=ch.HELP_EXTRACT_END),
+    new_name: str = typer.Argument(..., help=ch.HELP_EXTRACT_NEW_NAME),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.extract import ExtractRefused, extract
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        # As for `move`: an explicit --project may name a graph indexed from
+        # another checkout, whose paths must not be edited under this one.
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = extract(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    (start_line, end_line),
+                    new_name,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except ExtractRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.INLINE.value,
+    help=ch.CMD_INLINE,
+    short_help=ch.CMD_INLINE,
+    epilog=ch.EXAMPLES_INLINE,
+    rich_help_panel=ch.PANEL_USE,
+)
+def inline_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_RENAME_QN),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.extract import InlineRefused, inline
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        # As for `move`: an explicit --project may name a graph indexed from
+        # another checkout, whose paths must not be edited under this one.
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = inline(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except InlineRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+def _read_crud_source(source: str | None, source_file: Path | None) -> str:
+    if source is not None and source_file is not None:
+        typer.echo(cs.CLI_ERR_CRUD_SOURCE_BOTH, err=True)
+        raise typer.Exit(code=2)
+    if source_file is not None:
+        return source_file.read_text(encoding=cs.ENCODING_UTF8)
+    if source is not None:
+        return sys.stdin.read() if source == "-" else source
+    typer.echo(cs.CLI_ERR_CRUD_SOURCE_REQUIRED, err=True)
+    raise typer.Exit(code=2)
+
+
+@app.command(
+    name=ch.CLICommandName.ADD_SYMBOL.value,
+    help=ch.CMD_ADD_SYMBOL,
+    short_help=ch.CMD_ADD_SYMBOL,
+    epilog=ch.EXAMPLES_ADD_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+# Typer turns each parameter into one flag of the command (python:S107 accepted).
+def add_symbol_command(
+    target: str = typer.Argument(..., help=ch.HELP_ADD_TARGET),  # NOSONAR
+    source: str | None = typer.Option(None, "--source", "-s", help=ch.HELP_CRUD_SOURCE),
+    source_file: Path | None = typer.Option(
+        None,
+        "--source-file",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help=ch.HELP_CRUD_SOURCE_FILE,
+    ),
+    imports: list[str] = typer.Option([], "--import", "-i", help=ch.HELP_CRUD_IMPORT),
+    allow_duplicates: bool = typer.Option(
+        False, "--allow-duplicates", help=ch.HELP_ADD_ALLOW_DUPLICATES
+    ),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, add_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    code = _read_crud_source(source, source_file)
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = add_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    target,
+                    code,
+                    imports=imports,
+                    allow_duplicates=allow_duplicates,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.REPLACE_SYMBOL.value,
+    help=ch.CMD_REPLACE_SYMBOL,
+    short_help=ch.CMD_REPLACE_SYMBOL,
+    epilog=ch.EXAMPLES_REPLACE_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+# Typer turns each parameter into one flag of the command (python:S107 accepted).
+def replace_symbol_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_REPLACE_QN),  # NOSONAR
+    source: str | None = typer.Option(None, "--source", "-s", help=ch.HELP_CRUD_SOURCE),
+    source_file: Path | None = typer.Option(
+        None,
+        "--source-file",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        help=ch.HELP_CRUD_SOURCE_FILE,
+    ),
+    imports: list[str] = typer.Option([], "--import", "-i", help=ch.HELP_CRUD_IMPORT),
+    strict: bool = typer.Option(False, "--strict", help=ch.HELP_REPLACE_STRICT),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, replace_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    code = _read_crud_source(source, source_file)
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = replace_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    code,
+                    imports=imports,
+                    strict=strict,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.DELETE_SYMBOL.value,
+    help=ch.CMD_DELETE_SYMBOL,
+    short_help=ch.CMD_DELETE_SYMBOL,
+    epilog=ch.EXAMPLES_DELETE_SYMBOL,
+    rich_help_panel=ch.PANEL_USE,
+)
+def delete_symbol_command(
+    qualified_name: str = typer.Argument(..., help=ch.HELP_DELETE_QN),
+    force: bool = typer.Option(False, "--force", help=ch.HELP_DELETE_FORCE),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    project: str | None = typer.Option(None, "--project", help=ch.HELP_GRAPH_PROJECT),
+    dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
+) -> None:
+    from .editing.crud import CrudRefused, delete_symbol
+    from .graph_cli import _project_and_fetch
+    from .graph_query import source_root_for
+
+    name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
+    with ingestor:
+        if source_root_for(fetch_all, name, repo_path) is None:
+            typer.echo(
+                cs.EDIT_CLI_WRONG_ROOT.format(project=name, root=repo_path.resolve()),
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        parsers, queries = load_parsers()
+        from .graph_updater import GraphUpdater
+
+        updater = GraphUpdater(
+            ingestor=ingestor,
+            repo_path=repo_path.resolve(),
+            parsers=parsers,
+            queries=queries,
+            project_name=name,
+        )
+        with _guarded_edit_reingest(ingestor, updater, name, repo_path.resolve()) as (
+            reingest,
+            marker,
+        ):
+            try:
+                report = delete_symbol(
+                    repo_path.resolve(),
+                    fetch_all,
+                    name,
+                    qualified_name,
+                    force=force,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                )
+            except CrudRefused as refused:
+                error_body = (
+                    {
+                        cs.DICT_KEY_ERROR: str(refused),
+                        cs.KEY_USAGES: list(refused.usages),
+                    }
+                    if refused.usages
+                    else {cs.DICT_KEY_ERROR: str(refused)}
+                )
+                typer.echo(
+                    json.dumps(error_body, indent=cs.MCP_JSON_INDENT, sort_keys=True)
+                )
+                typer.echo(str(refused), err=True)
+                raise typer.Exit(code=1) from refused
+            marker_error = (
+                _mark_edit_partial(marker, name) if report.graph_incomplete else None
+            )
+    _emit_edit_report(report, dry_run, marker_error)
+
+
+@app.command(
+    name=ch.CLICommandName.CHANGE_SIGNATURE.value,
     help=ch.CMD_CHANGE_SIGNATURE,
     short_help=ch.CMD_CHANGE_SIGNATURE,
     epilog=ch.EXAMPLES_CHANGE_SIGNATURE,
@@ -2605,7 +3065,7 @@ def change_signature_command(
 
 
 @app.command(
-    name=ch.CLICommandName.HELP,
+    name=ch.CLICommandName.HELP.value,
     help=ch.CMD_HELP,
     short_help=ch.CMD_HELP,
     epilog=ch.EXAMPLES_HELP,
@@ -2647,7 +3107,7 @@ def help_command(
 
 
 @app.command(
-    name=ch.CLICommandName.STOP,
+    name=ch.CLICommandName.STOP.value,
     help=ch.CMD_STOP,
     short_help=ch.CMD_STOP,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -2663,7 +3123,7 @@ def stop_command() -> None:
 
 
 @app.command(
-    name=ch.CLICommandName.STATUS,
+    name=ch.CLICommandName.STATUS.value,
     help=ch.CMD_STATUS,
     short_help=ch.CMD_STATUS,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -2676,21 +3136,38 @@ def status_command() -> None:
         f"qdrant={status.qdrant_endpoint} reachable={status.qdrant_reachable})"
     )
     app_context.console.print(f"compose:  {status.compose_file}")
-    syncs = _project_syncs() if status.memgraph_reachable else None
+    # The syncs are read from the graph the backend selects, as every command
+    # reads it. The stack's Memgraph answering decides them only when that
+    # Memgraph is the graph: the embedded graph is a file and Neo4j the user's
+    # own server, and `_project_syncs` returns None for a graph it cannot
+    # read (issue #3676).
+    on_memgraph = settings.GRAPH_BACKEND == DIALECT_MEMGRAPH
+    syncs = _project_syncs() if status.memgraph_reachable or not on_memgraph else None
+    engine, endpoint = _syncs_graph(status.memgraph_endpoint)
     if syncs is None:
         app_context.console.print(
-            cs.CLI_STATUS_SYNCS_NEED_GRAPH.format(endpoint=status.memgraph_endpoint)
+            cs.CLI_STATUS_SYNCS_NEED_GRAPH.format(engine=engine, endpoint=endpoint)
         )
         return
     if not syncs:
-        app_context.console.print(
-            cs.CLI_STATUS_SYNCS_NONE.format(endpoint=status.memgraph_endpoint)
-        )
+        app_context.console.print(cs.CLI_STATUS_SYNCS_NONE.format(endpoint=endpoint))
         return
     missing = _missing_root_candidates({sync.name: sync.root_path for sync in syncs})
     app_context.console.print(cs.CLI_STATUS_SYNCS_HEADER)
     for sync in syncs:
         app_context.console.print(_sync_row(sync, sync.name in missing))
+
+
+def _syncs_graph(memgraph_endpoint: str) -> tuple[str, str]:
+    """The graph `cgr status` reads the syncs from: its engine's name and
+    where it is, escaped for the console (issue #3676)."""
+    backend = settings.GRAPH_BACKEND
+    engine = cs.CLI_STATUS_GRAPH_ENGINES.get(backend, backend)
+    if backend == DIALECT_SQLITE:
+        return engine, escape(str(settings.graph_db_file))
+    if backend == DIALECT_NEO4J:
+        return engine, escape(settings.NEO4J_URI)
+    return engine, memgraph_endpoint
 
 
 def _stamp_text(stamp: ResultValue | None) -> str | None:
@@ -2708,9 +3185,7 @@ def _project_syncs() -> list[ProjectSync] | None:
     status must still print without it.
     """
     try:
-        with connect_memgraph(1) as ingestor:
-            projects = ingestor.fetch_all(cq.CYPHER_PROJECT_SYNC_TIMES)
-            markers = ingestor.fetch_all(cq.CYPHER_PROJECTS_WITH_INCOMPLETE_RUNS)
+        projects, markers = _sync_rows()
     except Exception as exc:
         logger.warning(ls.CLI_SYNC_STATE_UNREADABLE.format(error=exc))
         return None
@@ -2732,6 +3207,34 @@ def _project_syncs() -> list[ProjectSync] | None:
     ]
 
 
+def _sync_rows() -> tuple[list[ResultRow], list[ResultRow]]:
+    """The project rows and interrupted-run markers `cgr status` lists.
+
+    The embedded graph is opened read-only, as a reader should: the engine's
+    usual open creates the file and migrates its schema, which a status
+    check must not do. A file that does not exist yet holds no project
+    (Codex on PR #3681).
+    """
+    if settings.GRAPH_BACKEND != DIALECT_SQLITE:
+        with connect_memgraph(1) as ingestor:
+            return (
+                ingestor.fetch_all(cq.CYPHER_PROJECT_SYNC_TIMES),
+                ingestor.fetch_all(cq.CYPHER_PROJECTS_WITH_INCOMPLETE_RUNS),
+            )
+    path = settings.graph_db_file
+    if not path.exists():
+        return [], []
+    with EmbeddedConnection(str(path), read_only=True) as graph:
+        return (
+            _result_rows(graph.run(cq.CYPHER_PROJECT_SYNC_TIMES)),
+            _result_rows(graph.run(cq.CYPHER_PROJECTS_WITH_INCOMPLETE_RUNS)),
+        )
+
+
+def _result_rows(result: EmbeddedResult) -> list[ResultRow]:
+    return [dict(zip(result.columns, row)) for row in result.rows]
+
+
 def _sync_row(sync: ProjectSync, root_missing: bool = False) -> str:
     details: list[str] = []
     if sync.last_synced_at:
@@ -2750,7 +3253,7 @@ def _sync_row(sync: ProjectSync, root_missing: bool = False) -> str:
 
 
 @app.command(
-    name=ch.CLICommandName.DOCTOR,
+    name=ch.CLICommandName.DOCTOR.value,
     help=ch.CMD_DOCTOR,
     short_help=ch.CMD_DOCTOR,
     rich_help_panel=ch.PANEL_MANAGE,
@@ -2770,7 +3273,9 @@ def doctor() -> None:
         status_color = cs.Color.GREEN if result.passed else cs.Color.RED
         status_text = style(status, status_color, cs.StyleModifier.NONE)
 
-        check_name = f"{status_text} {result.name}"
+        # Escaped: a name or error naming an extra (`[treesitter-full]`) is
+        # text, not Rich markup to swallow (issue #2905).
+        check_name = f"{status_text} {escape(result.name)}"
         table.add_row(check_name)
 
     panel = Panel(
@@ -2794,7 +3299,7 @@ def doctor() -> None:
         app_context.console.print()
         app_context.console.print(style("Failed checks details:", cs.Color.YELLOW))
         for result in failed_checks:
-            error_msg = f"  {result.name}: {result.error}"
+            error_msg = f"  {escape(result.name)}: {escape(result.error or '')}"
             app_context.console.print(
                 style(error_msg, cs.Color.YELLOW, cs.StyleModifier.NONE)
             )
@@ -2841,7 +3346,7 @@ def _build_stats_table(
 
 
 @app.command(
-    name=ch.CLICommandName.CONTEXT,
+    name=ch.CLICommandName.CONTEXT.value,
     help=ch.CMD_CONTEXT,
     short_help=ch.CMD_CONTEXT,
     epilog=ch.EXAMPLES_CONTEXT,
@@ -2867,20 +3372,51 @@ def context_command(
     from .context_slice import context as build_context
     from .graph_cli import _project_and_fetch
     from .tools.semantic_search import semantic_code_search
+    from .utils.dependencies import has_semantic_dependencies
 
     name, fetch_all, ingestor = _project_and_fetch(project, repo_path)
     with ingestor:  # type: ignore[attr-defined]
+        source_root = graph_query.read_source_root_for(fetch_all, name, repo_path)
+        source_warning: str | None = None
+        if source_root is None and (
+            stored := graph_query.stored_root_for(fetch_all, name)
+        ):
+            source_warning = cs.CONTEXT_SOURCE_UNAVAILABLE_WARNING.format(
+                repo_path=repo_path.resolve(),
+                project=name,
+                stored_root=stored,
+            )
         payload = build_context(
             fetch_all,
             name,
             target,
             budget,
-            graph_query.source_root_for(fetch_all, name, repo_path),
-            search=lambda text: semantic_code_search(ingestor, text, project=name),  # type: ignore[arg-type]
+            source_root,
+            search=(
+                (lambda text: semantic_code_search(ingestor, text, project=name))  # type: ignore[arg-type]
+                if has_semantic_dependencies()
+                else None
+            ),
+            source_warning=source_warning,
         )
     typer.echo(json.dumps(payload, indent=cs.MCP_JSON_INDENT))
+    if warning := payload.get("warning"):
+        typer.echo(warning, err=True)
     if payload["resolved"] is None:
-        typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
+        if candidates := payload.get("candidates"):
+            typer.echo(
+                cs.CONTEXT_AMBIGUOUS.format(
+                    target=target, candidates=", ".join(candidates)
+                ),
+                err=True,
+            )
+        elif reason := payload.get("reason"):
+            typer.echo(
+                cs.CONTEXT_UNRESOLVED_REASON.format(target=target, reason=reason),
+                err=True,
+            )
+        else:
+            typer.echo(cs.CONTEXT_UNRESOLVED.format(target=target), err=True)
         raise typer.Exit(code=1)
     # Only the target's own trim marks a slice truncated, so truncated and
     # empty means not even its first line fitted.
@@ -2895,7 +3431,7 @@ def context_command(
 
 
 @app.command(
-    name=ch.CLICommandName.STATS,
+    name=ch.CLICommandName.STATS.value,
     help=ch.CMD_STATS,
     short_help=ch.CMD_STATS,
     epilog=ch.EXAMPLES_STATS,
@@ -2927,7 +3463,7 @@ def stats(
     # scope that was asked for and came out empty would report the whole
     # shared graph as if it were that scope's (review of PR 2436).
     if not requested and (names or workspace_config is not None):
-        app_context.console.print(
+        app_context.err_console.print(
             style(
                 cs.CLI_ERR_STATS_EMPTY_WORKSPACE.format(name=workspace)
                 if workspace_config is not None
@@ -2937,7 +3473,7 @@ def stats(
         )
         raise typer.Exit(1)
 
-    app_context.console.print(style(cs.CLI_MSG_CONNECTING_STATS, cs.Color.CYAN))
+    app_context.err_console.print(style(cs.CLI_MSG_CONNECTING_STATS, cs.Color.CYAN))
 
     refusal = ""
     try:
@@ -2954,7 +3490,7 @@ def stats(
     except GraphUnavailableError:
         raise
     except Exception as e:
-        app_context.console.print(
+        app_context.err_console.print(
             style(cs.CLI_ERR_STATS_FAILED.format(error=e), cs.Color.RED)
         )
         logger.exception(ls.STATS_ERROR.format(error=e))
@@ -2963,7 +3499,7 @@ def stats(
     # Outside the connection, as dead-code does: a typo must not look like a
     # failed query to the service layer's error logging.
     if refusal:
-        app_context.console.print(style(refusal, cs.Color.RED))
+        app_context.err_console.print(style(refusal, cs.Color.RED))
         raise typer.Exit(1)
     _print_stats(requested, node_results, rel_results, breakdown)
 
@@ -3069,10 +3605,29 @@ def _require_project(choice: ProjectChoice) -> str:
     # Raised OUTSIDE the connection context so a user typo never trips the
     # service layer's error logging on exit, and before anything is reported:
     # a name absent from the graph must error, not scan a nonexistent prefix
-    # and report a clean project.
+    # and report a clean project. On stderr: stdout is the scan's report
+    # (issue #2642).
     if choice.name is None:
-        _exit_with_error(choice.refusal)
+        app_context.err_console.print(style(choice.refusal, cs.Color.RED))
+        raise typer.Exit(1)
     return choice.name
+
+
+def _exit_if_report_unwritable(output: Path | None) -> None:
+    # Before the scan, so a mistyped `-o` fails at once instead of after the
+    # analysis, where the exit status read as `--fail-on-found` and no report
+    # was left to look at (issue #3685). On stderr: stdout is the scan's
+    # report (issue #2642).
+    if output is not None and (problem := unwritable_output_reason(output)):
+        app_context.err_console.print(style(problem, cs.Color.RED))
+        raise typer.Exit(1)
+
+
+def _open_report_file(output: Path) -> TextIO:
+    # `unwritable_output_reason` accepts a path whose parent directories are
+    # missing on the promise that the writer creates them (issue #3685).
+    output.parent.mkdir(parents=True, exist_ok=True)
+    return output.open("w", encoding=cs.ENCODING_UTF8)
 
 
 def _dead_code_config(
@@ -3177,6 +3732,8 @@ def _build_dead_code_table(candidates: list[DeadCodeRow], project_name: str) -> 
     for row in candidates:
         table.add_row(
             row["label"],
+            # Text, not str: a plain str cell is parsed as markup, which drops
+            # route segments like `[id]` from the name (issue #2662).
             Text(row["qualified_name"]),
             Text(row["path"]),
             cs.CLI_DEADCODE_LINE_RANGE.format(
@@ -3207,7 +3764,7 @@ def _save_dead_code_table(
     public_roots: bool,
     has_candidates: bool,
 ) -> None:
-    with output.open("w", encoding=cs.ENCODING_UTF8) as fh:
+    with _open_report_file(output) as fh:
         file_console = Console(file=fh)
         _print_report_table(file_console, table)
         if not has_candidates:
@@ -3227,7 +3784,8 @@ def _emit_dead_code(
     if output_format == cs.DeadCodeFormat.JSON:
         payload = json.dumps(candidates, indent=2)
         if output is not None:
-            output.write_text(payload, encoding=cs.ENCODING_UTF8)
+            with _open_report_file(output) as fh:
+                fh.write(payload)
             app_context.console.print(
                 style(
                     cs.CLI_DEADCODE_WRITTEN.format(count=len(candidates), path=output),
@@ -3273,34 +3831,25 @@ def _emit_dead_code(
         app_context.console.print(style(notice, cs.Color.YELLOW))
 
 
-def _notice_single_project_endpoint_roots(show_progress: bool) -> None:
+def _notice_single_project_endpoint_roots() -> None:
     """Endpoint roots off on a graph holding one project: every endpoint
-    reads as uncalled. Stdout carries the JSON payload when that format is
-    chosen (local review P1), and only the table under --quiet, so the
-    notice goes to stderr then."""
-    if show_progress:
-        app_context.console.print(
-            style(cs.CLI_DEADCODE_SINGLE_PROJECT_ENDPOINTS, cs.Color.YELLOW)
-        )
-    else:
-        typer.echo(cs.CLI_DEADCODE_SINGLE_PROJECT_ENDPOINTS, err=True)
+    reads as uncalled. Stdout carries the report (local review P1), so the
+    notice goes to stderr, as the command's errors do (issue #2642)."""
+    app_context.err_console.print(
+        style(cs.CLI_DEADCODE_SINGLE_PROJECT_ENDPOINTS, cs.Color.YELLOW)
+    )
 
 
-def _refuse_without_endpoint_data(
-    error: ex.EndpointDataMissingError, show_progress: bool
-) -> NoReturn:
-    """No verdict, rather than one that reads as nothing unreachable. A
-    machine format owns stdout, so the refusal goes to stderr there, as the
-    single-project notice does."""
-    if show_progress:
-        app_context.console.print(style(str(error), cs.Color.RED))
-    else:
-        typer.echo(str(error), err=True)
+def _refuse_without_endpoint_data(error: ex.EndpointDataMissingError) -> NoReturn:
+    """No verdict, rather than one that reads as nothing unreachable. Stdout
+    carries the report, so the refusal goes to stderr, as the single-project
+    notice and the command's other errors do (issue #2642)."""
+    app_context.err_console.print(style(str(error), cs.Color.RED))
     raise typer.Exit(1)
 
 
 @app.command(
-    name=ch.CLICommandName.DEAD_CODE,
+    name=ch.CLICommandName.DEAD_CODE.value,
     help=ch.DESC_DEAD_CODE,
     short_help=ch.CMD_DEAD_CODE,
     epilog=ch.EXAMPLES_DEAD_CODE,
@@ -3362,13 +3911,14 @@ def dead_code(
     from .dead_code import collect_dead_code_with_coverage
 
     chosen = _scan_project_option(project, project_name)
+    _exit_if_report_unwritable(output)
     show_progress = (
         output_format == cs.DeadCodeFormat.TABLE
         and output is None
         and not settings.QUIET
     )
     if show_progress:
-        app_context.console.print(style(cs.CLI_DEADCODE_CONNECTING, cs.Color.CYAN))
+        app_context.err_console.print(style(cs.CLI_DEADCODE_CONNECTING, cs.Color.CYAN))
 
     choice = ProjectChoice(None)
     rows: list[ResultRow] = []
@@ -3400,18 +3950,18 @@ def dead_code(
                     # failed session with a traceback (issue #2896).
                     endpoint_gap = e
                 if not endpoint_roots and len(projects) <= 1 and not endpoint_gap:
-                    _notice_single_project_endpoint_roots(show_progress)
+                    _notice_single_project_endpoint_roots()
     except GraphUnavailableError:
         raise
     except Exception as e:
-        app_context.console.print(
+        app_context.err_console.print(
             style(cs.CLI_ERR_DEADCODE_FAILED.format(error=e), cs.Color.RED)
         )
         logger.exception(ls.DEADCODE_ERROR.format(error=e))
         raise typer.Exit(1) from e
 
     if endpoint_gap is not None:
-        _refuse_without_endpoint_data(endpoint_gap, show_progress)
+        _refuse_without_endpoint_data(endpoint_gap)
     resolved = _require_project(choice)
 
     candidates = [
@@ -3427,7 +3977,7 @@ def dead_code(
     )
 
     if fail_on_found and candidates:
-        raise typer.Exit(1)
+        raise typer.Exit(code=cs.CLI_EXIT_FOUND)
 
 
 def _similarity_text(group: DuplicateGroup) -> str:
@@ -3463,9 +4013,7 @@ def _exact_copy_cells(
     return [numbers.get(member["qualified_name"], "")] if shown else []
 
 
-def _duplicates_location_cell(
-    member: DuplicateMember, root_path: Path | None
-) -> Text | str:
+def _duplicates_location_cell(member: DuplicateMember, root_path: Path | None) -> Text:
     """Location as an OSC 8 hyperlink into the editor, plain when rootless.
 
     Rich drops hyperlinks on non-terminal sinks, so file/JSON outputs are
@@ -3477,12 +4025,13 @@ def _duplicates_location_cell(
         start=member["start_line"],
         end=member["end_line"],
     )
+    # Always Text: a str cell would be read as markup (issue #2662).
+    cell = Text(location)
     if root_path is None:
-        return location
+        return cell
     url = editor_url(root_path / member["path"], member["start_line"])
     if url is None:
-        return location
-    cell = Text(location)
+        return cell
     cell.stylize(cs.STYLE_LINK.format(url=url))
     return cell
 
@@ -3549,7 +4098,7 @@ def _build_duplicates_table(
                 _duplicates_group_cell(number, group, root_path) if at == 0 else "",
                 group["kind"] if at == 0 else "",
                 _similarity_text(group) if at == 0 else "",
-                member["qualified_name"].removeprefix(prefix),
+                Text(member["qualified_name"].removeprefix(prefix)),
                 _duplicates_location_cell(member, root_path),
                 *_exact_copy_cells(copy_numbers[number - 1], member, show_copies),
             )
@@ -3581,7 +4130,8 @@ def _emit_duplicates_json(
     if output is None:
         typer.echo(payload)
         return
-    output.write_text(payload, encoding=cs.ENCODING_UTF8)
+    with _open_report_file(output) as fh:
+        fh.write(payload)
     _print_duplicates_written(len(groups), output)
 
 
@@ -3615,7 +4165,7 @@ def _print_duplicates_written(count: int, output: Path) -> None:
 def _write_duplicates_file(
     table: Table, notices: list[str], group_count: int, output: Path
 ) -> None:
-    with output.open("w", encoding=cs.ENCODING_UTF8) as fh:
+    with _open_report_file(output) as fh:
         file_console = Console(file=fh)
         _print_report_table(file_console, table)
         for notice in notices:
@@ -3677,7 +4227,7 @@ def _open_duplicate_group(
 ) -> None:
     """Open a group's first two members side by side in the user's editor."""
     if number > len(groups):
-        app_context.console.print(
+        app_context.err_console.print(
             style(
                 cs.CLI_ERR_DUPLICATES_OPEN_UNKNOWN_GROUP.format(
                     number=number, count=len(groups)
@@ -3687,7 +4237,7 @@ def _open_duplicate_group(
         )
         raise typer.Exit(1)
     if root_path is None:
-        app_context.console.print(
+        app_context.err_console.print(
             style(
                 cs.CLI_ERR_DUPLICATES_OPEN_NO_ROOT.format(project=project_name),
                 cs.Color.RED,
@@ -3700,10 +4250,10 @@ def _open_duplicate_group(
     try:
         argv = diff_command(left, right)
     except EditorTemplateError as e:
-        app_context.console.print(style(str(e), cs.Color.RED))
+        app_context.err_console.print(style(str(e), cs.Color.RED))
         raise typer.Exit(1) from e
     if argv is None:
-        app_context.console.print(
+        app_context.err_console.print(
             style(
                 cs.CLI_ERR_DUPLICATES_OPEN_NO_TOOL.format(editor=resolve_editor()),
                 cs.Color.RED,
@@ -3715,7 +4265,7 @@ def _open_duplicate_group(
             argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
     except OSError as e:
-        app_context.console.print(
+        app_context.err_console.print(
             style(
                 cs.CLI_ERR_DUPLICATES_OPEN_NO_TOOL.format(editor=argv[0]), cs.Color.RED
             )
@@ -3738,7 +4288,7 @@ def _open_duplicate_group(
 
 
 @app.command(
-    name=ch.CLICommandName.DUPLICATES,
+    name=ch.CLICommandName.DUPLICATES.value,
     help=ch.DESC_DUPLICATES,
     short_help=ch.CMD_DUPLICATES,
     epilog=ch.EXAMPLES_DUPLICATES,
@@ -3788,13 +4338,16 @@ def duplicates(
     from .duplicates import collect_duplicates_with_coverage
 
     chosen = _scan_project_option(project, project_name)
+    _exit_if_report_unwritable(output)
     show_progress = (
         output_format == cs.DuplicatesFormat.TABLE
         and output is None
         and not settings.QUIET
     )
     if show_progress:
-        app_context.console.print(style(cs.CLI_DUPLICATES_CONNECTING, cs.Color.CYAN))
+        app_context.err_console.print(
+            style(cs.CLI_DUPLICATES_CONNECTING, cs.Color.CYAN)
+        )
 
     choice = ProjectChoice(None)
     roots: dict[str, str | None] = {}
@@ -3821,7 +4374,7 @@ def duplicates(
     except GraphUnavailableError:
         raise
     except Exception as e:
-        app_context.console.print(
+        app_context.err_console.print(
             style(cs.CLI_ERR_DUPLICATES_FAILED.format(error=e), cs.Color.RED)
         )
         logger.exception(ls.DUPLICATES_ERROR.format(error=e))
@@ -3845,7 +4398,7 @@ def duplicates(
         _open_duplicate_group(report.groups, open_group, root_path, resolved)
 
     if fail_on_found and report.groups:
-        raise typer.Exit(1)
+        raise typer.Exit(code=cs.CLI_EXIT_FOUND)
 
 
 def _project_to_delete(explicit: str | None, repo: Path | None) -> str:
@@ -3865,7 +4418,7 @@ def _project_to_delete(explicit: str | None, repo: Path | None) -> str:
 
 
 @app.command(
-    name=ch.CLICommandName.DELETE_PROJECT,
+    name=ch.CLICommandName.DELETE_PROJECT.value,
     help=ch.CMD_DELETE_PROJECT,
     short_help=ch.CMD_DELETE_PROJECT,
     epilog=ch.EXAMPLES_DELETE_PROJECT,
@@ -4204,7 +4757,7 @@ def _delete_pruned_vectors(
 
 
 @app.command(
-    name=ch.CLICommandName.PRUNE,
+    name=ch.CLICommandName.PRUNE.value,
     help=ch.CMD_PRUNE,
     short_help=ch.CMD_PRUNE,
     epilog=ch.EXAMPLES_PRUNE,

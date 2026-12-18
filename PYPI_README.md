@@ -19,7 +19,7 @@ Point it at a repository and it reads every source file, extracts functions, cla
 
 ## Supported Languages
 
-Python, TypeScript, TSX, JavaScript, Rust, Go, Java, C, C++, C#, PHP, Lua, and Dart are fully supported. Scala is in development, and Ruby, Kotlin, Swift, Elixir, Haskell, Solidity, Bash, and Nix have structural support (modules, functions, classes where the language has them, and imports) through the pluggable ast-grep tier, which requires the `ast-grep` extra (`pip install 'code-graph-rag[ast-grep]'`).
+Python, TypeScript, TSX, JavaScript, Rust, Go, Java, C, C++, C#, PHP, Lua, Dart, and Lean 4 are fully supported. Scala is in development, and Ruby, Kotlin, Swift, Elixir, Haskell, Solidity, Bash, and Nix have structural support (modules, functions, classes where the language has them, and imports) through the pluggable ast-grep tier, which requires the `ast-grep` extra (`pip install 'code-graph-rag[ast-grep]'`).
 
 ## Install
 
@@ -69,10 +69,10 @@ To run code newer than the latest release, install from git with uv:
 uv tool install "code-graph-rag[treesitter-full,ast-grep] @ git+https://github.com/vitali87/code-graph-rag@main"
 ```
 
-Use uv for this: it applies the project's `[tool.uv.sources]`, which build the C
-and C++ grammars from forks that keep the declarations upstream drops after a
-`#define` whose value contains a block comment. `pip` ignores those sources and
-installs the upstream grammars.
+Every install, from PyPI or from git, parses C and C++ with the patched grammars
+compiled into `cgr-graph-rs`, which keep the declarations the upstream grammars
+drop after a `#define` whose value contains a block comment. Lean 4 is parsed
+with the grammar compiled into `cgr-graph-rs` too, as it has no grammar package.
 
 To upgrade, rerun the install with `--upgrade` and the extras you chose, for
 example `pip install --upgrade 'code-graph-rag[treesitter-full,ast-grep]'`. With uv or pipx,

@@ -30,6 +30,7 @@ from codebase_rag.parsers.java_frontend import frontend as java_frontend
 from codebase_rag.services import provenance
 from codebase_rag.stack import constants as stack_cs
 from codebase_rag.stack import manager as stack_manager
+from codebase_rag.trace import agents as trace_agents
 
 _ROOT = Path(__file__).resolve().parents[2]
 _CONFIG = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -91,6 +92,7 @@ def _runtime_data_files() -> list[Path]:
         *ast_grep_tier._PATTERNS_DIR.glob("*.yaml"),
         *ast_grep_analyzer._RULES_DIR.glob("*/*.yaml"),
         *highlights.glob("*.scm"),
+        *trace_agents.agent_files(),
     ]
     return sorted({path.resolve() for path in files})
 
@@ -115,11 +117,13 @@ def test_the_runtime_data_walk_finds_every_loader() -> None:
     assert all(path.is_file() for path in _RUNTIME_DATA)
 
 
-@pytest.mark.parametrize("relative", sorted(_RUNTIME_WHEEL_PATHS))
-def test_every_runtime_data_file_is_declared_package_data(relative: str) -> None:
-    assert _declares(relative), (
-        f"{relative} is read at runtime but no [tool.setuptools.package-data] "
-        "pattern covers it, so an installed wheel will not contain it"
+def test_every_runtime_data_file_is_declared_package_data() -> None:
+    undeclared = [
+        relative for relative in sorted(_RUNTIME_WHEEL_PATHS) if not _declares(relative)
+    ]
+    assert not undeclared, (
+        f"{undeclared} read at runtime but no [tool.setuptools.package-data] "
+        "pattern covers them, so an installed wheel will not contain them"
     )
 
 
@@ -217,8 +221,8 @@ def test_the_wheel_ships_no_data_the_package_does_not_read(
     wheel_names: frozenset[str],
 ) -> None:
     # The fix must name the schema, not widen package-data to "*" or turn on
-    # include-package-data: the package tree also holds a README, .gitignore
-    # files and trace-agent sources the code never reads.
+    # include-package-data: the package tree also holds a README and
+    # .gitignore files the code never reads.
     stray = sorted(
         name
         for name in wheel_names

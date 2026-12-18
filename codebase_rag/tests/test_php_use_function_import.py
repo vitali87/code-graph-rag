@@ -1,14 +1,11 @@
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
-from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.import_processor import (
     ImportProcessor,
-    _php_use_clause_binding,
 )
 from evals.cgr_graph import _capture
 
@@ -90,37 +87,65 @@ def test_reparse_clears_stale_php_function_imports(tmp_path: Path) -> None:
     assert "enum_value" not in processor.php_function_imports.get("proj.mod", set())
 
 
-def _use_clauses(source: bytes) -> list[Node]:
-    parsers, _ = load_parsers()
+def test_same_alias_construction_follows_the_class(tmp_path: Path) -> None:
+    # The const is recorded after the class, so the shared import map no
+    # longer points at Widget. The function alias is recorded before the
+    # class. Neither may send `new` to the current-namespace decoy.
+    root = tmp_path / "proj"
+    files = {
+        "src/Decoy.php": "<?php\nnamespace App;\nclass Target { public function __construct() {} }\nclass Maker { public function __construct() {} }\n",
+        "src/Widget.php": "<?php\nnamespace Vendor;\nclass Widget { public function __construct() {} }\nclass Maker { public function __construct() {} }\n",
+        "src/Caller.php": (
+            "<?php\nnamespace App;\n"
+            "use Vendor\\Widget as Target;\n"
+            "use const Settings\\TARGET as Target;\n"
+            "use function Helpers\\build as Maker;\n"
+            "use Vendor\\Maker as Maker;\n"
+            "class Caller { public function make(): void {"
+            " new Target(); new target(); new Maker(); new maker(); } }\n"
+        ),
+    }
+    for rel, source in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    ingestor = _capture(root, "proj")
+    edges = {
+        (str(src), rel, str(dst))
+        for _fl, src, rel, _tl, dst in ingestor.rels
+        if rel in {"INSTANTIATES", "CALLS"}
+    }
+    caller = "proj.src.Caller.Caller.make"
+    widget = "proj.src.Widget.Widget"
+    maker = "proj.src.Widget.Maker"
+    assert (caller, "INSTANTIATES", widget) in edges
+    assert (caller, "CALLS", f"{widget}.__construct") in edges
+    assert (caller, "INSTANTIATES", maker) in edges
+    assert (caller, "CALLS", f"{maker}.__construct") in edges
+    assert not any(dst.endswith(".Decoy.Target") for _src, _rel, dst in edges)
+    assert not any(dst.endswith(".Decoy.Maker") for _src, _rel, dst in edges)
+
+
+def test_grouped_use_records_prefixed_class_function_and_const(tmp_path: Path) -> None:
+    # `use App\{Resolver as R}` is not a direct child clause. The alias has
+    # to be the grouped class, or `[R::class, 'm']` resolves to `App.R`.
+    parsers, queries = load_parsers()
     if cs.SupportedLanguage.PHP not in parsers:
         pytest.skip("php tree-sitter grammar not installed")
-    tree = parsers[cs.SupportedLanguage.PHP].parse(source)
-    clauses: list[Node] = []
-    stack = [tree.root_node]
-    while stack:
-        node = stack.pop()
-        if node.type == cs.TS_PHP_NAMESPACE_USE_CLAUSE:
-            clauses.append(node)
-        stack.extend(reversed(node.children))
-    return clauses
-
-
-def test_use_clause_binding_reads_path_and_local_name() -> None:
-    aliased, plain = _use_clauses(b"<?php\nuse A\\B as C;\nuse A\\D;\n")
-    assert _php_use_clause_binding(aliased) == ("A.B", "C")
-    assert _php_use_clause_binding(plain) == ("A.D", "D")
-
-
-def test_use_clause_without_a_qualified_name_binds_nothing() -> None:
-    # `use Foo;` parses to a bare `name`, which the import map has never bound.
-    (clause,) = _use_clauses(b"<?php\nuse Foo;\n")
-    assert _php_use_clause_binding(clause) is None
-
-
-def test_use_clause_with_an_empty_qualified_name_binds_nothing() -> None:
-    qualified_name = MagicMock()
-    qualified_name.type = cs.TS_PHP_QUALIFIED_NAME
-    qualified_name.text = b""
-    clause = MagicMock()
-    clause.named_children = [qualified_name]
-    assert _php_use_clause_binding(clause) is None
+    php = parsers[cs.SupportedLanguage.PHP]
+    processor = ImportProcessor(tmp_path, "proj")
+    source = php.parse(
+        b"<?php\nnamespace App;\n"
+        b"use App\\{Resolver as R, Models\\Crate as C, function foo, const BAR};\n"
+        b"use function Other\\{alpha, beta as b};\n"
+    ).root_node
+    processor.parse_imports(source, "proj.mod", cs.SupportedLanguage.PHP, queries)
+    assert processor.php_function_imports["proj.mod"] == {"foo", "alpha", "b"}
+    assert processor.php_const_imports["proj.mod"] == {"BAR"}
+    mapping = processor.import_mapping["proj.mod"]
+    assert mapping["R"] == "App.Resolver"
+    assert mapping["C"] == "App.Models.Crate"
+    assert mapping["foo"] == "App.foo"
+    assert mapping["BAR"] == "App.BAR"
+    assert mapping["alpha"] == "Other.alpha"
+    assert mapping["b"] == "Other.beta"

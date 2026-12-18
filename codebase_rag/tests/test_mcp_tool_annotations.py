@@ -39,15 +39,25 @@ WRITERS = frozenset(
         cs.MCPToolName.RENAME,
         cs.MCPToolName.CHANGE_SIGNATURE,
         cs.MCPToolName.MOVE,
+        cs.MCPToolName.EXTRACT,
+        cs.MCPToolName.INLINE,
+        cs.MCPToolName.ADD_SYMBOL,
+        cs.MCPToolName.REPLACE_SYMBOL,
+        cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.WRITE_FILE,
+        cs.MCPToolName.DELETE_FILE,
+        cs.MCPToolName.MOVE_FILE,
+        cs.MCPToolName.EDITS_UNDO,
         cs.MCPToolName.STRUCTURAL_REPLACE,
         cs.MCPToolName.ANNOTATE,
+        cs.MCPToolName.DELETE_GLOSS,
+        cs.MCPToolName.CHECK,
     }
 )
 # The graph-driven edit operations, each called with arguments that would
 # rewrite the repository if the server ran it.
-EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | list[str]]]] = [
+EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | int | list[str]]]] = [
     (
         cs.MCPToolName.CHANGE_SIGNATURE,
         {"qualified_name": "proj.lib.helper", "new_params": ["a", "b"]},
@@ -56,6 +66,36 @@ EDIT_CALLS: list[tuple[cs.MCPToolName, dict[str, str | list[str]]]] = [
         cs.MCPToolName.MOVE,
         {"qualified_name": "proj.lib.helper", "target_module": "proj.other"},
     ),
+    (
+        cs.MCPToolName.EXTRACT,
+        {
+            "qualified_name": "proj.lib.helper",
+            "start_line": 2,
+            "end_line": 2,
+            "new_name": "inner",
+        },
+    ),
+    (cs.MCPToolName.INLINE, {"qualified_name": "proj.lib.helper"}),
+    (
+        cs.MCPToolName.ADD_SYMBOL,
+        {"target": "lib.py", "source": "def extra():\n    return 1\n"},
+    ),
+    (
+        cs.MCPToolName.REPLACE_SYMBOL,
+        {
+            "qualified_name": "proj.lib.helper",
+            "source": "def helper(a):\n    return a + 1\n",
+        },
+    ),
+    (cs.MCPToolName.DELETE_SYMBOL, {"qualified_name": "proj.lib.helper"}),
+    (cs.MCPToolName.DELETE_FILE, {"file_path": "lib.py"}),
+    (
+        cs.MCPToolName.MOVE_FILE,
+        {"source_path": "lib.py", "dest_path": "lib_moved.py"},
+    ),
+    (cs.MCPToolName.EDITS_UNDO, {"count": 1}),
+    (cs.MCPToolName.DELETE_GLOSS, {"qualified_name": "gloss:deadbeef"}),
+    (cs.MCPToolName.CHECK, {"base": "HEAD"}),
 ]
 
 
@@ -91,7 +131,9 @@ async def _tools() -> dict[str, Tool]:
     return {tool.name: tool for tool in listed.tools}
 
 
-async def _call(name: str, arguments: dict[str, str | list[str]]) -> CallToolResult:
+async def _call(
+    name: str, arguments: dict[str, str | int | list[str]]
+) -> CallToolResult:
     server, _ingestor = mcp_server.create_server()
     async with Client(server, mode="legacy") as client:
         return await client.call_tool(name, arguments)
@@ -138,10 +180,19 @@ async def test_the_destructive_tools_say_so(repo: Path, no_llm: None) -> None:
     for name in (
         cs.MCPToolName.WIPE_DATABASE,
         cs.MCPToolName.DELETE_PROJECT,
+        cs.MCPToolName.DELETE_GLOSS,
         cs.MCPToolName.WRITE_FILE,
+        cs.MCPToolName.DELETE_FILE,
+        cs.MCPToolName.MOVE_FILE,
+        cs.MCPToolName.EDITS_UNDO,
         cs.MCPToolName.STRUCTURAL_REPLACE,
         cs.MCPToolName.CHANGE_SIGNATURE,
         cs.MCPToolName.MOVE,
+        cs.MCPToolName.EXTRACT,
+        cs.MCPToolName.INLINE,
+        cs.MCPToolName.ADD_SYMBOL,
+        cs.MCPToolName.REPLACE_SYMBOL,
+        cs.MCPToolName.DELETE_SYMBOL,
     ):
         annotations = tools[name].annotations
         assert annotations is not None
@@ -185,7 +236,7 @@ async def test_a_read_only_server_refuses_an_edit_operation(
     no_llm: None,
     read_only: None,
     name: cs.MCPToolName,
-    arguments: dict[str, str | list[str]],
+    arguments: dict[str, str | int | list[str]],
 ) -> None:
     before = _files(repo)
 

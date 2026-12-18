@@ -2,6 +2,8 @@
 
 from enum import StrEnum
 
+from .graph import KEY_RESOLUTION
+
 # Interchange format (one JSON object per line; first line is the header).
 TRACE_FORMAT_VERSION = 1
 TRACE_KIND_HEADER = "header"
@@ -50,6 +52,9 @@ TRACE_DEFAULT_OUTPUT = "cgr-trace.jsonl"
 
 # Python runtime qualname markers.
 TRACE_QUALNAME_LOCALS = "<locals>"
+# Python compiles every identifier NFKC-normalized (PEP 3131): `def 𝐊()` runs
+# with the co_qualname `K`.
+TRACE_IDENTIFIER_NORMAL_FORM = "NFKC"
 TRACE_QUALNAME_MODULE = "<module>"
 TRACE_SYNTHETIC_PREFIX = "<"
 
@@ -58,8 +63,15 @@ TRACE_QUALNAME_ANONYMOUS = "<anonymous>"
 TRACE_JS_FILE_URL_PREFIX = "file://"
 TRACE_JS_LOCAL_FILE_HOST = "localhost"
 TRACE_JS_UNC_PATH = "//{host}{path}"
+TRACE_UNC_PREFIX = "//"
+TRACE_SOURCEMAP_TAIL_BYTES = 64 * 1024
+TRACE_MAX_SOURCEMAP_BYTES = 64 * 1024 * 1024
 
 TRACE_ERR_BAD_CPUPROFILE = "{path} is not a V8 .cpuprofile (missing node tree)."
+TRACE_ERR_FILE_TOO_LARGE = (
+    "{path} exceeds the {limit}-byte trace limit; refusing to load it."
+)
+TRACE_ERR_NOT_REGULAR_FILE = "{path} is not a regular file; refusing to load it."
 
 # dotnet-trace speedscope markers.
 TRACE_ERR_BAD_SPEEDSCOPE = (
@@ -190,6 +202,26 @@ TRACE_CARRIED_PROPS = (
     TRACE_PROP_RECEIVER_TYPES,
     TRACE_PROP_SAMPLED,
 )
+# What trace confirmation sets on every static site of an observed pair:
+# the observation, its staleness and how it was confirmed. The confirm
+# query names each one (issue #2879), so a key missing here never reaches
+# the edge; a test pins both writers' keys to this list.
+TRACE_CONFIRMED_PROPS = (
+    KEY_RESOLUTION,
+    TRACE_PROP_STATIC_MISSED,
+    TRACE_PROP_STALE,
+    *TRACE_CARRIED_PROPS,
+)
+
+
+class TraceAgent(StrEnum):
+    """The tracers that run inside the traced program, by `cgr trace agent`
+    name (issue #2684)."""
+
+    C = "c"
+    LUA = "lua"
+    DART = "dart"
+    JVM = "jvm"
 
 
 class TraceUnresolvedReason(StrEnum):
@@ -200,6 +232,9 @@ class TraceUnresolvedReason(StrEnum):
     UNKNOWN_PATH = "unknown_path"
     NO_MATCH = "no_match"
     AMBIGUOUS = "ambiguous"
+    # A call into a lambda body, anonymous function or closure that resolves to
+    # the node running it (issue #2709).
+    INTRA_NODE = "intra_node"
 
 
 # Said instead of handing back an empty result that reads as "the graph does

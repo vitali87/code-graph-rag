@@ -60,11 +60,27 @@ CPP_FRONTEND_NO_COMPDB = (
     "bear -- make)"
 )
 CPP_FRONTEND_COVERED = "C/C++ libclang frontend covered {count} file(s)"
+CPP_FRONTEND_TU_LOAD_FAILED = (
+    "C/C++ libclang frontend could not parse {file} (compile directory "
+    "{directory}); its macros, includes and aliases are skipped"
+)
 CPP_FRONTEND_HYBRID_PENDING = (
     "C/C++ hybrid frontend queued {count} macro use(s) for span attribution"
 )
 CPP_FRONTEND_MACRO_CALLS = "Resolved {count} hybrid macro CALLS edge(s)"
 CPP_FRONTEND_EXPANSION_CALLS = "Resolved {count} hybrid expansion CALLS edge(s)"
+# The build lock the Go, C# and Java frontends share (parsers/build_lock.py).
+FRONTEND_BUILD_LOCK_UNUSABLE = (
+    "Frontend tool's build lock cannot be created ({error}); using tree-sitter"
+)
+FRONTEND_BUILD_LOCK_TIMED_OUT = (
+    "Frontend tool's build lock {lock} is still held by another process after "
+    "{seconds:g}s; using tree-sitter"
+)
+FRONTEND_BUILD_ARTIFACT_STALE = (
+    "Frontend tool's build finished but left {artifact} missing or older than "
+    "its sources; using tree-sitter"
+)
 CSHARP_FRONTEND_RUNNING = "--- C# Roslyn frontend: {path} ---"
 CSHARP_FRONTEND_UNAVAILABLE = (
     "C# Roslyn frontend enabled but dotnet is unavailable; using tree-sitter"
@@ -123,22 +139,40 @@ GO_FRONTEND_TOOLCHAIN_TOO_OLD = (
 )
 GO_FRONTEND_BUILD_FAILED_EARLIER = (
     "Go frontend tool failed to build with {version} on an earlier sync; using "
-    "tree-sitter. It is retried in {minutes} min, or sooner when Go or the "
-    "helper changes or {marker} is deleted"
+    "tree-sitter. It is retried in {minutes} min, or sooner when Go, a GO* "
+    "environment variable the build reads or the helper changes or {marker} "
+    "is deleted"
 )
 GO_FRONTEND_PARSE_FAILED = (
     "Go frontend produced no parseable JSON; using tree-sitter.\n"
     "stdout: {stdout}\nstderr: {stderr}"
 )
 GO_FRONTEND_RUN_FAILED = "Go frontend tool did not finish ({error}); using tree-sitter"
+GO_FRONTEND_RUN_NOT_UTF8 = (
+    "Go frontend tool printed output that is not UTF-8; using tree-sitter"
+)
 GO_FRONTEND_ANCHOR_DEGRADED = (
     "Go frontend tool failed for module anchor {anchor}; that module falls back "
     "to tree-sitter while the others keep their compiler facts. Recorded in "
     "degraded_modules so the mixture is not silent."
 )
+GO_FRONTEND_DEGRADED_RETRY = (
+    "Go type check did not finish for module(s) {modules}: their IMPLEMENTS, "
+    "OVERRIDES and calls are matched by name this run, and their {count} Go "
+    "file(s) are marked in the cache, so the next update reads them again"
+)
 GO_FRONTEND_NO_FACTS = (
     "Go frontend produced no facts; every join falls back to tree-sitter. "
     "Tool diagnostics:\n{stderr}"
+)
+GO_FRONTEND_QUERY_FAILED = (
+    "Go frontend: `{command}` failed ({error}); pipes in the folders it would "
+    "name are not kept out of the type checker's loads"
+)
+GO_FRONTEND_REPLACE_LISTING_CUT = (
+    "Go frontend stopped listing the replace target {target} after {limit} "
+    "entries; a named pipe past them can still hold the type checker up until "
+    "its timeout"
 )
 # A run rooted at a path that is neither a file nor a directory used to walk
 # nothing and report success (issue #1651): a deleted or mistyped target was
@@ -175,7 +209,11 @@ REGISTRY_REHYDRATED = "Rehydrated {count} definitions from the graph for resolut
 IMPORT_STATE_RESTORED = (
     "Restored the imports of {count} unchanged modules the re-parsed files reach"
 )
-INCREMENTAL_REBUILD_INBOUND = "Rebuilding inbound edges from {count} dependent files"
+C_INCLUDERS_UNREAD = (
+    "Could not read which files include the re-parsed C/C++ headers; a call "
+    "in one may miss a static function of a file that includes it."
+)
+INCREMENTAL_REBUILD_INBOUND = "Restored {count} inbound edges from unchanged files"
 MARKDOWN_BROKEN_LINKS = (
     "{count} relative Markdown link(s) in {documents} document(s) point at files "
     "that do not exist; each document lists them in its Module's broken_links"
@@ -200,6 +238,10 @@ SQL_FUNCTIONS_UNPARSED = (
     "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are "
     "not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT "
     "parameters)"
+)
+LEAN_DECLARATIONS_UNPARSED = (
+    "{path}: {count} Lean declaration(s) could not be parsed and are not in "
+    "the graph (tree-sitter-lean4 reads a subset of Lean's syntax)"
 )
 DEF_PARSE_FAILED = "Failed to parse or ingest {path}: {error}"
 DEF_PARSING_DEPENDENCY = "  Parsing dependency file: {path}"
@@ -314,6 +356,18 @@ QDRANT_BUNDLED_NOT_RUNNING = (
     "embedded store at '{path}'. Run 'cgr daemon up' to store them in the "
     "stack's Qdrant"
 )
+QDRANT_BUNDLED_OTHER_MEMGRAPH = (
+    "The cgr stack's Qdrant at {url} holds the embeddings of the stack's own "
+    "Memgraph, and the Memgraph in use, {memgraph}, is not it, so embeddings "
+    "stay in the embedded store at '{path}'. Set QDRANT_URL={url} to share the "
+    "stack's Qdrant on purpose"
+)
+QDRANT_BUNDLED_OTHER_GRAPH = (
+    "The cgr stack's Qdrant holds the embeddings of the stack's own Memgraph, "
+    "and the graph in use is not in Memgraph (GRAPH_BACKEND={backend}), so "
+    "embeddings stay in the embedded store at '{path}'. Set QDRANT_URL to the "
+    "stack's Qdrant to share it on purpose"
+)
 QDRANT_BUNDLED_UNVERIFIED = (
     "Could not confirm through Docker Compose that the cgr stack's Qdrant is "
     "running ({detail}), so embeddings stay in the embedded store at '{path}'"
@@ -382,6 +436,15 @@ LOCALS_QUERY_FAILED = "Failed to create locals query for {lang}: {error}"
 GRAMMAR_LOADED = "Successfully loaded {lang} grammar."
 GRAMMAR_LOAD_FAILED = "Failed to load {lang} grammar: {error}"
 PARSERS_LAZY_READY = "Parser registry ready; grammars load on first use."
+# Once per sync, after every file was seen: files of a supported language
+# indexed as bare File nodes for want of its grammar (issue #2905).
+GRAMMARS_MISSING_FILES = (
+    "{count} file(s) ({languages}) were indexed as plain File nodes, with no "
+    "modules, functions, classes or imports: their tree-sitter grammars are "
+    "not installed. Install them, e.g. "
+    'pip install "code-graph-rag[treesitter-full]", then sync again.'
+)
+GRAMMARS_MISSING_LANGUAGE_COUNT = "{language}: {count}"
 LANG_LIST_AST_GREP_UNREADABLE = (
     "Cannot read the ast-grep tier's language configs, so its languages are "
     "left out of the list: {error}"
@@ -396,6 +459,10 @@ CGRIGNORE_LOADED = (
     "Loaded {exclude_count} exclude and {unignore_count} unignore patterns from {path}"
 )
 CGRIGNORE_READ_FAILED = "Failed to read {path}: {error}"
+CGRIGNORE_LINE_SKIPPED = (
+    "Skipping line {line_number} of {path}, which is not a valid ignore "
+    "pattern: {error}"
+)
 
 CGR_INSTRUCTIONS_LOADED = "Loaded project instructions from {path} ({chars} chars)"
 CGR_INSTRUCTIONS_READ_FAILED = "Failed to read project instructions {path}: {error}"
@@ -407,6 +474,10 @@ CGR_INSTRUCTIONS_UNAPPROVED = (
 CGR_INSTRUCTIONS_STORE_UNREADABLE = (
     "Ignoring unreadable instruction approvals {path}: {error}"
 )
+CGR_FILE_SKIPPED_SYMLINK = "Skipping symlink {path}: symlinks are not allowed here"
+CGR_FILE_SKIPPED_NON_REGULAR = "Skipping non-regular file {path}"
+CGR_FILE_SKIPPED_OUTSIDE_REPO = "Skipping {path}: resolves outside repository root"
+CGR_FILE_SKIPPED_TOO_LARGE = "Skipping {path}: exceeds the {limit}-byte safety limit"
 
 # File watcher logs
 WATCHER_ACTIVE = "File watcher is now active."
@@ -463,6 +534,8 @@ PY_ENCODING_BOM_CONFLICT = (
     "{path}: a UTF-8 byte-order mark overrides the declared encoding "
     "{codec!r}; reading it as UTF-8"
 )
+CODE_RETRIEVER_DECODE_WARNING = "[CodeRetriever] Could not decode {path}: {error}"
+AST_GREP_SKIPPED_UNDECODABLE = "ast-grep skipped undecodable file {path}: {error}"
 REINGEST_UNREADABLE = (
     "Re-ingest could not read {path} after classifying it from disk "
     "({error}); it is not reported as re-parsed"
@@ -513,6 +586,10 @@ WATCHING = "Watching for changes in: {path} (project {project})"
 
 # Build logs
 BUILD_BINARY = "Building binary: {name}"
+# Not the grammar-bindings BUILD_SUCCESS / BUILD_FAILED above: those name a
+# language and take `lang`, which this build never passed (issue #2880).
+BUILD_BINARY_SUCCESS = "Successfully built binary {name}"
+BUILD_BINARY_FAILED = "Failed to build binary {name}: stdout={stdout}, stderr={stderr}"
 BUILD_PROGRESS = "This may take a few minutes..."
 BUILD_READY = "Binary is ready for distribution!"
 BINARY_INFO = "Binary: {path}"
@@ -564,6 +641,13 @@ MG_SET_WITHOUT_BACKEND = (
 MG_CONNECTING = "Connecting to Memgraph at {host}:{port}..."
 MG_CONNECT_FAILED = "Could not connect to Memgraph at {host}:{port}: {error}"
 MG_CONNECTED = "Successfully connected to Memgraph."
+MG_UNSUPPORTED_VERSION = (
+    "Memgraph {version} at {host}:{port} is not supported: cgr needs "
+    "{major}.x or later, and a query this server cannot parse fails with a "
+    "bare parser error (such as \"mismatched input '|'\" for a generated "
+    "query's label alternation). Run `cgr daemon up` to start the supported "
+    "server."
+)
 MG_EXCEPTION = "An exception occurred: {error}. Attempting best-effort flush..."
 MG_DELIBERATE_EXIT = (
     "Command ended with {kind} inside the graph connection; closing it normally"
@@ -1016,6 +1100,7 @@ JAVA_FOUND_INSTANCE = "Found instance method: {result}"
 JAVA_INSTANCE_NOT_FOUND = "Instance method not found: {type}.{method}"
 JAVA_ENHANCED_FOR_VAR = "Enhanced for loop variable: {name} -> {type}"
 JAVA_ENHANCED_FOR_VAR_ALT = "Enhanced for loop variable (alt): {name} -> {type}"
+JAVA_CATCH_PARAMETER = "Catch parameter: {name} -> {type}"
 
 # JS type inference logs
 JS_VAR_DECLARATOR_FOUND = "Found variable declarator: {var_name} in {module_qn}"
@@ -1282,6 +1367,11 @@ MCP_HTTP_EXPOSURE_REFUSED = (
 MCP_HTTP_SERVER_READY = (
     "[GraphCode MCP] HTTP server ready. MCP endpoint: http://{host}:{port}/mcp"
 )
+MCP_HTTP_UNAUTHENTICATED_LOOPBACK = (
+    "[GraphCode MCP] Running without MCP_HTTP_AUTH_TOKEN on {host}:{port}; "
+    "relying on loopback binding and Host/Origin DNS-rebinding checks. "
+    "Set MCP_HTTP_AUTH_TOKEN to require bearer authentication."
+)
 
 # Incremental update logs
 HASH_CACHE_LOADED = "Loaded hash cache with {count} entries from {path}"
@@ -1296,17 +1386,21 @@ HASH_CACHE_SAVE_FAILED = (
     "Failed to save hash cache to {path}: {error} "
     "(errno={errno} strerror={strerror} failing_path={failing_path})"
 )
-# A scoped re-ingest backdates the hash cache to the instant it observed
-# (`_reingest_update_hashes`); these name that step, distinct from the
-# atomic publish's own temporary-file cleanup below.
-REINGEST_CACHE_STAMP_FAILED = (
-    "Could not backdate {path} to the observed instant ({error}); removing it so "
-    "the next run rebuilds rather than trusting a stamp that can hide edits"
+# A scoped re-ingest publishes the hash cache stamped with the instant it
+# observed (`_reingest_update_hashes`). When that fails it keeps the previous
+# cache, unless the cache alone owed a skipped EXPOSES cleanup; these name
+# that removal, distinct from the atomic publish's own temporary-file cleanup
+# below. The publish logs its own cause first.
+REINGEST_CACHE_PUBLISH_FAILED = (
+    "Could not publish {path} stamped with the observed instant; removing it so "
+    "the next run rebuilds rather than trusting a cache that does not record the "
+    "EXPOSES cleanup this re-ingest owes"
 )
-REINGEST_CACHE_STAMP_CLEANUP_FAILED = (
-    "Could not remove {path} after its backdate failed ({error}); it keeps a write "
-    "time later than any edit made during this run, so the next run may skip that "
-    "file. Delete it by hand, or re-run once the path is writable"
+REINGEST_CACHE_PUBLISH_CLEANUP_FAILED = (
+    "Could not remove {path} after its publish failed ({error}); it still marks "
+    "every file confirmed, so the next run may treat the project as in sync and "
+    "skip the EXPOSES cleanup this re-ingest owes. Delete it by hand, or re-run "
+    "once the path is writable"
 )
 CACHE_STAMP_CLEANUP_FAILED = (
     "Could not remove the temporary cache file {path} ({error}); it is inert, since "
@@ -1335,6 +1429,7 @@ INTERFACE_FLOW_SOURCES_UNREAD = (
     "in; every dependent caller is re-parsed."
 )
 INCREMENTAL_DELETED = "Removed state for {count} deleted files"
+PRIOR_FLOWS_UNREAD = "Could not read the prior resource flows of {path}: {error}"
 DEPENDENCIES_RESYNC = (
     "A dependency manifest changed; rebuilding the external dependencies of "
     "'{project}' from every manifest"
@@ -1474,6 +1569,19 @@ PRUNE_SKIPPED_REGISTRY_UNREAD = (
     "run prunes them."
 )
 PRUNE_PENDING_NOT_UPDATED = "Orphan-prune pending marker not updated"
+EXPOSES_CLEANUP_MARKER_NOT_UPDATED = "EXPOSES cleanup marker not updated"
+EXPOSES_CLEANUP_NOT_RECORDED = (
+    "Could not record a skipped EXPOSES cleanup in {path} ({error}). This run "
+    "keeps no directory-mtime map instead, so the next run cannot treat the "
+    "project as in sync and retries the cleanup."
+)
+EXPOSES_CLEANUP_SNAPSHOT_KEPT = (
+    "Could not remove {path} ({error}). The hash cache marks every file "
+    "unconfirmed instead, so the next run re-parses the project and retries "
+    "the cleanup. If the cache cannot be written either, that run may treat "
+    "the project as in sync: delete the file by hand, or re-run once the path "
+    "is writable."
+)
 PRUNE_QUERY_FAILED = "Could not read {label} paths from the graph; skipping its prune."
 PRUNE_FOUND = "Found {count} orphan {label} nodes to remove"
 PRUNE_DELETING = "Pruning orphan {label}: {path}"
@@ -1516,6 +1624,27 @@ SYMLINKS_SKIPPED = (
     "the repository is never read and one inside it is indexed only under its "
     "own path (each is logged at DEBUG)"
 )
+# Nor is a pipe, socket or device, which reading could block on for good
+# (issue #3721), or a name that is not valid UTF-8, which the graph cannot
+# store (issue #3722). Each list is one warning per run.
+SPECIAL_FILES_SKIPPED = (
+    "Skipped {count} special file(s) (named pipes, sockets or devices), which "
+    "are never opened: {paths}"
+)
+UNDECODABLE_NAMES_SKIPPED = (
+    "Skipped {count} path(s) whose names are not valid UTF-8, which the graph "
+    "cannot store: {paths}"
+)
+# The Rust engine's frame (engine_frame.py): only module names stay compared
+# beside Python until phase 3; the other frame parts run in Rust directly
+# (#3766).
+ENGINE_FRAME_UNAVAILABLE = (
+    "The Rust engine's frame is unavailable; rebuild or reinstall cgr-graph-rs"
+)
+ENGINE_FRAME_MODULES_DIFFER = (
+    "The Rust engine's module names for {repo} differ from Python's, first at "
+    "{first}; this run uses Python's"
+)
 
 # Exclude prompt logs
 EXCLUDE_INVALID_INDEX = "Invalid index: {index} (out of range)"
@@ -1542,6 +1671,49 @@ CAPTURE_DEPENDENCY_GAP = (
     "obeying as requested (edges may be incomplete)"
 )
 CAPTURE_RESOLVED = "Capture enabled: {rels}"
+
+# Index engine selection logs. Rust asked for by name is warned about, once per
+# process; asked through a default it is only noted, since a `.env` that works
+# on one build must not warn on another.
+GO_ENGINE_HANDED_BACK = (
+    "The Rust engine's Go index replaced Python's: {modules} modules, "
+    "{definitions} definitions"
+)
+GO_ENGINE_CALLED = (
+    "The Rust engine's Go call pass replaced Python's: {files} files, "
+    "{relationships} relationships"
+)
+GO_ENGINE_LINKED = (
+    "The Rust engine's Go interface link replaced Python's: {relationships} "
+    "relationships, {interfaces} interfaces"
+)
+GO_ENGINE_DEFINITIONS_WRITTEN = (
+    "The Rust engine's Go definition rows replaced Python's: {files} files, "
+    "{nodes} definitions, {relationships} relationships"
+)
+GO_ENGINE_LEFT_UNREAD = (
+    "The Rust engine could not read {count} Go file(s) of the packages this "
+    "update re-parses as the update read them (changed or unreadable in "
+    "between): they keep what the graph held, and the next update reads them "
+    "again"
+)
+GO_ENGINE_READ_APART = (
+    "The Rust engine read {count} Go file(s) other than this update read them "
+    "(changed or unreadable in between): their definition rows are the "
+    "engine's read, and the next update reads them again"
+)
+GO_ENGINE_ROWS_SOURCE_CHANGED = (
+    "The Rust engine could not read {count} Go file(s) as pass 2 parsed them "
+    "(changed or unreadable in between): every Go file keeps pass 2's "
+    "definition rows, and the next update reads them again"
+)
+INDEX_ENGINE_NOT_ON_RUST = (
+    "CGR_INDEX_ENGINE asks for {language} on Rust, which this build cannot "
+    "index it on; {language} indexes on Python"
+)
+INDEX_ENGINE_DEFAULT_NOT_ON_RUST = (
+    "Index engine: this build cannot index {languages} on Rust, so they index on Python"
+)
 
 WEB_SEARCH_QUERY = "Web search ({provider}): query {digest}"
 WEB_SEARCH_HTTP_ERROR = "Web search returned HTTP {status} for query {digest}"
@@ -1574,6 +1746,7 @@ PY_FRONTEND_FACTS = (
 PY_FRONTEND_BUDGET_DEGRADED = (
     "Jedi budget exceeded in {count} file(s); those fall back to heuristics"
 )
+PY_FRONTEND_FAILED = "Jedi Python frontend failed ({error}); using heuristics"
 GENERATED_SOURCES_REGISTERED = (
     "Indexing {count} annotation-processor generated source root(s)"
 )
