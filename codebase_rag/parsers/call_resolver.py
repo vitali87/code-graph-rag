@@ -3164,7 +3164,9 @@ class CallResolver:
         owner = self._enclosing_class(call.caller_qn)
         while owner is not None:
             if definers := self._cpp_member_definers(owner, call.call_name):
-                method = self._cpp_unique_member_method(owner, definers, call.call_name)
+                method = self._cpp_unique_member_method(
+                    definers, call.call_name, owner=owner
+                )
                 return method is not None or len(definers) > 1, method
             owner = None if through_this else self._enclosing_class(owner)
         return False, None
@@ -3192,7 +3194,7 @@ class CallResolver:
         ]
 
     def _cpp_unique_member_method(
-        self, owner: str, definers: list[str], call_name: str
+        self, definers: list[str], call_name: str, *, owner: str | None = None
     ) -> tuple[str, str] | None:
         """The method lookup of `call_name` finds among `definers`, or None
         when the name it finds is no single method (a data member, or an
@@ -3209,7 +3211,7 @@ class CallResolver:
                 other != class_qn and class_qn in self._mro(other) for other in definers
             )
         ]
-        if len(found) > 1:
+        if len(found) > 1 and owner is not None:
             # Only an otherwise ambiguous lookup needs the class body.
             # An out-of-line definition can live in a different file.
             module = module_qn_for_entity(
