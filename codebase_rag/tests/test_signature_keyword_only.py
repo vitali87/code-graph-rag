@@ -836,3 +836,135 @@ def test_python_annotation_only_subscript_walrus_stays_ambiguous(
     assert not report.applied, report
     assert report.unmapped, report
     assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_function_local_reexport_beats_module_def(temp_repo: Path) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/facade.py": "from .left import helper\n",
+            "pkg/app.py": (
+                "def helper(y: int) -> int:\n"
+                "    return y + 10\n\n"
+                "def run_local() -> int:\n"
+                "    from pkg.facade import helper\n"
+                "    return helper(1)\n\n"
+                "def run_module() -> int:\n"
+                "    return helper(2)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.app.helper",
+        ["y", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "return helper(1)" in app_src
+    assert "return helper(2, pad=0)" in app_src
+
+    left_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert left_report.applied, left_report
+    assert left_report.verdict is not None, left_report
+    assert left_report.verdict.ok, left_report
+    app_after = _read(root, "pkg/app.py")
+    assert "return helper(1, pad=0)" in app_after
+    assert "return helper(2, pad=0)" in app_after
+
+
+def test_python_circular_init_rebound_exporter_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/right.py": "def helper(x: int) -> int:\n    return x + 1\n",
+            "pkg/a.py": (
+                "def helper(x: int) -> int:\n"
+                "    return x\n\n"
+                "import pkg.b\n"
+                "from .right import helper\n"
+            ),
+            "pkg/b.py": "from .a import helper\n",
+            "pkg/app.py": (
+                "from pkg.b import helper\n\ndef run() -> int:\n    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    right_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.right.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert right_report.applied, right_report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+    assert "helper(1, pad=0)" not in _read(root, "pkg/app.py")
+
+    a_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.a.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not a_report.applied, a_report
+    assert a_report.unmapped, a_report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_signature_receipt_preserves_all_unmapped_locations_on_applied_edit() -> None:
+    from codebase_rag.mcp.signature_receipt import signature_receipt
+
+    unmapped = [
+        {"path": "pkg/app.py", "line": 10, "col": 4, "reason": "star_args"},
+        {"path": "pkg/app.py", "line": 10, "col": 18, "reason": "star_args"},
+        {"path": "pkg/app.py", "line": 20, "col": 8, "reason": "kwargs"},
+        {"path": "pkg/other.py", "line": 30, "col": 12, "reason": "heuristic"},
+        {"path": "pkg/third.py", "line": 40, "col": 6, "reason": "heuristic"},
+    ]
+    payload: dict[str, object] = {
+        "qualified_name": "proj.pkg.helper",
+        "applied": True,
+        "transaction_id": "tx-applied-1",
+        "graph_incomplete": False,
+        "files": [f"pkg/f_{i}.py" for i in range(40)],
+        "sites": [{"path": f"pkg/f_{i}.py"} for i in range(40)],
+        "unmapped": unmapped,
+        "diff": "+x\n" * 5000,
+        "verdict": {"ok": True, "failures": [], "affected_tests": []},
+    }
+    compact = signature_receipt(payload, dry_run=False, include_details=None)
+    assert compact["compact"] is True
+    assert compact["unmapped_count"] == 5
+    sites = compact["unmapped"]
+    assert isinstance(sites, list)
+    assert len(sites) == 5
+    assert sites[0]["col"] == 4
+    assert sites[1]["col"] == 18
+    assert sites[4]["path"] == "pkg/third.py"

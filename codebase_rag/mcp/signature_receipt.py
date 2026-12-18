@@ -57,6 +57,17 @@ def _compact_verdict(verdict: object) -> dict[str, object] | None:
     }
 
 
+def _compact_unmapped_site(site: dict[str, object]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key in ("path", "reason"):
+        if key in site:
+            out[key] = str(site[key])[:_SITE_FIELD_LIMIT]
+    for key in ("line", "col"):
+        if key in site:
+            out[key] = site[key]
+    return out
+
+
 def signature_receipt(
     payload: dict[str, object], *, dry_run: bool, include_details: bool | None
 ) -> dict[str, object]:
@@ -81,6 +92,8 @@ def signature_receipt(
         if k in payload:
             out[k] = _bounded_text(str(payload[k]), keep_tail=keep_tail)
     unmapped = _seq(payload.get("unmapped"))
+    preserve_unmapped = include_details is None and payload.get("applied") is True
+    unmapped_entries = unmapped if preserve_unmapped else unmapped[:_SAMPLE_COUNT]
     out.update(
         compact=True,
         file_count=len(_seq(payload.get("files"))),
@@ -88,12 +101,8 @@ def signature_receipt(
         unmapped_count=len(unmapped),
     )
     out["unmapped"] = [
-        {
-            k: str(site[k])[:_SITE_FIELD_LIMIT]
-            for k in ("path", "line", "reason")
-            if k in site
-        }
-        for site in unmapped[:_SAMPLE_COUNT]
+        _compact_unmapped_site(site)
+        for site in unmapped_entries
         if isinstance(site, dict)
     ]
     out["verdict"] = _compact_verdict(payload.get("verdict"))

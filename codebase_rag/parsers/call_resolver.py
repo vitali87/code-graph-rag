@@ -436,6 +436,7 @@ class CallResolver:
         "_py_module_ast_cache",
         "_py_reexport_cache",
         "_py_may_bind_cache",
+        "_py_module_cycle_cache",
     )
 
     def __init__(
@@ -462,6 +463,7 @@ class CallResolver:
         self._py_module_ast_cache: dict[str, ast.Module | None] = {}
         self._py_reexport_cache: dict[str, str | None] = {}
         self._py_may_bind_cache: dict[tuple[str, str], bool] = {}
+        self._py_module_cycle_cache: dict[str, bool] = {}
         # caller qn -> untyped parameters typed only by their name (#2608);
         # filled alongside python_shadowed_imports.
         self.python_name_typed_params: dict[str, frozenset[str]] = {}
@@ -872,6 +874,7 @@ class CallResolver:
         self._py_module_ast_cache.clear()
         self._py_reexport_cache.clear()
         self._py_may_bind_cache.clear()
+        self._py_module_cycle_cache.clear()
         # The C# chained-receiver memo (issue #1800) is a resolution cache
         # like the rest and expires with them: it is keyed by byte span, and a
         # re-parsed file's spans name different code. Reached through the
@@ -3428,6 +3431,11 @@ class CallResolver:
             )
         ) or (call.language == cs.SupportedLanguage.JULIA and nested_caller):
             use_cache = False
+        if (
+            call.language == cs.SupportedLanguage.PYTHON
+            and self._python_has_scoped_import(module_qn, call.call_name)
+        ):
+            use_cache = False
         if not use_cache:
             return None
         # `new X()` and a bare `X()` in one module are different
@@ -3440,6 +3448,20 @@ class CallResolver:
             call.language,
             call.constructing,
             call.receiver,
+        )
+
+    def _python_has_scoped_import(self, module_qn: str, call_name: str) -> bool:
+        sites_map = getattr(self.import_processor, "_import_sites", None)
+        module_sites = (
+            sites_map.get(module_qn) if isinstance(sites_map, Mapping) else None
+        )
+        if isinstance(module_sites, Mapping):
+            site = module_sites.get(call_name)
+            if isinstance(site, Mapping) and site.get(cs.KEY_IMPORT_SCOPE):
+                return True
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        return isinstance(rebinds_map, Mapping) and call_name in rebinds_map.get(
+            module_qn, ()
         )
 
     def _resolve_structural_call(
@@ -4882,7 +4904,7 @@ class CallResolver:
             ):
                 return result
         elif result := self._try_resolve_direct_import(
-            call_name, import_map, language, module_qn
+            call_name, import_map, language, module_qn, caller_qn
         ):
             return result
 
@@ -5216,6 +5238,7 @@ class CallResolver:
         import_map: dict[str, str],
         language: cs.SupportedLanguage | None = None,
         module_qn: str | None = None,
+        caller_qn: str | None = None,
     ) -> tuple[str, str] | None:
         if call_name in import_map:
             imported_qn = import_map[call_name]
@@ -5267,7 +5290,7 @@ class CallResolver:
             logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=imported_qn)
             return self.function_registry[imported_qn], imported_qn
         for target in self._module_import_targets(
-            imported_qn, call_name, language, module_qn
+            imported_qn, call_name, language, module_qn, caller_qn
         ):
             if target in self.function_registry:
                 logger.debug(ls.CALL_DIRECT_IMPORT, call_name=call_name, qn=target)
@@ -5280,6 +5303,7 @@ class CallResolver:
         call_name: str,
         language: cs.SupportedLanguage | None,
         module_qn: str | None = None,
+        caller_qn: str | None = None,
     ) -> Iterator[str]:
         """The definitions an import that names no definition stands for.
 
@@ -5287,7 +5311,9 @@ class CallResolver:
         one that is registered.
         """
         if language == cs.SupportedLanguage.PYTHON and (
-            target := self._python_reexport_target(imported_qn, call_name, module_qn)
+            target := self._python_reexport_target(
+                imported_qn, call_name, module_qn, caller_qn
+            )
         ):
             yield target
         if language == cs.SupportedLanguage.JULIA:
@@ -5431,24 +5457,87 @@ class CallResolver:
                 return True
         return False
 
-    def _python_caller_overrides_reexport(self, module_qn: str, call_name: str) -> bool:
+    def _python_module_import_targets(self, module_qn: str) -> list[str]:
+        targets: list[str] = []
+        if module_imports := self._python_module_imports(module_qn):
+            targets.extend(module_imports.values())
+        rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
+        if isinstance(rebinds_map, Mapping):
+            for vals in rebinds_map.get(module_qn, {}).values():
+                targets.extend(vals)
+        return targets
+
+    def _python_module_direct_deps(self, module_qn: str) -> set[str]:
+        module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
+        if not isinstance(module_paths, Mapping) or not module_paths:
+            return set()
+        deps: set[str] = set()
+        for target in self._python_module_import_targets(module_qn):
+            prefix = target
+            while prefix:
+                if prefix in module_paths:
+                    deps.add(prefix)
+                prefix, sep, _ = prefix.rpartition(cs.SEPARATOR_DOT)
+                if not sep:
+                    break
+        return deps
+
+    def _python_module_in_import_cycle(self, module_qn: str) -> bool:
+        """Whether `module_qn` can reach itself via repository module imports,
+        making multi-binding module globals depend on import order."""
+        cache = getattr(self, "_py_module_cycle_cache", None)
+        if isinstance(cache, dict) and module_qn in cache:
+            return cache[module_qn]
+        seen: set[str] = set()
+        queue = deque(self._python_module_direct_deps(module_qn))
+        in_cycle = False
+        while queue:
+            current = queue.popleft()
+            if current == module_qn:
+                in_cycle = True
+                break
+            if current in seen:
+                continue
+            seen.add(current)
+            queue.extend(self._python_module_direct_deps(current))
+        if isinstance(cache, dict):
+            cache[module_qn] = in_cycle
+        return in_cycle
+
+    def _python_caller_overrides_reexport(
+        self, module_qn: str, call_name: str, caller_qn: str | None = None
+    ) -> bool:
         if self._python_module_path(module_qn) is not None:
             parsed = self._python_module_ast(module_qn)
             if parsed is None:
                 return True
-            state, _ = _python_final_module_binding(parsed, call_name)
+            if caller_qn:
+                local_state = _py_caller_scope_state(
+                    parsed, module_qn, caller_qn, call_name
+                )
+                if local_state == "import":
+                    return False
+                if local_state != "none":
+                    return True
+            state, _, _ = _python_final_module_binding(parsed, call_name)
             if state not in ("import", "none"):
                 return True
         return self._python_caller_shadowed_by_wildcard(module_qn, call_name)
 
     def _python_reexport_target(
-        self, imported_qn: str, call_name: str, module_qn: str | None
+        self,
+        imported_qn: str,
+        call_name: str,
+        module_qn: str | None,
+        caller_qn: str | None = None,
     ) -> str | None:
         # A named import can address a package's re-export rather than a
         # definition. Follow Python's latest-binding order (including star
         # re-exports) and keep conditional rebinds ambiguous unless every
         # branch reaches the same registered definition.
-        if module_qn and self._python_caller_overrides_reexport(module_qn, call_name):
+        if module_qn and self._python_caller_overrides_reexport(
+            module_qn, call_name, caller_qn
+        ):
             return None
         rebinds_map = getattr(self.import_processor, "python_import_rebinds", None)
         caller_rebinds = (
@@ -5467,14 +5556,19 @@ class CallResolver:
 
     def _python_reexport_hop_allows_import(self, module_qn: str, name: str) -> bool:
         """Whether an unregistered re-export hop leaves `name` bound by a
-        top-level import rather than a later assignment, deletion, or branch."""
+        top-level import rather than a later assignment, deletion, branch, or
+        circular rebinding."""
         if self._python_module_path(module_qn) is None:
             return True
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
             return False
-        state, _ = _python_final_module_binding(parsed, name)
-        return state == "import"
+        state, _, binding_count = _python_final_module_binding(parsed, name)
+        if state != "import":
+            return False
+        return not (
+            binding_count > 1 and self._python_module_in_import_cycle(module_qn)
+        )
 
     def _resolve_registered_python_binding(
         self,
@@ -5499,7 +5593,9 @@ class CallResolver:
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
             return None, True, False
-        state, def_line = _python_final_module_binding(parsed, name)
+        state, def_line, binding_count = _python_final_module_binding(parsed, name)
+        if binding_count > 1 and self._python_module_in_import_cycle(module_qn):
+            return None, True, False
         if state == "def":
             return imported_qn, True, False
         if state == "def_then_star" and module_imports:
@@ -10254,34 +10350,133 @@ def _py_import_effect(stmt: ast.Import | ast.ImportFrom, name: str) -> str | Non
 
 
 def _py_apply_import_binding(
-    stmt: ast.Import | ast.ImportFrom, name: str, state: str, def_line: int
-) -> tuple[str, int]:
+    stmt: ast.Import | ast.ImportFrom,
+    name: str,
+    state: str,
+    def_line: int,
+    count: int,
+) -> tuple[str, int, int]:
     effect = _py_import_effect(stmt, name)
     if effect == "import":
-        return "import", 0
+        return "import", 0, count + 1
     if effect == "star":
         if state in ("def", "def_then_star"):
-            return "def_then_star", def_line
+            return "def_then_star", def_line, count + 1
         if state != "uncertain":
-            return "import", 0
-    return state, def_line
+            return "import", 0, count + 1
+        return state, def_line, count + 1
+    return state, def_line, count
 
 
-def _python_final_module_binding(parsed: ast.Module, name: str) -> tuple[str, int]:
-    """Return `(state, def_line)` for `name`'s final module-level binding."""
+def _python_body_binding(body: Iterable[ast.stmt], name: str) -> tuple[str, int, int]:
+    """Return `(state, def_line, binding_count)` for `name` across a scope body."""
     state = "none"
     def_line = 0
-    for stmt in parsed.body:
+    count = 0
+    for stmt in body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             if stmt.name == name:
-                state, def_line = "def", stmt.end_lineno or stmt.lineno
+                state, def_line, count = (
+                    "def",
+                    stmt.end_lineno or stmt.lineno,
+                    count + 1,
+                )
             elif _py_def_header_touches_module_name(stmt, name):
-                state, def_line = "uncertain", 0
+                state, def_line, count = "uncertain", 0, count + 1
         elif isinstance(stmt, ast.Import | ast.ImportFrom):
-            state, def_line = _py_apply_import_binding(stmt, name, state, def_line)
+            state, def_line, count = _py_apply_import_binding(
+                stmt, name, state, def_line, count
+            )
         elif _py_stmt_touches_module_name(stmt, name):
-            state, def_line = "uncertain", 0
-    return state, def_line
+            state, def_line, count = "uncertain", 0, count + 1
+    return state, def_line, count
+
+
+def _python_final_module_binding(parsed: ast.Module, name: str) -> tuple[str, int, int]:
+    """Return `(state, def_line, binding_count)` for `name`'s final module binding."""
+    return _python_body_binding(parsed.body, name)
+
+
+def _py_find_named_def(
+    body: Iterable[ast.stmt], name: str
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
+    for stmt in body:
+        if (
+            isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            and stmt.name == name
+        ):
+            if found is not None:
+                return None
+            found = stmt
+    return found
+
+
+def _py_enclosing_defs(
+    parsed: ast.Module, module_qn: str, caller_qn: str
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
+    if not caller_qn.startswith(prefix):
+        return []
+    body: list[ast.stmt] = parsed.body
+    enclosing: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for part in caller_qn[len(prefix) :].split(cs.SEPARATOR_DOT):
+        node = _py_find_named_def(body, part)
+        if node is None:
+            return []
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            enclosing.append(node)
+        body = node.body
+    return enclosing
+
+
+def _py_func_declares_outer(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str
+) -> str | None:
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Global) and name in node.names:
+            return "global"
+        if isinstance(node, ast.Nonlocal) and name in node.names:
+            return "nonlocal"
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return None
+
+
+def _py_func_has_param(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+    args = fn.args
+    params = [
+        *args.posonlyargs,
+        *args.args,
+        *args.kwonlyargs,
+        *(arg for arg in (args.vararg, args.kwarg) if arg is not None),
+    ]
+    return any(param.arg == name for param in params)
+
+
+def _py_caller_scope_state(
+    parsed: ast.Module, module_qn: str, caller_qn: str, name: str
+) -> str:
+    """Return the innermost enclosing function's binding state for `name`:
+    `import` (local import shadows module scope), `none` (reads module scope),
+    or another state when locally bound."""
+    for fn in reversed(_py_enclosing_defs(parsed, module_qn, caller_qn)):
+        outer = _py_func_declares_outer(fn, name)
+        if outer == "global":
+            return "none"
+        if outer == "nonlocal":
+            continue
+        state, _, _ = _python_body_binding(fn.body, name)
+        if state != "none":
+            return state
+        if _py_func_has_param(fn, name):
+            return "uncertain"
+    return "none"
 
 
 def _py_ast_directly_binds_name(parsed: ast.Module, name: str) -> bool:
