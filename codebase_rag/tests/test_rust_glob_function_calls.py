@@ -258,3 +258,54 @@ def rust_kinds(tmp_path_factory: pytest.TempPathFactory) -> _Calls:
         "rust",
         (cs.RelationshipType.CALLS, cs.RelationshipType.INSTANTIATES),
     )
+
+
+_NAMED_IMPORTS = {
+    "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+    "src/lib.rs": """pub mod aaa;
+pub mod text;
+pub mod util;
+pub mod glob;
+pub mod user;
+pub use text::pad;
+pub use util::trim as clean;
+pub use text::pad as left_pad;
+""",
+    "src/text.rs": """pub fn pad(s: &str) -> &str { s }
+pub fn trim(s: &str) -> &str { s }
+""",
+    "src/aaa.rs": """pub fn pad(n: u32) -> u32 { n }
+pub fn trim(n: u32) -> u32 { n }
+pub fn clean(n: u32) -> u32 { n }
+pub fn left_pad(n: u32) -> u32 { n }
+""",
+    "src/util.rs": "pub use crate::text::trim;\n",
+    "src/glob.rs": "pub use crate::text::*;\n",
+    "src/user.rs": """use crate::pad;
+use crate::util::trim;
+use crate::{clean, left_pad};
+use crate::glob::trim as strip;
+pub fn run() { pad("x"); trim("y"); }
+pub fn renamed() { left_pad("x"); }
+pub fn chain() { clean("x"); }
+pub fn wildcard() { strip("y"); }
+""",
+}
+
+
+@pytest.mark.parametrize(
+    ("caller", "names"),
+    [
+        ("run", {"pad", "trim"}),
+        ("renamed", {"pad"}),
+        ("chain", {"trim"}),
+        ("wildcard", {"trim"}),
+    ],
+)
+def test_named_import_follows_the_published_function(
+    tmp_path: Path, caller: str, names: set[str]
+) -> None:
+    calls = _calls(tmp_path / "rsnamed", _NAMED_IMPORTS, "rust")
+    assert _callees(calls, f"src.user.{caller}") == {
+        f"src.text.{name}": cs.EdgeResolution.EXACT for name in names
+    }
