@@ -833,6 +833,11 @@ def _is_root(
         # call is needed for it to be used, and deleting it from the stub
         # would not delete the code (issue #2445).
         lambda: path.endswith(cs.EXT_PYI),
+        # Lua registers T.__add, T:__add and literal __add fields as functions.
+        lambda: (
+            path.endswith(cs.EXT_LUA)
+            and leaf.rpartition(cs.LUA_METHOD_SEPARATOR)[2] in cs.LUA_METAMETHODS
+        ),
         lambda: is_method and _is_dunder(leaf) and path.endswith(cs.EXT_PY),
         # Python Enum protocol hooks (_generate_next_value_, _missing_) are
         # invoked by the enum machinery by NAME, like dunders: roots, not
