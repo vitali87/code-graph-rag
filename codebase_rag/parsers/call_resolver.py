@@ -5336,7 +5336,14 @@ class CallResolver:
             ):
                 return result
 
-        if len(parts) >= 3 and parts[0] == cs.KEYWORD_SELF:
+        if len(parts) >= 3 and (
+            parts[0] == cs.KEYWORD_SELF
+            or (
+                language == cs.SupportedLanguage.PYTHON
+                and local_var_types
+                and cs.SEPARATOR_DOT.join(parts[:-1]) in local_var_types
+            )
+        ):
             return self._resolve_self_attribute_call(
                 parts, call_name, import_map, module_qn, local_var_types
             )
