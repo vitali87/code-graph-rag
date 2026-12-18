@@ -76,6 +76,7 @@ from .php import class_names as php_class_names
 from .php import references as php_references
 from .php import utils as php_utils
 from .py import utils as py_utils
+from .py.ast_analyzer import scope_facts
 from .py.class_aliases import scan_class_body_aliases
 from .py.flow_bindings import Binding, BindingKind, FlowBindings, call_base
 from .py.receiver_rebinding import (
@@ -7039,6 +7040,14 @@ class CallProcessor:
             if caller_node.type in _PY_LOCAL_SCOPE_CALLERS
             else frozenset()
         )
+        if caller_node.type in _PY_LOCAL_SCOPE_CALLERS and (
+            body := caller_node.child_by_field_name(cs.FIELD_BODY)
+        ):
+            facts = scope_facts(caller_node)
+            own = frozenset(facts.params) | (facts.bound - facts.declared)
+            self._resolver.python_function_scopes[caller_qn] = (body.start_byte, own)
+        else:
+            self._resolver.python_function_scopes.pop(caller_qn, None)
         if local:
             self._resolver.python_local_names[caller_qn] = local
         else:
