@@ -11456,12 +11456,7 @@ class CallProcessor:
             return None
         if _returns_only_self(method):
             return receiver
-        returned = engine._get_method_return_type_from_ast(method_qn)
-        if returned and cs.SEPARATOR_DOT not in returned:
-            # A bare name is the one the method's own module sees.
-            declaring = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
-            return engine._resolve_class_name(returned, declaring) or returned
-        return returned
+        return engine._get_method_return_type_from_ast(method_qn)
 
     @_site_scoped
     def _emit_truthiness(
