@@ -391,6 +391,19 @@ def _new_specs(
     return specs
 
 
+def _is_python_keyword_param(
+    explicit: bool,
+    after_star: bool,
+    previous: ParamSpec | None,
+    saw_keyword: bool,
+) -> bool:
+    if explicit:
+        return after_star
+    if previous is not None:
+        return previous.keyword_only
+    return saw_keyword
+
+
 def _python_keyword_specs(
     params: Sequence[str],
     old: Mapping[str, ParamSpec],
@@ -410,13 +423,8 @@ def _python_keyword_specs(
             after_star = True
             continue
         spec = parse(text, old)
-        previous = old.get(spec.name)
-        keyword = (
-            after_star
-            if explicit
-            else previous.keyword_only
-            if previous is not None
-            else saw_keyword
+        keyword = _is_python_keyword_param(
+            explicit, after_star, old.get(spec.name), saw_keyword
         )
         if saw_keyword and not keyword:
             raise SignatureRefused(
@@ -424,11 +432,9 @@ def _python_keyword_specs(
                 "parameter; use * explicitly to declare a new boundary"
             )
         saw_keyword |= keyword
-        specs.append(
-            spec._replace(keyword_only=keyword)
-            if spec.keyword_only != keyword
-            else spec
-        )
+        if spec.keyword_only != keyword:
+            spec = spec._replace(keyword_only=keyword)
+        specs.append(spec)
     return specs
 
 

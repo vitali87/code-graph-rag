@@ -89,6 +89,30 @@ from .sites import AMBIGUOUS, call_node_at, hierarchy
 from .transaction import EditTransaction
 
 
+def _check_literal_sources(
+    dialect: SignatureDialect,
+    new: Sequence[ParamSpec],
+    sources: Sequence[_Source | None],
+) -> None:
+    for spec, source in zip(new, sources, strict=True):
+        if source is not None and source.literal is not None:
+            dialect.check_literal(spec, source.literal)
+
+
+def _apply_body_replacements(
+    headers: Sequence[_Header],
+    body_replacements: Mapping[str, str] | None,
+    edits: list[_Edit],
+) -> None:
+    if not body_replacements:
+        return
+    if len(headers) != 1 or headers[0].language != cs.SupportedLanguage.PYTHON:
+        raise SignatureRefused(
+            "Body replacements require one Python definition, without overrides"
+        )
+    edits.extend(explicit_body_edits(headers[0], body_replacements))
+
+
 class SignatureChanger:
     """Plan and apply one signature change against a project's graph."""
 
@@ -164,9 +188,7 @@ class SignatureChanger:
             python_keywords=headers[0].language == cs.SupportedLanguage.PYTHON,
         )
         sources = _resolve_sources(new, old, mapping or {})
-        for spec, source in zip(new, sources, strict=True):
-            if source is not None and source.literal is not None:
-                dialect.check_literal(spec, source.literal)
+        _check_literal_sources(dialect, new, sources)
         # A bare old name carries that parameter's own spelling over (each
         # override keeps its own); spelling a kept parameter out again
         # re-annotates it.
@@ -212,12 +234,7 @@ class SignatureChanger:
                     ),
                 )
             )
-        if body_replacements:
-            if len(headers) != 1 or headers[0].language != cs.SupportedLanguage.PYTHON:
-                raise SignatureRefused(
-                    "Body replacements require one Python definition, without overrides"
-                )
-            edits.extend(explicit_body_edits(headers[0], body_replacements))
+        _apply_body_replacements(headers, body_replacements, edits)
         apply_c_cpp_prototype_edits(
             headers,
             PrototypePlan(

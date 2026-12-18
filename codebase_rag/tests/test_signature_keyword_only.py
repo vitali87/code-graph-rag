@@ -90,8 +90,9 @@ def test_existing_keyword_only_parameters_stay_keyword_only(temp_repo: Path) -> 
 @pytest.mark.parametrize("new", [["a", "b", "*"], ["a", "*", "*", "b"]])
 def test_invalid_separator_does_not_write(temp_repo: Path, new: list[str]) -> None:
     root, store, _ = indexed_fixture(temp_repo)
+    query = _query(store)
     with pytest.raises(SignatureRefused):
-        change_signature(root, _query(store), PROJECT, HELPER, new)
+        change_signature(root, query, PROJECT, HELPER, new)
     assert all(_read(root, p) == s for p, s in FIXTURE.items())
 
 
@@ -122,10 +123,11 @@ def test_body_change_is_part_of_the_same_verified_transaction(temp_repo: Path) -
 
 def test_body_change_cannot_match_the_header(temp_repo: Path) -> None:
     root, store, _ = indexed_fixture(temp_repo)
+    query = _query(store)
     with pytest.raises(SignatureRefused, match="once in the function body"):
         change_signature(
             root,
-            _query(store),
+            query,
             PROJECT,
             HELPER,
             ["a", "b"],
