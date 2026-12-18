@@ -355,6 +355,13 @@ DIFF_ERR_NO_MANIFEST = (
     "schema metadata missing: no readable manifest in {path}; "
     "re-export with a manifest before diffing"
 )
+DIFF_ERR_NO_CAPTURE = (
+    "capture metadata missing or malformed in {manifest}. Re-index before diffing"
+)
+DIFF_ERR_CAPTURE_MISMATCH = (
+    "capture mismatch. Old only ({old}). New only ({new}). "
+    "Use the same capture selection or pass --allow-capture-mismatch to compare shared facts"
+)
 DIFF_ERR_NO_SCHEMA_HASH = (
     "schema metadata missing: {manifest} records no codec_schema_sha256 because "
     "the cgr that wrote it could not find codec/schema.proto; "

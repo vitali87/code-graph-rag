@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 import codec.schema_pb2 as pb
 
 from .. import constants as cs
+from .protobuf_service import ONEOF_FIELD_TO_LABEL
 from .provenance import MANIFEST_FILE, _coverage_from_nodes
 
 type JsonDict = dict[str, Any]
@@ -51,7 +52,22 @@ def _load_indexes(index_dir: Path, names: tuple[str, ...]) -> list[pb.GraphCodeI
     return found
 
 
-def _schema_hash(index_dir: Path) -> str:
+class _Capture(NamedTuple):
+    labels: frozenset[str]
+    relationships: frozenset[str]
+
+    def only(self, other: _Capture) -> dict[str, list[str]]:
+        return {
+            cs.KEY_NODE_LABELS: sorted(self.labels - other.labels),
+            cs.KEY_RELATIONSHIPS: sorted(self.relationships - other.relationships),
+        }
+
+    @property
+    def excludes_flow(self) -> bool:
+        return cs.RelationshipType.FLOWS_TO in self.relationships
+
+
+def _manifest(index_dir: Path) -> tuple[str, JsonDict]:
     # An absent/malformed manifest or missing hash means compatibility cannot
     # be verified at all; proceeding would produce a delta with unknowable
     # field semantics.
@@ -60,18 +76,33 @@ def _schema_hash(index_dir: Path) -> str:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise DiffError(cs.DIFF_ERR_NO_MANIFEST.format(path=index_dir)) from error
-    value = manifest.get("codec_schema_sha256") if isinstance(manifest, dict) else None
-    if not isinstance(value, str):
+    if not isinstance(manifest, dict) or not isinstance(
+        value := manifest.get("codec_schema_sha256"), str
+    ):
         # The manifest is there, so "write one" is the wrong advice: the cgr
         # that wrote it had no codec/schema.proto to hash, and re-exporting
         # from that same install writes the same null again (#2399).
         raise DiffError(cs.DIFF_ERR_NO_SCHEMA_HASH.format(manifest=manifest_path))
-    return value
+    return value, manifest
 
 
-def _require_same_schema(old_dir: Path, new_dir: Path) -> None:
-    old_hash = _schema_hash(old_dir)
-    new_hash = _schema_hash(new_dir)
+def _capture(manifest: JsonDict, path: Path) -> _Capture:
+    selection = manifest.get("capture")
+
+    def names(key: str) -> frozenset[str]:
+        values = selection.get(key) if isinstance(selection, dict) else None
+        if not isinstance(values, list) or not all(
+            isinstance(name, str) and name for name in values
+        ):
+            raise DiffError(
+                cs.DIFF_ERR_NO_CAPTURE.format(manifest=path / MANIFEST_FILE)
+            )
+        return frozenset(values)
+
+    return _Capture(names(cs.KEY_NODE_LABELS), names(cs.KEY_RELATIONSHIPS))
+
+
+def _require_same_schema(old_hash: str, new_hash: str) -> None:
     if old_hash != new_hash:
         raise DiffError(
             "schema mismatch: the artifacts were produced by different codec "
@@ -115,15 +146,19 @@ def _node_key(node: pb.Node) -> NodeKey | None:
     return NodeKey(kind, identity, path)
 
 
-def _node_map(indexes: list[pb.GraphCodeIndex]) -> dict[NodeKey, JsonDict]:
+def _node_map(
+    indexes: list[pb.GraphCodeIndex], excluded: _Capture
+) -> dict[NodeKey, JsonDict]:
     nodes: dict[NodeKey, JsonDict] = {}
     for index in indexes:
         for node in index.nodes:
             key = _node_key(node)
-            if key is None:
+            if key is None or ONEOF_FIELD_TO_LABEL.get(key.kind) in excluded.labels:
                 continue
-            kind = node.WhichOneof(cs.PROTOBUF_PAYLOAD_ONEOF)
-            nodes[key] = _payload_fields(getattr(node, kind))
+            fields = _payload_fields(getattr(node, key.kind))
+            if key.kind == cs.ONEOF_MODULE and excluded.excludes_flow:
+                fields.pop(cs.KEY_FLOW_COVERED, None)
+            nodes[key] = fields
     return nodes
 
 
@@ -153,7 +188,9 @@ _SITE_PROPS = frozenset(
 )
 
 
-def _rel_map(indexes: list[pb.GraphCodeIndex]) -> dict[tuple[str, str, str], JsonDict]:
+def _rel_map(
+    indexes: list[pb.GraphCodeIndex], excluded: _Capture
+) -> dict[tuple[str, str, str], JsonDict]:
     rels: dict[tuple[str, str, str], JsonDict] = {}
     for index in indexes:
         for rel in index.relationships:
@@ -162,6 +199,8 @@ def _rel_map(indexes: list[pb.GraphCodeIndex]) -> dict[tuple[str, str, str], Jso
                 pb.Relationship.RelationshipType.Name(rel.type),
                 rel.target_id,
             )
+            if key[1] in excluded.relationships:
+                continue
             props = {k: v for k, v in rel.properties.items() if k not in _SITE_PROPS}
             rels.setdefault(key, {}).update(props)
     return rels
@@ -214,12 +253,23 @@ def _rel_delta(
 
 
 def _coverage_delta(
-    old_indexes: list[pb.GraphCodeIndex], new_indexes: list[pb.GraphCodeIndex]
+    old_indexes: list[pb.GraphCodeIndex],
+    new_indexes: list[pb.GraphCodeIndex],
+    excluded: _Capture,
 ) -> JsonDict:
+    if cs.NodeLabel.MODULE in excluded.labels:
+        return {"flow_covered_flips": {}, "per_language": {}}
     old_nodes = [n for i in old_indexes for n in i.nodes]
     new_nodes = [n for i in new_indexes for n in i.nodes]
     old_cov = _coverage_from_nodes(old_nodes)
     new_cov = _coverage_from_nodes(new_nodes)
+    if excluded.excludes_flow:
+        for row in (*old_cov.values(), *new_cov.values()):
+            row.pop(cs.KEY_FLOW_COVERED, None)
+        return {
+            "flow_covered_flips": {},
+            "per_language": _changed_fields(old_cov, new_cov),
+        }
     flips = {}
     old_flow = {
         _node_key(n): n.module.flow_covered
@@ -245,18 +295,45 @@ def _coverage_delta(
     }
 
 
-def diff_indexes(old_dir: Path, new_dir: Path) -> JsonDict:
-    """The structural delta between two canonical exports, per category."""
-    _require_same_schema(old_dir, new_dir)
-    old_nodes_idx = _load_indexes(old_dir, _NODE_FILES)
-    new_nodes_idx = _load_indexes(new_dir, _NODE_FILES)
-    old_rels_idx = _load_indexes(old_dir, _REL_FILES)
-    new_rels_idx = _load_indexes(new_dir, _REL_FILES)
-    return {
-        "nodes": _node_delta(_node_map(old_nodes_idx), _node_map(new_nodes_idx)),
-        "relationships": _rel_delta(_rel_map(old_rels_idx), _rel_map(new_rels_idx)),
-        "coverage": _coverage_delta(old_nodes_idx, new_nodes_idx),
-    }
+def _describe_exclusions(categories: dict[str, list[str]]) -> str:
+    return (
+        ", ".join(categories[cs.KEY_NODE_LABELS] + categories[cs.KEY_RELATIONSHIPS])
+        or "-"
+    )
+
+
+def diff_indexes(
+    old_dir: Path, new_dir: Path, *, allow_capture_mismatch: bool = False
+) -> JsonDict:
+    """Compare structural changes within the facts both snapshots captured."""
+    old_hash, old_manifest = _manifest(old_dir)
+    new_hash, new_manifest = _manifest(new_dir)
+    _require_same_schema(old_hash, new_hash)
+    old = _capture(old_manifest, old_dir)
+    new = _capture(new_manifest, new_dir)
+    result: JsonDict = {}
+    if old != new:
+        old_only, new_only = old.only(new), new.only(old)
+        if not allow_capture_mismatch:
+            raise DiffError(
+                cs.DIFF_ERR_CAPTURE_MISMATCH.format(
+                    old=_describe_exclusions(old_only),
+                    new=_describe_exclusions(new_only),
+                )
+            )
+        result["capture"] = {"old_only": old_only, "new_only": new_only}
+    excluded = _Capture(old.labels ^ new.labels, old.relationships ^ new.relationships)
+    old_nodes = _load_indexes(old_dir, _NODE_FILES)
+    new_nodes = _load_indexes(new_dir, _NODE_FILES)
+    result["nodes"] = _node_delta(
+        _node_map(old_nodes, excluded), _node_map(new_nodes, excluded)
+    )
+    result["relationships"] = _rel_delta(
+        _rel_map(_load_indexes(old_dir, _REL_FILES), excluded),
+        _rel_map(_load_indexes(new_dir, _REL_FILES), excluded),
+    )
+    result["coverage"] = _coverage_delta(old_nodes, new_nodes, excluded)
+    return result
 
 
 def diff_is_empty(diff: JsonDict) -> bool:

@@ -1842,9 +1842,14 @@ def diff_index_command(
     old_dir: str = typer.Option(..., "--old", help=ch.HELP_DIFF_OLD),
     new_dir: str = typer.Option(..., "--new", help=ch.HELP_DIFF_NEW),
     json_out: str | None = typer.Option(None, "--json-out", help=ch.HELP_DIFF_JSON_OUT),
+    allow_capture_mismatch: bool = typer.Option(
+        False, "--allow-capture-mismatch", help=ch.HELP_DIFF_ALLOW_CAPTURE_MISMATCH
+    ),
 ) -> None:
     try:
-        diff = diff_indexes(Path(old_dir), Path(new_dir))
+        diff = diff_indexes(
+            Path(old_dir), Path(new_dir), allow_capture_mismatch=allow_capture_mismatch
+        )
     except DiffError as error:
         app_context.console.print(style(str(error), cs.Color.RED))
         raise typer.Exit(2) from error

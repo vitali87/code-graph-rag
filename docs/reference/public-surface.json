@@ -1130,6 +1130,24 @@
           "hidden": false,
           "default": null,
           "envvar": []
+        },
+        {
+          "name": "allow_capture_mismatch",
+          "kind": "option",
+          "flags": [
+            "--allow-capture-mismatch"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
         }
       ]
     },
