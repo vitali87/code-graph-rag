@@ -8,8 +8,12 @@ import json
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
-from codebase_rag.capture import ALL_ENABLED
+import codec.schema_pb2 as pb
+from codebase_rag import constants as cs
+from codebase_rag.capture import ALL_ENABLED, CaptureSelection, resolve_capture
+from codebase_rag.cli import app
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_diff import DiffError, diff_indexes, diff_is_empty
@@ -22,9 +26,17 @@ from codebase_rag.services.provenance import (
 )
 
 
-def _export(repo: Path, out: Path, capture=ALL_ENABLED) -> None:
+def _export(
+    repo: Path,
+    out: Path,
+    capture: CaptureSelection = ALL_ENABLED,
+    *,
+    split: bool = False,
+) -> None:
     parsers, queries = load_parsers()
-    ingestor = ProtobufFileIngestor(output_path=str(out), repo_path=str(repo))
+    ingestor = ProtobufFileIngestor(
+        output_path=str(out), repo_path=str(repo), split_index=split
+    )
     GraphUpdater(
         ingestor=ingestor,
         repo_path=repo,
@@ -56,6 +68,7 @@ def test_identical_snapshots_diff_to_nothing(tmp_path: Path) -> None:
     _export(repo_b, out_b)
     diff = diff_indexes(out_a, out_b)
     assert diff_is_empty(diff), diff
+    assert "capture" not in diff
 
 
 def test_one_new_call_reports_one_calls_edge(tmp_path: Path) -> None:
@@ -76,16 +89,26 @@ def test_one_new_call_reports_one_calls_edge(tmp_path: Path) -> None:
     assert diff["nodes"]["removed"] == []
 
 
-def test_flow_covered_flip_lands_in_coverage_delta(tmp_path: Path) -> None:
-    from codebase_rag.capture import resolve_capture
+def _export_without_flow_coverage(repo: Path, out: Path) -> None:
+    # Model an analyzer that missed coverage under the same capture selection.
+    _export(repo, out)
+    path = out / cs.PROTOBUF_INDEX_FILE
+    index = pb.GraphCodeIndex.FromString(path.read_bytes())
+    for node in index.nodes:
+        if node.WhichOneof(cs.PROTOBUF_PAYLOAD_ONEOF) == cs.ONEOF_MODULE:
+            node.module.flow_covered = False
+    path.write_bytes(index.SerializeToString(deterministic=True))
+    write_manifest(out, source_state(repo), capture_description(ALL_ENABLED))
 
+
+def test_flow_covered_flip_lands_in_coverage_delta(tmp_path: Path) -> None:
     repo_old = tmp_path / "old" / "proj"
     repo_new = tmp_path / "new" / "proj"
     _write(repo_old, _BASE)
     _write(repo_new, _BASE)
     out_old = tmp_path / "out_old"
     out_new = tmp_path / "out_new"
-    _export(repo_old, out_old, capture=resolve_capture(["defaults"]))
+    _export_without_flow_coverage(repo_old, out_old)
     _export(repo_new, out_new, capture=ALL_ENABLED)
     diff = diff_indexes(out_old, out_new)
     flips = diff["coverage"]["flow_covered_flips"]
@@ -107,6 +130,8 @@ def test_cross_schema_artifacts_refuse_to_diff(tmp_path: Path) -> None:
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(DiffError, match="schema mismatch"):
         diff_indexes(out_a, out_b)
+    with pytest.raises(DiffError, match="schema mismatch"):
+        diff_indexes(out_a, out_b, allow_capture_mismatch=True)
 
 
 def test_missing_manifest_refuses_to_diff(tmp_path: Path) -> None:
@@ -188,15 +213,13 @@ def test_a_missing_manifest_keeps_its_re_export_advice(tmp_path: Path) -> None:
 
 
 def test_bool_flip_reports_declared_defaults_not_null(tmp_path: Path) -> None:
-    from codebase_rag.capture import resolve_capture
-
     repo_old = tmp_path / "old" / "proj"
     repo_new = tmp_path / "new" / "proj"
     _write(repo_old, _BASE)
     _write(repo_new, _BASE)
     out_old = tmp_path / "out_old"
     out_new = tmp_path / "out_new"
-    _export(repo_old, out_old, capture=resolve_capture(["defaults"]))
+    _export_without_flow_coverage(repo_old, out_old)
     _export(repo_new, out_new, capture=ALL_ENABLED)
     diff = diff_indexes(out_old, out_new)
     changed = diff["nodes"]["changed"]
@@ -206,3 +229,71 @@ def test_bool_flip_reports_declared_defaults_not_null(tmp_path: Path) -> None:
     assert flips
     for flip in flips:
         assert flip == {"old": False, "new": True}
+
+
+def test_diff_rejects_different_capture_and_can_compare_shared_facts(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "proj"
+    _write(repo, _WITH_CALL)
+    old, new = tmp_path / "old", tmp_path / "new"
+    _export(repo, old, capture=resolve_capture(["none", "structure"]), split=True)
+    _export(repo, new, capture=resolve_capture([]))
+    with pytest.raises(DiffError, match="capture mismatch.*CALLS"):
+        diff_indexes(old, new)
+    diff = diff_indexes(old, new, allow_capture_mismatch=True)
+    assert diff_is_empty(diff), diff
+    assert "CALLS" in diff["capture"]["new_only"]["relationships"]
+    assert not diff["capture"]["old_only"]["relationships"]
+
+
+def test_diff_cli_omits_one_sided_io_and_all_flow_counts(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    _write(repo, 'import os\n\ndef read(): return os.environ["REGION"]\n')
+    old, new = tmp_path / "old", tmp_path / "new"
+    _export(repo, old, capture=resolve_capture(["io"]))
+    _export(repo, new, capture=resolve_capture([]))
+    args = ["-q", "diff-index", "--old", str(old), "--new", str(new)]
+    runner = CliRunner()
+    refused = runner.invoke(app, args)
+    assert refused.exit_code == 2, refused.output
+    assert "Resource" in refused.output and "READS_FROM" in refused.output
+    allowed = runner.invoke(app, [*args, "--allow-capture-mismatch"])
+    assert allowed.exit_code == 0, allowed.output
+    diff = json.loads(allowed.stdout)
+    assert diff_is_empty(diff), diff
+    assert diff["capture"]["old_only"]["node_labels"] == ["Resource"]
+    assert "FLOWS_TO" in diff["capture"]["old_only"]["relationships"]
+
+
+def test_diff_retains_real_changes_in_shared_categories(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    old, new = tmp_path / "old", tmp_path / "new"
+    _write(repo, _BASE)
+    _export(repo, old, capture=resolve_capture(["io"]))
+    _write(repo, _WITH_CALL)
+    extra = repo / "extra.py"
+    extra.write_text("def extra(): pass\n", encoding="utf-8")
+    _export(repo, new, capture=resolve_capture([]))
+    diff = diff_indexes(old, new, allow_capture_mismatch=True)
+    assert not diff_is_empty(diff)
+    assert diff["relationships"]["CALLS"]["added"] == [
+        "proj.app.use -> proj.app.helper"
+    ]
+    assert diff["coverage"]["per_language"]["python"] == {
+        "old": {"modules": 1},
+        "new": {"modules": 2},
+    }
+    assert not diff["coverage"]["flow_covered_flips"]
+
+
+def test_invalid_capture_cannot_be_overridden(tmp_path: Path) -> None:
+    repo, out = tmp_path / "proj", tmp_path / "out"
+    _write(repo, _BASE)
+    _export(repo, out)
+    path = out / MANIFEST_FILE
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["capture"]["relationships"] = "CALLS"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(DiffError, match="capture metadata"):
+        diff_indexes(out, out, allow_capture_mismatch=True)
