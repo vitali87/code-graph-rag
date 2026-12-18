@@ -43,11 +43,6 @@ from .duplicates import _jaccard, duplicate_sources
 from .graph_query import QueryFn, _longer_project_prefixes, _opt_int, _prefix
 from .language_spec import LANGUAGE_SPECS, get_language_for_extension
 from .parser_loader import load_parsers
-from .parsers.endpoints import (
-    _TEMPLATE_PARAM_RE,
-    METHOD_ANY,
-    _direction_compatible,
-)
 from .types_defs import PropertyDict, ReingestReport, ResultRow
 from .unresolved_references import (
     UnresolvedReference,
@@ -138,6 +133,8 @@ class _HttpRoute(NamedTuple):
 
     @property
     def shape(self) -> tuple[str, ...]:
+        from .parsers.endpoints import _TEMPLATE_PARAM_RE
+
         return tuple(
             "" if _TEMPLATE_PARAM_RE.fullmatch(part) else part
             for part in self.template.split(cs.SEPARATOR_SLASH)
@@ -3796,6 +3793,8 @@ def _replacement(old: _HttpRoute, added: list[_HttpRoute]) -> tuple[str, str | N
 
 
 def _endpoint_changes(before: Snapshot, after: Snapshot) -> list[EndpointChange]:
+    from .parsers.endpoints import METHOD_ANY
+
     live = {(route.method, route.shape) for route in after.routes}
     by_handler: dict[str, list[_HttpRoute]] = {}
     for route in after.routes - before.routes:
@@ -3838,6 +3837,8 @@ def _remote_callers(
     fetch_all: QueryFn, project_name: str, handlers: list[str]
 ) -> dict[str, list[RemoteCaller]]:
     """Callers in other projects reaching the given handlers, one read per shape."""
+    from .parsers.endpoints import _direction_compatible
+
     found: dict[str, list[RemoteCaller]] = {}
     if not handlers:
         return found
