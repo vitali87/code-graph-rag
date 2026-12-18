@@ -102,6 +102,12 @@ repo-relative. Two exports of the same source state with the same analyzer
 version and capture configuration are byte-identical, wherever the repo is
 checked out.
 
+With `--capture io`, the index links client URLs to matching endpoints and
+anchors HTTP and RPC implementations to operations in indexed contract
+files. These `RESOLVES_TO` edges use the same matching rules as the live
+graph. Only resources in this snapshot can participate, so links across
+separate repositories require a shared graph.
+
 Alongside the artifacts, `manifest.json` records the provenance: the source
 commit and a dirty-tree flag (null when the target is not a git repository),
 the analyzer version, the sha256 of the codec schema, the capture

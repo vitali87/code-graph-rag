@@ -18,7 +18,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..services import IngestorProtocol, QueryProtocol
-from ..types_defs import PropertyDict
+from ..types_defs import PropertyDict, ResultRow
 from ..utils.path_utils import cached_file_identity_posix, cached_resolve_posix
 from .contracts import ContractOperation, discover_contract_operations
 from .endpoints import _has_literal_segment, url_matches_template
@@ -104,11 +104,42 @@ def link_contracts(
         CYPHER_DELETE_CONTRACT_RESOLVES_TO,
         {"contract_qns": sorted({_contract_qn(op, project_name) for op in operations})},
     )
+    rpcs = ingestor.fetch_all(CYPHER_LIVE_RPC_RESOURCES, {"project_name": project_name})
+    endpoints = (
+        ingestor.fetch_all(CYPHER_LIVE_ENDPOINT_RESOURCES, {"project": project_name})
+        if any(op.method is not None for op in operations)
+        else []
+    )
+    return anchor_contracts(
+        ingestor,
+        operations,
+        project_name,
+        _named_resources(rpcs),
+        _named_resources(endpoints),
+    )
+
+
+def _named_resources(rows: list[ResultRow]) -> dict[str, str]:
+    return {
+        str(row[cs.KEY_QUALIFIED_NAME]): str(row[cs.KEY_NAME])
+        for row in rows
+        if row.get(cs.KEY_QUALIFIED_NAME) and row.get(cs.KEY_NAME)
+    }
+
+
+def anchor_contracts(
+    ingestor: IngestorProtocol,
+    operations: list[ContractOperation],
+    project_name: str,
+    rpcs: dict[str, str],
+    endpoints: dict[str, str],
+) -> int:
+    """Declare indexed operations and resolve project-local artefacts into them."""
     for operation in operations:
         _emit_contract(ingestor, operation, project_name)
-    created = _link_rpcs(
-        ingestor, ingestor, operations, project_name
-    ) + _link_endpoints(ingestor, ingestor, operations, project_name)
+    created = _link_rpcs(ingestor, rpcs, operations, project_name) + _link_endpoints(
+        ingestor, endpoints, operations, project_name
+    )
     logger.debug(ls.CONTRACT_OPERATIONS, count=len(operations), created=created)
     return created
 
@@ -186,7 +217,7 @@ def _resolve(ingestor: IngestorProtocol, source_qn: str, target_qn: str) -> None
 
 def _link_rpcs(
     ingestor: IngestorProtocol,
-    reader: QueryProtocol,
+    resources: dict[str, str],
     operations: list[ContractOperation],
     project_name: str,
 ) -> int:
@@ -200,15 +231,14 @@ def _link_rpcs(
         if operation.method is None:
             by_key.setdefault(_rpc_key(operation), []).append(operation)
     created = 0
-    rows = reader.fetch_all(CYPHER_LIVE_RPC_RESOURCES, {"project_name": project_name})
-    for row in rows:
-        matches = by_key.get(str(row.get(cs.KEY_NAME) or ""), [])
+    for qn, name in resources.items():
+        matches = by_key.get(name, [])
         if len(matches) != 1:
             continue
         operation = matches[0]
         _resolve(
             ingestor,
-            str(row.get(cs.KEY_QUALIFIED_NAME)),
+            qn,
             _contract_qn(operation, project_name),
         )
         created += 1
@@ -217,7 +247,7 @@ def _link_rpcs(
 
 def _link_endpoints(
     ingestor: IngestorProtocol,
-    reader: QueryProtocol,
+    resources: dict[str, str],
     operations: list[ContractOperation],
     project_name: str,
 ) -> int:
@@ -225,9 +255,8 @@ def _link_endpoints(
     if not http:
         return 0
     created = 0
-    rows = reader.fetch_all(CYPHER_LIVE_ENDPOINT_RESOURCES, {"project": project_name})
-    for row in rows:
-        method, _, path = str(row.get(cs.KEY_NAME) or "").partition(" ")
+    for qn, name in resources.items():
+        method, _, path = name.partition(" ")
         # A template with no literal segment of its own (`/**`, `/:id`) says
         # nothing about WHICH operation it serves, and a parameter segment
         # swallows its literal siblings, so a template matching more than one
@@ -239,7 +268,7 @@ def _link_endpoints(
             continue
         _resolve(
             ingestor,
-            str(row.get(cs.KEY_QUALIFIED_NAME)),
+            qn,
             _contract_qn(matches[0], project_name),
         )
         created += 1
