@@ -23,7 +23,7 @@ Scoped to: itsdangerous
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Relationship Type   ┃ Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
-│ CALLS               │   156 │
+│ CALLS               │   192 │
 │ IMPORTS             │   125 │
 │ DEFINES_METHOD      │    91 │
 │ CONTAINS_FILE       │    60 │
@@ -39,7 +39,7 @@ Scoped to: itsdangerous
 │ CONTAINS_SECTION    │     3 │
 │ CONTAINS_PACKAGE    │     3 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   619 │
+│ Total Relationships │   655 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...
