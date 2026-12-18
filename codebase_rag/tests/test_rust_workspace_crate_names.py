@@ -11,6 +11,10 @@ fabricated edge (issue #1033: ripgrep's `use grep_searcher::sinks;` then
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.tests.conftest import get_relationships
 from codebase_rag.tests.test_rust_crate_path_trait_linking import (
     _calls,
     _write,
@@ -198,3 +202,83 @@ def test_external_import_shadowing_sibling_is_dropped(
         "rs_ws_shadow.src.main.main",
         "rs_ws_shadow.src.fmt.format",
     ) in calls, calls
+
+
+@pytest.mark.parametrize(
+    ("package", "lib", "head"),
+    [
+        ("app", "", "app"),
+        ("my-lib", "", "my_lib"),
+        ("pkg", '[lib]\nname = "tools"\n', "tools"),
+    ],
+)
+def test_crate_name_calls_in_tests_and_examples(
+    temp_repo: Path, mock_ingestor: MagicMock, package: str, lib: str, head: str
+) -> None:
+    project = temp_repo / "paths"
+    _write(
+        project,
+        {
+            "Cargo.toml": f'[package]\nname = "{package}"\nversion = "0.1.0"\nedition = "2021"\n{lib}',
+            "src/lib.rs": "pub mod aaa;\npub mod text;\npub use text::pad;\n",
+            "src/text.rs": "pub fn pad(s: &str) -> &str { s }\npub fn trim(s: &str) -> &str { s }\n",
+            "src/aaa.rs": "pub fn pad(n: u32) -> u32 { n }\npub fn trim(n: u32) -> u32 { n }\n",
+            "tests/it.rs": (
+                "#[test]\nfn via_name() {\n"
+                f'    {head}::pad("x");\n'
+                f'    {head}::text::pad("y");\n'
+                f'    {head}::text::trim("z");\n'
+                "}\n"
+            ),
+            "examples/demo.rs": f'fn main() {{ {head}::text::trim("e"); }}\n',
+            "examples/local.rs": f"mod {head} {{ pub fn pad() {{}} }}\nfn main() {{ {head}::pad(); }}\n",
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (call.args[0][2], call.kwargs["properties"][cs.KEY_LINE]): (
+            call.args[2][2],
+            call.kwargs["properties"][cs.KEY_RESOLUTION],
+        )
+        for call in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+    }
+    assert calls == {
+        ("paths.tests.it.via_name", 3): ("paths.src.text.pad", cs.EdgeResolution.EXACT),
+        ("paths.tests.it.via_name", 4): ("paths.src.text.pad", cs.EdgeResolution.EXACT),
+        ("paths.tests.it.via_name", 5): (
+            "paths.src.text.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+        ("paths.examples.demo.main", 1): (
+            "paths.src.text.trim",
+            cs.EdgeResolution.EXACT,
+        ),
+        ("paths.examples.local.main", 2): (
+            f"paths.examples.local.{head}.pad",
+            cs.EdgeResolution.EXACT,
+        ),
+    }
+
+
+def test_crate_name_call_keeps_dependency_type(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = temp_repo / "paths"
+    registry = "pub struct Registry;\nimpl Registry { pub fn new() -> Self { Self } }\n"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+            "a/Cargo.toml": (
+                '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\nb = { path = "../b" }\n'
+            ),
+            "a/src/lib.rs": registry + "pub fn run() { let _ = b::Registry::new(); }\n",
+            "b/Cargo.toml": '[package]\nname = "b"\nversion = "0.1.0"\n',
+            "b/src/lib.rs": registry,
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    assert _calls(mock_ingestor) == {
+        ("paths.a.src.lib.run", "paths.b.src.lib.Registry.new")
+    }
