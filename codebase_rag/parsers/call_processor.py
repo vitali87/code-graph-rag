@@ -40,6 +40,7 @@ from ..types_defs import (
 from ..utils import qn_markers
 from ..utils.fqn_resolver import scoped_name_parts
 from ..utils.path_utils import cached_relative_path
+from . import generic_receivers
 from .call_resolver import PY_EXTERNAL_TARGET, CallResolver
 from .class_ingest.identity import build_nested_qualified_name_for_class
 from .cpp import local_types as cpp_local_types
@@ -261,6 +262,7 @@ class _CallScanContext:
     cpp_local_aliases: dict[str, list[tuple[str, int, int]]] | None = None
     php_scope_classes: php_class_names.ScopeCache | None = None
     cpp_indirection: dict[str, int] | None = None
+    generics: generic_receivers.CallerGenerics | None = None
     py_flow: FlowBindings | None = None
     py_param_types: dict[str, str] | None = None
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
@@ -3031,6 +3033,7 @@ def _js_named_function(node: Node) -> tuple[str, Node] | None:
 
 class CallProcessor:
     __slots__ = (
+        "_generic_types",
         "ingestor",
         "_note_unresolved",
         "_site_node",
@@ -3196,6 +3199,7 @@ class CallProcessor:
             go_links=go_links,
             cpp_callable_fields=cpp_callable_fields,
         )
+        self._generic_types = generic_receivers.GenericTypes(self._resolver)
         # Inter-procedural callable-parameter flow: ordered params per function and
         # the per-call-site argument bindings, resolved to a fixpoint in finalize.
         self._flow_param_names: dict[str, list[str]] = {}
@@ -7748,6 +7752,15 @@ class CallProcessor:
             call_name = ctx.call_name_cache[node_id]
         else:
             call_name = self._get_call_target_name(call_node, ctx.language)
+            if not call_name and ctx.is_python:
+                func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+                if func and func.type == cs.TS_PY_SUBSCRIPT:
+                    spelling = safe_decode_text(func)
+                    if spelling and self._generic_types.receiver(
+                        spelling, ctx.module_qn
+                    ):
+                        base = func.child_by_field_name(cs.FIELD_VALUE)
+                        call_name = safe_decode_text(base) if base else None
             if call_name is not None and ctx.is_js_ts:
                 call_name = self._ts_utility_cast_call_name(ctx, call_node, call_name)
             if (
@@ -8015,6 +8028,19 @@ class CallProcessor:
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> None:
         call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
+        if (
+            ctx.language in generic_receivers.LANGUAGES
+            and cs.SEPARATOR_DOT in call_name
+        ):
+            if ctx.generics is None:
+                ctx.generics = generic_receivers.caller_generics(
+                    self._generic_types, ctx.caller_node, ctx.module_qn, ctx.language
+                )
+            base = call_name.partition(cs.SEPARATOR_DOT)[0]
+            if ctx.is_python and (
+                generic := ctx.generics.receiver(base, call_node.start_byte)
+            ):
+                call_var_types = {**(call_var_types or {}), base: generic.owner}
 
         if ctx.is_cpp:
             self._emit_cpp_template_dispatch(ctx, call_name, call_var_types)
@@ -8181,6 +8207,46 @@ class CallProcessor:
             ctx, call_node, call_name, resolved, callable_fields, ambiguous
         )
 
+    def _has_compiler_target(self, ctx: _CallScanContext, node: Node) -> bool:
+        # A semantic frontend's external sentinel is conclusive too.
+        if ctx.is_java:
+            return (
+                self._resolver.resolve_java_call_site(node, ctx.module_qn) is not None
+            )
+        if ctx.is_python:
+            return (
+                self._resolver.resolve_python_call_site(node, ctx.module_qn) is not None
+            )
+        if ctx.language == cs.SupportedLanguage.GO:
+            return self._resolver.resolve_go_call_site(node, ctx.module_qn) is not None
+        return (
+            ctx.is_csharp
+            and self._resolver.type_inference.csharp_type_inference.semantic_fact_resolved(
+                node, ctx.module_qn
+            )
+        )
+
+    def _generic_member(
+        self,
+        ctx: _CallScanContext,
+        node: Node,
+        local_types: dict[str, str] | None,
+        target: str,
+        member: str,
+    ) -> tuple[str, str] | None:
+        if not target:
+            return None
+        if ctx.is_java:
+            engine = self._resolver.type_inference.java_type_inference
+            args = engine._infer_arg_types(node, local_types or {}, ctx.module_qn)
+            return engine._resolve_instance_method(
+                target, member, ctx.module_qn, len(args), args
+            )
+        qn = f"{target}{cs.SEPARATOR_DOT}{member}"
+        if self._resolver.function_registry.get(qn) == NodeType.METHOD:
+            return cs.NodeLabel.METHOD.value, qn
+        return None
+
     def _ingest_call_with_types(
         self,
         ctx: _CallScanContext,
@@ -8192,6 +8258,19 @@ class CallProcessor:
             ctx, call_node, call_name, call_var_types
         )
         callee_info = self._fallback_callee(ctx, call_node, call_name, callee_info)
+
+        if ctx.generics and (
+            not callee_info
+            or self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+        ):
+            receiver, _, member = call_name.rpartition(cs.SEPARATOR_DOT)
+            target = ctx.generics.result(receiver, call_node.start_byte)
+            if target is not None and not self._has_compiler_target(ctx, call_node):
+                callee_info = self._generic_member(
+                    ctx, call_node, call_var_types, target, member
+                )
+                if callee_info:
+                    self._resolver.last_resolution = cs.EdgeResolution.EXACT
 
         if not callee_info and ctx.is_python and cs.SEPARATOR_DOT in call_name:
             # recv.field(...) where field is a callable struct field:

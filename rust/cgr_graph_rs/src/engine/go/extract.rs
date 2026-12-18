@@ -101,6 +101,8 @@ pub struct Receiver {
     /// Its single result's type name, for chained calls
     /// (`extract_return_type_name`).
     pub chain_return: Option<String>,
+    /// Position of a result declared as one of the receiver's type parameters.
+    pub result_parameter: Option<usize>,
     /// The parameters its body calls, with their places
     /// (`callable_parameter_indices`).
     pub callable_params: Vec<(String, usize)>,
@@ -302,6 +304,7 @@ impl Extracted {
                     signature: signature(node, source),
                     name_position: node.child_by_field_name(FIELD_NAME).map(start),
                     chain_return: chain_return(node, source),
+                    result_parameter: result_parameter(node, source),
                     callable_params: callable_params(node, source),
                     props,
                 });
@@ -1002,6 +1005,17 @@ pub fn chain_return(node: Node<'_>, source: &[u8]) -> Option<String> {
     }
     let name = return_type_identifier(result, source)?;
     (!type_parameter_names(node, source).contains(&name)).then_some(name)
+}
+
+fn result_parameter(method: Node<'_>, source: &[u8]) -> Option<usize> {
+    let result = method.child_by_field_name(FIELD_RESULT)?;
+    if result.kind() != TYPE_IDENTIFIER {
+        return None;
+    }
+    let name = text(result, source);
+    type_parameter_names(method, source)
+        .iter()
+        .position(|arg| arg == &name)
 }
 
 /// The function's own type parameters, and the names a generic receiver
