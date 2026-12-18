@@ -30,10 +30,10 @@ isError: false
     "ACCEPTS": 16,
     "CONTAINS_FOLDER": 8,
     "RETURNS": 4,
-    "REFERENCES": 3,
     "CONTAINS_SECTION": 3,
-    "CONTAINS_PACKAGE": 3
+    "CONTAINS_PACKAGE": 3,
+    "REFERENCES": 2
   },
-  "total_relationships": 615,
+  "total_relationships": 614,
   "per_project": []
 }
