@@ -195,14 +195,6 @@ status: 0
     "end_line": 252
   },
   {
-    "label": "Method",
-    "name": "get",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get(String,String,String...)",
-    "path": "src/main/java/com/squareup/javapoet/ClassName.java",
-    "start_line": 218,
-    "end_line": 224
-  },
-  {
     "label": "Function",
     "name": "defaultAction",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.ClassName.ClassName.get.defaultAction",
