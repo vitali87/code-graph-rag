@@ -236,11 +236,27 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "help",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.help@69",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 69,
+    "end_line": 73
+  },
+  {
+    "label": "Method",
     "name": "success",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.success",
     "path": "shared/src/main/scala/scopt/OParser.scala",
     "start_line": 73,
     "end_line": 73
+  },
+  {
+    "label": "Method",
+    "name": "version",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParserBuilder.version@56",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 56,
+    "end_line": 62
   },
   {
     "label": "Method",
@@ -465,6 +481,14 @@ status: 0
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
     "start_line": 125,
     "end_line": 129
+  },
+  {
+    "label": "Method",
+    "name": "action",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.action",
+    "path": "shared/src/main/scala/scopt/OptionDef.scala",
+    "start_line": 111,
+    "end_line": 115
   },
   {
     "label": "Method",
