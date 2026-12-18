@@ -132,6 +132,76 @@ def test_jedi_resolves_reexports_decorators_and_repo_local_shadow(
     assert ("proj.caller.use", "proj.os.getenv") in shadow_calls
 
 
+def test_src_package_beats_installed_click(tmp_path: Path) -> None:
+    files = {
+        "src/click/__init__.py": "from .utils import echo\n",
+        "src/click/utils.py": "def echo(message): return message\n",
+        "tests/test_echo.py": 'import click\n\ndef test_echo():\n    click.echo("hi")\n',
+    }
+    calls = _calls_edges_for(tmp_path, files, cs.PythonFrontend.JEDI)
+    assert ("proj.tests.test_echo.test_echo", "proj.src.click.utils.echo") in calls
+    repo = tmp_path / "proj"
+    # Only the edited caller may be submitted on a later incremental run.
+    facts = run_python_frontend(repo, [repo / "tests/test_echo.py"])
+    assert (
+        facts.resolved_call_sites[("tests/test_echo.py", 4, 10, "echo")].target_file
+        == "src/click/utils.py"
+    )
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[tool.setuptools.packages.find]\nwhere = ["python"]',
+        '[tool.setuptools.package-dir]\n"" = "python"',
+        '[tool.poetry]\npackages = [{ include = "click", from = "python" }]',
+        '[tool.hatch.build.targets.wheel]\npackages = ["python/click.py"]',
+    ],
+)
+def test_declared_source_root_beats_installed_module(
+    tmp_path: Path, config: str
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(config, encoding="utf-8")
+    (tmp_path / "python").mkdir()
+    (tmp_path / "python/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "test_local.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert (
+        facts.resolved_call_sites[("test_local.py", 2, 6, "echo")].target_file
+        == "python/click.py"
+    )
+
+
+def test_an_installed_copy_cannot_disprove_a_remapped_import(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.package-dir]\nclick = "impl"\n', encoding="utf-8"
+    )
+    (tmp_path / "impl").mkdir()
+    (tmp_path / "impl/__init__.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text(
+        'import click, os\nclick.echo("hi")\nos.getenv("X")\n', encoding="utf-8"
+    )
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 6, "echo") not in facts.external_sites
+    assert ("caller.py", 3, 3, "getenv") in facts.external_sites
+
+
+def test_only_python_sources_can_shadow_an_installed_name(tmp_path: Path) -> None:
+    (tmp_path / "click").mkdir()
+    (tmp_path / "click/manual.md").write_text("Docs", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_bytes(b"\xff")
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+
+
 def test_stdlib_call_is_proven_external(tmp_path: Path) -> None:
     repo = tmp_path / "proj"
     repo.mkdir()

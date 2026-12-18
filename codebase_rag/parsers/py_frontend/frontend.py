@@ -34,6 +34,7 @@ from ... import logs as ls
 from ...config import settings
 from ..frontend_mode import resolve_frontend_mode
 from ..frontends.protocol import CallSiteKey, ResolvedCallSite, SemanticFacts
+from ..python_source_roots import python_import_paths
 
 # Generous enough for jedi's cold-start typeshed parse (the dominant cost,
 # amortized by its on-disk cache after the first file); a stuck module still
@@ -124,6 +125,7 @@ def _record_site(
     site: tuple[str, int, int],
     repo_path: Path,
     facts: SemanticFacts,
+    local_names: frozenset[str] = frozenset(),
 ) -> None:
     import jedi
 
@@ -151,6 +153,8 @@ def _record_site(
     key: CallSiteKey = (rel_file, line, byte_col, simple_name)
     module_path = target.module_path
     if module_path is None or not Path(module_path).is_relative_to(repo_path):
+        if (target.module_name or "").partition(cs.SEPARATOR_DOT)[0] in local_names:
+            return
         facts.external_sites.add(key)
         return
     target_rel = Path(module_path).relative_to(repo_path).as_posix()
@@ -180,6 +184,7 @@ def _resolve_file(
     repo_path: Path,
     facts: SemanticFacts,
     deadline: float,
+    local_names: frozenset[str],
 ) -> bool:
     # File-local collection makes degradation ATOMIC: a file that blows its
     # budget contributes nothing, instead of a half-resolved prefix. jedi has
@@ -190,7 +195,9 @@ def _resolve_file(
     for site in sites:
         if time.monotonic() > deadline:
             return False
-        _record_site(script, source_lines, rel_file, site, repo_path, file_facts)
+        _record_site(
+            script, source_lines, rel_file, site, repo_path, file_facts, local_names
+        )
     if time.monotonic() > deadline:
         return False
     facts.resolved_call_sites.update(file_facts.resolved_call_sites)
@@ -205,7 +212,12 @@ def run_python_frontend(repo_path: Path, files: list[Path]) -> SemanticFacts:
     import jedi
 
     repo_path = repo_path.resolve()
-    project = jedi.Project(str(repo_path))
+    roots, local_names = python_import_paths(repo_path)
+    # Jedi appends added_sys_path *after* the environment. An installed
+    # copy there would still win over the project's own src package.
+    environment = jedi.get_default_environment()
+    search = [*roots, *(path for path in environment.get_sys_path() if path)]
+    project = jedi.Project(str(repo_path), sys_path=search)
     degraded = 0
     for file_path in files:
         try:
@@ -231,6 +243,7 @@ def run_python_frontend(repo_path: Path, files: list[Path]) -> SemanticFacts:
             repo_path,
             facts,
             deadline,
+            local_names,
         ):
             degraded += 1
     if degraded:
