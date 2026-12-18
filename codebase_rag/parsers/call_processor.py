@@ -253,6 +253,7 @@ class _CallScanContext:
     resolve_cpp_op: Callable[[str, str], tuple[str, str] | None] | None
     ensure_rel: Callable[..., None]
     arg_ref_rel: cs.RelationshipType
+    dart_bindings: dict[str, list[tuple[int, int]]] | None = None
     scala_bindings: dict[str, list[ScalaBinding]] | None = None
     alias_map: dict[str, str] | None = None
     # local -> (factory qn, whether the factory resolved exactly)
@@ -8667,8 +8668,11 @@ class CallProcessor:
         ):
             return False
         point = call_node.start_byte
-        spans = dart_utils.dart_binding_spans(ctx.caller_node, frozenset({call_name}))
-        return any(start <= point < end for start, end in spans.get(call_name, ()))
+        if ctx.dart_bindings is None:
+            ctx.dart_bindings = dart_utils.dart_binding_spans(ctx.caller_node)
+        return any(
+            start <= point < end for start, end in ctx.dart_bindings.get(call_name, ())
+        )
 
     def _judge_resolved_callee(
         self,
