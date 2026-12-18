@@ -349,6 +349,20 @@ def _eval_import_statement(
     return paths
 
 
+def _record_exit(dest: list[RuntimePath] | None, paths: list[RuntimePath]) -> None:
+    if dest is not None:
+        dest.extend(_clone_paths(paths))
+
+
+def _eval_delete_statement(stmt: Node, state: RuntimePath) -> None:
+    for child in stmt.named_children:
+        _tombstone_target_names(child, state)
+
+
+def _eval_type_alias_statement(stmt: Node, state: RuntimePath) -> None:
+    _tombstone_target_names(stmt.child_by_field_name(cs.TS_FIELD_LEFT), state)
+
+
 def _eval_statement(
     stmt: Node,
     paths: list[RuntimePath],
@@ -359,51 +373,16 @@ def _eval_statement(
     if stmt_type == cs.TS_PY_RAISE_STATEMENT:
         return []
     if stmt_type == cs.TS_PY_BREAK_STATEMENT:
-        if flow.breaks is not None:
-            flow.breaks.extend(_clone_paths(paths))
+        _record_exit(flow.breaks, paths)
         return []
     if stmt_type == cs.TS_PY_CONTINUE_STATEMENT:
-        if flow.continues is not None:
-            flow.continues.extend(_clone_paths(paths))
+        _record_exit(flow.continues, paths)
         return []
-    if stmt_type in (cs.TS_PY_IMPORT_STATEMENT, cs.TS_PY_IMPORT_FROM_STATEMENT):
-        return _eval_import_statement(stmt, paths, ctx, flow)
-    if stmt_type in (
-        cs.TS_PY_FUNCTION_DEFINITION,
-        cs.TS_PY_CLASS_DEFINITION,
-        cs.TS_PY_DECORATED_DEFINITION,
-    ):
-        for path in paths:
-            _eval_definition(stmt, path)
-        return paths
-    if stmt_type == cs.TS_PY_EXPRESSION_STATEMENT:
-        for path in paths:
-            _eval_expression_statement(stmt, path)
-        return paths
-    if stmt_type == cs.TS_PY_DELETE_STATEMENT:
-        for path in paths:
-            for child in stmt.named_children:
-                _tombstone_target_names(child, path)
-        return paths
-    if stmt_type == cs.TS_PY_TYPE_ALIAS_STATEMENT:
-        left = stmt.child_by_field_name(cs.TS_FIELD_LEFT)
-        for path in paths:
-            _tombstone_target_names(left, path)
-        return paths
-    return _eval_compound_statement(stmt, paths, ctx, flow)
-
-
-def _eval_compound_statement(
-    stmt: Node,
-    paths: list[RuntimePath],
-    ctx: _EvalCtx,
-    flow: _FlowCollectors,
-) -> list[RuntimePath]:
-    handler = _COMPOUND_HANDLERS.get(stmt.type)
-    if handler is not None:
-        return handler(stmt, paths, ctx, flow)
+    if (flow_handler := _FLOW_STMT_HANDLERS.get(stmt_type)) is not None:
+        return flow_handler(stmt, paths, ctx, flow)
+    path_handler = _PATH_STMT_HANDLERS.get(stmt_type, _tombstone_walrus)
     for path in paths:
-        _tombstone_walrus(stmt, path)
+        path_handler(stmt, path)
     return paths
 
 
@@ -1220,17 +1199,28 @@ def _merge_paths(paths: Sequence[RuntimePath]) -> list[RuntimePath]:
     return merged
 
 
-_COMPOUND_HANDLERS: Mapping[
+_FLOW_STMT_HANDLERS: Mapping[
     str,
     Callable[
         [Node, list[RuntimePath], _EvalCtx, _FlowCollectors],
         list[RuntimePath],
     ],
 ] = {
+    cs.TS_PY_IMPORT_STATEMENT: _eval_import_statement,
+    cs.TS_PY_IMPORT_FROM_STATEMENT: _eval_import_statement,
     cs.TS_PY_IF_STATEMENT: _eval_if_statement,
     cs.TS_PY_TRY_STATEMENT: _eval_try_statement,
     cs.TS_PY_WITH_STATEMENT: _eval_with_statement,
     cs.TS_PY_FOR_STATEMENT: _eval_loop_statement,
     cs.TS_PY_WHILE_STATEMENT: _eval_loop_statement,
     cs.TS_PY_MATCH_STATEMENT: _eval_match_statement,
+}
+
+_PATH_STMT_HANDLERS: Mapping[str, Callable[[Node, RuntimePath], None]] = {
+    cs.TS_PY_FUNCTION_DEFINITION: _eval_definition,
+    cs.TS_PY_CLASS_DEFINITION: _eval_definition,
+    cs.TS_PY_DECORATED_DEFINITION: _eval_definition,
+    cs.TS_PY_EXPRESSION_STATEMENT: _eval_expression_statement,
+    cs.TS_PY_DELETE_STATEMENT: _eval_delete_statement,
+    cs.TS_PY_TYPE_ALIAS_STATEMENT: _eval_type_alias_statement,
 }
