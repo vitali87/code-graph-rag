@@ -248,6 +248,9 @@ class ResolvedFrame:
     # so a call from that node into this frame happens inside one node
     # (issue #2709). Not part of the frame's identity.
     folded: bool = field(default=False, compare=False)
+    # Entering a Python class body is a definition. Only its outgoing
+    # calls contribute observations to the enclosing scope.
+    class_body: bool = field(default=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -309,7 +312,7 @@ class FrameResolver:
             stats.record(cs.TraceUnresolvedReason.UNKNOWN_PATH)
             return None
 
-        by_name = _named_by(candidates, parts)
+        by_name = _named_by(candidates, parts, self._modules_by_path.get(rel_path))
         # Prefer a name match whose span contains the runtime line; among name
         # matches without span data, take the first by qualified name so
         # resolution stays deterministic. The line never decides alone: every
@@ -320,14 +323,41 @@ class FrameResolver:
         chosen = self._innermost_span_containing_line(by_name, frame.line) or (
             min(by_name, key=lambda n: n.qualified_name) if by_name else None
         )
+        class_body = False
+        if chosen is not None and chosen.label == cs.NodeLabel.CLASS:
+            class_body = True
+            chosen = self._class_body_owner(chosen)
         if chosen is None:
             stats.record(cs.TraceUnresolvedReason.NO_MATCH)
             return None
         return ResolvedFrame(
             label=chosen.label,
             qualified_name=chosen.qualified_name,
-            folded=not by_name and parts[-1:] != [_node_leaf(chosen)],
+            class_body=class_body,
         )
+
+    def _class_body_owner(self, node: CallableNode) -> CallableNode | None:
+        # Follow exact indexed parents, including duplicate markers. Each
+        # intervening class executes in the same enclosing callable/module.
+        module = self._modules_by_path.get(node.path)
+        while node.label == cs.NodeLabel.CLASS:
+            parent = node.qualified_name.rpartition(cs.SEPARATOR_DOT)[0]
+            if not parent:
+                return None
+            if module is not None and parent == module.qualified_name:
+                return module
+            owner = next(
+                (
+                    n
+                    for n in self._callables_by_path[node.path]
+                    if n.qualified_name == parent
+                ),
+                None,
+            )
+            if owner is None:
+                return None
+            node = owner
+        return node
 
     @staticmethod
     def _innermost_span_containing_line(
@@ -399,7 +429,13 @@ class FrameResolver:
             return rel_path in self._modules_by_path
         if any(p.startswith(cs.TRACE_SYNTHETIC_PREFIX) for p in parts):
             return False
-        return bool(_named_by(self._callables_by_path.get(rel_path, []), parts))
+        return bool(
+            _named_by(
+                self._callables_by_path.get(rel_path, []),
+                parts,
+                self._modules_by_path.get(rel_path),
+            )
+        )
 
 
 def _runtime_name_parts(qualname: str) -> list[str]:
@@ -415,17 +451,23 @@ def _identifier_form(name: str) -> str:
     return unicodedata.normalize(cs.TRACE_IDENTIFIER_NORMAL_FORM, name)
 
 
-def _named_by(candidates: list[CallableNode], parts: list[str]) -> list[CallableNode]:
+def _named_by(
+    candidates: list[CallableNode], parts: list[str], module: CallableNode | None
+) -> list[CallableNode]:
     suffix = _identifier_form(cs.SEPARATOR_DOT + cs.SEPARATOR_DOT.join(parts))
-    # Every marker goes, not only the last: a method of a redefined class is
-    # indexed as `C@6.run`, and co_qualname marks no segment.
-    return [
-        n
-        for n in candidates
-        if _identifier_form(qn_markers.strip_all_markers(n.qualified_name)).endswith(
-            suffix
-        )
-    ]
+    # A class frame folds into its enclosing scope. Require the complete
+    # name, so a stale top-level C never folds into a nested factory.C.
+    class_name = _identifier_form(module.qualified_name) + suffix if module else None
+    matches: list[CallableNode] = []
+    for node in candidates:
+        # A redefined class can put a marker on an inner segment (C@6.run).
+        name = _identifier_form(qn_markers.strip_all_markers(node.qualified_name))
+        if node.label == cs.NodeLabel.CLASS:
+            if name == class_name:
+                matches.append(node)
+        elif name.endswith(suffix):
+            matches.append(node)
+    return matches
 
 
 def _node_leaf(node: CallableNode) -> str:
