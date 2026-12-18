@@ -20,39 +20,56 @@ def _dotted(rel_dir: Path) -> str:
     return str(rel_dir).replace(os.sep, cs.SEPARATOR_DOT)
 
 
-def _setuptools_package_dir(pyproject: Path) -> dict[str, object]:
-    """The `[tool.setuptools.package-dir]` table, or empty when absent or malformed."""
+def _package_layout(pyproject: Path) -> tuple[dict[str, str], list[str]]:
+    """Setuptools remaps and source directories declared by the build tool."""
     # Found by a walk of its own, not the indexer's, so a pipe of this name, or
     # a link to one, reaches here, and the read below would block on it for
     # good (#3721).
     if not is_regular_file(pyproject):
-        return {}
+        return {}, []
     try:
-        section: object = tomllib.loads(
-            pyproject.read_text(encoding=cs.ENCODING_UTF8_SIG)
+        tools = tomllib.loads(pyproject.read_text(encoding=cs.ENCODING_UTF8_SIG)).get(
+            cs.PYPROJECT_KEY_TOOL
         )
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-    for key in (
-        cs.PYPROJECT_KEY_TOOL,
-        cs.PYPROJECT_KEY_SETUPTOOLS,
-        cs.PYPROJECT_KEY_PACKAGE_DIR,
-    ):
-        if not isinstance(section, dict):
-            return {}
-        section = section.get(key, {})
-    return section if isinstance(section, dict) else {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}, []
+    if not isinstance(tools, dict):
+        return {}, []
+    remaps: dict[str, str] = {}
+    match tools.get(cs.PYPROJECT_KEY_SETUPTOOLS):
+        case {cs.PYPROJECT_KEY_PACKAGE_DIR: dict(mapping)}:
+            remaps = {
+                name: rel for name, rel in mapping.items() if isinstance(rel, str)
+            }
+    dirs: list[str] = []
+    match tools.get(cs.PYPROJECT_KEY_SETUPTOOLS):
+        case {"packages": {"find": {"where": list(locations)}}}:
+            dirs.extend(place for place in locations if isinstance(place, str))
+    match tools.get(cs.DEP_KEY_POETRY):
+        case {"packages": list(packages)}:
+            for package in packages:
+                match package:
+                    case {"from": str(place)}:
+                        dirs.append(place)
+    match tools.get("hatch"):
+        case {"build": {"targets": {"wheel": {"packages": list(wheel)}}}}:
+            dirs.extend(str(Path(pkg).parent) for pkg in wheel if isinstance(pkg, str))
+    return remaps, dirs
 
 
-def _remap_target(base: Path, rel: object, repo_path: Path) -> tuple[Path, str] | None:
+def _setuptools_package_dir(pyproject: Path) -> dict[str, str]:
+    return _package_layout(pyproject)[0]
+
+
+def _remap_target(base: Path, rel: str, repo_path: Path) -> tuple[Path, str] | None:
     """The directory a package-dir value names and its repo-relative dotted path.
 
-    None for a non-string value, a target that is not a directory, or one
-    that escapes the repo.
+    None for a target that is not a directory or escapes the repo.
     """
-    if not isinstance(rel, str):
+    try:
+        target = (base / rel).resolve()
+    except (OSError, ValueError, RuntimeError):
         return None
-    target = (base / rel).resolve()
     # A folder cgr may not enter is no source root: the walk indexes nothing
     # in it (#3748, #3750).
     if not is_enterable_dir(target):
@@ -164,6 +181,49 @@ def _walkable(dirnames: list[str]) -> list[str]:
         and not d.startswith(cs.SEPARATOR_DOT)
         and is_utf8_name(d)
     )
+
+
+def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
+    """Filesystem search paths and import names, even for a caller-only refresh.
+
+    A named package-dir alias need not be importable by adding a directory.
+    Keep the name anyway so an installed copy cannot prove it external.
+    """
+    roots: set[Path] = {repo_path}
+    names: set[str] = set()
+    modules: dict[Path, list[str]] = {}
+    for dirpath, dirnames, filenames in walk_tree(repo_path):
+        dirnames[:] = _walkable(dirnames)
+        current = Path(dirpath)
+        sources = [f for f in filenames if f.endswith(cs.EXT_PY) and is_utf8_name(f)]
+        if sources:
+            modules[current] = sources
+        if cs.INIT_PY in sources and current != repo_path:
+            if not is_regular_file(current.parent / cs.INIT_PY):
+                roots.add(current.parent)
+        if current.name == cs.LANG_SRC_DIR:
+            roots.add(current)
+        if cs.PYPROJECT_PATH in filenames:
+            remaps, dirs = _package_layout(current / cs.PYPROJECT_PATH)
+            for name, rel in [*remaps.items(), *(("", place) for place in dirs)]:
+                if (target := _remap_target(current, rel, repo_path)) is None:
+                    continue
+                directory, _ = target
+                if not name:
+                    roots.add(directory)
+                else:
+                    names.add(name.partition(cs.SEPARATOR_DOT)[0])
+    paths = sorted(roots, key=lambda path: (len(path.parts), path))
+    for directory, files in modules.items():
+        if directory in roots:
+            names.update(Path(f).stem for f in files if f != cs.INIT_PY)
+        # Bare directories (docs, data, ...) are not evidence of a package.
+        for parent in directory.parents:
+            if parent in roots:
+                names.add(directory.relative_to(parent).parts[0])
+            if parent == repo_path:
+                break
+    return [str(path) for path in paths], frozenset(names)
 
 
 def _record_root(
