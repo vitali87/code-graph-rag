@@ -433,6 +433,7 @@ class CallResolver:
         "_php_cased_index",
         "_php_fqcn_bases_cache",
         "_js_return_class_cache",
+        "_py_module_ast_cache",
     )
 
     def __init__(
@@ -456,6 +457,7 @@ class CallResolver:
         self.type_inference = type_inference
         self.class_inheritance = class_inheritance
         self._py_rel_to_module: dict[str, str] = {}
+        self._py_module_ast_cache: dict[str, ast.Module | None] = {}
         # caller qn -> untyped parameters typed only by their name (#2608);
         # filled alongside python_shadowed_imports.
         self.python_name_typed_params: dict[str, frozenset[str]] = {}
@@ -863,6 +865,7 @@ class CallResolver:
         # old path and never learn the new one, and every JEDI fact
         # targeting the renamed file would miss its declared location.
         self._py_rel_to_module.clear()
+        self._py_module_ast_cache.clear()
         # The C# chained-receiver memo (issue #1800) is a resolution cache
         # like the rest and expires with them: it is keyed by byte span, and a
         # re-parsed file's spans name different code. Reached through the
@@ -5332,18 +5335,27 @@ class CallResolver:
             key.startswith(cs.GLOB_ALL) for key in module_imports
         )
 
-    def _python_module_ast(self, module_qn: str) -> ast.Module | None:
+    def _python_module_path(self, module_qn: str) -> Path | None:
         module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
         if not isinstance(module_paths, Mapping):
             return None
         file_path = module_paths.get(module_qn)
+        return Path(file_path) if isinstance(file_path, Path | str) else None
+
+    def _python_module_ast(self, module_qn: str) -> ast.Module | None:
+        cache = getattr(self, "_py_module_ast_cache", None)
+        if isinstance(cache, dict) and module_qn in cache:
+            return cache[module_qn]
+        file_path = self._python_module_path(module_qn)
         if file_path is None:
             return None
         try:
-            raw = Path(file_path).read_bytes()
-            return ast.parse(raw)
+            parsed: ast.Module | None = ast.parse(file_path.read_bytes())
         except (OSError, SyntaxError, ValueError):
-            return None
+            parsed = None
+        if isinstance(cache, dict):
+            cache[module_qn] = parsed
+        return parsed
 
     def _python_star_after_def(
         self,
@@ -5403,6 +5415,17 @@ class CallResolver:
             resolved.add(dest)
         return next(iter(resolved)) if len(resolved) == 1 else None
 
+    def _python_reexport_hop_allows_import(self, module_qn: str, name: str) -> bool:
+        """Whether an unregistered re-export hop leaves `name` bound by a
+        top-level import rather than a later assignment, deletion, or branch."""
+        if self._python_module_path(module_qn) is None:
+            return True
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return False
+        state, _ = _python_final_module_binding(parsed, name)
+        return state == "import"
+
     def _resolve_registered_python_binding(
         self,
         imported_qn: str,
@@ -5412,12 +5435,16 @@ class CallResolver:
         python_stars: PythonStarRules | None,
         next_visited: frozenset[str],
     ) -> tuple[str | None, bool]:
-        """Resolve a registered Python definition when the same module also
-        imports the name or uses a star import. Returns `(target, decided)`."""
-        if not module_imports or (
-            name not in module_imports
-            and not any(key.startswith(cs.GLOB_ALL) for key in module_imports)
-        ):
+        """Resolve a registered Python definition when the module is walked as
+        a re-export or also imports the name. Returns `(target, decided)`."""
+        has_conflict = bool(
+            module_imports
+            and (
+                name in module_imports
+                or any(key.startswith(cs.GLOB_ALL) for key in module_imports)
+            )
+        )
+        if not has_conflict and self._python_module_path(module_qn) is None:
             return imported_qn, True
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
@@ -5425,7 +5452,7 @@ class CallResolver:
         state, def_line = _python_final_module_binding(parsed, name)
         if state == "def":
             return imported_qn, True
-        if state == "def_then_star":
+        if state == "def_then_star" and module_imports:
             found, shadowed = self._python_star_after_def(
                 module_qn, name, def_line, module_imports, python_stars, next_visited
             )
@@ -5434,23 +5461,33 @@ class CallResolver:
             return None, False
         return None, True
 
-    def _follow_python_reexports(
-        self, imported_qn: str, visited: frozenset[str] = frozenset()
-    ) -> str | None:
-        module_qn, separator, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
-        if not separator or imported_qn in visited:
-            return imported_qn if imported_qn in self.function_registry else None
-        module_imports = self._python_module_imports(module_qn)
-        python_stars = getattr(self.import_processor, "python_star_rules", None)
-        next_visited = visited | {imported_qn}
+    def _resolve_python_hop_binding(
+        self,
+        imported_qn: str,
+        module_qn: str,
+        name: str,
+        module_imports: Mapping[str, str] | None,
+        python_stars: PythonStarRules | None,
+        next_visited: frozenset[str],
+    ) -> tuple[str | None, bool]:
         if imported_qn in self.function_registry:
-            target, decided = self._resolve_registered_python_binding(
+            return self._resolve_registered_python_binding(
                 imported_qn, module_qn, name, module_imports, python_stars, next_visited
             )
-            if decided:
-                return target
-        if not module_imports:
-            return None
+        if not module_imports or not self._python_reexport_hop_allows_import(
+            module_qn, name
+        ):
+            return None, True
+        return None, False
+
+    def _walk_python_reexport_imports(
+        self,
+        module_qn: str,
+        name: str,
+        module_imports: Mapping[str, str],
+        python_stars: PythonStarRules | None,
+        next_visited: frozenset[str],
+    ) -> str | None:
         order = (
             python_stars.binding_order.get(module_qn)
             if python_stars is not None
@@ -5469,6 +5506,24 @@ class CallResolver:
             if shadows:
                 return found
         return None
+
+    def _follow_python_reexports(
+        self, imported_qn: str, visited: frozenset[str] = frozenset()
+    ) -> str | None:
+        module_qn, separator, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+        if not separator or imported_qn in visited:
+            return imported_qn if imported_qn in self.function_registry else None
+        module_imports = self._python_module_imports(module_qn)
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        next_visited = visited | {imported_qn}
+        target, decided = self._resolve_python_hop_binding(
+            imported_qn, module_qn, name, module_imports, python_stars, next_visited
+        )
+        if decided or not module_imports:
+            return target
+        return self._walk_python_reexport_imports(
+            module_qn, name, module_imports, python_stars, next_visited
+        )
 
     def _follow_python_named_reexport(
         self,
@@ -5491,6 +5546,63 @@ class CallResolver:
             resolved.add(dest)
         return next(iter(resolved)) if len(resolved) == 1 else None
 
+    @staticmethod
+    def _python_star_binds(
+        source: str, name: str, python_stars: PythonStarRules | None
+    ) -> bool | None:
+        if python_stars is not None:
+            return _star_binds(source, name, python_stars.exports)
+        return False if name.startswith(cs.PY_PRIVATE_PREFIX) else None
+
+    def _python_module_may_bind(
+        self,
+        source: str,
+        name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> bool:
+        """Whether `source` (with no literal `__all__` excluding `name`) may
+        bind public `name` directly, transitively via star import, or because
+        its source is unavailable."""
+        target_qn = f"{source}{cs.SEPARATOR_DOT}{name}"
+        if target_qn in visited or target_qn in self.function_registry:
+            return True
+        module_imports = self._python_module_imports(source)
+        if module_imports and name in module_imports:
+            return True
+        module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
+        if not isinstance(module_paths, Mapping) or not module_paths:
+            return False
+        if source not in module_paths:
+            return True
+        parsed = self._python_module_ast(source)
+        if parsed is None or _py_ast_directly_binds_name(parsed, name):
+            return True
+        if not module_imports:
+            return False
+        return self._python_stars_may_bind(
+            module_imports, name, python_stars, visited | {target_qn}
+        )
+
+    def _python_stars_may_bind(
+        self,
+        module_imports: Mapping[str, str],
+        name: str,
+        python_stars: PythonStarRules | None,
+        visited: frozenset[str],
+    ) -> bool:
+        for key, target in module_imports.items():
+            if not key.startswith(cs.GLOB_ALL):
+                continue
+            binds = self._python_star_binds(target, name, python_stars)
+            if binds is False:
+                continue
+            if binds is True or self._python_module_may_bind(
+                target, name, python_stars, visited
+            ):
+                return True
+        return False
+
     def _follow_python_star_reexport(
         self,
         source: str,
@@ -5498,11 +5610,7 @@ class CallResolver:
         python_stars: PythonStarRules | None,
         visited: frozenset[str],
     ) -> tuple[str | None, bool]:
-        binds = (
-            _star_binds(source, name, python_stars.exports)
-            if python_stars is not None
-            else (False if name.startswith(cs.PY_PRIVATE_PREFIX) else None)
-        )
+        binds = self._python_star_binds(source, name, python_stars)
         if binds is False:
             return None, False
         found = self._follow_python_reexports(
@@ -5512,10 +5620,7 @@ class CallResolver:
             return found, True
         if binds is True:
             return None, True
-        import_mapping = getattr(self.import_processor, "import_mapping", None)
-        if isinstance(import_mapping, Mapping) and name in import_mapping.get(
-            source, ()
-        ):
+        if self._python_module_may_bind(source, name, python_stars, visited):
             return None, True
         return None, False
 
@@ -9969,3 +10074,18 @@ def _python_final_module_binding(parsed: ast.Module, name: str) -> tuple[str, in
         elif _py_stmt_touches_module_name(stmt, name):
             state, def_line = "uncertain", 0
     return state, def_line
+
+
+def _py_ast_directly_binds_name(parsed: ast.Module, name: str) -> bool:
+    """Whether `parsed` binds or mutates `name` directly at module scope
+    (excluding plain top-level `from ... import *`)."""
+    for stmt in parsed.body:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if stmt.name == name:
+                return True
+        elif isinstance(stmt, ast.Import | ast.ImportFrom):
+            if _py_import_effect(stmt, name) == "import":
+                return True
+        elif _py_stmt_touches_module_name(stmt, name):
+            return True
+    return False

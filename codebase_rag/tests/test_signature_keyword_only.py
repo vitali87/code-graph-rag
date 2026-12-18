@@ -454,3 +454,104 @@ def test_signature_receipt_keeps_affected_tests_and_rollback_tail() -> None:
     assert verdict["affected_test_count"] == 12
     assert len(verdict["affected_tests"]) == 10
     assert verdict["affected_tests"][0] == "proj.tests.test_case_0"
+
+
+def test_python_reexport_overwritten_by_assignment_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def helper(x: int) -> int:\n    return x + 1\n",
+            "pkg/facade.py": (
+                "from .left import helper\n"
+                "from .right import helper as replacement\n"
+                "helper = replacement\n"
+            ),
+            "pkg/app.py": (
+                "from pkg.facade import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_reexport_shadowed_by_later_wildcard_assignment_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/other.py": "helper = lambda x: x + 1\n",
+            "pkg/api.py": "from .left import helper\nfrom .other import *\n",
+            "pkg/app.py": (
+                "from pkg.api import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "helper(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_reexport_unaffected_by_unrelated_later_wildcard(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/other.py": "def unrelated(x: int) -> int:\n    return x + 1\n",
+            "pkg/api.py": "from .left import helper\nfrom .other import *\n",
+            "pkg/app.py": (
+                "from pkg.api import helper\n\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
