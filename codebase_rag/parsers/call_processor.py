@@ -8615,6 +8615,22 @@ class CallProcessor:
             receiver=self._call_receiver(ctx, call_node, call_name),
         )
         if ctx.language == cs.SupportedLanguage.CPP:
+            if (
+                callee_info
+                and callee_info[0] == cs.NodeLabel.FUNCTION
+                and (func := call_node.child_by_field_name(cs.TS_FIELD_FUNCTION))
+                is not None
+                and func.type == cs.TS_CPP_FIELD_EXPRESSION
+                and (field := func.child_by_field_name(cs.FIELD_FIELD)) is not None
+                and (name := safe_decode_text(field))
+            ):
+                return self._resolver.cpp_member_callee(
+                    name,
+                    ctx.module_qn,
+                    call_node.start_byte,
+                    callee_info,
+                    self._cpp_this_class(ctx) if _is_this_receiver(func) else None,
+                )
             return self._resolver.cpp_namespace_callee(
                 call_node, ctx.module_qn, callee_info
             )
