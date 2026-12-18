@@ -21,7 +21,7 @@ from .. import logs as ls
 from .. import tool_errors as te
 from ..config import load_ignore_patterns
 from ..editing.transaction import TransactionConflict, TransactionError, repo_write_lock
-from ..language_spec import get_language_for_extension
+from ..language_spec import get_language_for_extension, parser_extension
 from ..sensitive_paths import is_git_internal
 from ..types_defs import StructuralReplaceChange, StructuralSearchMatch
 from ..utils.path_utils import is_regular_file, is_symlink_entry, should_skip_path
@@ -218,16 +218,6 @@ class AstGrepService:
     ) -> tuple[str, str] | None:
         # (rel_posix, ast_grep_lang) if the file is one ast-grep can parse
         # and passes the ignore rules / language filter, else None.
-        lang = get_language_for_extension(abs_path.suffix)
-        ast_grep_lang = (
-            cs.AST_GREP_LANGUAGES.get(lang)
-            if lang is not None
-            else _structural_tier_ids().get(abs_path.suffix)
-        )
-        if ast_grep_lang is None:
-            return None
-        if wanted is not None and ast_grep_lang != wanted:
-            return None
         # The same symlink rule as graph ingestion (issue #2451): a linked
         # file was searched twice and rewritten through the link twice. And
         # the same rule for a named pipe, whose read blocks until something
@@ -243,6 +233,17 @@ class AstGrepService:
                 is_file=True,
             )
         ):
+            return None
+        extension = parser_extension(abs_path)
+        lang = get_language_for_extension(extension)
+        ast_grep_lang = (
+            cs.AST_GREP_LANGUAGES.get(lang)
+            if lang is not None
+            else _structural_tier_ids().get(extension)
+        )
+        if ast_grep_lang is None:
+            return None
+        if wanted is not None and ast_grep_lang != wanted:
             return None
         return abs_path.relative_to(self.project_root).as_posix(), ast_grep_lang
 
