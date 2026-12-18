@@ -74,6 +74,10 @@ _python_file_to_module = partial(_file_to_module, package_marker=cs.INDEX_INIT)
 
 
 def _js_get_name(node: Node) -> str | None:
+    if node.type in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
+        from .parsers.js_ts.utils import named_expression_binding
+
+        return named_expression_binding(node)
     if node.type == cs.TS_CLASS_EXPRESSION:
         # An anonymous class expression carries its name on the binding it is
         # the value of (`static Proxy = class {...}`); recover it so the class
@@ -87,6 +91,19 @@ def _js_get_name(node: Node) -> str | None:
             decode_node_text(name_node.text) if name_node and name_node.text else None
         )
     return None
+
+
+def _js_scope_name(node: Node) -> str | None:
+    if node.type == cs.TS_ARROW_FUNCTION:
+        from .parsers.js_ts.utils import arrow_binding_name
+
+        return arrow_binding_name(node)
+    if node.type in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
+        name = node.child_by_field_name(cs.FIELD_NAME)
+        return _js_get_name(node) or (
+            decode_node_text(name.text) if name and name.text else None
+        )
+    return _js_get_name(node)
 
 
 _js_file_to_module = partial(_file_to_module, package_marker=cs.INDEX_INDEX)
@@ -501,6 +518,7 @@ JS_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_JS_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_JS_FUNCTION_TYPES),
     get_name=_js_get_name,
+    get_scope_name=_js_scope_name,
     file_to_module_parts=_js_file_to_module,
 )
 
@@ -508,6 +526,7 @@ TS_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_TS_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_TS_FUNCTION_TYPES),
     get_name=_js_get_name,
+    get_scope_name=_js_scope_name,
     file_to_module_parts=_js_file_to_module,
 )
 
