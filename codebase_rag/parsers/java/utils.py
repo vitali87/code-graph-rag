@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from tree_sitter import Node
 
@@ -22,12 +22,6 @@ if TYPE_CHECKING:
     from ...types_defs import ASTCacheProtocol
 
 
-class ClassContext(NamedTuple):
-    module_qn: str
-    target_class_name: str
-    root_node: Node
-
-
 def get_root_node_from_module_qn(
     module_qn: str,
     module_qn_to_file_path: dict[str, Path],
@@ -44,27 +38,6 @@ def get_root_node_from_module_qn(
 
     root_node, _ = entry
     return root_node
-
-
-def get_class_context_from_qn(
-    class_qn: str,
-    module_qn_to_file_path: dict[str, Path],
-    ast_cache: ASTCacheProtocol,
-) -> ClassContext | None:
-    parts = class_qn.split(cs.SEPARATOR_DOT)
-    if len(parts) < 2:
-        return None
-
-    module_qn = cs.SEPARATOR_DOT.join(parts[:-1])
-    target_class_name = parts[-1]
-
-    root_node = get_root_node_from_module_qn(
-        module_qn, module_qn_to_file_path, ast_cache, min_parts=1
-    )
-    if root_node is None:
-        return None
-
-    return ClassContext(module_qn, target_class_name, root_node)
 
 
 def extract_package_name(package_node: ASTNode) -> str | None:
