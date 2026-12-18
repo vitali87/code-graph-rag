@@ -11,6 +11,7 @@ from ... import logs as lg
 from ...decorators import recursion_guard
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType, SimpleNameLookup
 from ...utils import qn_markers
+from ..enum_variants import declared_variants, is_python_enum
 from ..import_processor import ImportProcessor
 from ..utils import follow_reexports, safe_decode_text
 from .utils import resolve_class_name, resolve_dotted_class
@@ -75,6 +76,14 @@ if TYPE_CHECKING:
             self, method_node: Node, method_qn: str, module_qn: str | None = None
         ) -> str | None: ...
 
+        def locally_bound_names(
+            self, caller: Node, module_qn: str
+        ) -> frozenset[str]: ...
+
+        def _get_mro(self, class_qn: str) -> list[str]: ...
+
+        def _find_class_node(self, class_qn: str) -> Node | None: ...
+
         def _get_assignment_alias(self, right: Node) -> _Alias | None: ...
 
         def _get_alias_type(
@@ -94,14 +103,75 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     module_qn_to_file_path: dict[str, Path]
     ast_cache: ASTCacheProtocol
 
+    _enum_members: dict[Node, frozenset[str]]
     _method_return_type_cache: dict[str, str | None]
     _self_assignment_cache: dict[tuple[Node, str], dict[str, str] | None]
+
+    def enum_class(self, owner: Node, module_qn: str) -> str | None:
+        name = safe_decode_text(owner)
+        if not name:
+            return None
+        if cs.SEPARATOR_DOT in name:
+            qn = resolve_dotted_class(
+                name, module_qn, self.import_processor, self.function_registry
+            )
+        else:
+            if (
+                name not in self.import_processor.import_mapping.get(module_qn, {})
+                and self.function_registry.get(module_qn + cs.SEPARATOR_DOT + name)
+                != NodeType.CLASS
+            ):
+                return None
+            qn = self._resolve_class_name(name, module_qn)
+        if not qn or not is_python_enum(self._get_mro(qn)):
+            return None
+        scope = owner.parent
+        while scope is not None and scope.type not in _OWN_SCOPE_BOUNDARIES:
+            scope = scope.parent
+        head = name.partition(cs.SEPARATOR_DOT)[0]
+        if scope is not None and head in self.locally_bound_names(scope, module_qn):
+            return None
+        return qn
+
+    def enum_member(self, node: Node, module_qn: str) -> tuple[str, bool] | None:
+        """The enum and whether this is a member. A known enum with an
+        unknown member must not fall through to a project-wide method guess.
+        """
+        if node.type == cs.TS_PY_ATTRIBUTE:
+            owner = node.child_by_field_name(cs.FIELD_OBJECT)
+        elif node.type == cs.TS_PY_SUBSCRIPT:
+            owner = node.child_by_field_name(cs.FIELD_VALUE)
+        else:
+            return None
+        if owner is None or owner.type not in (cs.TS_PY_IDENTIFIER, cs.TS_PY_ATTRIBUTE):
+            return None
+        if not (qn := self.enum_class(owner, module_qn)):
+            return None
+        if node.type == cs.TS_PY_SUBSCRIPT:
+            return qn, True
+        member = node.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
+        definition = self._find_class_node(qn)
+        if definition is None or member is None:
+            return qn, False
+        if definition not in self._enum_members:
+            origin = qn.rpartition(cs.SEPARATOR_DOT)[0]
+            self._enum_members[definition] = frozenset(
+                v.name
+                for v in declared_variants(
+                    definition,
+                    cs.SupportedLanguage.PYTHON,
+                    self.import_processor.import_mapping.get(origin),
+                )
+            )
+        return qn, safe_decode_text(member) in self._enum_members[definition]
 
     def _infer_type_from_expression(
         self, node: Node, module_qn: str, scope: Node | None = None
     ) -> str | None:
         # `scope`: where the expression is read, whose enclosing defs decide
         # which names are locals rather than the module's imports.
+        if enum := self.enum_member(node, module_qn):
+            return enum[0] if enum[1] else None
         if node.type == cs.TS_PY_CALL:
             return self._infer_call_expression_type(node, module_qn, scope)
         if node.type == cs.TS_PY_LIST_COMPREHENSION and (
@@ -183,6 +253,8 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     def _infer_type_from_expression_simple(
         self, node: Node, module_qn: str
     ) -> str | None:
+        if enum := self.enum_member(node, module_qn):
+            return enum[0] if enum[1] else None
         if node.type == cs.TS_PY_CALL:
             func_node = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
             if (
