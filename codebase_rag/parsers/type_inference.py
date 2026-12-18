@@ -1,5 +1,5 @@
+import itertools
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -1082,7 +1082,7 @@ class TypeInferenceEngine:
         modules = (
             self.import_processor.import_mapping.get(owner, {}) for owner in owners
         )
-        for uses in chain(local, modules):
+        for uses in itertools.chain(local, modules):
             # A direct import wins over globs in the same scope. Ambiguous
             # globs shadow outer imports too.
             if (target := uses.get(name)) is not None:
