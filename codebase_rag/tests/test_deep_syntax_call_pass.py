@@ -319,6 +319,10 @@ def test_failed_local_types_and_caller_failures_are_contained(
         cpp_updater = _index(cpp_root, _SHALLOW["cpp"](), cpp_mock)
     assert cpp_updater.call_pass_failures == [cpp_root / "a.cpp"]
     _fail_on_swallowed_pass_errors.clear()
+    # Retry the failed file before a no-op run can trust its cache.
+    cpp_updater.run()
+    assert not cpp_updater.skipped_because_in_sync
+    assert cpp_updater.call_pass_failures == []
     cpp_updater.run()
     assert cpp_updater.skipped_because_in_sync
     assert cpp_updater.call_pass_failures == []

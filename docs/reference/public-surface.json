@@ -3842,6 +3842,24 @@
           "envvar": []
         },
         {
+          "name": "fail_on_call_errors",
+          "kind": "option",
+          "flags": [
+            "--fail-on-call-errors"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": false,
+          "envvar": []
+        },
+        {
           "name": "update_graph",
           "kind": "option",
           "flags": [
@@ -8127,7 +8145,7 @@
   "graph_nodes": [
     {
       "label": "Project",
-      "properties": "{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?, python_frontend: string?}"
+      "properties": "{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?, python_frontend: string?, call_pass_failures: list[string]?}"
     },
     {
       "label": "Package",

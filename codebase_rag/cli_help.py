@@ -645,6 +645,10 @@ HELP_MAX_WAIT = (
     "anyway. Raised to --debounce when lower."
 )
 
+HELP_FAIL_ON_CALL_ERRORS = (
+    "Exit 1 after sync if call analysis failed in any file. "
+    "The next sync retries those files even without edits."
+)
 HELP_UPDATE_GRAPH = (
     "Parse the repository, sync its graph, then exit without starting the "
     "assistant (cgr start already syncs before it starts), so it cannot be "

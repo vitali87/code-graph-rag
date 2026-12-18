@@ -4694,6 +4694,13 @@ class GraphUpdater:
             return None
         return self._stored_project_root()
 
+    def _failed_call_keys(self) -> list[str]:
+        return [
+            path.relative_to(self.repo_path).as_posix()
+            for path in self.call_pass_failures
+            if path.is_relative_to(self.repo_path)
+        ]
+
     def _record_sync_time(self) -> None:
         """Stamp the Project with when this sync completed (issue #2444).
 
@@ -4724,6 +4731,7 @@ class GraphUpdater:
                         for _, lang in self._parsed_files
                     )
                     else None,
+                    cs.KEY_CALL_PASS_FAILURES: self._failed_call_keys() or None,
                 },
             )
         except Exception as exc:
@@ -4838,6 +4846,10 @@ class GraphUpdater:
         # keeps both artefacts one run behind, which only costs a rescan.
         hash_cache_published = True
         if self._pending_hash_cache is not None:
+            # The file parsed, but some CALLS are missing. Retry even when
+            # its bytes are unchanged so a second strict sync cannot pass
+            # merely because it found the first run's cache (#3173).
+            self._mark_for_retry(self._failed_call_keys())
             cache_path, new_hashes = self._pending_hash_cache
             # A single-file run may UPDATE an existing cache but must never
             # CREATE one, for the same reason it does not record the
@@ -13626,6 +13638,9 @@ class GraphUpdater:
         # The re-ingest ran the type checker again: a module it did not
         # finish has its files read again by the next run, as a run's do.
         self._mark_go_types_degraded_for_retry(hashes)
+        for key in self._failed_call_keys():
+            if key in hashes:
+                hashes[key] = cs.HASH_CACHE_UNREADABLE
         # Re-parsed, then out of reach when a later stage read it again
         # (`_mark_unreadable_for_retry`): its rows are missing, so the next
         # run reads it again, as it does a file a sync marks.
