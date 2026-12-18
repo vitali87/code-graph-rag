@@ -5,7 +5,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import codec.schema_pb2 as pb
 from codebase_rag import constants as cs
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services.protobuf_service import ProtobufFileIngestor
 from codebase_rag.tests.test_rename_op import RecordedGraph, _index, _write
 
 pytest.importorskip("tree_sitter_scala")
@@ -130,3 +134,20 @@ object Item { def first(): Int = 0 }
     assert _targets(graph, "Nested.Nest.other") == {
         ("CALLS", "Nested.Nest.Item$.last", "exact")
     }
+
+
+def test_singleton_kind_survives_protobuf_export(tmp_path: Path) -> None:
+    project = tmp_path / "shapes"
+    project.mkdir()
+    _write(project, "Shapes.scala", "class Circle {}\nobject Circle {}\n")
+    output = tmp_path / "out"
+    output.mkdir()
+    ingestor = ProtobufFileIngestor(str(output), split_index=False)
+    parsers, queries = load_parsers()
+    GraphUpdater(ingestor, project, parsers, queries).run()
+    index = pb.GraphCodeIndex.FromString((output / "index.bin").read_bytes())
+    assert {
+        node.class_node.qualified_name: node.class_node.kind
+        for node in index.nodes
+        if node.HasField("class_node")
+    } == {"shapes.Shapes.Circle": "", "shapes.Shapes.Circle$": "object"}
