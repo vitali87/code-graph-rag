@@ -1,5 +1,7 @@
 # Dead-code reachability roots: entry points and framework hooks.
 
+from .ast_python import PROPERTY_DECORATORS
+
 # A C++ operator overload / user-defined literal is defined with the reserved
 # `operator` keyword heading the name (`operator==`, `operator[]`, `operator""_json`).
 # It is invoked by operator/literal syntax, not a named call, so it is a dead-code
@@ -48,15 +50,7 @@ DEFAULT_ROOT_DECORATORS: frozenset[str] = frozenset(
         "model_serializer",
         "computed_field",
         "abstractmethod",
-        # Property-family accessors are invoked by ATTRIBUTE syntax -- a bare
-        # read/write like `obj._output_field_or_none` produces no call node,
-        # so no CALLS edge can ever land on them (django WhereNode.
-        # _output_field_or_none, Expression._constructor_signature). The same
-        # invisible-invocation argument as dunders: roots, not dead code.
-        "property",
-        "cached_property",
-        "classproperty",
-        "hybrid_property",
+        *PROPERTY_DECORATORS,
         "setter",
         "deleter",
         # Registration idioms whose handler the framework or the interpreter

@@ -3360,6 +3360,8 @@ class GraphUpdater:
                 generic_inherits,
             )
 
+        self.factory.definition_processor.resolve_python_properties()
+
         # Every Go type and method is registered by now, rehydrated ones
         # included, so method sets are complete (issue #2483).
         self._link_go_interfaces()
