@@ -30,6 +30,7 @@ LUA_FIELD_SEPARATOR = "."
 # `setmetatable(obj, T)` returns `obj` with `T` as its metatable: the idiom
 # that makes `obj` an instance of `T`.
 LUA_SETMETATABLE = "setmetatable"
+LUA_CONSTRUCTOR = "new"
 
 # Tree-sitter Lua node types for language_spec
 TS_LUA_CHUNK = "chunk"

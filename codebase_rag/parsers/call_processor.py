@@ -6435,6 +6435,10 @@ class CallProcessor:
             return name
 
         if name_node := call_node.child_by_field_name(cs.FIELD_NAME):
+            if language == cs.SupportedLanguage.LUA and (
+                name := lua_utils.table_call_name(name_node)
+            ):
+                return name
             if name_node.text is not None:
                 return decode_node_text(name_node.text)
 
@@ -8575,6 +8579,12 @@ class CallProcessor:
             return scala.callee
         if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
             return self._resolve_java_callee(ctx, call_node, call_var_types)
+        if ctx.language == cs.SupportedLanguage.LUA:
+            handled, result = self._resolver.resolve_lua_call_result(
+                call_node, ctx.module_qn, call_name, call_var_types
+            )
+            if handled:
+                return result
         if ctx.is_csharp and call_node.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
             return self._resolve_csharp_callee(
                 ctx, call_node, call_name, call_var_types

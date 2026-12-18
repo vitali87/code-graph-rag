@@ -322,6 +322,94 @@ def _field_valued_by(func_node: Node) -> Node | None:
     return parent
 
 
+def returned_table_name(chunk: Node) -> str | None:
+    """The table in a chunk's own `return M`, independent of its require alias."""
+    for statement in chunk.named_children:
+        if statement.type != cs.TS_RETURN_STATEMENT:
+            continue
+        for values in statement.named_children:
+            if is_chunk_return_list(values) and values.named_children:
+                table = _unparenthesized(values.named_children[0])
+                if table.type == cs.TS_LUA_IDENTIFIER:
+                    return safe_decode_text(table)
+    return None
+
+
+def table_call_name(index: Node) -> str | None:
+    # A formatter can put the dot on the next line after the table.
+    if index.type not in (
+        cs.TS_DOT_INDEX_EXPRESSION,
+        cs.TS_LUA_METHOD_INDEX_EXPRESSION,
+    ):
+        return None
+    table = index.child_by_field_name(cs.TS_LUA_FIELD_TABLE)
+    if table is None or table.type != cs.TS_LUA_IDENTIFIER:
+        return None
+    if index.type == cs.TS_DOT_INDEX_EXPRESSION:
+        field = index.child_by_field_name(cs.FIELD_FIELD)
+        separator = cs.LUA_FIELD_SEPARATOR
+    else:
+        field = index.child_by_field_name(cs.TS_LUA_FIELD_METHOD)
+        separator = cs.LUA_METHOD_SEPARATOR
+    if (name := safe_decode_text(table)) and (member := safe_decode_text(field)):
+        return f"{name}{separator}{member}"
+    return None
+
+
+def _returned_table(statement: Node) -> str | None:
+    values = next(
+        (c for c in statement.named_children if c.type == cs.TS_LUA_EXPRESSION_LIST),
+        None,
+    )
+    if not values or not values.named_child_count:
+        return None
+    call = _unparenthesized(values.named_children[0])
+    if call.type != cs.TS_LUA_FUNCTION_CALL:
+        return None
+    callee = call.child_by_field_name(cs.FIELD_NAME)
+    if callee is None:
+        return None
+    if name := table_call_name(callee):
+        parts = split_member_call(name)
+        if parts is None or parts[2] != cs.LUA_CONSTRUCTOR:
+            return None
+        return parts[0] if parts[0] != cs.KEYWORD_SELF else None
+    if safe_decode_text(callee) == cs.LUA_SETMETATABLE:
+        arguments = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+        if not arguments or arguments.named_child_count != 2:
+            return None
+        table = arguments.named_children[1]
+    else:
+        return None
+    if table is None or table.type != cs.TS_LUA_IDENTIFIER:
+        return None
+    name = safe_decode_text(table)
+    return None if name == cs.KEYWORD_SELF else name
+
+
+def factory_table(function: Node) -> str | None:
+    """The table built by every return of this function, excluding callbacks."""
+    body = function.child_by_field_name(cs.FIELD_BODY)
+    if body is None or not any(
+        child.type == cs.TS_RETURN_STATEMENT for child in body.named_children
+    ):
+        return None
+    table = None
+    stack = body.named_children
+    while stack:
+        node = stack.pop()
+        if node.type in (cs.TS_LUA_FUNCTION_DECLARATION, cs.TS_LUA_FUNCTION_DEFINITION):
+            continue
+        if node.type == cs.TS_RETURN_STATEMENT:
+            owner = _returned_table(node)
+            if owner is None or (table is not None and table != owner):
+                return None
+            table = owner
+        else:
+            stack.extend(node.named_children)
+    return table
+
+
 def member_spellings(
     owner_qn: str, member: str, separator: str = cs.LUA_FIELD_SEPARATOR
 ) -> tuple[str, str]:

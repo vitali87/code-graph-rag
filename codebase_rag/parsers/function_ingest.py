@@ -435,6 +435,12 @@ class FunctionIngestMixin:
             self._record_free_function_return_type(
                 func_node, language, resolution.qualified_name
             )
+            if language == cs.SupportedLanguage.LUA and (
+                table := lua_utils.factory_table(func_node)
+            ):
+                self.method_return_types[resolution.qualified_name] = (
+                    f"{module_qn}{cs.SEPARATOR_DOT}{table}"
+                )
             if language == cs.SupportedLanguage.LEAN:
                 self.import_processor.lean_declaration_modules[
                     resolution.qualified_name
