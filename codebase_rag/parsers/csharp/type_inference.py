@@ -4503,11 +4503,17 @@ class CSharpTypeInferenceEngine:
         caller_qn: str | None,
     ) -> str | None:
         expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
-        field = safe_decode_text(receiver.child_by_field_name(cs.FIELD_NAME))
-        if expr is not None and expr.type == cs.TS_CSHARP_THIS and field:
-            if class_qn := self._containing_class_qn(caller_qn):
-                if ftype := self._field_type(class_qn, field):
-                    return self._type_name_to_qn(ftype, module_qn)
+        if expr is not None and expr.type in (
+            cs.TS_CSHARP_THIS,
+            cs.TS_CSHARP_INVOCATION_EXPRESSION,
+            cs.TS_CSHARP_OBJECT_CREATION_EXPRESSION,
+            cs.TS_PARENTHESIZED_EXPRESSION,
+        ):
+            if field_type := self._member_field_type(
+                receiver, local_var_types, module_qn, caller_qn
+            ):
+                return self._type_name_to_qn(field_type, module_qn)
+            return None
         raw = safe_decode_text(receiver)
         return (
             self._dotted_receiver_qn(raw, local_var_types, module_qn) if raw else None
