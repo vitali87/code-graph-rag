@@ -26,13 +26,20 @@ def _exceeds_threshold(payload: dict) -> bool:
     return False
 
 
-def _excerpt(value: str, budget: int) -> str:
+def _excerpt(value: str, budget: int, *, keep_tail: bool = False) -> str:
     if len(value) <= budget and len(json.dumps(value)) <= budget:
         return value
-    prefix = value[:budget]
-    while prefix and len(json.dumps(prefix + "...")) > budget:
+    if not keep_tail:
+        prefix = value[:budget]
+        while prefix and len(json.dumps(prefix + "...")) > budget:
+            prefix = prefix[: len(prefix) // 2]
+        return prefix + "..."
+    half = max((budget - 7) // 2, 0)
+    prefix, suffix = value[:half], value[-half:] if half else ""
+    while (prefix or suffix) and len(json.dumps(f"{prefix} ... {suffix}")) > budget:
         prefix = prefix[: len(prefix) // 2]
-    return prefix + "..."
+        suffix = suffix[-(len(suffix) // 2) :] if len(suffix) > 1 else ""
+    return f"{prefix} ... {suffix}"
 
 
 def _samples(values: Sequence[object]) -> list[str]:
@@ -82,9 +89,14 @@ def _compact(payload: dict) -> dict[str, object]:
         "files": _samples(files),
         "site_count": len(payload.get(cs.KEY_SITES) or ()),
     }
+    keep_tail = payload.get("undone") is False
     for key in ("qualified_name", "old_name", "new_name", "message", cs.DICT_KEY_ERROR):
         if isinstance(value := payload.get(key), str):
-            receipt[key] = _excerpt(value, _TEXT_BYTES)
+            receipt[key] = _excerpt(
+                value,
+                _TEXT_BYTES,
+                keep_tail=keep_tail and key in ("message", cs.DICT_KEY_ERROR),
+            )
     if payload.get("undone") is not True and (tx_id := payload.get("transaction_id")):
         receipt["transaction_id"] = tx_id
     for key in (*_BLOCKERS, "doc_mentions"):

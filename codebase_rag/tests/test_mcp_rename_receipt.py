@@ -161,7 +161,12 @@ async def test_compact_receipt_retains_transaction_id_when_rollback_failed_and_l
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _payload()
-    payload.update(applied=False, undone=False, transaction_id="tx-still-on-disk")
+    payload.update(
+        applied=False,
+        undone=False,
+        transaction_id="tx-still-on-disk",
+        message=("verifier reason " * 60) + "ROLLBACK_REFUSED: newer edit stacked",
+    )
     payload["verdict"]["ok"] = False
     payload["verdict"]["affected_tests"] = [
         {
@@ -179,6 +184,7 @@ async def test_compact_receipt_retains_transaction_id_when_rollback_failed_and_l
     assert not reply["applied"]
     assert reply["undone"] is False
     assert reply["transaction_id"] == "tx-still-on-disk"
+    assert "ROLLBACK_REFUSED: newer edit stacked" in reply["message"]
     assert reply["verdict"]["affected_test_count"] == 15
     assert len(reply["verdict"]["affected_tests"]) == 10
     assert reply["verdict"]["affected_tests"][0] == "repo.tests.test_mod.test_case_0"
