@@ -4167,15 +4167,11 @@ class _SourceTrees:
     def python_ast(self, path: str) -> ast.Module | None:
         if path not in self._py_asts:
             raw = self.source(path)
-            if raw is None or self._repo_root is None:
+            if raw is None:
                 self._py_asts[path] = None
             else:
                 try:
-                    self._py_asts[path] = ast.parse(
-                        grammar_bytes(
-                            raw, cs.SupportedLanguage.PYTHON, self._repo_root / path
-                        )
-                    )
+                    self._py_asts[path] = ast.parse(raw)
                 except (SyntaxError, ValueError):
                     self._py_asts[path] = None
         return self._py_asts[path]
@@ -4622,9 +4618,99 @@ def _py_top_level_class_matches(parsed: ast.Module, name: str, line: int) -> boo
     return len(matched) == 1
 
 
+_PY_COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _py_spans_line(node: ast.AST, site_line: int) -> bool:
+    start = getattr(node, "lineno", None)
+    end = getattr(node, "end_lineno", None)
+    return isinstance(start, int) and isinstance(end, int) and start <= site_line <= end
+
+
+def _py_walrus_targets(node: ast.AST) -> Iterator[ast.AST]:
+    for child in ast.walk(node):
+        if isinstance(child, ast.NamedExpr):
+            yield child.target
+
+
+def _py_enclosing_child_scope(
+    body: list[ast.stmt], site_line: int
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    for stmt in body:
+        if isinstance(
+            stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+        ) and _py_spans_line(stmt, site_line):
+            return stmt
+    return None
+
+
+def _py_function_header_nodes(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.AST]:
+    return [
+        *node.decorator_list,
+        *node.args.defaults,
+        *(d for d in node.args.kw_defaults if d is not None),
+    ]
+
+
+def _py_scope_children(
+    node: ast.AST, site_line: int
+) -> tuple[bool, list[ast.AST], bool]:
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        children = _py_function_header_nodes(node)
+        if _py_spans_line(node, site_line):
+            children.extend([node.args, *node.body])
+        return True, children, True
+    if isinstance(node, ast.ClassDef):
+        children: list[ast.AST] = [*node.decorator_list, *node.bases, *node.keywords]
+        if _py_spans_line(node, site_line):
+            nested = _py_enclosing_child_scope(node.body, site_line)
+            children.extend([nested] if nested is not None else node.body)
+        return True, children, True
+    if isinstance(node, ast.Lambda):
+        children = [
+            *node.args.defaults,
+            *(d for d in node.args.kw_defaults if d is not None),
+        ]
+        if _py_spans_line(node, site_line):
+            children.extend([node.args, node.body])
+        return True, children, False
+    return False, [], True
+
+
+def _py_affecting_nodes(root: ast.AST, site_line: int) -> Iterator[ast.AST]:
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _PY_COMP_NODES):
+            if _py_spans_line(node, site_line):
+                stack.extend(ast.iter_child_nodes(node))
+            else:
+                yield from _py_walrus_targets(node)
+            continue
+        handled, children, yield_self = _py_scope_children(node, site_line)
+        if handled:
+            if yield_self:
+                yield node
+            stack.extend(children)
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _py_has_global_mutation(parsed: ast.Module, name: str) -> bool:
+    return any(
+        isinstance(node, ast.Global) and name in node.names for node in ast.walk(parsed)
+    )
+
+
 def _py_name_is_uniquely_bound(
     parsed: ast.Module,
     name: str,
+    site_line: int,
     *,
     class_line: int | None = None,
     import_line: int | None = None,
@@ -4637,9 +4723,11 @@ def _py_name_is_uniquely_bound(
         parsed, name, import_line
     ):
         return False
+    if _py_has_global_mutation(parsed, name):
+        return False
     imports = 0
     classes = 0
-    for node in ast.walk(parsed):
+    for node in _py_affecting_nodes(parsed, site_line):
         if isinstance(node, ast.alias):
             if node.name == "*":
                 return False
@@ -4658,6 +4746,7 @@ def _py_imported_class_targets(
     caller_path: str,
     definition: Definition,
     class_name: str,
+    site_line: int,
     before: Snapshot,
     after: Snapshot,
     parsed: ast.Module,
@@ -4675,7 +4764,9 @@ def _py_imported_class_targets(
             and b.imported_name == class_name
             and (b.module_path, b.imported_name, b.bound) in prior_named
             and b.line is not None
-            and _py_name_is_uniquely_bound(parsed, b.bound, import_line=b.line)
+            and _py_name_is_uniquely_bound(
+                parsed, b.bound, site_line, import_line=b.line
+            )
         ):
             targets.add(b.bound)
     prior_modules = {
@@ -4690,7 +4781,9 @@ def _py_imported_class_targets(
             and not b.imported_name
             and (b.module_path, b.bound) in prior_modules
             and b.line is not None
-            and _py_name_is_uniquely_bound(parsed, b.bound, import_line=b.line)
+            and _py_name_is_uniquely_bound(
+                parsed, b.bound, site_line, import_line=b.line
+            )
         ):
             targets.add(f"{b.bound}{cs.SEPARATOR_DOT}{class_name}")
     return targets
@@ -4699,6 +4792,7 @@ def _py_imported_class_targets(
 def _py_proven_class_targets(
     caller_path: str,
     definition: Definition,
+    site_line: int,
     before: Snapshot,
     after: Snapshot,
     parsed: ast.Module,
@@ -4710,11 +4804,13 @@ def _py_proven_class_targets(
     if caller_path != definition.path:
         return frozenset(
             _py_imported_class_targets(
-                caller_path, definition, class_name, before, after, parsed
+                caller_path, definition, class_name, site_line, before, after, parsed
             )
         )
     owner_def = after.definitions[owner_qn]
-    if _py_name_is_uniquely_bound(parsed, class_name, class_line=owner_def.start_line):
+    if _py_name_is_uniquely_bound(
+        parsed, class_name, site_line, class_line=owner_def.start_line
+    ):
         return frozenset({class_name})
     return frozenset()
 
@@ -4729,7 +4825,7 @@ def _reestablished_python_receiver(
     """Whether a carried-over Python site in an edited caller file still
     targets `definition`'s class through a proven class or construction
     receiver (e.g. `Cart().total`, `c = Cart(); c.total`, `cart.Cart().total`)."""
-    if _language(site.caller_path) != cs.SupportedLanguage.PYTHON:
+    if _language(site.caller_path) != cs.SupportedLanguage.PYTHON or site.line is None:
         return False
     fields = _MEMBER_FIELDS.get(cs.SupportedLanguage.PYTHON)
     root = trees.root(site.caller_path)
@@ -4741,7 +4837,7 @@ def _reestablished_python_receiver(
     if target is None:
         return False
     targets = _py_proven_class_targets(
-        site.caller_path, definition, before, after, parsed
+        site.caller_path, definition, site.line, before, after, parsed
     )
     if not targets:
         return False

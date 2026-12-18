@@ -623,6 +623,18 @@ def test_an_edited_member_call_needs_its_new_binding(
             cs.DELTA_ARITY_UNKNOWN,
             id="shadowed-class-downgrades",
         ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\n\n\ndef other():\n    Cart = object\n    return Cart\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_CONVENTION_READS_METHOD,
+            id="sibling-local-binding-keeps-reads-method",
+        ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\n\n\ndef mutate():\n    global Cart\n    Cart = object\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_ARITY_UNKNOWN,
+            id="sibling-global-mutation-downgrades",
+        ),
     ],
 )
 def test_property_to_method_in_edited_caller_file_reestablishes_explicit_receiver(
