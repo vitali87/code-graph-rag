@@ -1200,8 +1200,9 @@ class TypeInferenceEngine:
         # with a recorded return type, that type wins (a named constructor or
         # same-class factory keeps Base, a `static String describe()` local becomes
         # a String whose member calls then drop as external). A registered member
-        # WITHOUT a recorded return (void) untypes the local; an unregistered member
-        # keeps the heuristic.
+        # parsed without a return type untypes the local. A missing type
+        # on a restored method can mean the graph predates Dart return
+        # facts, so keep the heuristic as for an unregistered member.
         bindings = self.dart_type_inference.collect_static_call_bindings(caller_node)
         for name, (base, member) in bindings.items():
             if var_types.get(name) != base:
@@ -1210,10 +1211,10 @@ class TypeInferenceEngine:
             if method_qn is None:
                 continue
             recorded = self.method_return_types.get(method_qn)
-            if recorded is None:
-                var_types.pop(name, None)
-            else:
+            if recorded is not None:
                 var_types[name] = recorded
+            elif method_qn not in self.rehydrated_definition_paths:
+                var_types.pop(name, None)
 
     def _dart_unique_class_member(self, base: str, member: str) -> str | None:
         suffix = f"{cs.SEPARATOR_DOT}{base}{cs.SEPARATOR_DOT}{member}"
