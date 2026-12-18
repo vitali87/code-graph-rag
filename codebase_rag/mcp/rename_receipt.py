@@ -7,6 +7,7 @@ from codebase_rag import constants as cs
 
 _RECEIPT_THRESHOLD = 8192
 _SAMPLE_COUNT = 3
+_TEST_SAMPLE_COUNT = 10
 _SAMPLE_BYTES = 180
 _TEXT_BYTES = 480
 _BLOCKERS = (cs.KEY_AMBIGUOUS, cs.KEY_UNLOCATABLE, cs.KEY_UNPLANNED)
@@ -43,6 +44,32 @@ def _samples(values: Sequence[object]) -> list[str]:
     return samples
 
 
+def _test_samples(values: Sequence[object]) -> list[str]:
+    samples: list[str] = []
+    for item in values[:_TEST_SAMPLE_COUNT]:
+        if isinstance(item, dict):
+            value = item.get(cs.KEY_QUALIFIED_NAME) or item.get(cs.KEY_PATH, "")
+        else:
+            value = item
+        if isinstance(value, str) and value:
+            samples.append(_excerpt(value, _SAMPLE_BYTES))
+    return samples
+
+
+def _compact_verdict(verdict: object) -> dict[str, object] | None:
+    if not isinstance(verdict, dict):
+        return None
+    failures = verdict.get("failures") or ()
+    affected_tests = verdict.get("affected_tests") or ()
+    return {
+        "ok": verdict.get("ok"),
+        "failures": _samples(failures),
+        "failure_count": len(failures),
+        "affected_tests": _test_samples(affected_tests),
+        "affected_test_count": len(affected_tests),
+    }
+
+
 def _compact(payload: dict) -> dict[str, object]:
     files = payload.get("files") or ()
     applied = payload.get("applied", False)
@@ -58,25 +85,14 @@ def _compact(payload: dict) -> dict[str, object]:
     for key in ("qualified_name", "old_name", "new_name", "message", cs.DICT_KEY_ERROR):
         if isinstance(value := payload.get(key), str):
             receipt[key] = _excerpt(value, _TEXT_BYTES)
-    if applied and (tx_id := payload.get("transaction_id")):
+    if payload.get("undone") is not True and (tx_id := payload.get("transaction_id")):
         receipt["transaction_id"] = tx_id
     for key in (*_BLOCKERS, "doc_mentions"):
         entries = payload.get(key) or ()
         receipt[f"{key}_count"] = len(entries)
         if entries:
             receipt[key] = _samples(entries)
-    verdict = payload.get(cs.KEY_VERDICT)
-    if not isinstance(verdict, dict):
-        receipt[cs.KEY_VERDICT] = None
-    else:
-        failures = verdict.get("failures") or ()
-        affected_tests = verdict.get("affected_tests") or ()
-        receipt[cs.KEY_VERDICT] = {
-            "ok": verdict.get("ok"),
-            "failures": _samples(failures),
-            "failure_count": len(failures),
-            "affected_test_count": len(affected_tests),
-        }
+    receipt[cs.KEY_VERDICT] = _compact_verdict(payload.get(cs.KEY_VERDICT))
     return receipt
 
 

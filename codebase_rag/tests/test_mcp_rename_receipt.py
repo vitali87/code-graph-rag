@@ -153,3 +153,32 @@ async def test_small_reply_keeps_its_shape(
     payload = {"error": "No definition named repo.pkg.foo"}
     registry = _registry(tmp_path, monkeypatch, payload)
     assert await registry.rename("repo.pkg.foo", "bar") == payload
+
+
+@pytest.mark.asyncio
+async def test_compact_receipt_retains_transaction_id_when_rollback_failed_and_lists_affected_tests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _payload()
+    payload.update(applied=False, undone=False, transaction_id="tx-still-on-disk")
+    payload["verdict"]["ok"] = False
+    payload["verdict"]["affected_tests"] = [
+        {
+            "qualified_name": f"repo.tests.test_mod.test_case_{i}",
+            "path": f"tests/test_mod_{i}.py",
+            "depth": 1,
+            "through": "repo.pkg.foo",
+        }
+        for i in range(15)
+    ]
+    registry = _registry(tmp_path, monkeypatch, payload)
+    reply = await registry.rename("repo.pkg.foo", "bar")
+    assert isinstance(reply, dict)
+    assert _size(reply) < MAX_BYTES
+    assert not reply["applied"]
+    assert reply["undone"] is False
+    assert reply["transaction_id"] == "tx-still-on-disk"
+    assert reply["verdict"]["affected_test_count"] == 15
+    assert len(reply["verdict"]["affected_tests"]) == 10
+    assert reply["verdict"]["affected_tests"][0] == "repo.tests.test_mod.test_case_0"
