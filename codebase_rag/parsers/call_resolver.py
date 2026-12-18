@@ -7590,6 +7590,20 @@ class CallResolver:
             return None
         return result
 
+    def scala_super_member(
+        self, class_qn: str | None, member: str, parent: str | None
+    ) -> tuple[str, str] | None:
+        if not class_qn:
+            return None
+        # Scala mixes in the rightmost parent last. A qualified super
+        # selects one direct parent and cannot fall back to another.
+        for base in reversed(self.class_inheritance.get(class_qn, [])):
+            if parent and base.rpartition(cs.SEPARATOR_DOT)[2] != parent:
+                continue
+            if found := self.scala_member(base, member):
+                return found
+        return None
+
     def scala_object_qn(
         self, name: str, module_qn: str, position: int, scope: str
     ) -> str | None:

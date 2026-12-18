@@ -7,7 +7,7 @@ status: 0
   "resolved_by": "name",
   "reason": null,
   "budget_tokens": 1500,
-  "used_tokens": 919,
+  "used_tokens": 1409,
   "pieces": [
     {
       "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleArgument",
@@ -96,10 +96,54 @@ status: 0
       "why_included": "direct callee: its signature",
       "source": "def foreach(f: A => Unit): OptionDef[A, C] =",
       "tokens": 100
+    },
+    {
+      "qualified_name": "scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.calendarParser",
+      "file": "jvm/src/test/scala/scopt/ImmutableParserSpecJVM.scala",
+      "span": [
+        53,
+        58
+      ],
+      "why_included": "test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse",
+      "source": "def calendarParser(args: String*): Unit = {\n    val result = calendarParser1.parse(args.toSeq, Config())\n    assert(\n      result.get.calendarValue.getTime == new GregorianCalendar(2000, Calendar.JANUARY, 1).getTime\n    )\n  }",
+      "tokens": 177
+    },
+    {
+      "qualified_name": "scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.calendarParserFail",
+      "file": "jvm/src/test/scala/scopt/ImmutableParserSpecJVM.scala",
+      "span": [
+        59,
+        62
+      ],
+      "why_included": "test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse",
+      "source": "def calendarParserFail(args: String*): Unit = {\n    val result = calendarParser1.parse(args.toSeq, Config())\n    assert(result == None)\n  }",
+      "tokens": 153
+    },
+    {
+      "qualified_name": "scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.fileParser",
+      "file": "jvm/src/test/scala/scopt/ImmutableParserSpecJVM.scala",
+      "span": [
+        69,
+        72
+      ],
+      "why_included": "test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse",
+      "source": "def fileParser(args: String*): Unit = {\n    val result = fileParser1.parse(args.toSeq, Config())\n    assert(result.get.fileValue == new File(\"test.txt\"))\n  }",
+      "tokens": 160
     }
   ],
-  "omitted": [],
-  "omitted_count": 0,
+  "omitted": [
+    "scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.inetAddressParser (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.sourceParser (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.uriParser (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.jvm.src.test.scala.scopt.ImmutableParserSpecJVM.ImmutableParserSpecJVM.urlParser (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.jvm.src.test.scala.scopt.MonadicParserSpecJVM (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OParser.OParser$.parse)",
+    "scopt.shared.src.test.scala.scopttest.ImmutableParserSpec (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.bazOptStringParser (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.bigDecimalParser (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.bigDecimalParserFail (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)",
+    "scopt.shared.src.test.scala.scopttest.ImmutableParserSpec.ImmutableParserSpec.boolParserFail (test reaching it at depth 3 through scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse)"
+  ],
+  "omitted_count": 95,
   "truncated": false,
   "source_unavailable": false,
   "warning": null
