@@ -60,6 +60,7 @@ class Declaration(NamedTuple):
     start_col: int
     # The type a top-level receiver function adds itself to.
     receiver: str | None = None
+    binding_path: tuple[str, ...] = ()
 
 
 class PlacedDefinition(NamedTuple):
@@ -193,8 +194,9 @@ def place_declarations(
             continue
         owner = _owner(decl, open_scopes, module_qn)
         label = _label(decl, owner)
+        base = owner.qualified_name if owner else module_qn
         qualified_name = registry.register_unique_qn(
-            _join(owner.qualified_name if owner else module_qn, decl.name),
+            cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.name)),
             decl.start_line,
             decl.start_col,
         )

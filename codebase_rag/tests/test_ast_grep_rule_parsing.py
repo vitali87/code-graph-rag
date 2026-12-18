@@ -19,7 +19,12 @@ from pathlib import Path
 
 import pytest
 
-from codebase_rag.parsers.ast_grep_tier import _parse_rule, _parse_rules, _Rule
+from codebase_rag.parsers.ast_grep_tier import (
+    _parse_rule,
+    _parse_rules,
+    _require_scoped_names,
+    _Rule,
+)
 
 PATH = "nix.yaml"
 
@@ -86,3 +91,19 @@ def test_name_paths_are_preserved_and_kind_only() -> None:
         _parse({"pattern": "p", "name_paths": paths})
     with pytest.raises(ValueError, match="'name_child' applies to 'kind'"):
         _parse({"pattern": "p", "name_child": "n", "name_paths": paths})
+
+
+def test_binding_scopes_require_a_scoped_named_function_rule() -> None:
+    fields = {
+        "kind": "binding",
+        "has_child": "lambda",
+        "name_child": "attrpath",
+        "binding_scopes": True,
+    }
+    for missing in ("name_child", "has_child"):
+        with pytest.raises(ValueError, match="binding_scopes"):
+            _parse({k: v for k, v in fields.items() if k != missing})
+    with pytest.raises(ValueError, match="binding_scopes"):
+        _parse_rule(fields, PATH, "classes")
+    with pytest.raises(ValueError, match="scoped_names"):
+        _require_scoped_names(False, (_parse(fields),), (), PATH)

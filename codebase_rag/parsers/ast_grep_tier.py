@@ -78,6 +78,8 @@ class _Rule:
     # only when its value is a `function_expression`; without this every
     # attribute in a set would be emitted as a Function).
     has_child: str | None = None
+    # Parent bindings can supply a namespace without defining a symbol.
+    binding_scopes: bool = False
     # pattern rules only: keep just the leading identifier of the capture.
     # Elixir defs are macro calls, so the only pattern that matches a
     # zero-arg or guarded `def` captures the whole signature
@@ -111,6 +113,7 @@ def _require_selector_applies(
     for field, needs, needed_by in (
         ("name_head", pattern, "pattern"),
         ("has_child", kind, "kind"),
+        ("binding_scopes", kind, "kind"),
         ("name_child", kind, "kind"),
         ("name_paths", kind, "kind"),
         ("receiver_child", kind, "kind"),
@@ -135,6 +138,12 @@ def _parse_rule(raw: object, path_name: str, section: str) -> _Rule:
     has_child = fields.get("has_child")
     receiver_child = fields.get("receiver_child")
     name_paths = fields.get("name_paths")
+    if fields.get("binding_scopes") and not (
+        section == "functions" and name_child and has_child
+    ):
+        raise ValueError(
+            f"{path_name}: 'binding_scopes' needs a function rule with 'name_child' and 'has_child'"
+        )
     if name_paths and not isinstance(name_paths, list):
         raise ValueError(f"{path_name}: 'name_paths' must be a list")
     return _Rule(
@@ -143,6 +152,7 @@ def _parse_rule(raw: object, path_name: str, section: str) -> _Rule:
         name_child=str(name_child) if name_child else None,
         name_paths=tuple(cast("list[str]", name_paths or [])),
         has_child=str(has_child) if has_child else None,
+        binding_scopes=bool(fields.get("binding_scopes")),
         name_head=bool(fields.get("name_head")),
         receiver_child=str(receiver_child) if receiver_child else None,
     )
@@ -183,6 +193,8 @@ def _require_scoped_names(
     # under; with flat names they would be silently ignored.
     if scoped_names:
         return
+    if any(rule.binding_scopes for rule in functions):
+        raise ValueError(f"{path_name}: 'binding_scopes' needs 'scoped_names: true'")
     if type_extensions or any(rule.receiver_child for rule in functions):
         raise ValueError(
             f"{path_name}: 'type_extensions' and 'receiver_child' need 'scoped_names: true'"
@@ -294,6 +306,24 @@ def _leading_identifier(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+def _binding_path(node: SgNode, rule: _Rule) -> tuple[str, ...]:
+    # Nix attribute sets and calls like mkOptionType { ... } have a binding
+    # name but no graph node. A lambda binding already owns its descendants
+    # through place_declarations, including its unique @line suffix.
+    names: list[str] = []
+    for ancestor in node.ancestors():
+        if ancestor.kind() != rule.kind:
+            continue
+        children = ancestor.children()
+        if any(child.kind() == rule.has_child for child in children):
+            break
+        for child in children:
+            if child.kind() == rule.name_child:
+                names.append(child.text())
+                break
+    return tuple(reversed(names))
+
+
 def _declaration(
     kind: DeclKind, name: str, node: SgNode, rule: _Rule
 ) -> Declaration | None:
@@ -322,6 +352,7 @@ def _declaration(
         end_line=node_range.end.line + 1,
         start_col=node_range.start.column,
         receiver=receiver,
+        binding_path=_binding_path(node, rule) if rule.binding_scopes else (),
     )
 
 
