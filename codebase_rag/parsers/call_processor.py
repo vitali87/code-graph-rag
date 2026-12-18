@@ -3319,15 +3319,14 @@ class CallProcessor:
         call_starts: list[int] | None,
         owned_func_nodes: list[Node],
     ) -> list[Node] | None:
-        # The caller's own calls, sliced from the module-wide call list. A Rust
-        # named nested fn owns its body's calls, so its slice must exclude them
-        # rather than take the whole byte range; every other language filters by
-        # the plain byte span.
+        # A nested function with a caller of its own, including a Lua
+        # callback, owns the calls in its body.
         if all_call_nodes is None or call_starts is None:
             return None
         if language in (
             cs.SupportedLanguage.RUST,
             cs.SupportedLanguage.JULIA,
+            cs.SupportedLanguage.LUA,
         ):
             return self._calls_owned_by(
                 func_node, owned_func_nodes, all_call_nodes, call_starts
@@ -4792,7 +4791,7 @@ class CallProcessor:
             # uses: a returned or passed table has no assignment target at
             # all, and without this the body's calls were dropped or
             # credited to the enclosing function (#1631 review).
-            func_name = self._lua_caller_func_name(func_node)
+            func_name = lua_utils.function_value_name(func_node)
         if not func_name and language == cs.SupportedLanguage.JULIA:
             # Julia definition nodes carry no `name` field; recover it
             # here or the body is skipped.
@@ -4837,31 +4836,6 @@ class CallProcessor:
             func_name = cpp_utils.c_macro_split_function_name(func_node)
         return func_name or None
 
-    @staticmethod
-    def _lua_caller_func_name(func_node: Node) -> str | None:
-        field = lua_utils.field_function_path(func_node)
-        if field is not None:
-            return field[0]
-        # A field with no name is anonymous in the definition pass too;
-        # naming it after the assignment here would credit its calls to a
-        # node that does not exist (#1750 review).
-        if not lua_utils.is_field_value(func_node) and (
-            name := lua_utils.extract_assigned_name(
-                func_node, accepted_var_types=cs.LUA_NAMING_ASSIGNMENT_TARGETS
-            )
-        ):
-            return name
-        # Nameless, but a node the program reaches: the value of
-        # `t["lume.clamp"] =` or `t[k] =`, or a function the module returns
-        # (`return function() ... end`, `return { function() ... end }`). Its
-        # body's calls were dropped with the name (issue #2578); they belong
-        # to the node the definition pass registered under the generated name.
-        if lua_utils.bracket_assignment_target(
-            func_node
-        ) is not None or lua_utils.is_module_return_value(func_node):
-            return lua_utils.anonymous_function_name(func_node)
-        return None
-
     def _ingest_func_node_calls(
         self,
         func_node: Node,
@@ -4881,6 +4855,18 @@ class CallProcessor:
         # class bodies, TS declaration merging, and duplicate-suffixed
         # qns, and every divergence is a phantom caller (issue #652).
         if loc := self._recorded_caller(func_node, module_qn):
+            if (
+                language == cs.SupportedLanguage.LUA
+                and (factory := lua_utils.returning_function(func_node)) is not None
+                and (owner := self._recorded_caller(factory, module_qn)) is not None
+            ):
+                self._emit_inline_arg_function_ref(
+                    func_node,
+                    (owner.label, cs.KEY_QUALIFIED_NAME, owner.qualified_name),
+                    self._emit_rel,
+                    owner.qualified_name,
+                    module_qn=module_qn,
+                )
             filtered = self._filtered_calls_for(
                 func_node, language, all_call_nodes, call_starts, owned_func_nodes
             )
@@ -8685,6 +8671,29 @@ class CallProcessor:
             and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
         ):
             return self._judge_js_member_pick(ctx, call_node, call_name, callee_info)
+        if (
+            ctx.language == cs.SupportedLanguage.LUA
+            and callee_info is not None
+            and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+        ):
+            # Moving a callback under its actual owner must not make a
+            # same-named local or library call jump to a different closure.
+            callee = call_node.child_by_field_name(cs.FIELD_NAME)
+            if callee is not None and callee.type == cs.TS_LUA_IDENTIFIER:
+                if lua_utils.is_local_value(callee):
+                    return None
+                parent = callee_info[1].rpartition(cs.SEPARATOR_DOT)[0]
+                if (
+                    self._resolver.function_registry.get(parent)
+                    == cs.NodeLabel.FUNCTION
+                    and ctx.caller_qn != parent
+                    and not ctx.caller_qn.startswith(f"{parent}{cs.SEPARATOR_DOT}")
+                ):
+                    return None
+            if parts := lua_utils.split_member_call(call_name):
+                table, _, member = parts
+                if member in cs.LUA_STDLIB_MEMBERS.get(table, ()):
+                    return None
         return callee_info
 
     def _csharp_construction_by_arity(

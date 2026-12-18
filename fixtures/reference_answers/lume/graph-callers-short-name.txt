@@ -13,21 +13,6 @@ status: 0
     "label": "Function",
     "line": 688,
     "path": "lume.lua",
-    "qualified_name": "lume.lume.lume.hotswap",
-    "resolution": "exact",
-    "through": "lume.lume.lume.trim"
-  },
-  {
-    "arg_count": 1,
-    "callee_path": "lume.lua",
-    "col": 10,
-    "depth": 1,
-    "end_col": 22,
-    "end_line": 688,
-    "kwarg_names": [],
-    "label": "Function",
-    "line": 688,
-    "path": "lume.lua",
     "qualified_name": "lume.lume.onerror",
     "resolution": "exact",
     "through": "lume.lume.lume.trim"
