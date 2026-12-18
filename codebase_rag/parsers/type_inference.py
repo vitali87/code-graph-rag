@@ -603,6 +603,7 @@ class TypeInferenceEngine:
             self._lua_type_inference = LuaTypeInferenceEngine(
                 import_processor=self.import_processor,
                 function_registry=self.function_registry,
+                method_return_types=self.method_return_types,
                 project_name=self.project_name,
             )
         return self._lua_type_inference
