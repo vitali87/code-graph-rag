@@ -1095,10 +1095,8 @@ def member_type_map(type_node: Node) -> dict[str, str]:
 
 
 def _record_parameter_types(member_node: Node, field_types: dict[str, str]) -> None:
-    # A record's positional parameters ARE public properties of
-    # the record type; record them as members so receiver typing
-    # and the delegate-invoke gate see them (`Callback();` on a
-    # record param is Action.Invoke, not a first-party call).
+    # Records expose these as properties. A class or struct needs only
+    # local bindings for receiver and delegate-invocation resolution.
     for pl in member_node.children:
         if pl.type != cs.TS_CSHARP_PARAMETER_LIST:
             continue
@@ -1511,6 +1509,26 @@ def _primary_parameters(type_node: Node) -> Node | None:
     if params is None:
         params = _first_named_child(type_node, cs.TS_CSHARP_PARAMETER_LIST)
     return params
+
+
+@lru_cache(maxsize=_SCOPE_CACHE_SIZE)
+def primary_parameter_types(type_node: Node) -> tuple[tuple[str, str], ...]:
+    """Class and struct primary parameters are lexical, not properties.
+
+    A declared member of the same name wins in method bodies. Keep these
+    bindings out of the field map used by callers and derived types.
+    """
+    if type_node.type not in (
+        cs.TS_CSHARP_CLASS_DECLARATION,
+        cs.TS_CSHARP_STRUCT_DECLARATION,
+    ):
+        return ()
+    parameters: dict[str, str] = {}
+    _record_parameter_types(type_node, parameters)
+    if not parameters:
+        return ()
+    members = build_field_type_map(type_node)
+    return tuple((name, typ) for name, typ in parameters.items() if name not in members)
 
 
 def _declarator_names(field: Node) -> Iterator[str | None]:
