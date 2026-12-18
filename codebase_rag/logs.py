@@ -683,6 +683,10 @@ MG_LEGACY_PURGE = (
     "affected projects to rebuild their containment."
 )
 MG_ENSURING_INDEXES = "Ensuring label-property indexes for MERGE performance..."
+MG_INDEXES_PENDING = (
+    "Could not create indexes for {indexes}. MERGE and lookups may be slow "
+    "until a later sync creates them. {error}"
+)
 MG_INDEXES_DONE = "Indexes checked/created."
 MG_NODE_BUFFER_FLUSH = (
     "Node buffer reached batch size ({size}). Performing incremental flush."
