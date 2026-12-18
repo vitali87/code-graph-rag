@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag import constants as cs
 from codebase_rag.tests.conftest import get_relationships, run_updater
 
 SKIP = "c_sharp"
@@ -534,3 +535,63 @@ public class A {
     for callee in ("A.Log(string, int)", "A.Sum(int[])", "H.Opt(int, int)"):
         assert any(t.endswith(callee) for t in targets), (callee, targets)
     assert any(t.endswith("H.Many(int[])") for t in targets), targets
+
+
+def test_null_conditional_calls_keep_the_receiver_and_chain_result(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "N.cs").write_text(
+        """#nullable enable
+namespace Acme
+{
+    public class Sink
+    {
+        public void Emit(string s) { }
+        public Sink Next() => this;
+    }
+    public class Other
+    {
+        public void Emit(string s) { }
+        public Other Next() => this;
+    }
+    public class Pipeline
+    {
+        private Sink? _sink;
+        public Pipeline(Sink? sink) { _sink = sink; }
+        public void Local(Sink? s) { s?.Emit("a"); }
+        public void Field() { _sink?.Emit("b"); }
+        public void This() { this._sink?.Emit("c"); }
+        public void Chain(Sink? s) { s?.Next().Emit("d"); }
+        public void NullForgiving(Sink? s) { s!.Emit("e"); }
+        public void Twice(Sink? s) { s?.Next()?.Emit("g"); }
+        public void Plain(Sink s) { s.Emit("f"); }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    targets = {
+        (
+            edge.args[0][2].split(".")[-1],
+            edge.args[2][2].split("Acme.")[-1],
+            (edge.kwargs.get("properties") or edge.args[3])[cs.KEY_RESOLUTION],
+        )
+        for edge in get_relationships(mock_ingestor, cs.RelationshipType.CALLS)
+        if ".Pipeline." in edge.args[0][2]
+    }
+    callers = {
+        "Local(Sink)",
+        "Field",
+        "This",
+        "Chain(Sink)",
+        "Twice(Sink)",
+        "NullForgiving(Sink)",
+        "Plain(Sink)",
+    }
+    assert targets == {
+        (caller, "Sink.Emit(string)", cs.EdgeResolution.EXACT) for caller in callers
+    } | {
+        (caller, "Sink.Next", cs.EdgeResolution.EXACT)
+        for caller in ("Chain(Sink)", "Twice(Sink)")
+    }
