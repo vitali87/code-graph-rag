@@ -998,3 +998,49 @@ def test_python_package_init_reexport_with_unrelated_wildcard_is_acyclic(
     assert report.verdict is not None, report
     assert report.verdict.ok, report
     assert "helper(1, pad=0)" in _read(root, "pkg/app.py")
+
+
+def test_python_package_ancestor_init_cycle_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "from api import helper\n",
+            "pkg/impl.py": "def helper(x: int) -> int:\n    return x + 1\n",
+            "api.py": (
+                "def helper(x: int) -> int:\n"
+                "    return x\n\n"
+                "from pkg.impl import helper\n"
+            ),
+            "app.py": (
+                "from pkg import helper\n\ndef run() -> int:\n    return helper(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    impl_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert impl_report.applied, impl_report
+    assert "helper(1)" in _read(root, "app.py")
+    assert "helper(1, pad=0)" not in _read(root, "app.py")
+
+    api_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.api.helper",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not api_report.applied, api_report
+    assert api_report.unmapped, api_report
+    assert "helper(1)" in _read(root, "app.py")

@@ -5467,20 +5467,35 @@ class CallResolver:
                 targets.extend(vals)
         return targets
 
+    @staticmethod
+    def _add_python_import_deps(
+        module_qn: str,
+        target: str,
+        module_paths: Mapping[str, object],
+        deps: set[str],
+    ) -> None:
+        prefix = target
+        matched_direct = False
+        while prefix:
+            if prefix in module_paths and prefix != module_qn:
+                if not matched_direct or not module_qn.startswith(
+                    f"{prefix}{cs.SEPARATOR_DOT}"
+                ):
+                    deps.add(prefix)
+                matched_direct = True
+            elif prefix == module_qn and prefix in module_paths:
+                matched_direct = True
+            prefix, sep, _ = prefix.rpartition(cs.SEPARATOR_DOT)
+            if not sep:
+                break
+
     def _python_module_direct_deps(self, module_qn: str) -> set[str]:
         module_paths = getattr(self.type_inference, "module_qn_to_file_path", None)
         if not isinstance(module_paths, Mapping) or not module_paths:
             return set()
         deps: set[str] = set()
         for target in self._python_module_import_targets(module_qn):
-            prefix = target
-            while prefix:
-                if prefix in module_paths:
-                    deps.add(prefix)
-                    break
-                prefix, sep, _ = prefix.rpartition(cs.SEPARATOR_DOT)
-                if not sep:
-                    break
+            self._add_python_import_deps(module_qn, target, module_paths, deps)
         return deps
 
     def _python_module_in_import_cycle(self, module_qn: str) -> bool:
