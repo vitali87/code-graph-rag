@@ -5,9 +5,6 @@ status: 0
 ┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━┓
 ┃ Kind     ┃ Qualified Name                         ┃ Path     ┃   Lines ┃
 ┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━┩
-│ Function │ lume.lume.__call                       │ lume.lua │ 766-768 │
-│ Function │ lume.lume.__index                      │ lume.lua │ 568-568 │
-│ Function │ lume.lume.chain_mt.__index@754         │ lume.lua │ 754-757 │
 │ Function │ lume.lume.identity                     │ lume.lua │   24-26 │
 │ Function │ lume.lume.lume.combine.anonymous_508_9 │ lume.lua │ 509-511 │
 │ Function │ lume.lume.lume.fn.anonymous_455_9      │ lume.lua │ 456-459 │
@@ -19,5 +16,5 @@ status: 0
 │ Function │ lume.lume.serialize_map.string         │ lume.lua │ 547-547 │
 │ Function │ lume.lume.serialize_map.table          │ lume.lua │ 554-564 │
 └──────────┴────────────────────────────────────────┴──────────┴─────────┘
-13 candidate(s) for review.
+10 candidate(s) for review.
 --- stderr
