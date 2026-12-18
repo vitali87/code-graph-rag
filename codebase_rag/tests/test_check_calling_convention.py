@@ -594,3 +594,56 @@ def test_an_edited_member_call_needs_its_new_binding(
     )
     assert _verdicts(delta, "scale") == {"via": verdict}
     assert has_findings(delta) == (verdict == cs.DELTA_CONVENTION_INACCESSIBLE)
+
+
+@pytest.mark.parametrize(
+    ("before_body", "after_shop", "verdict"),
+    [
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_CONVENTION_READS_METHOD,
+            id="unchanged-construction-in-edited-file",
+        ),
+        pytest.param(
+            "def subtotal():\n    c = Cart()\n    return c.total + 1\n",
+            "from cart import Cart\n\n\ndef subtotal():\n    c = Cart()\n    return c.total + 1\n",
+            cs.DELTA_CONVENTION_READS_METHOD,
+            id="unchanged-sole-local-in-edited-file",
+        ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from other import Cart\n\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_ARITY_UNKNOWN,
+            id="rebound-import-downgrades",
+        ),
+        pytest.param(
+            "def subtotal():\n    return Cart().total + 1\n",
+            "from cart import Cart\nCart = object\n\ndef subtotal():\n    return Cart().total + 1\n",
+            cs.DELTA_ARITY_UNKNOWN,
+            id="shadowed-class-downgrades",
+        ),
+    ],
+)
+def test_property_to_method_in_edited_caller_file_reestablishes_explicit_receiver(
+    temp_repo: Path, before_body: str, after_shop: str, verdict: str
+) -> None:
+    cart = CART_PY.replace(
+        "    def total(self):", "    @property\n    def total(self):"
+    )
+    other = "class Cart:\n    total = 1\n"
+    before_shop = f"from cart import Cart\n\n{before_body}"
+    files = {"cart.py": cart, "other.py": other, "shop.py": before_shop}
+    store, updater = _index(temp_repo, files)
+    (temp_repo / "cart.py").write_text(CART_PY, encoding="utf-8")
+    (temp_repo / "shop.py").write_text(after_shop, encoding="utf-8")
+    changed = ["cart.py", "shop.py"]
+    delta = observe(
+        store.fetch_all,
+        PROJECT,
+        changed,
+        lambda: updater.reingest(changed),
+        repo_root=temp_repo,
+    )
+    assert _verdicts(delta, "total") == {"subtotal": verdict}
+    assert has_findings(delta) == (verdict == cs.DELTA_CONVENTION_READS_METHOD)
