@@ -2108,6 +2108,7 @@ def ingest_method(
     type_fact_sink: list | None = None,
     parameter_type_sink: list | None = None,
     member_aliases: tuple[str, ...] = (),
+    property_sink: list[tuple[str, str, list[str], PropertyDict]] | None = None,
 ) -> str | None:
     # Returns the registered method qn (post register_unique_qn, so with any
     # @line dedup suffix) so a caller can wire further edges to the exact node,
@@ -2187,7 +2188,16 @@ def ingest_method(
     method_props.update(anchor_hash_props(method_node, decorators))
     method_props.update(decorated_start_props(method_node))
 
-    is_property = _method_is_property(method_node, language, decorators)
+    if (
+        language == cs.SupportedLanguage.PYTHON
+        and decorators
+        and module_qn
+        and property_sink is not None
+    ):
+        property_sink.append((module_qn, method_qn, decorators, method_props))
+        is_property = False
+    else:
+        is_property = _method_is_property(method_node, language, decorators)
     if is_property:
         method_props[cs.KEY_IS_PROPERTY] = True
     _record_member_aliases(

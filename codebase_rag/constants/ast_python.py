@@ -509,7 +509,23 @@ PY_BUILTINS_MODULE = "builtins"
 PY_PROTOCOL = "Protocol"
 PY_METHOD_INIT = "__init__"
 DECORATOR_AT = "@"
-PROPERTY_DECORATORS: frozenset[str] = frozenset({"property", "cached_property"})
+PY_DUNDER_GET = "__get__"
+PROPERTY_DECORATORS: frozenset[str] = frozenset(
+    {
+        "property",
+        "cached_property",
+        "DynamicClassAttribute",
+        "reify",
+        "classproperty",
+        "hybrid_property",
+        "lazy_property",
+        "memoized_property",
+        "memoized_attribute",
+        "non_memoized_property",
+        "ro_memoized_property",
+        "ro_non_memoized_property",
+    }
+)
 ABSTRACT_DECORATORS: frozenset[str] = frozenset({"abstractmethod", "abstractproperty"})
 # A static method takes no receiver: a first parameter named `self` is explicit.
 STATIC_DECORATORS: frozenset[str] = frozenset({"staticmethod"})

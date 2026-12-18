@@ -22,6 +22,7 @@ from .. import native_trees
 from ..import_processor import ImportProcessor
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
 from .ast_analyzer import _homogeneous_element
+from .descriptors import property_decorator
 from .forward_refs import unquote_forward_refs
 from .utils import (
     annotation_text,
@@ -921,17 +922,18 @@ class PythonVariableAnalyzerMixin(_VarBase):
             if attr.startswith(cs.PY_SELF_PREFIX):
                 local_var_types.setdefault(attr, attr_type)
 
-    def _has_property_decorator(self, decorated_node: ASTNode) -> bool:
-        for child in decorated_node.children:
-            if child.type == cs.TS_PY_DECORATOR and (text := child.text):
-                tail = (
-                    text.decode(cs.ENCODING_UTF8)
-                    .lstrip(cs.DECORATOR_AT)
-                    .split(cs.SEPARATOR_DOT)[-1]
-                )
-                if tail in cs.PROPERTY_DECORATORS:
-                    return True
-        return False
+    def _has_property_decorator(self, decorated_node: ASTNode, module_qn: str) -> bool:
+        return any(
+            property_decorator(
+                name,
+                module_qn,
+                self.import_processor,
+                self.function_registry,
+                self.class_inheritance,
+            )
+            for child in decorated_node.children
+            if child.type == cs.TS_PY_DECORATOR and (name := safe_decode_text(child))
+        )
 
     def _infer_property_return_types(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -941,10 +943,10 @@ class PythonVariableAnalyzerMixin(_VarBase):
         # returned class rather than an ambiguous same-named method elsewhere.
         if (class_node := self._enclosing_class_node(caller_node)) is None:
             return
-        self._collect_property_return_types(class_node, local_var_types)
+        self._collect_property_return_types(class_node, local_var_types, module_qn)
 
     def _collect_property_return_types(
-        self, class_node: ASTNode, out: dict[str, str]
+        self, class_node: ASTNode, out: dict[str, str], module_qn: str
     ) -> None:
         body = class_node.child_by_field_name(cs.FIELD_BODY)
         if body is None:
@@ -952,7 +954,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         for child in body.children:
             if child.type != cs.TS_PY_DECORATED_DEFINITION:
                 continue
-            if not self._has_property_decorator(child):
+            if not self._has_property_decorator(child, module_qn):
                 continue
             func = next(
                 (c for c in child.children if c.type == cs.TS_PY_FUNCTION_DEFINITION),
@@ -1347,7 +1349,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if class_node is not None:
             class_module_qn = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
             raw: dict[str, str] = {}
-            self._collect_property_return_types(class_node, raw)
+            self._collect_property_return_types(class_node, raw, class_module_qn)
             self._collect_class_annotation_types(class_node, raw)
             if (init_node := self._find_init_method_node(class_node)) is not None:
                 init_types: dict[str, str] = {}
