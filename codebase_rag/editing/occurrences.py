@@ -30,6 +30,7 @@ path (`import_paths`), and a bare one as the scope around it binds it.
 """
 
 import re
+import unicodedata
 from collections.abc import Callable, Iterator
 from enum import Enum, auto
 from functools import cached_property, partial
@@ -878,63 +879,107 @@ class _File:
             return True
         return False if _possibly_project(paths) else None
 
+    def _decorator_tokens(self, name: str) -> list[Node]:
+        if self.source.isascii():
+            return list(self._names(frozenset({name})))
+        target = unicodedata.normalize("NFKC", name)
+        out: list[Node] = []
+        stack = [self.root]
+        while stack:
+            node = stack.pop()
+            if (
+                node.type == cs.TS_IDENTIFIER
+                and unicodedata.normalize("NFKC", _text(node)) == target
+            ):
+                out.append(node)
+            else:
+                stack.extend(reversed(node.children))
+        return out
+
+    def _decorator_token_binding(
+        self, token: Node
+    ) -> tuple[Node, tuple[ModulePath, ...] | None] | None:
+        statement = _import_statement(token)
+        if statement is not None:
+            bound = self._read(statement).bindings.get(_text(token))
+            return None if bound is None else (statement, bound)
+        if _py_decorator_binds(token) or _py_deletes_name(token):
+            return token, None
+        return None
+
     def _decorator_outer_bindings(
-        self, name: str, at: int
+        self,
+        tokens: list[Node],
+        target_nfkc: str,
+        local_scopes: set[Node],
+        at: int,
     ) -> list[tuple[ModulePath, ...] | None]:
         size = len(self.source)
-        around = [entry for entry in self._bindings(name) if entry[0] <= at < entry[1]]
-        for token in self._names(frozenset({name})):
-            if _import_statement(token) is not None or _binds(token):
+        found: dict[
+            tuple[int, int], tuple[int, int, tuple[ModulePath, ...] | None]
+        ] = {}
+        for token in tokens:
+            entry = self._decorator_token_binding(token)
+            if entry is None:
                 continue
-            if not (_py_extra_decorator_binds(token) or _py_deletes_name(token)):
+            owner, bound = entry
+            effective = _py_effective_scope(owner, target_nfkc, local_scopes)
+            if effective is not None and cs.RENAME_CLASS_MARKER in effective.type:
                 continue
-            span = _binding_span(token, size)
-            if span is not None and span[0] <= at < span[1]:
-                around.append((*span, None))
+            span = (
+                (0, size)
+                if effective is None
+                else (effective.start_byte, effective.end_byte)
+            )
+            if span[0] <= at < span[1]:
+                found[(owner.start_byte, owner.end_byte)] = (*span, bound)
+        around = list(found.values())
         if not around:
             return []
         width = min(end - start for start, end, _ in around)
         return [paths for start, end, paths in around if end - start == width]
 
-    def _class_token_binding(
-        self, token: Node, name: str
-    ) -> tuple[Node, tuple[ModulePath, ...] | None] | None:
-        statement = _import_statement(token)
-        if statement is not None:
-            bound = self._read(statement).bindings.get(name)
-            return None if bound is None else (statement, bound)
-        if _py_decorator_binds(token):
-            return token, None
-        return None
-
     def _collect_class_bindings(
-        self, name: str, scope: Node, cutoff: int | None
+        self,
+        tokens: list[Node],
+        target_nfkc: str,
+        local_scopes: set[Node],
+        scope: Node,
+        cutoff: int | None,
     ) -> tuple[list[tuple[Node, tuple[ModulePath, ...] | None]], bool]:
         found: dict[tuple[int, int], tuple[Node, tuple[ModulePath, ...] | None]] = {}
         has_del = False
-        for token in self._names(frozenset({name})):
+        for token in tokens:
             if _py_deletes_name(token):
-                if _scope_around(token) == scope and _before_cutoff(token, cutoff):
+                if _py_effective_scope(
+                    token, target_nfkc, local_scopes
+                ) == scope and _before_cutoff(token, cutoff):
                     has_del = True
                 continue
-            entry = self._class_token_binding(token, name)
+            entry = self._decorator_token_binding(token)
             if entry is None:
                 continue
             owner, bound = entry
-            if _scope_around(owner) == scope and _before_cutoff(owner, cutoff):
+            if _py_effective_scope(
+                owner, target_nfkc, local_scopes
+            ) == scope and _before_cutoff(owner, cutoff):
                 found[(owner.start_byte, owner.end_byte)] = (owner, bound)
         return sorted(found.values(), key=lambda item: item[0].start_byte), has_del
 
     def _class_decorator_bindings(
         self,
-        name: str,
+        tokens: list[Node],
+        target_nfkc: str,
+        local_scopes: set[Node],
         receiver: Node,
         scope: Node,
         outer: list[tuple[ModulePath, ...] | None],
     ) -> list[tuple[ModulePath, ...] | None]:
         in_loop = _in_class_loop(receiver, scope)
         cutoff = None if in_loop else receiver.start_byte
-        reachable, has_del = self._collect_class_bindings(name, scope, cutoff)
+        reachable, has_del = self._collect_class_bindings(
+            tokens, target_nfkc, local_scopes, scope, cutoff
+        )
         if not reachable:
             return outer
         if has_del or in_loop:
@@ -952,11 +997,23 @@ class _File:
         self, receiver: Node
     ) -> list[tuple[ModulePath, ...] | None]:
         name = _text(receiver)
-        outer = self._decorator_outer_bindings(name, receiver.start_byte)
+        target_nfkc = unicodedata.normalize("NFKC", name)
+        tokens = self._decorator_tokens(name)
+        local_scopes = {
+            scope
+            for token in tokens
+            if (entry := self._decorator_token_binding(token)) is not None
+            and (scope := _py_binding_scope(entry[0])) is not None
+        }
+        outer = self._decorator_outer_bindings(
+            tokens, target_nfkc, local_scopes, receiver.start_byte
+        )
         scope = _scope_around(receiver)
         if scope is None or cs.RENAME_CLASS_MARKER not in scope.type:
             return outer
-        return self._class_decorator_bindings(name, receiver, scope, outer)
+        return self._class_decorator_bindings(
+            tokens, target_nfkc, local_scopes, receiver, scope, outer
+        )
 
     def reexported_decorator(self, token: Node) -> bool | None:
         """Whether a bare Python decorator uses a proven package binding.
@@ -1720,6 +1777,83 @@ def _in_class_loop(node: Node, class_scope: Node) -> bool:
             return True
         cur = cur.parent
     return False
+
+
+def _py_binding_scope(owner: Node) -> Node | None:
+    parent = owner.parent
+    if (
+        parent is not None
+        and parent.type == "named_expression"
+        and _field(parent, owner) == cs.FIELD_NAME
+    ):
+        scope = parent.parent
+        while scope is not None and (
+            not _is_scope(scope) or scope.type in cs.PY_COMPREHENSION_TYPES
+        ):
+            scope = scope.parent
+        return scope
+    return _scope_around(owner)
+
+
+def _py_decl_mentions(node: Node, target_nfkc: str) -> bool:
+    return any(
+        child.type == cs.TS_IDENTIFIER
+        and unicodedata.normalize("NFKC", _text(child)) == target_nfkc
+        for child in node.named_children
+    )
+
+
+def _py_scope_declaration(scope: Node, target_nfkc: str) -> str | None:
+    body = scope.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return None
+    stack = list(body.named_children)
+    while stack:
+        node = stack.pop()
+        if _is_scope(node):
+            continue
+        if node.type == cs.TS_PY_GLOBAL_STATEMENT and _py_decl_mentions(
+            node, target_nfkc
+        ):
+            return "global"
+        if node.type == cs.TS_PY_NONLOCAL_STATEMENT and _py_decl_mentions(
+            node, target_nfkc
+        ):
+            return "nonlocal"
+        stack.extend(node.named_children)
+    return None
+
+
+def _py_enclosing_nonlocal_scope(
+    scope: Node, target_nfkc: str, local_scopes: set[Node]
+) -> Node | None:
+    outermost: Node | None = None
+    cur = scope.parent
+    while cur is not None:
+        if (
+            _is_scope(cur)
+            and cs.RENAME_CLASS_MARKER not in cur.type
+            and cur.type not in cs.PY_COMPREHENSION_TYPES
+        ):
+            outermost = cur
+            if cur in local_scopes and _py_scope_declaration(cur, target_nfkc) is None:
+                return cur
+        cur = cur.parent
+    return outermost
+
+
+def _py_effective_scope(
+    owner: Node, target_nfkc: str, local_scopes: set[Node]
+) -> Node | None:
+    scope = _py_binding_scope(owner)
+    if scope is None:
+        return None
+    decl = _py_scope_declaration(scope, target_nfkc)
+    if decl == "global":
+        return None
+    if decl == "nonlocal":
+        return _py_enclosing_nonlocal_scope(scope, target_nfkc, local_scopes)
+    return scope
 
 
 def _shadow(binding: Node, own_module: bool, size: int) -> tuple[int, int] | None:

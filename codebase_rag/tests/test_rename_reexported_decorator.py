@@ -267,3 +267,107 @@ def test_staging_refuses_when_decorator_proof_input_changes_after_planning(
         )
         with pytest.raises(RenameRefused):
             planner._stage(report, "wrap")
+
+
+def test_comprehension_walrus_rebinding_refuses_reexported_decorator(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    package = root / "fixture_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from .util import decorate as decorate\n")
+    (package / "util.py").write_text("def decorate(fn):\n    return fn\n")
+    use_code = (
+        "import fixture_pkg as pkg\n"
+        "replacement = object()\n"
+        "[(pkg := replacement) for _ in range(1)]\n\n"
+        "def make():\n"
+        "    @pkg.decorate\n"
+        "    def inner():\n"
+        "        return 1\n"
+        "    return inner()\n"
+    )
+    source = root / "use.py"
+    source.write_text(use_code)
+
+    result = _run_mcp_rename(root, tmp_path / "graph.sqlite", "decorate", "wrap")
+    assert result["unplanned"], result
+    assert not result.get("applied"), result
+    assert source.read_text() == use_code
+
+
+def test_class_global_reassignment_refuses_method_nested_decorator(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    package = root / "fixture_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from .util import decorate as decorate\n")
+    (package / "util.py").write_text("def decorate(fn):\n    return fn\n")
+    use_code = (
+        "import fixture_pkg as pkg\n"
+        "replacement = object()\n\n"
+        "def make():\n"
+        "    class Box:\n"
+        "        global pkg\n"
+        "        pkg = replacement\n\n"
+        "        def real_method(self):\n"
+        "            @pkg.decorate\n"
+        "            def inner():\n"
+        "                return 2\n"
+        "            return inner()\n"
+        "    return Box\n"
+    )
+    source = root / "use.py"
+    source.write_text(use_code)
+
+    result = _run_mcp_rename(root, tmp_path / "graph.sqlite", "decorate", "wrap")
+    assert result["unplanned"], result
+    assert not result.get("applied"), result
+    assert source.read_text() == use_code
+
+
+def test_nfkc_equivalent_local_binding_shadows_decorator_qualifier(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    package = root / "fixture_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from .util import decorate as decorate\n")
+    (package / "util.py").write_text("def decorate(fn):\n    return fn\n")
+    use_code = (
+        "import fixture_pkg as pkg\n\n"
+        "def make():\n"
+        "    \U0001d429\U0001d424\U0001d420 = object()\n"
+        "    @pkg.decorate\n"
+        "    def inner():\n"
+        "        return 1\n"
+        "    return inner()\n"
+    )
+    source = root / "use.py"
+    source.write_text(use_code, encoding="utf-8")
+
+    result = _run_mcp_rename(root, tmp_path / "graph.sqlite", "decorate", "wrap")
+    assert result.get("applied"), result
+    assert "@pkg.decorate" in source.read_text(encoding="utf-8")
+
+
+def test_latin1_package_init_still_proves_reexported_decorator(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    package = root / "fixture_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_bytes(
+        "# -*- coding: latin-1 -*-\n"
+        "# caf\xe9\n"
+        "from .util import decorate as decorate\n".encode("latin-1")
+    )
+    (package / "util.py").write_text("def decorate(fn):\n    return fn\n")
+    source = root / "use.py"
+    source.write_text(CALLS)
+
+    result = _run_mcp_rename(root, tmp_path / "graph.sqlite", "decorate", "wrap")
+    assert result.get("applied"), result
+    assert result["verdict"]["ok"], result
+    assert source.read_text() == CALLS.replace("@pkg.decorate", "@pkg.wrap", 1)

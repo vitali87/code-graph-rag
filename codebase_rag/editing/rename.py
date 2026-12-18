@@ -3324,7 +3324,7 @@ class Renamer:
             ] or site.alias not in (None, old_name):
                 continue
             try:
-                parsed = ast.parse(patcher.source(site.path))
+                parsed = ast.parse(patcher.source(site.path).decode(cs.ENCODING_UTF8))
             except (SyntaxError, ValueError):
                 packages[site.path] = False
                 sources.pop(site.path, None)
