@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,6 +17,7 @@ from .. import constants as cs
 from ..capture import CaptureSelection
 from ..services import IngestorProtocol
 from ..types_defs import ASTCacheProtocol, FunctionRegistryTrieProtocol, NodeType
+from .grpc_bindings import GrpcBindings, RpcEdge, Source
 from .import_processor import ImportProcessor
 from .io_access.constants import KEY_KIND, RESOURCE_QN_FORMAT, ResourceKind
 from .io_access.processor import _RPC_PACKAGE_SUFFIX, _rpc_qualifier_resolves
@@ -25,6 +26,7 @@ from .utils import safe_decode_text
 # The connect-go handler constructor: `New<Stem>Handler`, qualified by a
 # generated package whose name ends in `connect` (the client-side mirror is
 # `New<Stem>Client` in io_access).
+_REGISTER_RE = re.compile(r"^Register([A-Z]\w*)Server$")
 _RPC_HANDLER_RE = re.compile(r"^New([A-Z]\w*)Handler$")
 
 
@@ -124,16 +126,17 @@ class _Wiring(NamedTuple):
     stem: str
     arg: Node
     position: int
+    grpc: bool
 
 
-class GoRpcExposureProcessor:
-    """Detects connect-go handler wiring in a function body and emits EXPOSES
-    edges from the impl type's contract methods to RPC Resource nodes."""
+class RpcProcessor:
+    """Join gRPC and Connect clients and handlers on shared RPC resources."""
 
     __slots__ = (
         "_ingestor",
         "_import_processor",
-        "_enabled",
+        "_selection",
+        "_grpc",
         "_function_registry",
         "_simple_name_lookup",
         "_module_paths",
@@ -158,7 +161,10 @@ class GoRpcExposureProcessor:
     ) -> None:
         self._ingestor = ingestor
         self._import_processor = import_processor
-        self._enabled = selection.rel_enabled(cs.RelationshipType.EXPOSES)
+        self._selection = selection
+        self._grpc = GrpcBindings(
+            import_processor, function_registry, self._imported_package_members
+        )
         self._function_registry = function_registry
         self._simple_name_lookup = simple_name_lookup
         self._module_paths = module_paths
@@ -170,13 +176,27 @@ class GoRpcExposureProcessor:
         self._dir_members_cache: dict[str, list[str]] = {}
         self._embedded_cache: dict[str, list[str]] = {}
 
+    def reset(self) -> None:
+        self._grpc.reset()
+        self._dir_members_cache.clear()
+        self._embedded_cache.clear()
+
     def process_caller(
         self,
         caller_node: Node,
         module_qn: str,
         language: cs.SupportedLanguage,
+        caller_spec: Source,
+        has_own_pass: Callable[[Node], bool],
     ) -> None:
-        if not self._enabled or language is not cs.SupportedLanguage.GO:
+        exposes = self._selection.rel_enabled(cs.RelationshipType.EXPOSES)
+        if not exposes and not self._selection.io_enabled:
+            return
+        for edge in self._grpc.edges(
+            caller_node, caller_spec, module_qn, language, has_own_pass
+        ):
+            self._emit(edge)
+        if not exposes or language is not cs.SupportedLanguage.GO:
             return
         wirings = self._wiring_calls(caller_node, module_qn)
         if not wirings:
@@ -208,9 +228,25 @@ class GoRpcExposureProcessor:
         connect_dir = import_map.get(wiring.qualifier)
         if impl_qn is None or connect_dir is None:
             return
-        for method in self._contract_methods(connect_dir, wiring.stem):
+        if wiring.grpc and not self._grpc.go_service(
+            module_qn, wiring.qualifier, wiring.stem
+        ):
+            return
+        methods = self._contract_methods(connect_dir, wiring.stem, wiring.grpc)
+        if wiring.grpc and not methods:
+            methods = sorted(self._grpc.methods(wiring.stem))
+        for method in methods:
+            if wiring.grpc and not method[:1].isupper():
+                continue
             if source_qn := self._method_source_qn(impl_qn, method, {}):
-                self._emit_exposure(source_qn, wiring.stem, method)
+                self._emit(
+                    RpcEdge(
+                        (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, source_qn),
+                        wiring.stem,
+                        method,
+                        True,
+                    )
+                )
 
     def _wiring_calls(self, caller_node: Node, module_qn: str) -> list[_Wiring]:
         import_map = self._import_processor.import_mapping.get(module_qn, {})
@@ -236,15 +272,30 @@ class GoRpcExposureProcessor:
         field = func.child_by_field_name(cs.TS_GO_FIELD_FIELD)
         if operand is None or operand.type != cs.TS_GO_IDENTIFIER or field is None:
             return None
-        match = _RPC_HANDLER_RE.match(safe_decode_text(field) or "")
+        name = safe_decode_text(field) or ""
         qualifier = safe_decode_text(operand) or ""
-        if not match or not _rpc_qualifier_resolves(qualifier, import_map):
+        registration = _REGISTER_RE.fullmatch(name)
+        if registration:
+            if qualifier not in import_map:
+                return None
+            stem = registration[1]
+            index = 1
+        elif (match := _RPC_HANDLER_RE.fullmatch(name)) and _rpc_qualifier_resolves(
+            qualifier, import_map
+        ):
+            stem = match[1]
+            index = 0
+        else:
             return None
         arguments = node.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if arguments is None or not arguments.named_children:
+        if arguments is None or arguments.named_child_count <= index:
             return None
         return _Wiring(
-            qualifier, match.group(1), arguments.named_children[0], node.start_byte
+            qualifier,
+            stem,
+            arguments.named_children[index],
+            node.start_byte,
+            registration is not None,
         )
 
     def _param_types(self, caller_node: Node) -> dict[str, str]:
@@ -492,14 +543,14 @@ class GoRpcExposureProcessor:
         ]
         return matches[0] if len(matches) == 1 else None
 
-    def _contract_methods(self, connect_dir: str, stem: str) -> list[str]:
+    def _contract_methods(self, connect_dir: str, stem: str, grpc: bool) -> list[str]:
         # Method names of the generated `<Stem>Handler` interface, read
         # syntactically from the vendored codegen (interface method specs are
         # not graph nodes). Embedded interfaces are not followed: connect-go
         # never emits them.
         if self._ast_cache is None:
             return []
-        interface_name = f"{stem}Handler"
+        interface_name = f"{stem}Server" if grpc else f"{stem}Handler"
         for member in self._package_dir_members(connect_dir):
             path = self._module_paths.get(member)
             entry = self._ast_cache.load(path) if path is not None else None
@@ -597,6 +648,8 @@ class GoRpcExposureProcessor:
             return None
         declaring_module = embedded.rsplit(cs.SEPARATOR_DOT, 1)[0]
         clause = self._go_package_names.get(declaring_module)
+        if name.startswith("Unimplemented") and name.endswith("Server"):
+            return None
         if clause is not None and clause.endswith(_RPC_PACKAGE_SUFFIX):
             return None
         return embedded
@@ -619,7 +672,7 @@ class GoRpcExposureProcessor:
                     != type_name
                 ):
                     continue
-                return GoRpcExposureProcessor._struct_embedded_entries(struct)
+                return RpcProcessor._struct_embedded_entries(struct)
         return []
 
     @staticmethod
@@ -638,7 +691,7 @@ class GoRpcExposureProcessor:
                 c.type == cs.TS_GO_FIELD_IDENTIFIER for c in decl.named_children
             ):
                 continue
-            if entry := GoRpcExposureProcessor._embedded_entry(decl):
+            if entry := RpcProcessor._embedded_entry(decl):
                 entries.append(entry)
         return entries
 
@@ -659,8 +712,16 @@ class GoRpcExposureProcessor:
                 return (qualifier, name)
         return None
 
-    def _emit_exposure(self, method_qn: str, stem: str, method: str) -> None:
-        identity = f"{stem}{cs.SEPARATOR_DOT}{method}"
+    def _emit(self, edge: RpcEdge) -> None:
+        candidates = (
+            (cs.RelationshipType.EXPOSES,)
+            if edge.exposes
+            else (cs.RelationshipType.READS_FROM, cs.RelationshipType.WRITES_TO)
+        )
+        rels = [rel for rel in candidates if self._selection.rel_enabled(rel)]
+        if not rels:
+            return
+        identity = f"{edge.stem}{cs.SEPARATOR_DOT}{edge.operation}"
         resource_qn = RESOURCE_QN_FORMAT.format(
             kind=ResourceKind.RPC.value, identity=identity
         )
@@ -672,8 +733,9 @@ class GoRpcExposureProcessor:
                 KEY_KIND: ResourceKind.RPC.value,
             },
         )
-        self._ingestor.ensure_relationship_batch(
-            (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
-            cs.RelationshipType.EXPOSES,
-            (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn),
-        )
+        for rel in rels:
+            self._ingestor.ensure_relationship_batch(
+                edge.source,
+                rel,
+                (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn),
+            )

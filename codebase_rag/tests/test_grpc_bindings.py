@@ -1,0 +1,201 @@
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.capture import resolve_capture
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+
+_FILES = {
+    "greeter.proto": """syntax = "proto3"; package greet.v1;
+service Greeter { rpc SayBye(Hello) returns (Hello); rpc SayHello(Hello) returns (Hello); }
+message Hello {}
+""",
+    "go.mod": "module example.com/app\n\ngo 1.22\n",
+    "gen/greeter_grpc.pb.go": """package gen
+type GreeterServer interface { SayHello(); SayBye(); mustEmbedUnimplementedGreeterServer() }
+type GreeterClient interface { SayHello(); SayBye() }
+func RegisterGreeterServer(s any, impl GreeterServer) {}
+func NewGreeterClient(c any) GreeterClient {return nil}
+""",
+    "server/server.go": """package server
+import pb "example.com/app/gen"
+type server struct{}
+func (s *server) SayHello(){}
+func (s *server) SayBye(){}
+func (s *server) Helper(){}
+func serve(s any) { pb.RegisterGreeterServer(s, &server{}) }
+""",
+    "client/client.go": """package client
+import pb "example.com/app/gen"
+func bye(conn any) { c := pb.NewGreeterClient(conn); c.SayBye() }
+func hello(conn any) { pb.NewGreeterClient(conn).SayHello() }
+""",
+    "py/main.py": """import greeter_pb2_grpc as pb
+from greeter_pb2_grpc import GreeterStub as Client
+class Servicer(pb.GreeterServicer):
+    def SayHello(self, request, context): return request
+    def Helper(self): pass
+class Other:
+    def SayBye(self, request, context): return request
+def serve(server): pb.add_GreeterServicer_to_server(Other(), server)
+def hello(channel, req):
+    c = pb.GreeterStub(channel)
+    return c.SayHello(req)
+def bye(channel, req): return Client(channel).SayBye(req)
+""",
+    "java/Example.java": """class Example extends GreeterGrpc.GreeterImplBase {
+  @Override public void sayHello(Request req, Observer obs) {}
+  public void helper() {}
+  void hello(Channel channel) {
+    var stub = GreeterGrpc.newBlockingStub(channel);
+    stub.sayHello(req);
+  }
+  void bye(Channel channel) { GreeterGrpc.newFutureStub(channel).sayBye(req); }
+}
+""",
+    "js/greeter.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+function sayHello(call, callback) { callback(null, {}); }
+function serve(server) { server.addService(pkg.Greeter.service, { sayHello }); }
+function bye(addr) { const c = new pkg.Greeter(addr, grpc.credentials.createInsecure()); c.sayBye({}); }
+""",
+}
+
+
+def _edges(
+    root: Path, files: dict[str, str], io: bool = True
+) -> set[tuple[str, str, str]]:
+    for path, text in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    parsers, queries = load_parsers()
+    graph = MagicMock()
+    GraphUpdater(
+        ingestor=graph,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        capture=resolve_capture([cs.CaptureGroup.IO.value] if io else []),
+    ).run()
+    return {
+        (source[2], str(rel), target[2])
+        for call in graph.ensure_relationship_batch.call_args_list
+        for source, rel, target, *_ in [call.args]
+        if target[2].startswith("resource::RPC::")
+    }
+
+
+@pytest.fixture
+def rpc(tmp_path: Path) -> set[tuple[str, str, str]]:
+    return _edges(tmp_path / "proj", _FILES)
+
+
+def test_only_service_operations_are_exposed(rpc: set[tuple[str, str, str]]) -> None:
+    assert {(src, dst) for src, rel, dst in rpc if rel == "EXPOSES"} == {
+        ("proj.server.server.server.SayHello", "resource::RPC::Greeter.SayHello"),
+        ("proj.server.server.server.SayBye", "resource::RPC::Greeter.SayBye"),
+        ("proj.py.main.Servicer.SayHello", "resource::RPC::Greeter.SayHello"),
+        ("proj.py.main.Other.SayBye", "resource::RPC::Greeter.SayBye"),
+        (
+            "proj.java.Example.Example.sayHello(Request,Observer)",
+            "resource::RPC::Greeter.SayHello",
+        ),
+        ("proj.js.greeter.sayHello", "resource::RPC::Greeter.SayHello"),
+    }
+
+
+def test_direct_and_bound_clients_join_the_same_rpc(
+    rpc: set[tuple[str, str, str]],
+) -> None:
+    expected = {
+        (
+            "proj." + module + "." + name + args,
+            rel,
+            "resource::RPC::Greeter.Say" + name.title(),
+        )
+        for module, args in (
+            ("client.client", ""),
+            ("py.main", ""),
+            ("java.Example.Example", "(Channel)"),
+            ("js.greeter", ""),
+        )
+        for name in ("hello", "bye")
+        if name == "bye" or module != "js.greeter"
+        for rel in ("READS_FROM", "WRITES_TO")
+    }
+    assert {edge for edge in rpc if edge[1] != "EXPOSES"} == expected
+
+
+def test_unrelated_factories_and_shadowed_receivers_are_silent(tmp_path: Path) -> None:
+    assert not _edges(
+        tmp_path / "proj",
+        {
+            "go.mod": _FILES["go.mod"],
+            "main.go": 'package main\nimport pb "example.com/app/fake"\nfunc main(){ pb.NewWebClient(c).Get() }\n',
+            "fake/web.go": "package fake\nfunc NewWebClient(c any) *Web {return nil}\n",
+            "client.py": "import greeter_pb2_grpc as pb\nimport fake\ndef request(c):\n    fake.GreeterStub(c).SayHello()\n    s = pb.GreeterStub(c)\n    s = other()\n    s.SayHello()\n",
+            "lib.js": "const grpc = require('@grpc/grpc-js'); function foo(addr){new pkg.Database(addr).read();}",
+            "Other.java": "class Other { void f() { Other.newStub(ch).read(); } }",
+        },
+    )
+
+
+def test_io_is_opt_in(tmp_path: Path) -> None:
+    assert not _edges(tmp_path / "proj", _FILES, io=False)
+
+
+def test_no_proto_generated_go_interface_still_identifies_rpc(tmp_path: Path) -> None:
+    files = {
+        path: content
+        for path, content in _FILES.items()
+        if path.endswith((".go", ".mod"))
+    }
+    files["client/client.go"] += (
+        "func shadow(pb any){ c := pb.NewGreeterClient(conn); c.SayHello() }\n"
+    )
+    edges = _edges(tmp_path / "proj", files)
+    assert (
+        "proj.server.server.server.SayBye",
+        "EXPOSES",
+        "resource::RPC::Greeter.SayBye",
+    ) in edges
+    assert (
+        "proj.client.client.hello",
+        "WRITES_TO",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert not any(src.endswith(".shadow") for src, _, _ in edges)
+
+
+def test_registered_handler_objects_and_aliases(tmp_path: Path) -> None:
+    files = {
+        "greeter.proto": _FILES["greeter.proto"],
+        "node.js": """const grpc = require('@grpc/grpc-js');
+const impl = {sayHello(req, cb){ cb(null, {}) }, sayBye: (req, cb) => cb(null, {})};
+function start(server){ server.addService(pkg.Greeter.service, impl); }
+""",
+        "mod.py": """from greeter_pb2_grpc import GreeterStub as Client
+def hello(channel):
+    c = Client(channel)
+    alias = c
+    return alias.SayHello(request)
+def fake(Client):
+    return Client(channel).SayBye(request)
+""",
+    }
+    edges = _edges(tmp_path / "proj", files)
+    assert ("proj.mod.hello", "READS_FROM", "resource::RPC::Greeter.SayHello") in edges
+    assert not any(src.endswith(".fake") for src, _, _ in edges)
+    assert {src for src, rel, _ in edges if rel == "EXPOSES"} == {
+        "proj.node.sayHello",
+        "proj.node.sayBye",
+    }
+
+
+def test_grpc_js_credentials_without_a_local_schema(tmp_path: Path) -> None:
+    edges = _edges(tmp_path / "proj", {"client.js": _FILES["js/greeter.js"]})
+    assert ("proj.client.bye", "READS_FROM", "resource::RPC::Greeter.SayBye") in edges
