@@ -529,3 +529,38 @@ PHP_TEST_FRAMEWORK_NAMESPACES: tuple[str, ...] = (
     "Orchestra.Testbench.",
     "Mockery.Adapter.Phpunit.",
 )
+
+
+# Lua invokes these as callbacks, including __ipairs in 5.2. __name,
+# __mode and __metatable hold metadata and never receive calls (#3327).
+LUA_METAMETHODS = frozenset(
+    {
+        "__add",
+        "__band",
+        "__bnot",
+        "__bor",
+        "__bxor",
+        "__call",
+        "__close",
+        "__concat",
+        "__div",
+        "__eq",
+        "__gc",
+        "__idiv",
+        "__index",
+        "__ipairs",
+        "__le",
+        "__len",
+        "__lt",
+        "__mod",
+        "__mul",
+        "__newindex",
+        "__pairs",
+        "__pow",
+        "__shl",
+        "__shr",
+        "__sub",
+        "__tostring",
+        "__unm",
+    }
+)

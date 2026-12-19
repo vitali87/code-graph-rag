@@ -7,9 +7,9 @@ description: "Find functions and methods that are unreachable from any entry poi
 `cgr dead-code` reports functions and methods that are **unreachable** from any
 entry point in the knowledge graph. It walks the `CALLS` and `REFERENCES` edges
 outward from a set of roots (exported and public symbols, tests, decorated
-handlers such as routes/tasks/CLI commands, dunder/lifecycle methods, and
-JavaScript/TypeScript well-known symbol properties) and lists everything the
-walk never reaches.
+handlers such as routes/tasks/CLI commands, dunder/lifecycle methods, Lua
+metamethods such as `__add` and `__call`, and JavaScript/TypeScript well-known
+symbol properties) and lists everything the walk never reaches.
 
 The decorated handlers include the usual registration idioms, whose handler
 the framework or the interpreter calls with no call site in the code: Celery
