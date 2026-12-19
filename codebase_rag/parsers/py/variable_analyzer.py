@@ -237,6 +237,14 @@ if TYPE_CHECKING:
     # abstract, and this base sits ahead of the mixins that implement them in
     # the engine's MRO. It exists for the checker only.
     class _VariableAnalyzerDeps:
+        _self_assignment_cache: dict[tuple[ASTNode, str], dict[str, str] | None]
+
+        @classmethod
+        def _receiver_parameter_names(cls, caller_node: ASTNode) -> list[str]: ...
+
+        @classmethod
+        def receiver_is_the_class(cls, caller_node: ASTNode) -> bool: ...
+
         def _infer_type_from_expression(
             self, node: ASTNode, module_qn: str, scope: ASTNode | None = None
         ) -> str | None: ...
@@ -714,6 +722,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         local_var_types: dict[str, str],
         module_qn: str,
         rebound: set[str] | None = None,
+        prefix: str = cs.PY_SELF_PREFIX,
     ) -> None:
         """`rebound`: the `self.` attributes some assignment among those read
         gives a value other than a literal, which a literal does not type."""
@@ -723,9 +732,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             left_node
             and left_node.type == cs.TS_PY_ATTRIBUTE
             and (left_text := left_node.text)
-            and (attr_name := left_text.decode(cs.ENCODING_UTF8)).startswith(
-                cs.PY_SELF_PREFIX
-            )
+            and (attr_name := left_text.decode(cs.ENCODING_UTF8)).startswith(prefix)
         ):
             return
         annotation_node = assignment.child_by_field_name(cs.TS_FIELD_TYPE)
@@ -802,6 +809,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _analyze_self_assignments(
         self, node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
+        self._infer_instance_variable_types_from_assignments(
+            self._assignment_nodes(node), local_var_types, module_qn
+        )
+
+    def _assignment_nodes(self, node: ASTNode) -> list[ASTNode]:
         py_lang_queries = self.queries.get(cs.SupportedLanguage.PYTHON)
         py_lang_obj = py_lang_queries["language"] if py_lang_queries else None
         if py_lang_obj is not None:
@@ -809,13 +821,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
                 q = get_cached_query(py_lang_obj, cs.PY_ASSIGNMENT_QUERY)
                 cursor = QueryCursor(q)
                 captures = sorted_captures(cursor, node)
-                assignments = captures.get("assignment", [])
-                rebound = _attributes_bound_to_non_literals(assignments)
-                for assign_node in assignments:
-                    self._process_self_assignment(
-                        assign_node, local_var_types, module_qn, rebound
-                    )
-                return
+                return captures.get("assignment", [])
             except Exception:  # noqa: S110 - a failed query falls back to the walk below
                 pass
         walked: list[ASTNode] = []
@@ -825,9 +831,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             if current.type == cs.TS_PY_ASSIGNMENT:
                 walked.append(current)
             stack.extend(reversed(current.children))
-        rebound = _attributes_bound_to_non_literals(walked)
-        for current in walked:
-            self._process_self_assignment(current, local_var_types, module_qn, rebound)
+        return walked
 
     def _self_method_element_type(
         self, call_node: ASTNode, module_qn: str
@@ -871,55 +875,71 @@ class PythonVariableAnalyzerMixin(_VarBase):
             current = current.parent
         return None
 
-    def _find_init_method_node(self, class_node: ASTNode) -> ASTNode | None:
-        body = class_node.child_by_field_name(cs.FIELD_BODY)
-        if body is None:
-            return None
-        for child in body.children:
-            if child.type == cs.TS_PY_DECORATED_DEFINITION:
-                func = next(
-                    (
-                        c
-                        for c in child.children
-                        if c.type == cs.TS_PY_FUNCTION_DEFINITION
-                    ),
-                    None,
-                )
-            elif child.type == cs.TS_PY_FUNCTION_DEFINITION:
-                func = child
-            else:
+    def _assigned_member_types(
+        self, class_node: ASTNode, module_qn: str
+    ) -> dict[str, str]:
+        # Group only writes in the direct methods of this class. An inner
+        # function, nested class or staticmethod can bind its own self.
+        key = (class_node, module_qn)
+        if key in self._self_assignment_cache:
+            return self._self_assignment_cache[key] or {}
+        self._self_assignment_cache[key] = None
+        writes: dict[ASTNode, list[ASTNode]] = {}
+        for assignment in self._assignment_nodes(class_node):
+            left = assignment.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is None or left.type != cs.TS_PY_ATTRIBUTE:
                 continue
-            if func is None:
+            method = assignment.parent
+            while method is not None and method.type not in _ALIAS_BOUNDARIES:
+                method = method.parent
+            if method is None or method.type != cs.TS_PY_FUNCTION_DEFINITION:
                 continue
-            name_node = func.child_by_field_name(cs.FIELD_NAME)
-            if (
-                name_node
-                and (text := name_node.text)
-                and text.decode(cs.ENCODING_UTF8) == cs.PY_METHOD_INIT
-            ):
-                return func
-        return None
+            parent = method.parent
+            if parent is not None and parent.type == cs.TS_PY_DECORATED_DEFINITION:
+                parent = parent.parent
+            if parent is not None and parent.parent == class_node:
+                writes.setdefault(method, []).append(assignment)
 
-    def _infer_instance_attributes_from_init(
+        types: dict[str, set[str]] = {}
+        for method, assignments in writes.items():
+            receiver = self._receiver_parameter_names(method)
+            if not receiver:
+                continue
+            prefix = receiver[0] + cs.SEPARATOR_DOT
+            if prefix == cs.PY_CLS_PREFIX and not self.receiver_is_the_class(method):
+                continue
+            parameters = self.annotated_parameter_types(method)
+            rebound = _attributes_bound_to_non_literals(assignments)
+            for assignment in assignments:
+                local = parameters.copy()
+                self._process_self_assignment(
+                    assignment, local, module_qn, rebound, prefix
+                )
+                for attr, assigned in local.items():
+                    if attr.startswith(prefix):
+                        member = cs.PY_SELF_PREFIX + attr[len(prefix) :]
+                        types.setdefault(member, set()).add(assigned)
+        # No invocation order is implied by the order of methods in the
+        # class. A local write in the caller still takes precedence.
+        result = {
+            name: next(iter(values))
+            for name, values in types.items()
+            if len(values) == 1
+        }
+        self._self_assignment_cache[key] = result
+        return result
+
+    def _infer_instance_attributes(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
-        # Instance attributes are assigned in __init__ (self.x = T()), so a method
-        # that only reads self.x has no local assignment to infer from. Scan the
-        # enclosing class's __init__ and seed the attribute types, letting a
-        # reassignment in the calling method win (setdefault).
         if (class_node := self._enclosing_class_node(caller_node)) is None:
             return
-        init_node = self._find_init_method_node(class_node)
-        if init_node is None or init_node is caller_node:
+        if cs.PY_KEYWORD_SELF not in self._receiver_parameter_names(caller_node):
             return
-        init_types: dict[str, str] = {}
-        # Seed __init__ parameter types first so self.x = param flows the
-        # annotation onto the attribute.
-        self._infer_parameter_types(init_node, init_types, module_qn)
-        self._analyze_self_assignments(init_node, init_types, module_qn)
-        for attr, attr_type in init_types.items():
-            if attr.startswith(cs.PY_SELF_PREFIX):
-                local_var_types.setdefault(attr, attr_type)
+        for attr, attr_type in self._assigned_member_types(
+            class_node, module_qn
+        ).items():
+            local_var_types.setdefault(attr, attr_type)
 
     def _has_property_decorator(self, decorated_node: ASTNode) -> bool:
         for child in decorated_node.children:
@@ -1343,25 +1363,25 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if class_qn in self._class_member_type_cache:
             return self._class_member_type_cache[class_qn]
         members: dict[str, str] = {}
-        class_node = self._find_class_node(class_qn)
-        if class_node is not None:
-            class_module_qn = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        self._class_member_type_cache[class_qn] = members
+        for owner in self._get_mro(class_qn):
+            class_node = self._find_class_node(owner)
+            if class_node is None:
+                continue
+            class_module_qn = owner.rpartition(cs.SEPARATOR_DOT)[0]
             raw: dict[str, str] = {}
             self._collect_property_return_types(class_node, raw)
             self._collect_class_annotation_types(class_node, raw)
-            if (init_node := self._find_init_method_node(class_node)) is not None:
-                init_types: dict[str, str] = {}
-                self._infer_parameter_types(init_node, init_types, class_module_qn)
-                self._analyze_self_assignments(init_node, init_types, class_module_qn)
-                for attr, attr_type in init_types.items():
-                    raw.setdefault(attr, attr_type)
+            for attr, attr_type in self._assigned_member_types(
+                class_node, class_module_qn
+            ).items():
+                raw.setdefault(attr, attr_type)
             for attr, attr_type in raw.items():
                 if not attr.startswith(cs.PY_SELF_PREFIX):
                     continue
                 member = attr[len(cs.PY_SELF_PREFIX) :]
                 resolved = self._class_qn_of_type(attr_type, class_module_qn)
-                members[member] = resolved or attr_type
-        self._class_member_type_cache[class_qn] = members
+                members.setdefault(member, resolved or attr_type)
         return members
 
     def _infer_variable_element_type(
