@@ -2259,6 +2259,11 @@ class FunctionIngestMixin:
         lang_config: LanguageSpec,
         skip_classes: bool,
     ) -> str | None | Literal[False]:
+        if (
+            lang_config.language == cs.SupportedLanguage.LUA
+            and current.type == cs.TS_LUA_FUNCTION_DEFINITION
+        ):
+            return lua_utils.function_value_name(current)
         if current.type in lang_config.function_node_types:
             return self._get_name_from_function_ancestor(current)
 

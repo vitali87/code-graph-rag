@@ -13,7 +13,7 @@ isError: false
     "label": "Function",
     "qualified_name": "lume.test.test.anonymous_575_24",
     "path": "test/test.lua",
-    "depth": 2,
+    "depth": 3,
     "through": "lume.lume.lume.hotswap"
   }
 ]
