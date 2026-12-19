@@ -1975,11 +1975,11 @@ class FunctionIngestMixin:
             host = host.parent
         if host is None:
             return
-        from .csharp import utils as csharp_utils
-
+        shape = csharp_call_shape(func_node)
+        self.csharp_call_shapes[qualified_name] = shape
         self.csharp_local_functions[qualified_name] = (
             function_span_key(module_qn, host),
-            len(csharp_utils.extract_parameter_type_names(func_node)),
+            len(shape.names),
         )
 
     def _record_java_anon_override(

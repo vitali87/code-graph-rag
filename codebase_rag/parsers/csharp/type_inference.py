@@ -2652,6 +2652,7 @@ class CSharpTypeInferenceEngine:
         scope = caller_qn
         while len(scope) > len(module_qn):
             stripped = scope.split(cs.CHAR_PAREN_OPEN, 1)[0]
+            compatible = None
             for probe_scope in dict.fromkeys((scope, stripped)):
                 candidate = f"{probe_scope}{cs.SEPARATOR_DOT}{name}"
                 # Same-name local fns in SIBLING BLOCKS flatten to one scope
@@ -2662,12 +2663,24 @@ class CSharpTypeInferenceEngine:
                 # phantom edge onto the uncalled sibling).
                 for variant in self.function_registry.variants(candidate):
                     entry = self.csharp_local_functions.get(variant)
-                    if (
-                        entry is not None
-                        and entry[1] == arg_count
-                        and self._caller_within_host(caller_qn, entry[0])
+                    if entry is None or not self._caller_within_host(
+                        caller_qn, entry[0]
                     ):
+                        continue
+                    if entry[1] == arg_count:
                         return variant
+                    # Local names carry no signature. Check the parsed bounds
+                    # and keep looking for an exact-arity sibling in this scope.
+                    shape = self.csharp_call_shapes.get(variant)
+                    if (
+                        compatible is None
+                        and shape is not None
+                        and shape.required <= arg_count
+                        and (arg_count < entry[1] or shape.variadic)
+                    ):
+                        compatible = variant
+            if compatible is not None:
+                return compatible
             if cs.SEPARATOR_DOT not in stripped:
                 return None
             scope = stripped.rsplit(cs.SEPARATOR_DOT, 1)[0]
