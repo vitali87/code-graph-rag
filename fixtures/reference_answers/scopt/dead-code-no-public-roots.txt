@@ -4,19 +4,19 @@ status: 0
 [
   {
     "label": "Method",
-    "name": "applyArgumentExHandler",
-    "qualified_name": "scopt.js.src.main.scala.PlatformReadInstances.platform.applyArgumentExHandler",
-    "path": "js/src/main/scala/PlatformReadInstances.scala",
-    "start_line": 25,
-    "end_line": 34
-  },
-  {
-    "label": "Method",
     "name": "exit",
     "qualified_name": "scopt.js.src.main.scala.PlatformReadInstances.platform.exit",
     "path": "js/src/main/scala/PlatformReadInstances.scala",
     "start_line": 36,
     "end_line": 36
+  },
+  {
+    "label": "Method",
+    "name": "mkParseEx",
+    "qualified_name": "scopt.js.src.main.scala.PlatformReadInstances.platform.mkParseEx",
+    "path": "js/src/main/scala/PlatformReadInstances.scala",
+    "start_line": 21,
+    "end_line": 21
   },
   {
     "label": "Method",
@@ -68,59 +68,19 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "displayToOut",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.DefaultOEffectSetup.displayToOut",
-    "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "start_line": 21,
-    "end_line": 23
+    "name": "runEffects",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser$.runEffects",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 346,
+    "end_line": 346
   },
   {
     "label": "Method",
-    "name": "terminate",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.DefaultOEffectSetup.terminate",
-    "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "start_line": 33,
-    "end_line": 38
-  },
-  {
-    "label": "Method",
-    "name": "displayToErr",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffectSetup.displayToErr",
-    "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "start_line": 14,
-    "end_line": 14
-  },
-  {
-    "label": "Method",
-    "name": "displayToOut",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffectSetup.displayToOut",
-    "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "start_line": 13,
-    "end_line": 13
-  },
-  {
-    "label": "Method",
-    "name": "reportError",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffectSetup.reportError",
-    "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "start_line": 15,
-    "end_line": 15
-  },
-  {
-    "label": "Method",
-    "name": "reportWarning",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffectSetup.reportWarning",
-    "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "start_line": 16,
-    "end_line": 16
-  },
-  {
-    "label": "Method",
-    "name": "terminate",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OEffect.OEffectSetup.terminate",
-    "path": "shared/src/main/scala/scopt/OEffect.scala",
-    "start_line": 17,
-    "end_line": 17
+    "name": "runEffects",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser$.runEffects@348",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 348,
+    "end_line": 348
   },
   {
     "label": "Method",
@@ -156,11 +116,123 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "abbr",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.abbr",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 191,
+    "end_line": 191
+  },
+  {
+    "label": "Method",
+    "name": "action",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.action",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 194,
+    "end_line": 194
+  },
+  {
+    "label": "Method",
+    "name": "children",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.children",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 227,
+    "end_line": 232
+  },
+  {
+    "label": "Method",
+    "name": "foreach",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.foreach",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 246,
+    "end_line": 246
+  },
+  {
+    "label": "Method",
+    "name": "hidden",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.hidden",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 212,
+    "end_line": 212
+  },
+  {
+    "label": "Method",
     "name": "keyName",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.keyName",
     "path": "shared/src/main/scala/scopt/OParser.scala",
     "start_line": 219,
     "end_line": 223
+  },
+  {
+    "label": "Method",
+    "name": "keyValueName",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.keyValueName",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 223,
+    "end_line": 227
+  },
+  {
+    "label": "Method",
+    "name": "maxOccurs",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.maxOccurs",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 200,
+    "end_line": 200
+  },
+  {
+    "label": "Method",
+    "name": "minOccurs",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.minOccurs",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 197,
+    "end_line": 197
+  },
+  {
+    "label": "Method",
+    "name": "optional",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.optional",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 206,
+    "end_line": 206
+  },
+  {
+    "label": "Method",
+    "name": "required",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.required",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 203,
+    "end_line": 203
+  },
+  {
+    "label": "Method",
+    "name": "unbounded",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.unbounded",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 209,
+    "end_line": 209
+  },
+  {
+    "label": "Method",
+    "name": "validate",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.validate",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 235,
+    "end_line": 239
+  },
+  {
+    "label": "Method",
+    "name": "valueName",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.valueName",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 215,
+    "end_line": 219
+  },
+  {
+    "label": "Method",
+    "name": "withFallback",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OParser.OParser.withFallback",
+    "path": "shared/src/main/scala/scopt/OParser.scala",
+    "start_line": 239,
+    "end_line": 242
   },
   {
     "label": "Method",
@@ -276,78 +348,6 @@ status: 0
   },
   {
     "label": "Function",
-    "name": "displayToErr",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.displayToErr",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 230,
-    "end_line": 230
-  },
-  {
-    "label": "Function",
-    "name": "displayToOut",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.displayToOut",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 229,
-    "end_line": 229
-  },
-  {
-    "label": "Function",
-    "name": "findCommand",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.findCommand",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 313,
-    "end_line": 316
-  },
-  {
-    "label": "Function",
-    "name": "handleArgument",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleArgument",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 268,
-    "end_line": 283
-  },
-  {
-    "label": "Function",
-    "name": "handleChecks",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleChecks",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 335,
-    "end_line": 342
-  },
-  {
-    "label": "Function",
-    "name": "handleError",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleError",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 252,
-    "end_line": 257
-  },
-  {
-    "label": "Function",
-    "name": "handleFallback",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleFallback",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 284,
-    "end_line": 299
-  },
-  {
-    "label": "Function",
-    "name": "handleOccurrence",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleOccurrence",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 300,
-    "end_line": 312
-  },
-  {
-    "label": "Function",
-    "name": "handleShortOptions",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.handleShortOptions",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 316,
-    "end_line": 334
-  },
-  {
-    "label": "Function",
     "name": "heads",
     "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.heads",
     "path": "shared/src/main/scala/scopt/ORunner.scala",
@@ -369,14 +369,6 @@ status: 0
     "path": "shared/src/main/scala/scopt/ORunner.scala",
     "start_line": 55,
     "end_line": 55
-  },
-  {
-    "label": "Function",
-    "name": "isShortOpt",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.isShortOpt",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 377,
-    "end_line": 380
   },
   {
     "label": "Function",
@@ -404,14 +396,6 @@ status: 0
   },
   {
     "label": "Function",
-    "name": "oxford",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.oxford",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 347,
-    "end_line": 350
-  },
-  {
-    "label": "Function",
     "name": "programName",
     "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.programName",
     "path": "shared/src/main/scala/scopt/ORunner.scala",
@@ -425,14 +409,6 @@ status: 0
     "path": "shared/src/main/scala/scopt/ORunner.scala",
     "start_line": 20,
     "end_line": 20
-  },
-  {
-    "label": "Function",
-    "name": "pushChildren",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.pushChildren",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 235,
-    "end_line": 251
   },
   {
     "label": "Function",
@@ -452,67 +428,11 @@ status: 0
   },
   {
     "label": "Function",
-    "name": "reportError",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.reportError",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 231,
-    "end_line": 231
-  },
-  {
-    "label": "Function",
-    "name": "reportWarning",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.reportWarning",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 232,
-    "end_line": 232
-  },
-  {
-    "label": "Method",
-    "name": "runEffects",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.runEffects",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 434,
-    "end_line": 442
-  },
-  {
-    "label": "Method",
-    "name": "runParser",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.runParser",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 200,
-    "end_line": 432
-  },
-  {
-    "label": "Function",
-    "name": "showTryHelp",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.showTryHelp",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 346,
-    "end_line": 356
-  },
-  {
-    "label": "Function",
-    "name": "showUsageAsError",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.showUsageAsError",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 343,
-    "end_line": 345
-  },
-  {
-    "label": "Function",
     "name": "spaceToDesc",
     "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.spaceToDesc",
     "path": "shared/src/main/scala/scopt/ORunner.scala",
     "start_line": 108,
     "end_line": 118
-  },
-  {
-    "label": "Function",
-    "name": "terminate",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.ORunner.ORunner.terminate",
-    "path": "shared/src/main/scala/scopt/ORunner.scala",
-    "start_line": 233,
-    "end_line": 233
   },
   {
     "label": "Function",
@@ -540,14 +460,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "makeSuccess",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef$.makeSuccess",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 306,
-    "end_line": 306
-  },
-  {
-    "label": "Method",
     "name": "abbr",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.abbr",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
@@ -556,43 +468,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "action",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.action",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 111,
-    "end_line": 115
-  },
-  {
-    "label": "Method",
-    "name": "action",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.action@187",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 187,
-    "end_line": 187
-  },
-  {
-    "label": "Method",
     "name": "apply",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.apply",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
     "start_line": 257,
     "end_line": 269
-  },
-  {
-    "label": "Method",
-    "name": "applyArgument",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.applyArgument",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 202,
-    "end_line": 219
-  },
-  {
-    "label": "Method",
-    "name": "applyFallback",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.applyFallback",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 219,
-    "end_line": 236
   },
   {
     "label": "Method",
@@ -628,14 +508,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "foreach",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.foreach",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 115,
-    "end_line": 122
-  },
-  {
-    "label": "Method",
     "name": "fullName",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.fullName",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
@@ -649,14 +521,6 @@ status: 0
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
     "start_line": 195,
     "end_line": 195
-  },
-  {
-    "label": "Method",
-    "name": "getMaxOccurs",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.getMaxOccurs",
-    "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 189,
-    "end_line": 189
   },
   {
     "label": "Method",
@@ -772,6 +636,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "parent",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.parent",
+    "path": "shared/src/main/scala/scopt/OptionDef.scala",
+    "start_line": 175,
+    "end_line": 179
+  },
+  {
+    "label": "Method",
     "name": "read",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.read",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
@@ -820,11 +692,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "text",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.text",
+    "name": "toString",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.toString",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 150,
-    "end_line": 154
+    "start_line": 122,
+    "end_line": 122
   },
   {
     "label": "Method",
@@ -860,6 +732,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "validateConfig",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.validateConfig",
+    "path": "shared/src/main/scala/scopt/OptionDef.scala",
+    "start_line": 173,
+    "end_line": 175
+  },
+  {
+    "label": "Method",
     "name": "valueName",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDef.valueName",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
@@ -891,12 +771,12 @@ status: 0
     "end_line": 173
   },
   {
-    "label": "Method",
+    "label": "Function",
     "name": "onChange",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDefCallback.onChange",
+    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionDef.OptionDefCallback$.onChange",
     "path": "shared/src/main/scala/scopt/OptionDef.scala",
-    "start_line": 310,
-    "end_line": 310
+    "start_line": 314,
+    "end_line": 314
   },
   {
     "label": "Method",
@@ -1020,14 +900,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "onChange",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.onChange",
-    "path": "shared/src/main/scala/scopt/OptionParser.scala",
-    "start_line": 161,
-    "end_line": 161
-  },
-  {
-    "label": "Method",
     "name": "opt",
     "qualified_name": "scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.opt",
     "path": "shared/src/main/scala/scopt/OptionParser.scala",
@@ -1049,14 +921,6 @@ status: 0
     "path": "shared/src/main/scala/scopt/OptionParser.scala",
     "start_line": 169,
     "end_line": 174
-  },
-  {
-    "label": "Method",
-    "name": "parse",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.parse",
-    "path": "shared/src/main/scala/scopt/OptionParser.scala",
-    "start_line": 174,
-    "end_line": 199
   },
   {
     "label": "Function",
@@ -1145,14 +1009,6 @@ status: 0
     "path": "shared/src/main/scala/scopt/OptionParser.scala",
     "start_line": 88,
     "end_line": 90
-  },
-  {
-    "label": "Method",
-    "name": "updateOption",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.OptionParser.OptionParser.updateOption",
-    "path": "shared/src/main/scala/scopt/OptionParser.scala",
-    "start_line": 162,
-    "end_line": 167
   },
   {
     "label": "Method",
@@ -1257,14 +1113,6 @@ status: 0
     "path": "shared/src/main/scala/scopt/Read.scala",
     "start_line": 9,
     "end_line": 9
-  },
-  {
-    "label": "Method",
-    "name": "validateValue",
-    "qualified_name": "scopt.shared.src.main.scala.scopt.Validation.Validation.validateValue",
-    "path": "shared/src/main/scala/scopt/Validation.scala",
-    "start_line": 6,
-    "end_line": 22
   }
 ]
 --- stderr

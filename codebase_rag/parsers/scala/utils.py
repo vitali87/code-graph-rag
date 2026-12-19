@@ -316,7 +316,7 @@ def scala_instance_type_name(instance_node: Node) -> str | None:
     return None
 
 
-def _value_type_name(value: Node | None) -> str | None:
+def scala_value_type_name(value: Node | None) -> str | None:
     # `new Cart()` and a case-class apply `Item("x")` name the type they
     # build; any other initializer's type is unknown without inference.
     if value is None:
@@ -372,7 +372,7 @@ def _value_binding(node: Node) -> ScalaBinding | None:
     declared = _type_name(node.child_by_field_name(cs.FIELD_TYPE))
     return _scoped(
         name,
-        declared or _value_type_name(node.child_by_field_name(cs.FIELD_VALUE)),
+        declared or scala_value_type_name(node.child_by_field_name(cs.FIELD_VALUE)),
         node.parent,
     )
 
@@ -399,7 +399,7 @@ def _enumerator_binding(node: Node) -> ScalaBinding | None:
 
 def _binding(node: Node) -> ScalaBinding | None:
     match node.type:
-        case cs.TS_SCALA_PARAMETER | cs.TS_SCALA_BINDING:
+        case cs.TS_SCALA_PARAMETER | cs.TS_SCALA_BINDING | cs.TS_SCALA_CLASS_PARAMETER:
             return _parameter_binding(node)
         case cs.TS_SCALA_LAMBDA_EXPRESSION:
             return _lambda_binding(node)
@@ -423,6 +423,22 @@ def scala_bindings(caller_node: Node) -> dict[str, list[ScalaBinding]]:
     still hide an outer `c`, and are never mistaken for an object of that name.
     """
     bindings: dict[str, list[ScalaBinding]] = {}
+    # The method walk never visits constructor parameters or sibling
+    # fields. Keep the qualified binding too, so a method parameter can
+    # hide repo without hiding this.repo (#3030).
+    body = _ancestor(caller_node, cs.TS_SCALA_TEMPLATE_BODY)
+    if body is not None and body.parent is not None:
+        fields = [
+            n for n in body.named_children if n.type in cs.SCALA_BINDING_DEFINITIONS
+        ]
+        for group in body.parent.named_children:
+            if group.type == cs.TS_SCALA_CLASS_PARAMETERS:
+                fields.extend(group.named_children)
+        for field in fields:
+            if (binding := _binding(field)) is not None:
+                bindings.setdefault(binding.name, []).append(binding)
+                qualified = f"{cs.SCALA_THIS}{cs.SEPARATOR_DOT}{binding.name}"
+                bindings.setdefault(qualified, []).append(binding)
     stack = [caller_node]
     while stack:
         node = stack.pop()
@@ -491,6 +507,19 @@ def named_receiver(node: Node) -> tuple[str, str] | None:
         return None
     receiver_name = safe_decode_text(receiver)
     return (receiver_name, member) if receiver_name else None
+
+
+def scala_super_receiver(receiver: Node) -> tuple[bool, str | None]:
+    """Whether the receiver is super, and the parent in super[Parent]."""
+    if receiver.type == cs.TS_SCALA_IDENTIFIER:
+        return safe_decode_text(receiver) == cs.KEYWORD_SUPER, None
+    if receiver.type != cs.TS_SCALA_GENERIC_FUNCTION or (
+        safe_decode_text(receiver.child_by_field_name(cs.TS_FIELD_FUNCTION))
+        != cs.KEYWORD_SUPER
+    ):
+        return False, None
+    args = receiver.child_by_field_name(cs.TS_FIELD_TYPE_ARGUMENTS)
+    return True, _type_name(args.named_child(0)) if args else None
 
 
 def scala_package_index(
