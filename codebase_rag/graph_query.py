@@ -37,6 +37,7 @@ from .dead_code import (
     _NodeId,
     _rust_test_fn_spans,
     _rust_test_modules_from_nodes,
+    normalize_decorator_root,
 )
 from .types_defs import PropertyDict, PropertyParams, ResultRow
 from .utils.char_columns import CharColumns
@@ -1487,6 +1488,16 @@ class ReachIndex:
                 continue
             label, props = entry
             path = str(props.get(cs.KEY_PATH) or "")
+            decorators = props.get(cs.KEY_DECORATORS)
+            if (
+                path.endswith((cs.EXT_PY, cs.EXT_PYI))
+                and isinstance(decorators, list)
+                and any(
+                    normalize_decorator_root(str(decorator)) in cs.PYTEST_FIXTURE_NAMES
+                    for decorator in decorators
+                )
+            ):
+                continue
             if _is_test_symbol(props, qn, path, self._rust_modules, self._rust_spans):
                 out.append(
                     TestReachRow(

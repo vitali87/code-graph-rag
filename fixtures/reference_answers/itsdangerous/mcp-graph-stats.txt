@@ -18,7 +18,7 @@ isError: false
   },
   "total_nodes": 231,
   "relationships": {
-    "CALLS": 156,
+    "CALLS": 192,
     "IMPORTS": 125,
     "DEFINES_METHOD": 91,
     "CONTAINS_FILE": 60,
@@ -34,6 +34,6 @@ isError: false
     "CONTAINS_SECTION": 3,
     "CONTAINS_PACKAGE": 3
   },
-  "total_relationships": 619,
+  "total_relationships": 655,
   "per_project": []
 }
