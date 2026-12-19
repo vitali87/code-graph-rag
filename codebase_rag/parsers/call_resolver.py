@@ -5312,6 +5312,31 @@ class CallResolver:
             return self.function_registry[target], target
         return None
 
+    def _try_resolve_python_scoped_direct_import(
+        self,
+        call_name: str,
+        language: cs.SupportedLanguage | None,
+        module_qn: str | None,
+        caller_qn: str | None,
+        call_point: int | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        """Return `(handled, resolved)` for a bare Python call using scoped AST lookup."""
+        if (
+            language != cs.SupportedLanguage.PYTHON
+            or not module_qn
+            or cs.SEPARATOR_DOT in call_name
+        ):
+            return False, None
+        scope_kind, scoped_target = self._py_scope_visible_import(
+            module_qn, call_name, caller_qn, call_point
+        )
+        if (
+            scope_kind in ("local_import", "module_import")
+            and scoped_target is not None
+        ):
+            return True, self._resolve_python_direct_target(scoped_target, call_name)
+        return scope_kind != "fallback", None
+
     def _try_resolve_direct_import(
         self,
         call_name: str,
@@ -5321,21 +5346,11 @@ class CallResolver:
         caller_qn: str | None = None,
         call_point: int | None = None,
     ) -> tuple[str, str] | None:
-        if (
-            language == cs.SupportedLanguage.PYTHON
-            and module_qn
-            and cs.SEPARATOR_DOT not in call_name
-        ):
-            scope_kind, scoped_target = self._py_scope_visible_import(
-                module_qn, call_name, caller_qn, call_point
-            )
-            if (
-                scope_kind in ("local_import", "module_import")
-                and scoped_target is not None
-            ):
-                return self._resolve_python_direct_target(scoped_target, call_name)
-            if scope_kind != "fallback":
-                return None
+        handled, resolved = self._try_resolve_python_scoped_direct_import(
+            call_name, language, module_qn, caller_qn, call_point
+        )
+        if handled:
+            return resolved
         if call_name in import_map:
             imported_qn = import_map[call_name]
         elif (
