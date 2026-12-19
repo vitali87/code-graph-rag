@@ -16,8 +16,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.cpp import out_of_line
+from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.conftest import get_relationships, run_updater
 from codebase_rag.types_defs import CppClassLookup
 
@@ -259,3 +262,151 @@ def test_scope_candidates_walk_out_to_the_global_namespace() -> None:
         "ns.W",
         "W",
     ]
+
+
+@pytest.mark.parametrize("alias", ["Inner", "PublicInner"])
+@pytest.mark.parametrize("source", ["a.cc", "z.cc"])
+def test_included_alias_beats_an_outer_class(
+    temp_repo: Path, mock_ingestor: MagicMock, alias: str, source: str
+) -> None:
+    (temp_repo / "inc").mkdir()
+    (temp_repo / "inc" / "outer.h").write_text(
+        '#pragma once\n#include "public.h"\n'
+        f"struct {alias} {{ void run(); }};\n"
+        "namespace lib { struct Outer { struct Inner { void run(); }; }; }\n"
+    )
+    (temp_repo / "inc" / "public.h").write_text(
+        '#ifndef PUBLIC_H\n#define PUBLIC_H\n#include "outer.h"\n'
+        f"namespace lib {{ using {alias} = Outer::Inner; }}\n#endif\n"
+    )
+    (temp_repo / "api.h").write_text('#include "inc/public.h"\n')
+    (temp_repo / source).write_text(
+        f'#include "api.h"\nnamespace lib {{ void {alias}::run() {{}} }}\n'
+    )
+    run_updater(temp_repo, mock_ingestor)
+    graph = _Graph(mock_ingestor)
+    qn = graph.methods[(source, 2)]
+    assert graph.owners[qn].endswith(".lib.Outer.Inner")
+    assert graph.owner_path(source, 2) == "inc/outer.h"
+
+
+@pytest.mark.parametrize("include", ["", '#if 0\n#include "outer.h"\n#endif\n'])
+def test_an_invisible_header_cannot_publish_a_nested_class(
+    temp_repo: Path, mock_ingestor: MagicMock, include: str
+) -> None:
+    (temp_repo / "outer.h").write_text(
+        "struct Outer { struct Inner { void run(); }; };\nusing Inner = Outer::Inner;\n"
+    )
+    (temp_repo / "use.cc").write_text(
+        f'{include}void Inner::run() {{}}\n#include "outer.h"\n'
+    )
+    run_updater(temp_repo, mock_ingestor)
+    graph = _Graph(mock_ingestor)
+    assert graph.owner_path("use.cc", include.count("\n") + 1) is None
+
+
+@pytest.mark.parametrize(
+    ("aliases", "expected"),
+    [
+        (
+            "using Alias = right::Owner;\n#if 0\nusing Alias = wrong::Owner;\n#endif",
+            "right",
+        ),
+        (
+            "#if (0)\nusing Alias = wrong::Owner;\n#elif 1\nusing Alias = right::Owner;\n"
+            "#else\nusing Alias = wrong::Owner;\n#endif",
+            "right",
+        ),
+        (
+            "#if FLAG\nusing Alias = right::Owner;\n#else\nusing Alias = wrong::Owner;\n#endif",
+            None,
+        ),
+        (
+            "#ifdef FLAG\nusing Alias = right::Owner;\n#else\nusing Alias = right::Owner;\n#endif",
+            "right",
+        ),
+        ("namespace right { using A = Owner; }\nusing Alias = right::A;", "right"),
+    ],
+)
+def test_lookup_follows_namespace_alias_targets_and_possible_branches(
+    temp_repo: Path, mock_ingestor: MagicMock, aliases: str, expected: str | None
+) -> None:
+    (temp_repo / "owners.h").write_text(
+        "namespace right { struct Owner { void run(); }; }\n"
+        "namespace wrong { struct Owner { void run(); }; }\n"
+    )
+    (temp_repo / "use.cc").write_text(
+        f'#include "owners.h"\n{aliases}\nvoid Alias::run() {{}}\n'
+    )
+    run_updater(temp_repo, mock_ingestor)
+    graph = _Graph(mock_ingestor)
+    qn = graph.methods[("use.cc", 3 + aliases.count("\n"))]
+    if expected is None:
+        assert qn not in graph.owners
+    else:
+        assert graph.owners[qn].endswith(f".{expected}.Owner")
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_lambda_parent_is_the_enclosing_definition_span(
+    temp_repo: Path, mock_ingestor: MagicMock, known: bool
+) -> None:
+    if known:
+        (temp_repo / "z.h").write_text("struct C { void run();\n void run(int); };\n")
+    (temp_repo / "a.cc").write_text(
+        '#include "z.h"\nvoid C::run() {}\nvoid C::run(int) { auto fn = [] {}; }\n'
+    )
+    run_updater(temp_repo, mock_ingestor)
+    graph = _Graph(mock_ingestor)
+    method = graph.methods[("a.cc", 3)]
+    assert method != graph.methods[("a.cc", 2)]
+    for rel in (cs.RelationshipType.DEFINES, cs.RelationshipType.REFERENCES):
+        assert [
+            edge.args[0][2]
+            for edge in get_relationships(mock_ingestor, rel.value)
+            if ".lambda_" in edge.args[2][2]
+        ] == [method]
+
+
+@pytest.mark.parametrize("reingest", [False, True])
+def test_a_qualified_alias_in_an_edited_header_is_read_again(
+    tmp_path: Path, reingest: bool
+) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "owners.h").write_text(
+        "struct First { void run(); };\nstruct Second { void run(); };\n"
+    )
+    (root / "use.cc").write_text(
+        '#include "public.h"\nusing B = lib::api::A;\nvoid B::run() { auto x = [] {}; }\n'
+    )
+    header = root / "public.h"
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as ingestor:
+        ingestor.ensure_constraints()
+        for target in ("First", "Second"):
+            header.write_text(
+                f'#include "owners.h"\nnamespace lib::api {{ using A = ::{target}; }}\n'
+            )
+            updater = GraphUpdater(
+                ingestor=ingestor,
+                repo_path=root,
+                parsers=parsers,
+                queries=queries,
+                skip_embeddings=True,
+                state_dir=tmp_path / "state",
+            )
+            if target == "Second" and reingest:
+                updater.reingest([header])
+            else:
+                updater.run()
+            ingestor.flush_all()
+            for rel in ("DEFINES", "REFERENCES"):
+                assert ingestor.fetch_all(
+                    f"MATCH (m:Method)-[:{rel}]->(:Function) RETURN m.qualified_name AS method"
+                ) == [{"method": f"proj.owners.{target}.run"}]
