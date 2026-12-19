@@ -912,6 +912,9 @@ def test_python_circular_init_rebound_exporter_stays_ambiguous(
             ),
         },
     )
+    _smoke(root, "import pkg.app\nassert pkg.app.run() == 2\n")
+    _smoke(root, "import pkg.a, pkg.app\nassert pkg.app.run() == 1\n")
+
     store, updater = _index(root)
     right_report = change_signature(
         root,
@@ -922,9 +925,9 @@ def test_python_circular_init_rebound_exporter_stays_ambiguous(
         {"pad": "=0"},
         reingest=updater.reingest,
     )
-    assert right_report.applied, right_report
+    assert not right_report.applied, right_report
+    assert right_report.unmapped, right_report
     assert "helper(1)" in _read(root, "pkg/app.py")
-    assert "helper(1, pad=0)" not in _read(root, "pkg/app.py")
 
     a_report = change_signature(
         root,
@@ -938,6 +941,8 @@ def test_python_circular_init_rebound_exporter_stays_ambiguous(
     assert not a_report.applied, a_report
     assert a_report.unmapped, a_report
     assert "helper(1)" in _read(root, "pkg/app.py")
+    _smoke(root, "import pkg.app\nassert pkg.app.run() == 2\n")
+    _smoke(root, "import pkg.a, pkg.app\nassert pkg.app.run() == 1\n")
 
 
 def test_signature_receipt_preserves_all_unmapped_locations_on_applied_edit() -> None:
@@ -1020,6 +1025,9 @@ def test_python_package_ancestor_init_cycle_stays_ambiguous(
             ),
         },
     )
+    _smoke(root, "import app\nassert app.run() == 2\n")
+    _smoke(root, "import api, app\nassert app.run() == 1\n")
+
     store, updater = _index(root)
     impl_report = change_signature(
         root,
@@ -1030,9 +1038,9 @@ def test_python_package_ancestor_init_cycle_stays_ambiguous(
         {"pad": "=0"},
         reingest=updater.reingest,
     )
-    assert impl_report.applied, impl_report
+    assert not impl_report.applied, impl_report
+    assert impl_report.unmapped, impl_report
     assert "helper(1)" in _read(root, "app.py")
-    assert "helper(1, pad=0)" not in _read(root, "app.py")
 
     api_report = change_signature(
         root,
@@ -1046,3 +1054,267 @@ def test_python_package_ancestor_init_cycle_stays_ambiguous(
     assert not api_report.applied, api_report
     assert api_report.unmapped, api_report
     assert "helper(1)" in _read(root, "app.py")
+    _smoke(root, "import app\nassert app.run() == 2\n")
+    _smoke(root, "import api, app\nassert app.run() == 1\n")
+
+
+def test_overlapping_folded_edits_refuse_while_disjoint_fold(temp_repo: Path) -> None:
+    overlap_src = (
+        "def helper(a: int, b: int) -> int:\n"
+        "    if a > 0:\n"
+        "        return helper(0, 1234)\n"
+        "    return a + b\n"
+    )
+    overlap_dir = temp_repo / "overlap"
+    overlap_dir.mkdir()
+    root = _project(overlap_dir, {"pkg/__init__.py": "", "pkg/util.py": overlap_src})
+    store, updater = _index(root)
+    query = _query(store)
+    with pytest.raises(SignatureRefused):
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            HELPER,
+            ["b", "*", "a"],
+            reingest=updater.reingest,
+            body_replacements={"23": "8", "12": "9"},
+        )
+    assert _read(root, "pkg/util.py") == overlap_src
+
+    disjoint_report = change_signature(
+        root,
+        query,
+        PROJECT,
+        HELPER,
+        ["b", "*", "a"],
+        reingest=updater.reingest,
+        body_replacements={"12": "9", "34": "8"},
+    )
+    assert disjoint_report.applied, disjoint_report
+    assert disjoint_report.verdict is not None, disjoint_report
+    assert disjoint_report.verdict.ok, disjoint_report
+    assert "return helper(98, a=0)" in _read(root, "pkg/util.py")
+    _smoke(root, "from pkg.util import helper\nassert helper(0, a=1) == 98\n")
+
+    rename_src = (
+        "def helper(a: int, b: int) -> int:\n"
+        "    if a > 0:\n"
+        "        return helper(a - 1, b)\n"
+        "    return a + b\n"
+    )
+    rename_dir = temp_repo / "rename_overlap"
+    rename_dir.mkdir()
+    root2 = _project(rename_dir, {"pkg/__init__.py": "", "pkg/util.py": rename_src})
+    store2, updater2 = _index(root2)
+    query2 = _query(store2)
+    with pytest.raises(SignatureRefused):
+        change_signature(
+            root2,
+            query2,
+            PROJECT,
+            HELPER,
+            ["x", "b"],
+            {"x": "a"},
+            reingest=updater2.reingest,
+            body_replacements={"a - 1": "a - 2"},
+        )
+    assert _read(root2, "pkg/util.py") == rename_src
+
+
+def test_walrus_moved_to_keyword_argument_is_parenthesized(temp_repo: Path) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/util.py": "def helper(a: int) -> int:\n    return a\n",
+        "pkg/app.py": (
+            "from pkg.util import helper\n\n"
+            "def run() -> tuple[int, int]:\n"
+            "    out = helper(x := 1)\n"
+            "    return out, x\n"
+        ),
+    }
+    kw_dir = temp_repo / "kw"
+    kw_dir.mkdir()
+    root = _project(kw_dir, files)
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        HELPER,
+        ["*", "a"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "helper(a=(x := 1))" in _read(root, "pkg/app.py")
+    _smoke(root, "from pkg.app import run\nassert run() == (1, 1)\n")
+
+    pos_dir = temp_repo / "pos"
+    pos_dir.mkdir()
+    root2 = _project(pos_dir, files)
+    store2, updater2 = _index(root2)
+    report2 = change_signature(
+        root2,
+        _query(store2),
+        PROJECT,
+        HELPER,
+        ["a", "*", "pad: int = 0"],
+        reingest=updater2.reingest,
+    )
+    assert report2.applied, report2
+    assert report2.verdict is not None, report2
+    assert report2.verdict.ok, report2
+    assert "helper(x := 1)" in _read(root2, "pkg/app.py")
+    assert "helper((x := 1))" not in _read(root2, "pkg/app.py")
+    _smoke(root2, "from pkg.app import run\nassert run() == (1, 1)\n")
+
+
+def test_reordering_carried_defaults_checks_evaluation_order(temp_repo: Path) -> None:
+    effectful_src = (
+        "it = iter([1, 2])\n\n"
+        "def helper(*, a=next(it), b=next(it)) -> tuple[int, int]:\n"
+        "    return (a, b)\n"
+    )
+    eff_dir = temp_repo / "eff"
+    eff_dir.mkdir()
+    root = _project(eff_dir, {"pkg/__init__.py": "", "pkg/util.py": effectful_src})
+    store, updater = _index(root)
+    query = _query(store)
+    with pytest.raises(SignatureRefused, match="evaluation order"):
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            HELPER,
+            ["b", "a"],
+            reingest=updater.reingest,
+        )
+    assert _read(root, "pkg/util.py") == effectful_src
+
+    same_order = change_signature(
+        root,
+        query,
+        PROJECT,
+        HELPER,
+        ["a", "b", "c=0"],
+        reingest=updater.reingest,
+    )
+    assert same_order.applied, same_order
+    _smoke(root, "from pkg.util import helper\nassert helper() == (1, 2)\n")
+
+    lit_dir = temp_repo / "lit"
+    lit_dir.mkdir()
+    lit_src = (
+        "def helper(*, a: int = 1, b: int = 2) -> tuple[int, int]:\n    return (a, b)\n"
+    )
+    root2 = _project(lit_dir, {"pkg/__init__.py": "", "pkg/util.py": lit_src})
+    store2, updater2 = _index(root2)
+    lit_report = change_signature(
+        root2,
+        _query(store2),
+        PROJECT,
+        HELPER,
+        ["b", "a"],
+        reingest=updater2.reingest,
+    )
+    assert lit_report.applied, lit_report
+    assert "def helper(*, b: int = 2, a: int = 1)" in _read(root2, "pkg/util.py")
+    _smoke(root2, "from pkg.util import helper\nassert helper() == (1, 2)\n")
+
+
+def test_body_replacement_changing_or_rebinding_recursive_callee_refuses(
+    temp_repo: Path,
+) -> None:
+    direct_src = (
+        "def g(a: int, b: int) -> tuple[int, int]:\n"
+        "    return (a, b)\n\n"
+        "def helper(a: int, b: int) -> tuple[int, int]:\n"
+        "    if a > 0:\n"
+        "        return helper(0, 20)\n"
+        "    return (a, b)\n"
+    )
+    direct_dir = temp_repo / "direct"
+    direct_dir.mkdir()
+    root = _project(direct_dir, {"pkg/__init__.py": "", "pkg/util.py": direct_src})
+    store, _ = _index(root)
+    query = _query(store)
+    with pytest.raises(SignatureRefused, match="callee"):
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            HELPER,
+            ["b", "a"],
+            body_replacements={"return helper": "return g"},
+        )
+    assert _read(root, "pkg/util.py") == direct_src
+
+    rebind_src = (
+        "def g(a: int, b: int) -> tuple[int, int]:\n"
+        "    return (a, b)\n\n"
+        "def helper(a: int, b: int) -> tuple[int, int]:\n"
+        "    flag = True\n"
+        "    if a > 0 and flag:\n"
+        "        return helper(0, 20)\n"
+        "    return (a, b)\n"
+    )
+    rebind_dir = temp_repo / "rebind"
+    rebind_dir.mkdir()
+    root2 = _project(rebind_dir, {"pkg/__init__.py": "", "pkg/util.py": rebind_src})
+    store2, _ = _index(root2)
+    query2 = _query(store2)
+    with pytest.raises(SignatureRefused, match="callee"):
+        change_signature(
+            root2,
+            query2,
+            PROJECT,
+            HELPER,
+            ["b", "a"],
+            body_replacements={"flag = True": "helper = g"},
+        )
+    assert _read(root2, "pkg/util.py") == rebind_src
+
+
+def test_python_function_local_import_does_not_shadow_sibling_wildcard(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def helper(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def helper(y: int) -> int:\n    return y + 10\n",
+            "pkg/facade.py": "from .left import helper\n",
+            "pkg/app.py": (
+                "from pkg.right import *\n\n"
+                "def run_local() -> int:\n"
+                "    from pkg.facade import helper\n"
+                "    return helper(1)\n\n"
+                "def run_sibling() -> int:\n"
+                "    return helper(2)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.helper",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "return helper(x=1)" in app_src
+    assert "return helper(2)" in app_src
+    _smoke(
+        root,
+        "from pkg.app import run_local, run_sibling\n"
+        "assert run_local() == 1\n"
+        "assert run_sibling() == 12\n",
+    )

@@ -8,13 +8,15 @@ from __future__ import annotations
 import ast
 import re
 import symtable
+import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import product
 
-from tree_sitter import Node
+from tree_sitter import Node, Parser
 
 from .. import constants as cs
 from ..parsers.utils import _is_static_decorator
+from .patcher import PatcherError, SpanEdit, apply_span_edits
 from .signature_spec import (
     _LITERAL_PREFIX,
     ParamSpec,
@@ -364,17 +366,40 @@ def _fold(
         if not nested:
             folded[index] = binding
             continue
-        raw = bytearray(binding.text.encode(cs.ENCODING_UTF8))
-        for edit in sorted(nested, key=lambda e: e.span[0], reverse=True):
-            raw[edit.span[0] - lo : edit.span[1] - lo] = edit.text.encode(
-                cs.ENCODING_UTF8
+        spans = [
+            SpanEdit(
+                edit.span[0] - lo,
+                edit.span[1] - lo,
+                edit.text.encode(cs.ENCODING_UTF8),
             )
-        new_text = raw.decode(cs.ENCODING_UTF8)
+            for edit in nested
+        ]
+        try:
+            new_text = apply_span_edits(
+                binding.text.encode(cs.ENCODING_UTF8), spans
+            ).decode(cs.ENCODING_UTF8)
+        except PatcherError as error:
+            raise SignatureRefused(
+                cs.SIGNATURE_STAGE_FAILED.format(error=error)
+            ) from error
         folded[index] = binding._replace(text=new_text, inert=_is_inert_text(new_text))
         consumed.extend(nested)
     if len(consumed) != len(inside):
         raise _Unmapped(cs.SIGNATURE_SITE_OVERLAPS)
     return folded, consumed
+
+
+def _keyword_value(value: str) -> str:
+    """Wrap an expression that is valid positionally but invalid after `k=`."""
+    try:
+        ast.parse(f"f(k={value})", mode="eval")
+    except SyntaxError:
+        try:
+            ast.parse(f"f(k=({value}))", mode="eval")
+        except SyntaxError:
+            return value
+        return f"({value})"
+    return value
 
 
 def _render_arguments(
@@ -405,10 +430,9 @@ def _render_arguments(
         value, binding = found
         if order < run:
             positional.append(value)
-        elif binding is not None:
-            keywords.append(((0, binding.position), f"{spec.name}={value}"))
         else:
-            keywords.append(((1, order), f"{spec.name}={value}"))
+            rank = (0, binding.position) if binding is not None else (1, order)
+            keywords.append((rank, f"{spec.name}={_keyword_value(value)}"))
     keywords.sort(key=lambda item: item[0])
     parts = positional + [text for _rank, text in keywords]
     return f"({cs.SEPARATOR_COMMA_SPACE.join(parts)})"
@@ -604,6 +628,69 @@ def _refuse_body_conflicts(
             )
 
 
+def _is_literal_default(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.UAdd | ast.USub):
+        return (
+            isinstance(expr.operand, ast.Constant)
+            and isinstance(expr.operand.value, int | float | complex)
+            and not isinstance(expr.operand.value, bool)
+        )
+    if isinstance(expr, ast.Tuple | ast.List):
+        return all(_is_literal_default(elt) for elt in expr.elts)
+    return False
+
+
+def _default_eval_kind(param_text: str) -> str:
+    try:
+        tree = ast.parse(f"def _({param_text}): pass", mode="exec")
+    except SyntaxError:
+        return "effectful"
+    fn = tree.body[0]
+    if not isinstance(fn, ast.FunctionDef) or not fn.args.defaults:
+        return "effectful"
+    expr = fn.args.defaults[0]
+    if _is_literal_default(expr):
+        return "literal"
+    return "name" if isinstance(expr, ast.Name) else "effectful"
+
+
+def _defaults_commute(first_kind: str, second_kind: str) -> bool:
+    return (
+        first_kind == "literal"
+        or second_kind == "literal"
+        or (first_kind == "name" and second_kind == "name")
+    )
+
+
+def _carried_default_order(
+    header: _Header, new: Sequence[ParamSpec], carried: set[str]
+) -> list[tuple[int, str, str]]:
+    old_positions = {p.name: (idx, p) for idx, p in enumerate(header.params)}
+    ordered: list[tuple[int, str, str]] = []
+    for spec in new:
+        if spec.name in carried:
+            old_idx, param = old_positions[spec.name]
+            if param.has_default:
+                ordered.append((old_idx, spec.name, _default_eval_kind(param.text)))
+    return ordered
+
+
+def _refuse_reordered_defaults(
+    header: _Header, new: Sequence[ParamSpec], carried: set[str]
+) -> None:
+    """Refuse reordering carried defaults when evaluation order can be observed."""
+    ordered = _carried_default_order(header, new, carried)
+    for i, (old_i, name_i, kind_i) in enumerate(ordered):
+        for old_j, name_j, kind_j in ordered[i + 1 :]:
+            if old_i > old_j and not _defaults_commute(kind_i, kind_j):
+                raise SignatureRefused(
+                    f"Reordering carried defaults {name_j!r} and {name_i!r} on "
+                    f"{header.qn} changes their definition-time evaluation order"
+                )
+
+
 def _definition_edits(
     header: _Header,
     new: Sequence[ParamSpec],
@@ -611,6 +698,7 @@ def _definition_edits(
     renamed: Sequence[tuple[str, str]],
 ) -> list[_Edit]:
     """The header's new parameter list, and every body reference renamed."""
+    _refuse_reordered_defaults(header, new, carried)
     own = {p.name: p for p in header.params}
     texts = [own[spec.name].text if spec.name in carried else spec.text for spec in new]
     boundary = next((i for i, spec in enumerate(new) if spec.keyword_only), None)
@@ -670,6 +758,177 @@ def explicit_body_edits(
         start = body.start_byte + found
         edits.append(_Edit(header.path, (start, start + len(needle)), new))
     return edits
+
+
+def _refuse_overlapping_edits(edits: Sequence[_Edit]) -> None:
+    """Reject planned edits in the same file whose byte spans overlap."""
+    by_path: dict[str, list[_Edit]] = {}
+    for edit in edits:
+        by_path.setdefault(edit.path, []).append(edit)
+    for path_edits in by_path.values():
+        previous_end = -1
+        for edit in sorted(path_edits, key=lambda e: (e.span[0], e.span[1])):
+            if edit.span[0] < previous_end:
+                error = cs.PATCH_OVERLAP.format(start=edit.span[0], end=edit.span[1])
+                raise SignatureRefused(cs.SIGNATURE_STAGE_FAILED.format(error=error))
+            previous_end = max(previous_end, edit.span[1])
+
+
+def _ast_bound_names_in_function(
+    source: bytes, start: int, end: int
+) -> set[str] | None:
+    """Every identifier bound in a Python function slice, or None if invalid syntax."""
+    line_start = source.rfind(b"\n", 0, start) + 1
+    try:
+        snippet = textwrap.dedent(source[line_start:end].decode(cs.ENCODING_UTF8))
+        tree = ast.parse(snippet, mode="exec")
+    except (UnicodeDecodeError, SyntaxError):
+        return None
+    if not tree.body or not isinstance(
+        tree.body[0], ast.FunctionDef | ast.AsyncFunctionDef
+    ):
+        return None
+    return _collect_bound_names(tree.body[0].body)
+
+
+def _node_bound_names(node: ast.AST) -> set[str]:
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+        return {node.id}
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return {node.name}
+    if isinstance(node, ast.Import):
+        return {a.asname or a.name.split(cs.SEPARATOR_DOT)[0] for a in node.names}
+    if isinstance(node, ast.ImportFrom):
+        return {a.asname or a.name for a in node.names if a.name != cs.GLOB_ALL}
+    if isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+        return {node.name}
+    return set()
+
+
+def _collect_bound_names(nodes: Sequence[ast.AST]) -> set[str]:
+    bound: set[str] = set()
+    for stmt in nodes:
+        for node in ast.walk(stmt):
+            bound.update(_node_bound_names(node))
+    return bound
+
+
+def _callee_node_intact(
+    edited_root: Node,
+    edited_source: bytes,
+    new_start: int,
+    new_end: int,
+    expected: bytes,
+) -> bool:
+    if edited_source[new_start:new_end] != expected:
+        return False
+    node: Node | None = edited_root.descendant_for_byte_range(new_start, new_end)
+    while node is not None and (node.start_byte, node.end_byte) == (new_start, new_end):
+        parent = node.parent
+        if (
+            parent is not None
+            and parent.type == cs.TS_PY_CALL
+            and parent.child_by_field_name(cs.FIELD_FUNCTION) == node
+        ):
+            return True
+        node = parent
+    return False
+
+
+def _body_candidates_with_callee(
+    header: _Header, candidates: Sequence[_Candidate]
+) -> list[tuple[_Candidate, tuple[int, int]]]:
+    body = header.function.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return []
+    return [
+        (c, c.callee_span)
+        for c in candidates
+        if c.site.path == header.path
+        and c.callee_span is not None
+        and body.start_byte <= c.callee_span[0]
+        and c.span[1] <= body.end_byte
+    ]
+
+
+def _refuse_callee_overlap(
+    body_calls: Sequence[tuple[_Candidate, tuple[int, int]]],
+    body_edits: Sequence[_Edit],
+    reason: str,
+) -> None:
+    for _candidate, (callee_start, callee_end) in body_calls:
+        if any(
+            edit.span[0] < callee_end and callee_start < edit.span[1]
+            for edit in body_edits
+        ):
+            raise SignatureRefused(reason)
+
+
+def _apply_body_edits_to_source(source: bytes, body_edits: Sequence[_Edit]) -> bytes:
+    spans = [
+        SpanEdit(edit.span[0], edit.span[1], edit.text.encode(cs.ENCODING_UTF8))
+        for edit in body_edits
+    ]
+    try:
+        return apply_span_edits(source, spans)
+    except PatcherError as error:
+        raise SignatureRefused(cs.SIGNATURE_STAGE_FAILED.format(error=error)) from error
+
+
+def _callee_names(callee_bytes: bytes) -> set[str] | None:
+    try:
+        expr = ast.parse(callee_bytes.decode(cs.ENCODING_UTF8), mode="eval").body
+    except (UnicodeDecodeError, SyntaxError):
+        return None
+    return {node.id for node in ast.walk(expr) if isinstance(node, ast.Name)}
+
+
+def _refuse_body_callee_changes(
+    header: _Header,
+    body_edits: Sequence[_Edit],
+    candidates: Sequence[_Candidate],
+    parser: Parser,
+) -> None:
+    """Refuse when a body replacement alters or rebinds a rewritten call's callee."""
+    body_calls = _body_candidates_with_callee(header, candidates)
+    if not body_calls:
+        return
+    reason = "Body replacement cannot alter or rebind a rewritten call's callee"
+    _refuse_callee_overlap(body_calls, body_edits, reason)
+    edited_source = _apply_body_edits_to_source(header.source, body_edits)
+    total_delta = len(edited_source) - len(header.source)
+    orig_bound = _ast_bound_names_in_function(
+        header.source, header.function.start_byte, header.function.end_byte
+    )
+    edited_bound = _ast_bound_names_in_function(
+        edited_source,
+        header.function.start_byte,
+        header.function.end_byte + total_delta,
+    )
+    if orig_bound is None or edited_bound is None:
+        raise SignatureRefused(reason)
+    new_bindings = edited_bound - orig_bound
+    edited_root = parser.parse(edited_source).root_node
+    for _candidate, (callee_start, callee_end) in body_calls:
+        shift = sum(
+            len(edit.text.encode(cs.ENCODING_UTF8)) - (edit.span[1] - edit.span[0])
+            for edit in body_edits
+            if edit.span[1] <= callee_start
+        )
+        expected = header.source[callee_start:callee_end]
+        names = _callee_names(expected)
+        if (
+            names is None
+            or bool(names & new_bindings)
+            or not _callee_node_intact(
+                edited_root,
+                edited_source,
+                callee_start + shift,
+                callee_end + shift,
+                expected,
+            )
+        ):
+            raise SignatureRefused(reason)
 
 
 def _refuse_invalid_header(header: _Header, params: str) -> None:

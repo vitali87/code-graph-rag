@@ -48,7 +48,9 @@ from .signature_bind import (
     _definition_edits,
     _find_definition,
     _params_of,
+    _refuse_body_callee_changes,
     _refuse_body_conflicts,
+    _refuse_overlapping_edits,
     _render_arguments,
     _render_site,
     _take_receiver,
@@ -103,14 +105,17 @@ def _apply_body_replacements(
     headers: Sequence[_Header],
     body_replacements: Mapping[str, str] | None,
     edits: list[_Edit],
-) -> None:
+) -> list[_Edit]:
     if not body_replacements:
-        return
+        return []
     if len(headers) != 1 or headers[0].language != cs.SupportedLanguage.PYTHON:
         raise SignatureRefused(
             "Body replacements require one Python definition, without overrides"
         )
-    edits.extend(explicit_body_edits(headers[0], body_replacements))
+    body_edits = explicit_body_edits(headers[0], body_replacements)
+    edits.extend(body_edits)
+    _refuse_overlapping_edits(edits)
+    return body_edits
 
 
 class SignatureChanger:
@@ -234,7 +239,7 @@ class SignatureChanger:
                     ),
                 )
             )
-        _apply_body_replacements(headers, body_replacements, edits)
+        body_edits = _apply_body_replacements(headers, body_replacements, edits)
         apply_c_cpp_prototype_edits(
             headers,
             PrototypePlan(
@@ -244,8 +249,16 @@ class SignatureChanger:
             sites,
         )
         expected_renames = self._expected_renames(dialect, headers, header_texts)
-        unmapped = self._collect_sites(
-            headers, old, new, sources, allow_heuristic, patcher, sites, edits
+        unmapped: list[UnmappedSite] = []
+        candidates = self._candidates(headers, old, allow_heuristic, patcher, unmapped)
+        if body_edits:
+            _refuse_body_callee_changes(
+                headers[0], body_edits, candidates, self._parsers[headers[0].language]
+            )
+        unmapped.extend(
+            self._render_candidates(
+                headers[0].language, candidates, new, sources, sites, edits
+            )
         )
         report = SignatureReport(
             qualified_name=qn,
@@ -345,20 +358,17 @@ class SignatureChanger:
             language,
         )
 
-    def _collect_sites(
+    def _render_candidates(
         self,
-        headers: Sequence[_Header],
-        old: Sequence[ParamSpec],
+        language: cs.SupportedLanguage,
+        candidates: Sequence[_Candidate],
         new: Sequence[ParamSpec],
         sources: Sequence[_Source | None],
-        allow_heuristic: bool,
-        patcher: Patcher,
         sites: list[SignatureSite],
         edits: list[_Edit],
     ) -> list[UnmappedSite]:
         unmapped: list[UnmappedSite] = []
-        render = _DIALECTS[headers[0].language].render_arguments
-        candidates = self._candidates(headers, old, allow_heuristic, patcher, unmapped)
+        render = _DIALECTS[language].render_arguments
         # Innermost first, so a site nested in another's arguments (or a
         # body rename inside a recursive call) is already planned when the
         # enclosing site folds it into its value text.
@@ -494,9 +504,19 @@ class SignatureChanger:
             raise _Unmapped(cs.SIGNATURE_SITE_NO_CALL)
         args = dialect.site_arguments(header, call, source)
         bound = dialect.bind_arguments(args, source, old)
+        fn_node = call.child_by_field_name(cs.FIELD_FUNCTION)
+        callee_span = (
+            (fn_node.start_byte, fn_node.end_byte)
+            if fn_node is not None
+            else (call.start_byte, args.start_byte)
+        )
         site = SignatureSite(_CALL, path, line, col, row["qualified_name"], resolution)
         return _Candidate(
-            site, (args.start_byte, args.end_byte), _text(args, source), bound
+            site,
+            (args.start_byte, args.end_byte),
+            _text(args, source),
+            bound,
+            callee_span,
         )
 
     # -- staging and applying --

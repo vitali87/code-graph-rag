@@ -8054,7 +8054,29 @@ class CallProcessor:
                 ctx, call_node, call_name, union_views, incomplete=False
             )
             return
+        if self._ingest_python_ambiguous_import_call(ctx, call_node, call_name):
+            return
         self._ingest_call_with_types(ctx, call_node, call_name, call_var_types)
+
+    def _ingest_python_ambiguous_import_call(
+        self, ctx: _CallScanContext, call_node: Node, call_name: str
+    ) -> bool:
+        if (
+            not ctx.is_python
+            or cs.SEPARATOR_DOT in call_name
+            or self._resolver.resolve_python_call_site(call_node, ctx.module_qn)
+            is not None
+        ):
+            return False
+        ambiguous = self._resolver.python_ambiguous_import_targets(
+            call_name, ctx.module_qn, ctx.caller_qn
+        )
+        if not ambiguous:
+            return False
+        for label, qn in ambiguous:
+            self._resolver.last_resolution = cs.EdgeResolution.HEURISTIC
+            self._ingest_resolved_call(ctx, call_node, call_name, (label, qn))
+        return True
 
     def _python_union_receiver_views(
         self, call_name: str, call_var_types: dict[str, str] | None

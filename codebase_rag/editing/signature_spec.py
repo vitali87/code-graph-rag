@@ -125,6 +125,7 @@ class _Candidate(NamedTuple):
     span: tuple[int, int]  # byte span of the argument list
     text: str  # the argument list as written
     bound: dict[int, _Binding]
+    callee_span: tuple[int, int] | None = None
 
 
 class _Unmapped(Exception):
