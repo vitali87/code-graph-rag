@@ -1631,3 +1631,291 @@ def test_python_ambiguous_wildcard_diamond_memoizes_candidates(temp_repo: Path) 
     assert not report.applied, report
     assert report.unmapped, report
     assert "run_job(1)" in _read(root, "pkg/app.py")
+
+
+def test_folded_replacement_rejects_closing_probe_call_and_allows_parenthesized_tuple(
+    temp_repo: Path,
+) -> None:
+    bad_src = (
+        "def helper(a: int, b: object = 1, c: int = 2) -> tuple[int, object, int]:\n"
+        "    if a > 0:\n"
+        "        return helper(0, 10, 40)\n"
+        "    return (a, b, c)\n"
+    )
+    bad_dir = temp_repo / "bad"
+    bad_dir.mkdir()
+    root = _project(bad_dir, {"pkg/__init__.py": "", "pkg/util.py": bad_src})
+    store, updater = _index(root)
+    query = _query(store)
+    with pytest.raises(SignatureRefused, match="argument structure"):
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            HELPER,
+            ["a", "*", "b", "c"],
+            reingest=updater.reingest,
+            body_replacements={"10": "20)(30"},
+        )
+    assert _read(root, "pkg/util.py") == bad_src
+
+    ok_dir = temp_repo / "ok"
+    ok_dir.mkdir()
+    root2 = _project(ok_dir, {"pkg/__init__.py": "", "pkg/util.py": bad_src})
+    store2, updater2 = _index(root2)
+    report = change_signature(
+        root2,
+        _query(store2),
+        PROJECT,
+        HELPER,
+        ["a", "*", "b", "c"],
+        reingest=updater2.reingest,
+        body_replacements={"10": "(20, 30)"},
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "helper(0, b=(20, 30), c=40)" in _read(root2, "pkg/util.py")
+    _smoke(
+        root2, "from pkg.util import helper\nassert helper(1) == (0, (20, 30), 40)\n"
+    )
+
+
+def test_body_replacement_with_dynamic_rebind_refuses(temp_repo: Path) -> None:
+    src = (
+        "import sys\n\n"
+        "def g(a: int, b: int) -> tuple[int, int]:\n"
+        "    return (a, b)\n\n"
+        "def helper(a: int, b: int) -> tuple[int, int]:\n"
+        "    flag = True\n"
+        "    if a > 0 and flag:\n"
+        "        return helper(0, 20)\n"
+        "    return (a, b)\n"
+    )
+    root = _project(temp_repo, {"pkg/__init__.py": "", "pkg/util.py": src})
+    store, _ = _index(root)
+    query = _query(store)
+    with pytest.raises(SignatureRefused, match="callee"):
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            HELPER,
+            ["b", "a"],
+            body_replacements={"flag = True": "globals()['helper'] = g"},
+        )
+    assert _read(root, "pkg/util.py") == src
+    with pytest.raises(SignatureRefused, match="callee"):
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            HELPER,
+            ["b", "a"],
+            body_replacements={
+                "flag = True": "setattr(sys.modules[__name__], 'helper', g)"
+            },
+        )
+    assert _read(root, "pkg/util.py") == src
+
+
+def test_python_cyclic_wildcard_diamond_completes_quickly_and_refuses(
+    temp_repo: Path,
+) -> None:
+    depth = 14
+    files: dict[str, str] = {
+        "pkg/__init__.py": "",
+        "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+        f"pkg/l{depth}_a.py": "from .api import *\n",
+        f"pkg/l{depth}_b.py": "from .api import *\n",
+    }
+    for level in range(depth):
+        body = f"from .l{level + 1}_a import *\nfrom .l{level + 1}_b import *\n"
+        files[f"pkg/l{level}_a.py"] = body
+        files[f"pkg/l{level}_b.py"] = body
+    files["pkg/api.py"] = (
+        "from .impl import execute as run_job\nfrom .l0_a import *\nfrom .l0_b import *\n"
+    )
+    files["pkg/app.py"] = (
+        "from pkg.api import *\n\ndef run() -> int:\n    return run_job(1)\n"
+    )
+    root = _project(temp_repo, files)
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "run_job(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_multilevel_nonlocal_write_blocks_both_owner_and_inner_targets(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(x: int) -> int:\n    return x + 1\n",
+            "pkg/app.py": (
+                "def outer(flag: bool) -> int:\n"
+                "    from .left import first as run_job\n"
+                "    def middle() -> int:\n"
+                "        def inner() -> int:\n"
+                "            nonlocal run_job\n"
+                "            if flag:\n"
+                "                from .right import second as run_job\n"
+                "            return run_job(1)\n"
+                "        return inner()\n"
+                "    return middle()\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    left_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not left_report.applied, left_report
+    assert left_report.unmapped, left_report
+    assert "run_job(1)" in _read(root, "pkg/app.py")
+
+    right_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.right.second",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not right_report.applied, right_report
+    assert right_report.unmapped, right_report
+    assert "run_job(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_same_definition_global_reimport_preserves_caller_and_single_candidate(
+    temp_repo: Path,
+) -> None:
+    same_dir = temp_repo / "same_def"
+    same_dir.mkdir()
+    root = _project(
+        same_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+            "pkg/app.py": (
+                "from pkg.impl import execute as run_job\n\n"
+                "def run() -> int:\n"
+                "    global run_job\n"
+                "    from pkg.impl import execute as run_job\n"
+                "    return run_job(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "run_job(1, pad=0)" in _read(root, "pkg/app.py")
+    _smoke(root, "from pkg.app import run\nassert run() == 1\n")
+
+    init_dir = temp_repo / "global_init"
+    init_dir.mkdir()
+    root2 = _project(
+        init_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+            "pkg/app.py": (
+                "def run() -> int:\n"
+                "    global run_job\n"
+                "    from pkg.impl import execute as run_job\n"
+                "    return run_job(1)\n"
+            ),
+        },
+    )
+    store2, updater2 = _index(root2)
+    init_report = change_signature(
+        root2,
+        _query(store2),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater2.reingest,
+    )
+    assert not init_report.applied, init_report
+    assert init_report.unmapped, init_report
+    assert "run_job(1)" in _read(root2, "pkg/app.py")
+
+
+def test_python_duplicate_def_parameter_not_flagged_by_ambiguous_module_import(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(x: int) -> int:\n    return x + 1\n",
+            "pkg/app.py": (
+                "import sys\n"
+                "if sys.version_info >= (3, 12):\n"
+                "    from pkg.left import first as run_job\n"
+                "else:\n"
+                "    from pkg.right import second as run_job\n\n"
+                "def run(run_job):\n"
+                "    return run_job(1)\n\n"
+                "def run(run_job):\n"
+                "    return run_job(2)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    left_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert left_report.applied, left_report
+    assert not left_report.unmapped, left_report
+    assert "return run_job(1)" in _read(root, "pkg/app.py")
+    assert "return run_job(2)" in _read(root, "pkg/app.py")
+
+    right_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.right.second",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert right_report.applied, right_report
+    assert not right_report.unmapped, right_report

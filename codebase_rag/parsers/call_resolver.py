@@ -5532,30 +5532,93 @@ class CallResolver:
                 return "wildcard", None
         return "none", None
 
-    def _py_enclosing_fn_step(
+    def _py_match_module_import(
+        self,
+        parsed: ast.Module,
+        module_qn: str,
+        call_name: str,
+        unique: tuple[str, tuple[str, str]],
+    ) -> tuple[str, str | None]:
+        mod_kind, mod_target = self._py_module_visible_import(
+            parsed, module_qn, call_name
+        )
+        if mod_kind != "module_import" or mod_target is None:
+            return "none", None
+        if self._resolve_python_direct_target(mod_target, call_name) == unique[1]:
+            return "local_import", unique[0]
+        return "none", None
+
+    def _py_unique_body_resolved_import(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
         module_qn: str,
         call_name: str,
+    ) -> tuple[str, tuple[str, str]] | None:
+        target = self._py_find_unique_body_import(fn.body, call_name, module_qn)
+        if target is None:
+            return None
+        resolved = self._resolve_python_direct_target(target, call_name)
+        return (target, resolved) if resolved is not None else None
+
+    def _py_enclosing_local_step(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        required: tuple[str, tuple[str, str]] | None,
     ) -> tuple[bool, tuple[str, str | None] | None]:
-        outer = _py_func_declares_outer(fn, call_name)
         state, _, count = _python_body_binding(fn.body, call_name)
-        if outer == "global":
-            if state != "none":
-                return True, ("none", None)
-            return True, None
-        if outer == "nonlocal":
-            if state != "none":
-                return True, ("none", None)
-            return False, None
         if state == "import" and count == 1:
             target = self._py_find_unique_body_import(fn.body, call_name, module_qn)
-            if target is not None:
+            if target is None:
+                return True, ("none", None)
+            if required is None:
+                return True, ("local_import", target)
+            resolved = self._resolve_python_direct_target(target, call_name)
+            if resolved == required[1]:
                 return True, ("local_import", target)
             return True, ("none", None)
         if state != "none" or _py_func_has_param(fn, call_name):
             return True, ("none", None)
         return False, None
+
+    def _py_enclosing_fn_step(
+        self,
+        parsed: ast.Module,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        required: tuple[str, tuple[str, str]] | None,
+    ) -> tuple[bool, tuple[str, str | None] | None, tuple[str, tuple[str, str]] | None]:
+        outer = _py_func_declares_outer(fn, call_name)
+        if outer is None:
+            done, result = self._py_enclosing_local_step(
+                fn, module_qn, call_name, required
+            )
+            return done, result, required
+        state, _, count = _python_body_binding(fn.body, call_name)
+        if state == "none":
+            if outer == "nonlocal":
+                return False, None, required
+            if required is None:
+                return True, None, None
+            return (
+                True,
+                self._py_match_module_import(parsed, module_qn, call_name, required),
+                None,
+            )
+        if state != "import" or count != 1:
+            return True, ("none", None), None
+        unique = self._py_unique_body_resolved_import(fn, module_qn, call_name)
+        if unique is None or (required is not None and unique[1] != required[1]):
+            return True, ("none", None), None
+        if outer == "nonlocal":
+            return False, None, unique
+        return (
+            True,
+            self._py_match_module_import(parsed, module_qn, call_name, unique),
+            None,
+        )
 
     def _py_enclosing_scope_import(
         self,
@@ -5565,13 +5628,20 @@ class CallResolver:
         call_name: str,
     ) -> tuple[str, str | None] | None:
         located, enclosing = _py_enclosing_defs_located(parsed, module_qn, caller_qn)
-        if not located and call_name in self._python_local_import_names(module_qn):
-            return "none", None
+        if not located:
+            if call_name in self._python_local_import_names(
+                module_qn
+            ) or call_name in self.python_local_names.get(caller_qn, ()):
+                return "none", None
+            return None
+        required: tuple[str, tuple[str, str]] | None = None
         for fn in reversed(enclosing):
-            done, result = self._py_enclosing_fn_step(fn, module_qn, call_name)
+            done, result, required = self._py_enclosing_fn_step(
+                parsed, fn, module_qn, call_name, required
+            )
             if done:
                 return result
-        return None
+        return ("none", None) if required is not None else None
 
     def _py_scope_visible_import(
         self, module_qn: str, call_name: str, caller_qn: str | None
@@ -5600,14 +5670,22 @@ class CallResolver:
         state, _, _ = _python_final_module_binding(parsed, call_name)
         return state == "def"
 
+    def _py_caller_shadows_module_import(
+        self, parsed: ast.Module, module_qn: str, caller_qn: str, call_name: str
+    ) -> bool:
+        located, enclosing = _py_enclosing_defs_located(parsed, module_qn, caller_qn)
+        if not located:
+            return call_name in self.python_local_names.get(caller_qn, ())
+        return _py_enclosing_scope_state(enclosing, call_name) != "none"
+
     def _py_module_has_ambiguous_import(
         self, module_qn: str, call_name: str, caller_qn: str | None
     ) -> bool:
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
             return False
-        if caller_qn and (
-            _py_caller_scope_state(parsed, module_qn, caller_qn, call_name) != "none"
+        if caller_qn and self._py_caller_shadows_module_import(
+            parsed, module_qn, caller_qn, call_name
         ):
             return False
         state, _, binding_count = _python_final_module_binding(parsed, call_name)
@@ -5618,91 +5696,93 @@ class CallResolver:
             for stmt in _py_module_scope_imports(parsed)
         )
 
-    def _collect_python_stmt_targets(
+    def _py_stmt_next_targets(
         self,
         stmt: ast.Import | ast.ImportFrom,
         module_qn: str,
         name: str,
         python_stars: PythonStarRules | None,
-        next_visited: frozenset[str],
-    ) -> tuple[set[str], bool, bool]:
-        found: set[str] = set()
+    ) -> tuple[list[str], bool]:
+        next_qns: list[str] = []
         unresolved = False
-        hit_cycle = False
         target = self._py_resolve_ast_import_target(stmt, name, module_qn)
         if target is not None:
-            sub_found, sub_unres, sub_cycle = self._collect_python_possible_targets(
-                target, next_visited
-            )
-            found.update(sub_found)
-            unresolved = unresolved or sub_unres
-            hit_cycle = hit_cycle or sub_cycle
+            next_qns.append(target)
         if not (isinstance(stmt, ast.ImportFrom) and _py_stmt_has_star(stmt)):
-            return found, unresolved, hit_cycle
+            return next_qns, unresolved
         star_mod = self._py_resolve_ast_from_module(stmt, module_qn)
         if star_mod is None:
-            return found, True, hit_cycle
+            return next_qns, True
         status = self._python_star_export_status(star_mod, name, python_stars)
         if status == "exclude":
-            return found, unresolved, hit_cycle
+            return next_qns, unresolved
         if status == "unknown":
             unresolved = True
-        sub_found, sub_unres, sub_cycle = self._collect_python_possible_targets(
-            f"{star_mod}{cs.SEPARATOR_DOT}{name}", next_visited
-        )
-        found.update(sub_found)
-        return found, unresolved or sub_unres, hit_cycle or sub_cycle
+        next_qns.append(f"{star_mod}{cs.SEPARATOR_DOT}{name}")
+        return next_qns, unresolved
 
-    def _compute_python_possible_targets(
-        self,
-        imported_qn: str,
-        next_visited: frozenset[str],
-    ) -> tuple[frozenset[str], bool, bool]:
+    def _py_expand_possible_target(
+        self, imported_qn: str, python_stars: PythonStarRules | None
+    ) -> tuple[set[str], list[str], bool]:
         exact = self._follow_python_reexports(imported_qn)
         if exact is not None:
             if exact in self.function_registry:
-                return frozenset({exact}), False, False
-            return frozenset(), True, False
+                return {exact}, [], False
+            return set(), [], True
         module_qn, sep, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
         if not sep:
-            return frozenset(), True, False
+            return set(), [], True
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
             if imported_qn in self.function_registry:
-                return frozenset({imported_qn}), False, False
-            return frozenset(), True, False
+                return {imported_qn}, [], False
+            return set(), [], True
         found: set[str] = set()
         if imported_qn in self.function_registry and _py_module_scope_defines_name(
             parsed, name
         ):
             found.add(imported_qn)
         unresolved = _py_module_has_non_import_binding(parsed, name)
-        hit_cycle = False
-        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        next_qns: list[str] = []
         for stmt in _py_module_scope_imports(parsed):
-            sub_found, sub_unres, sub_cycle = self._collect_python_stmt_targets(
-                stmt, module_qn, name, python_stars, next_visited
+            stmt_next, stmt_unres = self._py_stmt_next_targets(
+                stmt, module_qn, name, python_stars
             )
-            found.update(sub_found)
-            unresolved = unresolved or sub_unres
-            hit_cycle = hit_cycle or sub_cycle
-        return frozenset(found), unresolved, hit_cycle
+            next_qns.extend(stmt_next)
+            unresolved |= stmt_unres
+        return found, next_qns, unresolved
 
     def _collect_python_possible_targets(
-        self, imported_qn: str, visited: frozenset[str] = frozenset()
-    ) -> tuple[frozenset[str], bool, bool]:
-        if imported_qn in visited:
-            return frozenset(), False, True
+        self, entry_qn: str
+    ) -> tuple[frozenset[str], bool]:
         cache = getattr(self, "_py_possible_targets_cache", None)
-        if isinstance(cache, dict) and imported_qn in cache:
-            cached_targets, cached_unresolved = cache[imported_qn]
-            return cached_targets, cached_unresolved, False
-        found, unresolved, hit_cycle = self._compute_python_possible_targets(
-            imported_qn, visited | {imported_qn}
-        )
-        if not hit_cycle and isinstance(cache, dict):
-            cache[imported_qn] = (found, unresolved)
-        return found, unresolved, hit_cycle
+        if isinstance(cache, dict) and entry_qn in cache:
+            return cache[entry_qn]
+        python_stars = getattr(self.import_processor, "python_star_rules", None)
+        found: set[str] = set()
+        unresolved = False
+        seen: set[str] = {entry_qn}
+        queue: deque[str] = deque([entry_qn])
+        while queue:
+            current = queue.popleft()
+            if isinstance(cache, dict) and current in cache:
+                cached_found, cached_unres = cache[current]
+                found.update(cached_found)
+                unresolved |= cached_unres
+                continue
+            step_found, next_qns, step_unres = self._py_expand_possible_target(
+                current, python_stars
+            )
+            found.update(step_found)
+            unresolved |= step_unres
+            for nxt in next_qns:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        result = (frozenset(found), unresolved)
+        if isinstance(cache, dict):
+            cache[entry_qn] = result
+        return result
 
     def _py_wildcard_stmt_entry(
         self,
@@ -5711,25 +5791,27 @@ class CallResolver:
         call_name: str,
         python_stars: PythonStarRules | None,
         visited: frozenset[str],
-    ) -> tuple[str | None, bool, bool]:
+    ) -> tuple[str | None, bool, bool, bool]:
         if not _py_stmt_has_star(stmt):
-            return None, False, False
+            return None, False, False, False
         star_mod = self._py_resolve_ast_from_module(stmt, module_qn)
         if star_mod is None:
-            return None, True, False
+            return None, True, False, False
         status = self._python_star_export_status(star_mod, call_name, python_stars)
         if status == "exclude":
-            return None, False, False
+            return None, False, False, False
         exact_star, shadows, _ = self._follow_python_star_reexport(
             star_mod, call_name, python_stars, visited
         )
         if not shadows:
-            return None, False, False
+            return None, False, False, False
         entry = f"{star_mod}{cs.SEPARATOR_DOT}{call_name}"
+        is_exact = exact_star is not None
         return (
             entry,
             status == "unknown",
-            (status == "include" or exact_star is not None),
+            (status == "include" or is_exact),
+            is_exact,
         )
 
     def _py_visible_wildcard_entries(
@@ -5748,10 +5830,12 @@ class CallResolver:
                 break
             if not isinstance(stmt, ast.ImportFrom):
                 continue
-            entry, stmt_unres, stop = self._py_wildcard_stmt_entry(
+            entry, stmt_unres, stop, is_exact = self._py_wildcard_stmt_entry(
                 stmt, module_qn, call_name, python_stars, visited
             )
-            unresolved = unresolved or stmt_unres
+            if is_exact and not entries and not unresolved:
+                return [], False
+            unresolved |= stmt_unres
             if entry is not None:
                 entries.append(entry)
             if stop:
@@ -5763,10 +5847,25 @@ class CallResolver:
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
         module_qn: str,
         call_name: str,
-    ) -> tuple[list[str], bool]:
+    ) -> tuple[list[str], bool] | None:
         state, _, _ = _python_body_binding(fn.body, call_name)
+        has_param = _py_func_has_param(fn, call_name)
+        if state == "none" and not has_param:
+            return None
         entries = self._py_body_import_targets(fn.body, module_qn, call_name)
-        return entries, state not in ("none", "import")
+        return entries, has_param or state not in ("none", "import")
+
+    def _py_scope_write_entries(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+    ) -> tuple[list[str], bool, bool]:
+        state, _, _ = _python_body_binding(fn.body, call_name)
+        if state == "none":
+            return [], False, False
+        entries = self._py_body_import_targets(fn.body, module_qn, call_name)
+        return entries, state != "import", True
 
     def _py_global_nonlocal_entries(
         self, parsed: ast.Module, module_qn: str, caller_qn: str, call_name: str
@@ -5779,25 +5878,23 @@ class CallResolver:
         reaches_outer = False
         for fn in reversed(enclosing):
             outer = _py_func_declares_outer(fn, call_name)
-            state, _, _ = _python_body_binding(fn.body, call_name)
-            if outer not in ("global", "nonlocal"):
-                if reaches_outer:
-                    owner_entries, owner_unres = self._py_outer_owner_entries(
-                        fn, module_qn, call_name
-                    )
-                    entries.extend(owner_entries)
-                    unresolved = unresolved or owner_unres
-                break
-            if state != "none":
-                reaches_outer = True
-                entries.extend(
-                    self._py_body_import_targets(fn.body, module_qn, call_name)
-                )
-                unresolved = unresolved or (state != "import")
+            if outer is None:
+                owner = self._py_outer_owner_entries(fn, module_qn, call_name)
+                if owner is not None:
+                    unresolved |= owner[1]
+                    return [*entries, *owner[0]], unresolved
+                continue
+            step_entries, step_unres, wrote = self._py_scope_write_entries(
+                fn, module_qn, call_name
+            )
+            entries.extend(step_entries)
+            unresolved |= step_unres
+            reaches_outer |= wrote
             if outer == "global":
-                if reaches_outer:
-                    entries.append(f"{module_qn}{cs.SEPARATOR_DOT}{call_name}")
-                break
+                module_entry = f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"
+                return (
+                    [*entries, module_entry] if reaches_outer else entries
+                ), unresolved
         return entries, unresolved
 
     def _py_body_import_targets(
@@ -5863,17 +5960,14 @@ class CallResolver:
             call_name, caller_qn, module_qn, cs.SupportedLanguage.PYTHON
         ):
             return None
-        entries, unresolved = self._py_ambiguous_entries(
-            call_name, module_qn, caller_qn
-        )
+        entries, _ = self._py_ambiguous_entries(call_name, module_qn, caller_qn)
         if not entries:
             return None
         candidates: set[str] = set()
         for entry_qn in entries:
-            found, sub_unres, _ = self._collect_python_possible_targets(entry_qn)
+            found, _ = self._collect_python_possible_targets(entry_qn)
             candidates.update(found)
-            unresolved = unresolved or sub_unres
-        if not candidates or (len(candidates) < 2 and not unresolved):
+        if not candidates:
             return None
         return tuple((self.function_registry[qn], qn) for qn in sorted(candidates))
 
@@ -11106,13 +11200,10 @@ def _py_func_has_param(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) ->
     return any(param.arg == name for param in params)
 
 
-def _py_caller_scope_state(
-    parsed: ast.Module, module_qn: str, caller_qn: str, name: str
+def _py_enclosing_scope_state(
+    enclosing: list[ast.FunctionDef | ast.AsyncFunctionDef], name: str
 ) -> str:
-    """Return the innermost enclosing function's binding state for `name`:
-    `import` (local import shadows module scope), `none` (reads module scope),
-    or another state when locally bound."""
-    for fn in reversed(_py_enclosing_defs(parsed, module_qn, caller_qn)):
+    for fn in reversed(enclosing):
         outer = _py_func_declares_outer(fn, name)
         state, _, _ = _python_body_binding(fn.body, name)
         if outer in ("global", "nonlocal"):
@@ -11126,6 +11217,17 @@ def _py_caller_scope_state(
         if _py_func_has_param(fn, name):
             return "uncertain"
     return "none"
+
+
+def _py_caller_scope_state(
+    parsed: ast.Module, module_qn: str, caller_qn: str, name: str
+) -> str:
+    """Return the innermost enclosing function's binding state for `name`:
+    `import` (local import shadows module scope), `none` (reads module scope),
+    or another state when locally bound."""
+    return _py_enclosing_scope_state(
+        _py_enclosing_defs(parsed, module_qn, caller_qn), name
+    )
 
 
 def _py_ast_directly_binds_name(parsed: ast.Module, name: str) -> bool:

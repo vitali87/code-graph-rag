@@ -342,13 +342,15 @@ def _is_inert_text(text: str) -> bool:
 
 
 def _is_single_positional_arg(text: str) -> bool:
-    """Whether `text` parses as one positional argument, not multiple or splatted."""
+    """Whether `text` parses as one positional argument of the probe call `f(...)`."""
     try:
         node = ast.parse(f"f({text})", mode="eval").body
     except SyntaxError:
         return False
     return (
         isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "f"
         and len(node.args) == 1
         and not node.keywords
         and not isinstance(node.args[0], ast.Starred)
@@ -924,6 +926,31 @@ def _written_attrs_in_function(source: bytes, start: int, end: int) -> set[str]:
     }
 
 
+_DYNAMIC_BINDING_CALLS = frozenset(
+    {"globals", "vars", "locals", "setattr", "delattr", "exec", "eval"}
+)
+
+
+def _is_dynamic_rebind_node(node: ast.AST) -> bool:
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in _DYNAMIC_BINDING_CALLS:
+            return True
+        if isinstance(func, ast.Attribute) and func.attr in _DYNAMIC_BINDING_CALLS:
+            return True
+    return isinstance(node, ast.Attribute) and node.attr == "__dict__"
+
+
+def _has_dynamic_rebind(source: bytes, start: int, end: int) -> bool:
+    line_start = source.rfind(b"\n", 0, start) + 1
+    try:
+        snippet = textwrap.dedent(source[line_start:end].decode(cs.ENCODING_UTF8))
+        tree = ast.parse(snippet, mode="exec")
+    except (UnicodeDecodeError, SyntaxError):
+        return True
+    return any(_is_dynamic_rebind_node(node) for node in ast.walk(tree))
+
+
 def _refuse_body_callee_changes(
     header: _Header,
     body_edits: Sequence[_Edit],
@@ -938,6 +965,8 @@ def _refuse_body_callee_changes(
     _refuse_callee_overlap(body_calls, body_edits, reason)
     edited_source = _apply_body_edits_to_source(header.source, body_edits)
     end_after = header.function.end_byte + (len(edited_source) - len(header.source))
+    if _has_dynamic_rebind(edited_source, header.function.start_byte, end_after):
+        raise SignatureRefused(reason)
     edited_bound = _ast_bound_names_in_function(
         edited_source, header.function.start_byte, end_after
     )
