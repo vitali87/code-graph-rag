@@ -3079,3 +3079,39 @@ def test_python_non_utf8_pep263_column_alignment_refuses_same_line_walrus(
     assert bom_report.verdict.ok, bom_report
     assert "A = h(x=1);" in bom_app.read_bytes().decode("utf-8-sig")
     _smoke(bom_root, "from pkg.app import A\nassert A == 1\n")
+
+    shift_dir = temp_repo / "latin1_shift"
+    shift_dir.mkdir(parents=True, exist_ok=True)
+    shift_root = _project(
+        shift_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+        },
+    )
+    shift_bytes = (
+        "# coding: latin-1\n"
+        "from pkg.left import first\n"
+        "args = (2,)\n"
+        f's = "{"é" * 80}"; A = first(1); B = first(*args)\n'
+    ).encode("latin-1")
+    shift_app = shift_root / "pkg/app.py"
+    shift_app.write_bytes(shift_bytes)
+    shift_store, shift_updater = _index(shift_root)
+    shift_report = change_signature(
+        shift_root,
+        _query(shift_store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["x", "y"],
+        mapping={"y": "=0"},
+        reingest=shift_updater.reingest,
+    )
+    assert shift_report.applied, shift_report
+    assert len(shift_report.unmapped) == 1, shift_report
+    unmapped = shift_report.unmapped[0]
+    after_line = (
+        shift_app.read_bytes().decode("latin-1").splitlines()[3].encode("utf-8")
+    )
+    assert unmapped.line == 4, unmapped
+    assert unmapped.col == after_line.index(b"first(*args)"), unmapped

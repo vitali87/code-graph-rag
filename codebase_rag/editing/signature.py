@@ -41,6 +41,7 @@ from ..graph_query import QueryFn
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
 from ..sensitive_paths import is_sensitive_path
+from ..utils.source_encoding import grammar_bytes
 from .contract import Reingest
 from .patcher import Patcher, PatcherError
 from .signature_bind import (
@@ -722,7 +723,10 @@ class SignatureChanger:
                 ),
             )
         pre_unmapped = report.unmapped
-        staged_after = {staged.path: staged.after for staged in tx.staged}
+        staged_after = {
+            staged.path: self._after_view(staged.path, staged.after)
+            for staged in tx.staged
+        }
         diff = self._tx_diff(tx)
         outcome = tx.commit()
         post_unmapped = (
@@ -752,6 +756,15 @@ class SignatureChanger:
             if not report.applied:
                 report = report._replace(unmapped=pre_unmapped)
         return report
+
+    def _after_view(self, path: str, after: bytes | None) -> bytes | None:
+        if after is None:
+            return None
+        return grammar_bytes(
+            after,
+            get_language_for_extension(Path(path).suffix),
+            self.repo_root / path,
+        )
 
 
 def _post_edit_spans(
