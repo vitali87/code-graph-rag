@@ -91,6 +91,29 @@ def module_binds_name(
     )
 
 
+def literal_element_type(node: Node) -> str | None:
+    """A literal of like constructors. One unknown element makes the
+    whole sequence unsuitable for an exact receiver binding."""
+    if node.type not in cs.PY_ITERABLE_LITERALS:
+        return None
+    element = None
+    for child in node.named_children:
+        if child.type == cs.TS_COMMENT:
+            continue
+        constructor = child.child_by_field_name(cs.FIELD_FUNCTION)
+        if (
+            child.type != cs.TS_PY_CALL
+            or constructor is None
+            or constructor.type != cs.TS_PY_IDENTIFIER
+            or not (name := safe_decode_text(constructor))
+            or not name[0].isupper()
+            or (element is not None and name != element)
+        ):
+            return None
+        element = name
+    return element
+
+
 def unshadowed_literal_type(
     node: Node,
     module_qn: str,
@@ -110,6 +133,8 @@ def unshadowed_literal_type(
         module_qn, builtin, import_processor, function_registry
     ):
         return None
+    if element := literal_element_type(node):
+        return cs.PY_LIST_TYPE_FORMAT.format(element=element)
     return builtin
 
 

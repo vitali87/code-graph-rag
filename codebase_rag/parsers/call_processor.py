@@ -7981,6 +7981,15 @@ class CallProcessor:
             )
         receiver = call_name.partition(cs.SEPARATOR_DOT)[0]
         if (
+            ctx.language == cs.SupportedLanguage.PYTHON
+            and call_var_types is not None
+            and cs.SEPARATOR_DOT in call_name
+        ):
+            engine = self._resolver.type_inference.python_type_inference
+            call_var_types = engine.comprehension_receiver(
+                call_node, receiver, call_var_types, ctx.module_qn
+            )
+        if (
             call_var_types
             and (rebinding := self._receiver_rebinding_at(ctx, call_node, call_name))
             and not rebinding.sometimes
