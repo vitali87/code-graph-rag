@@ -118,6 +118,17 @@ def _apply_body_replacements(
     return body_edits
 
 
+def _python_compiles(path: str, content: bytes) -> bool:
+    """Whether staged Python bytes compile without syntax errors (no execution)."""
+    if get_language_for_extension(Path(path).suffix) != cs.SupportedLanguage.PYTHON:
+        return True
+    try:
+        compile(content, path, "exec")
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
 class SignatureChanger:
     """Plan and apply one signature change against a project's graph."""
 
@@ -555,7 +566,11 @@ class SignatureChanger:
                     files=cs.SEPARATOR_COMMA_SPACE.join(changed)
                 )
             )
-        broken = [key for key, result in results.items() if result.parses is False]
+        broken = [
+            key
+            for key, result in results.items()
+            if result.parses is False or not _python_compiles(key, result.content)
+        ]
         return tx, dict(results), broken
 
     def preview(

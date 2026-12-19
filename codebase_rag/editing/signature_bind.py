@@ -11,10 +11,12 @@ import symtable
 import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import product
+from pathlib import Path
 
 from tree_sitter import Node, Parser
 
 from .. import constants as cs
+from ..language_spec import get_language_for_extension
 from ..parsers.utils import _is_static_decorator
 from .patcher import PatcherError, SpanEdit, apply_span_edits
 from .signature_spec import (
@@ -339,6 +341,20 @@ def _is_inert_text(text: str) -> bool:
     )
 
 
+def _is_single_positional_arg(text: str) -> bool:
+    """Whether `text` parses as one positional argument, not multiple or splatted."""
+    try:
+        node = ast.parse(f"f({text})", mode="eval").body
+    except SyntaxError:
+        return False
+    return (
+        isinstance(node, ast.Call)
+        and len(node.args) == 1
+        and not node.keywords
+        and not isinstance(node.args[0], ast.Starred)
+    )
+
+
 def _fold(
     candidate: _Candidate, edits: Sequence[_Edit]
 ) -> tuple[dict[int, _Binding], list[_Edit]]:
@@ -358,6 +374,9 @@ def _fold(
         for edit in edits
         if edit.path == path and edit.span[0] < end and start < edit.span[1]
     ]
+    is_python = (
+        get_language_for_extension(Path(path).suffix) == cs.SupportedLanguage.PYTHON
+    )
     folded: dict[int, _Binding] = {}
     consumed: list[_Edit] = []
     for index, binding in candidate.bound.items():
@@ -382,6 +401,10 @@ def _fold(
             raise SignatureRefused(
                 cs.SIGNATURE_STAGE_FAILED.format(error=error)
             ) from error
+        if is_python and not _is_single_positional_arg(new_text):
+            raise SignatureRefused(
+                f"Folded replacement {new_text!r} changes the call's argument structure"
+            )
         folded[index] = binding._replace(text=new_text, inert=_is_inert_text(new_text))
         consumed.extend(nested)
     if len(consumed) != len(inside):
@@ -390,10 +413,12 @@ def _fold(
 
 
 def _keyword_value(value: str) -> str:
-    """Wrap an expression that is valid positionally but invalid after `k=`."""
+    """Wrap a single expression (such as `:=`) that is valid positionally but not after `k=`."""
     try:
         ast.parse(f"f(k={value})", mode="eval")
     except SyntaxError:
+        if not _is_single_positional_arg(value):
+            return value
         try:
             ast.parse(f"f(k=({value}))", mode="eval")
         except SyntaxError:
@@ -875,12 +900,28 @@ def _apply_body_edits_to_source(source: bytes, body_edits: Sequence[_Edit]) -> b
         raise SignatureRefused(cs.SIGNATURE_STAGE_FAILED.format(error=error)) from error
 
 
-def _callee_names(callee_bytes: bytes) -> set[str] | None:
+def _callee_refs(callee_bytes: bytes) -> tuple[set[str], set[str]] | None:
     try:
         expr = ast.parse(callee_bytes.decode(cs.ENCODING_UTF8), mode="eval").body
     except (UnicodeDecodeError, SyntaxError):
         return None
-    return {node.id for node in ast.walk(expr) if isinstance(node, ast.Name)}
+    names = {node.id for node in ast.walk(expr) if isinstance(node, ast.Name)}
+    attrs = {node.attr for node in ast.walk(expr) if isinstance(node, ast.Attribute)}
+    return names, attrs
+
+
+def _written_attrs_in_function(source: bytes, start: int, end: int) -> set[str]:
+    line_start = source.rfind(b"\n", 0, start) + 1
+    try:
+        snippet = textwrap.dedent(source[line_start:end].decode(cs.ENCODING_UTF8))
+        tree = ast.parse(snippet, mode="exec")
+    except (UnicodeDecodeError, SyntaxError):
+        return set()
+    return {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del)
+    }
 
 
 def _refuse_body_callee_changes(
@@ -896,18 +937,15 @@ def _refuse_body_callee_changes(
     reason = "Body replacement cannot alter or rebind a rewritten call's callee"
     _refuse_callee_overlap(body_calls, body_edits, reason)
     edited_source = _apply_body_edits_to_source(header.source, body_edits)
-    total_delta = len(edited_source) - len(header.source)
-    orig_bound = _ast_bound_names_in_function(
-        header.source, header.function.start_byte, header.function.end_byte
-    )
+    end_after = header.function.end_byte + (len(edited_source) - len(header.source))
     edited_bound = _ast_bound_names_in_function(
-        edited_source,
-        header.function.start_byte,
-        header.function.end_byte + total_delta,
+        edited_source, header.function.start_byte, end_after
     )
-    if orig_bound is None or edited_bound is None:
+    if edited_bound is None:
         raise SignatureRefused(reason)
-    new_bindings = edited_bound - orig_bound
+    edited_attrs = _written_attrs_in_function(
+        edited_source, header.function.start_byte, end_after
+    )
     edited_root = parser.parse(edited_source).root_node
     for _candidate, (callee_start, callee_end) in body_calls:
         shift = sum(
@@ -916,10 +954,11 @@ def _refuse_body_callee_changes(
             if edit.span[1] <= callee_start
         )
         expected = header.source[callee_start:callee_end]
-        names = _callee_names(expected)
+        refs = _callee_refs(expected)
         if (
-            names is None
-            or bool(names & new_bindings)
+            refs is None
+            or bool(refs[0] & edited_bound)
+            or bool(refs[1] & edited_attrs)
             or not _callee_node_intact(
                 edited_root,
                 edited_source,
