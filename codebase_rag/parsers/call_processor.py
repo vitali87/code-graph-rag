@@ -67,6 +67,7 @@ from .io_access import IOAccessProcessor
 from .java import type_inference as java_ti
 from .java import utils as java_utils
 from .java.method_resolver import java_signature_accepts
+from .js_ts import dynamic_imports
 from .js_ts import utils as js_ts_utils
 from .js_ts.type_inference import module_factory_constants, returned_local_function
 from .julia import utils as julia_utils
@@ -7684,6 +7685,8 @@ class CallProcessor:
         # Registry-guarded and idempotent with the callable-params path.
         if ctx.is_js_ts and call_node.type == cs.TS_CALL_EXPRESSION:
             call_name = self._ingest_js_call_site(ctx, call_node, call_name)
+        if ctx.is_js_ts and self._ingest_dynamic_import_call(ctx, call_node, call_name):
+            return
         if not call_name:
             # A callee that is itself a call (`wraps(view_func)(_view_wrapper)`)
             # or otherwise yields no name still consumes its arguments through
@@ -7918,6 +7921,36 @@ class CallProcessor:
                     cs.RelationshipType.CALLS,
                     (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, variant),
                 )
+
+    def _ingest_dynamic_import_call(
+        self, ctx: _CallScanContext, node: Node, name: str | None
+    ) -> bool:
+        targets = self._resolver.import_processor.js_dynamic_imports.get(ctx.module_qn)
+        if not targets or not (
+            access := dynamic_imports.access(
+                node, targets, self._js_innermost_introduction
+            )
+        ):
+            return False
+        result = (
+            self._resolver._try_resolve_js_namespace_member(
+                access.module, access.export, ctx.language
+            )
+            if access.module
+            else None
+        )
+        if result and access.method:
+            qn = result[1] + cs.SEPARATOR_DOT + access.method
+            kind = self._resolver.function_registry.get(qn)
+            result = (kind, qn) if kind else None
+        if result:
+            self._resolution = cs.EdgeResolution.EXACT
+            self._ingest_resolved_call(ctx, node, name or access.export, result)
+        else:
+            self._ingest_unresolved_call(ctx, node, name or access.export)
+        # Even an external module owns its member. Never fall through to
+        # an unrelated project-wide match for the same local spelling.
+        return True
 
     def _ingest_js_call_site(
         self, ctx: _CallScanContext, call_node: Node, call_name: str | None

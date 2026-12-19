@@ -2223,6 +2223,7 @@ class ImportProcessor:
         "unresolved_specifiers",
         "unresolved_references",
         "js_export_bindings",
+        "js_dynamic_imports",
         "_js_missing_file_modules",
         "_import_sites",
         "_import_site_owners",
@@ -2407,6 +2408,7 @@ class ImportProcessor:
         # only through it, since a module's own imports are not its exports
         # (issue #2464).
         self.js_export_bindings: dict[str, dict[str, JsExport]] = {}
+        self.js_dynamic_imports: dict[str, dict[int, str | None]] = {}
         # Module qns an explicit-extension specifier (`./fmt.js`) names where
         # no such file exists, only a `fmt/` directory: they name no module,
         # so the export walk must not read them as the directory's index.
@@ -2929,6 +2931,7 @@ class ImportProcessor:
         }
         # Re-derived from the export statements the re-parse finds.
         self.js_export_bindings.pop(module_qn, None)
+        self.js_dynamic_imports.pop(module_qn, None)
         # The Dart prefix maps share the same invariant. Both are written
         # only when the file HAS prefixed imports, so removing the last one
         # left the previous parse's entries in place: a stale alias kept
@@ -6609,6 +6612,24 @@ class ImportProcessor:
             (target, _import_site_props(statement, cs.IMPORTED_NAME_WILDCARD, None))
         )
 
+    def _parse_js_dynamic_import(self, expression: Node, module_qn: str) -> None:
+        targets = self.js_dynamic_imports.setdefault(module_qn, {})
+        targets[expression.start_byte] = None
+        args = expression.child_by_field_name(cs.FIELD_ARGUMENTS)
+        if args is None:
+            return
+        arg = next((n for n in args.named_children if n.type != cs.TS_COMMENT), None)
+        if arg is None or arg.type != cs.TS_STRING:
+            return
+        specifier = safe_decode_with_fallback(arg).strip("'\"")
+        target = self._resolve_js_import_target(specifier, module_qn)
+        self._note_unresolved_js_specifier(module_qn, specifier)
+        if target.module_qn:
+            # This binding is local to its declaration or callback. Keep the
+            # import site without adding its name to the module's import map.
+            targets[expression.start_byte] = target.module_qn
+            self._record_js_side_effect_import(module_qn, target.module_qn, expression)
+
     def _parse_js_side_effect_calls(
         self, root_node: Node, module_qn: str, language_obj: Language | None
     ) -> None:
@@ -6618,21 +6639,26 @@ class ImportProcessor:
         # `if (flag)` or in a function body loads the module as surely as a
         # bound `require` there, which the imports query already reads.
         # Statements binding the result are `_parse_js_require`'s.
-        statements = (
-            sorted_captures(
+        if language_obj is not None:
+            captures = sorted_captures(
                 get_query_cursor(
                     get_cached_query(language_obj, cs.JS_CALL_STATEMENT_QUERY)
                 ),
                 root_node,
-            ).get(cs.CAPTURE_JS_CALL_STATEMENT, [])
-            if language_obj is not None
-            else root_node.named_children
-        )
+            )
+            statements = captures.get(cs.CAPTURE_JS_CALL_STATEMENT, [])
+            for expression in captures.get(cs.CAPTURE_JS_DYNAMIC_IMPORT, []):
+                self._parse_js_dynamic_import(expression, module_qn)
+        else:
+            statements = root_node.named_children
         bindings: LocalBindings | None = None
         for statement in statements:
             if (call := _js_side_effect_call(statement)) is None:
                 continue
             specifier, require = call
+            if require is None and language_obj is not None:
+                # The expression capture above includes bare import statements.
+                continue
             if require is not None:
                 # The global loader, or one Node's `createRequire` makes for
                 # a file the module names, imports from where it resolves;
