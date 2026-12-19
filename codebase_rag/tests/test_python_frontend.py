@@ -72,8 +72,8 @@ def _calls_edges_for(
     }
 
 
-_ALIASED_REEXPORT = {
-    "pkg/__init__.py": "from .impl import real_fn as f\n",
+_DYNAMIC_ALIAS_REEXPORT = {
+    "pkg/__init__.py": "from . import impl\nf = impl.real_fn\n",
     "pkg/impl.py": "def real_fn():\n    return 1\n",
     "caller.py": "from pkg import f\n\n\ndef use():\n    f()\n",
 }
@@ -94,13 +94,15 @@ def test_jedi_resolves_reexports_decorators_and_repo_local_shadow(
     )
     assert ("proj.caller.use", "proj.pkg.impl.f") in calls
 
-    # 2) Aliased re-export is the JEDI vs HEURISTIC discriminator.
+    # 2) Assignment-bound alias is the JEDI vs HEURISTIC discriminator.
     jedi_calls = _calls_edges_for(
-        tmp_path / "aliased_jedi", _ALIASED_REEXPORT, cs.PythonFrontend.JEDI
+        tmp_path / "aliased_jedi", _DYNAMIC_ALIAS_REEXPORT, cs.PythonFrontend.JEDI
     )
     assert ("proj.caller.use", "proj.pkg.impl.real_fn") in jedi_calls
     heur_calls = _calls_edges_for(
-        tmp_path / "aliased_heur", _ALIASED_REEXPORT, cs.PythonFrontend.HEURISTIC
+        tmp_path / "aliased_heur",
+        _DYNAMIC_ALIAS_REEXPORT,
+        cs.PythonFrontend.HEURISTIC,
     )
     assert ("proj.caller.use", "proj.pkg.impl.real_fn") not in heur_calls
 
