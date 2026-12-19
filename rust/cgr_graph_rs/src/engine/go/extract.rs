@@ -839,10 +839,13 @@ pub(crate) fn field_types(node: Node<'_>, source: &[u8]) -> Vec<(String, String)
         if declaration.kind() != FIELD_DECLARATION {
             continue;
         }
-        let Some(type_name) = declaration
-            .child_by_field_name(FIELD_TYPE)
-            .and_then(|type_node| type_identifier_text(type_node, source))
-        else {
+        let Some(type_name) = declaration.child_by_field_name(FIELD_TYPE).and_then(|ty| {
+            if ty.kind() == FUNCTION_TYPE {
+                Some(text(ty, source))
+            } else {
+                type_identifier_text(ty, source)
+            }
+        }) else {
             continue;
         };
         for child in children(declaration) {

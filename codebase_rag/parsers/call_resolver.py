@@ -2897,15 +2897,12 @@ class CallResolver:
         ):
             return True, result
 
-        # `helper := func() {...}; helper()`, or a `helper func()` parameter,
-        # calls the local value, so the package-scope probes must not certify
-        # a same-named package function as the target (#2571). Caller-specific,
-        # so it answers before the module-keyed cache; the name trie keeps
-        # the edge it gave before, labelled for what it is.
-        if call.language == cs.SupportedLanguage.GO and self._go_local_in_scope(call):
-            return True, self._try_resolve_via_trie(
-                call.call_name, call.module_qn, call.language, call.call_point
-            )
+        # A value can shadow a package function or an embedded method.
+        # Neither the package nor the name trie can answer that call (#3141).
+        if call.language == cs.SupportedLanguage.GO and (
+            self._go_local_in_scope(call) or self._go_calls_field(call)
+        ):
+            return True, None
         return False, None
 
     def _resolve_inherited_bare_call(
@@ -7428,6 +7425,46 @@ class CallResolver:
         # already typed via _enrich_go_call_locals; this is the no-local direct form.
         if len(parts) < 3 or not local_var_types:
             return None
+        class_qn = self._field_receiver_qn(
+            parts, import_map, module_qn, local_var_types
+        )
+        if not class_qn:
+            return None
+        method_name = parts[-1]
+        method_qn = f"{class_qn}.{method_name}"
+        if method_qn in self.function_registry:
+            logger.debug(
+                ls.CALL_INSTANCE_QUALIFIED,
+                call_name=call_name,
+                method_qn=method_qn,
+                class_name=parts[0],
+                var_type=local_var_types[parts[0]],
+            )
+            return self.function_registry[method_qn], method_qn
+        return self._resolve_inherited_method(class_qn, method_name)
+
+    def _go_calls_field(self, call: _CallSite) -> bool:
+        if not call.local_var_types or cs.SEPARATOR_DOT not in call.call_name:
+            return False
+        parts = call.call_name.split(cs.SEPARATOR_DOT)
+        class_qn = self._field_receiver_qn(
+            parts,
+            self.import_processor.import_mapping.get(call.module_qn) or {},
+            call.module_qn,
+            call.local_var_types,
+        )
+        return bool(
+            class_qn
+            and parts[-1] in self.type_inference.class_field_types.get(class_qn, {})
+        )
+
+    def _field_receiver_qn(
+        self,
+        parts: list[str],
+        import_map: dict[str, str],
+        module_qn: str,
+        local_var_types: dict[str, str],
+    ) -> str | None:
         current_type = local_var_types.get(parts[0])
         if not current_type:
             return None
@@ -7441,20 +7478,7 @@ class CallResolver:
             if not field_type:
                 return None
             class_qn = self._field_type_class_qn(field_type, class_qn, module_qn)
-        if not class_qn:
-            return None
-        method_name = parts[-1]
-        method_qn = f"{class_qn}.{method_name}"
-        if method_qn in self.function_registry:
-            logger.debug(
-                ls.CALL_INSTANCE_QUALIFIED,
-                call_name=call_name,
-                method_qn=method_qn,
-                class_name=parts[0],
-                var_type=current_type,
-            )
-            return self.function_registry[method_qn], method_qn
-        return self._resolve_inherited_method(class_qn, method_name)
+        return class_qn
 
     def operator_dunder_targets(
         self,
