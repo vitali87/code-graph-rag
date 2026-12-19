@@ -744,6 +744,19 @@ class JavaVariableAnalyzerMixin:
                     if _initializer_names_its_type(value_node)
                     else None,
                 )
+                # A method returning an unbound T cannot erase a known
+                # declared type (Widget w = factory.create(), issue #3151).
+                if (
+                    value_node.type == cs.TS_METHOD_INVOCATION
+                    and cs.SEPARATOR_DOT not in resolved_type
+                    and cs.SEPARATOR_DOT
+                    in (
+                        declared := self._resolve_java_type_name(
+                            declared_type, module_qn, declarator_node
+                        )
+                    )
+                ):
+                    resolved_type = declared
                 local_var_types[var_name] = resolved_type
                 logger.debug(
                     ls.JAVA_LOCAL_VAR_INFERRED, name=var_name, type=resolved_type
