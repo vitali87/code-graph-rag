@@ -182,6 +182,7 @@ from .services import (
     QueryingIngestorProtocol,
     QueryProtocol,
 )
+from .services.protobuf_service import ProtobufFileIngestor
 from .services.resource_cleanup import prune_unanchored_resources
 from .sync_lock import holds_sync_lock
 from .trace.carry import CapturedTraceEdge, capture_trace_edges, carry_trace_edges
@@ -4627,7 +4628,10 @@ class GraphUpdater:
         # would parse but could not, for want of its extra (issue #2634).
         self.ast_grep_tier.warn_unparsed()
         logger.info(ls.ANALYSIS_COMPLETE)
-        self.ingestor.flush_all()
+        # A snapshot joins its own buffered rows. Publish it only once the
+        # links below are complete, at the final flush.
+        if not isinstance(self.ingestor, ProtobufFileIngestor):
+            self.ingestor.flush_all()
         # After that flush: the carry reads the static edges Pass 3 just
         # wrote to decide which observations confirm one (issue #2429).
         self._carry_trace_edges(self._captured_trace_edges, self._trace_gone_paths)
@@ -5402,7 +5406,19 @@ class GraphUpdater:
         # The raw ingestor bypasses the capture filter, so gate explicitly.
         if not self.capture.rel_enabled(cs.RelationshipType.RESOLVES_TO):
             return
-        if not isinstance(self.ingestor, QueryProtocol):
+        if isinstance(self.ingestor, ProtobufFileIngestor):
+            from .parsers.protobuf_links import link_index_resources
+
+            if self.capture.rel_enabled(cs.RelationshipType.EXPOSES):
+                link_index_resources(
+                    self.ingestor,
+                    self.repo_path,
+                    self.project_name,
+                    self.exclude_paths,
+                    self.unignore_paths,
+                )
+            return
+        if not isinstance(self.ingestor, QueryingIngestorProtocol):
             return
         created = link_endpoints(self.ingestor)
         if created:

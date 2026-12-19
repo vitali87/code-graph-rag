@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from google.protobuf.message import Message
@@ -263,6 +264,18 @@ class ProtobufFileIngestor:
         if properties:
             rel.properties.update(properties)
         self._relationships[unique_key] = rel
+
+    def has_indexed_file(self, path: str) -> bool:
+        return (cs.NodeLabel.FILE, self._canonical_ref(path)) in self._nodes
+
+    def resource_edges(self) -> Iterator[tuple[pb.Relationship, pb.Resource]]:
+        """Join buffered resource targets to their incoming edges before export."""
+        for edge in self._relationships.values():
+            if edge.target_label != cs.NodeLabel.RESOURCE:
+                continue
+            node = self._nodes.get((cs.NodeLabel.RESOURCE, edge.target_id))
+            if node is not None:
+                yield edge, node.resource
 
     def _sorted_nodes(self) -> list[pb.Node]:
         # Canonical order (issue #1138): the map is keyed on (label, id), a
