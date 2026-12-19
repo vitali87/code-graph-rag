@@ -25,7 +25,6 @@ status: 0
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.WriteRandom                             │ benchmarks/db_bench.cc         │   791-791 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.Benchmark.WriteSeq                                │ benchmarks/db_bench.cc         │   789-789 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.Compare                           │ benchmarks/db_bench.cc         │   133-136 │
-│ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.CountComparator                   │ benchmarks/db_bench.cc         │   131-131 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.FindShortSuccessor                │ benchmarks/db_bench.cc         │   143-145 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.FindShortestSeparator             │ benchmarks/db_bench.cc         │   138-141 │
 │ Method   │ leveldb.benchmarks.db_bench.leveldb.CountComparator.Name                              │ benchmarks/db_bench.cc         │   137-137 │
@@ -43,7 +42,6 @@ status: 0
 │ Method   │ leveldb.benchmarks.db_bench_sqlite3.leveldb.RandomGenerator.RandomGenerator           │ benchmarks/db_bench_sqlite3.cc │   125-138 │
 │ Method   │ leveldb.benchmarks.db_bench_tree_db.leveldb.RandomGenerator.RandomGenerator           │ benchmarks/db_bench_tree_db.cc │    92-105 │
 │ Method   │ leveldb.db.db_impl.h.leveldb.DBImpl.CompactionStats.Add                               │ db/db_impl.h                   │     93-97 │
-│ Method   │ leveldb.db.db_impl.h.leveldb.DBImpl.CompactionStats.CompactionStats                   │ db/db_impl.h                   │     91-91 │
 │ Method   │ leveldb.db.db_impl.h.leveldb.DBImpl.GetSnapshot                                       │ db/db_impl.cc                  │ 1181-1184 │
 │ Method   │ leveldb.db.db_impl.h.leveldb.DBImpl.NewIterator                                       │ db/db_impl.cc                  │ 1162-1172 │
 │ Method   │ leveldb.db.db_impl.h.leveldb.DBImpl.ReleaseSnapshot                                   │ db/db_impl.cc                  │ 1186-1189 │
@@ -54,8 +52,6 @@ status: 0
 │ Method   │ leveldb.db.dbformat.h.leveldb.InternalKeyComparator.Name                              │ db/dbformat.cc                 │     43-45 │
 │ Method   │ leveldb.db.dumpfile.leveldb.WriteBatchItemPrinter.Delete                              │ db/dumpfile.cc                 │     85-90 │
 │ Method   │ leveldb.db.dumpfile.leveldb.WriteBatchItemPrinter.Put                                 │ db/dumpfile.cc                 │     77-84 │
-│ Method   │ leveldb.db.log_reader.h.leveldb.log.Reader.Reporter.~Reporter                         │ db/log_reader.cc               │     16-16 │
-│ Method   │ leveldb.db.memtable.h.leveldb.MemTable.KeyComparator.KeyComparator                    │ db/memtable.h                  │     71-71 │
 │ Method   │ leveldb.db.skiplist.leveldb.SkipList.Contains                                         │ db/skiplist.h                  │   371-378 │
 │ Method   │ leveldb.db.skiplist.leveldb.SkipList<Key, Comparator>::Node.Node                      │ db/skiplist.h                  │   147-147 │
 │ Method   │ leveldb.db.table_cache.h.leveldb.TableCache.Get                                       │ db/table_cache.cc              │   100-112 │
@@ -99,12 +95,10 @@ status: 0
 │ Method   │ leveldb.include.leveldb.iterator.leveldb.Iterator.key                                 │ include/leveldb/iterator.h     │     64-64 │
 │ Method   │ leveldb.include.leveldb.iterator.leveldb.Iterator.status                              │ include/leveldb/iterator.h     │     73-73 │
 │ Method   │ leveldb.include.leveldb.iterator.leveldb.Iterator.value                               │ include/leveldb/iterator.h     │     70-70 │
-│ Method   │ leveldb.include.leveldb.status.leveldb.Status.Status@30                               │ include/leveldb/status.h       │   103-105 │
 │ Method   │ leveldb.include.leveldb.table.leveldb.Table.InternalGet                               │ table/table.cc                 │   214-242 │
 │ Method   │ leveldb.include.leveldb.table_builder.leveldb.TableBuilder.ChangeOptions              │ table/table_builder.cc         │     78-92 │
 │ Method   │ leveldb.include.leveldb.write_batch.leveldb.WriteBatch.Append                         │ db/write_batch.cc              │   111-113 │
 │ Method   │ leveldb.include.leveldb.write_batch.leveldb.WriteBatch.ApproximateSize                │ db/write_batch.cc              │     40-40 │
-│ Method   │ leveldb.port.port_example.leveldb.port.CondVar.CondVar                                │ port/port_example.h            │     45-45 │
 │ Method   │ leveldb.port.port_example.leveldb.port.CondVar.SignallAll                             │ port/port_example.h            │     58-58 │
 │ Method   │ leveldb.port.port_example.leveldb.port.CondVar.~CondVar                               │ port/port_example.h            │     46-46 │
 │ Method   │ leveldb.port.port_example.leveldb.port.Mutex.Mutex                                    │ port/port_example.h            │     26-26 │
@@ -124,7 +118,6 @@ status: 0
 │ Function │ leveldb.table.block.leveldb.DecodeEntry                                               │ table/block.cc                 │     55-75 │
 │ Method   │ leveldb.table.filter_block.h.leveldb.FilterBlockBuilder.Finish                        │ table/filter_block.cc          │     35-49 │
 │ Method   │ leveldb.table.filter_block.h.leveldb.FilterBlockReader.KeyMayMatch                    │ table/filter_block.cc          │    90-104 │
-│ Method   │ leveldb.table.format.h.leveldb.BlockHandle.BlockHandle                                │ table/format.h                 │     94-95 │
 │ Method   │ leveldb.table.iterator.leveldb.EmptyIterator.Next                                     │ table/iterator.cc              │     52-52 │
 │ Method   │ leveldb.table.iterator.leveldb.EmptyIterator.Prev                                     │ table/iterator.cc              │     53-53 │
 │ Method   │ leveldb.table.iterator.leveldb.EmptyIterator.Seek                                     │ table/iterator.cc              │     49-49 │
@@ -198,19 +191,9 @@ status: 0
 │ Method   │ leveldb.util.env_posix.leveldb.PosixEnv.BackgroundWorkItem.BackgroundWorkItem         │ util/env_posix.cc              │   733-734 │
 │ Method   │ leveldb.util.env_posix.leveldb.PosixEnv.PosixEnv                                      │ util/env_posix.cc              │   775-779 │
 │ Method   │ leveldb.util.env_posix.leveldb.PosixEnv.~PosixEnv                                     │ util/env_posix.cc              │   493-498 │
-│ Method   │ leveldb.util.env_posix.leveldb.SingletonEnv.SingletonEnv                              │ util/env_posix.cc              │   838-847 │
-│ Method   │ leveldb.util.env_posix.leveldb.SingletonEnv.SingletonEnv@850                          │ util/env_posix.cc              │   850-850 │
-│ Method   │ leveldb.util.env_posix.leveldb.SingletonEnv.~SingletonEnv                             │ util/env_posix.cc              │   848-848 │
 │ Method   │ leveldb.util.env_windows.leveldb.Limiter.Limiter                                      │ util/env_windows.cc            │   117-117 │
 │ Method   │ leveldb.util.env_windows.leveldb.Limiter.Limiter@119                                  │ util/env_windows.cc            │   119-119 │
-│ Method   │ leveldb.util.env_windows.leveldb.ScopedHandle.Release                                 │ util/env_windows.cc            │   100-104 │
-│ Method   │ leveldb.util.env_windows.leveldb.ScopedHandle.ScopedHandle                            │ util/env_windows.cc            │     73-73 │
-│ Method   │ leveldb.util.env_windows.leveldb.ScopedHandle.ScopedHandle@74                         │ util/env_windows.cc            │     74-74 │
-│ Method   │ leveldb.util.env_windows.leveldb.ScopedHandle.ScopedHandle@75                         │ util/env_windows.cc            │     75-75 │
 │ Method   │ leveldb.util.env_windows.leveldb.ScopedHandle.~ScopedHandle                           │ util/env_windows.cc            │     76-76 │
-│ Method   │ leveldb.util.env_windows.leveldb.SingletonEnv.SingletonEnv                            │ util/env_windows.cc            │   746-755 │
-│ Method   │ leveldb.util.env_windows.leveldb.SingletonEnv.SingletonEnv@758                        │ util/env_windows.cc            │   758-758 │
-│ Method   │ leveldb.util.env_windows.leveldb.SingletonEnv.~SingletonEnv                           │ util/env_windows.cc            │   756-756 │
 │ Method   │ leveldb.util.env_windows.leveldb.WindowsEnv.BackgroundThreadEntryPoint                │ util/env_windows.cc            │   655-657 │
 │ Method   │ leveldb.util.env_windows.leveldb.WindowsEnv.BackgroundThreadMain                      │ util/env_windows.cc            │   712-729 │
 │ Method   │ leveldb.util.env_windows.leveldb.WindowsEnv.BackgroundWorkItem.BackgroundWorkItem     │ util/env_windows.cc            │   666-667 │
@@ -218,5 +201,5 @@ status: 0
 │ Method   │ leveldb.util.env_windows.leveldb.WindowsEnv.~WindowsEnv                               │ util/env_windows.cc            │   366-371 │
 │ Function │ leveldb.util.env_windows.leveldb.background_thread                                    │ util/env_windows.cc            │   699-699 │
 └──────────┴───────────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────┴───────────┘
-212 candidate(s) for review.
+195 candidate(s) for review.
 --- stderr

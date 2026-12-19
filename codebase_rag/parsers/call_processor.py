@@ -12544,17 +12544,10 @@ class CallProcessor:
         caller_spec: tuple[str, str, str],
         module_qn: str,
     ) -> None:
-        # A ctor's member initializer list runs base-class ctors
-        # (`: buffer(g, 0)`) and delegated ctors (`: widget(0)`) with no
-        # call_expression node, so a base ctor only ever reached through
-        # derived member-init had zero incoming CALLS and reported dead
-        # (fmt buffer.buffer). Each initializer whose head name resolves to a
-        # registered class emits CALLS to that class's ctors; a member FIELD
-        # initializer resolves to no class and emits nothing (a field named
-        # exactly like a registered class still emits, the common
-        # field-shadows-its-own-type case where the ctor does run). The list
-        # is a DIRECT child of function_definition, so a nested lambda's or
-        # local class's initializers never leak in.
+        # The initializer names a field before a base or delegating ctor.
+        # Its type belongs to the class declaration, often in another file.
+        owner = caller_spec[2].rpartition(cs.SEPARATOR_DOT)[0]
+        fields = self._resolver.type_inference.class_field_types.get(owner, {})
         for init_list in caller_node.children:
             if init_list.type != cs.CppNodeType.FIELD_INITIALIZER_LIST:
                 continue
@@ -12562,13 +12555,22 @@ class CallProcessor:
                 if initializer.type != cs.CppNodeType.FIELD_INITIALIZER:
                     continue
                 name = self._cpp_member_init_head_name(initializer)
-                class_qn = (
-                    self._resolver._resolve_type_to_class_qn(name, module_qn)
-                    if name
-                    else None
-                )
-                if class_qn is not None:
-                    self._site_node = initializer
+                if not name:
+                    continue
+                self._site_node = initializer
+                if field_type := fields.get(name):
+                    if field_type[-1] in cs.CPP_FIELD_INDIRECTION:
+                        continue
+                    module = module_qn_for_entity(owner, self.module_qn_to_file_path)
+                    if class_qn := self._resolver._resolve_type_to_class_qn(
+                        field_type, module or module_qn
+                    ):
+                        self._emit_cpp_construction_edges(
+                            caller_spec, class_qn, include_destructor=False
+                        )
+                elif class_qn := self._resolver._resolve_type_to_class_qn(
+                    name, module_qn
+                ):
                     self._emit_cpp_ctor_calls(caller_spec, class_qn)
 
     def _ingest_cpp_implicit_base_lifecycle_calls(
@@ -12689,53 +12691,64 @@ class CallProcessor:
         caller_spec: tuple[str, str, str],
         module_qn: str,
     ) -> None:
-        # A declaration-shaped stack construction has no call node, so its
-        # ctor (and end-of-lifetime dtor) got no edge and reported dead
-        # (issue #871). Two shapes: `Point origin(10, 10)` (an
-        # init_declarator whose argument list is a direct child) and the
-        # most-vexing-parse misparse `FlutterWindow window(project);` (a
-        # "function declaration" whose arguments are bare in-scope locals).
-        # Revive-only: nothing is emitted unless the declared type resolves
-        # to a registered first-party class. Lambda bodies are walked
-        # because their calls flat-attribute to the enclosing caller (the
-        # general call pass does the same); local-class scopes are skipped,
-        # their method bodies being genuinely separate callers. The walk
-        # descends into a declaration's own children too: a lambda bound by
-        # `auto g = [](...) { ... }` nests inside one.
+        # Lambdas attribute calls to the enclosing function. Local classes
+        # own their methods. A declaration can itself contain a lambda.
         stack: list[Node] = list(caller_node.children)
         while stack:
             node = stack.pop()
-            if node.type in cs.CPP_COMPOUND_TYPES:
-                continue
-            if node.type != cs.CppNodeType.DECLARATION:
-                stack.extend(node.children)
+            if (
+                node.type == cs.CppNodeType.FUNCTION_DEFINITION
+                or node.type in cs.CPP_COMPOUND_TYPES
+            ):
                 continue
             stack.extend(node.children)
-            if not self._cpp_declaration_is_construction(node):
+            if node.type != cs.CppNodeType.DECLARATION:
                 continue
-            type_name = self._cpp_declaration_type_name(node)
-            class_qn = (
-                self._resolver._resolve_type_to_class_qn(type_name, module_qn)
-                if type_name
-                else None
-            )
-            if class_qn is not None:
-                self._site_node = node
-                self._emit_cpp_construction_edges(caller_spec, class_qn)
+            sites = self._cpp_stack_constructions(node)
+            if not sites or not (type_name := self._cpp_declaration_type_name(node)):
+                continue
+            if class_qn := self._resolver._resolve_type_to_class_qn(
+                type_name, module_qn
+            ):
+                for site in sites:
+                    self._site_node = site
+                    self._emit_cpp_construction_edges(caller_spec, class_qn)
 
     @staticmethod
-    def _cpp_declaration_is_construction(node: Node) -> bool:
-        # `Point origin(10, 10)`: an init_declarator carrying a direct
-        # argument list; otherwise the most-vexing-parse evidence test.
-        for declarator in node.children_by_field_name(cs.FIELD_DECLARATOR):
-            if declarator.type == cs.CppNodeType.INIT_DECLARATOR and any(
-                child.type == cs.TS_ARGUMENT_LIST for child in declarator.children
-            ):
-                return True
-        return cpp_utils.is_cpp_vexing_parse_construction(node)
+    def _cpp_stack_constructions(node: Node) -> list[Node]:
+        if any(
+            child.type == cs.TS_CPP_STORAGE_CLASS_SPECIFIER
+            and safe_decode_text(child) == cs.CPP_KEYWORD_EXTERN
+            for child in node.children
+        ):
+            return []
+        declarators = node.children_by_field_name(cs.FIELD_DECLARATOR)
+        sites: list[Node] = []
+        for declarator in declarators:
+            if declarator.type == cs.CppNodeType.INIT_DECLARATOR:
+                target = declarator.child_by_field_name(cs.FIELD_DECLARATOR)
+                value = declarator.child_by_field_name(cs.FIELD_VALUE)
+                if (
+                    not target
+                    or target.type != cs.CppNodeType.IDENTIFIER
+                    or not value
+                    or value.type
+                    not in (cs.TS_ARGUMENT_LIST, cs.TS_CPP_INITIALIZER_LIST)
+                ):
+                    continue
+            elif declarator.type != cs.CppNodeType.IDENTIFIER:
+                continue
+            sites.append(node if len(declarators) == 1 else declarator)
+        if not sites and cpp_utils.is_cpp_vexing_parse_construction(node):
+            return [node]
+        return sites
 
     def _emit_cpp_construction_edges(
-        self, caller_spec: tuple[str, str, str], class_qn: str
+        self,
+        caller_spec: tuple[str, str, str],
+        class_qn: str,
+        *,
+        include_destructor: bool = True,
     ) -> None:
         registry = self._resolver.function_registry
         for class_variant in registry.variants(class_qn):
@@ -12747,7 +12760,9 @@ class CallProcessor:
                 cs.RelationshipType.INSTANTIATES,
                 (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_variant),
             )
-        self._emit_cpp_ctor_calls(caller_spec, class_qn)
+        self._emit_cpp_ctor_calls(
+            caller_spec, class_qn, include_destructor=include_destructor
+        )
 
     @staticmethod
     def _cpp_declaration_type_name(node: Node) -> str | None:
@@ -12761,7 +12776,11 @@ class CallProcessor:
         return name.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT) or None
 
     def _emit_cpp_ctor_calls(
-        self, caller_spec: tuple[str, str, str], class_qn: str
+        self,
+        caller_spec: tuple[str, str, str],
+        class_qn: str,
+        *,
+        include_destructor: bool = True,
     ) -> None:
         # Construction runs a ctor now and the dtor at end of lifetime;
         # neither has a call node, so both get the redirect. sorted(): the
@@ -12772,9 +12791,9 @@ class CallProcessor:
             variant_type = registry.get(class_variant)
             if variant_type is not None and variant_type != NodeType.CLASS:
                 continue
-            targets = self._resolver.java_constructor_targets(
-                class_variant
-            ) | self._resolver.cpp_destructor_targets(class_variant)
+            targets = self._resolver.java_constructor_targets(class_variant)
+            if include_destructor:
+                targets = targets | self._resolver.cpp_destructor_targets(class_variant)
             for target_type, target_qn in sorted(targets):
                 target_key = (target_type, target_qn)
                 if target_key in emitted_target_qns:

@@ -152,6 +152,7 @@ CPP_KEYWORD_CLASS = "class"
 CPP_KEYWORD_STRUCT = "struct"
 # `static` storage on a declaration: internal linkage, TU-local symbol.
 CPP_KEYWORD_STATIC = "static"
+CPP_KEYWORD_EXTERN = "extern"
 TS_CPP_STORAGE_CLASS_SPECIFIER = "storage_class_specifier"
 # A class member's access when no `access_specifier` precedes it: a `class`
 # starts private, a `struct` or `union` public (issue #2707).
@@ -361,6 +362,7 @@ TS_CPP_TEMPLATE_FUNCTION = "template_function"
 TS_CPP_POINTER_EXPRESSION = "pointer_expression"
 CPP_ADDRESS_OF = "&"
 CPP_DEREFERENCE = "*"
+CPP_FIELD_INDIRECTION = CPP_POINTER_DECLARATOR + CPP_ADDRESS_OF
 # Declarators that put a pointer or an array between a declared type and its
 # name (or its unnamed slot): it holds an address, not a value of that type.
 CPP_INDIRECT_DECLARATOR_TYPES = frozenset(
