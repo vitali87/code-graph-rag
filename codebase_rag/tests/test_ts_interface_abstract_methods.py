@@ -306,7 +306,8 @@ def test_non_method_signatures_and_overloads(tmp_path: Path) -> None:
         },
     )
     callables = graph.labelled(_METHOD) | graph.labelled(_FUNCTION)
-    for leaf in ("name", "cb", "nested", "inner", "area", "label", "run", "tick", "Fn"):
+    assert {"proj.t.Opts.cb", "proj.t.Shape.area"} <= graph.labelled(_METHOD)
+    for leaf in ("name", "nested", "inner", "label", "run", "tick", "Fn"):
         assert not any(qn.rsplit(".", 1)[-1] == leaf for qn in callables)
     assert "proj.t.take" in callables
     picks = {qn for qn in graph.labelled(_METHOD) if ".pick" in qn}
@@ -386,6 +387,20 @@ def test_caller_only_sync_restores_abstract_mark_and_dispatches(tmp_path: Path) 
             INTERFACE_IMPL_TS,
             UNTYPED_USE_TS,
             {"proj.impl.Impl.find"},
+        ),
+        (
+            "alias_property",
+            "export type Base = { find: (id: string) => string };\n",
+            INTERFACE_IMPL_TS,
+            UNTYPED_USE_TS,
+            {"proj.impl.Impl.find"},
+        ),
+        (
+            "typed_alias",
+            "export type Base = { find(id: string): string };\n",
+            "",
+            'import type { Base } from "./base";\nexport function use(r: Base) { return r.find("x"); }\n',
+            {"proj.base.Base.find"},
         ),
         ("abs_two", ABSTRACT_BASE_TS, TWO_IMPLS_TS, UNTYPED_USE_BOTH_TS, set()),
     ]

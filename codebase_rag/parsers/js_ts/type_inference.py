@@ -748,9 +748,8 @@ class JsTypeInferenceEngine:
         # `use(r: Repo)` calling `r.find()` (issue #2524): the receiver's only
         # type is its annotation, and without it the call fell to the name-only
         # member gate, which cannot choose between the interface method and its
-        # implementations. Only a first-party INTERFACE is seeded: any other
-        # annotation keeps the untyped fallback it had, since a typed receiver
-        # the resolver cannot place is treated as external and dropped.
+        # implementations. A named object alias also owns signatures (#3603).
+        # Leave aliases without members to the underlying class lookup.
         local_var_types.update(self._interface_parameter_types(caller_node, module_qn))
 
     def _interface_parameter_types(
@@ -983,14 +982,16 @@ class JsTypeInferenceEngine:
                 f"{imported}{cs.SEPARATOR_DOT}{type_name}",
                 *candidates,
             ]
-        return next(
-            (
-                qn
-                for qn in candidates
-                if self.function_registry.get(qn) == NodeType.INTERFACE
-            ),
-            None,
-        )
+        for qn in candidates:
+            kind = self.function_registry.get(qn)
+            if kind == NodeType.INTERFACE:
+                return qn
+            if kind == NodeType.TYPE and any(
+                label == NodeType.METHOD
+                for _, label in self.function_registry.find_with_prefix(qn)
+            ):
+                return qn
+        return None
 
     def _record_declarator(
         self,
