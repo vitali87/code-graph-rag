@@ -2755,6 +2755,8 @@ def test_python_ifexp_and_comp_walrus_evaluation_order(temp_repo: Path) -> None:
                 "B = g(2) if True else 0\n"
                 "from pkg.left import first as k\n"
                 "C = [k(3) for _ in [1] if (k := callbacks[0])][0]\n"
+                "from pkg.left import first as m\n"
+                "E = ((m := callbacks[0]) for _ in [1]), m(4)\n"
             ),
         },
     )
@@ -2775,11 +2777,46 @@ def test_python_ifexp_and_comp_walrus_evaluation_order(temp_repo: Path) -> None:
     assert "A = h2(1) if (h2 := callbacks[0]) else 0" in app_src
     assert "B = g(x=2) if True else 0" in app_src
     assert "C = [k(3) for _ in [1] if (k := callbacks[0])][0]" in app_src
+    assert "E = ((m := callbacks[0]) for _ in [1]), m(x=4)" in app_src
     _smoke(
         root,
-        "from pkg.app import A, B, C, D\n"
+        "from pkg.app import A, B, C, D, E\n"
         "assert D == 1\n"
         "assert A == 11\n"
         "assert B == 2\n"
-        "assert C == 13\n",
+        "assert C == 13\n"
+        "assert E[1] == 4\n",
     )
+
+
+def test_python_conditional_ifexp_boolop_walrus_retains_heuristic_edge(
+    temp_repo: Path,
+) -> None:
+    app_before = (
+        "from pkg.left import first as h\n"
+        "from pkg.right import second\n"
+        "flag = False\n"
+        "callbacks = [second]\n"
+        "A = h(1) if (flag and (h := callbacks[0])) else h(2)\n"
+    )
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": app_before,
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert any(u.path == "pkg/app.py" for u in report.unmapped), report
+    assert _read(root, "pkg/app.py") == app_before

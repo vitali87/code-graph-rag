@@ -5696,8 +5696,10 @@ class CallResolver:
             )
         prefix, containing = _py_module_prefix_for_pos(parsed.body, call_pos)
         if not isinstance(containing, _PY_COMPOUND_STMTS):
-            if containing is not None and _py_expr_binds_before_pos(
-                containing, call_name, call_pos
+            if (
+                containing is not None
+                and _py_expr_binding_before_pos(containing, call_name, call_pos)
+                is not None
             ):
                 return "none", None
             return self._py_visible_import_in_stmts(
@@ -5791,7 +5793,7 @@ class CallResolver:
         call_pos: tuple[int, int],
         cur: tuple[list[str], bool, bool],
     ) -> tuple[list[str], bool, bool]:
-        eager, conservative, branch, binds = _py_compound_branch_for_pos(
+        eager, conservative, branch, bind_kind = _py_compound_branch_for_pos(
             stmt, call_pos, call_name
         )
         if eager:
@@ -5802,8 +5804,7 @@ class CallResolver:
             cur = self._py_reaching_compound_step(
                 conservative, module_qn, call_name, cur
             )
-        if binds:
-            cur = ([], True, True)
+        cur = _py_apply_expr_bind_kind(cur, bind_kind)
         if branch:
             cur = self._py_reaching_body_bindings(
                 branch, module_qn, call_name, call_pos, cur
@@ -5828,8 +5829,10 @@ class CallResolver:
                     cur = self._py_descend_compound_pos(
                         stmt, module_qn, call_name, call_pos, cur
                     )
-                elif _py_expr_binds_before_pos(stmt, call_name, call_pos):
-                    cur = ([], True, True)
+                else:
+                    cur = _py_apply_expr_bind_kind(
+                        cur, _py_expr_binding_before_pos(stmt, call_name, call_pos)
+                    )
                 break
             cur = self._py_reaching_stmt_step(stmt, module_qn, call_name, cur)
         return cur
@@ -11724,42 +11727,145 @@ _PY_COMP_EXPRS = (
 )
 
 
+def _py_merge_bind_kind(a: str | None, b: str | None) -> str | None:
+    if a == "definite" or b == "definite":
+        return "definite"
+    if a == "conditional" or b == "conditional":
+        return "conditional"
+    return None
+
+
+def _py_expr_definitely_binds(
+    expr: ast.AST, name: str, *, when_truthy: bool | None = None
+) -> bool:
+    if isinstance(expr, ast.NamedExpr):
+        return (
+            isinstance(expr.target, ast.Name) and expr.target.id == name
+        ) or _py_expr_definitely_binds(expr.value, name)
+    if isinstance(expr, ast.BoolOp):
+        if _py_expr_definitely_binds(expr.values[0], name):
+            return True
+        all_run = (isinstance(expr.op, ast.And) and when_truthy is True) or (
+            isinstance(expr.op, ast.Or) and when_truthy is False
+        )
+        return all_run and any(
+            _py_expr_definitely_binds(v, name, when_truthy=when_truthy)
+            for v in expr.values[1:]
+        )
+    if isinstance(expr, ast.UnaryOp):
+        nested_truthy = (
+            (not when_truthy)
+            if isinstance(expr.op, ast.Not) and when_truthy is not None
+            else None
+        )
+        return _py_expr_definitely_binds(expr.operand, name, when_truthy=nested_truthy)
+    return False
+
+
+def _py_expr_touch_kind(
+    expr: ast.AST, name: str, *, when_truthy: bool | None = None
+) -> str | None:
+    if not _py_nodes_touch_module_name((expr,), name):
+        return None
+    if _py_expr_definitely_binds(expr, name, when_truthy=when_truthy):
+        return "definite"
+    return "conditional"
+
+
 def _py_ifexp_binds_before_pos(
     node: ast.IfExp, name: str, call_pos: tuple[int, int]
-) -> bool:
+) -> str | None:
     if _py_stmt_contains_pos(node.test, call_pos):
-        return _py_expr_binds_before_pos(node.test, name, call_pos)
+        return _py_expr_binding_before_pos(node.test, name, call_pos)
     if _py_stmt_contains_pos(node.body, call_pos):
-        return _py_nodes_touch_module_name(
-            (node.test,), name
-        ) or _py_expr_binds_before_pos(node.body, name, call_pos)
+        return _py_merge_bind_kind(
+            _py_expr_touch_kind(node.test, name, when_truthy=True),
+            _py_expr_binding_before_pos(node.body, name, call_pos),
+        )
     if _py_stmt_contains_pos(node.orelse, call_pos):
-        return _py_nodes_touch_module_name(
-            (node.test,), name
-        ) or _py_expr_binds_before_pos(node.orelse, name, call_pos)
+        return _py_merge_bind_kind(
+            _py_expr_touch_kind(node.test, name, when_truthy=False),
+            _py_expr_binding_before_pos(node.orelse, name, call_pos),
+        )
     end = _py_node_end(node)
-    return (
-        end is not None
-        and end <= call_pos
-        and _py_nodes_touch_module_name((node,), name)
+    if end is None or end > call_pos:
+        return None
+    branch_kind = (
+        "conditional"
+        if _py_nodes_touch_module_name((node.body, node.orelse), name)
+        else None
     )
+    return _py_merge_bind_kind(_py_expr_touch_kind(node.test, name), branch_kind)
+
+
+def _py_boolop_binds_before_pos(
+    node: ast.BoolOp, name: str, call_pos: tuple[int, int]
+) -> str | None:
+    kind: str | None = None
+    prior_truthy = isinstance(node.op, ast.And)
+    for idx, value in enumerate(node.values):
+        if _py_stmt_contains_pos(value, call_pos):
+            return _py_merge_bind_kind(
+                kind, _py_expr_binding_before_pos(value, name, call_pos)
+            )
+        end = _py_node_end(value)
+        if end is None or end > call_pos:
+            return kind
+        if idx == 0:
+            step = _py_expr_touch_kind(value, name, when_truthy=prior_truthy)
+        else:
+            step = (
+                "conditional" if _py_nodes_touch_module_name((value,), name) else None
+            )
+        kind = _py_merge_bind_kind(kind, step)
+    return kind
+
+
+def _py_apply_expr_bind_kind(
+    cur: tuple[list[str], bool, bool], bind_kind: str | None
+) -> tuple[list[str], bool, bool]:
+    if bind_kind == "definite":
+        return [], True, True
+    if bind_kind == "conditional":
+        return cur[0], True, cur[2]
+    return cur
+
+
+def _py_comp_after_pos(
+    node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    name: str,
+    call_pos: tuple[int, int],
+) -> str | None:
+    end = _py_node_end(node)
+    if end is None or end > call_pos:
+        return None
+    iter_kind = (
+        _py_expr_touch_kind(node.generators[0].iter, name) if node.generators else None
+    )
+    if isinstance(node, ast.GeneratorExp):
+        return iter_kind
+    rest_kind = "conditional" if _py_nodes_touch_module_name((node,), name) else None
+    return _py_merge_bind_kind(iter_kind, rest_kind)
 
 
 def _py_comp_binds_before_pos(
     node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
     name: str,
     call_pos: tuple[int, int],
-) -> bool:
+) -> str | None:
     if not _py_stmt_contains_pos(node, call_pos):
-        end = _py_node_end(node)
-        return (
-            end is not None
-            and end <= call_pos
-            and _py_nodes_touch_module_name((node,), name)
-        )
+        return _py_comp_after_pos(node, name, call_pos)
     if node.generators and _py_stmt_contains_pos(node.generators[0].iter, call_pos):
-        return _py_expr_binds_before_pos(node.generators[0].iter, name, call_pos)
-    return _py_nodes_touch_module_name((node,), name)
+        return _py_expr_binding_before_pos(node.generators[0].iter, name, call_pos)
+    if not _py_nodes_touch_module_name((node,), name):
+        return None
+    if any(
+        _py_expr_definitely_binds(cond, name, when_truthy=True)
+        for gen in node.generators
+        for cond in gen.ifs
+    ):
+        return "definite"
+    return "conditional"
 
 
 def _py_named_expr_matches_before_pos(
@@ -11776,46 +11882,57 @@ def _py_named_expr_matches_before_pos(
 
 def _py_expr_node_step(
     node: ast.AST, name: str, call_pos: tuple[int, int]
-) -> tuple[bool, Iterable[ast.AST]]:
+) -> tuple[str | None, Iterable[ast.AST]]:
     if isinstance(node, ast.Lambda):
-        return False, _py_def_time_children(node)
+        return None, _py_def_time_children(node)
     if isinstance(node, ast.IfExp):
         return _py_ifexp_binds_before_pos(node, name, call_pos), ()
+    if isinstance(node, ast.BoolOp):
+        return _py_boolop_binds_before_pos(node, name, call_pos), ()
     if isinstance(node, _PY_COMP_EXPRS):
         return _py_comp_binds_before_pos(node, name, call_pos), ()
     if isinstance(node, ast.NamedExpr):
-        return _py_named_expr_matches_before_pos(node, name, call_pos), (node.value,)
-    return False, ast.iter_child_nodes(node)
+        hit = (
+            "definite"
+            if _py_named_expr_matches_before_pos(node, name, call_pos)
+            else None
+        )
+        return hit, (node.value,)
+    return None, ast.iter_child_nodes(node)
 
 
-def _py_expr_binds_before_pos(
+def _py_expr_binding_before_pos(
     expr: ast.AST, name: str, call_pos: tuple[int, int]
-) -> bool:
-    """Whether `expr` binds `name` via an expression (e.g. `:=`) that completes
-    at or before `call_pos` in Python evaluation order."""
+) -> str | None:
+    """Return `'definite'`, `'conditional'`, or `None` for whether `expr` binds
+    `name` at or before `call_pos` in Python evaluation order."""
+    kind: str | None = None
     stack: list[ast.AST] = [expr]
     while stack:
-        hit, children = _py_expr_node_step(stack.pop(), name, call_pos)
-        if hit:
-            return True
+        step, children = _py_expr_node_step(stack.pop(), name, call_pos)
+        kind = _py_merge_bind_kind(kind, step)
+        if kind == "definite":
+            return "definite"
         stack.extend(children)
-    return False
+    return kind
 
 
 def _py_with_binds_before_pos(
     stmt: ast.With | ast.AsyncWith, call_pos: tuple[int, int], name: str
-) -> bool:
+) -> str | None:
+    kind: str | None = None
     for item in stmt.items:
         if _py_stmt_contains_pos(item.context_expr, call_pos):
-            return _py_expr_binds_before_pos(item.context_expr, name, call_pos)
-        if _py_nodes_touch_module_name((item.context_expr,), name):
-            return True
+            return _py_merge_bind_kind(
+                kind, _py_expr_binding_before_pos(item.context_expr, name, call_pos)
+            )
+        kind = _py_merge_bind_kind(kind, _py_expr_touch_kind(item.context_expr, name))
         if item.optional_vars is not None:
             if _py_stmt_contains_pos(item.optional_vars, call_pos):
-                return False
+                return kind
             if _py_nodes_touch_module_name((item.optional_vars,), name):
-                return True
-    return False
+                return "definite"
+    return kind
 
 
 def _py_pattern_binds_name(pattern: ast.pattern, name: str) -> bool:
@@ -11829,73 +11946,85 @@ def _py_pattern_binds_name(pattern: ast.pattern, name: str) -> bool:
 
 def _py_try_branch_for_pos(
     stmt: ast.Try | ast.TryStar, call_pos: tuple[int, int], name: str
-) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], bool]:
+) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], str | None]:
     if _py_stmts_contain_pos(stmt.body, call_pos):
-        return [], [], stmt.body, False
+        return [], [], stmt.body, None
     for handler in stmt.handlers:
         if _py_stmts_contain_pos(handler.body, call_pos):
-            return [], stmt.body, handler.body, handler.name == name
+            return (
+                [],
+                stmt.body,
+                handler.body,
+                "definite" if handler.name == name else None,
+            )
     if _py_stmts_contain_pos(stmt.orelse, call_pos):
-        return stmt.body, [], stmt.orelse, False
+        return stmt.body, [], stmt.orelse, None
     if _py_stmts_contain_pos(stmt.finalbody, call_pos):
         prefix = [
             *stmt.body,
             *(s for h in stmt.handlers for s in h.body),
             *stmt.orelse,
         ]
-        return [], prefix, stmt.finalbody, False
-    return [], [stmt], [], False
+        return [], prefix, stmt.finalbody, None
+    return [], [stmt], [], None
 
 
 def _py_match_branch_for_pos(
     stmt: ast.Match, call_pos: tuple[int, int], name: str
-) -> tuple[list[ast.stmt], bool]:
+) -> tuple[list[ast.stmt], str | None]:
     if _py_stmt_contains_pos(stmt.subject, call_pos):
-        return [], _py_expr_binds_before_pos(stmt.subject, name, call_pos)
-    subject_binds = _py_nodes_touch_module_name((stmt.subject,), name)
+        return [], _py_expr_binding_before_pos(stmt.subject, name, call_pos)
+    subject_kind = _py_expr_touch_kind(stmt.subject, name)
     for case in stmt.cases:
+        pat_kind = "definite" if _py_pattern_binds_name(case.pattern, name) else None
+        base_kind = _py_merge_bind_kind(subject_kind, pat_kind)
         if _py_stmts_contain_pos(case.body, call_pos):
-            guard_binds = case.guard is not None and _py_nodes_touch_module_name(
-                (case.guard,), name
+            guard_kind = (
+                _py_expr_touch_kind(case.guard, name, when_truthy=True)
+                if case.guard is not None
+                else None
             )
-            return case.body, (
-                subject_binds
-                or _py_pattern_binds_name(case.pattern, name)
-                or guard_binds
-            )
+            return case.body, _py_merge_bind_kind(base_kind, guard_kind)
         if case.guard is not None and _py_stmt_contains_pos(case.guard, call_pos):
-            return [], (
-                subject_binds
-                or _py_pattern_binds_name(case.pattern, name)
-                or _py_expr_binds_before_pos(case.guard, name, call_pos)
+            return [], _py_merge_bind_kind(
+                base_kind, _py_expr_binding_before_pos(case.guard, name, call_pos)
             )
-    return [], subject_binds
+    return [], subject_kind
 
 
 def _py_compound_branch_for_pos(
     stmt: ast.stmt, call_pos: tuple[int, int], name: str
-) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], bool]:
-    """Return `(eager_prefix, conservative_prefix, branch_body, binds_name)` for
+) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], str | None]:
+    """Return `(eager_prefix, conservative_prefix, branch_body, bind_kind)` for
     a compound statement containing `call_pos`."""
     if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
-        return [], [stmt], [], False
+        return [], [stmt], [], None
     if isinstance(stmt, ast.If):
         if _py_stmt_contains_pos(stmt.test, call_pos):
-            return [], [], [], _py_expr_binds_before_pos(stmt.test, name, call_pos)
-        test_binds = _py_nodes_touch_module_name((stmt.test,), name)
+            return [], [], [], _py_expr_binding_before_pos(stmt.test, name, call_pos)
         if _py_stmts_contain_pos(stmt.body, call_pos):
-            return [], [], stmt.body, test_binds
+            return (
+                [],
+                [],
+                stmt.body,
+                _py_expr_touch_kind(stmt.test, name, when_truthy=True),
+            )
         branch = stmt.orelse if _py_stmts_contain_pos(stmt.orelse, call_pos) else []
-        return [], [], branch, test_binds
+        return (
+            [],
+            [],
+            branch,
+            _py_expr_touch_kind(stmt.test, name, when_truthy=False),
+        )
     if isinstance(stmt, ast.With | ast.AsyncWith):
         branch = stmt.body if _py_stmts_contain_pos(stmt.body, call_pos) else []
         return [], [], branch, _py_with_binds_before_pos(stmt, call_pos, name)
     if isinstance(stmt, ast.Try | ast.TryStar):
         return _py_try_branch_for_pos(stmt, call_pos, name)
     if isinstance(stmt, ast.Match):
-        branch, binds = _py_match_branch_for_pos(stmt, call_pos, name)
-        return [], [], branch, binds
-    return [], [], [], False
+        branch, bind_kind = _py_match_branch_for_pos(stmt, call_pos, name)
+        return [], [], branch, bind_kind
+    return [], [], [], None
 
 
 def _py_last_binding_index(stmts: list[ast.stmt], name: str) -> int:
