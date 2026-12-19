@@ -2897,6 +2897,21 @@ def test_python_trystar_earlier_handler_rebind_invalidates_later_handler(
             "    RES = h(1)\n"
         ),
     )
+    _assert_first_refused(
+        temp_repo,
+        "trystar_lambda_default",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "RES = 0\n"
+            "try:\n"
+            "    raise ExceptionGroup('g', [ValueError(), TypeError()])\n"
+            "except* ValueError:\n"
+            "    f = lambda _=(h := second): None\n"
+            "except* TypeError:\n"
+            "    RES = h(1)\n"
+        ),
+    )
     plain_dir = temp_repo / "plain_try"
     plain_dir.mkdir(parents=True, exist_ok=True)
     root = _project(
@@ -2966,3 +2981,38 @@ def test_python_match_failed_earlier_guard_walrus_invalidates_later_case(
             "        RES = h(1)\n"
         ),
     )
+
+
+def test_python_non_utf8_pep263_column_alignment_refuses_same_line_walrus(
+    temp_repo: Path,
+) -> None:
+    latin1_dir = temp_repo / "latin1"
+    latin1_dir.mkdir(parents=True, exist_ok=True)
+    root = _project(
+        latin1_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+        },
+    )
+    latin1_bytes = (
+        "# coding: latin-1\n"
+        "from pkg.left import first as h\n"
+        "from pkg.right import second\n"
+        's = "é"; A = h(1) if (h := second) else 0\n'
+    ).encode("latin-1")
+    app_path = root / "pkg/app.py"
+    app_path.write_bytes(latin1_bytes)
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert any(u.path == "pkg/app.py" for u in report.unmapped), report
+    assert app_path.read_bytes() == latin1_bytes

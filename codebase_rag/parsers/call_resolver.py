@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ast
 import bisect
+import io
 import re
 import sys
+import tokenize
 from collections import defaultdict, deque
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
@@ -466,7 +468,9 @@ class CallResolver:
         self.class_inheritance = class_inheritance
         self._py_rel_to_module: dict[str, str] = {}
         self._py_module_ast_cache: dict[str, ast.Module | None] = {}
-        self._py_module_line_starts_cache: dict[str, tuple[int, ...] | None] = {}
+        self._py_module_line_starts_cache: dict[
+            str, tuple[tuple[int, ...], bytes | None, str | None] | None
+        ] = {}
         self._py_reexport_cache: dict[str, str | None] = {}
         self._py_may_bind_cache: dict[tuple[str, str], bool] = {}
         self._py_module_cycle_cache: dict[str, bool] = {}
@@ -5476,18 +5480,23 @@ class CallResolver:
         file_path = self._python_module_path(module_qn)
         if file_path is None:
             return None
-        line_starts: tuple[int, ...] | None = None
+        line_entry: tuple[tuple[int, ...], bytes | None, str | None] | None = None
         try:
             raw = file_path.read_bytes()
             parsed: ast.Module | None = ast.parse(raw)
-            line_starts = _py_line_starts(raw)
-        except (OSError, SyntaxError, ValueError):
+            encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+            starts = _py_line_starts(raw)
+            if encoding == "utf-8":
+                line_entry = (starts, None, None)
+            else:
+                line_entry = (starts, raw, encoding)
+        except (OSError, SyntaxError, ValueError, LookupError):
             parsed = None
         if isinstance(cache, dict):
             cache[module_qn] = parsed
         starts_cache = getattr(self, "_py_module_line_starts_cache", None)
         if isinstance(starts_cache, dict):
-            starts_cache[module_qn] = line_starts
+            starts_cache[module_qn] = line_entry
         return parsed
 
     def _py_call_pos(
@@ -5497,11 +5506,19 @@ class CallResolver:
             return None
         self._python_module_ast(module_qn)
         starts_cache = getattr(self, "_py_module_line_starts_cache", None)
-        starts = starts_cache.get(module_qn) if isinstance(starts_cache, dict) else None
-        if not starts:
+        entry = starts_cache.get(module_qn) if isinstance(starts_cache, dict) else None
+        if entry is None:
             return None
-        line_idx = bisect.bisect_right(starts, call_point) - 1
-        return line_idx + 1, max(call_point - starts[line_idx], 0)
+        starts, raw, encoding = entry
+        line_idx = max(bisect.bisect_right(starts, call_point) - 1, 0)
+        line_start = starts[line_idx]
+        if raw is None or encoding is None:
+            return line_idx + 1, max(call_point - line_start, 0)
+        prefix = raw[line_start : max(call_point, line_start)]
+        if encoding == "utf-8-sig" and line_idx > 0:
+            return line_idx + 1, len(prefix)
+        decoded = prefix.decode(encoding, errors="replace")
+        return line_idx + 1, len(decoded.encode("utf-8"))
 
     def _py_resolve_ast_from_module(
         self, stmt: ast.ImportFrom, module_qn: str
@@ -11601,7 +11618,7 @@ def _py_stmt_touches_module_name(stmt: ast.stmt, name: str) -> bool:
 
 
 def _py_def_header_touches_module_name(
-    stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, name: str
+    stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda, name: str
 ) -> bool:
     """Whether a top-level def/class binds `name` via definition-time header
     expressions (decorators, defaults, annotations, class bases/keywords) or a
@@ -11957,12 +11974,10 @@ def _py_node_has_init_exec(node: ast.AST) -> bool:
     stack: list[ast.AST] = [node]
     while stack:
         cur = stack.pop()
-        if isinstance(cur, ast.FunctionDef | ast.AsyncFunctionDef):
-            if cur.decorator_list:
+        if isinstance(cur, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            if not isinstance(cur, ast.Lambda) and cur.decorator_list:
                 return True
             stack.extend(_py_def_time_children(cur))
-            continue
-        if isinstance(cur, ast.Lambda):
             continue
         if isinstance(
             cur,
@@ -12260,9 +12275,11 @@ def _py_scope_has_non_import_binding(body: Iterable[ast.stmt], name: str) -> boo
     stack: list[ast.AST] = list(body)
     while stack:
         node = stack.pop()
-        if isinstance(node, ast.Import | ast.ImportFrom | ast.Lambda):
+        if isinstance(node, ast.Import | ast.ImportFrom):
             continue
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
+        ):
             if _py_def_header_touches_module_name(node, name):
                 return True
             continue
