@@ -394,7 +394,10 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
         "def call_star(vals: list[int]) -> int:\n"
         "    return secret_helper(*vals)\n\n"
         "def clean_helper(a: int) -> int:\n"
-        "    return a\n"
+        "    return a\n\n"
+        "class Vault:\n"
+        '    def auth(self, token: str = "SECRET_TOKEN_999") -> str:\n'
+        "        return token\n"
     )
     for rel, text in {"pkg/__init__.py": "", "pkg/app.tfstate.py": src}.items():
         path = root / rel
@@ -407,6 +410,7 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     registry = _registry((root, store, updater))
     target = f"{PROJECT}.pkg.app.tfstate.secret_helper"
     clean_target = f"{PROJECT}.pkg.app.tfstate.clean_helper"
+    method_target = f"{PROJECT}.pkg.app.tfstate.Vault.auth"
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", False)
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", False)
@@ -448,6 +452,16 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     assert isinstance(read_hit, dict), read_hit
     assert "CGR_ALLOW_SENSITIVE_READS" in read_hit.get(cs.DICT_KEY_ERROR, ""), read_hit
     assert read_hit == read_miss
+
+    dup_recv = await registry.change_signature(
+        qualified_name=method_target,
+        new_params=["self=None", "token"],
+        dry_run=True,
+        project=PROJECT,
+    )
+    assert isinstance(dup_recv, dict), dup_recv
+    assert "CGR_ALLOW_SENSITIVE_READS" in dup_recv.get(cs.DICT_KEY_ERROR, ""), dup_recv
+    assert "SECRET_TOKEN_999" not in dup_recv.get(cs.DICT_KEY_ERROR, ""), dup_recv
 
     preview = await registry.change_signature(
         qualified_name=target,

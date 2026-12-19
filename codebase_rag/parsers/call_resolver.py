@@ -5642,11 +5642,20 @@ class CallResolver:
         stmts: list[ast.stmt],
         module_qn: str,
         call_name: str,
+        *,
+        deferred_pos: tuple[int, int] | None = None,
+        check_init_rebind: bool = False,
     ) -> tuple[str, str | None]:
         state, _, binding_count = _python_body_binding(stmts, call_name)
         if state not in ("import", "def_then_star"):
             return "none", None
-        if binding_count > 1 and self._python_module_in_import_cycle(module_qn):
+        if binding_count > 1 and (
+            self._python_module_in_import_cycle(module_qn)
+            or (
+                check_init_rebind
+                and _py_deferred_can_run_before_rebind(stmts, call_name, deferred_pos)
+            )
+        ):
             return "none", None
         python_stars = getattr(self.import_processor, "python_star_rules", None)
         for stmt in reversed(stmts):
@@ -5673,10 +5682,17 @@ class CallResolver:
         module_qn: str,
         call_name: str,
         call_pos: tuple[int, int] | None = None,
+        *,
+        import_time: bool = False,
     ) -> tuple[str, str | None]:
-        if call_pos is None:
+        if not import_time or call_pos is None:
             return self._py_visible_import_in_stmts(
-                parsed, parsed.body, module_qn, call_name
+                parsed,
+                parsed.body,
+                module_qn,
+                call_name,
+                deferred_pos=call_pos,
+                check_init_rebind=True,
             )
         prefix, in_compound = _py_module_prefix_for_pos(parsed.body, call_pos)
         if not in_compound:
@@ -5973,7 +5989,7 @@ class CallResolver:
         if local is not None:
             return local
         return self._py_module_visible_import(
-            parsed, module_qn, call_name, call_pos if import_time else None
+            parsed, module_qn, call_name, call_pos, import_time=import_time
         )
 
     def _py_caller_shadows_module_import(
@@ -5985,7 +6001,11 @@ class CallResolver:
         return _py_enclosing_scope_state(enclosing, call_name) != "none"
 
     def _py_module_has_ambiguous_import(
-        self, module_qn: str, call_name: str, caller_qn: str | None
+        self,
+        module_qn: str,
+        call_name: str,
+        caller_qn: str | None,
+        call_pos: tuple[int, int] | None = None,
     ) -> bool:
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
@@ -5995,7 +6015,10 @@ class CallResolver:
         ):
             return False
         state, _, binding_count = _python_final_module_binding(parsed, call_name)
-        if binding_count > 1 and self._python_module_in_import_cycle(module_qn):
+        if binding_count > 1 and (
+            self._python_module_in_import_cycle(module_qn)
+            or _py_deferred_can_run_before_rebind(parsed.body, call_name, call_pos)
+        ):
             return True
         return state == "uncertain" and any(
             _py_import_effect(stmt, call_name) is not None
@@ -6426,7 +6449,9 @@ class CallResolver:
         )
         if import_time is not None:
             return import_time
-        if self._py_module_has_ambiguous_import(module_qn, call_name, caller_qn):
+        if self._py_module_has_ambiguous_import(
+            module_qn, call_name, caller_qn, call_pos
+        ):
             return [f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"], False
         return [], False
 
@@ -11669,16 +11694,46 @@ def _py_stmts_contain_pos(stmts: list[ast.stmt], call_pos: tuple[int, int]) -> b
     return bool(stmts) and any(_py_stmt_contains_pos(stmt, call_pos) for stmt in stmts)
 
 
-def _py_with_binds_name(stmt: ast.With | ast.AsyncWith, name: str) -> bool:
-    return any(
-        _py_nodes_touch_module_name(
-            (item.context_expr,)
-            if item.optional_vars is None
-            else (item.context_expr, item.optional_vars),
-            name,
-        )
-        for item in stmt.items
-    )
+def _py_expr_binds_before_pos(
+    expr: ast.AST, name: str, call_pos: tuple[int, int]
+) -> bool:
+    """Whether `expr` binds `name` via an expression (e.g. `:=`) that completes
+    at or before `call_pos` in evaluation order."""
+    stack: list[ast.AST] = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Lambda):
+            stack.extend(_py_def_time_children(node))
+            continue
+        if isinstance(node, ast.NamedExpr):
+            end = _py_node_end(node)
+            if (
+                isinstance(node.target, ast.Name)
+                and node.target.id == name
+                and end is not None
+                and end <= call_pos
+            ):
+                return True
+            stack.append(node.value)
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _py_with_binds_before_pos(
+    stmt: ast.With | ast.AsyncWith, call_pos: tuple[int, int], name: str
+) -> bool:
+    for item in stmt.items:
+        if _py_stmt_contains_pos(item.context_expr, call_pos):
+            return _py_expr_binds_before_pos(item.context_expr, name, call_pos)
+        if _py_nodes_touch_module_name((item.context_expr,), name):
+            return True
+        if item.optional_vars is not None:
+            if _py_stmt_contains_pos(item.optional_vars, call_pos):
+                return False
+            if _py_nodes_touch_module_name((item.optional_vars,), name):
+                return True
+    return False
 
 
 def _py_pattern_binds_name(pattern: ast.pattern, name: str) -> bool:
@@ -11713,14 +11768,14 @@ def _py_try_branch_for_pos(
 def _py_match_branch_for_pos(
     stmt: ast.Match, call_pos: tuple[int, int], name: str
 ) -> tuple[list[ast.stmt], bool]:
-    subject_binds = _py_nodes_touch_module_name((stmt.subject,), name)
     if _py_stmt_contains_pos(stmt.subject, call_pos):
-        return [], subject_binds
+        return [], _py_expr_binds_before_pos(stmt.subject, name, call_pos)
+    subject_binds = _py_nodes_touch_module_name((stmt.subject,), name)
     for case in stmt.cases:
-        guard_binds = case.guard is not None and _py_nodes_touch_module_name(
-            (case.guard,), name
-        )
         if _py_stmts_contain_pos(case.body, call_pos):
+            guard_binds = case.guard is not None and _py_nodes_touch_module_name(
+                (case.guard,), name
+            )
             return case.body, (
                 subject_binds
                 or _py_pattern_binds_name(case.pattern, name)
@@ -11730,7 +11785,7 @@ def _py_match_branch_for_pos(
             return [], (
                 subject_binds
                 or _py_pattern_binds_name(case.pattern, name)
-                or guard_binds
+                or _py_expr_binds_before_pos(case.guard, name, call_pos)
             )
     return [], subject_binds
 
@@ -11743,6 +11798,8 @@ def _py_compound_branch_for_pos(
     if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
         return [], [stmt], [], False
     if isinstance(stmt, ast.If):
+        if _py_stmt_contains_pos(stmt.test, call_pos):
+            return [], [], [], _py_expr_binds_before_pos(stmt.test, name, call_pos)
         test_binds = _py_nodes_touch_module_name((stmt.test,), name)
         if _py_stmts_contain_pos(stmt.body, call_pos):
             return [], [], stmt.body, test_binds
@@ -11750,13 +11807,73 @@ def _py_compound_branch_for_pos(
         return [], [], branch, test_binds
     if isinstance(stmt, ast.With | ast.AsyncWith):
         branch = stmt.body if _py_stmts_contain_pos(stmt.body, call_pos) else []
-        return [], [], branch, _py_with_binds_name(stmt, name)
+        return [], [], branch, _py_with_binds_before_pos(stmt, call_pos, name)
     if isinstance(stmt, ast.Try | ast.TryStar):
         return _py_try_branch_for_pos(stmt, call_pos, name)
     if isinstance(stmt, ast.Match):
         branch, binds = _py_match_branch_for_pos(stmt, call_pos, name)
         return [], [], branch, binds
     return [], [], [], False
+
+
+def _py_last_binding_index(stmts: list[ast.stmt], name: str) -> int:
+    last = -1
+    for idx, stmt in enumerate(stmts):
+        if _py_stmt_touches_module_name(stmt, name):
+            last = idx
+    return last
+
+
+def _py_node_has_init_exec(node: ast.AST) -> bool:
+    stack: list[ast.AST] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.FunctionDef | ast.AsyncFunctionDef):
+            if cur.decorator_list:
+                return True
+            stack.extend(_py_def_time_children(cur))
+            continue
+        if isinstance(cur, ast.Lambda):
+            continue
+        if isinstance(
+            cur,
+            ast.Call
+            | ast.Await
+            | ast.With
+            | ast.AsyncWith
+            | ast.For
+            | ast.AsyncFor
+            | ast.While
+            | ast.Raise,
+        ):
+            return True
+        if isinstance(cur, ast.ClassDef) and (
+            cur.decorator_list or cur.bases or cur.keywords
+        ):
+            return True
+        stack.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+def _py_deferred_can_run_before_rebind(
+    stmts: list[ast.stmt], name: str, call_pos: tuple[int, int] | None
+) -> bool:
+    last_idx = _py_last_binding_index(stmts, name)
+    if last_idx <= 0:
+        return False
+    if call_pos is None:
+        return any(_py_node_has_init_exec(stmt) for stmt in stmts[:last_idx])
+    top_idx = next(
+        (
+            idx
+            for idx, stmt in enumerate(stmts)
+            if _py_stmt_contains_pos(stmt, call_pos)
+        ),
+        -1,
+    )
+    if top_idx < 0 or top_idx >= last_idx:
+        return False
+    return any(_py_node_has_init_exec(stmt) for stmt in stmts[top_idx:last_idx])
 
 
 def _py_class_body_contains_pos(cls: ast.ClassDef, call_pos: tuple[int, int]) -> bool:

@@ -2641,3 +2641,82 @@ def test_python_position_dependent_import_and_star_do_not_share_cache(
     assert "A = h(x=1)" in app_src
     assert "B = h(2)" in app_src
     _smoke(root, "from pkg.app import A, B\nassert A == 1\nassert B == 12\n")
+
+
+def test_python_header_evaluation_order_preserves_call_before_walrus_and_with_as(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": (
+                "from contextlib import nullcontext\n"
+                "from pkg.left import first as h\n"
+                "from pkg.right import second\n"
+                "callbacks = [second]\n"
+                "A = 0\n"
+                "if h(1) and (h := callbacks[0]):\n"
+                "    A = h(2)\n"
+                "from pkg.left import first as g\n"
+                "def make_ctx(val: int):\n"
+                "    return nullcontext(lambda y: y + val)\n"
+                "with make_ctx(g(3)) as g:\n"
+                "    B = g(4)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "if h(x=1) and (h := callbacks[0]):" in app_src
+    assert "A = h(2)" in app_src
+    assert "with make_ctx(g(x=3)) as g:" in app_src
+    assert "B = g(4)" in app_src
+    _smoke(root, "from pkg.app import A, B\nassert A == 12\nassert B == 7\n")
+
+
+def test_python_function_invoked_at_init_before_rebind_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    app_before = (
+        "from pkg.old import first as run_job\n"
+        "def helper() -> int:\n"
+        "    return run_job(1)\n"
+        "EARLY = helper()\n"
+        "from pkg.reexport import run_job\n"
+    )
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/old.py": "def first(y: int) -> int:\n    return y + 10\n",
+            "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+            "pkg/reexport.py": "from pkg.impl import execute as run_job\n",
+            "pkg/app.py": app_before,
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert any(u.path == "pkg/app.py" for u in report.unmapped), report
+    assert _read(root, "pkg/app.py") == app_before

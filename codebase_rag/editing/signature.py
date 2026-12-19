@@ -152,6 +152,7 @@ class SignatureChanger:
         self.reingest = reingest
         self.allow_sensitive = allow_sensitive
         self.allow_sensitive_reads = allow_sensitive_reads
+        self._sensitive_seen: str | None = None
         parsers, _queries = load_parsers()
         self._parsers: dict[cs.SupportedLanguage, Parser] = dict(parsers)
 
@@ -180,6 +181,24 @@ class SignatureChanger:
     ) -> tuple[
         SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...], bool
     ]:
+        self._sensitive_seen = None
+        try:
+            return self._plan_inner(
+                qn, new_params, mapping, allow_heuristic, body_replacements
+            )
+        except SignatureRefused as error:
+            raise self._sanitize_refusal(error) from error
+
+    def _plan_inner(
+        self,
+        qn: str,
+        new_params: Sequence[str],
+        mapping: Mapping[str, str] | None,
+        allow_heuristic: bool,
+        body_replacements: Mapping[str, str] | None = None,
+    ) -> tuple[
+        SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...], bool
+    ]:
         """`plan`, plus the patcher holding the bytes every edit was read from.
 
         `_stage` splices the edits into those same bytes: a file re-read from
@@ -197,7 +216,11 @@ class SignatureChanger:
                 )
             )
         members = found_hierarchy.members
-        headers = [self._header(member, patcher) for member in members]
+        require_read = bool(body_replacements)
+        headers = [
+            self._header(member, patcher, require_read=require_read)
+            for member in members
+        ]
         dialect = _DIALECTS[headers[0].language]
         old = headers[0].params
         old_names = [p.name for p in old]
@@ -256,9 +279,6 @@ class SignatureChanger:
                     ),
                 )
             )
-        if body_replacements:
-            for header in headers:
-                self._check_sensitive_read(header.path)
         body_edits = _apply_body_replacements(headers, body_replacements, edits)
         apply_c_cpp_prototype_edits(
             headers,
@@ -338,6 +358,24 @@ class SignatureChanger:
         if not self.allow_sensitive_reads and is_sensitive_path(self.repo_root / path):
             raise SignatureRefused(cs.MCP_READ_SENSITIVE_REFUSED.format(path=path))
 
+    def _note_sensitive(self, path: str) -> None:
+        if (
+            not self.allow_sensitive_reads
+            and self._sensitive_seen is None
+            and is_sensitive_path(self.repo_root / path)
+        ):
+            self._sensitive_seen = path
+
+    def _sanitize_refusal(self, error: SignatureRefused) -> SignatureRefused:
+        if self.allow_sensitive_reads or self._sensitive_seen is None:
+            return error
+        msg = str(error)
+        if "CGR_ALLOW_SENSITIVE_WRITES" in msg or "CGR_ALLOW_SENSITIVE_READS" in msg:
+            return error
+        return SignatureRefused(
+            cs.MCP_READ_SENSITIVE_REFUSED.format(path=self._sensitive_seen)
+        )
+
     def _redact_unmapped(
         self, unmapped: Sequence[UnmappedSite]
     ) -> tuple[UnmappedSite, ...]:
@@ -350,12 +388,17 @@ class SignatureChanger:
             for site in unmapped
         )
 
-    def _header(self, qn: str, patcher: Patcher) -> _Header:
+    def _header(
+        self, qn: str, patcher: Patcher, *, require_read: bool = False
+    ) -> _Header:
         definition = graph_query.definition(self.fetch_all, self.project, qn, None)
         path = definition["path"]
         if not definition["found"] or not path:
             raise SignatureRefused(cs.RENAME_UNKNOWN.format(qn=qn))
         self._check_sensitive_path(path)
+        if require_read:
+            self._check_sensitive_read(path)
+        self._note_sensitive(path)
         language = get_language_for_extension(Path(path).suffix)
         dialect = _DIALECTS.get(language) if language is not None else None
         if language is None or dialect is None:
@@ -517,6 +560,7 @@ class SignatureChanger:
                 )
             )
         self._check_sensitive_path(path)
+        self._note_sensitive(path)
         if resolution in AMBIGUOUS and not allow_heuristic:
             raise _Unmapped(cs.SIGNATURE_SITE_GUESSED.format(resolution=resolution))
         # A call from another language reaches the definition through some
@@ -576,6 +620,7 @@ class SignatureChanger:
         edit_list = list(edits)
         for edit in edit_list:
             self._check_sensitive_path(edit.path)
+            self._note_sensitive(edit.path)
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
             for edit in edit_list:
@@ -585,8 +630,8 @@ class SignatureChanger:
             # A plan the patcher cannot apply (an overlap the folding did
             # not foresee) is a refusal, never a traceback past the tool.
             tx.rollback()
-            raise SignatureRefused(
-                cs.SIGNATURE_STAGE_FAILED.format(error=error)
+            raise self._sanitize_refusal(
+                SignatureRefused(cs.SIGNATURE_STAGE_FAILED.format(error=error))
             ) from error
         changed = [
             staged.path
