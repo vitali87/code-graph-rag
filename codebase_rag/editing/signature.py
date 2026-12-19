@@ -641,7 +641,7 @@ class SignatureChanger:
         changed = [
             staged.path
             for staged in tx.staged
-            if staged.before != planned.source(staged.path)
+            if staged.before != planned.raw_source(staged.path)
         ]
         if changed:
             tx.rollback()

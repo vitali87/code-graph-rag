@@ -3016,3 +3016,66 @@ def test_python_non_utf8_pep263_column_alignment_refuses_same_line_walrus(
     assert not report.applied, report
     assert any(u.path == "pkg/app.py" for u in report.unmapped), report
     assert app_path.read_bytes() == latin1_bytes
+
+    trail_dir = temp_repo / "latin1_trailing"
+    trail_dir.mkdir(parents=True, exist_ok=True)
+    trail_root = _project(
+        trail_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+        },
+    )
+    trail_bytes = (
+        "# coding: latin-1\n"
+        "from pkg.left import first as h\n"
+        f's = "{"é" * 80}"; RESULT = h(1); from pkg.right import second as h\n'
+    ).encode("latin-1")
+    trail_app = trail_root / "pkg/app.py"
+    trail_app.write_bytes(trail_bytes)
+    trail_store, trail_updater = _index(trail_root)
+    trail_report = change_signature(
+        trail_root,
+        _query(trail_store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=trail_updater.reingest,
+    )
+    assert trail_report.applied, trail_report
+    assert trail_report.verdict is not None, trail_report
+    assert trail_report.verdict.ok, trail_report
+    assert "RESULT = h(x=1);" in trail_app.read_bytes().decode("latin-1")
+    _smoke(trail_root, "from pkg.app import RESULT\nassert RESULT == 1\n")
+
+    bom_dir = temp_repo / "utf8_bom"
+    bom_dir.mkdir(parents=True, exist_ok=True)
+    bom_root = _project(
+        bom_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+        },
+    )
+    bom_bytes = (
+        "\ufefffrom pkg.left import first as h; A = h(1); "
+        "from pkg.right import second as h\n"
+    ).encode("utf-8")
+    bom_app = bom_root / "pkg/app.py"
+    bom_app.write_bytes(bom_bytes)
+    bom_store, bom_updater = _index(bom_root)
+    bom_report = change_signature(
+        bom_root,
+        _query(bom_store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=bom_updater.reingest,
+    )
+    assert bom_report.applied, bom_report
+    assert bom_report.verdict is not None, bom_report
+    assert bom_report.verdict.ok, bom_report
+    assert "A = h(x=1);" in bom_app.read_bytes().decode("utf-8-sig")
+    _smoke(bom_root, "from pkg.app import A\nassert A == 1\n")

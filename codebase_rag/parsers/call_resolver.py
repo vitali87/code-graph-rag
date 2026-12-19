@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import ast
 import bisect
-import io
 import re
 import sys
-import tokenize
 from collections import defaultdict, deque
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
@@ -24,6 +22,7 @@ from ..types_defs import (
     NodeType,
 )
 from ..utils import qn_markers
+from ..utils.source_encoding import grammar_bytes
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
@@ -468,9 +467,7 @@ class CallResolver:
         self.class_inheritance = class_inheritance
         self._py_rel_to_module: dict[str, str] = {}
         self._py_module_ast_cache: dict[str, ast.Module | None] = {}
-        self._py_module_line_starts_cache: dict[
-            str, tuple[tuple[int, ...], bytes | None, str | None] | None
-        ] = {}
+        self._py_module_line_starts_cache: dict[str, tuple[int, ...] | None] = {}
         self._py_reexport_cache: dict[str, str | None] = {}
         self._py_may_bind_cache: dict[tuple[str, str], bool] = {}
         self._py_module_cycle_cache: dict[str, bool] = {}
@@ -5480,23 +5477,22 @@ class CallResolver:
         file_path = self._python_module_path(module_qn)
         if file_path is None:
             return None
-        line_entry: tuple[tuple[int, ...], bytes | None, str | None] | None = None
+        line_starts: tuple[int, ...] | None = None
         try:
             raw = file_path.read_bytes()
             parsed: ast.Module | None = ast.parse(raw)
-            encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
-            starts = _py_line_starts(raw)
-            if encoding == "utf-8":
-                line_entry = (starts, None, None)
-            else:
-                line_entry = (starts, raw, encoding)
-        except (OSError, SyntaxError, ValueError, LookupError):
+            view = grammar_bytes(raw, cs.SupportedLanguage.PYTHON, file_path)
+            starts = _py_line_starts(view)
+            line_starts = (
+                (3, *starts[1:]) if view.startswith(b"\xef\xbb\xbf") else starts
+            )
+        except (OSError, SyntaxError, ValueError):
             parsed = None
         if isinstance(cache, dict):
             cache[module_qn] = parsed
         starts_cache = getattr(self, "_py_module_line_starts_cache", None)
         if isinstance(starts_cache, dict):
-            starts_cache[module_qn] = line_entry
+            starts_cache[module_qn] = line_starts
         return parsed
 
     def _py_call_pos(
@@ -5506,19 +5502,11 @@ class CallResolver:
             return None
         self._python_module_ast(module_qn)
         starts_cache = getattr(self, "_py_module_line_starts_cache", None)
-        entry = starts_cache.get(module_qn) if isinstance(starts_cache, dict) else None
-        if entry is None:
+        starts = starts_cache.get(module_qn) if isinstance(starts_cache, dict) else None
+        if not starts:
             return None
-        starts, raw, encoding = entry
         line_idx = max(bisect.bisect_right(starts, call_point) - 1, 0)
-        line_start = starts[line_idx]
-        if raw is None or encoding is None:
-            return line_idx + 1, max(call_point - line_start, 0)
-        prefix = raw[line_start : max(call_point, line_start)]
-        if encoding == "utf-8-sig" and line_idx > 0:
-            return line_idx + 1, len(prefix)
-        decoded = prefix.decode(encoding, errors="replace")
-        return line_idx + 1, len(decoded.encode("utf-8"))
+        return line_idx + 1, max(call_point - starts[line_idx], 0)
 
     def _py_resolve_ast_from_module(
         self, stmt: ast.ImportFrom, module_qn: str
