@@ -39,10 +39,11 @@ from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..parsers.import_processor import (
     _load_tsconfig_rules,
+    _nearest_tsconfig,
     _ts_alias_candidates,
     _ts_alias_target,
-    _tsconfig_rules,
 )
+from ..types_defs import TsconfigRules
 from ..utils.path_utils import module_stem
 
 _QUOTED = re.compile(r"""(['"`])([^'"`\n]+)\1""")
@@ -262,50 +263,31 @@ def _table(manifest: dict[str, object], key: str) -> dict[str, object]:
     return table if isinstance(table, dict) else {}
 
 
-class ScriptConfig(NamedTuple):
-    """What one directory's tsconfig/jsconfig files say about specifiers."""
-
-    # `paths` as (pattern prefix, repo-relative target prefix, wildcard).
-    paths: tuple[tuple[str, str, bool], ...]
-    # `baseUrl`, repo-relative; None when unset.
-    base: tuple[str, ...] | None
-
-
 class ScriptConfigs:
-    """The project's TypeScript and JavaScript configs, read on first use."""
+    """Read the same configs as the indexer, once per rename."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
-        self._nearest: dict[tuple[str, ...], ScriptConfig | None] = {}
+        self._nearest: dict[tuple[str, ...], TsconfigRules | None] = {}
 
-    def nearest(self, directory: tuple[str, ...]) -> ScriptConfig | None:
+    @cached_property
+    def _rules(self) -> tuple[TsconfigRules, ...]:
+        return _load_tsconfig_rules(self.repo_root)
+
+    @cached_property
+    def _by_directory(self) -> dict[str, TsconfigRules]:
+        return {rule.directory: rule for rule in self._rules if rule.governs}
+
+    def nearest(self, directory: tuple[str, ...]) -> TsconfigRules | None:
         """Use the first config in the nearest directory, as indexing does."""
         if directory not in self._nearest:
-            for name in cs.TSCONFIG_FILENAMES:
-                path = self.repo_root.joinpath(*directory, name)
-                if path.is_file():
-                    rule = _tsconfig_rules(path, self.repo_root)
-                    base = None
-                    if rule.base_url is not None:
-                        base = PurePosixPath(posixpath.normpath(rule.base_url)).parts
-                    self._nearest[directory] = ScriptConfig(rule.aliases, base)
-                    break
-            else:
-                self._nearest[directory] = (
-                    self.nearest(directory[:-1]) if directory else None
-                )
+            self._nearest[directory] = _nearest_tsconfig(self._by_directory, directory)
         return self._nearest[directory]
 
     @cached_property
     def paths(self) -> tuple[tuple[str, str, bool], ...]:
-        """Every `paths` alias the project's configs declare, as the
-        indexer reads them: an alias any of them matches may be the
-        project's code wherever the file sits."""
-        return tuple(
-            alias
-            for rule in _load_tsconfig_rules(self.repo_root)
-            for alias in rule.aliases
-        )
+        """Any alias declared elsewhere may still be an uncertain use."""
+        return tuple(alias for rule in self._rules for alias in rule.aliases)
 
 
 class ImportReader:
@@ -480,14 +462,14 @@ class ImportReader:
         if self.scripts is None or self.language not in cs.JS_TS_LANGUAGES:
             return [package]
         config = self.scripts.nearest(self.directory)
-        if config is not None and (found := _ts_alias_candidates(spec, config.paths)):
+        if config is not None and (found := _ts_alias_candidates(spec, config.aliases)):
             # The longest pattern wins, as TypeScript picks it.
             target = _ts_alias_target(max(found, key=lambda pair: pair[0])[1])
             if target is not None:
                 return [self._module_at(target)]
             return [ModulePath(segments, PathKind.UNKNOWN)]
-        if config is not None and config.base is not None:
-            based = posixpath.normpath(posixpath.join(*config.base, spec))
+        if config is not None and config.base_url is not None:
+            based = posixpath.normpath(posixpath.join(config.base_url, spec))
             if not based.startswith(cs.PATH_PARENT_DIR):
                 return [self._module_at(based), package]
         if _ts_alias_candidates(spec, self.scripts.paths):
