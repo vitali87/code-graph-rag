@@ -6,6 +6,7 @@ from itertools import pairwise
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...language_spec import scala_scope_name
 from ...types_defs import (
     ScalaBinding,
     ScalaClassBases,
@@ -233,7 +234,7 @@ def _class_bases(root: Node) -> dict[str, ScalaClassBases]:
         for child in node.named_children:
             child_path = path
             if child.type in cs.SCALA_QN_SCOPE_TYPES and (
-                name := safe_decode_text(child.child_by_field_name(cs.FIELD_NAME))
+                name := scala_scope_name(child)
             ):
                 child_path = (*path, name)
                 clause = next(
@@ -479,6 +480,11 @@ def scala_selection(node: Node) -> tuple[str, str] | None:
     """
     if _is_callee_or_assigned(node):
         return None
+    return named_receiver(node)
+
+
+def named_receiver(node: Node) -> tuple[str, str] | None:
+    """The two names selected in a simple field expression, with or without arguments."""
     receiver = node.child_by_field_name(cs.FIELD_VALUE)
     member = safe_decode_text(node.child_by_field_name(cs.FIELD_FIELD))
     if receiver is None or receiver.type != cs.TS_SCALA_IDENTIFIER or not member:

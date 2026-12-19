@@ -123,3 +123,9 @@ TS_SCALA_FOR_EXPRESSION = "for_expression"
 # An auxiliary constructor is a `def this(...)`, registered as a method named
 # `this` on its class; `new C(...)` may run any of them.
 SCALA_AUXILIARY_CONSTRUCTOR = SCALA_THIS
+SCALA_COMPANION_SUFFIX = "$"
+SCALA_OBJECT_KIND = "object"
+SCALA_APPLY = "apply"
+SCALA_COMPANION_TYPES = frozenset(
+    {TS_SCALA_CLASS_DEFINITION, TS_SCALA_TRAIT_DEFINITION}
+)

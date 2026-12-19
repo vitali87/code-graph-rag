@@ -584,6 +584,8 @@ message GraphCodeIndex {
     // `name<TAB>type` per field (plus `<TAB>inner` for a Rust guard field
     // such as `Mutex<State>`), read back by incremental runs (issue #3004).
     repeated string field_types = 10;
+    // Scala singleton objects share the Class label with their companions.
+    string kind = 11;
     // Graph properties the index used to drop (#3206). Numbered from 20 so
     // fields other changes add below do not collide.
     string path = 20;
