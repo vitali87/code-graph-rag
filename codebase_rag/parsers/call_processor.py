@@ -9621,6 +9621,22 @@ class CallProcessor:
         if callee_info == PY_EXTERNAL_TARGET:
             callee_info = None
         elif callee_info is None:
+            func = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+            if (
+                func is not None
+                and func.type == cs.TS_PY_ATTRIBUTE
+                and (receiver := func.child_by_field_name(cs.FIELD_OBJECT))
+                and (
+                    enum
+                    := self._resolver.type_inference.python_type_inference.enum_member(
+                        receiver, ctx.module_qn
+                    )
+                )
+            ):
+                method = func.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
+                if enum[1] and method and (name := safe_decode_text(method)):
+                    return self._resolver._method_by_mro(enum[0], name)
+                return None
             callee_info = ctx.resolve_func(
                 call_name,
                 ctx.module_qn,
