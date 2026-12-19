@@ -1155,7 +1155,7 @@ LIMIT 1
 
 CYPHER_DEAD_CODE_NODES = f"""MATCH (n)
 WHERE {_any_label("n", _DEAD_CODE_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path, n.namespace AS namespace,
        n.start_line AS start_line, n.end_line AS end_line,
        n.decorated_start_line AS decorated_start_line,
@@ -1183,9 +1183,10 @@ RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
 _DUPLICATES_NODE_LABELS = "|".join((NodeLabel.FUNCTION.value, NodeLabel.METHOD.value))
 
 CYPHER_DUPLICATE_FINGERPRINTS = f"""MATCH (n)
-WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix
-  AND n.ast_fingerprint IS NOT NULL
-RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name,
+WHERE n.qualified_name STARTS WITH $project_prefix
+  AND (({_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.ast_fingerprint IS NOT NULL)
+       OR (n:Module AND n.generated = true))
+RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS generated,
        n.name AS name, n.path AS path,
        n.start_line AS start_line, n.start_col AS start_col,
        n.end_line AS end_line,

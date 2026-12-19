@@ -45,6 +45,7 @@ from .dependency_parser import read_manifest
 from .field_nodes import PendingFieldType
 from .frontends.protocol import ImplementsPair, ResolvedCallSite
 from .function_ingest import FunctionIngestMixin
+from .generated import generated_props
 from .go import utils as go_utils
 from .go.builds import Expr, GoBuilds
 from .go.interface_ingest import GoInterfaceMixin
@@ -752,6 +753,8 @@ class DefinitionProcessor(
 
             self._handler = get_handler(language)
             source_bytes = self._read_sql_once(file_path, language, source_bytes)
+            if pre_parsed is None and source_bytes is None:
+                source_bytes = file_path.read_bytes()
             parsed = self._parse_file_root(
                 file_path, language, queries, source_bytes, pre_parsed
             )
@@ -781,6 +784,7 @@ class DefinitionProcessor(
                 language,
                 root_node,
                 structural_elements,
+                source_bytes,
             )
 
             # Module-level constants (issue #1806). AFTER the Module node is
@@ -1024,12 +1028,14 @@ class DefinitionProcessor(
             ),
         }
 
-    def _generator_props(self, relative_path_str: str) -> PropertyDict:
+    def _generator_props(
+        self, relative_path_str: str, source: bytes | None = None
+    ) -> PropertyDict:
         if self.generated_source_prefixes and (
             hint := generator_hint(relative_path_str, self.generated_source_prefixes)
         ):
             return {cs.KEY_GENERATED: True, cs.KEY_GENERATOR: hint}
-        return {}
+        return generated_props(self.repo_path / relative_path_str, source)
 
     def _ingest_module_node(
         self,
@@ -1039,6 +1045,7 @@ class DefinitionProcessor(
         language: cs.SupportedLanguage,
         root_node: ASTNode,
         structural_elements: dict[Path, str | None],
+        source: bytes | None = None,
     ) -> PropertyDict:
         relative_path_str = relative_path.as_posix()
         module_props: PropertyDict = {
@@ -1056,7 +1063,7 @@ class DefinitionProcessor(
             namespace := declared_namespace(root_node)
         ):
             module_props[cs.KEY_PHP_NAMESPACE] = namespace
-        module_props.update(self._generator_props(relative_path_str))
+        module_props.update(self._generator_props(relative_path_str, source))
         self.ingestor.ensure_node_batch(cs.NodeLabel.MODULE, module_props)
 
         parent_rel_path = relative_path.parent

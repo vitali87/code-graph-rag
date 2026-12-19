@@ -112,6 +112,9 @@ def _render_report(
     if report.skipped_symbols:
         skipped_line = cs.MSG_DUPLICATES_SKIPPED.format(count=report.skipped_symbols)
         response = f"{response}\n{skipped_line}"
+    if report.generated_symbols:
+        notice = cs.MSG_GENERATED_SYMBOLS.format(count=report.generated_symbols)
+        response = f"{response}\n{notice}"
     if report.truncated:
         response = f"{response}\n{cs.MSG_DUPLICATES_GROUPS_TRUNCATED}"
     return response
@@ -123,6 +126,7 @@ async def _find_duplicates(
     threshold: float,
     min_size: int,
     limit: int,
+    include_generated: bool = False,
 ) -> str:
     # Every refusal is a ToolFailure, so the MCP server reports it with
     # `isError: true`; an agent reads the same text (issue #2785).
@@ -141,7 +145,9 @@ async def _find_duplicates(
         return te.ToolFailure(cs.MSG_DUPLICATES_AMBIGUOUS.format(projects=projects))
 
     logger.info(ls.DUPLICATES_SCANNING.format(project_name=resolved))
-    config = default_duplicates_config(threshold=threshold, min_nodes=min_size)
+    config = default_duplicates_config(
+        threshold=threshold, min_nodes=min_size, include_generated=include_generated
+    )
     report = await asyncio.to_thread(
         collect_duplicates_with_coverage, ingestor, resolved, config
     )
@@ -154,8 +160,11 @@ def create_find_duplicates_tool(ingestor: QueryProtocol) -> Tool:
         threshold: float = cs.DUPLICATES_DEFAULT_THRESHOLD,
         min_size: int = cs.DUPLICATES_DEFAULT_MIN_NODES,
         limit: int = cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+        include_generated: bool = False,
     ) -> str:
-        return await _find_duplicates(ingestor, project, threshold, min_size, limit)
+        return await _find_duplicates(
+            ingestor, project, threshold, min_size, limit, include_generated
+        )
 
     return Tool(
         find_duplicate_code,
