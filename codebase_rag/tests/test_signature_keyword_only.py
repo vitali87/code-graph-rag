@@ -1,5 +1,6 @@
 """A bare star separates keyword-only parameters without changing old callers."""
 
+import ast
 from pathlib import Path
 from unittest.mock import patch
 
@@ -3121,12 +3122,22 @@ def test_python_non_utf8_pep263_column_alignment_refuses_same_line_walrus(
 def test_python_module_ast_recursion_error_falls_back_safely(
     temp_repo: Path,
 ) -> None:
-    app_before = "from pkg.left import first as h\nA = h(1)\n"
+    app_before = (
+        "flag = False\n"
+        "if flag:\n"
+        "    from pkg.left import first as h\n"
+        "else:\n"
+        "    from pkg.right import second as h\n"
+        "A = h(1)\n"
+    )
+    rebind_dir = temp_repo / "rebind_fallback"
+    rebind_dir.mkdir(parents=True, exist_ok=True)
     root = _project(
-        temp_repo,
+        rebind_dir,
         {
             "pkg/__init__.py": "",
             "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
             "pkg/app.py": app_before,
         },
     )
@@ -3135,14 +3146,58 @@ def test_python_module_ast_recursion_error_falls_back_safely(
         side_effect=RecursionError("maximum recursion depth exceeded"),
     ):
         store, updater = _index(root)
-    report = change_signature(
-        root,
-        _query(store),
-        PROJECT,
-        f"{PROJECT}.pkg.left.first",
-        ["*", "x"],
-        reingest=updater.reingest,
+    query = _query(store)
+    for target_qn, new_params in (
+        (f"{PROJECT}.pkg.left.first", ["*", "x"]),
+        (f"{PROJECT}.pkg.right.second", ["*", "y"]),
+    ):
+        report = change_signature(
+            root,
+            query,
+            PROJECT,
+            target_qn,
+            new_params,
+            reingest=updater.reingest,
+        )
+        assert not report.applied, report
+        assert any(u.path == "pkg/app.py" for u in report.unmapped), report
+        assert _read(root, "pkg/app.py") == app_before
+
+    reexport_dir = temp_repo / "reexport_fallback"
+    reexport_dir.mkdir(parents=True, exist_ok=True)
+    reexport_app = "from pkg.api import run_job\nA = run_job(1)\n"
+    reexport_root = _project(
+        reexport_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+            "pkg/api.py": "from pkg.impl import execute as run_job\n",
+            "pkg/app.py": reexport_app,
+        },
     )
-    assert not report.applied, report
-    assert any(u.path == "pkg/app.py" for u in report.unmapped), report
-    assert _read(root, "pkg/app.py") == app_before
+    real_parse = ast.parse
+
+    def fail_api_only(source: bytes | str) -> ast.Module:
+        raw = source.encode("utf-8") if isinstance(source, str) else source
+        if b"execute as run_job" in raw:
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_parse(source)
+
+    with patch(
+        "codebase_rag.parsers.call_resolver.ast.parse",
+        side_effect=fail_api_only,
+    ):
+        reexport_store, reexport_updater = _index(reexport_root)
+    reexport_report = change_signature(
+        reexport_root,
+        _query(reexport_store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["*", "x"],
+        reingest=reexport_updater.reingest,
+    )
+    assert not reexport_report.applied, reexport_report
+    assert any(u.path == "pkg/app.py" for u in reexport_report.unmapped), (
+        reexport_report
+    )
+    assert _read(reexport_root, "pkg/app.py") == reexport_app

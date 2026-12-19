@@ -6094,9 +6094,9 @@ class CallResolver:
             return set(), [], True
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
-            if imported_qn in self.function_registry:
-                return {imported_qn}, [], False
-            return set(), [], True
+            found = {imported_qn} if imported_qn in self.function_registry else set()
+            next_qns, _ = self._py_fallback_import_entries(module_qn, name)
+            return found, next_qns, True
         found: set[str] = set()
         if imported_qn in self.function_registry and _py_module_scope_defines_name(
             parsed, name
@@ -6489,17 +6489,21 @@ class CallResolver:
     def _py_fallback_import_entries(
         self, module_qn: str, call_name: str
     ) -> tuple[list[str], bool]:
-        module_imports = self.import_processor.import_mapping.get(module_qn)
-        if not module_imports:
-            return [], False
         entries: list[str] = []
-        if (direct := module_imports.get(call_name)) is not None:
-            entries.append(direct)
         has_star = False
-        for key, target in module_imports.items():
-            if key.startswith(cs.GLOB_ALL):
-                has_star = True
-                entries.append(f"{target}{cs.SEPARATOR_DOT}{call_name}")
+        module_imports = self.import_processor.import_mapping.get(module_qn)
+        if module_imports:
+            if (direct := module_imports.get(call_name)) is not None:
+                entries.append(direct)
+            for key, target in module_imports.items():
+                if key.startswith(cs.GLOB_ALL):
+                    has_star = True
+                    entries.append(f"{target}{cs.SEPARATOR_DOT}{call_name}")
+        rebinds = getattr(self.import_processor, "python_import_rebinds", None)
+        if isinstance(rebinds, Mapping):
+            alts = rebinds.get(module_qn, {}).get(call_name)
+            if alts:
+                entries.extend(sorted(alts))
         return list(dict.fromkeys(entries)), has_star
 
     def _py_ambiguous_entries(
