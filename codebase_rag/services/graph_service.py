@@ -30,10 +30,14 @@ from ..constants import (
     ERR_SUBSTR_ALREADY_EXISTS,
     ERR_SUBSTR_CONSTRAINT,
     FAILED_REL_ROWS_SHOWN,
+    KEY_COL,
     KEY_CREATED,
+    KEY_EDGE_ID,
     KEY_EXPECTED_ROOT,
     KEY_FROM_MISSING,
     KEY_FROM_VAL,
+    KEY_ID,
+    KEY_LINE,
     KEY_NAME,
     KEY_PATH,
     KEY_PROJECT_NAME,
@@ -50,6 +54,7 @@ from ..constants import (
     MEMGRAPH_MIN_MAJOR_VERSION,
     MEMGRAPH_VERSION_SEPARATOR,
     MERGE_KEY_PROPS_BY_REL,
+    MG_DENSE_SITE_THRESHOLD,
     MG_TRANSIENT_RETRY_ATTEMPTS,
     MG_TRANSIENT_RETRY_BASE_DELAY_S,
     NEO4J_EXCEPTIONS_MODULE,
@@ -80,11 +85,13 @@ from ..cypher_queries import (
     CYPHER_PURGE_KEYLESS_STRUCTURE,
     build_create_node_query,
     build_create_relationship_query,
-    build_create_site_less_relationship_query,
+    build_create_relationships_returning_rows_query,
     build_merge_node_query,
     build_merge_relationship_query,
     build_missing_rel_endpoints_query,
+    build_read_sites_query,
     build_update_site_less_relationship_query,
+    build_update_sites_query,
     wrap_with_unwind,
 )
 from ..embedded_graph.connection import EmbeddedConnection
@@ -343,6 +350,12 @@ def _log_failed_relationships(
         logger.warning(ls.MG_RELS_FAILED_MORE.format(count=failed - len(named)))
 
 
+type _Pattern = tuple[str, str, str, str, str]
+type _Pair = tuple[str, str]
+type _Site = tuple[int, int]
+type _SiteIndex = dict[_Site, int]
+
+
 class MemgraphIngestor:
     __slots__ = (
         "_conn_lock",
@@ -360,6 +373,7 @@ class MemgraphIngestor:
         "_read_lock",
         "_rel_count",
         "_rel_groups",
+        "_site_indexes",
         "_sqlite_path",
         "batch_size",
         "conn",
@@ -420,6 +434,8 @@ class MemgraphIngestor:
         self._executor: ThreadPoolExecutor | None = None
         self.conn: ConnectionProtocol | None = None
         self.node_buffer: list[tuple[str, dict[str, PropertyValue]]] = []
+        # One writer per pattern. Keep only dense pairs from its last batch.
+        self._site_indexes: dict[_Pattern, dict[_Pair, _SiteIndex]] = {}
         self._rel_count = 0
         self._rel_groups: defaultdict[
             tuple[str, str, str, str, str], list[RelBatchRow]
@@ -718,6 +734,7 @@ class MemgraphIngestor:
 
     def clean_database(self) -> None:
         logger.info(ls.MG_CLEANING_DB)
+        self._site_indexes.clear()
         self._execute_query(CYPHER_DELETE_ALL)
         logger.info(ls.MG_DB_CLEANED)
 
@@ -750,6 +767,7 @@ class MemgraphIngestor:
         ignores the answer.
         """
         logger.info(ls.MG_DELETING_PROJECT.format(project_name=project_name))
+        self._site_indexes.clear()
         name_params: dict[str, PropertyValue] = {KEY_PROJECT_NAME: project_name}
         if expected_root is None:
             self._execute_query(CYPHER_DELETE_PROJECT, name_params)
@@ -1119,12 +1137,162 @@ class MemgraphIngestor:
                 merge_key_props=merge_key_props,
             )
             merge = RelMerge(merge_key_props, has_props)
+            if (
+                self._dialect.name == DIALECT_MEMGRAPH
+                and merge_key_props
+                == site_keys
+                == (
+                    KEY_LINE,
+                    KEY_COL,
+                )
+            ):
+                return self._merge_located_rows(
+                    pattern, query, params_list, conn, merge
+                )
         else:
             query = build_create_relationship_query(
                 from_label, from_key, rel_type, to_label, to_key, has_props
             )
             merge = None
         return self._execute_rel_pattern_query(pattern, query, params_list, conn, merge)
+
+    def _merge_located_rows(
+        self,
+        pattern: _Pattern,
+        query: str,
+        rows: list[RelBatchRow],
+        conn: ConnectionProtocol | None,
+        merge: RelMerge,
+    ) -> tuple[int, int]:
+        # MERGE scans all parallel edges for each site. Only pay for a
+        # separate lookup on pairs numerous enough to justify the round trip.
+        previous = self._site_indexes.pop(pattern, {})
+        groups: defaultdict[_Pair, list[RelBatchRow]] = defaultdict(list)
+        target = conn or self.conn
+        if target and (previous or len(rows) >= MG_DENSE_SITE_THRESHOLD):
+            for row in rows:
+                src, dst = row[KEY_FROM_VAL], row[KEY_TO_VAL]
+                if not (isinstance(src, str) and isinstance(dst, str)):
+                    groups.clear()
+                    break
+                groups[src, dst].append(row)
+        current = {
+            pair: group
+            for pair, group in groups.items()
+            if pair in previous or len(group) >= MG_DENSE_SITE_THRESHOLD
+        }
+        if not current or not target:
+            return self._execute_rel_pattern_query(pattern, query, rows, conn, merge)
+
+        retained: dict[_Pair, _SiteIndex] = {}
+        written = 0
+        with self._conn_lock if conn is None else nullcontext():
+            for pair, group in current.items():
+                sites = previous.get(pair)
+                if sites is None:
+                    sites = {}
+                    existing = self._execute_batch_with_return_on(
+                        target, build_read_sites_query(*pattern), group[:1]
+                    )
+                    for item in existing:
+                        line, col, edge = (
+                            item.get(KEY_LINE),
+                            item.get(KEY_COL),
+                            item.get(KEY_ID),
+                        )
+                        if (
+                            isinstance(line, int)
+                            and isinstance(col, int)
+                            and isinstance(edge, int)
+                        ):
+                            sites[line, col] = edge
+                    if len(sites) != len(existing):
+                        # Older graphs can have duplicate or non-integer sites.
+                        # Let MERGE update every matching relationship.
+                        continue
+                count = self._write_located_pair(target, pattern, group, sites)
+                if count is None:
+                    continue
+                if count == len(group):
+                    retained[pair] = sites
+                else:
+                    missing = self._missing_endpoint_rows(target, pattern, group)
+                    _log_failed_relationships(pattern, len(group), count, missing)
+                written += count
+                del groups[pair]
+        self._site_indexes[pattern] = retained
+        ordinary = [row for group in groups.values() for row in group]
+        if ordinary:
+            _, merged = self._execute_rel_pattern_query(
+                pattern, query, ordinary, conn, merge
+            )
+            written += merged
+        return len(rows), written
+
+    def _write_located_pair(
+        self,
+        conn: ConnectionProtocol,
+        pattern: _Pattern,
+        rows: list[RelBatchRow],
+        sites: _SiteIndex,
+    ) -> int | None:
+        # Fold repeats in input order just as successive SET += writes do.
+        counts: defaultdict[_Site, int] = defaultdict(int)
+        folded: dict[_Site, RelBatchRow] = {}
+        for row in rows:
+            props = row[KEY_PROPS]
+            line, col = props.get(KEY_LINE), props.get(KEY_COL)
+            if not isinstance(line, int) or not isinstance(col, int):
+                return None
+            key = line, col
+            counts[key] += 1
+            if key in folded:
+                folded[key][KEY_PROPS].update(props)
+            else:
+                folded[key] = RelBatchRow(
+                    from_val=row[KEY_FROM_VAL],
+                    to_val=row[KEY_TO_VAL],
+                    props=props.copy(),
+                )
+
+        new: list[RelBatchRow] = []
+        keys: list[_Site] = []
+        updates: list[RelBatchRow] = []
+        for key, entry in folded.items():
+            if key in sites:
+                entry[KEY_EDGE_ID] = sites[key]
+                updates.append(entry)
+            else:
+                entry[KEY_ROW_INDEX] = len(new)
+                new.append(entry)
+                keys.append(key)
+
+        written = 0
+        if updates:
+            updated = _created_count(
+                self._execute_batch_with_return_on(
+                    conn, build_update_sites_query(*pattern), updates
+                )
+            )
+            if updated != len(updates):
+                # A cached edge disappeared. MERGE the original rows again
+                # before any CREATE, restoring the missing site if possible.
+                return None
+            written = len(rows) - sum(counts[k] for k in keys)
+        if new:
+            for result in self._execute_batch_with_return_on(
+                conn,
+                build_create_relationships_returning_rows_query(
+                    *pattern, return_id=True
+                ),
+                new,
+            ):
+                index, edge = result.get(KEY_ROW_INDEX), result.get(KEY_ID)
+                if isinstance(index, int) and isinstance(edge, int):
+                    key = keys[index]
+                    sites[key] = edge
+                    written += counts[key]
+        return written
 
     def _execute_rel_pattern_query(
         self,
@@ -1225,7 +1393,7 @@ class MemgraphIngestor:
             created = _row_indexes(
                 self._execute_batch_with_return_on(
                     target_conn,
-                    build_create_site_less_relationship_query(
+                    build_create_relationships_returning_rows_query(
                         from_label, from_key, rel_type, to_label, to_key
                     ),
                     list(new_edges.values()),
@@ -1288,6 +1456,7 @@ class MemgraphIngestor:
         self._rel_groups.clear()
 
         if first_error is not None:
+            self._site_indexes.clear()
             raise first_error
 
     def _flush_rel_groups_parallel(
@@ -1345,6 +1514,7 @@ class MemgraphIngestor:
         logger.debug(ls.MG_FLUSH_START)
         self.flush_nodes()
         self.flush_relationships()
+        self._site_indexes.clear()
         logger.debug(ls.MG_FLUSH_COMPLETE)
 
     def fetch_all(
@@ -1415,6 +1585,7 @@ class MemgraphIngestor:
         return [dict[str, ResultValue](zip(result.columns, row)) for row in result.rows]
 
     def execute_write(self, query: str, params: PropertyParams | None = None) -> None:
+        self._site_indexes.clear()
         logger.debug(ls.MG_WRITE_QUERY, query=query, params=params)
         self._execute_query(query, dict(params) if params is not None else None)
 
