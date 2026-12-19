@@ -29,6 +29,7 @@ from .utils import (
     java_written_supertype_count,
     method_reference_receiver_text,
 )
+from .variable_types import entry_component
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -2050,6 +2051,8 @@ class JavaMethodResolverMixin:
         receiver = call_node.child_by_field_name(cs.TS_FIELD_OBJECT)
         if receiver is None:
             return None
+        if component := entry_component(receiver, local_var_types):
+            return self._resolve_java_type_name(component, module_qn)
         # Recursion walks the chain leftwards; the leftmost receiver is an
         # identifier or field access, which the existing paths already type.
         resolved = self._do_resolve_java_method_call(

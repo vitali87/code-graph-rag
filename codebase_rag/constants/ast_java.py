@@ -423,3 +423,10 @@ TS_RECEIVER_PARAMETER = "receiver_parameter"
 TS_JAVA_ENUM_BODY = "enum_body"
 TS_JAVA_ENUM_CONSTANT = "enum_constant"
 TS_JAVA_ENUM_BODY_DECLARATIONS = "enum_body_declarations"
+
+JAVA_INFERRED_LOCAL_TYPE = "var"
+JAVA_ITERABLES = frozenset({"List", "Set", "Collection", "Iterable"})
+JAVA_ENTRY_SET_METHOD = "entrySet"
+JAVA_MAP_ENTRY_TYPE = "java.util.Map.Entry"
+JAVA_MAP_TYPE = "Map"
+JAVA_ENTRY_ACCESSORS = ("getKey", "getValue")
