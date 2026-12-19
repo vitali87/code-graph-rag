@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import re
+import sys
 from collections import defaultdict, deque
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
@@ -434,7 +436,7 @@ class CallResolver:
         "_php_fqcn_bases_cache",
         "_js_return_class_cache",
         "_py_module_ast_cache",
-        "_py_module_bytes_cache",
+        "_py_module_line_starts_cache",
         "_py_reexport_cache",
         "_py_may_bind_cache",
         "_py_module_cycle_cache",
@@ -464,7 +466,7 @@ class CallResolver:
         self.class_inheritance = class_inheritance
         self._py_rel_to_module: dict[str, str] = {}
         self._py_module_ast_cache: dict[str, ast.Module | None] = {}
-        self._py_module_bytes_cache: dict[str, bytes | None] = {}
+        self._py_module_line_starts_cache: dict[str, tuple[int, ...] | None] = {}
         self._py_reexport_cache: dict[str, str | None] = {}
         self._py_may_bind_cache: dict[tuple[str, str], bool] = {}
         self._py_module_cycle_cache: dict[str, bool] = {}
@@ -878,7 +880,7 @@ class CallResolver:
         # targeting the renamed file would miss its declared location.
         self._py_rel_to_module.clear()
         self._py_module_ast_cache.clear()
-        self._py_module_bytes_cache.clear()
+        self._py_module_line_starts_cache.clear()
         self._py_reexport_cache.clear()
         self._py_may_bind_cache.clear()
         self._py_module_cycle_cache.clear()
@@ -5453,28 +5455,32 @@ class CallResolver:
         file_path = self._python_module_path(module_qn)
         if file_path is None:
             return None
-        raw: bytes | None = None
+        line_starts: tuple[int, ...] | None = None
         try:
             raw = file_path.read_bytes()
             parsed: ast.Module | None = ast.parse(raw)
+            line_starts = _py_line_starts(raw)
         except (OSError, SyntaxError, ValueError):
             parsed = None
         if isinstance(cache, dict):
             cache[module_qn] = parsed
-        bytes_cache = getattr(self, "_py_module_bytes_cache", None)
-        if isinstance(bytes_cache, dict):
-            bytes_cache[module_qn] = raw
+        starts_cache = getattr(self, "_py_module_line_starts_cache", None)
+        if isinstance(starts_cache, dict):
+            starts_cache[module_qn] = line_starts
         return parsed
 
-    def _py_call_line(self, module_qn: str, call_point: int | None) -> int | None:
+    def _py_call_pos(
+        self, module_qn: str, call_point: int | None
+    ) -> tuple[int, int] | None:
         if call_point is None:
             return None
         self._python_module_ast(module_qn)
-        bytes_cache = getattr(self, "_py_module_bytes_cache", None)
-        raw = bytes_cache.get(module_qn) if isinstance(bytes_cache, dict) else None
-        if raw is None:
+        starts_cache = getattr(self, "_py_module_line_starts_cache", None)
+        starts = starts_cache.get(module_qn) if isinstance(starts_cache, dict) else None
+        if not starts:
             return None
-        return raw[:call_point].count(b"\n") + 1
+        line_idx = bisect.bisect_right(starts, call_point) - 1
+        return line_idx + 1, max(call_point - starts[line_idx], 0)
 
     def _py_resolve_ast_from_module(
         self, stmt: ast.ImportFrom, module_qn: str
@@ -5698,16 +5704,16 @@ class CallResolver:
             return [], True, True
         return state
 
-    def _py_descend_compound_line(
+    def _py_descend_compound_pos(
         self,
         stmt: ast.stmt,
         module_qn: str,
         call_name: str,
-        call_line: int,
+        call_pos: tuple[int, int],
         cur: tuple[list[str], bool, bool],
     ) -> tuple[list[str], bool, bool]:
-        eager, conservative, branch, binds = _py_compound_branch_for_line(
-            stmt, call_line, call_name
+        eager, conservative, branch, binds = _py_compound_branch_for_pos(
+            stmt, call_pos, call_name
         )
         if eager:
             cur = self._py_reaching_body_bindings(
@@ -5721,7 +5727,7 @@ class CallResolver:
             cur = ([], True, True)
         if branch:
             cur = self._py_reaching_body_bindings(
-                branch, module_qn, call_name, call_line, cur
+                branch, module_qn, call_name, call_pos, cur
             )
         return cur
 
@@ -5730,17 +5736,18 @@ class CallResolver:
         body: list[ast.stmt],
         module_qn: str,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
         state: tuple[list[str], bool, bool] | None = None,
     ) -> tuple[list[str], bool, bool]:
         cur = state if state is not None else ([], False, False)
         for stmt in body:
-            if call_line is not None and stmt.lineno > call_line:
+            start = _py_node_start(stmt)
+            if call_pos is not None and start is not None and start > call_pos:
                 break
-            if call_line is not None and _py_stmt_contains_line(stmt, call_line):
+            if call_pos is not None and _py_stmt_contains_pos(stmt, call_pos):
                 if isinstance(stmt, _PY_COMPOUND_STMTS):
-                    cur = self._py_descend_compound_line(
-                        stmt, module_qn, call_name, call_line, cur
+                    cur = self._py_descend_compound_pos(
+                        stmt, module_qn, call_name, call_pos, cur
                     )
                 break
             cur = self._py_reaching_stmt_step(stmt, module_qn, call_name, cur)
@@ -5751,15 +5758,15 @@ class CallResolver:
         body: list[ast.stmt],
         module_qn: str,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[str, str | None] | None:
-        if call_line is None:
+        if call_pos is None:
             return None
-        class_body = _py_enclosing_class_body(body, call_line)
+        class_body = _py_enclosing_class_body(body, call_pos)
         if class_body is None:
             return None
         targets, non_import, overwritten = self._py_reaching_body_bindings(
-            class_body, module_qn, call_name, call_line
+            class_body, module_qn, call_name, call_pos
         )
         if overwritten:
             if not non_import and len(targets) == 1:
@@ -5769,24 +5776,40 @@ class CallResolver:
             return "none", None
         return None
 
+    def _py_local_single_import(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        module_qn: str,
+        call_name: str,
+        call_pos: tuple[int, int] | None,
+    ) -> str | None:
+        if call_pos is None:
+            state, _, count = _python_body_binding(fn.body, call_name)
+            if state != "import" or count != 1:
+                return None
+            return self._py_find_unique_body_import(fn.body, call_name, module_qn)
+        targets, non_import, overwritten = self._py_reaching_body_bindings(
+            fn.body, module_qn, call_name, call_pos
+        )
+        if not overwritten or non_import or len(targets) != 1:
+            return None
+        return targets[0]
+
     def _py_enclosing_local_step(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
         module_qn: str,
         call_name: str,
         required: tuple[str, tuple[str, str]] | None,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[bool, tuple[str, str | None] | None]:
         state, _, _ = _python_body_binding(fn.body, call_name)
         has_param = _py_func_has_param(fn, call_name)
         if state == "none" and not has_param:
             return False, None
-        targets, non_import, overwritten = self._py_reaching_body_bindings(
-            fn.body, module_qn, call_name, call_line
-        )
-        if not overwritten or non_import or len(targets) != 1:
+        target = self._py_local_single_import(fn, module_qn, call_name, call_pos)
+        if target is None:
             return True, ("none", None)
-        target = targets[0]
         resolved = self._resolve_python_direct_target(target, call_name)
         if self._py_nonlocal_writers_conflict(fn, module_qn, call_name, resolved):
             return True, ("none", None)
@@ -5801,12 +5824,12 @@ class CallResolver:
         module_qn: str,
         call_name: str,
         required: tuple[str, tuple[str, str]] | None,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[bool, tuple[str, str | None] | None, tuple[str, tuple[str, str]] | None]:
         outer = _py_func_declares_outer(fn, call_name)
         if outer is None:
             done, result = self._py_enclosing_local_step(
-                fn, module_qn, call_name, required, call_line
+                fn, module_qn, call_name, required, call_pos
             )
             return done, result, required
         state, _, count = _python_body_binding(fn.body, call_name)
@@ -5839,27 +5862,28 @@ class CallResolver:
         module_qn: str,
         caller_qn: str,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[str, str | None] | None:
-        located, enclosing = _py_enclosing_defs_located(parsed, module_qn, caller_qn)
+        located, enclosing, base_body, in_lambda = _py_enclosing_with_closures(
+            parsed, module_qn, caller_qn, call_pos
+        )
         if not located:
             if call_name in self._python_local_import_names(
                 module_qn
             ) or call_name in self.python_local_names.get(caller_qn, ()):
                 return "none", None
             return None
-        base_body = enclosing[-1].body if enclosing else parsed.body
         if (
             cls_result := self._py_class_suite_import(
-                base_body, module_qn, call_name, call_line
+                base_body, module_qn, call_name, call_pos
             )
         ) is not None:
             return cls_result
         required: tuple[str, tuple[str, str]] | None = None
         for idx, fn in enumerate(reversed(enclosing)):
-            fn_line = call_line if idx == 0 else None
+            fn_pos = call_pos if (idx == 0 and not in_lambda) else None
             done, result, required = self._py_enclosing_fn_step(
-                parsed, fn, module_qn, call_name, required, fn_line
+                parsed, fn, module_qn, call_name, required, fn_pos
             )
             if done:
                 return result
@@ -5879,16 +5903,16 @@ class CallResolver:
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
             return "none", None
-        call_line = self._py_call_line(module_qn, call_point)
+        call_pos = self._py_call_pos(module_qn, call_point)
         if caller_qn:
             local = self._py_enclosing_scope_import(
-                parsed, module_qn, caller_qn, call_name, call_line
+                parsed, module_qn, caller_qn, call_name, call_pos
             )
             if local is not None:
                 return local
         elif (
             cls_result := self._py_class_suite_import(
-                parsed.body, module_qn, call_name, call_line
+                parsed.body, module_qn, call_name, call_pos
             )
         ) is not None:
             return cls_result
@@ -6095,17 +6119,21 @@ class CallResolver:
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
         module_qn: str,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[list[str], bool] | None:
         state, _, _ = _python_body_binding(fn.body, call_name)
         has_param = _py_func_has_param(fn, call_name)
         if state == "none" and not has_param:
             return None
-        targets, non_import, overwritten = self._py_reaching_body_bindings(
-            fn.body, module_qn, call_name, call_line
-        )
-        entries = list(targets)
-        unresolved = non_import or (has_param and not overwritten)
+        if call_pos is None:
+            entries = self._py_body_import_targets(fn.body, module_qn, call_name)
+            unresolved = has_param or state not in ("none", "import")
+        else:
+            targets, non_import, overwritten = self._py_reaching_body_bindings(
+                fn.body, module_qn, call_name, call_pos
+            )
+            entries = list(targets)
+            unresolved = non_import or (has_param and not overwritten)
         for writer in _py_nested_nonlocal_writer_fns(fn, call_name):
             step_entries, step_unres, _ = self._py_scope_write_entries(
                 writer, module_qn, call_name
@@ -6131,15 +6159,15 @@ class CallResolver:
         body: list[ast.stmt],
         module_qn: str,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[list[str], bool, bool]:
-        if call_line is None:
+        if call_pos is None:
             return [], False, False
-        class_body = _py_enclosing_class_body(body, call_line)
+        class_body = _py_enclosing_class_body(body, call_pos)
         if class_body is None:
             return [], False, False
         return self._py_reaching_body_bindings(
-            class_body, module_qn, call_name, call_line
+            class_body, module_qn, call_name, call_pos
         )
 
     def _py_finalize_global_entries(
@@ -6165,7 +6193,7 @@ class CallResolver:
         enclosing: list[ast.FunctionDef | ast.AsyncFunctionDef],
         module_qn: str,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[list[str], bool, bool]:
         entries: list[str] = []
         unresolved = False
@@ -6173,7 +6201,7 @@ class CallResolver:
             outer = _py_func_declares_outer(fn, call_name)
             if outer is None:
                 owner = self._py_outer_owner_entries(
-                    fn, module_qn, call_name, call_line if idx == 0 else None
+                    fn, module_qn, call_name, call_pos if idx == 0 else None
                 )
                 if owner is not None:
                     return [*entries, *owner[0]], (unresolved or owner[1]), True
@@ -6196,19 +6224,24 @@ class CallResolver:
         module_qn: str,
         caller_qn: str,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[list[str], bool]:
-        located, enclosing = _py_enclosing_defs_located(parsed, module_qn, caller_qn)
+        located, enclosing, base_body, in_lambda = _py_enclosing_with_closures(
+            parsed, module_qn, caller_qn, call_pos
+        )
         if not located:
             return [], False
-        base_body = enclosing[-1].body if enclosing else parsed.body
         cls_entries, cls_unres, cls_overwritten = self._py_class_suite_entries(
-            base_body, module_qn, call_name, call_line
+            base_body, module_qn, call_name, call_pos
         )
         if cls_overwritten:
             return cls_entries, cls_unres
         fn_entries, fn_unres, stopped = self._py_walk_enclosing_entries(
-            parsed, enclosing, module_qn, call_name, call_line
+            parsed,
+            enclosing,
+            module_qn,
+            call_name,
+            None if in_lambda else call_pos,
         )
         entries = [*cls_entries, *fn_entries]
         unresolved = cls_unres or fn_unres
@@ -6254,17 +6287,17 @@ class CallResolver:
         module_qn: str,
         caller_qn: str | None,
         call_name: str,
-        call_line: int | None,
+        call_pos: tuple[int, int] | None,
     ) -> tuple[list[str], bool]:
         if caller_qn:
             scoped_entries, scoped_unres = self._py_global_nonlocal_entries(
-                parsed, module_qn, caller_qn, call_name, call_line
+                parsed, module_qn, caller_qn, call_name, call_pos
             )
             if scoped_entries or scoped_unres:
                 return scoped_entries, scoped_unres
         else:
             cls_entries, cls_unres, cls_overwritten = self._py_class_suite_entries(
-                parsed.body, module_qn, call_name, call_line
+                parsed.body, module_qn, call_name, call_pos
             )
             if cls_overwritten:
                 return cls_entries, cls_unres
@@ -6305,9 +6338,9 @@ class CallResolver:
         if scope_kind == "wildcard":
             return self._py_visible_wildcard_entries(parsed, module_qn, call_name)
         if scope_kind == "none":
-            call_line = self._py_call_line(module_qn, call_point)
+            call_pos = self._py_call_pos(module_qn, call_point)
             return self._py_unmapped_scope_entries(
-                parsed, module_qn, caller_qn, call_name, call_line
+                parsed, module_qn, caller_qn, call_name, call_pos
             )
         return [], False
 
@@ -7047,6 +7080,25 @@ class CallResolver:
             return cs.CHAR_COLON
         return cs.SEPARATOR_DOT
 
+    def _try_python_wildcard_import(
+        self,
+        call_name: str,
+        module_qn: str,
+        caller_qn: str | None,
+        call_point: int | None,
+    ) -> tuple[bool, tuple[str, str] | None]:
+        if self._python_module_def_shadows_wildcard(module_qn, call_name):
+            return True, None
+        scope_kind, scoped_target = self._py_scope_visible_import(
+            module_qn, call_name, caller_qn, call_point
+        )
+        if scope_kind == "wildcard":
+            if scoped_target is not None and scoped_target in self.function_registry:
+                self.last_resolution = cs.EdgeResolution.HEURISTIC
+                return True, (self.function_registry[scoped_target], scoped_target)
+            return True, None
+        return scope_kind != "fallback", None
+
     def _try_resolve_wildcard_imports(
         self,
         call_name: str,
@@ -7072,28 +7124,16 @@ class CallResolver:
             language == cs.SupportedLanguage.PYTHON
             and module_qn
             and cs.SEPARATOR_DOT not in call_name
-            and self._python_module_def_shadows_wildcard(module_qn, call_name)
         ):
-            return None
+            handled, py_result = self._try_python_wildcard_import(
+                call_name, module_qn, caller_qn, call_point
+            )
+            if handled:
+                return py_result
         for _, imported_qn in wildcards:
             if result := self._try_wildcard_qns(call_name, imported_qn):
                 self.last_resolution = cs.EdgeResolution.HEURISTIC
                 return result
-        if (
-            language == cs.SupportedLanguage.PYTHON
-            and module_qn
-            and cs.SEPARATOR_DOT not in call_name
-        ):
-            scope_kind, scoped_target = self._py_scope_visible_import(
-                module_qn, call_name, caller_qn, call_point
-            )
-            if (
-                scope_kind == "wildcard"
-                and scoped_target is not None
-                and scoped_target in self.function_registry
-            ):
-                self.last_resolution = cs.EdgeResolution.HEURISTIC
-                return self.function_registry[scoped_target], scoped_target
         return None
 
     def _try_rust_globs(
@@ -11475,20 +11515,42 @@ _PY_COMPOUND_STMTS = (
 )
 
 
-def _py_stmt_contains_line(node: ast.AST, call_line: int) -> bool:
+def _py_line_starts(raw: bytes) -> tuple[int, ...]:
+    starts = [0]
+    idx = raw.find(b"\n")
+    while idx != -1:
+        starts.append(idx + 1)
+        idx = raw.find(b"\n", idx + 1)
+    return tuple(starts)
+
+
+def _py_node_start(node: ast.AST) -> tuple[int, int] | None:
     lineno = getattr(node, "lineno", None)
     if not isinstance(lineno, int):
-        return False
-    end_lineno = getattr(node, "end_lineno", None)
-    return (
-        lineno <= call_line <= (end_lineno if isinstance(end_lineno, int) else lineno)
-    )
+        return None
+    col = getattr(node, "col_offset", 0)
+    return lineno, col if isinstance(col, int) else 0
 
 
-def _py_stmts_contain_line(stmts: list[ast.stmt], call_line: int) -> bool:
-    return bool(stmts) and any(
-        _py_stmt_contains_line(stmt, call_line) for stmt in stmts
-    )
+def _py_node_end(node: ast.AST) -> tuple[int, int] | None:
+    start = _py_node_start(node)
+    if start is None:
+        return None
+    end_line = getattr(node, "end_lineno", None)
+    end_col = getattr(node, "end_col_offset", None)
+    if isinstance(end_line, int) and isinstance(end_col, int):
+        return end_line, end_col
+    return (end_line if isinstance(end_line, int) else start[0]), sys.maxsize
+
+
+def _py_stmt_contains_pos(node: ast.AST, call_pos: tuple[int, int]) -> bool:
+    start = _py_node_start(node)
+    end = _py_node_end(node)
+    return start is not None and end is not None and start <= call_pos <= end
+
+
+def _py_stmts_contain_pos(stmts: list[ast.stmt], call_pos: tuple[int, int]) -> bool:
+    return bool(stmts) and any(_py_stmt_contains_pos(stmt, call_pos) for stmt in stmts)
 
 
 def _py_with_binds_name(stmt: ast.With | ast.AsyncWith, name: str) -> bool:
@@ -11499,17 +11561,26 @@ def _py_with_binds_name(stmt: ast.With | ast.AsyncWith, name: str) -> bool:
     )
 
 
-def _py_try_branch_for_line(
-    stmt: ast.Try | ast.TryStar, call_line: int, name: str
+def _py_pattern_binds_name(pattern: ast.pattern, name: str) -> bool:
+    for node in ast.walk(pattern):
+        if isinstance(node, ast.MatchAs | ast.MatchStar) and node.name == name:
+            return True
+        if isinstance(node, ast.MatchMapping) and node.rest == name:
+            return True
+    return False
+
+
+def _py_try_branch_for_pos(
+    stmt: ast.Try | ast.TryStar, call_pos: tuple[int, int], name: str
 ) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], bool]:
-    if _py_stmts_contain_line(stmt.body, call_line):
+    if _py_stmts_contain_pos(stmt.body, call_pos):
         return [], [], stmt.body, False
     for handler in stmt.handlers:
-        if _py_stmts_contain_line(handler.body, call_line):
+        if _py_stmts_contain_pos(handler.body, call_pos):
             return [], stmt.body, handler.body, handler.name == name
-    if _py_stmts_contain_line(stmt.orelse, call_line):
+    if _py_stmts_contain_pos(stmt.orelse, call_pos):
         return stmt.body, [], stmt.orelse, False
-    if _py_stmts_contain_line(stmt.finalbody, call_line):
+    if _py_stmts_contain_pos(stmt.finalbody, call_pos):
         prefix = [
             *stmt.body,
             *(s for h in stmt.handlers for s in h.body),
@@ -11519,77 +11590,148 @@ def _py_try_branch_for_line(
     return [], [stmt], [], False
 
 
-def _py_match_branch_for_line(stmt: ast.Match, call_line: int) -> list[ast.stmt]:
+def _py_match_branch_for_pos(
+    stmt: ast.Match, call_pos: tuple[int, int], name: str
+) -> tuple[list[ast.stmt], bool]:
     for case in stmt.cases:
-        if _py_stmts_contain_line(case.body, call_line):
-            return case.body
-    return []
+        if _py_stmts_contain_pos(case.body, call_pos):
+            return case.body, _py_pattern_binds_name(case.pattern, name)
+        if case.guard is not None and _py_stmt_contains_pos(case.guard, call_pos):
+            return [], _py_pattern_binds_name(case.pattern, name)
+    return [], False
 
 
-def _py_compound_branch_for_line(
-    stmt: ast.stmt, call_line: int, name: str
+def _py_compound_branch_for_pos(
+    stmt: ast.stmt, call_pos: tuple[int, int], name: str
 ) -> tuple[list[ast.stmt], list[ast.stmt], list[ast.stmt], bool]:
     """Return `(eager_prefix, conservative_prefix, branch_body, binds_name)` for
-    a compound statement containing `call_line`."""
+    a compound statement containing `call_pos`."""
     if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
         return [], [stmt], [], False
     if isinstance(stmt, ast.If):
-        if _py_stmts_contain_line(stmt.body, call_line):
+        if _py_stmts_contain_pos(stmt.body, call_pos):
             return [], [], stmt.body, False
-        branch = stmt.orelse if _py_stmts_contain_line(stmt.orelse, call_line) else []
+        branch = stmt.orelse if _py_stmts_contain_pos(stmt.orelse, call_pos) else []
         return [], [], branch, False
     if isinstance(stmt, ast.With | ast.AsyncWith):
-        if _py_stmts_contain_line(stmt.body, call_line):
+        if _py_stmts_contain_pos(stmt.body, call_pos):
             return [], [], stmt.body, _py_with_binds_name(stmt, name)
         return [], [], [], False
     if isinstance(stmt, ast.Try | ast.TryStar):
-        return _py_try_branch_for_line(stmt, call_line, name)
+        return _py_try_branch_for_pos(stmt, call_pos, name)
     if isinstance(stmt, ast.Match):
-        return [], [], _py_match_branch_for_line(stmt, call_line), False
+        branch, binds = _py_match_branch_for_pos(stmt, call_pos, name)
+        return [], [], branch, binds
     return [], [], [], False
 
 
-def _py_class_body_contains_line(cls: ast.ClassDef, call_line: int) -> bool:
+def _py_class_body_contains_pos(cls: ast.ClassDef, call_pos: tuple[int, int]) -> bool:
     if not cls.body:
         return False
-    end_lineno = cls.end_lineno or cls.body[-1].end_lineno or cls.body[-1].lineno
-    return cls.body[0].lineno <= call_line <= end_lineno
+    body_start = _py_node_start(cls.body[0])
+    body_end = _py_node_end(cls) or _py_node_end(cls.body[-1])
+    return (
+        body_start is not None
+        and body_end is not None
+        and body_start <= call_pos <= body_end
+    )
 
 
-def _py_find_child_class_for_line(
-    stmts: list[ast.stmt], call_line: int
+def _py_find_child_class_for_pos(
+    stmts: list[ast.stmt], call_pos: tuple[int, int]
 ) -> tuple[ast.ClassDef | None, bool]:
-    """Return `(child_class, entered_func)` for `call_line` inside `stmts`."""
+    """Return `(child_class, entered_func)` for `call_pos` inside `stmts`."""
     stack: list[ast.AST] = list(stmts)
     while stack:
         node = stack.pop()
-        if not _py_stmt_contains_line(node, call_line):
+        if not _py_stmt_contains_pos(node, call_pos):
             continue
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
             return None, True
         if isinstance(node, ast.ClassDef):
             return (
-                node if _py_class_body_contains_line(node, call_line) else None
+                node if _py_class_body_contains_pos(node, call_pos) else None
             ), False
         stack.extend(ast.iter_child_nodes(node))
     return None, False
 
 
 def _py_enclosing_class_body(
-    body: list[ast.stmt], call_line: int
+    body: list[ast.stmt], call_pos: tuple[int, int]
 ) -> list[ast.stmt] | None:
-    """If `call_line` lies directly inside a class suite within `body` (without
+    """If `call_pos` lies directly inside a class suite within `body` (without
     entering a function or lambda), return that innermost class's body."""
     class_body: list[ast.stmt] | None = None
     stmts = body
     while True:
-        found_cls, entered_func = _py_find_child_class_for_line(stmts, call_line)
+        found_cls, entered_func = _py_find_child_class_for_pos(stmts, call_pos)
         if entered_func:
             return None
         if found_cls is None:
             return class_body
         class_body = found_cls.body
         stmts = found_cls.body
+
+
+def _py_find_child_fn_or_lambda(
+    stmts: list[ast.stmt], call_pos: tuple[int, int]
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef | None, bool]:
+    """Return `(child_fn, in_lambda)` when `call_pos` lies inside a nested
+    function body or lambda within `stmts`."""
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if not _py_stmt_contains_pos(node, call_pos):
+            continue
+        if isinstance(node, ast.Lambda):
+            return None, True
+        if isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef
+        ) and _py_stmts_contain_pos(node.body, call_pos):
+            return node, False
+        stack.extend(ast.iter_child_nodes(node))
+    return None, False
+
+
+def _py_nested_closures_at_pos(
+    body: list[ast.stmt], call_pos: tuple[int, int] | None
+) -> tuple[list[ast.FunctionDef | ast.AsyncFunctionDef], bool]:
+    """Any nested `def`/`async def` inside `body` enclosing `call_pos`, and
+    whether `call_pos` sits inside a `lambda`."""
+    if call_pos is None:
+        return [], False
+    nested: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    stmts = body
+    while True:
+        child_fn, in_lambda = _py_find_child_fn_or_lambda(stmts, call_pos)
+        if in_lambda:
+            return nested, True
+        if child_fn is None:
+            return nested, False
+        nested.append(child_fn)
+        stmts = child_fn.body
+
+
+def _py_enclosing_with_closures(
+    parsed: ast.Module,
+    module_qn: str,
+    caller_qn: str,
+    call_pos: tuple[int, int] | None,
+) -> tuple[
+    bool,
+    list[ast.FunctionDef | ast.AsyncFunctionDef],
+    list[ast.stmt],
+    bool,
+]:
+    located, enclosing = _py_enclosing_defs_located(parsed, module_qn, caller_qn)
+    if not located:
+        return False, [], parsed.body, False
+    base_body = enclosing[-1].body if enclosing else parsed.body
+    extra_fns, in_lambda = _py_nested_closures_at_pos(base_body, call_pos)
+    if extra_fns:
+        enclosing = [*enclosing, *extra_fns]
+        base_body = enclosing[-1].body
+    return True, enclosing, base_body, in_lambda
 
 
 def _py_scope_defs(

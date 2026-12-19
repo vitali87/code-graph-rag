@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner, Result
 
+from codebase_rag import config as cgr_config
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag.cli import app
@@ -379,3 +380,43 @@ async def test_mcp_short_name_and_compact_body_transaction(repo: Indexed) -> Non
     assert payload["unmapped_count"] == 0
     assert "diff" not in payload
     assert "return b * a + pad" in _read(root, UTIL)
+
+
+@pytest.mark.asyncio
+async def test_mcp_change_signature_honors_allow_sensitive_writes(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_repo / PROJECT
+    src = "def secret_helper(a: int) -> int:\n    return a\n"
+    for rel, text in {"pkg/__init__.py": "", "pkg/app.tfstate.py": src}.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(store, root, parsers, queries, project_name=PROJECT)
+    updater.run(force=True)
+    registry = _registry((root, store, updater))
+    target = f"{PROJECT}.pkg.app.tfstate.secret_helper"
+
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", False)
+    refused = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"return a": "return a + 1"},
+        project=PROJECT,
+    )
+    assert isinstance(refused, dict), refused
+    assert "CGR_ALLOW_SENSITIVE_WRITES" in refused.get(cs.DICT_KEY_ERROR, ""), refused
+    assert _read(root, "pkg/app.tfstate.py") == src
+
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
+    allowed = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"return a": "return a + 1"},
+        project=PROJECT,
+    )
+    assert isinstance(allowed, dict), allowed
+    assert allowed["applied"], allowed
+    assert "return a + 1" in _read(root, "pkg/app.tfstate.py")

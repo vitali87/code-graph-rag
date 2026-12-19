@@ -6095,6 +6095,7 @@ class MCPToolsRegistry:
                 allow_heuristic=allow_heuristic,
                 dry_run=dry_run,
                 reingest=reingest,
+                allow_sensitive=settings.ALLOW_SENSITIVE_WRITES,
                 **(
                     {"body_replacements": body_replacements}
                     if body_replacements

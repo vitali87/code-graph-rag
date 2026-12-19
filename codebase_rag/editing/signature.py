@@ -40,6 +40,7 @@ from .. import graph_query
 from ..graph_query import QueryFn
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
+from ..sensitive_paths import is_sensitive_path
 from .contract import Reingest
 from .patcher import Patcher, PatcherError
 from .signature_bind import (
@@ -138,6 +139,8 @@ class SignatureChanger:
         fetch_all: QueryFn,
         project_name: str,
         reingest: Reingest | None = None,
+        *,
+        allow_sensitive: bool = True,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.fetch_all = fetch_all
@@ -146,6 +149,7 @@ class SignatureChanger:
         # (issue #1531): the delta of what it wrote is measured and the
         # transaction undone when the contract fails.
         self.reingest = reingest
+        self.allow_sensitive = allow_sensitive
         parsers, _queries = load_parsers()
         self._parsers: dict[cs.SupportedLanguage, Parser] = dict(parsers)
 
@@ -542,9 +546,16 @@ class SignatureChanger:
         A file that changed on disk since is refused, since the transaction
         would otherwise record the new bytes as the baseline it overwrites.
         """
+        edit_list = list(edits)
+        if not self.allow_sensitive:
+            for edit in edit_list:
+                if is_sensitive_path(self.repo_root / edit.path):
+                    raise SignatureRefused(
+                        cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=edit.path)
+                    )
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
-            for edit in edits:
+            for edit in edit_list:
                 planned.replace_span(edit.path, edit.span, edit.text)
             results = planned.stage_into(tx)
         except PatcherError as error:
@@ -878,13 +889,20 @@ def change_signature(
     reingest: Reingest | None = None,
     *,
     body_replacements: Mapping[str, str] | None = None,
+    allow_sensitive: bool = True,
 ) -> SignatureReport:
     """The op: plan (and refuse what cannot be stated) or plan and apply.
 
     With `reingest` the applied change is measured through the structural
     delta and undone when its postcondition contract fails (issue #1531).
     """
-    changer = SignatureChanger(repo_root, fetch_all, project_name, reingest=reingest)
+    changer = SignatureChanger(
+        repo_root,
+        fetch_all,
+        project_name,
+        reingest=reingest,
+        allow_sensitive=allow_sensitive,
+    )
     if dry_run:
         return changer.preview(
             qualified_name, new_params, mapping, allow_heuristic, body_replacements

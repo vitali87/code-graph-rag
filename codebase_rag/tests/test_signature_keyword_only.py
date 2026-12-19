@@ -2227,3 +2227,189 @@ def test_python_overwritten_local_import_excludes_earlier_binding(
     )
     assert not cond_right.applied, cond_right
     assert cond_right.unmapped, cond_right
+
+
+def test_python_same_line_semicolon_import_precedes_call(temp_repo: Path) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+            "pkg/app.py": (
+                "def run() -> int:\n"
+                "    from pkg.impl import execute as run_job; return run_job(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "return run_job(1, pad=0)" in _read(root, "pkg/app.py")
+    _smoke(root, "from pkg.app import run\nassert run() == 1\n")
+
+
+def test_python_closure_read_in_multi_binding_enclosing_function_stays_ambiguous(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(x: int) -> int:\n    return x + 10\n",
+            "pkg/app.py": (
+                "def outer() -> int:\n"
+                "    from pkg.left import first as run_job\n"
+                "    def inner() -> int:\n"
+                "        return run_job(1)\n"
+                "    res = inner()\n"
+                "    from pkg.right import second as run_job\n"
+                "    return res\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    left_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not left_report.applied, left_report
+    assert left_report.unmapped, left_report
+    assert "return run_job(1)" in _read(root, "pkg/app.py")
+
+    right_report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.right.second",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not right_report.applied, right_report
+    assert right_report.unmapped, right_report
+
+
+def test_python_later_aliased_star_import_precedes_earlier_wildcard_def(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/old.py": "def run_job(x: int) -> int:\n    return x + 100\n",
+            "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+            "pkg/api.py": "from .impl import execute as run_job\n",
+            "pkg/app.py": (
+                "from pkg.old import *\n"
+                "from pkg.api import *\n\n"
+                "def run() -> int:\n"
+                "    return run_job(1)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["x", "*", "pad: int"],
+        {"pad": "=0"},
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert report.unmapped, report
+    assert "return run_job(1)" in _read(root, "pkg/app.py")
+
+
+def test_python_match_case_capture_invalidates_prior_import(temp_repo: Path) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": (
+                "def run(data: dict[str, object]) -> int:\n"
+                "    from pkg.left import first as run_job\n"
+                "    match data:\n"
+                '        case {"job": run_job}:\n'
+                "            return run_job(1)\n"
+                '        case {"other": _}:\n'
+                "            return run_job(2)\n"
+                "    return 0\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "return run_job(1)" in app_src
+    assert "return run_job(x=2)" in app_src
+    _smoke(
+        root,
+        "from pkg.app import run\n"
+        "from pkg.right import second\n"
+        'assert run({"job": second}) == 11\n'
+        'assert run({"other": 0}) == 2\n',
+    )
+
+
+def test_change_signature_refuses_sensitive_file_when_disallowed(
+    temp_repo: Path,
+) -> None:
+    src = "def helper(a: int) -> int:\n    return a\n"
+    root = _project(temp_repo, {"pkg/__init__.py": "", "pkg/app.tfstate.py": src})
+    store, updater = _index(root)
+    query = _query(store)
+    target = f"{PROJECT}.pkg.app.tfstate.helper"
+    with pytest.raises(SignatureRefused, match="CGR_ALLOW_SENSITIVE_WRITES"):
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            target,
+            ["*", "a"],
+            body_replacements={"return a": "return a + 1"},
+            allow_sensitive=False,
+        )
+    assert _read(root, "pkg/app.tfstate.py") == src
+
+    report = change_signature(
+        root,
+        query,
+        PROJECT,
+        target,
+        ["*", "a"],
+        body_replacements={"return a": "return a + 1"},
+        reingest=updater.reingest,
+        allow_sensitive=True,
+    )
+    assert report.applied, report
+    assert "return a + 1" in _read(root, "pkg/app.tfstate.py")
