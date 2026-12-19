@@ -361,8 +361,10 @@ def test_scoped_use_reaches_an_impl_block_in_another_module(
     caller = "rs_use_impl_away.src.lib.tests.t"
     impl = "rs_use_impl_away.src.builder_impl.Builder"
     assert edges.get((caller, f"{impl}.new")) == {"exact"}, edges
-    assert edges.get((caller, f"{impl}.reset")) == {"exact"}, edges
-    assert _callees(edges, caller) == {f"{impl}.new", f"{impl}.reset"}, edges
+    # The explicit impl path names the model's type directly (#3170).
+    reset = "rs_use_impl_away.src.model.Builder.reset"
+    assert edges.get((caller, reset)) == {"exact"}, edges
+    assert _callees(edges, caller) == {f"{impl}.new", reset}, edges
 
 
 def test_block_scoped_use_reaches_only_its_type_impl_away(
