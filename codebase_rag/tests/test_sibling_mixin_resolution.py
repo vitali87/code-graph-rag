@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 from codebase_rag import constants as cs
+from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.types_defs import PropertyDict, PropertyValue, ResultRow
+from codebase_rag.parsers.call_resolver import CallResolver
+from codebase_rag.types_defs import NodeType, PropertyDict, PropertyValue, ResultRow
 
 PROJECT = "proj"
 
@@ -62,8 +65,10 @@ class _Capture:
         return None
 
 
-def _calls(tmp_path: Path) -> set[tuple[PropertyValue, PropertyValue]]:
-    for rel, content in FILES.items():
+def _calls(
+    tmp_path: Path, files: dict[str, str] = FILES
+) -> set[tuple[PropertyValue, PropertyValue]]:
+    for rel, content in files.items():
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content)
@@ -95,3 +100,126 @@ class TestSiblingMixinResolution:
             "proj.pkg.mixin_a.AMixin.traverse",
             "proj.pkg.decoy.Deps.infer_vars",
         ) not in calls, calls
+
+
+_SUPER_FILES = {
+    "shapes.py": """class Shape:
+    def __init__(self): pass
+    def area(self): return 1
+
+class Square(Shape):
+    def __init__(self): super(Square, self).__init__()
+    def area(self): return super(Square, self).area() + 10
+
+class Tile(Square):
+    def area(self): return super(Square, self).area() + 100
+    def other(self, clone): return super(Square, clone).area()
+
+class Saver:
+    def save(self): return "Saver.save"
+
+class Model(Saver): pass
+
+class AuditMixin:
+    def save(self): return "AuditMixin.save"
+
+class Invoice(Model, AuditMixin): pass
+
+class LogMixin:
+    def save(self): return "log+" + super().save()
+
+class Order(LogMixin, Model): pass
+
+def submit():
+    inv = Invoice()
+    return inv.save()
+""",
+    "other.py": """import shapes
+from shapes import Square as Alias
+
+class Unrelated:
+    def area(self): return -1
+
+class Wide(shapes.Square):
+    def area(self): return super(shapes.Square, self).area() + 1000
+    def aliased(self): return super(Alias, self).area()
+
+def from_outside(obj):
+    return super(Alias, obj).area()
+""",
+}
+
+
+def test_explicit_super_starts_after_the_named_class(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _SUPER_FILES)
+    for caller in (
+        "shapes.Square.area",
+        "shapes.Tile.area",
+        "shapes.Tile.other",
+        "other.Wide.area",
+        "other.Wide.aliased",
+        "other.from_outside",
+    ):
+        assert {to for frm, to in calls if frm == f"proj.{caller}"} == {
+            "proj.shapes.Shape.area"
+        }, caller
+    assert {to for frm, to in calls if frm == "proj.shapes.Square.__init__"} == {
+        "proj.shapes.Shape.__init__"
+    }
+
+
+def test_inherited_and_mixin_lookups_use_python_order(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _SUPER_FILES)
+    for caller in ("submit", "LogMixin.save"):
+        assert {to for frm, to in calls if frm == f"proj.shapes.{caller}"} == {
+            "proj.shapes.Saver.save"
+        }
+
+
+def test_super_rejects_conflicting_mixin_targets(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "m.py": """class M:
+    def run(self): return super().act()
+class A:
+    def act(self): pass
+class B:
+    def act(self): pass
+class X(M, A): pass
+class Y(M, B): pass
+"""
+        },
+    )
+    assert not any(frm == "proj.m.M.run" for frm, _ in calls)
+
+
+def test_inconsistent_bases_keep_the_breadth_first_fallback(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "m.py": """class A:
+    def act(self): pass
+class B(A): pass
+class Invalid(A, B):
+    def run(self): return super().act()
+"""
+        },
+    )
+    assert ("proj.m.Invalid.run", "proj.m.A.act") in calls
+
+
+def test_python_mro_handles_a_deep_base_chain() -> None:
+    registry = FunctionRegistryTrie()
+    classes = [f"proj.m.C{i}" for i in range(1200)]
+    for name in classes:
+        registry[name] = NodeType.CLASS
+    resolver = CallResolver(
+        function_registry=registry,
+        import_processor=MagicMock(import_mapping={}),
+        type_inference=MagicMock(),
+        class_inheritance={
+            cls: [base] for cls, base in zip(classes[:-1], classes[1:], strict=True)
+        },
+    )
+    assert resolver.python_class_mro(classes[0]) == classes
