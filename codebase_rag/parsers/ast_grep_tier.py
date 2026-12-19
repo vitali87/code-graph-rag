@@ -80,6 +80,8 @@ class _Rule:
     has_child: str | None = None
     # Parent bindings can supply a namespace without defining a symbol.
     binding_scopes: bool = False
+    # Multiple equations directly inside the same binding group form one span.
+    group_clauses: bool = False
     # pattern rules only: keep just the leading identifier of the capture.
     # Elixir defs are macro calls, so the only pattern that matches a
     # zero-arg or guarded `def` captures the whole signature
@@ -153,6 +155,7 @@ def _parse_rule(raw: object, path_name: str, section: str) -> _Rule:
         name_paths=tuple(cast("list[str]", name_paths or [])),
         has_child=str(has_child) if has_child else None,
         binding_scopes=bool(fields.get("binding_scopes")),
+        group_clauses=bool(fields.get("group_clauses")),
         name_head=bool(fields.get("name_head")),
         receiver_child=str(receiver_child) if receiver_child else None,
     )
@@ -177,9 +180,7 @@ class _LangConfig:
     # Declarations that add members to a type named elsewhere (swift
     # `extension T`) rather than declaring one.
     type_extensions: tuple[_Rule, ...] = ()
-    # Opt-in, per language: an Elixir multi-clause def or a Haskell
-    # multi-equation function is ONE function matched several times, which
-    # the scoped naming would split into `@line` variants.
+    # Multiple clauses must be grouped before assigning unique scoped names.
     scoped_names: bool = False
 
 
@@ -356,6 +357,15 @@ def _declaration(
     )
 
 
+def _cover(first: Declaration, other: Declaration) -> Declaration:
+    # Rules can visit equations out of source order.
+    if first.start > other.start:
+        first, other = other, first
+    return first._replace(
+        end=max(first.end, other.end), end_line=max(first.end_line, other.end_line)
+    )
+
+
 def _strip_quotes(text: str) -> str:
     if len(text) >= 2 and text[0] in "\"'" and text[-1] == text[0]:
         return text[1:-1]
@@ -498,12 +508,28 @@ class AstGrepTier:
         file_path: Path,
     ) -> list[Declaration]:
         declarations: list[Declaration] = []
+        clauses: dict[tuple[int, int, str], int] = {}
         claimed: set[tuple[int, int]] = set()
         for kind, rules in group:
             for rule in rules:
                 for node in self._find_all(root, rule, file_path):
-                    if declaration := self._claim(kind, rule, node, claimed):
-                        declarations.append(declaration)
+                    declaration = self._claim(kind, rule, node, claimed)
+                    if declaration is None:
+                        continue
+                    if rule.group_clauses and (parent := node.parent()) is not None:
+                        # A where/let has its own group even inside a single
+                        # equation. Using only the function name would join
+                        # the two workers of two sibling lets.
+                        span = parent.range()
+                        key = (span.start.index, span.end.index, declaration.name)
+                        if key in clauses:
+                            index = clauses[key]
+                            declarations[index] = _cover(
+                                declarations[index], declaration
+                            )
+                            continue
+                        clauses[key] = len(declarations)
+                    declarations.append(declaration)
         return declarations
 
     def _claim(
