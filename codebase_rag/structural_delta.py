@@ -4163,6 +4163,31 @@ class _SourceTrees:
         self._repo_root = repo_root
         self._parsers: Mapping[cs.SupportedLanguage, Parser] | None = None
         self._roots: dict[str, Node | None] = {}
+        self._sources: dict[str, bytes | None] = {}
+        self._py_asts: dict[str, ast.Module | None] = {}
+
+    def source(self, path: str) -> bytes | None:
+        if path not in self._sources:
+            if self._repo_root is None:
+                self._sources[path] = None
+            else:
+                try:
+                    self._sources[path] = (self._repo_root / path).read_bytes()
+                except OSError:
+                    self._sources[path] = None
+        return self._sources[path]
+
+    def python_ast(self, path: str) -> ast.Module | None:
+        if path not in self._py_asts:
+            raw = self.source(path)
+            if raw is None:
+                self._py_asts[path] = None
+            else:
+                try:
+                    self._py_asts[path] = ast.parse(raw)
+                except (SyntaxError, ValueError):
+                    self._py_asts[path] = None
+        return self._py_asts[path]
 
     def root(self, path: str) -> Node | None:
         if path not in self._roots:
@@ -4180,9 +4205,8 @@ class _SourceTrees:
         parser = parsers.get(language)
         if parser is None:
             return None
-        try:
-            source = (self._repo_root / path).read_bytes()
-        except OSError:
+        source = self.source(path)
+        if source is None:
             return None
         return parser.parse(
             grammar_bytes(source, language, self._repo_root / path)
@@ -4567,6 +4591,330 @@ def _reaches(site: CallSite, qn: str, accessor: bool) -> bool:
     )
 
 
+def _py_binds_other_than(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
+    if isinstance(node, ast.arg):
+        return node.arg == name
+    if isinstance(
+        node,
+        ast.FunctionDef
+        | ast.AsyncFunctionDef
+        | ast.ExceptHandler
+        | ast.MatchAs
+        | ast.MatchStar,
+    ):
+        return node.name == name
+    return isinstance(node, ast.MatchMapping) and node.rest == name
+
+
+def _py_top_level_import_matches(parsed: ast.Module, name: str, line: int) -> bool:
+    matched = [
+        stmt
+        for stmt in parsed.body
+        if isinstance(stmt, ast.Import | ast.ImportFrom)
+        and stmt.lineno <= line <= (stmt.end_lineno or stmt.lineno)
+        and any(
+            (alias.asname or alias.name.split(cs.SEPARATOR_DOT)[0]) == name
+            for alias in stmt.names
+        )
+    ]
+    return len(matched) == 1
+
+
+def _py_top_level_class_matches(parsed: ast.Module, name: str, line: int) -> bool:
+    matched = [
+        stmt
+        for stmt in parsed.body
+        if isinstance(stmt, ast.ClassDef) and stmt.name == name and stmt.lineno == line
+    ]
+    return len(matched) == 1
+
+
+_PY_COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _py_spans_line(node: ast.AST, site_line: int) -> bool:
+    start = getattr(node, "lineno", None)
+    end = getattr(node, "end_lineno", None)
+    return isinstance(start, int) and isinstance(end, int) and start <= site_line <= end
+
+
+def _py_walrus_targets(node: ast.AST) -> Iterator[ast.AST]:
+    for child in ast.walk(node):
+        if isinstance(child, ast.NamedExpr):
+            yield child.target
+
+
+def _py_enclosing_child_scope(
+    body: list[ast.stmt], site_line: int
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    for stmt in body:
+        if isinstance(
+            stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+        ) and _py_spans_line(stmt, site_line):
+            return stmt
+    return None
+
+
+def _py_function_header_nodes(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.AST]:
+    return [
+        *node.decorator_list,
+        *node.args.defaults,
+        *(d for d in node.args.kw_defaults if d is not None),
+    ]
+
+
+def _py_scope_children(
+    node: ast.AST, site_line: int
+) -> tuple[bool, list[ast.AST], bool]:
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        children = _py_function_header_nodes(node)
+        if _py_spans_line(node, site_line):
+            children.extend([node.args, *node.body])
+        return True, children, True
+    if isinstance(node, ast.ClassDef):
+        children: list[ast.AST] = [*node.decorator_list, *node.bases, *node.keywords]
+        if _py_spans_line(node, site_line):
+            nested = _py_enclosing_child_scope(node.body, site_line)
+            children.extend([nested] if nested is not None else node.body)
+        return True, children, True
+    if isinstance(node, ast.Lambda):
+        children = [
+            *node.args.defaults,
+            *(d for d in node.args.kw_defaults if d is not None),
+        ]
+        if _py_spans_line(node, site_line):
+            children.extend([node.args, node.body])
+        return True, children, False
+    return False, [], True
+
+
+def _py_affecting_nodes(root: ast.AST, site_line: int) -> Iterator[ast.AST]:
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _PY_COMP_NODES):
+            if _py_spans_line(node, site_line):
+                stack.extend(ast.iter_child_nodes(node))
+            else:
+                yield from _py_walrus_targets(node)
+            continue
+        handled, children, yield_self = _py_scope_children(node, site_line)
+        if handled:
+            if yield_self:
+                yield node
+            stack.extend(children)
+            continue
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _py_has_global_mutation(parsed: ast.Module, name: str) -> bool:
+    return any(
+        isinstance(node, ast.Global) and name in node.names for node in ast.walk(parsed)
+    )
+
+
+def _py_alias_effect(node: ast.alias, name: str) -> str | None:
+    if node.name == "*":
+        return "conflict"
+    if (node.asname or node.name.split(cs.SEPARATOR_DOT)[0]) == name:
+        return "import"
+    return None
+
+
+def _py_count_affecting_bindings(
+    parsed: ast.Module, name: str, site_line: int
+) -> tuple[int, int] | None:
+    imports = 0
+    classes = 0
+    for node in _py_affecting_nodes(parsed, site_line):
+        if isinstance(node, ast.alias):
+            effect = _py_alias_effect(node, name)
+            if effect == "conflict":
+                return None
+            if effect == "import":
+                imports += 1
+        elif isinstance(node, ast.ClassDef) and node.name == name:
+            classes += 1
+        elif _py_binds_other_than(node, name):
+            return None
+    return imports, classes
+
+
+def _py_name_is_uniquely_bound(
+    parsed: ast.Module,
+    name: str,
+    site_line: int,
+    *,
+    class_line: int | None = None,
+    import_line: int | None = None,
+) -> bool:
+    if class_line is not None and not _py_top_level_class_matches(
+        parsed, name, class_line
+    ):
+        return False
+    if import_line is not None and not _py_top_level_import_matches(
+        parsed, name, import_line
+    ):
+        return False
+    if _py_has_global_mutation(parsed, name):
+        return False
+    counts = _py_count_affecting_bindings(parsed, name, site_line)
+    if counts is None:
+        return False
+    imports, classes = counts
+    return imports == int(import_line is not None) and classes == int(
+        class_line is not None
+    )
+
+
+def _py_imported_class_targets(
+    caller_path: str,
+    definition: Definition,
+    class_name: str,
+    site_line: int,
+    before: Snapshot,
+    after: Snapshot,
+    parsed: ast.Module,
+) -> set[str]:
+    targets: set[str] = set()
+    prior_named = {
+        (b.module_path, b.imported_name, b.bound)
+        for b in before.bindings
+        if b.importer_path == caller_path
+    }
+    for b in after.bindings:
+        if (
+            b.importer_path == caller_path
+            and b.module_path == definition.path
+            and b.imported_name == class_name
+            and (b.module_path, b.imported_name, b.bound) in prior_named
+            and b.line is not None
+            and _py_name_is_uniquely_bound(
+                parsed, b.bound, site_line, import_line=b.line
+            )
+        ):
+            targets.add(b.bound)
+    prior_modules = {
+        (b.module_path, b.bound)
+        for b in before.module_bindings
+        if b.importer_path == caller_path and not b.imported_name
+    }
+    for b in after.module_bindings:
+        if (
+            b.importer_path == caller_path
+            and b.module_path == definition.path
+            and not b.imported_name
+            and (b.module_path, b.bound) in prior_modules
+            and b.line is not None
+            and _py_name_is_uniquely_bound(
+                parsed, b.bound, site_line, import_line=b.line
+            )
+        ):
+            targets.add(f"{b.bound}{cs.SEPARATOR_DOT}{class_name}")
+    return targets
+
+
+def _py_proven_class_targets(
+    caller_path: str,
+    definition: Definition,
+    site_line: int,
+    before: Snapshot,
+    after: Snapshot,
+    parsed: ast.Module,
+) -> frozenset[str]:
+    owner_qn = _owner(definition)
+    class_name = _declaring_type(definition)
+    if not class_name or owner_qn not in after.definitions:
+        return frozenset()
+    if caller_path != definition.path:
+        return frozenset(
+            _py_imported_class_targets(
+                caller_path, definition, class_name, site_line, before, after, parsed
+            )
+        )
+    owner_def = after.definitions[owner_qn]
+    if _py_name_is_uniquely_bound(
+        parsed, class_name, site_line, class_line=owner_def.start_line
+    ):
+        return frozenset({class_name})
+    return frozenset()
+
+
+def _reestablished_python_receiver(
+    site: CallSite,
+    definition: Definition,
+    before: Snapshot,
+    after: Snapshot,
+    trees: _SourceTrees,
+) -> bool:
+    """Whether a carried-over Python site in an edited caller file still
+    targets `definition`'s class through a proven class or construction
+    receiver (e.g. `Cart().total`, `c = Cart(); c.total`, `cart.Cart().total`)."""
+    if _language(site.caller_path) != cs.SupportedLanguage.PYTHON or site.line is None:
+        return False
+    fields = _MEMBER_FIELDS.get(cs.SupportedLanguage.PYTHON)
+    root = trees.root(site.caller_path)
+    parsed = trees.python_ast(site.caller_path)
+    if fields is None or root is None or parsed is None:
+        return False
+    access = _member_access(root, site, definition.name, fields)
+    target = access.child_by_field_name(cs.FIELD_OBJECT) if access is not None else None
+    if target is None:
+        return False
+    targets = _py_proven_class_targets(
+        site.caller_path, definition, site.line, before, after, parsed
+    )
+    if not targets:
+        return False
+    if target.type == cs.TS_PY_CALL:
+        return _node_text(target.child_by_field_name(cs.FIELD_FUNCTION)) in targets
+    if target.type == cs.TS_PY_ATTRIBUTE:
+        return _node_text(target) in targets
+    if target.type != cs.TS_IDENTIFIER:
+        return False
+    if _node_text(target) in targets:
+        return True
+    from .parsers.py.ast_analyzer import sole_bound_call
+
+    call = sole_bound_call(target)
+    return (
+        call is not None
+        and _node_text(call.child_by_field_name(cs.FIELD_FUNCTION)) in targets
+    )
+
+
+def _rebind_carried_site(
+    site: CallSite,
+    current: CallSite,
+    qn: str,
+    before: Snapshot,
+    after: Snapshot,
+    trees: _SourceTrees,
+) -> tuple[CallSite, bool]:
+    definition = after.definitions[qn]
+    if _through_own_receiver(current, definition.name, trees):
+        if _chain(site.caller, before.bases) != _chain(current.caller, after.bases):
+            return current._replace(resolution=cs.EdgeResolution.HEURISTIC.value), False
+        return current, site.resolution in _DEFINITE_RESOLUTIONS
+    if site.caller_path not in after.paths:
+        return current, False
+    if site.resolution in _DEFINITE_RESOLUTIONS and _reestablished_python_receiver(
+        current, definition, before, after, trees
+    ):
+        return current, True
+    # A matching fingerprint can hide a receiver rename. An edited
+    # call through an `any` parameter may have no new edge at all,
+    # leaving only this old drawing to judge (#3635).
+    return current._replace(resolution=cs.EdgeResolution.HEURISTIC.value), False
+
+
 def _calls_into(
     qn: str,
     before: Snapshot,
@@ -4595,7 +4943,8 @@ def _calls_into(
     # a guess: the call may now run another class's method. Any other
     # receiver can come to name something else through an edit the graph
     # keeps no trace of, a local renamed or a factory's new return type
-    # (bot reviews on PR #3632).
+    # (bot reviews on PR #3632), unless its receiver still names a proven
+    # class or direct construction in the post-edit tree.
     unchanged: set[CallSite] = set()
     for site in before.sites:
         if not _reaches(site, qn, was_accessor):
@@ -4607,11 +4956,9 @@ def _calls_into(
         )
         if current is None:
             continue
-        if _through_own_receiver(current, name, trees):
-            if _chain(site.caller, before.bases) != _chain(current.caller, after.bases):
-                current = current._replace(resolution=cs.EdgeResolution.HEURISTIC.value)
-            elif site.resolution in _DEFINITE_RESOLUTIONS:
-                unchanged.add(current)
+        current, kept = _rebind_carried_site(site, current, qn, before, after, trees)
+        if kept:
+            unchanged.add(current)
         drawn.append(current)
     # One site per position: a call the edit left alone is drawn before and
     # after it, and a Python property read as a call and a reference both;
