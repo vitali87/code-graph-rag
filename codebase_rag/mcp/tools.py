@@ -34,6 +34,7 @@ from codebase_rag.editing.move import MoveReport
 from codebase_rag.editing.signature_spec import SignatureReport
 from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
+from codebase_rag.mcp.rename_receipt import rename_receipt
 from codebase_rag.models import ToolMetadata
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.secure_files import ProjectFiles
@@ -906,6 +907,9 @@ class MCPToolsRegistry:
                     P.ALLOW_HEURISTIC: _prop(td.MCP_PARAM_ALLOW_HEURISTIC, S.BOOLEAN),
                     P.ALLOW_EXTERNAL_OVERRIDE: _prop(
                         td.MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE, S.BOOLEAN
+                    ),
+                    P.INCLUDE_DETAILS: _prop(
+                        td.MCP_PARAM_RENAME_INCLUDE_DETAILS, S.BOOLEAN
                     ),
                     P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
                 },
@@ -4828,6 +4832,7 @@ class MCPToolsRegistry:
         dry_run: bool = False,
         project: str | None = None,
         allow_external_override: bool = False,
+        include_details: bool | None = None,
     ) -> object:
         # The graph read and the edit share the ingestor lock (taken by
         # `_graph_query`): a rebuild landing between planning and writing
@@ -4835,13 +4840,17 @@ class MCPToolsRegistry:
         return await self._graph_query(
             cs.MCPToolName.RENAME,
             project,
-            lambda name: self._run_rename(
-                name,
-                qualified_name,
-                new_name,
-                allow_heuristic,
-                dry_run,
-                allow_external_override,
+            lambda name: rename_receipt(
+                self._run_rename(
+                    name,
+                    qualified_name,
+                    new_name,
+                    allow_heuristic,
+                    dry_run,
+                    allow_external_override,
+                ),
+                dry_run=dry_run,
+                include_details=include_details,
             ),
         )
 

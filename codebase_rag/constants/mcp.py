@@ -253,6 +253,7 @@ class MCPParamName(StrEnum):
     REWRITE_IMPORTS = "rewrite_imports"
     COUNT = "count"
     INCLUDE_DIFF = "include_diff"
+    INCLUDE_DETAILS = "include_details"
     INCLUDE_TESTS = "include_tests"
     INCLUDE_CLASSES = "include_classes"
     PUBLIC_ROOTS = "public_roots"

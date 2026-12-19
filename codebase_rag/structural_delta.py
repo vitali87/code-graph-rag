@@ -3577,6 +3577,7 @@ _PY_SYNC_VALUE_READERS = frozenset(
         cs.TS_PY_BOOLEAN_OPERATOR,
         cs.TS_PY_NOT_OPERATOR,
         cs.TS_PY_UNARY_OPERATOR,
+        cs.TS_PY_IF_CLAUSE,
     }
 )
 _PY_READ_OBJECT_FIELDS = {
@@ -3584,6 +3585,15 @@ _PY_READ_OBJECT_FIELDS = {
     cs.TS_PY_SUBSCRIPT: cs.FIELD_VALUE,
     cs.TS_PY_FOR_STATEMENT: cs.TS_FIELD_RIGHT,
     cs.TS_PY_FOR_IN_CLAUSE: cs.TS_FIELD_RIGHT,
+    cs.TS_PY_IF_STATEMENT: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_ELIF_CLAUSE: cs.TS_FIELD_CONDITION,
+    cs.TS_PY_WHILE_STATEMENT: cs.TS_FIELD_CONDITION,
+}
+# These tests have no field name. Skip comments when counting expressions
+# so the assert message and the two possible return values stay unjudged.
+_PY_TEST_POSITION = {
+    cs.TS_PY_ASSERT_STATEMENT: 0,
+    cs.TS_PY_CONDITIONAL_EXPRESSION: 1,
 }
 # Members a coroutine or an async generator has: a now-async call read
 # through one (`await stream().__anext__()`) may be a caller migrated with
@@ -3763,14 +3773,17 @@ def _awaits(parent: Node | None) -> bool:
 
 def _read_synchronously(parent: Node | None, child: Node) -> bool:
     """Whether the value is used on the spot: discarded as a statement, an
-    operand, the object of an attribute or subscript read, or the iterable
-    of a `for`. An `async for` takes an async iterable, which an async
-    generator gives, so it is left to the hint, as is a member the new value
-    also has."""
+    operand, a condition, the object of an attribute or subscript read, or
+    the iterable of a `for`. An `async for` takes an async iterable, which
+    an async generator gives, so it is left to the hint, as is a member
+    the new value also has."""
     if parent is None:
         return False
     if parent.type in _PY_SYNC_VALUE_READERS:
         return True
+    if (position := _PY_TEST_POSITION.get(parent.type)) is not None:
+        expressions = [c for c in parent.named_children if not c.is_extra]
+        return position < len(expressions) and expressions[position].id == child.id
     field = _PY_READ_OBJECT_FIELDS.get(parent.type)
     target = parent.child_by_field_name(field) if field else None
     return (

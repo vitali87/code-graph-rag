@@ -28,6 +28,7 @@ rewritten: prose is not a graph edge.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import unicodedata
@@ -83,6 +84,7 @@ from .contract import (
     rewrite_signature_qn_from_params,
     verify,
 )
+from .import_paths import module_key
 from .imports import (
     _JS_DECLARATIONS,
     ANY_MODULE,
@@ -111,6 +113,7 @@ from .sites import AMBIGUOUS, Hierarchy, call_node_at, calls_starting_at, hierar
 from .transaction import (
     EditTransaction,
     StagedTree,
+    TransactionConflict,
     VerificationResult,
     load_history,
     undo_transaction,
@@ -2558,6 +2561,7 @@ class Renamer:
         ]
         self._stub_preserved: set[tuple[str, int, int]] = set()
         self._stub_reexport_all_paths: set[str] = set()
+        self._decorator_proofs: dict[str, bytes] = {}
         sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
@@ -3288,6 +3292,78 @@ class Renamer:
             rel_path, read_package_clause(self.repo_root / rel_path)
         )
 
+    def _python_decorator_reexports(
+        self, imports: list[ImportSite], definition: str, old_name: str
+    ) -> tuple[tuple[tuple[str, bool], ...], dict[str, bytes]]:
+        packages: dict[str, bool] = {}
+        sources: dict[str, bytes] = {}
+        patcher = Patcher(self.repo_root)
+        for site in imports:
+            if Path(site.path).name != cs.PY_PACKAGE_INIT_FILES[
+                0
+            ] or site.alias not in (None, old_name):
+                continue
+            try:
+                parsed = ast.parse(patcher.source(site.path).decode(cs.ENCODING_UTF8))
+            except (SyntaxError, ValueError):
+                packages[site.path] = False
+                sources.pop(site.path, None)
+                continue
+            proven = _proves_python_reexport(
+                parsed, site, module_key(definition), old_name
+            ) and packages.get(site.path, True)
+            packages[site.path] = proven
+            if proven:
+                sources[site.path] = patcher.raw_source(site.path)
+            else:
+                sources.pop(site.path, None)
+        return tuple(sorted(packages.items())), sources
+
+    def _record_decorator_proofs(
+        self,
+        sites: list[RenameSite],
+        decorator_sources: dict[str, bytes],
+        reexport_sources: dict[str, bytes],
+    ) -> None:
+        promoted = {s.path for s in sites if s.kind == "decorator"}
+        if not promoted:
+            return
+        proofs = {
+            path: decorator_sources[path]
+            for path in promoted
+            if path in decorator_sources
+        }
+        proofs.update(reexport_sources)
+        self._decorator_proofs = proofs
+
+    def _partition_leftover(
+        self,
+        sites: list[RenameSite],
+        leftover: list[Occurrence],
+        foreign: set[str],
+        chosen: set[str],
+        namesakes: _Namesakes,
+    ) -> list[RenameSite]:
+        unplanned: list[RenameSite] = []
+        for occurrence in leftover:
+            if not _is_eligible_occurrence(occurrence, foreign, chosen, namesakes):
+                continue
+            site = RenameSite(
+                "call" if occurrence.called else "reference",
+                occurrence.path,
+                occurrence.line,
+                occurrence.col,
+                base_module_qn(Path(occurrence.path), self.project),
+                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
+            )
+            if occurrence.proven_decorator:
+                sites.append(
+                    site._replace(kind="decorator", resolution=cs.EdgeResolution.EXACT)
+                )
+            else:
+                unplanned.append(site)
+        return unplanned
+
     def _unplanned(
         self,
         sites: list[RenameSite],
@@ -3312,32 +3388,19 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        owners = (
-            _lua_table_owners(hierarchy, self.project, definition)
-            if language == cs.SupportedLanguage.LUA
-            and kind is cs.RenameTargetKind.FUNCTION
-            else _owners(hierarchy)
-        )
-        owner_paths = frozenset(s.path for s in definitions)
-        target = Target(
-            old_name,
-            language,
-            kind,
-            definition,
-            owners,
-            owner_paths,
-            self._rivals(hierarchy, owner_paths)
-            if kind is cs.RenameTargetKind.METHOD
-            else frozenset(),
-            frozenset((s.path, s.line, s.col) for s in definitions),
+        target, reexport_sources = self._occurrence_target(
+            definitions, definition, language, kind, imports, hierarchy, old_name
         )
         planned = {(s.path, s.line, s.col) for s in sites} | getattr(
             self, "_stub_preserved", set()
         )
         statements = [_statement(site) for site in imports]
+        decorator_sources: dict[str, bytes] = {}
         leftover = [
             occurrence
-            for occurrence in find_occurrences(self.repo_root, target)
+            for occurrence in find_occurrences(
+                self.repo_root, target, proof_sources=decorator_sources
+            )
             if (occurrence.path, occurrence.line, occurrence.col) not in planned
             and not _inside(occurrence, statements)
         ]
@@ -3350,23 +3413,10 @@ class Renamer:
             else set()
         )
         namesakes = self._namesakes(old_name, hierarchy, target)
-        unplanned = [
-            RenameSite(
-                "call" if occurrence.called else "reference",
-                occurrence.path,
-                occurrence.line,
-                occurrence.col,
-                base_module_qn(Path(occurrence.path), self.project),
-                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
-            )
-            for occurrence in leftover
-            if occurrence.path not in foreign
-            and (occurrence.path, occurrence.line, occurrence.col)
-            not in namesakes.positions
-            and not _inside(occurrence, namesakes.statements)
-            and not (occurrence.bare and _inside(occurrence, namesakes.bound))
-            and not (occurrence.bare and occurrence.path in chosen)
-        ]
+        unplanned = self._partition_leftover(
+            sites, leftover, foreign, chosen, namesakes
+        )
+        self._record_decorator_proofs(sites, decorator_sources, reexport_sources)
         positions = {(s.path, s.line, s.col) for s in unplanned}
         companions = tuple(
             other
@@ -3374,6 +3424,49 @@ class Renamer:
             if position in positions
         )
         return unplanned, companions
+
+    def _occurrence_target(
+        self,
+        definitions: list[RenameSite],
+        definition: str,
+        language: cs.SupportedLanguage,
+        kind: cs.RenameTargetKind,
+        imports: list[ImportSite],
+        hierarchy: list[str],
+        old_name: str,
+    ) -> tuple[Target, dict[str, bytes]]:
+        owners = (
+            _lua_table_owners(hierarchy, self.project, definition)
+            if language == cs.SupportedLanguage.LUA
+            and kind is cs.RenameTargetKind.FUNCTION
+            else _owners(hierarchy)
+        )
+        owner_paths = frozenset(s.path for s in definitions)
+        rivals = (
+            self._rivals(hierarchy, owner_paths)
+            if kind is cs.RenameTargetKind.METHOD
+            else frozenset()
+        )
+        python_reexports, reexport_sources = (
+            self._python_decorator_reexports(imports, definition, old_name)
+            if language is cs.SupportedLanguage.PYTHON
+            and kind is cs.RenameTargetKind.FUNCTION
+            else ((), {})
+        )
+        return (
+            Target(
+                old_name,
+                language,
+                kind,
+                definition,
+                owners,
+                owner_paths,
+                rivals,
+                frozenset((s.path, s.line, s.col) for s in definitions),
+                python_reexports=python_reexports,
+            ),
+            reexport_sources,
+        )
 
     def _rivals(
         self, hierarchy: list[str], owner_paths: frozenset[str]
@@ -3604,6 +3697,11 @@ class Renamer:
             site.path, site.line, site.col, old_name, new_name
         )
 
+    def _verify_decorator_proofs(self, patcher: Patcher) -> None:
+        for path, expected in getattr(self, "_decorator_proofs", {}).items():
+            if patcher.raw_source(path) != expected:
+                raise RenameRefused(cs.EDIT_CONFLICT.format(path=path), [], [])
+
     def _stage(
         self, report: RenameReport, new_name: str
     ) -> tuple[EditTransaction, dict[str, object], list[str]]:
@@ -3614,6 +3712,7 @@ class Renamer:
         patcher = Patcher(self.repo_root)
         done: set[tuple[str, int, int]] = set()
         try:
+            self._verify_decorator_proofs(patcher)
             for site in report.sites:
                 key = (site.path, site.line, site.col)
                 if key in done or site.kind in ("unlocatable", "import"):
@@ -3656,9 +3755,12 @@ class Renamer:
             raise RenameRefused(str(error), [], []) from error
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
-            results = patcher.stage_into(tx)
-        except PatcherError as error:
-            # A new name the file's declared encoding cannot hold (#2901).
+            results = patcher.stage_into(
+                tx, check_unchanged=bool(getattr(self, "_decorator_proofs", None))
+            )
+        except (PatcherError, TransactionConflict) as error:
+            # A new name the file's declared encoding cannot hold (#2901),
+            # or a proof input modified concurrently before staging.
             tx.rollback()
             raise RenameRefused(str(error), [], []) from error
         broken = [key for key, result in results.items() if result.parses is False]
@@ -4564,6 +4666,53 @@ def _owner_class(member: str) -> str:
     return head[:cut] if cut >= 0 else ""
 
 
+def _binds_python_name(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
+    if isinstance(
+        node,
+        ast.FunctionDef
+        | ast.AsyncFunctionDef
+        | ast.ClassDef
+        | ast.ExceptHandler
+        | ast.MatchAs
+        | ast.MatchStar,
+    ):
+        return node.name == name
+    return isinstance(node, ast.MatchMapping) and node.rest == name
+
+
+def _proves_python_reexport(
+    parsed: ast.Module, site: ImportSite, definition: tuple[str, ...], name: str
+) -> bool:
+    # The graph identified this import, but its current source must still
+    # bind the same definition, once and without a conditional or override.
+    parent = Path(site.path).parent.parts
+    matching = [
+        node
+        for node in parsed.body
+        if isinstance(node, ast.ImportFrom)
+        and node.lineno == site.line
+        and 0 < node.level <= len(parent)
+        and node.module is not None
+        and (*parent[: len(parent) + 1 - node.level], *node.module.split("."))
+        == definition
+        and any(
+            alias.name == name and alias.asname in (None, name) for alias in node.names
+        )
+    ]
+    if len(matching) != 1:
+        return False
+    imported = 0
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.alias):
+            if node.name == "*" or (node.asname or node.name.split(".")[0]) == name:
+                imported += 1
+        elif _binds_python_name(node, name):
+            return False
+    return imported == 1
+
+
 def _statement(site: ImportSite) -> _Span:
     # The statement's own span, not its lines: `import x; helper(1)` puts a
     # call on the import's line that the import does not cover.
@@ -4576,6 +4725,25 @@ def _inside(occurrence: Occurrence, spans: list[_Span]) -> bool:
         path == occurrence.path and start <= position < end
         for path, start, end in spans
     )
+
+
+def _is_eligible_occurrence(
+    occurrence: Occurrence,
+    foreign: set[str],
+    chosen: set[str],
+    namesakes: _Namesakes,
+) -> bool:
+    if occurrence.path in foreign:
+        return False
+    if (occurrence.path, occurrence.line, occurrence.col) in namesakes.positions:
+        return False
+    if _inside(occurrence, namesakes.statements):
+        return False
+    if occurrence.bare and (
+        _inside(occurrence, namesakes.bound) or occurrence.path in chosen
+    ):
+        return False
+    return True
 
 
 def _refusal_message(
