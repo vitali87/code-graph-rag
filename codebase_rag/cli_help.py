@@ -178,7 +178,7 @@ HELP_GRAPH_THROUGH_REEXPORTS = (
 )
 CMD_CHECK = (
     "Report the structural delta of the working tree against a git ref: "
-    "dangling callers and importers, arity findings, new duplicates, new "
+    "dangling callers and importers, endpoint changes, arity findings, new duplicates, new "
     "import cycles, tests reaching the edited symbols."
 )
 EXAMPLES_CHECK = (
@@ -192,7 +192,8 @@ HELP_CHECK_FAIL_ON_FOUND = (
     "Exit with status 1 when the delta reports dangling callers, dangling "
     "importers, calls with too many arguments, too few for a required "
     "parameter or a keyword the callee does not accept, calls to a Python def "
-    "that turned async or back, new duplicates or new import cycles. A "
+    "that turned async or back, remote callers broken by a changed route, "
+    "new duplicates or new import cycles. A "
     "possibly_missing site is reported but does not fail the check."
 )
 HELP_CHECK_ISOLATED = (

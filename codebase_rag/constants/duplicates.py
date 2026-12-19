@@ -149,6 +149,9 @@ DELTA_ARITY_DEFINITE = frozenset(
 DELTA_GUESSED_RESOLUTIONS = frozenset({"heuristic", "overload"})
 # A signature change's `async_change`: the definition became async, or
 # stopped being so (issue #2860).
+DELTA_ENDPOINT_REMOVED = "removed"
+DELTA_ENDPOINT_MOVED = "moved"
+DELTA_ENDPOINT_METHOD_CHANGED = "method_changed"
 DELTA_ASYNC_ADDED = "added"
 DELTA_ASYNC_REMOVED = "removed"
 # Decorators that hand the call to the def as written; any other may change
