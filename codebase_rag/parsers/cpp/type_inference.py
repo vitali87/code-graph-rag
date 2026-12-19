@@ -42,6 +42,44 @@ def _scope_declarations(scope: Node | None) -> list[tuple[Node, int]]:
     return found
 
 
+def _pointer_declaration(statement: Node) -> tuple[int, str] | None:
+    # tree-sitter-cpp reads a local `void (*f)() = cb;` as a call of a
+    # call, optionally on the left of an assignment. Require a built-in
+    # type so a real `factory(*f)()` does not declare a local.
+    call = next((c for c in statement.named_children if not c.is_extra), None)
+    if call is not None and call.type == cs.TS_CPP_ASSIGNMENT_EXPRESSION:
+        call = call.child_by_field_name(cs.FIELD_LEFT)
+    if call is None or call.type != cs.TS_CPP_CALL_EXPRESSION:
+        return None
+    inner = call.child_by_field_name(cs.FIELD_FUNCTION)
+    if inner is None or inner.type != cs.TS_CPP_CALL_EXPRESSION:
+        return None
+    result = inner.child_by_field_name(cs.FIELD_FUNCTION)
+    arguments = inner.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if (
+        result is None
+        or result.type != cs.CppNodeType.PRIMITIVE_TYPE
+        or arguments is None
+    ):
+        return None
+    args = [c for c in arguments.named_children if not c.is_extra]
+    if len(args) != 1 or args[0].type != cs.TS_CPP_POINTER_EXPRESSION:
+        return None
+    if (
+        safe_decode_text(args[0].child_by_field_name(cs.FIELD_OPERATOR))
+        != cs.CPP_DEREFERENCE
+    ):
+        return None
+    ident = args[0].child_by_field_name(cs.CPP_FIELD_ARGUMENT)
+    if (
+        ident is not None
+        and ident.type == cs.CppNodeType.IDENTIFIER
+        and (name := safe_decode_text(ident))
+    ):
+        return call.end_byte, name
+    return None
+
+
 class CppTypeInferenceEngine:
     # Maps local variable / parameter names to their bare C++ type name in a
     # function body, so the resolver binds a member-dispatch call
@@ -350,7 +388,7 @@ class CppTypeInferenceEngine:
         qualifier names, never a local type the bare name would find (#2631
         re-review). A parameter or field spans the whole caller, and a
         parameter hides a field of its name; a local runs from the end of its
-        declaration to the end of its block, so it hides a field only there,
+        declarator to the end of its block, so it hides a field only there,
         as C++ name lookup does."""
         whole = (caller_node.start_byte, caller_node.end_byte)
         params: list[tuple[Node, int]] = []
@@ -383,9 +421,13 @@ class CppTypeInferenceEngine:
     def _declared_names(
         self, declarations: list[tuple[Node, int]]
     ) -> Iterator[tuple[int, int, str, bool]]:
-        # (declaration end, block end, name, whether its declared type is
+        # (declarator end, block end, name, whether its declared type is
         # spelled qualified) for each name the declarations introduce.
         for declaration, block_end in declarations:
+            if declaration.type == cs.TS_EXPRESSION_STATEMENT:
+                if pointer := _pointer_declaration(declaration):
+                    yield pointer[0], block_end, pointer[1], False
+                continue
             if declaration.type not in _QUALIFIABLE_DECLARATION_TYPES:
                 continue
             type_node = declaration.child_by_field_name(cs.FIELD_TYPE)
@@ -394,7 +436,15 @@ class CppTypeInferenceEngine:
             )
             for declarator in declaration.children_by_field_name(cs.FIELD_DECLARATOR):
                 if (name := self._declarator_name(declarator)) is not None:
-                    yield declaration.end_byte, block_end, name, qualified
+                    # A name is visible in its initializer and those of
+                    # later declarators in the same statement (#3684).
+                    bound = declarator
+                    if declarator.type == cs.CppNodeType.INIT_DECLARATOR:
+                        bound = (
+                            declarator.child_by_field_name(cs.FIELD_DECLARATOR)
+                            or declarator
+                        )
+                    yield bound.end_byte, block_end, name, qualified
 
     def _record_declaration(self, node: Node, decls: list[tuple[str, str]]) -> None:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)

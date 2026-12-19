@@ -319,6 +319,30 @@ def _class_bodies(root: Node) -> dict[str, Node]:
     return bodies
 
 
+def using_base(root: Node, class_path: str, name: str) -> str | None:
+    """The one base whose `name` the class imports with `using Base::name`."""
+    body = _class_bodies(root).get(class_path)
+    if body is None:
+        return None
+    selected: set[str] = set()
+    for member in body.named_children:
+        if member.type != cs.TS_CPP_USING_DECLARATION:
+            continue
+        if member.has_error:
+            return None
+        for child in member.named_children:
+            if child.type != cs.TS_CPP_QUALIFIED_IDENTIFIER:
+                continue
+            text = safe_decode_text(child) or ""
+            base, _, imported = text.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+            if base and imported.strip() == name:
+                parts = base.split(cs.SEPARATOR_DOUBLE_COLON)
+                selected.add(
+                    cs.SEPARATOR_DOT.join(part.strip() for part in parts if part)
+                )
+    return next(iter(selected)) if len(selected) == 1 else None
+
+
 def _class_path(type_node: Node) -> str | None:
     # `Outer.Inner` for `Inner` written in `Outer`'s body; None when it or a
     # class around it has no name.
