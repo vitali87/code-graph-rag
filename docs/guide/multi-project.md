@@ -122,6 +122,20 @@ What the route extractors recognise, and what the links can and cannot say:
 | JavaScript / TypeScript | Express and `express.Router` handlers (`app.get(...)`, `router.post(...)`), including handlers registered as options. The handler is the last argument after the path (earlier ones are middleware); an inline function or arrow is its own handler node |
 | Go | `http.HandleFunc` / `Handle`, and the `echo`, `gin`, `chi` and `mux` router factories |
 
+For file-based JavaScript and TypeScript routes, cgr looks for a framework
+config or package dependency in the app directory. With `--capture io`,
+Next.js `app/(shop)/products/[id]/route.ts` exporting `GET` exposes
+`GET /products/{id}`. A literal `basePath` in the Next config prefixes
+the route. Private folders and parallel slots are skipped. A default
+handler in `pages/api/hello.ts` exposes `ANY /api/hello`.
+
+SvelteKit `+server` and Astro endpoints use named HTTP exports. Nuxt
+`server/api` uses the filename verb or `ANY`. A Remix `loader` handles
+GET and an `action` handles POST, PUT, PATCH and DELETE. The module owns
+factory-generated handlers. A final `{...slug}` matches one or more
+segments and `{...slug?}` also accepts an empty tail. The indexer reads
+source files and never runs framework configuration.
+
 A client URL links to an endpoint when its path matches the endpoint's
 template. Python and JS/TS URLs may be built: an f-string or template
 literal substitution, or any non-literal operand of a `+`, stands for one

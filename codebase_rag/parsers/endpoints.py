@@ -128,6 +128,16 @@ def _direction_compatible(directions: frozenset[str], method: str) -> bool:
 _TEMPLATE_PARAM_RE = re.compile(r"^(\{[^/]+\}|<[^/]+>|:[^/]+)$")
 
 
+_REST = re.compile(r"^{\.\.\.[\w-]+(\?)?}$")
+_FILE_SUFFIX = re.compile(r"^{[\w-]+}(\.[^/{}]+)$")
+
+
+def _segment_matches(actual: str, expected: str) -> bool:
+    if suffix := _FILE_SUFFIX.match(expected):
+        return actual.endswith(suffix[1]) and len(actual) > len(suffix[1])
+    return bool(_TEMPLATE_PARAM_RE.match(expected)) or expected == actual
+
+
 def url_matches_template(url: str, template: str) -> bool:
     """Match a literal request URL's path against a route template.
 
@@ -148,6 +158,17 @@ def url_matches_template(url: str, template: str) -> bool:
         return False
     url_segments = [s for s in parsed.path.split("/") if s]
     template_segments = [s for s in template.split("/") if s]
+    if template_segments and (rest := _REST.match(template_segments[-1])):
+        unknown = template_segments[0] == UNKNOWN_LEAD_SEGMENT
+        prefix = template_segments[int(unknown) : -1]
+        extra = len(url_segments) - len(prefix) - int(not rest[1])
+        return extra >= 0 and any(
+            all(
+                _segment_matches(url_segments[start + i], part)
+                for i, part in enumerate(prefix)
+            )
+            for start in range(extra + 1 if unknown else 1)
+        )
     if template_segments and template_segments[0] == UNKNOWN_LEAD_SEGMENT:
         template_segments = template_segments[1:]
         if len(url_segments) < len(template_segments):
@@ -156,7 +177,7 @@ def url_matches_template(url: str, template: str) -> bool:
     elif len(url_segments) != len(template_segments):
         return False
     return all(
-        _TEMPLATE_PARAM_RE.match(expected) or expected == actual
+        _segment_matches(actual, expected)
         for actual, expected in zip(url_segments, template_segments, strict=True)
     )
 
@@ -186,11 +207,13 @@ def url_suffix_match_lead(url: str, template: str) -> str | None:
     template_segments = [s for s in template.split("/") if s]
     if not template_segments or template_segments[0] == UNKNOWN_LEAD_SEGMENT:
         return None
+    if _REST.match(template_segments[-1]):
+        return None
     lead = len(url_segments) - len(template_segments)
     if not 1 <= lead <= _MAX_SUFFIX_LEAD_SEGMENTS:
         return None
     matches = all(
-        _TEMPLATE_PARAM_RE.match(expected) or expected == actual
+        _segment_matches(actual, expected)
         for actual, expected in zip(url_segments[lead:], template_segments, strict=True)
     )
     return "/" + "/".join(url_segments[:lead]) if matches else None
@@ -227,6 +250,8 @@ def template_mount_lead(url: str, template: str) -> str | None:
         template_segments and template_segments[0] == UNKNOWN_LEAD_SEGMENT
     ):
         return None
+    if template_segments and _REST.match(template_segments[-1]):
+        return None
     lead = len(template_segments) - len(url_segments)
     if not 1 <= lead <= _MAX_SUFFIX_LEAD_SEGMENTS:
         return None
@@ -237,7 +262,7 @@ def template_mount_lead(url: str, template: str) -> str | None:
     ):
         return None
     matches = all(
-        _TEMPLATE_PARAM_RE.match(expected) or expected == actual
+        _segment_matches(actual, expected)
         for actual, expected in zip(url_segments, tail, strict=True)
     )
     return "/" + "/".join(mount) if matches else None
@@ -495,9 +520,30 @@ class _Routes:
     # Stored from the end of the template. A parameter consumes exactly
     # one segment, so its branch and the literal branch can both match.
     children: dict[str, _Routes] = field(default_factory=dict)
+    suffixes: dict[str, _Routes] = field(default_factory=dict)
     direct: list[_Endpoint] = field(default_factory=list)
+    rest: list[tuple[_Endpoint, bool]] = field(default_factory=list)
     unknown_lead: list[_Endpoint] = field(default_factory=list)
     mounts: list[tuple[_Endpoint, str]] = field(default_factory=list)
+
+    def child(self, part: str) -> _Routes:
+        # Empty segments are discarded, leaving "" for parameters.
+        if suffix := _FILE_SUFFIX.match(part):
+            children, key = self.suffixes, suffix[1]
+        else:
+            children = self.children
+            key = "" if _TEMPLATE_PARAM_RE.match(part) else part
+        if key not in children:
+            children[key] = _Routes()
+        return children[key]
+
+    def matches(self, part: str) -> Iterator[_Routes]:
+        for key in (part, ""):
+            if (match := self.children.get(key)) is not None:
+                yield match
+        for suffix, match in self.suffixes.items():
+            if len(part) > len(suffix) and part.endswith(suffix):
+                yield match
 
 
 @dataclass(slots=True)
@@ -510,6 +556,7 @@ class _Matches:
 class _EndpointIndex:
     def __init__(self, endpoints: dict[str, tuple[str, str | None]]) -> None:
         self._root = _Routes()
+        self._rest: dict[bool, _Routes] = {}
         self._hosts: dict[str, str] = {}
         for qn, (identity, project) in endpoints.items():
             # Even a project with no usable templates pins its hostname.
@@ -525,16 +572,20 @@ class _EndpointIndex:
         unknown = parts[0] == UNKNOWN_LEAD_SEGMENT
         if unknown:
             parts = parts[1:]
+        # A final catch-all has no fixed tail. Index its fixed prefix
+        # forwards and require a full match before accepting the rest.
+        if rest := _REST.match(parts[-1]):
+            node = self._rest.setdefault(unknown, _Routes())
+            for part in parts[:-1]:
+                node = node.child(part)
+            node.rest.append((endpoint, bool(rest[1])))
+            return
         node = self._root
         literal = False
         for remaining in reversed(range(len(parts))):
             part = parts[remaining]
-            # Empty segments are discarded, leaving "" for parameters.
-            key = "" if _TEMPLATE_PARAM_RE.match(part) else part
-            if key not in node.children:
-                node.children[key] = _Routes()
-            node = node.children[key]
-            literal = literal or bool(key)
+            node = node.child(part)
+            literal = literal or not _TEMPLATE_PARAM_RE.match(part)
             # Register only proper tails with a literal witness of their
             # own. A parameter in the omitted mount is never evidence.
             if not unknown and literal and 1 <= remaining <= _MAX_SUFFIX_LEAD_SEGMENTS:
@@ -550,15 +601,28 @@ class _EndpointIndex:
         nodes = [self._root]
         for remaining in reversed(range(len(parts))):
             nodes = [
-                match
-                for node in nodes
-                for key in (parts[remaining], "")
-                if (match := node.children.get(key)) is not None
+                match for node in nodes for match in node.matches(parts[remaining])
             ]
             if not nodes:
                 break
             for node in nodes:
                 yield remaining, node
+
+    def _rest_routes(self, parts: list[str]) -> Iterator[_Endpoint]:
+        for unknown, root in self._rest.items():
+            nodes = []
+            seen: set[_Endpoint] = set()
+            for i, part in enumerate(parts):
+                if unknown or not i:
+                    nodes.append(root)
+                nodes = [child for node in nodes for child in node.matches(part)]
+                if not nodes and not unknown:
+                    break
+                for node in nodes:
+                    for route, optional in node.rest:
+                        if (optional or i + 1 < len(parts)) and route not in seen:
+                            seen.add(route)
+                            yield route
 
     def match(
         self, url: str, directions: frozenset[str], callers: frozenset[str]
@@ -582,6 +646,9 @@ class _EndpointIndex:
             return local if not pinned or self._hosts[route.project] == host else None
 
         parts = [part for part in parsed.path.split(cs.SEPARATOR_SLASH) if part]
+        for route in self._rest_routes(parts):
+            if scope(route) is local:
+                local.exact.append(route.qn)
         for remaining, node in self._tails(parts):
             for route in node.unknown_lead:
                 if scope(route) is local:
