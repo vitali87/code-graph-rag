@@ -2567,26 +2567,56 @@ def test_python_import_time_call_before_later_reexport_uses_earlier_binding(
     )
 
 
-def test_python_if_walrus_condition_binding_invalidates_prior_import(
-    temp_repo: Path,
-) -> None:
+def _assert_first_refused(base: Path, subdir: str, app_before: str) -> None:
+    case_dir = base / subdir
+    case_dir.mkdir(parents=True, exist_ok=True)
     root = _project(
-        temp_repo,
+        case_dir,
         {
             "pkg/__init__.py": "",
             "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
             "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": app_before,
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert any(u.path == "pkg/app.py" for u in report.unmapped), report
+    assert _read(root, "pkg/app.py") == app_before
+
+
+def test_python_if_walrus_condition_binding_invalidates_prior_import(
+    temp_repo: Path,
+) -> None:
+    _assert_first_refused(
+        temp_repo,
+        "walrus",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "callbacks = [second]\n"
+            "A = 0\n"
+            "if (h := callbacks[0]):\n"
+            "    A = h(1)\n"
+        ),
+    )
+    clean_dir = temp_repo / "clean"
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    root = _project(
+        clean_dir,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
             "pkg/app.py": (
-                "from pkg.left import first as h\n"
-                "from pkg.right import second\n"
-                "callbacks = [second]\n"
-                "A = 0\n"
-                "if (h := callbacks[0]):\n"
-                "    A = h(1)\n"
-                "from pkg.left import first as g\n"
-                "B = 0\n"
-                "if True:\n"
-                "    B = g(2)\n"
+                "from pkg.left import first as g\nB = 0\nif True:\n    B = g(2)\n"
             ),
         },
     )
@@ -2603,9 +2633,8 @@ def test_python_if_walrus_condition_binding_invalidates_prior_import(
     assert report.verdict is not None, report
     assert report.verdict.ok, report
     app_src = _read(root, "pkg/app.py")
-    assert "A = h(1)" in app_src
     assert "B = g(x=2)" in app_src
-    _smoke(root, "from pkg.app import A, B\nassert A == 11\nassert B == 2\n")
+    _smoke(root, "from pkg.app import B\nassert B == 2\n")
 
 
 def test_python_position_dependent_import_and_star_do_not_share_cache(
@@ -2646,20 +2675,27 @@ def test_python_position_dependent_import_and_star_do_not_share_cache(
 def test_python_header_evaluation_order_preserves_call_before_walrus_and_with_as(
     temp_repo: Path,
 ) -> None:
-    root = _project(
+    _assert_first_refused(
         temp_repo,
+        "if_walrus",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "callbacks = [second]\n"
+            "A = 0\n"
+            "if h(1) and (h := callbacks[0]):\n"
+            "    A = h(2)\n"
+        ),
+    )
+    with_dir = temp_repo / "with_as"
+    with_dir.mkdir(parents=True, exist_ok=True)
+    root = _project(
+        with_dir,
         {
             "pkg/__init__.py": "",
             "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
-            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
             "pkg/app.py": (
                 "from contextlib import nullcontext\n"
-                "from pkg.left import first as h\n"
-                "from pkg.right import second\n"
-                "callbacks = [second]\n"
-                "A = 0\n"
-                "if h(1) and (h := callbacks[0]):\n"
-                "    A = h(2)\n"
                 "from pkg.left import first as g\n"
                 "def make_ctx(val: int):\n"
                 "    return nullcontext(lambda y: y + val)\n"
@@ -2681,11 +2717,9 @@ def test_python_header_evaluation_order_preserves_call_before_walrus_and_with_as
     assert report.verdict is not None, report
     assert report.verdict.ok, report
     app_src = _read(root, "pkg/app.py")
-    assert "if h(x=1) and (h := callbacks[0]):" in app_src
-    assert "A = h(2)" in app_src
     assert "with make_ctx(g(x=3)) as g:" in app_src
     assert "B = g(4)" in app_src
-    _smoke(root, "from pkg.app import A, B\nassert A == 12\nassert B == 7\n")
+    _smoke(root, "from pkg.app import B\nassert B == 7\n")
 
 
 def test_python_function_invoked_at_init_before_rebind_stays_ambiguous(
@@ -2736,27 +2770,79 @@ def test_python_function_invoked_at_init_before_rebind_stays_ambiguous(
 
 
 def test_python_ifexp_and_comp_walrus_evaluation_order(temp_repo: Path) -> None:
-    root = _project(
+    _assert_first_refused(
         temp_repo,
+        "ifexp_test",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "callbacks = [second]\n"
+            "D = 0\n"
+            "if h(1) if (h := callbacks[0]) else False:\n"
+            "    D = 1\n"
+        ),
+    )
+    _assert_first_refused(
+        temp_repo,
+        "ifexp_assign",
+        (
+            "from pkg.left import first as h2\n"
+            "from pkg.right import second\n"
+            "callbacks = [second]\n"
+            "A = h2(1) if (h2 := callbacks[0]) else 0\n"
+        ),
+    )
+    _assert_first_refused(
+        temp_repo,
+        "comp_if",
+        (
+            "from pkg.left import first as k\n"
+            "from pkg.right import second\n"
+            "callbacks = [second]\n"
+            "C = [k(3) for _ in [1] if (k := callbacks[0])][0]\n"
+        ),
+    )
+    _assert_first_refused(
+        temp_repo,
+        "comp_prior_filter",
+        (
+            "from pkg.left import first as k\n"
+            "from pkg.right import second\n"
+            "callbacks = [second]\n"
+            "C = [i for i in [1] if k(3) if (k := callbacks[0])]\n"
+        ),
+    )
+    _assert_first_refused(
+        temp_repo,
+        "genexp_walrus",
+        (
+            "from pkg.left import first as m\n"
+            "from pkg.right import second\n"
+            "callbacks = [second]\n"
+            "E = ((m := callbacks[0]) for _ in [1]), m(4)\n"
+        ),
+    )
+    _assert_first_refused(
+        temp_repo,
+        "stmt_boolop_walrus",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "flag = False\n"
+            "callbacks = [second]\n"
+            "X = flag and (h := callbacks[0])\n"
+            "Y = h(5)\n"
+        ),
+    )
+    clean_dir = temp_repo / "clean_ifexp"
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    root = _project(
+        clean_dir,
         {
             "pkg/__init__.py": "",
             "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
-            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
             "pkg/app.py": (
-                "from pkg.left import first as h\n"
-                "from pkg.right import second\n"
-                "callbacks = [second]\n"
-                "D = 0\n"
-                "if h(1) if (h := callbacks[0]) else False:\n"
-                "    D = 1\n"
-                "from pkg.left import first as h2\n"
-                "A = h2(1) if (h2 := callbacks[0]) else 0\n"
-                "from pkg.left import first as g\n"
-                "B = g(2) if True else 0\n"
-                "from pkg.left import first as k\n"
-                "C = [k(3) for _ in [1] if (k := callbacks[0])][0]\n"
-                "from pkg.left import first as m\n"
-                "E = ((m := callbacks[0]) for _ in [1]), m(4)\n"
+                "from pkg.left import first as g\nB = g(2) if True else 0\n"
             ),
         },
     )
@@ -2773,39 +2859,63 @@ def test_python_ifexp_and_comp_walrus_evaluation_order(temp_repo: Path) -> None:
     assert report.verdict is not None, report
     assert report.verdict.ok, report
     app_src = _read(root, "pkg/app.py")
-    assert "if h(1) if (h := callbacks[0]) else False:" in app_src
-    assert "A = h2(1) if (h2 := callbacks[0]) else 0" in app_src
     assert "B = g(x=2) if True else 0" in app_src
-    assert "C = [k(3) for _ in [1] if (k := callbacks[0])][0]" in app_src
-    assert "E = ((m := callbacks[0]) for _ in [1]), m(x=4)" in app_src
-    _smoke(
-        root,
-        "from pkg.app import A, B, C, D, E\n"
-        "assert D == 1\n"
-        "assert A == 11\n"
-        "assert B == 2\n"
-        "assert C == 13\n"
-        "assert E[1] == 4\n",
-    )
+    _smoke(root, "from pkg.app import B\nassert B == 2\n")
 
 
 def test_python_conditional_ifexp_boolop_walrus_retains_heuristic_edge(
     temp_repo: Path,
 ) -> None:
-    app_before = (
-        "from pkg.left import first as h\n"
-        "from pkg.right import second\n"
-        "flag = False\n"
-        "callbacks = [second]\n"
-        "A = h(1) if (flag and (h := callbacks[0])) else h(2)\n"
-    )
-    root = _project(
+    _assert_first_refused(
         temp_repo,
+        "ifexp_boolop",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "flag = False\n"
+            "callbacks = [second]\n"
+            "A = h(1) if (flag and (h := callbacks[0])) else h(2)\n"
+        ),
+    )
+
+
+def test_python_trystar_earlier_handler_rebind_invalidates_later_handler(
+    temp_repo: Path,
+) -> None:
+    _assert_first_refused(
+        temp_repo,
+        "trystar_rebind",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "RES = 0\n"
+            "try:\n"
+            "    raise ExceptionGroup('g', [ValueError(), TypeError()])\n"
+            "except* ValueError:\n"
+            "    h = second\n"
+            "except* TypeError:\n"
+            "    RES = h(1)\n"
+        ),
+    )
+    plain_dir = temp_repo / "plain_try"
+    plain_dir.mkdir(parents=True, exist_ok=True)
+    root = _project(
+        plain_dir,
         {
             "pkg/__init__.py": "",
             "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
             "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
-            "pkg/app.py": app_before,
+            "pkg/app.py": (
+                "from pkg.left import first as h\n"
+                "from pkg.right import second\n"
+                "RES = 0\n"
+                "try:\n"
+                "    raise TypeError()\n"
+                "except ValueError:\n"
+                "    h = second\n"
+                "except TypeError:\n"
+                "    RES = h(1)\n"
+            ),
         },
     )
     store, updater = _index(root)
@@ -2817,6 +2927,42 @@ def test_python_conditional_ifexp_boolop_walrus_retains_heuristic_edge(
         ["*", "x"],
         reingest=updater.reingest,
     )
-    assert not report.applied, report
-    assert any(u.path == "pkg/app.py" for u in report.unmapped), report
-    assert _read(root, "pkg/app.py") == app_before
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "RES = h(x=1)" in app_src
+    _smoke(root, "from pkg.app import RES\nassert RES == 1\n")
+
+
+def test_python_match_failed_earlier_guard_walrus_invalidates_later_case(
+    temp_repo: Path,
+) -> None:
+    _assert_first_refused(
+        temp_repo,
+        "match_guard_walrus",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "RES = 0\n"
+            "match 1:\n"
+            "    case 1 if (h := second) and False:\n"
+            "        pass\n"
+            "    case _:\n"
+            "        RES = h(1)\n"
+        ),
+    )
+    _assert_first_refused(
+        temp_repo,
+        "match_partial_capture",
+        (
+            "from pkg.left import first as h\n"
+            "from pkg.right import second\n"
+            "RES = 0\n"
+            "match [second, 2]:\n"
+            "    case [h, 1]:\n"
+            "        pass\n"
+            "    case _:\n"
+            "        RES = h(1)\n"
+        ),
+    )
