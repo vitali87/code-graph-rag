@@ -284,14 +284,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "build",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.build()",
-    "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
-    "start_line": 433,
-    "end_line": 435
-  },
-  {
-    "label": "Method",
     "name": "clear",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.Builder.clear()",
     "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
@@ -345,14 +337,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
     "start_line": 422,
     "end_line": 425
-  },
-  {
-    "label": "Method",
-    "name": "CodeBlock",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.CodeBlock.CodeBlock.CodeBlock(Builder)",
-    "path": "src/main/java/com/squareup/javapoet/CodeBlock.java",
-    "start_line": 74,
-    "end_line": 77
   },
   {
     "label": "Method",
@@ -900,14 +884,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "build",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.Builder.build()",
-    "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
-    "start_line": 534,
-    "end_line": 536
-  },
-  {
-    "label": "Method",
     "name": "defaultValue",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.Builder.defaultValue(CodeBlock)",
     "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
@@ -996,27 +972,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "MethodSpec",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.MethodSpec(Builder)",
-    "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
-    "start_line": 58,
-    "end_line": 76
-  },
-  {
-    "label": "Method",
     "name": "constructorBuilder",
     "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.constructorBuilder()",
     "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
     "start_line": 191,
     "end_line": 193
-  },
-  {
-    "label": "Method",
-    "name": "lastParameterIsArray",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.MethodSpec.MethodSpec.lastParameterIsArray(List<ParameterSpec>)",
-    "path": "src/main/java/com/squareup/javapoet/MethodSpec.java",
-    "start_line": 78,
-    "end_line": 81
   },
   {
     "label": "Method",
@@ -1449,14 +1409,6 @@ status: 0
     "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
     "start_line": 653,
     "end_line": 656
-  },
-  {
-    "label": "Method",
-    "name": "addStaticBlock",
-    "qualified_name": "javapoet.src.main.java.com.squareup.javapoet.TypeSpec.TypeSpec.Builder.addStaticBlock(CodeBlock)",
-    "path": "src/main/java/com/squareup/javapoet/TypeSpec.java",
-    "start_line": 610,
-    "end_line": 613
   },
   {
     "label": "Method",
