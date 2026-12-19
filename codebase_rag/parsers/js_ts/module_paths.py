@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -75,6 +76,68 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
     # tree) resolve the same way on every run and platform.
     packages.sort(key=lambda p: (-len(p[0]), p[0], p[1].as_posix()))
     return packages
+
+
+def _config_file(target: Path, root: Path, *, exact: bool = False) -> Path | None:
+    # Resolve a missing .json suffix before checking the real file. No
+    # component may be a link, even if the link leads back into the repo.
+    path = Path(os.path.normpath(target))
+    if not path.is_relative_to(root) or path == root:
+        return None
+    if not exact and not is_regular_file(path):
+        path = path.with_name(f"{path.name}{cs.TSCONFIG_EXTENSION}")
+    if not is_regular_file(path):
+        return None
+    try:
+        if path.resolve(strict=True) == root.resolve() / path.relative_to(root):
+            return path
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def _package_config(directory: Path, subpath: str, repo_path: Path) -> Path | None:
+    manifest = _read_manifest(directory, repo_path)
+    # TypeScript resolves an extends entry in require mode. If exports is
+    # present it also blocks any private subpaths and legacy fallbacks.
+    if cs.JS_PACKAGE_EXPORTS_KEY in manifest:
+        targets = _exports_matches(
+            manifest[cs.JS_PACKAGE_EXPORTS_KEY],
+            subpath,
+            require=True,
+            conditions=cs.TS_CONFIG_CONDITIONS,
+        )
+        for target in targets.paths:
+            if not target.startswith(cs.PATH_RELATIVE_PREFIX) or not target.endswith(
+                cs.TSCONFIG_EXTENSION
+            ):
+                continue
+            if path := _config_file(directory / target, directory, exact=True):
+                return path
+        return None
+    if subpath != cs.PATH_CURRENT_DIR:
+        return _config_file(directory / subpath, directory)
+    configured = manifest.get(cs.JS_PACKAGE_TSCONFIG_KEY)
+    if isinstance(configured, str) and not Path(configured).is_absolute():
+        if path := _config_file(directory / configured, directory):
+            return path
+    return _config_file(directory / cs.TSCONFIG_FILENAMES[0], directory, exact=True)
+
+
+def resolve_tsconfig_base(
+    entry: str, cfg: Path, repo_path: Path, packages: Sequence[tuple[str, Path]]
+) -> Path | None:
+    """Resolve a relative or workspace extends entry without reading node_modules."""
+    if entry.startswith(cs.PATH_CURRENT_DIR):
+        return _config_file(cfg.parent / entry, repo_path)
+    for name, directory in packages:
+        if entry == name:
+            return _package_config(directory, cs.PATH_CURRENT_DIR, repo_path)
+        if entry.startswith(f"{name}{cs.SEPARATOR_SLASH}"):
+            return _package_config(
+                directory, f"{cs.PATH_CURRENT_DIR}{entry[len(name) :]}", repo_path
+            )
+    return None
 
 
 def resolve_js_workspace_import(

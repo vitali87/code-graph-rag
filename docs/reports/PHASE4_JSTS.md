@@ -451,7 +451,8 @@ differential test.
   skipping `TS_ALIAS_SKIP_DIRS` and dot folders and never
   raising in a folder cgr may not enter (#3748), read as JSONC
   (`strip_jsonc`, a BOM allowed),
-  `extends` followed with cycle detection, `paths` with wildcards, `baseUrl`
+  relative and workspace-package `extends` followed with cycle detection,
+  `paths` with wildcards, `baseUrl`
   and `customConditions`, chosen from the nearest config above each
   importer. Each option replaces its inherited value in full.
 - **Relative and bare specifiers** (`_resolve_js_import_target`,
