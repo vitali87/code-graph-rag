@@ -1789,6 +1789,10 @@ class FunctionLocations(dict[FunctionSpanKey, FunctionLocation]):
             if not keys:
                 del self._by_qn[qualified_name]
 
+    def spans_of(self, qualified_name: str) -> Collection[FunctionSpanKey]:
+        """Locations of this definition, including a separate C++ declaration."""
+        return self._by_qn.get(qualified_name, ())
+
     def recorded_by(self, modules: Collection[str]) -> set[str]:
         """The qns the spans of `modules` record."""
         return {

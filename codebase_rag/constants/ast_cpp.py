@@ -545,6 +545,7 @@ TS_ENUMERATOR = "enumerator"
 TS_CPP_INITIALIZER_PAIR = "initializer_pair"
 TS_CPP_ASSIGNMENT_EXPRESSION = "assignment_expression"
 TS_CPP_ARGUMENT_LIST = "argument_list"
+TS_CPP_PARAMETER_PACK_EXPANSION = "parameter_pack_expansion"
 # Wrappers a function designator keeps its identity through: `&f`, `(f)`,
 # `(handler_t)f` and either branch of `c ? f : g`.
 TS_CPP_POINTER_EXPRESSION = "pointer_expression"
