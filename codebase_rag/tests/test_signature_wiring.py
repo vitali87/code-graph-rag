@@ -387,7 +387,15 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     temp_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = temp_repo / PROJECT
-    src = "def secret_helper(a: int) -> int:\n    return a\n"
+    src = (
+        "def secret_helper(a: int) -> int:\n"
+        '    """-- fake header"""\n'
+        "    return a\n\n"
+        "def call_star(vals: list[int]) -> int:\n"
+        "    return secret_helper(*vals)\n\n"
+        "def clean_helper(a: int) -> int:\n"
+        "    return a\n"
+    )
     for rel, text in {"pkg/__init__.py": "", "pkg/app.tfstate.py": src}.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -398,6 +406,7 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     updater.run(force=True)
     registry = _registry((root, store, updater))
     target = f"{PROJECT}.pkg.app.tfstate.secret_helper"
+    clean_target = f"{PROJECT}.pkg.app.tfstate.clean_helper"
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", False)
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", False)
@@ -422,10 +431,27 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     assert _read(root, "pkg/app.tfstate.py") == src
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
-    preview = await registry.change_signature(
+    read_hit = await registry.change_signature(
         qualified_name=target,
         new_params=["*", "a"],
         body_replacements={"return a": "return a + 1"},
+        dry_run=True,
+        project=PROJECT,
+    )
+    read_miss = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"not_in_file": "return a + 1"},
+        dry_run=True,
+        project=PROJECT,
+    )
+    assert isinstance(read_hit, dict), read_hit
+    assert "CGR_ALLOW_SENSITIVE_READS" in read_hit.get(cs.DICT_KEY_ERROR, ""), read_hit
+    assert read_hit == read_miss
+
+    preview = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
         dry_run=True,
         include_details=True,
         project=PROJECT,
@@ -433,11 +459,17 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     expected_redacted = cs.MCP_DIFF_SENSITIVE_REDACTED.format(path="pkg/app.tfstate.py")
     assert isinstance(preview, dict), preview
     assert expected_redacted in preview.get("diff", ""), preview
+    assert "fake header" not in preview.get("diff", ""), preview
     assert "return a" not in preview.get("diff", ""), preview
+    unmapped = preview.get(cs.KEY_UNMAPPED, [])
+    assert unmapped, preview
+    assert all("*vals" not in str(item.get("reason", "")) for item in unmapped), preview
+    assert all(expected_redacted in str(item.get("reason", "")) for item in unmapped)
     assert _read(root, "pkg/app.tfstate.py") == src
 
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", True)
     allowed = await registry.change_signature(
-        qualified_name=target,
+        qualified_name=clean_target,
         new_params=["*", "a"],
         body_replacements={"return a": "return a + 1"},
         include_details=True,
@@ -445,6 +477,4 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     )
     assert isinstance(allowed, dict), allowed
     assert allowed["applied"], allowed
-    assert expected_redacted in allowed.get("diff", ""), allowed
-    assert "return a" not in allowed.get("diff", ""), allowed
     assert "return a + 1" in _read(root, "pkg/app.tfstate.py")

@@ -3452,7 +3452,9 @@ class CallResolver:
             use_cache = False
         if (
             call.language == cs.SupportedLanguage.PYTHON
-            and self._python_has_scoped_import(module_qn, call.call_name)
+            and self._python_call_is_position_dependent(
+                module_qn, caller_qn, call.call_name
+            )
         ):
             use_cache = False
         if not use_cache:
@@ -3501,6 +3503,25 @@ class CallResolver:
         return isinstance(rebinds_map, Mapping) and call_name in rebinds_map.get(
             module_qn, ()
         )
+
+    def _python_call_is_position_dependent(
+        self, module_qn: str, caller_qn: str | None, call_name: str
+    ) -> bool:
+        if self._python_has_scoped_import(module_qn, call_name):
+            return True
+        if cs.SEPARATOR_DOT in call_name:
+            return False
+        if (
+            caller_qn is None
+            or caller_qn == module_qn
+            or self.function_registry.get(caller_qn) == cs.NodeLabel.CLASS.value
+        ):
+            return True
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return False
+        state, _, count = _python_final_module_binding(parsed, call_name)
+        return count > 1 or state in ("uncertain", "def_then_star")
 
     def _resolve_structural_call(
         self, call: _CallSite
@@ -11650,8 +11671,12 @@ def _py_stmts_contain_pos(stmts: list[ast.stmt], call_pos: tuple[int, int]) -> b
 
 def _py_with_binds_name(stmt: ast.With | ast.AsyncWith, name: str) -> bool:
     return any(
-        item.optional_vars is not None
-        and _py_nodes_touch_module_name((item.optional_vars,), name)
+        _py_nodes_touch_module_name(
+            (item.context_expr,)
+            if item.optional_vars is None
+            else (item.context_expr, item.optional_vars),
+            name,
+        )
         for item in stmt.items
     )
 
@@ -11688,12 +11713,26 @@ def _py_try_branch_for_pos(
 def _py_match_branch_for_pos(
     stmt: ast.Match, call_pos: tuple[int, int], name: str
 ) -> tuple[list[ast.stmt], bool]:
+    subject_binds = _py_nodes_touch_module_name((stmt.subject,), name)
+    if _py_stmt_contains_pos(stmt.subject, call_pos):
+        return [], subject_binds
     for case in stmt.cases:
+        guard_binds = case.guard is not None and _py_nodes_touch_module_name(
+            (case.guard,), name
+        )
         if _py_stmts_contain_pos(case.body, call_pos):
-            return case.body, _py_pattern_binds_name(case.pattern, name)
+            return case.body, (
+                subject_binds
+                or _py_pattern_binds_name(case.pattern, name)
+                or guard_binds
+            )
         if case.guard is not None and _py_stmt_contains_pos(case.guard, call_pos):
-            return [], _py_pattern_binds_name(case.pattern, name)
-    return [], False
+            return [], (
+                subject_binds
+                or _py_pattern_binds_name(case.pattern, name)
+                or guard_binds
+            )
+    return [], subject_binds
 
 
 def _py_compound_branch_for_pos(
@@ -11704,14 +11743,14 @@ def _py_compound_branch_for_pos(
     if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
         return [], [stmt], [], False
     if isinstance(stmt, ast.If):
+        test_binds = _py_nodes_touch_module_name((stmt.test,), name)
         if _py_stmts_contain_pos(stmt.body, call_pos):
-            return [], [], stmt.body, False
+            return [], [], stmt.body, test_binds
         branch = stmt.orelse if _py_stmts_contain_pos(stmt.orelse, call_pos) else []
-        return [], [], branch, False
+        return [], [], branch, test_binds
     if isinstance(stmt, ast.With | ast.AsyncWith):
-        if _py_stmts_contain_pos(stmt.body, call_pos):
-            return [], [], stmt.body, _py_with_binds_name(stmt, name)
-        return [], [], [], False
+        branch = stmt.body if _py_stmts_contain_pos(stmt.body, call_pos) else []
+        return [], [], branch, _py_with_binds_name(stmt, name)
     if isinstance(stmt, ast.Try | ast.TryStar):
         return _py_try_branch_for_pos(stmt, call_pos, name)
     if isinstance(stmt, ast.Match):
@@ -12019,11 +12058,23 @@ def _py_import_bound_names(stmt: ast.Import | ast.ImportFrom) -> set[str]:
     return {a.asname or a.name for a in stmt.names if a.name != cs.GLOB_ALL}
 
 
+def _py_arg_names(args: ast.arguments) -> set[str]:
+    return {
+        *(p.arg for p in args.posonlyargs),
+        *(p.arg for p in args.args),
+        *(p.arg for p in args.kwonlyargs),
+        *(p.arg for p in (args.vararg, args.kwarg) if p is not None),
+    }
+
+
 def _py_collect_local_import_names(parsed: ast.Module) -> frozenset[str]:
-    """Every name imported inside a function/class or declared global/nonlocal."""
+    """Every name imported inside a function/class, declared global/nonlocal,
+    or bound as a lambda parameter."""
     names: set[str] = set()
     for node in ast.walk(parsed):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        if isinstance(node, ast.Lambda):
+            names.update(_py_arg_names(node.args))
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             for child in ast.walk(node):
                 if isinstance(child, ast.Import | ast.ImportFrom):
                     names.update(_py_import_bound_names(child))
@@ -12099,14 +12150,7 @@ def _py_func_declares_outer(
 def _py_func_has_param(
     fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, name: str
 ) -> bool:
-    args = fn.args
-    params = [
-        *args.posonlyargs,
-        *args.args,
-        *args.kwonlyargs,
-        *(arg for arg in (args.vararg, args.kwarg) if arg is not None),
-    ]
-    return any(param.arg == name for param in params)
+    return name in _py_arg_names(fn.args)
 
 
 def _py_enclosing_scope_state(

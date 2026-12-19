@@ -6096,6 +6096,7 @@ class MCPToolsRegistry:
                 dry_run=dry_run,
                 reingest=reingest,
                 allow_sensitive=settings.ALLOW_SENSITIVE_WRITES,
+                allow_sensitive_reads=settings.ALLOW_SENSITIVE_READS,
                 **(
                     {"body_replacements": body_replacements}
                     if body_replacements
@@ -6115,9 +6116,6 @@ class MCPToolsRegistry:
             self._invalidate_graph_for(project_name)
             payload_marker_error = self._require_marker(project_name, writing=True)
         payload = dict(report._asdict())
-        payload["diff"] = self._redact_lifecycle_diff(
-            root.resolve(), report.files, report.diff
-        )
         payload[cs.KEY_SITES] = sites_for(report.sites)
         payload[cs.KEY_UNMAPPED] = unmapped_for(report.unmapped)
         payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None

@@ -2565,3 +2565,79 @@ def test_python_import_time_call_before_later_reexport_uses_earlier_binding(
         root,
         "from pkg.app import EARLY, later\nassert EARLY == 11\nassert later() == 2\n",
     )
+
+
+def test_python_if_walrus_condition_binding_invalidates_prior_import(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": (
+                "from pkg.left import first as h\n"
+                "from pkg.right import second\n"
+                "callbacks = [second]\n"
+                "A = 0\n"
+                "if (h := callbacks[0]):\n"
+                "    A = h(1)\n"
+                "from pkg.left import first as g\n"
+                "B = 0\n"
+                "if True:\n"
+                "    B = g(2)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "A = h(1)" in app_src
+    assert "B = g(x=2)" in app_src
+    _smoke(root, "from pkg.app import A, B\nassert A == 11\nassert B == 2\n")
+
+
+def test_python_position_dependent_import_and_star_do_not_share_cache(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def h(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": (
+                "from pkg.left import first as h\n"
+                "A = h(1)\n"
+                "from pkg.right import *\n"
+                "B = h(2)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "A = h(x=1)" in app_src
+    assert "B = h(2)" in app_src
+    _smoke(root, "from pkg.app import A, B\nassert A == 1\nassert B == 12\n")

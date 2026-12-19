@@ -89,7 +89,7 @@ from .signature_spec import (
 )
 from .signature_ts import TSX, TYPESCRIPT
 from .sites import AMBIGUOUS, call_node_at, hierarchy
-from .transaction import EditTransaction
+from .transaction import EditTransaction, unified_diff
 
 
 def _check_literal_sources(
@@ -141,6 +141,7 @@ class SignatureChanger:
         reingest: Reingest | None = None,
         *,
         allow_sensitive: bool = True,
+        allow_sensitive_reads: bool = True,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.fetch_all = fetch_all
@@ -150,6 +151,7 @@ class SignatureChanger:
         # transaction undone when the contract fails.
         self.reingest = reingest
         self.allow_sensitive = allow_sensitive
+        self.allow_sensitive_reads = allow_sensitive_reads
         parsers, _queries = load_parsers()
         self._parsers: dict[cs.SupportedLanguage, Parser] = dict(parsers)
 
@@ -254,6 +256,9 @@ class SignatureChanger:
                     ),
                 )
             )
+        if body_replacements:
+            for header in headers:
+                self._check_sensitive_read(header.path)
         body_edits = _apply_body_replacements(headers, body_replacements, edits)
         apply_c_cpp_prototype_edits(
             headers,
@@ -283,7 +288,7 @@ class SignatureChanger:
             transaction_id="",
             files=(),
             sites=tuple(sites),
-            unmapped=tuple(unmapped),
+            unmapped=self._redact_unmapped(unmapped),
             hierarchy=tuple(members),
             diff="",
             message=cs.SIGNATURE_PLANNED.format(
@@ -328,6 +333,22 @@ class SignatureChanger:
     def _check_sensitive_path(self, path: str) -> None:
         if not self.allow_sensitive and is_sensitive_path(self.repo_root / path):
             raise SignatureRefused(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=path))
+
+    def _check_sensitive_read(self, path: str) -> None:
+        if not self.allow_sensitive_reads and is_sensitive_path(self.repo_root / path):
+            raise SignatureRefused(cs.MCP_READ_SENSITIVE_REFUSED.format(path=path))
+
+    def _redact_unmapped(
+        self, unmapped: Sequence[UnmappedSite]
+    ) -> tuple[UnmappedSite, ...]:
+        if self.allow_sensitive_reads:
+            return tuple(unmapped)
+        return tuple(
+            site._replace(reason=cs.MCP_DIFF_SENSITIVE_REDACTED.format(path=site.path))
+            if site.path and is_sensitive_path(self.repo_root / site.path)
+            else site
+            for site in unmapped
+        )
 
     def _header(self, qn: str, patcher: Patcher) -> _Header:
         definition = graph_query.definition(self.fetch_all, self.project, qn, None)
@@ -586,6 +607,19 @@ class SignatureChanger:
         ]
         return tx, dict(results), broken
 
+    def _tx_diff(self, tx: EditTransaction) -> str:
+        if self.allow_sensitive_reads:
+            return tx.diff()
+        parts: list[str] = []
+        for staged in tx.staged:
+            if is_sensitive_path(self.repo_root / staged.path):
+                parts.append(
+                    cs.MCP_DIFF_SENSITIVE_REDACTED.format(path=staged.path) + "\n"
+                )
+            else:
+                parts.append(unified_diff(staged))
+        return "".join(parts)
+
     def preview(
         self,
         qn: str,
@@ -600,7 +634,7 @@ class SignatureChanger:
         )
         tx, results, broken = self._stage(edits, planned)
         try:
-            diff = tx.diff()
+            diff = self._tx_diff(tx)
         finally:
             tx.rollback()
         message = (
@@ -639,6 +673,7 @@ class SignatureChanger:
             )
         pre_unmapped = report.unmapped
         staged_after = {staged.path: staged.after for staged in tx.staged}
+        diff = self._tx_diff(tx)
         outcome = tx.commit()
         post_unmapped = (
             _shift_unmapped(pre_unmapped, edits, planned, staged_after)
@@ -650,7 +685,7 @@ class SignatureChanger:
             transaction_id=outcome.transaction_id,
             files=outcome.files,
             unmapped=post_unmapped,
-            diff=outcome.diff,
+            diff=diff if outcome.applied else "",
             message=outcome.message,
         )
         if outcome.applied and self.reingest is not None:
@@ -892,6 +927,7 @@ def change_signature(
     *,
     body_replacements: Mapping[str, str] | None = None,
     allow_sensitive: bool = True,
+    allow_sensitive_reads: bool = True,
 ) -> SignatureReport:
     """The op: plan (and refuse what cannot be stated) or plan and apply.
 
@@ -904,6 +940,7 @@ def change_signature(
         project_name,
         reingest=reingest,
         allow_sensitive=allow_sensitive,
+        allow_sensitive_reads=allow_sensitive_reads,
     )
     if dry_run:
         return changer.preview(
