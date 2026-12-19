@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+import stat
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -1063,6 +1065,84 @@ for _config in LANGUAGE_SPECS.values():
         _EXTENSION_TO_SPEC[_ext] = _config
 
 
+_SHEBANG_LIMIT = 256
+_SCRIPT_BINARY_SAMPLE = 4096
+_INTERPRETER_VERSIONS = re.compile(rb"[0-9]+(?:\.[0-9]+)*$")
+_INTERPRETER_EXTENSIONS = {
+    b"sh": ".sh",
+    b"bash": ".sh",
+    b"dash": ".sh",
+    b"zsh": ".sh",
+    b"ksh": ".sh",
+    b"python": cs.EXT_PY,
+    b"pypy": cs.EXT_PY,
+    b"node": cs.EXT_JS,
+    b"nodejs": cs.EXT_JS,
+    b"ruby": ".rb",
+    b"lua": cs.EXT_LUA,
+    b"luajit": cs.EXT_LUA,
+    b"php": cs.EXT_PHP,
+}
+
+
+def _script_extension(line: bytes) -> str | None:
+    if not line.startswith(b"#!") or b"\x00" in line or len(line) > _SHEBANG_LIMIT:
+        return None
+    words = line[2:].split()
+    if not words:
+        return None
+    interpreter = words[0].rsplit(b"/", 1)[-1]
+    if interpreter == b"env":
+        index = 2 if words[1:2] == [b"-S"] else 1
+        if len(words) <= index:
+            return None
+        interpreter = words[index].rsplit(b"/", 1)[-1]
+    return _INTERPRETER_EXTENSIONS.get(_INTERPRETER_VERSIONS.sub(b"", interpreter))
+
+
+def _open_script(path: str, flags: int) -> int:
+    return os.open(
+        path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+
+
+def parser_extension(path: Path) -> str:
+    """The extension selecting the parser, including a script's interpreter.
+
+    The path stays unchanged for module identity, exclusions and hash keys.
+    A suffix already owned by any tier always wins.
+    """
+    suffix = path.suffix
+    if suffix in _EXTENSION_TO_SPEC or suffix == cs.EXT_IPYNB:
+        return suffix
+    if suffix:
+        from .parsers.ast_grep_tier import structural_tier_extensions
+        from .parsers.document_tier import DOCUMENT_EXTENSIONS
+
+        if (
+            suffix in structural_tier_extensions()
+            or suffix.lower() in DOCUMENT_EXTENSIONS
+        ):
+            return suffix
+    if path.name.lower() in cs.DEPENDENCY_FILES or suffix.lower() == cs.CSPROJ_SUFFIX:
+        return suffix
+    if path_utils.is_symlink_entry(path) or not path_utils.is_regular_file(path):
+        return suffix
+    try:
+        # A pipe replacing an entry after the walk must never block the run.
+        with open(path, "rb", opener=_open_script) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return suffix
+            extension = _script_extension(stream.readline(_SHEBANG_LIMIT + 1))
+            # Executable archives (e.g. PHP's Composer PHAR) also start with
+            # an interpreter line. Keep their binary payload out of the parser.
+            if extension is None or b"\x00" in stream.read(_SCRIPT_BINARY_SAMPLE):
+                return suffix
+            return extension
+    except OSError:
+        return suffix
+
+
 def get_language_spec(file_extension: str) -> LanguageSpec | None:
     return _EXTENSION_TO_SPEC.get(file_extension)
 
@@ -1081,6 +1161,16 @@ def get_indexed_language(file_extension: str) -> cs.SupportedLanguage | None:
     if file_extension == cs.EXT_IPYNB:
         return cs.SupportedLanguage.PYTHON
     return get_language_for_extension(file_extension)
+
+
+def indexed_path_language(root: Path, relative: str) -> cs.SupportedLanguage | None:
+    """Read a stored path's interpreter only when the suffix cannot tell us."""
+    path = PurePosixPath(relative)
+    if language := get_indexed_language(path.suffix):
+        return language
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    return get_indexed_language(parser_extension(root / relative))
 
 
 def language_family(language: cs.SupportedLanguage) -> LanguageFamily:
