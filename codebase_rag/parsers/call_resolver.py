@@ -8325,6 +8325,30 @@ class CallResolver:
             imported.update(libraries)
         return self._dart_with_exposed({module_qn, *imported}, list(imported))
 
+    def dart_factory_result(
+        self, module_qn: str, prefix: str | None, name: str
+    ) -> str | None:
+        library = self.import_processor.dart_part_of.get(module_qn, module_qn)
+        if prefix:
+            targets = self.import_processor.dart_import_aliases.get(library, {}).get(
+                prefix, []
+            )
+        else:
+            targets = self._dart_library_units(library)
+            if not any(
+                f"{unit}{cs.SEPARATOR_DOT}{name}" in self.function_registry
+                for unit in targets
+            ):
+                targets = list(self._dart_bare_visible_libraries(library, name))
+        hit = self._unique_prefixed_definition(targets, name)
+        if hit is None or hit[2] != NodeType.FUNCTION:
+            return None
+        owner, qn, _ = hit
+        written = self.type_inference.method_return_types.get(qn)
+        if not written:
+            return None
+        return self._dart_visible_type(written, owner)
+
     def _dart_bare_name_visible(self, name: str, module_qn: str) -> bool:
         # A top-level `name` a bare identifier in `module_qn` finds lexically:
         # its library's own, in any of the library's files, or one the
