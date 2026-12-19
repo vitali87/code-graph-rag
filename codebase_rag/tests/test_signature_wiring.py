@@ -455,7 +455,7 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
 
     dup_recv = await registry.change_signature(
         qualified_name=method_target,
-        new_params=["self=None", "token"],
+        new_params=["token", "self=None", "CGR_ALLOW_SENSITIVE_READS=None"],
         dry_run=True,
         project=PROJECT,
     )

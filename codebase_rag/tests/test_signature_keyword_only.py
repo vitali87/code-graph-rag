@@ -2709,9 +2709,10 @@ def test_python_function_invoked_at_init_before_rebind_stays_ambiguous(
         },
     )
     store, updater = _index(root)
+    query = _query(store)
     report = change_signature(
         root,
-        _query(store),
+        query,
         PROJECT,
         f"{PROJECT}.pkg.impl.execute",
         ["*", "x"],
@@ -2720,3 +2721,65 @@ def test_python_function_invoked_at_init_before_rebind_stays_ambiguous(
     assert not report.applied, report
     assert any(u.path == "pkg/app.py" for u in report.unmapped), report
     assert _read(root, "pkg/app.py") == app_before
+
+    earlier_report = change_signature(
+        root,
+        query,
+        PROJECT,
+        f"{PROJECT}.pkg.old.first",
+        ["*", "y"],
+        reingest=updater.reingest,
+    )
+    assert not earlier_report.applied, earlier_report
+    assert any(u.path == "pkg/app.py" for u in earlier_report.unmapped), earlier_report
+    assert _read(root, "pkg/app.py") == app_before
+
+
+def test_python_ifexp_and_comp_walrus_evaluation_order(temp_repo: Path) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": (
+                "from pkg.left import first as h\n"
+                "from pkg.right import second\n"
+                "callbacks = [second]\n"
+                "D = 0\n"
+                "if h(1) if (h := callbacks[0]) else False:\n"
+                "    D = 1\n"
+                "from pkg.left import first as h2\n"
+                "A = h2(1) if (h2 := callbacks[0]) else 0\n"
+                "from pkg.left import first as g\n"
+                "B = g(2) if True else 0\n"
+                "from pkg.left import first as k\n"
+                "C = [k(3) for _ in [1] if (k := callbacks[0])][0]\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "if h(1) if (h := callbacks[0]) else False:" in app_src
+    assert "A = h2(1) if (h2 := callbacks[0]) else 0" in app_src
+    assert "B = g(x=2) if True else 0" in app_src
+    assert "C = [k(3) for _ in [1] if (k := callbacks[0])][0]" in app_src
+    _smoke(
+        root,
+        "from pkg.app import A, B, C, D\n"
+        "assert D == 1\n"
+        "assert A == 11\n"
+        "assert B == 2\n"
+        "assert C == 13\n",
+    )

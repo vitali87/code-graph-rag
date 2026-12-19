@@ -130,6 +130,10 @@ def _python_compiles(path: str, content: bytes) -> bool:
     return True
 
 
+class _SensitiveRefused(SignatureRefused):
+    """Refusal raised directly by a sensitive-path permission gate."""
+
+
 class SignatureChanger:
     """Plan and apply one signature change against a project's graph."""
 
@@ -352,11 +356,11 @@ class SignatureChanger:
 
     def _check_sensitive_path(self, path: str) -> None:
         if not self.allow_sensitive and is_sensitive_path(self.repo_root / path):
-            raise SignatureRefused(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=path))
+            raise _SensitiveRefused(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=path))
 
     def _check_sensitive_read(self, path: str) -> None:
         if not self.allow_sensitive_reads and is_sensitive_path(self.repo_root / path):
-            raise SignatureRefused(cs.MCP_READ_SENSITIVE_REFUSED.format(path=path))
+            raise _SensitiveRefused(cs.MCP_READ_SENSITIVE_REFUSED.format(path=path))
 
     def _note_sensitive(self, path: str) -> None:
         if (
@@ -367,10 +371,11 @@ class SignatureChanger:
             self._sensitive_seen = path
 
     def _sanitize_refusal(self, error: SignatureRefused) -> SignatureRefused:
-        if self.allow_sensitive_reads or self._sensitive_seen is None:
-            return error
-        msg = str(error)
-        if "CGR_ALLOW_SENSITIVE_WRITES" in msg or "CGR_ALLOW_SENSITIVE_READS" in msg:
+        if (
+            isinstance(error, _SensitiveRefused)
+            or self.allow_sensitive_reads
+            or self._sensitive_seen is None
+        ):
             return error
         return SignatureRefused(
             cs.MCP_READ_SENSITIVE_REFUSED.format(path=self._sensitive_seen)

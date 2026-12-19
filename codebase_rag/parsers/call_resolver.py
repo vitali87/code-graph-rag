@@ -5694,8 +5694,12 @@ class CallResolver:
                 deferred_pos=call_pos,
                 check_init_rebind=True,
             )
-        prefix, in_compound = _py_module_prefix_for_pos(parsed.body, call_pos)
-        if not in_compound:
+        prefix, containing = _py_module_prefix_for_pos(parsed.body, call_pos)
+        if not isinstance(containing, _PY_COMPOUND_STMTS):
+            if containing is not None and _py_expr_binds_before_pos(
+                containing, call_name, call_pos
+            ):
+                return "none", None
             return self._py_visible_import_in_stmts(
                 parsed, prefix, module_qn, call_name
             )
@@ -5824,6 +5828,8 @@ class CallResolver:
                     cur = self._py_descend_compound_pos(
                         stmt, module_qn, call_name, call_pos, cur
                     )
+                elif _py_expr_binds_before_pos(stmt, call_name, call_pos):
+                    cur = ([], True, True)
                 break
             cur = self._py_reaching_stmt_step(stmt, module_qn, call_name, cur)
         return cur
@@ -6050,10 +6056,26 @@ class CallResolver:
         next_qns.append(f"{star_mod}{cs.SEPARATOR_DOT}{name}")
         return next_qns, unresolved
 
+    def _py_can_shortcut_reexport(self, imported_qn: str) -> bool:
+        module_qn, sep, name = imported_qn.rpartition(cs.SEPARATOR_DOT)
+        if not sep:
+            return True
+        parsed = self._python_module_ast(module_qn)
+        if parsed is None:
+            return True
+        _, _, count = _python_final_module_binding(parsed, name)
+        return count <= 1 or not _py_deferred_can_run_before_rebind(
+            parsed.body, name, None
+        )
+
     def _py_expand_possible_target(
         self, imported_qn: str, python_stars: PythonStarRules | None
     ) -> tuple[set[str], list[str], bool]:
-        exact = self._follow_python_reexports(imported_qn)
+        exact = (
+            self._follow_python_reexports(imported_qn)
+            if self._py_can_shortcut_reexport(imported_qn)
+            else None
+        )
         if exact is not None:
             if exact in self.function_registry:
                 return {exact}, [], False
@@ -6409,8 +6431,8 @@ class CallResolver:
             parsed, module_qn, caller_qn or module_qn, call_pos
         )
         if located and not enclosing and not lambdas:
-            prefix, in_compound = _py_module_prefix_for_pos(parsed.body, call_pos)
-            if not in_compound:
+            prefix, containing = _py_module_prefix_for_pos(parsed.body, call_pos)
+            if not isinstance(containing, _PY_COMPOUND_STMTS):
                 return prefix
         return parsed.body
 
@@ -11694,29 +11716,89 @@ def _py_stmts_contain_pos(stmts: list[ast.stmt], call_pos: tuple[int, int]) -> b
     return bool(stmts) and any(_py_stmt_contains_pos(stmt, call_pos) for stmt in stmts)
 
 
+_PY_COMP_EXPRS = (
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+
+
+def _py_ifexp_binds_before_pos(
+    node: ast.IfExp, name: str, call_pos: tuple[int, int]
+) -> bool:
+    if _py_stmt_contains_pos(node.test, call_pos):
+        return _py_expr_binds_before_pos(node.test, name, call_pos)
+    if _py_stmt_contains_pos(node.body, call_pos):
+        return _py_nodes_touch_module_name(
+            (node.test,), name
+        ) or _py_expr_binds_before_pos(node.body, name, call_pos)
+    if _py_stmt_contains_pos(node.orelse, call_pos):
+        return _py_nodes_touch_module_name(
+            (node.test,), name
+        ) or _py_expr_binds_before_pos(node.orelse, name, call_pos)
+    end = _py_node_end(node)
+    return (
+        end is not None
+        and end <= call_pos
+        and _py_nodes_touch_module_name((node,), name)
+    )
+
+
+def _py_comp_binds_before_pos(
+    node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    name: str,
+    call_pos: tuple[int, int],
+) -> bool:
+    if not _py_stmt_contains_pos(node, call_pos):
+        end = _py_node_end(node)
+        return (
+            end is not None
+            and end <= call_pos
+            and _py_nodes_touch_module_name((node,), name)
+        )
+    if node.generators and _py_stmt_contains_pos(node.generators[0].iter, call_pos):
+        return _py_expr_binds_before_pos(node.generators[0].iter, name, call_pos)
+    return _py_nodes_touch_module_name((node,), name)
+
+
+def _py_named_expr_matches_before_pos(
+    node: ast.NamedExpr, name: str, call_pos: tuple[int, int]
+) -> bool:
+    end = _py_node_end(node)
+    return (
+        isinstance(node.target, ast.Name)
+        and node.target.id == name
+        and end is not None
+        and end <= call_pos
+    )
+
+
+def _py_expr_node_step(
+    node: ast.AST, name: str, call_pos: tuple[int, int]
+) -> tuple[bool, Iterable[ast.AST]]:
+    if isinstance(node, ast.Lambda):
+        return False, _py_def_time_children(node)
+    if isinstance(node, ast.IfExp):
+        return _py_ifexp_binds_before_pos(node, name, call_pos), ()
+    if isinstance(node, _PY_COMP_EXPRS):
+        return _py_comp_binds_before_pos(node, name, call_pos), ()
+    if isinstance(node, ast.NamedExpr):
+        return _py_named_expr_matches_before_pos(node, name, call_pos), (node.value,)
+    return False, ast.iter_child_nodes(node)
+
+
 def _py_expr_binds_before_pos(
     expr: ast.AST, name: str, call_pos: tuple[int, int]
 ) -> bool:
     """Whether `expr` binds `name` via an expression (e.g. `:=`) that completes
-    at or before `call_pos` in evaluation order."""
+    at or before `call_pos` in Python evaluation order."""
     stack: list[ast.AST] = [expr]
     while stack:
-        node = stack.pop()
-        if isinstance(node, ast.Lambda):
-            stack.extend(_py_def_time_children(node))
-            continue
-        if isinstance(node, ast.NamedExpr):
-            end = _py_node_end(node)
-            if (
-                isinstance(node.target, ast.Name)
-                and node.target.id == name
-                and end is not None
-                and end <= call_pos
-            ):
-                return True
-            stack.append(node.value)
-            continue
-        stack.extend(ast.iter_child_nodes(node))
+        hit, children = _py_expr_node_step(stack.pop(), name, call_pos)
+        if hit:
+            return True
+        stack.extend(children)
     return False
 
 
@@ -11989,17 +12071,17 @@ def _py_enclosing_with_closures(
 
 def _py_module_prefix_for_pos(
     body: list[ast.stmt], call_pos: tuple[int, int]
-) -> tuple[list[ast.stmt], bool]:
-    """Return `(prefix_stmts, in_compound)` for an import-time call at `call_pos`."""
+) -> tuple[list[ast.stmt], ast.stmt | None]:
+    """Return `(prefix_stmts, containing_stmt)` for an import-time call at `call_pos`."""
     prefix: list[ast.stmt] = []
     for stmt in body:
         start = _py_node_start(stmt)
         if start is not None and start > call_pos:
             break
         if _py_stmt_contains_pos(stmt, call_pos):
-            return prefix, isinstance(stmt, _PY_COMPOUND_STMTS)
+            return prefix, stmt
         prefix.append(stmt)
-    return prefix, False
+    return prefix, None
 
 
 def _py_scope_defs(
