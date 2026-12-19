@@ -313,6 +313,10 @@ GRAPH_UNREACHABLE = (
     "`cgr daemon up`, or set MEMGRAPH_HOST/MEMGRAPH_PORT. `cgr doctor` checks "
     "the setup."
 )
+MG_SCHEMA_INCOMPLETE = (
+    "Cannot enforce uniqueness for {constraints}. Pending indexes: {indexes}. "
+    "Stopped before ingestion. Retry once competing transactions finish. {error}"
+)
 MGCLIENT_MISSING = (
     "Error: GRAPH_BACKEND=memgraph needs the Memgraph driver, which is not "
     "installed. Install it with `pip install 'code-graph-rag[memgraph]'` (or "

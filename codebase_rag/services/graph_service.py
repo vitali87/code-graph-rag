@@ -97,6 +97,7 @@ from ..graph_dialects import (
     DIALECT_NEO4J,
     DIALECT_SQLITE,
     GraphDialect,
+    MemgraphDialect,
     get_dialect,
 )
 from ..mgclient_compat import MGCLIENT_AVAILABLE, mgclient
@@ -268,7 +269,7 @@ def _missing_endpoints(row: ResultRow) -> str:
     )
 
 
-def _retry_transient[T](execute: Callable[[], T]) -> T:
+def _retry_transient[T](execute: Callable[[], T], *, quiet: bool = False) -> T:
     """Run `execute`, again after a doubling wait while Memgraph reports a
     transient conflict (issue #2441).
 
@@ -281,7 +282,8 @@ def _retry_transient[T](execute: Callable[[], T]) -> T:
             return execute()
         except _MgclientTransientError as exc:
             delay = MG_TRANSIENT_RETRY_BASE_DELAY_S * 2 ** (attempt - 1)
-            logger.warning(
+            log = logger.debug if quiet else logger.warning
+            log(
                 ls.MG_TRANSIENT_RETRY.format(
                     delay=delay,
                     attempt=attempt,
@@ -563,9 +565,15 @@ class MemgraphIngestor:
         self,
         query: str,
         params: dict[str, PropertyValue] | None = None,
+        *,
+        schema: bool = False,
     ) -> list[ResultRow]:
         params = params or {}
         with self._get_cursor() as cursor:
+            if schema:
+                # The schema loop owns retries and reports the whole backlog.
+                cursor.execute(query, params)
+                return self._cursor_to_results(cursor)
             try:
                 _retry_transient(partial(cursor.execute, query, params))
                 return self._cursor_to_results(cursor)
@@ -802,17 +810,81 @@ class MemgraphIngestor:
         issue #897 migration purged, so a caller knows whether the graph
         lost structure it must rebuild."""
         logger.info(ls.MG_ENSURING_CONSTRAINTS)
-        purged = self._migrate_legacy_path_keys()
+        existing = self._execute_query(self._dialect.show_constraints())
+        purged = self._migrate_legacy_path_keys(existing)
+        indexes = [
+            *NODE_UNIQUE_CONSTRAINTS.items(),
+            *((label, KEY_NAME) for label in NODE_NAME_INDEXES),
+            *((label, KEY_PATH) for label in NODE_PATH_INDEXES),
+        ]
+        if self._dialect.name == DIALECT_MEMGRAPH:
+            self._ensure_memgraph_schema(existing, indexes)
+            return purged
         for label, prop in NODE_UNIQUE_CONSTRAINTS.items():
             try:
                 self._execute_query(self._dialect.create_constraint(label, prop))
             except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
                 pass
         logger.info(ls.MG_CONSTRAINTS_DONE)
-        self._ensure_indexes()
+        logger.info(ls.MG_ENSURING_INDEXES)
+        for label, prop in indexes:
+            try:
+                self._execute_query(self._dialect.create_index(label, prop))
+            except Exception:  # noqa: S110 - best effort on other engines
+                pass
+        logger.info(ls.MG_INDEXES_DONE)
         return purged
 
-    def _migrate_legacy_path_keys(self) -> int:
+    def _ensure_memgraph_schema(
+        self, existing: list[ResultRow], indexes: list[tuple[str, str]]
+    ) -> None:
+        index_rows = self._execute_query(MemgraphDialect.show_indexes())
+        constraints = {
+            f"{label}.{prop}": self._dialect.create_constraint(label, prop)
+            for label, prop in NODE_UNIQUE_CONSTRAINTS.items()
+            if not any(
+                self._dialect.constraint_row_matches(row, label, prop)
+                for row in existing
+            )
+        }
+        missing_indexes = {
+            f"{label}.{prop}": self._dialect.create_index(label, prop)
+            for label, prop in indexes
+            if not any(
+                MemgraphDialect.index_row_matches(row, label, prop)
+                for row in index_rows
+            )
+        }
+
+        def create_missing() -> None:
+            # One retry budget covers the whole schema. Resume at the first
+            # uncommitted statement after losing exclusive access.
+            for pending in (constraints, missing_indexes):
+                while pending:
+                    key = next(iter(pending))
+                    try:
+                        self._execute_query(pending[key], schema=True)
+                    except _MgclientDatabaseError as error:
+                        if ERR_SUBSTR_ALREADY_EXISTS not in str(error).lower():
+                            raise
+                    del pending[key]
+
+        try:
+            _retry_transient(create_missing, quiet=True)
+        except _MgclientError as error:
+            names = ", ".join(missing_indexes)
+            if constraints:
+                raise GraphUnavailableError(
+                    ex.MG_SCHEMA_INCOMPLETE.format(
+                        constraints=", ".join(constraints), indexes=names, error=error
+                    )
+                ) from error
+            logger.warning(ls.MG_INDEXES_PENDING.format(indexes=names, error=error))
+            return
+        logger.info(ls.MG_CONSTRAINTS_DONE)
+        logger.info(ls.MG_INDEXES_DONE)
+
+    def _migrate_legacy_path_keys(self, existing_rows: list[ResultRow]) -> int:
         """Retire the superseded Folder/File relative-path keys (issue #897).
 
         A database that still enforces the legacy constraints was written by
@@ -825,7 +897,6 @@ class MemgraphIngestor:
         keys off the data, not the constraints: damage outlives the schema
         when an earlier partial upgrade already dropped them.
         """
-        existing_rows = self._execute_query(self._dialect.show_constraints())
         # Carry the server's own name for each match: engines that drop by
         # name (Neo4j) must drop the constraint that actually exists, not
         # one whose name we derived -- a legacy constraint predates this
@@ -864,28 +935,6 @@ class MemgraphIngestor:
         if purged:
             logger.warning(ls.MG_LEGACY_PURGE.format(count=purged))
         return purged
-
-    def _ensure_indexes(self) -> None:
-        logger.info(ls.MG_ENSURING_INDEXES)
-        for label, prop in NODE_UNIQUE_CONSTRAINTS.items():
-            try:
-                self._execute_query(self._dialect.create_index(label, prop))
-            except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
-                pass
-        # The unique-key indexes serve MERGE at write time; generated Cypher
-        # reads filter on bare `name`, which needs its own label+name index
-        # or every lookup is a full label scan.
-        for label in NODE_NAME_INDEXES:
-            try:
-                self._execute_query(self._dialect.create_index(label, KEY_NAME))
-            except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
-                pass
-        for label in NODE_PATH_INDEXES:
-            try:
-                self._execute_query(self._dialect.create_index(label, KEY_PATH))
-            except Exception:  # noqa: S110 - _execute_query logged it; DDL failure must not stop ingestion
-                pass
-        logger.info(ls.MG_INDEXES_DONE)
 
     def ensure_node_batch(
         self, label: str, properties: dict[str, PropertyValue]
