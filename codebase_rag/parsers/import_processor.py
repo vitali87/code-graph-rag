@@ -7735,8 +7735,10 @@ class ImportProcessor:
                 module, match, target = key.rpartition(marker)
                 if not match:
                     continue
-                prefix = _dotted_dir(module + match)
-                name = _dotted_dir(target.removesuffix(cs.EXT_JAVA))
+                prefix = (module + match).replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
+                name = target.removesuffix(cs.EXT_JAVA).replace(
+                    cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT
+                )
                 self._java_module_prefixes.setdefault(name, prefix)
                 package, dot, _ = name.rpartition(cs.SEPARATOR_DOT)
                 if package:
