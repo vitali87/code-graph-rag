@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from loguru import logger
 
 from . import constants as cs
-from . import logs as ls
 from .cli_help import HELP_CAPTURE
 
 # Relationships that are usually meaningless without a companion still
@@ -56,7 +55,9 @@ def _selection_for(
 ) -> CaptureSelection:
     for rel, companion in _SOFT_DEPENDENCIES.items():
         if rel in enabled_rels and companion not in enabled_rels:
-            logger.warning(ls.CAPTURE_DEPENDENCY_GAP.format(rel=rel, missing=companion))
+            logger.warning(
+                f"Capture selection keeps {rel} but its usual companion {companion} is disabled; obeying as requested (edges may be incomplete)"
+            )
     return CaptureSelection(
         enabled_rels=enabled_rels,
         enabled_node_labels=_node_labels_for(enabled_rels),
@@ -127,7 +128,7 @@ def resolve_capture(tokens: Iterable[str]) -> CaptureSelection:
         name = token.lstrip(cs.CAPTURE_DROP_PREFIX + cs.CAPTURE_ADD_PREFIX)
         rels = _resolve_token(name)
         if rels is None:
-            logger.warning(ls.CAPTURE_UNKNOWN_TOKEN.format(token=token))
+            logger.warning(f"Ignoring unknown capture token: {token}")
             continue
         if drop:
             enabled -= rels
@@ -139,7 +140,11 @@ def resolve_capture(tokens: Iterable[str]) -> CaptureSelection:
             and _is_group(name)
             and rels <= enabled
         ):
-            logger.warning(ls.CAPTURE_GROUP_ALREADY_ON.format(group=name.lower()))
+            logger.warning(
+                "Capture group '{group}' adds nothing: it is already captured. A group is added to the defaults; use `--capture none --capture {group}` to capture only it, or `-GROUP` to drop a group.".format(
+                    group=name.lower()
+                )
+            )
         enabled |= rels
 
     return _selection_for(frozenset(enabled))
@@ -149,7 +154,7 @@ def split_spec(spec: str) -> list[str]:
     out: list[str] = []
     token = ""
     for ch in spec:
-        if ch in cs.CAPTURE_TOKEN_SEPARATORS:
+        if ch in ",; ":
             if token:
                 out.append(token)
                 token = ""

@@ -14,11 +14,7 @@ from collections.abc import Iterable
 from ..constants.embedded_graph import (
     EG_META_GRAPH_VERSION,
     EG_NODE_ID,
-    EG_NODE_LABELS,
     EG_NODE_PROPERTIES,
-    EG_REL_END,
-    EG_REL_START,
-    EG_REL_TYPE,
     EgDirection,
     EgSqlFn,
 )
@@ -823,11 +819,11 @@ def entity_object(row_id: str, rel: bool) -> str:
         fields = [
             sql_str(EG_NODE_ID),
             column(row, ID),
-            sql_str(EG_REL_TYPE),
+            sql_str("type"),
             column(row, TYPE),
-            sql_str(EG_REL_START),
+            sql_str("start"),
             column(row, SRC),
-            sql_str(EG_REL_END),
+            sql_str("end"),
             column(row, DST),
             sql_str(EG_NODE_PROPERTIES),
             json_text(column(row, PROPS)),
@@ -836,7 +832,7 @@ def entity_object(row_id: str, rel: bool) -> str:
         fields = [
             sql_str(EG_NODE_ID),
             column(row, ID),
-            sql_str(EG_NODE_LABELS),
+            sql_str("labels"),
             json_array([column(row, LABEL)]),
             sql_str(EG_NODE_PROPERTIES),
             json_text(column(row, PROPS)),

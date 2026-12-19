@@ -36,11 +36,11 @@ _NAME_WINDOW = 512
 _DECLARATION_KEYWORDS = frozenset(
     {
         cs.TS_LEAN_KW_DEF,
-        cs.TS_LEAN_KW_THEOREM,
-        cs.TS_LEAN_KW_LEMMA,
-        cs.TS_LEAN_KW_ABBREV,
+        "theorem",
+        "lemma",
+        "abbrev",
         cs.TS_LEAN_KW_INSTANCE,
-        cs.TS_LEAN_KW_STRUCTURE,
+        "structure",
         cs.TS_LEAN_KW_CLASS,
         cs.TS_LEAN_INDUCTIVE,
         cs.TS_LEAN_OPAQUE,
@@ -281,7 +281,7 @@ def lean_instance_name(node: Node) -> str | None:
     type_names = _instance_type_names(node.child_by_field_name(cs.LEAN_FIELD_TYPE))
     if not type_names:
         return None
-    return cs.LEAN_INSTANCE_NAME_PREFIX + "".join(type_names)
+    return "inst" + "".join(type_names)
 
 
 def lean_local_name(node: Node) -> str | None:
@@ -308,7 +308,7 @@ def lean_simple_name(node: Node) -> str | None:
 def lean_keyword(node: Node) -> str | None:
     """The keyword a declaration is written with: `def`, `theorem`,
     `instance`, `structure`, `class`, `inductive`."""
-    kind = node.child_by_field_name(cs.LEAN_FIELD_KIND)
+    kind = node.child_by_field_name("kind")
     if kind is not None:
         return kind.type
     return next(
@@ -360,7 +360,7 @@ def lean_decorators(node: Node) -> list[str]:
     decorators: list[str] = []
     for attributes in outer.children_by_field_name(cs.LEAN_FIELD_ATTRIBUTES):
         for entry in attributes.named_children:
-            if entry.type != cs.TS_LEAN_ATTRIBUTE_ENTRY or entry.text is None:
+            if entry.type != "attribute_entry" or entry.text is None:
                 continue
             text = " ".join(decode_node_text(entry.text).split())
             if text and text not in decorators:
@@ -531,9 +531,9 @@ def _field_names(node: Node, field: str) -> list[str]:
 def _open_parts(
     node: Node,
 ) -> tuple[tuple[str, ...], dict[str, str], dict[str, frozenset[str]]]:
-    namespaces = _field_names(node, cs.LEAN_FIELD_NAMESPACE)
-    only = _field_names(node, cs.LEAN_FIELD_ONLY)
-    hiding = _field_names(node, cs.LEAN_FIELD_HIDING)
+    namespaces = _field_names(node, "namespace")
+    only = _field_names(node, "only")
+    hiding = _field_names(node, "hiding")
     if only:
         # `open Foo (a b)`: the listed names alone, each from `Foo`.
         return (
@@ -647,10 +647,10 @@ def lean_import_is_private(statement: Node) -> bool:
     """Whether an `import` is the importing file's alone: in a file of Lean's
     module system (one that opens with `module`), every import but a `public`
     one. Outside it, every import is passed on to what imports the file."""
-    if statement.child_by_field_name(cs.LEAN_FIELD_VISIBILITY) is not None:
+    if statement.child_by_field_name("visibility") is not None:
         return False
     root = _root_of(statement)
-    return any(child.type == cs.TS_LEAN_MODULE_HEADER for child in root.named_children)
+    return any(child.type == "module_header" for child in root.named_children)
 
 
 def _mutual_lines(root: Node) -> list[int]:

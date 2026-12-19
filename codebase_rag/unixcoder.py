@@ -36,7 +36,7 @@ class UniXcoder(nn.Module):
         self.lm_head.weight = self.model.embeddings.word_embeddings.weight
         self.lsm: nn.LogSoftmax = nn.LogSoftmax(dim=-1)
 
-        self.tokenizer.add_tokens([cs.UNIXCODER_MASK_TOKEN], special_tokens=True)
+        self.tokenizer.add_tokens(["<mask0>"], special_tokens=True)
 
     def tokenize(
         self,

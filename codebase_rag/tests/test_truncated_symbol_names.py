@@ -12,18 +12,11 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-import pytest
 from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.parser_loader import load_parsers
 from evals.cgr_graph import _StatefulIngestor
-
-
-@pytest.fixture(scope="module")
-def parsers_and_queries() -> tuple[dict, dict]:
-    return load_parsers()
 
 
 def _index(

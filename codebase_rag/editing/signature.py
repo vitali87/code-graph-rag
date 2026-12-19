@@ -139,7 +139,7 @@ class SignatureChanger:
         found_hierarchy = hierarchy(self.fetch_all, self.project, qn)
         if found_hierarchy.guessed and not allow_heuristic:
             raise SignatureRefused(
-                cs.SIGNATURE_GUESSED_HIERARCHY.format(
+                "Cannot change the signature of {qn}: its override hierarchy includes guessed member(s) ({members}); pass allow_heuristic to rewrite them".format(
                     qn=qn,
                     members=cs.SEPARATOR_COMMA_SPACE.join(
                         sorted(found_hierarchy.guessed)
@@ -274,15 +274,13 @@ class SignatureChanger:
         dialect = _DIALECTS.get(language) if language is not None else None
         if language is None or dialect is None:
             raise SignatureRefused(
-                cs.SIGNATURE_UNSUPPORTED_LANGUAGE.format(
-                    qn=qn, path=path, issue=LANGUAGES_ISSUE
-                )
+                f"Cannot change the signature of {qn}: {path} is in a language it does not support yet; Python, JavaScript, TypeScript, Go, Rust, Java, C#, C and C++ are supported (issue #{LANGUAGES_ISSUE})"
             )
         try:
             source = patcher.source(path)
         except PatcherError as error:
             raise SignatureRefused(
-                cs.SIGNATURE_DEFINITION_UNREADABLE.format(qn=qn, path=path, error=error)
+                f"Cannot change the signature of {qn}: its file {path} cannot be read ({error}). The index names a file the tree no longer has; re-index and retry."
             ) from error
         start = definition["start_line"] or 1
         end = definition["end_line"] or start
@@ -429,12 +427,12 @@ class SignatureChanger:
         resolution = row["resolution"]
         if path is None or line is None or col is None:
             raise _Unmapped(
-                cs.SIGNATURE_SITE_NO_LOCATION.format(
-                    resolution=resolution or cs.EdgeResolution.DYNAMIC.value
-                )
+                f"site carries no location ({resolution or cs.EdgeResolution.DYNAMIC.value})"
             )
         if resolution in AMBIGUOUS and not allow_heuristic:
-            raise _Unmapped(cs.SIGNATURE_SITE_GUESSED.format(resolution=resolution))
+            raise _Unmapped(
+                f"site was resolved by {resolution}; pass allow_heuristic to rewrite it"
+            )
         # A call from another language reaches the definition through some
         # binding layer this operation cannot read. `.ts` and `.tsx` share one
         # TypeScript dialect and commonly call across files.
@@ -442,14 +440,12 @@ class SignatureChanger:
         if site_language is None or not _same_dialect_family(
             site_language, header.language
         ):
-            raise _Unmapped(cs.SIGNATURE_SITE_OTHER_LANGUAGE.format(path=path))
+            raise _Unmapped(f"{path} is not in the definition's language")
         dialect = _DIALECTS[header.language]
         try:
             source = patcher.source(path)
         except PatcherError as error:
-            raise _Unmapped(
-                cs.SIGNATURE_SITE_UNREADABLE_FILE.format(error=error)
-            ) from error
+            raise _Unmapped(f"file cannot be read ({error})") from error
         end_line, end_col = row["end_line"], row["end_col"]
         recorded_end = (
             (end_line - 1, end_col)
@@ -459,7 +455,7 @@ class SignatureChanger:
         root = self._parsers[site_language].parse(source).root_node
         call = call_node_at(root, line, col, recorded_end)
         if call is None:
-            raise _Unmapped(cs.SIGNATURE_SITE_NO_CALL)
+            raise _Unmapped("no call found at the recorded position")
         args = dialect.site_arguments(header, call, source)
         bound = dialect.bind_arguments(args, source, old)
         site = SignatureSite(_CALL, path, line, col, row["qualified_name"], resolution)
@@ -489,7 +485,7 @@ class SignatureChanger:
             # not foresee) is a refusal, never a traceback past the tool.
             tx.rollback()
             raise SignatureRefused(
-                cs.SIGNATURE_STAGE_FAILED.format(error=error)
+                f"Cannot stage the signature change: {error}"
             ) from error
         changed = [
             staged.path
@@ -499,9 +495,7 @@ class SignatureChanger:
         if changed:
             tx.rollback()
             raise SignatureRefused(
-                cs.SIGNATURE_SOURCE_CHANGED.format(
-                    files=cs.SEPARATOR_COMMA_SPACE.join(changed)
-                )
+                f"Cannot stage the signature change: {cs.SEPARATOR_COMMA_SPACE.join(changed)} changed on disk after the change was planned; retry once the tree is settled"
             )
         broken = [key for key, result in results.items() if result.parses is False]
         return tx, dict(results), broken
@@ -681,7 +675,7 @@ def _passes_receiver(call: Node, source: bytes, method_qn: str) -> bool:
         return False
     if target.type == cs.TS_PY_CALL:
         callee = target.child_by_field_name(cs.FIELD_FUNCTION)
-        return callee is not None and _text(callee, source) == cs.PY_TYPE_BUILTIN
+        return callee is not None and _text(callee, source) == "type"
     if target.type == cs.TS_PY_ATTRIBUTE:
         attribute = target.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
         name = _text(attribute, source) if attribute is not None else ""
@@ -692,7 +686,7 @@ def _passes_receiver(call: Node, source: bytes, method_qn: str) -> bool:
         return False
     owner = method_qn.rsplit(cs.SEPARATOR_DOT, 2)
     return (
-        name in (cs.PY_KEYWORD_CLS, cs.PY_CLASS_ATTRIBUTE)
+        name in (cs.PY_KEYWORD_CLS, "__class__")
         or (len(owner) == 3 and name == owner[1])
         or (name[:1].isupper() and not name.isupper())
     )
