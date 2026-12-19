@@ -520,7 +520,13 @@ MCP_RENAME = (
     "otherwise nothing is written. Set `dry_run` to see the plan and diff "
     "without touching the tree. Applied edits are recorded for `cgr edits "
     "undo`, and Markdown mentions of the old name are listed for a human to "
-    "review."
+    "review. Large apply replies return counts, a verification verdict, and "
+    "short samples instead of the diff and graph delta. See `edits_show` "
+    "with `include_diff=true` for a recorded edit's diff."
+)
+MCP_PARAM_RENAME_INCLUDE_DETAILS = (
+    "True: return the full report (may be large). False: only the compact "
+    "receipt. Omit to keep full previews and compact oversized apply replies."
 )
 MCP_PARAM_NEW_NAME = "The new identifier."
 MCP_PARAM_ALLOW_HEURISTIC = (

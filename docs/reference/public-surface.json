@@ -6513,6 +6513,9 @@
           "dry_run": {
             "type": "boolean"
           },
+          "include_details": {
+            "type": "boolean"
+          },
           "new_name": {
             "type": "string"
           },
