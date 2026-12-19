@@ -929,6 +929,9 @@ def _written_attrs_in_function(source: bytes, start: int, end: int) -> set[str]:
 _DYNAMIC_BINDING_CALLS = frozenset(
     {"globals", "vars", "locals", "setattr", "delattr", "exec", "eval"}
 )
+_DYNAMIC_BINDING_ATTRS = frozenset(
+    {"__dict__", "__globals__", "__builtins__", "__closure__"}
+)
 
 
 def _is_dynamic_rebind_node(node: ast.AST) -> bool:
@@ -938,7 +941,7 @@ def _is_dynamic_rebind_node(node: ast.AST) -> bool:
             return True
         if isinstance(func, ast.Attribute) and func.attr in _DYNAMIC_BINDING_CALLS:
             return True
-    return isinstance(node, ast.Attribute) and node.attr == "__dict__"
+    return isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_BINDING_ATTRS
 
 
 def _has_dynamic_rebind(source: bytes, start: int, end: int) -> bool:

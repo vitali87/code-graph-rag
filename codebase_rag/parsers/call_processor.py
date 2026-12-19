@@ -8069,7 +8069,7 @@ class CallProcessor:
         ):
             return False
         ambiguous = self._resolver.python_ambiguous_import_targets(
-            call_name, ctx.module_qn, ctx.caller_qn
+            call_name, ctx.module_qn, ctx.caller_qn, call_point=call_node.start_byte
         )
         if not ambiguous:
             return False
