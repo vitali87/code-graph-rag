@@ -112,6 +112,8 @@ TS_RS_IF_EXPRESSION = "if_expression"
 # walk so the referent's taint carries through (issue #714).
 TS_RS_REFERENCE_EXPRESSION = "reference_expression"
 TS_RS_FOR_EXPRESSION = "for_expression"
+TS_RS_LET_CONDITION = "let_condition"
+TS_RS_TYPE_BINDING = "type_binding"
 TS_RS_WHILE_EXPRESSION = "while_expression"
 TS_RS_LOOP_EXPRESSION = "loop_expression"
 # A Rust call node whose callee is descended for chain flattening: a plain call
@@ -447,6 +449,11 @@ RS_ITER_NEUTRAL_HOPS = frozenset(
 )
 # Sequence containers whose FIRST generic argument is the element type.
 RS_ELEMENT_CONTAINERS = frozenset({"Vec", "VecDeque"})
+RS_ITER_TYPES = frozenset({"Iter", "IterMut", "IntoIter"})
+RS_ITER_TRAIT = "Iterator"
+RS_ITER_ITEM = "Item"
+RS_ITER_NEXT = "next"
+RS_PAYLOAD_VARIANTS = {"Option": "Some", "Result": "Ok"}
 RS_ITER_MAP = "map"
 RS_ITER_COLLECT = "collect"
 TS_RS_ARRAY_TYPE = "array_type"
