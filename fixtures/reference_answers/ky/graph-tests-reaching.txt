@@ -8,6 +8,104 @@ status: 0
     "path": "test/headers.ts",
     "qualified_name": "ky.test.headers",
     "through": "ky.source.utils.timeout.timeout"
+  },
+  {
+    "depth": 5,
+    "label": "Module",
+    "path": "test/fetch.ts",
+    "qualified_name": "ky.test.fetch",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Module",
+    "path": "test/hooks.ts",
+    "qualified_name": "ky.test.hooks",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Module",
+    "path": "test/main.ts",
+    "qualified_name": "ky.test.main",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Module",
+    "path": "test/methods.ts",
+    "qualified_name": "ky.test.methods",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Module",
+    "path": "test/prefix-url.ts",
+    "qualified_name": "ky.test.prefix-url",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Module",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test@149",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test@182",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test@376",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test@393",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test@604",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test@618",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Function",
+    "path": "test/retry.ts",
+    "qualified_name": "ky.test.retry.test@651",
+    "through": "ky.source.index.createInstance.ky"
   }
 ]
 --- stderr
