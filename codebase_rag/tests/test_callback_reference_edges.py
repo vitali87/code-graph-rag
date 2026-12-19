@@ -479,3 +479,88 @@ def test_bound_function_flows_through_passthrough_param(tmp_path: Path) -> None:
     }
     rels = _run_rels(tmp_path, files)
     assert _has(rels, "flow2.run", "CALLS", "flow2.handler")
+
+
+_CLASS_ARGUMENTS = """import contextlib as ctx
+import pytest
+from builtins import isinstance as matches
+from collections import defaultdict
+from threading import Thread
+from typing import cast as convert
+from models import Circle, AppError
+
+def is_circle(x): return isinstance(x, Circle)
+def check_super(x): return super(Circle, x)
+def tuple_check(x): return matches(x, (int, (Circle, str)))
+def subtype(t): return issubclass(t, Circle)
+def as_circle(x): return convert(Circle, x)
+def has_r(): return hasattr(Circle, "r")
+def by_type(): return type(Circle)
+def show(): return repr(Circle)
+def make_all(xs): return list(map(Circle, xs))
+def ordered(xs): return sorted(xs, key=Circle)
+def factory(): return defaultdict(Circle)
+def thread(): return Thread(target=Circle)
+def raised():
+    with pytest.raises(
+        # Only the exception type
+        AppError
+    ): pass
+def quiet():
+    with ctx.suppress(AppError): pass
+def action(): pass
+class Cases:
+    def check(self): self.assertRaises(AppError, action)
+    def check_pattern(self): self.assertRaisesRegex(AppError, "bad", Circle)
+    def check_type(self, x): self.assertIsInstance(x, Circle)
+"""
+
+_CLASS_DEFS = """class Circle:
+    def __init__(self, r=1): self.r = r
+
+class AppError(Exception):
+    def __init__(self, msg=""): super().__init__(msg)
+"""
+
+
+def test_inspecting_a_class_references_it_without_calling_init(tmp_path: Path) -> None:
+    rels = _run_rels(
+        tmp_path, {"models.py": _CLASS_DEFS, "checks.py": _CLASS_ARGUMENTS}
+    )
+    for owner in (
+        "is_circle",
+        "check_super",
+        "tuple_check",
+        "subtype",
+        "as_circle",
+        "has_r",
+        "by_type",
+        "show",
+        "Cases.check_type",
+    ):
+        assert _has(rels, f"checks.{owner}", REFERENCES, "models.Circle")
+    for owner in ("raised", "quiet", "Cases.check", "Cases.check_pattern"):
+        assert _has(rels, f"checks.{owner}", REFERENCES, "models.AppError")
+    assert not any(
+        edge == cs.RelationshipType.CALLS and dst.endswith("models.AppError.__init__")
+        for _, edge, dst in rels
+    )
+    assert {
+        src.split(".checks.")[-1]
+        for src, edge, dst in rels
+        if edge == cs.RelationshipType.CALLS and dst.endswith("models.Circle.__init__")
+    } == {"make_all", "ordered", "factory", "thread", "Cases.check_pattern"}
+    assert _has(rels, "checks.Cases.check", cs.RelationshipType.CALLS, "checks.action")
+
+
+def test_custom_cast_can_still_construct_its_argument(tmp_path: Path) -> None:
+    rels = _run_rels(
+        tmp_path,
+        {
+            "models.py": _CLASS_DEFS,
+            "checks.py": "from models import Circle\nfrom plugin import cast\ndef build(): return cast(Circle)\n",
+        },
+    )
+    assert _has(
+        rels, "checks.build", cs.RelationshipType.CALLS, "models.Circle.__init__"
+    )

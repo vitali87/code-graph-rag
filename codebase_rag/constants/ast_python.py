@@ -398,6 +398,51 @@ PY_BINARY_OPERATOR_DUNDERS: dict[str, str] = {
 }
 PY_BUILTIN_LEN = "len"
 PY_BUILTIN_GETATTR = "getattr"
+
+# These calls inspect or store a class object. The exception assertions
+# below can also take a callable, so only their first argument is a type.
+PY_CLASS_VALUE_CALLS = frozenset(
+    {
+        "isinstance",
+        "issubclass",
+        "type",
+        "super",
+        "id",
+        "repr",
+        "vars",
+        "dir",
+        "hasattr",
+        "getattr",
+        "setattr",
+        "delattr",
+        "typing.cast",
+        "typing_extensions.cast",
+        "contextlib.suppress",
+        "self.assertIsInstance",
+        "self.assertNotIsInstance",
+    }
+)
+PY_EXCEPTION_TYPE_CALLS = frozenset(
+    {
+        "pytest.raises",
+        "pytest.warns",
+        "self.assertRaises",
+        "self.assertRaisesRegex",
+        "self.assertWarns",
+        "self.assertWarnsRegex",
+    }
+)
+PY_CLASS_ARG_WRAPPERS = frozenset(
+    {
+        TS_PY_KEYWORD_ARGUMENT,
+        TS_PY_TUPLE,
+        TS_PY_LIST,
+        TS_PY_SET,
+        TS_PY_PARENTHESIZED_EXPRESSION,
+        TS_PY_CONDITIONAL_EXPRESSION,
+        TS_PY_BOOLEAN_OPERATOR,
+    }
+)
 TS_PY_STRING_CONTENT = "string_content"
 PY_DUNDER_GETITEM = "__getitem__"
 PY_DUNDER_SETITEM = "__setitem__"
