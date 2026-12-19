@@ -2093,6 +2093,39 @@ class CallResolver:
                 targets.add((node_type, qn))
         return targets
 
+    def cpp_member_callee(
+        self,
+        name: str,
+        module_qn: str,
+        point: int,
+        previous: tuple[str, str],
+        this_class: str | None,
+    ) -> tuple[str, str] | None:
+        # A compound receiver (info->socket.swap) or a chain off an
+        # untyped factory (make().swap) can reach bare-name lookup as
+        # just "swap". Its free-function pick is impossible with member
+        # syntax, except through a callable field (#3176). Builtins are
+        # modelled separately and do not live in the project registry.
+        if previous[1] not in self.function_registry:
+            return previous
+        declaring = self.cpp_callable_fields.get(name)
+        if declaring and (
+            not this_class or declaring.intersection(self._mro(this_class))
+        ):
+            return previous
+        if this_class:
+            definers = self._cpp_member_definers(this_class, name)
+            return self._cpp_unique_member_method(definers, name)
+        methods = [
+            qn
+            for qn in self._trie_candidates(name, module_qn, point)
+            if self.function_registry[qn] == cs.NodeLabel.METHOD
+        ]
+        if len(methods) != 1:
+            return None
+        self.last_resolution = cs.EdgeResolution.HEURISTIC
+        return cs.NodeLabel.METHOD, methods[0]
+
     def cpp_namespace_callee(
         self, call: Node, module_qn: str, previous: tuple[str, str] | None
     ) -> tuple[str, str] | None:
