@@ -94,6 +94,8 @@ def follow_reexports(
     import_mapping: dict[str, dict[str, str]],
     function_registry: FunctionRegistryTrieProtocol,
     python_stars: PythonStarRules | None = None,
+    *,
+    prefer_import: Callable[[str], bool] | None = None,
 ) -> str:
     # `from .pkg import sym` records the importer's name against the re-export
     # module (pkg.sym), not the real definition (pkg.mod.sym), so an unregistered
@@ -101,9 +103,11 @@ def follow_reexports(
     # until a registered symbol is reached, guarding against cycles.
     # `python_stars` gives `from mod import *` Python's own binding rules,
     # which Python callers ask for by passing it.
-    if qn in function_registry:
+    if qn in function_registry and (prefer_import is None or not prefer_import(qn)):
         return qn
-    return _ImportMapWalk(import_mapping, function_registry, python_stars).follow(qn)[0]
+    return _ImportMapWalk(
+        import_mapping, function_registry, python_stars, prefer_import
+    ).follow(qn)[0]
 
 
 def _star_binds(
@@ -140,17 +144,26 @@ class _ImportMapWalk:
     still walked once.
     """
 
-    __slots__ = ("_imports", "_registry", "_python_stars", "_path", "_settled")
+    __slots__ = (
+        "_imports",
+        "_registry",
+        "_python_stars",
+        "_prefer_import",
+        "_path",
+        "_settled",
+    )
 
     def __init__(
         self,
         import_mapping: Mapping[str, Mapping[str, str]],
         function_registry: FunctionRegistryTrieProtocol,
         python_stars: PythonStarRules | None = None,
+        prefer_import: Callable[[str], bool] | None = None,
     ) -> None:
         self._imports = import_mapping
         self._registry = function_registry
         self._python_stars = python_stars
+        self._prefer_import = prefer_import
         self._path: set[str] = set()
         self._settled: dict[str, str] = {}
 
@@ -160,9 +173,13 @@ class _ImportMapWalk:
         current = qn
         entered: list[str] = []
         cut = False
-        while current and current not in self._registry and cs.SEPARATOR_DOT in current:
+        while current and cs.SEPARATOR_DOT in current:
             if current in self._settled:
                 current = self._settled[current]
+                break
+            if current in self._registry and (
+                self._prefer_import is None or not self._prefer_import(current)
+            ):
                 break
             if current in self._path:
                 cut = True
