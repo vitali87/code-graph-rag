@@ -400,23 +400,51 @@ async def test_mcp_change_signature_honors_allow_sensitive_writes(
     target = f"{PROJECT}.pkg.app.tfstate.secret_helper"
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", False)
-    refused = await registry.change_signature(
+    monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_READS", False)
+    refused_hit = await registry.change_signature(
         qualified_name=target,
         new_params=["*", "a"],
         body_replacements={"return a": "return a + 1"},
         project=PROJECT,
     )
-    assert isinstance(refused, dict), refused
-    assert "CGR_ALLOW_SENSITIVE_WRITES" in refused.get(cs.DICT_KEY_ERROR, ""), refused
+    refused_miss = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"not_in_file": "return a + 1"},
+        project=PROJECT,
+    )
+    assert isinstance(refused_hit, dict), refused_hit
+    assert isinstance(refused_miss, dict), refused_miss
+    assert "CGR_ALLOW_SENSITIVE_WRITES" in refused_hit.get(cs.DICT_KEY_ERROR, ""), (
+        refused_hit
+    )
+    assert refused_hit == refused_miss
     assert _read(root, "pkg/app.tfstate.py") == src
 
     monkeypatch.setattr(cgr_config.settings, "ALLOW_SENSITIVE_WRITES", True)
+    preview = await registry.change_signature(
+        qualified_name=target,
+        new_params=["*", "a"],
+        body_replacements={"return a": "return a + 1"},
+        dry_run=True,
+        include_details=True,
+        project=PROJECT,
+    )
+    expected_redacted = cs.MCP_DIFF_SENSITIVE_REDACTED.format(path="pkg/app.tfstate.py")
+    assert isinstance(preview, dict), preview
+    assert expected_redacted in preview.get("diff", ""), preview
+    assert "return a" not in preview.get("diff", ""), preview
+    assert _read(root, "pkg/app.tfstate.py") == src
+
     allowed = await registry.change_signature(
         qualified_name=target,
         new_params=["*", "a"],
         body_replacements={"return a": "return a + 1"},
+        include_details=True,
         project=PROJECT,
     )
     assert isinstance(allowed, dict), allowed
     assert allowed["applied"], allowed
+    assert expected_redacted in allowed.get("diff", ""), allowed
+    assert "return a" not in allowed.get("diff", ""), allowed
     assert "return a + 1" in _read(root, "pkg/app.tfstate.py")

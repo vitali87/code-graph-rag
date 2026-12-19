@@ -2389,7 +2389,7 @@ def test_change_signature_refuses_sensitive_file_when_disallowed(
     store, updater = _index(root)
     query = _query(store)
     target = f"{PROJECT}.pkg.app.tfstate.helper"
-    with pytest.raises(SignatureRefused, match="CGR_ALLOW_SENSITIVE_WRITES"):
+    with pytest.raises(SignatureRefused, match="CGR_ALLOW_SENSITIVE_WRITES") as hit:
         change_signature(
             root,
             query,
@@ -2399,6 +2399,17 @@ def test_change_signature_refuses_sensitive_file_when_disallowed(
             body_replacements={"return a": "return a + 1"},
             allow_sensitive=False,
         )
+    with pytest.raises(SignatureRefused, match="CGR_ALLOW_SENSITIVE_WRITES") as miss:
+        change_signature(
+            root,
+            query,
+            PROJECT,
+            target,
+            ["*", "a"],
+            body_replacements={"nonexistent_anchor": "return a + 1"},
+            allow_sensitive=False,
+        )
+    assert str(hit.value) == str(miss.value)
     assert _read(root, "pkg/app.tfstate.py") == src
 
     report = change_signature(
@@ -2413,3 +2424,144 @@ def test_change_signature_refuses_sensitive_file_when_disallowed(
     )
     assert report.applied, report
     assert "return a + 1" in _read(root, "pkg/app.tfstate.py")
+
+
+def test_python_def_then_star_does_not_certify_shadowed_local_def(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/right.py": "def helper(y: int) -> int:\n    return y + 10\n",
+            "pkg/unrelated.py": "def other(z: int) -> int:\n    return z\n",
+            "pkg/app.py": (
+                "def helper(x: int) -> int:\n"
+                "    return x\n"
+                "from pkg.right import *\n"
+                "def run() -> int:\n"
+                "    return helper(1)\n"
+            ),
+            "pkg/app_safe.py": (
+                "def safe_helper(x: int) -> int:\n"
+                "    return x\n"
+                "from pkg.unrelated import *\n"
+                "def run_safe() -> int:\n"
+                "    return safe_helper(2)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    query = _query(store)
+    report = change_signature(
+        root,
+        query,
+        PROJECT,
+        f"{PROJECT}.pkg.app.helper",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    assert "return helper(1)" in _read(root, "pkg/app.py")
+
+    safe_report = change_signature(
+        root,
+        query,
+        PROJECT,
+        f"{PROJECT}.pkg.app_safe.safe_helper",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert safe_report.applied, safe_report
+    assert "return safe_helper(x=2)" in _read(root, "pkg/app_safe.py")
+    _smoke(
+        root,
+        "from pkg.app import run\n"
+        "from pkg.app_safe import run_safe\n"
+        "assert run() == 11\n"
+        "assert run_safe() == 2\n",
+    )
+
+
+def test_python_lambda_param_shadows_enclosing_import_while_free_and_default_keep_it(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/right.py": "def second(y: int) -> int:\n    return y + 10\n",
+            "pkg/app.py": (
+                "def run(replacement):\n"
+                "    from pkg.left import first as h; a = (lambda h: h(1))(replacement)\n"
+                "    b = (lambda: h(2))()\n"
+                "    c = (lambda v=h(3): v)()\n"
+                "    return a, b, c\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "(lambda h: h(1))(replacement)" in app_src
+    assert "(lambda: h(x=2))()" in app_src
+    assert "(lambda v=h(x=3): v)()" in app_src
+    _smoke(
+        root,
+        "from pkg.app import run\n"
+        "from pkg.right import second\n"
+        "assert run(second) == (11, 2, 3)\n",
+    )
+
+
+def test_python_import_time_call_before_later_reexport_uses_earlier_binding(
+    temp_repo: Path,
+) -> None:
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/old.py": "def first(y: int) -> int:\n    return y + 10\n",
+            "pkg/impl.py": "def execute(x: int) -> int:\n    return x\n",
+            "pkg/reexport.py": "from pkg.impl import execute as run_job\n",
+            "pkg/app.py": (
+                "from pkg.old import first as run_job\n"
+                "EARLY = run_job(1)\n"
+                "from pkg.reexport import run_job\n"
+                "def later() -> int:\n"
+                "    return run_job(2)\n"
+            ),
+        },
+    )
+    store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.impl.execute",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert report.applied, report
+    assert report.verdict is not None, report
+    assert report.verdict.ok, report
+    app_src = _read(root, "pkg/app.py")
+    assert "EARLY = run_job(1)" in app_src
+    assert "return run_job(x=2)" in app_src
+    _smoke(
+        root,
+        "from pkg.app import EARLY, later\nassert EARLY == 11\nassert later() == 2\n",
+    )

@@ -325,11 +325,16 @@ class SignatureChanger:
             pairs.append((header.qn, target_qn))
         return tuple(pairs)
 
+    def _check_sensitive_path(self, path: str) -> None:
+        if not self.allow_sensitive and is_sensitive_path(self.repo_root / path):
+            raise SignatureRefused(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=path))
+
     def _header(self, qn: str, patcher: Patcher) -> _Header:
         definition = graph_query.definition(self.fetch_all, self.project, qn, None)
         path = definition["path"]
         if not definition["found"] or not path:
             raise SignatureRefused(cs.RENAME_UNKNOWN.format(qn=qn))
+        self._check_sensitive_path(path)
         language = get_language_for_extension(Path(path).suffix)
         dialect = _DIALECTS.get(language) if language is not None else None
         if language is None or dialect is None:
@@ -490,6 +495,7 @@ class SignatureChanger:
                     resolution=resolution or cs.EdgeResolution.DYNAMIC.value
                 )
             )
+        self._check_sensitive_path(path)
         if resolution in AMBIGUOUS and not allow_heuristic:
             raise _Unmapped(cs.SIGNATURE_SITE_GUESSED.format(resolution=resolution))
         # A call from another language reaches the definition through some
@@ -547,12 +553,8 @@ class SignatureChanger:
         would otherwise record the new bytes as the baseline it overwrites.
         """
         edit_list = list(edits)
-        if not self.allow_sensitive:
-            for edit in edit_list:
-                if is_sensitive_path(self.repo_root / edit.path):
-                    raise SignatureRefused(
-                        cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=edit.path)
-                    )
+        for edit in edit_list:
+            self._check_sensitive_path(edit.path)
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
             for edit in edit_list:
