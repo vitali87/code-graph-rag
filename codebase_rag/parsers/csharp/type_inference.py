@@ -2074,10 +2074,16 @@ class CSharpTypeInferenceEngine:
         func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None:
             return None
-        if func.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+        if func.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+            receiver = func.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+            method_name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
+        elif func.type == cs.TS_CSHARP_CONDITIONAL_ACCESS_EXPRESSION:
+            # In `s?.Next()` the condition is the receiver. The name lives
+            # on the member binding and the result still types the next hop.
+            receiver = func.child_by_field_name(cs.TS_FIELD_CONDITION)
+            method_name = safe_decode_text(self._callee_name_node(call_node))
+        else:
             return self._resolve_non_member_call(func, call_node, module_qn, caller_qn)
-        method_name = safe_decode_text(func.child_by_field_name(cs.FIELD_NAME))
-        receiver = func.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
         if not method_name or receiver is None:
             return None
         # `Policy.Handle<TException>()`: a generic member's NAME field is a
