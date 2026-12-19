@@ -329,7 +329,7 @@ def _is_inert_text(text: str) -> bool:
     """Whether folded Python argument text is still a name or plain literal."""
     try:
         expr = ast.parse(text, mode="eval").body
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         return False
     if isinstance(expr, ast.Name | ast.Constant):
         return True
@@ -345,7 +345,7 @@ def _is_single_positional_arg(text: str) -> bool:
     """Whether `text` parses as one positional argument of the probe call `f(...)`."""
     try:
         node = ast.parse(f"f({text})", mode="eval").body
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         return False
     return (
         isinstance(node, ast.Call)
@@ -418,12 +418,12 @@ def _keyword_value(value: str) -> str:
     """Wrap a single expression (such as `:=`) that is valid positionally but not after `k=`."""
     try:
         ast.parse(f"f(k={value})", mode="eval")
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         if not _is_single_positional_arg(value):
             return value
         try:
             ast.parse(f"f(k=({value}))", mode="eval")
-        except SyntaxError:
+        except (SyntaxError, RecursionError):
             return value
         return f"({value})"
     return value
@@ -672,7 +672,7 @@ def _is_literal_default(expr: ast.expr) -> bool:
 def _default_eval_kind(param_text: str) -> str:
     try:
         tree = ast.parse(f"def _({param_text}): pass", mode="exec")
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         return "effectful"
     fn = tree.body[0]
     if not isinstance(fn, ast.FunctionDef) or not fn.args.defaults:
@@ -809,7 +809,7 @@ def _ast_bound_names_in_function(
     try:
         snippet = textwrap.dedent(source[line_start:end].decode(cs.ENCODING_UTF8))
         tree = ast.parse(snippet, mode="exec")
-    except (UnicodeDecodeError, SyntaxError):
+    except (UnicodeDecodeError, SyntaxError, RecursionError):
         return None
     if not tree.body or not isinstance(
         tree.body[0], ast.FunctionDef | ast.AsyncFunctionDef
@@ -905,7 +905,7 @@ def _apply_body_edits_to_source(source: bytes, body_edits: Sequence[_Edit]) -> b
 def _callee_refs(callee_bytes: bytes) -> tuple[set[str], set[str]] | None:
     try:
         expr = ast.parse(callee_bytes.decode(cs.ENCODING_UTF8), mode="eval").body
-    except (UnicodeDecodeError, SyntaxError):
+    except (UnicodeDecodeError, SyntaxError, RecursionError):
         return None
     names = {node.id for node in ast.walk(expr) if isinstance(node, ast.Name)}
     attrs = {node.attr for node in ast.walk(expr) if isinstance(node, ast.Attribute)}
@@ -917,7 +917,7 @@ def _written_attrs_in_function(source: bytes, start: int, end: int) -> set[str]:
     try:
         snippet = textwrap.dedent(source[line_start:end].decode(cs.ENCODING_UTF8))
         tree = ast.parse(snippet, mode="exec")
-    except (UnicodeDecodeError, SyntaxError):
+    except (UnicodeDecodeError, SyntaxError, RecursionError):
         return set()
     return {
         node.attr
@@ -949,7 +949,7 @@ def _has_dynamic_rebind(source: bytes, start: int, end: int) -> bool:
     try:
         snippet = textwrap.dedent(source[line_start:end].decode(cs.ENCODING_UTF8))
         tree = ast.parse(snippet, mode="exec")
-    except (UnicodeDecodeError, SyntaxError):
+    except (UnicodeDecodeError, SyntaxError, RecursionError):
         return True
     return any(_is_dynamic_rebind_node(node) for node in ast.walk(tree))
 

@@ -5486,7 +5486,7 @@ class CallResolver:
             line_starts = (
                 (3, *starts[1:]) if view.startswith(b"\xef\xbb\xbf") else starts
             )
-        except (OSError, SyntaxError, ValueError):
+        except (OSError, SyntaxError, ValueError, RecursionError):
             parsed = None
         if isinstance(cache, dict):
             cache[module_qn] = parsed
@@ -6486,6 +6486,22 @@ class CallResolver:
             return [f"{module_qn}{cs.SEPARATOR_DOT}{call_name}"], False
         return [], False
 
+    def _py_fallback_import_entries(
+        self, module_qn: str, call_name: str
+    ) -> tuple[list[str], bool]:
+        module_imports = self.import_processor.import_mapping.get(module_qn)
+        if not module_imports:
+            return [], False
+        entries: list[str] = []
+        if (direct := module_imports.get(call_name)) is not None:
+            entries.append(direct)
+        has_star = False
+        for key, target in module_imports.items():
+            if key.startswith(cs.GLOB_ALL):
+                has_star = True
+                entries.append(f"{target}{cs.SEPARATOR_DOT}{call_name}")
+        return list(dict.fromkeys(entries)), has_star
+
     def _py_ambiguous_entries(
         self,
         call_name: str,
@@ -6505,7 +6521,7 @@ class CallResolver:
             return [scoped_target], False
         parsed = self._python_module_ast(module_qn)
         if parsed is None:
-            return [], False
+            return self._py_fallback_import_entries(module_qn, call_name)
         call_pos = self._py_call_pos(module_qn, call_point)
         if scope_kind == "wildcard":
             stmts = self._py_visible_module_stmts(

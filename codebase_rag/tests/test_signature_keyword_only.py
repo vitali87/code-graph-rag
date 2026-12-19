@@ -1,6 +1,7 @@
 """A bare star separates keyword-only parameters without changing old callers."""
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -3115,3 +3116,33 @@ def test_python_non_utf8_pep263_column_alignment_refuses_same_line_walrus(
     )
     assert unmapped.line == 4, unmapped
     assert unmapped.col == after_line.index(b"first(*args)"), unmapped
+
+
+def test_python_module_ast_recursion_error_falls_back_safely(
+    temp_repo: Path,
+) -> None:
+    app_before = "from pkg.left import first as h\nA = h(1)\n"
+    root = _project(
+        temp_repo,
+        {
+            "pkg/__init__.py": "",
+            "pkg/left.py": "def first(x: int) -> int:\n    return x\n",
+            "pkg/app.py": app_before,
+        },
+    )
+    with patch(
+        "codebase_rag.parsers.call_resolver.ast.parse",
+        side_effect=RecursionError("maximum recursion depth exceeded"),
+    ):
+        store, updater = _index(root)
+    report = change_signature(
+        root,
+        _query(store),
+        PROJECT,
+        f"{PROJECT}.pkg.left.first",
+        ["*", "x"],
+        reingest=updater.reingest,
+    )
+    assert not report.applied, report
+    assert any(u.path == "pkg/app.py" for u in report.unmapped), report
+    assert _read(root, "pkg/app.py") == app_before
