@@ -267,8 +267,11 @@ def test_export_graph_to_file_and_setup_common_initialization(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ingestor = MagicMock()
-    ingestor.export_graph_to_dict.return_value = {
-        cs.KEY_METADATA: {cs.KEY_TOTAL_NODES: 3, cs.KEY_TOTAL_RELATIONSHIPS: 2}
+    ingestor.iter_export_nodes.return_value = iter([{"id": 1}, {"id": 2}, {"id": 3}])
+    ingestor.iter_export_relationships.return_value = iter([{"id": 10}, {"id": 11}])
+    ingestor.export_graph_metadata.return_value = {
+        cs.KEY_TOTAL_NODES: 3,
+        cs.KEY_TOTAL_RELATIONSHIPS: 2,
     }
     output = tmp_path / "nested" / "graph.json"
     assert export_graph_to_file(ingestor, str(output)) is True
@@ -277,7 +280,7 @@ def test_export_graph_to_file_and_setup_common_initialization(
         capsys.readouterr().out
     )
 
-    ingestor.export_graph_to_dict.side_effect = RuntimeError("boom")
+    ingestor.iter_export_nodes.side_effect = RuntimeError("boom")
     assert export_graph_to_file(ingestor, str(tmp_path / "fail.json")) is False
     assert "boom" in _plain(capsys.readouterr().out)
 
