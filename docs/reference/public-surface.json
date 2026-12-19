@@ -458,6 +458,24 @@
           "envvar": []
         },
         {
+          "name": "capture",
+          "kind": "option",
+          "flags": [
+            "--capture"
+          ],
+          "type": "str",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": true,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
           "name": "include_generated",
           "kind": "option",
           "flags": [
@@ -8112,7 +8130,7 @@
   "graph_nodes": [
     {
       "label": "Project",
-      "properties": "{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?}"
+      "properties": "{name: string, root_path: string?, captured_relationships: list[string]?, last_synced_at: string?, python_frontend: string?}"
     },
     {
       "label": "Package",

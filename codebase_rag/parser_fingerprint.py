@@ -386,6 +386,7 @@ def compute_parser_fingerprint(
     capture: "CaptureSelection | None" = None,
     state_dir: Path | None = None,
     engines: Mapping[cs.SupportedLanguage, cs.IndexEngine] | None = None,
+    python_frontend: cs.PythonFrontend | None = None,
 ) -> str:
     """The parser identity a graph is stamped with, as one hex digest.
 
@@ -410,7 +411,7 @@ def compute_parser_fingerprint(
     # unchanged sources (e.g. the C# Roslyn hybrid rewrites
     # INHERITS/IMPLEMENTS), so it is part of the parser identity and must
     # trip the staleness warning.
-    for entry in _frontend_settings():
+    for entry in _frontend_settings(python_frontend):
         hasher.update(entry.encode())
     # The mode above says WHICH frontend ran; these say what it knew. A
     # compiler upgrade changes the emitted edges with the mode unchanged, so
@@ -512,7 +513,7 @@ def _repo_frontend_inputs(repo_path: Path | None) -> list[str]:
     return [f"CPP_COMPDB={database.as_posix()}:{digest}"]
 
 
-def _frontend_settings() -> list[str]:
+def _frontend_settings(python_frontend: cs.PythonFrontend | None = None) -> list[str]:
     # The C# and C++ entries record the RESOLVED mode, not the setting:
     # under AUTO/HYBRID a graph built with the toolchain present carries
     # hybrid edges and one without does not, so the two must not share a
@@ -530,7 +531,7 @@ def _frontend_settings() -> list[str]:
         f"CPP_FRONTEND={resolve_cpp_frontend().value}",
         f"CSHARP_FRONTEND={resolve_csharp_frontend().value}",
         f"GO_FRONTEND={resolve_go_frontend().value}",
-        f"PYTHON_FRONTEND={resolve_python_frontend().value}",
+        f"PYTHON_FRONTEND={resolve_python_frontend(python_frontend).value}",
         f"JAVA_FRONTEND={resolve_java_frontend().value}",
         f"LOMBOK={current_lombok_version() or 'absent'}",
         # Same reasoning for the ast-grep tier: without its extra, its
