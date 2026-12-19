@@ -318,8 +318,9 @@ def test_private_type_only_and_function_scoped_boundaries(tmp_path: Path) -> Non
     assert scoped.exported("o.outer.Inner.m") is False
     for mod in ("f1", "f2"):
         assert scoped.exported(f"{mod}.factory") is True
-        assert scoped.exported(f"{mod}.Local") is False
-        assert scoped.exported(f"{mod}.Local.method") is False
+        assert scoped.exported(f"{mod}.factory.Local") is False
+        assert scoped.exported(f"{mod}.factory.Local.method") is False
+        assert f"{_PREFIX}{mod}.Local" not in scoped.nodes
     assert scoped.exported("w.Widget") is False
     assert scoped.exported("w.Widget.render") is False
 
