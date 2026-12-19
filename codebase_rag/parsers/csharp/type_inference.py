@@ -94,6 +94,7 @@ from .utils import (
     lifts_in_scope,
     local_binder,
     nullable_lifts,
+    primary_parameter_types,
     signature_type_name,
     split_type_ref,
     strip_generic_arguments,
@@ -1686,6 +1687,8 @@ class CSharpTypeInferenceEngine:
         # reaches fields inherited from a base class in another file; the
         # enclosing class qn is not known here, only at the call site.
         types: dict[str, str] = {}
+        if (body := _enclosing_type_body(scope_node)) and (owner := body.parent):
+            types.update(primary_parameter_types(owner))
         self._collect_parameters(scope_node, types)
         self._collect_locals(scope_node, types)
         return types
