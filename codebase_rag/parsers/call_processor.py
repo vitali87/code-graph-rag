@@ -8738,10 +8738,12 @@ class CallProcessor:
             func = self._prefixed_generic_callee(func)
         if func is None or func.type != cs.TS_MEMBER_EXPRESSION:
             return callee_info
-        declared = self._js_receiver_declaration(
-            ctx, func.child_by_field_name(cs.FIELD_OBJECT)
-        )
+        receiver = func.child_by_field_name(cs.FIELD_OBJECT)
+        declared = self._js_receiver_declaration(ctx, receiver)
         if declared is None:
+            if target := self._js_imported_static_target(ctx, receiver, func):
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return target
             return callee_info
         if declared.foreign:
             return None
@@ -8759,6 +8761,29 @@ class CallProcessor:
         if callee_info is not None and self._js_class_owns(class_qn, callee_info):
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
         return callee_info
+
+    def _js_imported_static_target(
+        self, ctx: _CallScanContext, receiver: Node | None, func: Node
+    ) -> tuple[str, str] | None:
+        # A barrel re-exports the class, not each static method. Resolve
+        # its name at the receiver so a local binding still wins (#3008).
+        if receiver is None or receiver.type != cs.TS_IDENTIFIER:
+            return None
+        name = safe_decode_text(receiver)
+        imports = self._resolver.import_processor
+        if (
+            not name
+            or name not in imports.import_mapping.get(ctx.module_qn, {})
+            or imports.binds_js_whole_module(ctx.module_qn, name)
+        ):
+            return None
+        owner = self._resolver._named_class(
+            name, ctx.module_qn, ctx.language, receiver.start_byte
+        )
+        prop = func.child_by_field_name(cs.FIELD_PROPERTY)
+        if not owner or prop is None or not (method := safe_decode_text(prop)):
+            return None
+        return self._resolver._js_static_member_target(owner, method)
 
     def _js_class_owns(self, class_qn: str, callee_info: tuple[str, str]) -> bool:
         # The callee is what the class's instances run: an instance member of
@@ -17620,7 +17645,8 @@ class CallProcessor:
             return None
         if func.type == cs.TS_IDENTIFIER:
             fn_name = safe_decode_text(func)
-            if not fn_name:
+            js = self._resolver.type_inference.js_type_inference
+            if not fn_name or js._js_bound_by_enclosing_callable(call, fn_name, None):
                 return None
             return self._js_factory_return_class(
                 self._js_symbol_name_qn(fn_name, module_qn)
@@ -17836,9 +17862,12 @@ class CallProcessor:
     def _js_symbol_name_qn(self, name: str, module_qn: str) -> str | None:
         # The qn a bare name denotes in this module: the imported member's qn
         # when the name is imported, else the module-local qn.
-        import_map = self._resolver.import_processor.import_mapping.get(module_qn)
+        imports = self._resolver.import_processor
+        import_map = imports.import_mapping.get(module_qn)
         if import_map is not None and name in import_map:
             imported = import_map[name]
+            if not imports.binds_js_whole_module(module_qn, name):
+                return self._resolver._follow_reexports(imported)
             if imported.endswith(f"{cs.SEPARATOR_DOT}{name}"):
                 return imported
             return f"{imported}{cs.SEPARATOR_DOT}{name}"

@@ -637,3 +637,76 @@ def test_the_star_walk_binds_each_consumer_to_its_first_star_barrel(
         "p.late",
         "p.near",
     ]
+
+
+def test_class_and_factory_receivers_through_named_barrels(tmp_path: Path) -> None:
+    files = {
+        "flags/hiargs.ts": """export class HiArgs {
+    haystackBuilder() { return 0 }
+    static create(): HiArgs { return new HiArgs() }
+}
+export function makeArgs(): HiArgs { return new HiArgs() }
+""",
+        "flags/index.ts": "export { HiArgs, makeArgs } from './hiargs'",
+        "api.ts": "export { HiArgs as Options, makeArgs as build } from './flags'",
+    }
+    imports = {
+        "direct": "{ HiArgs, makeArgs } from './flags/hiargs'",
+        "explicit": "{ HiArgs, makeArgs } from './flags/index'",
+        "directory": "{ HiArgs, makeArgs } from './flags'",
+        "renamed": "{ Options as HiArgs, build as makeArgs } from './api'",
+    }
+    for module, binding in imports.items():
+        files[f"{module}.ts"] = (
+            f"import {binding}\n"
+            + """
+export function staticCall() { return HiArgs.create() }
+export function viaParam(a: HiArgs) { return a.haystackBuilder() }
+export function viaNew() { const a = new HiArgs(); return a.haystackBuilder() }
+export function viaFactory() { const a = makeArgs(); return a.haystackBuilder() }
+"""
+        )
+    store = _index(tmp_path / "proj", files)
+    owner = "proj.flags.hiargs.HiArgs"
+    member = (f"{owner}.haystackBuilder", EXACT)
+    for module in imports:
+        prefix = f"proj.{module}"
+        assert set(_calls(store, f"{prefix}.staticCall").values()) == {
+            (f"{owner}.create", EXACT)
+        }
+        for caller in ("viaParam", "viaNew"):
+            assert set(_calls(store, f"{prefix}.{caller}").values()) == {member}
+        assert set(_calls(store, f"{prefix}.viaFactory").values()) == {
+            ("proj.flags.hiargs.makeArgs", EXACT),
+            member,
+        }
+
+
+def test_js_barrel_class_and_factory_aliases(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """export class Worker {
+    static create() { return new Worker() }
+    run() { return 2 }
+}
+export function makeWorker() { return new Worker() }
+""",
+            "lib/index.js": "export { Worker as Api, makeWorker as build } from './worker'",
+            "app.js": """import { Api as Job, build as make } from './lib'
+export function start() { return Job.create() }
+export function work() { const job = make(); return job.run() }
+export function shadowClass(Job) { return Job.create() }
+export function shadowFactory(make) { const job = make(); return job.run() }
+""",
+        },
+    )
+    assert set(_calls(store, "proj.app.start").values()) == {
+        ("proj.lib.worker.Worker.create", EXACT)
+    }
+    assert set(_calls(store, "proj.app.work").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+    for caller in ("shadowClass", "shadowFactory"):
+        assert not _calls(store, f"proj.app.{caller}")
