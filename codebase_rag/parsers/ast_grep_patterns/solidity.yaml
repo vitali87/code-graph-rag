@@ -24,8 +24,5 @@ classes:
   - kind: interface_declaration
   - kind: library_declaration
 imports:
-  # the imported path is a string literal, not an identifier, so patterns
-  # capture it via $PATH (quotes are stripped by the tier)
-  - "import $PATH;"
-  - "import {$$$} from $PATH;"
-  - "import $PATH as $ALIAS;"
+  - kind: import_directive
+    name_child: string
