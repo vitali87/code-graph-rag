@@ -167,6 +167,31 @@ def _pick_declared_overload(
     return declarations[0]
 
 
+def _call_parameters(qn: str, arg_types: tuple[str | None, ...]) -> list[str]:
+    # A spread parameter occupies zero or more argument positions. With
+    # one array (or null) it can instead take the array directly.
+    params = _java_param_type_names(qn)
+    if not params or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
+        return params
+    count = len(arg_types) - len(params) + 1
+    if count < 0:
+        return params
+    element = params.pop().removesuffix(cs.JAVA_VARARGS_SUFFIX)
+    if count == 1 and _passes_array(element, arg_types[-1]):
+        return [*params, f"{element}{cs.JAVA_ARRAY_SUFFIX}"]
+    return params + [element] * count
+
+
+def _passes_array(element: str, last: str | None) -> bool:
+    if last is None:
+        return True
+    arg = _simple_type_name(last)
+    return (
+        arg.endswith(cs.JAVA_ARRAY_SUFFIX)
+        and _argument_rank(arg, f"{element}{cs.JAVA_ARRAY_SUFFIX}") is not None
+    )
+
+
 def _overload_rank(
     qn: str,
     arg_types: tuple[str | None, ...],
@@ -183,7 +208,7 @@ def _overload_rank(
     # read: it is unproven, never ruled out. A parameter whose simple name
     # matches the argument's but names another type (`java.awt.List` for a
     # `java.util.List`) is no exact match; it may still be a supertype.
-    params = _java_param_type_names(qn)
+    params = _call_parameters(qn, arg_types)
     if len(params) != len(arg_types):
         return None
     declaration = _CandidateDeclaration(qn, lookups)
@@ -233,6 +258,9 @@ class _CandidateDeclaration:
         # Parameter `index` as the declaring file resolves it (None where
         # unsure) and as written.
         declared, written = self.parameter_types, self.written_types
+        # Each expanded argument refers back to the same declared parameter.
+        if written:
+            index = min(index, len(written) - 1)
         return (
             declared[index] if index < len(declared) else None,
             written[index] if index < len(written) else None,
@@ -455,12 +483,20 @@ def _ranked(
 ) -> list[tuple[JavaOverloadRank, tuple[str, str]]]:
     # The candidates that can take the argument types, with how well they
     # fit, in declaration order.
-    return [
+    ranked = [
         (rank, match)
         for match in matches
         if (rank := _overload_rank(match[1], arg_types, supertypes, lookups))
         is not None
     ]
+    # An applicable fixed-arity method wins before varargs expansion,
+    # including a spread declaration called with an explicit array.
+    fixed = [
+        (rank, match)
+        for rank, match in ranked
+        if not _is_variable_arity_call(match[1], arg_types)
+    ]
+    return fixed if any(not rank.unproven for rank, _ in fixed) else ranked
 
 
 def _ranked_best(
@@ -487,18 +523,26 @@ def _best_overloads(
 ) -> list[tuple[str, str]]:
     # The same-name candidates nothing tells apart from the best one, in
     # declaration order: prefer an argument-TYPE match (resolves same-arity
-    # overloads like isX(String) vs isX(Class)), then an argument-COUNT match,
-    # then the first. A type match implies an arity match, so it is the most
-    # specific. More than one left means declaration order alone would choose.
+    # overloads like isX(String) vs isX(Class)), then every signature
+    # admitting the argument count. An impossible count never wins.
     if len(matches) > 1 and any(at is not None for at in arg_types):
         if best := _ranked_best(matches, arg_types, supertypes, lookups):
             return best
-    if len(matches) > 1 and arg_count is not None:
-        if same_arity := [
-            match for match in matches if method_signature_arity(match[1]) == arg_count
-        ]:
-            return same_arity
-    return list(matches[:1])
+    if arg_count is None:
+        return list(matches[:1])
+    candidates = [m for m in matches if java_signature_accepts(m[1], arg_count)]
+    if len(candidates) < 2:
+        return candidates
+    # Even with no types, emit(String, Object...) cannot win at one
+    # argument beside emit(String). Every applicable prefix is already
+    # covered by the earlier fixed-arity phase.
+    signatures = {m: tuple(_java_param_type_texts(m[1])) for m in candidates}
+    fixed = {s for s in signatures.values() if len(s) == arg_count}
+    return [
+        m
+        for m, params in signatures.items()
+        if len(params) != arg_count + 1 or params[:-1] not in fixed
+    ]
 
 
 def _overload_contenders(
@@ -549,15 +593,11 @@ def _may_outrank(
 
 
 def _is_variable_arity_call(qn: str, arg_types: tuple[str | None, ...]) -> bool:
-    # A `T...` parameter given one element, not a `T[]`.
     params = _java_param_type_names(qn)
-    last = arg_types[-1] if arg_types else None
-    return (
-        bool(params)
-        and params[-1].endswith(cs.JAVA_VARARGS_SUFFIX)
-        and len(params) == len(arg_types)
-        and last is not None
-        and not _simple_type_name(last).endswith(cs.JAVA_ARRAY_SUFFIX)
+    if not params or not params[-1].endswith(cs.JAVA_VARARGS_SUFFIX):
+        return False
+    return len(params) != len(arg_types) or not _passes_array(
+        params[-1].removesuffix(cs.JAVA_VARARGS_SUFFIX), arg_types[-1]
     )
 
 
@@ -1490,7 +1530,7 @@ class JavaMethodResolverMixin:
         )
         # Inferring argument types can resolve nested calls, so it waits until
         # a second candidate of the call's arity makes it worth the cost.
-        if sum(method_signature_arity(qn) == arg_count for _, qn in family) < 2:
+        if sum(java_signature_accepts(qn, arg_count) for _, qn in family) < 2:
             return []
         arg_types = self._infer_arg_types(call_node, local_var_types or {}, module_qn)
         tied = _overload_contenders(
@@ -1501,7 +1541,7 @@ class JavaMethodResolverMixin:
             self._candidate_lookups,
         )
         if all(qn != method_qn for _, qn in tied):
-            if method_signature_arity(method_qn) != arg_count or all(
+            if not java_signature_accepts(method_qn, arg_count) or all(
                 at is None for at in arg_types
             ):
                 return []
@@ -1520,7 +1560,7 @@ class JavaMethodResolverMixin:
         # parameter could need them: one equal to the argument's own type, or
         # Object, never does, and a primitive, boxed or String argument has no
         # supertypes beyond the fixed ones. An array walks its element type.
-        params = [_java_param_type_names(qn) for _, qn in family]
+        params = [_call_parameters(qn, arg_types) for _, qn in family]
         supertypes: list[JavaSupertypes] = []
         for index, arg_type in enumerate(arg_types):
             if arg_type is None:
