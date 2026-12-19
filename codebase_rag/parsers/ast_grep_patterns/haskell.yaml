@@ -32,6 +32,7 @@ classes:
   - kind: newtype
   - kind: type_synonym
   - kind: class
+  - kind: instance
 imports:
   - kind: import
     name_child: module

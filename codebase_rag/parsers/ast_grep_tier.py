@@ -20,6 +20,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
+from . import ast_grep_instances as instances
 from .ast_grep_elixir import definition_head
 from .ast_grep_scope import (
     Declaration,
@@ -350,6 +351,9 @@ def _declaration(
             if child.kind() == rule.receiver_child:
                 receiver = type_path(child.text())
                 break
+    implementation = None
+    if kind == DeclKind.TYPE:
+        name, implementation = instances.instance_head(node, name)
     node_range = node.range()
     return Declaration(
         kind=kind,
@@ -361,6 +365,7 @@ def _declaration(
         start_col=node_range.start.column,
         receiver=receiver,
         binding_path=_binding_path(node, rule) if rule.binding_scopes else (),
+        implementation=implementation,
     )
 
 
@@ -482,6 +487,8 @@ class AstGrepTier:
         absolute_path = cached_resolve_posix(file_path)
 
         declarations = self._collect_declarations(root, config, file_path)
+        if config.ast_grep_id == instances.HASKELL:
+            instances.include_signatures(root, declarations)
         placed = (
             place_declarations(declarations, module_qn)
             if config.scoped_names
@@ -489,6 +496,7 @@ class AstGrepTier:
         )
         for definition in placed:
             self._emit_definition(definition, relative_path, absolute_path)
+        instances.emit_implementations(self._ingestor, placed, declarations, module_qn)
         self._extract_imports(root, config.imports, file_path, module_qn)
 
     def _collect_declarations(
