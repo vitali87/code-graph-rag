@@ -353,6 +353,8 @@ def _emit_endpoint(
     label: cs.NodeLabel,
     qualified_name: str,
     identity: str,
+    *,
+    origin: str | None = None,
 ) -> None:
     from .io_access.constants import KEY_KIND, RESOURCE_QN_FORMAT, ResourceKind
 
@@ -372,11 +374,16 @@ def _emit_endpoint(
             KEY_PROJECT: project,
         },
     )
-    ingestor.ensure_relationship_batch(
-        (label, cs.KEY_QUALIFIED_NAME, qualified_name),
-        cs.RelationshipType.EXPOSES,
-        (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn),
-    )
+    handler = (label, cs.KEY_QUALIFIED_NAME, qualified_name)
+    resource = (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, resource_qn)
+    if origin:
+        ingestor.ensure_relationship_batch(
+            handler, cs.RelationshipType.EXPOSES, resource, properties={origin: True}
+        )
+    else:
+        ingestor.ensure_relationship_batch(
+            handler, cs.RelationshipType.EXPOSES, resource
+        )
 
 
 def _collect_live_resources(
