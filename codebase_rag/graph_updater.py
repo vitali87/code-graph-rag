@@ -9941,7 +9941,6 @@ class GraphUpdater:
 
     def _process_files(self, force: bool = False) -> None:
         self.factory.import_processor.reset_rust_path_caches()
-        self.factory.import_processor.reset_java_path_caches()
         self.factory.import_processor.reset_julia_path_caches()
         self.factory.import_processor.reset_lean_caches()
         self.factory.import_processor.reset_dart_path_caches()
@@ -9975,6 +9974,12 @@ class GraphUpdater:
         eligible_files = self._apply_file_changes(
             scan, chosen, eligible_files, old_hashes, preexisting_paths
         )
+        java_paths = scan.current_file_keys
+        if self._single_file is not None:
+            java_paths = old_hashes.keys() | java_paths
+            if scan.single_gone_key:
+                java_paths.discard(scan.single_gone_key)
+        self.factory.import_processor.reset_java_path_caches(java_paths)
         self._restore_unreadable_flux_claims(scan.unreadable_keys)
 
         changed_count = 0
