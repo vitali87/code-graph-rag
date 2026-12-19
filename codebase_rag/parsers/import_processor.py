@@ -661,7 +661,7 @@ def _load_jsonc(path: Path) -> dict | None:
 
 @lru_cache(maxsize=256)
 def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
-    # Once per file version: each config is read for `paths` and `baseUrl`.
+    # A shared base config may be read by several packages.
     logger.warning(ls.TSCONFIG_UNPARSEABLE, path=path)
 
 
@@ -686,7 +686,7 @@ def _child_dirs(path: Path) -> list[Path]:
 def _find_tsconfig_files(repo_path: Path) -> list[Path]:
     # tsconfig can live at the repo root OR in a subdirectory (a monorepo's
     # `frontend/`, `packages/*`), so search the root and up to two levels down; root
-    # first so its aliases win prefix-length ties.
+    # first for stable project index output.
     level_one = _child_dirs(repo_path)
     search_dirs = [repo_path, *level_one]
     for child in level_one:
@@ -703,20 +703,9 @@ def _find_tsconfig_files(repo_path: Path) -> list[Path]:
     return found
 
 
-def _parse_tsconfig_aliases(data: dict, dir_prefix: str) -> list[tuple[str, str, bool]]:
-    # Parse one tsconfig's `compilerOptions.paths` into (match_prefix,
-    # target_prefix, is_wildcard) tuples, folding baseUrl and the tsconfig's own
-    # directory into the target so targets are repo-root-relative. A `@/*`->`src/*`
-    # entry in `frontend/tsconfig.json` yields ("@/", "frontend/src/", True); an
-    # exact `~lib`->`src/lib/index.ts` yields ("~lib", ".../src/lib/index.ts",
-    # False). `extends` chains are not followed.
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if not isinstance(options, dict):
-        return []
-    paths = options.get(cs.TS_PATHS_KEY)
-    if not isinstance(paths, dict):
-        return []
-    base_prefix = _tsconfig_base_prefix(options)
+def _parse_tsconfig_aliases(paths: dict, base: str) -> list[tuple[str, str, bool]]:
+    # Each target is relative to the effective baseUrl, or to the file
+    # declaring paths when there is no baseUrl.
     aliases: list[tuple[str, str, bool]] = []
     for pattern, targets in paths.items():
         if not isinstance(targets, list) or not targets:
@@ -728,12 +717,12 @@ def _parse_tsconfig_aliases(data: dict, dir_prefix: str) -> list[tuple[str, str,
             aliases.append(
                 (
                     pattern[: -len(cs.GLOB_ALL)],
-                    dir_prefix + base_prefix + target[: target.index(cs.GLOB_ALL)],
+                    base + target[: target.index(cs.GLOB_ALL)],
                     True,
                 )
             )
         elif cs.GLOB_ALL not in pattern:
-            aliases.append((pattern, dir_prefix + base_prefix + target, False))
+            aliases.append((pattern, base + target, False))
     return aliases
 
 
@@ -771,149 +760,60 @@ def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     return found
 
 
-def _tsconfig_base_url(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> str | None:
-    # The repo-relative prefix `cfg`'s effective `baseUrl` names: its own, or
-    # one inherited through `extends`, which TypeScript resolves against the
-    # config that declares it (an app extending the root `tsconfig.base.json`).
-    data = _load_jsonc(cfg) if cfg not in seen else None
-    if not data:
-        return None
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
-        return _tsconfig_dir_prefix(cfg, repo_path) + _tsconfig_base_prefix(options)
-    for parent in _tsconfig_extends(data, cfg, repo_path):
-        if (base := _tsconfig_base_url(parent, repo_path, seen | {cfg})) is not None:
-            return base
-    return None
+def _tsconfig_options(cfg: Path, repo_path: Path) -> Iterator[tuple[str, dict]]:
+    # Visit overrides first. Each option is inherited separately, and paths
+    # and customConditions each replace their entire inherited value.
+    pending = [cfg]
+    seen: set[Path] = set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if not (data := _load_jsonc(current)):
+            continue
+        options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
+        if isinstance(options, dict):
+            yield _tsconfig_dir_prefix(current, repo_path), options
+        pending.extend(reversed(_tsconfig_extends(data, current, repo_path)))
 
 
-def _ts_base_urls(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, str | None], ...]:
-    # (config directory as a dotted module prefix, its effective `baseUrl` as a
-    # repo-relative path prefix or None), deepest directory first. With a
-    # `baseUrl`, TypeScript resolves a bare specifier against it before
-    # node_modules, so `widgets` names `<baseUrl>/widgets.tsx` with no `paths`
-    # entry at all; but only for files that config governs: those under its
-    # directory, the nearest config winning, so a sibling app's `baseUrl`
-    # never reaches this app's imports. The first config file found in a
-    # directory governs it (tsconfig.json before jsconfig.json).
-    governing = [
-        (_dotted_dir(rule.directory), rule.base_url)
-        for rule in rules
-        if rule.governs_base_url
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def _dotted_dir(directory: str) -> str:
-    return directory.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-
-
-def _tsconfig_custom_conditions(
-    cfg: Path, repo_path: Path, seen: frozenset[Path] = frozenset()
-) -> frozenset[str] | None:
-    # `cfg`'s effective `customConditions`: its own list, or one inherited
-    # through `extends`. An array option is replaced, not merged, by the
-    # config that sets it. None when no config in the chain declares one.
-    data = _load_jsonc(cfg) if cfg not in seen else None
-    if not data:
-        return None
-    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-    if isinstance(options, dict) and isinstance(
-        declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
-    ):
-        return frozenset(c for c in declared if isinstance(c, str))
-    for parent in _tsconfig_extends(data, cfg, repo_path):
-        inherited = _tsconfig_custom_conditions(parent, repo_path, seen | {cfg})
-        if inherited is not None:
-            return inherited
-    return None
-
-
-def _ts_custom_conditions(
-    rules: Iterable[TsconfigRules],
-) -> tuple[tuple[str, frozenset[str]], ...]:
-    # (config directory as a repo-relative path prefix, its effective
-    # `customConditions`), deepest directory first, governed like `baseUrl`
-    # above: the nearest config holding a file decides which `exports`
-    # conditions that file's imports select (issue #2935). The prefix keeps
-    # its slashes so it matches whole segments: joined with dots,
-    # `packages/mylib/` would also claim the sibling `packages/mylib.extra/`.
-    governing = [
-        (rule.directory, rule.custom_conditions)
-        for rule in rules
-        if rule.governs_conditions
-    ]
-    return tuple(sorted(governing, key=lambda item: -len(item[0])))
-
-
-def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
-    # Every config `_find_tsconfig_files` finds, in its order, with what
-    # resolution reads of it: the `paths` aliases of each, and the `baseUrl`
-    # and `customConditions` of the first in each directory, the file that
-    # governs it. The import processor draws its alias list and its two
-    # governing tables from these, and the project index hand-off writes
-    # them as they are, so it names the rules resolution used
-    # (docs/reports/PHASE4_JSTS.md, section 7).
-    base_url_dirs: set[str] = set()
-    condition_dirs: set[str] = set()
-    rules: list[TsconfigRules] = []
-    for cfg in _find_tsconfig_files(repo_path):
-        directory = _tsconfig_dir_prefix(cfg, repo_path)
-        dotted = _dotted_dir(directory)
-        rules.append(
-            _tsconfig_rules(
-                cfg,
-                repo_path,
-                governs_base_url=dotted not in base_url_dirs,
-                governs_conditions=directory not in condition_dirs,
-            )
-        )
-        base_url_dirs.add(dotted)
-        condition_dirs.add(directory)
-    return tuple(rules)
-
-
-def _tsconfig_rules(
-    cfg: Path, repo_path: Path, governs_base_url: bool, governs_conditions: bool
-) -> TsconfigRules:
-    # A file that governs no directory has its `extends` chain left unread,
-    # as the separate loaders left it: only its own aliases count.
-    directory = _tsconfig_dir_prefix(cfg, repo_path)
-    data = _load_jsonc(cfg)
-    base_url = _tsconfig_base_url(cfg, repo_path) if governs_base_url else None
-    conditions = (
-        _tsconfig_custom_conditions(cfg, repo_path) if governs_conditions else None
-    )
+def _tsconfig_rules(cfg: Path, repo_path: Path, governs: bool = True) -> TsconfigRules:
+    base_url: str | None = None
+    conditions: frozenset[str] | None = None
+    paths: dict | None = None
+    paths_dir = ""
+    for directory, options in _tsconfig_options(cfg, repo_path):
+        if paths is None and isinstance(mapping := options.get(cs.TS_PATHS_KEY), dict):
+            paths, paths_dir = mapping, directory
+        if base_url is None and isinstance(options.get(cs.TS_BASE_URL_KEY), str):
+            base_url = directory + _tsconfig_base_prefix(options)
+        if conditions is None and isinstance(
+            declared := options.get(cs.TS_CUSTOM_CONDITIONS_KEY), list
+        ):
+            conditions = frozenset(c for c in declared if isinstance(c, str))
+        if paths is not None and base_url is not None and conditions is not None:
+            break
+    base = paths_dir if base_url is None else base_url
     return TsconfigRules(
         path=cfg.relative_to(repo_path).as_posix(),
-        directory=directory,
-        aliases=tuple(_parse_tsconfig_aliases(data, directory)) if data else (),
-        governs_base_url=governs_base_url,
+        directory=_tsconfig_dir_prefix(cfg, repo_path),
+        aliases=tuple(_parse_tsconfig_aliases(paths or {}, base)),
+        governs=governs,
         base_url=base_url,
-        governs_conditions=governs_conditions,
         custom_conditions=conditions or frozenset(),
     )
 
 
-def _load_ts_path_aliases(repo_path: Path) -> list[tuple[str, str, bool]]:
-    # Aggregate `paths` aliases from every tsconfig at or below the repo root, each
-    # target prefixed by the tsconfig's own directory so `@/util` resolves against
-    # the config that defines it (a subdir `frontend/tsconfig.json` maps `@/` to
-    # `frontend/src/`). _ts_alias_module_qn keeps only aliases whose target exists
-    # on disk, so same-prefix aliases from sibling packages do not collide.
-    aliases: list[tuple[str, str, bool]] = []
+def _load_tsconfig_rules(repo_path: Path) -> tuple[TsconfigRules, ...]:
+    # Keep discovery order for the project index. The first file in a
+    # directory governs it, even when it defines no aliases.
+    seen: set[Path] = set()
+    rules: list[TsconfigRules] = []
     for cfg in _find_tsconfig_files(repo_path):
-        data = _load_jsonc(cfg)
-        if not data:
-            continue
-        aliases.extend(
-            _parse_tsconfig_aliases(data, _tsconfig_dir_prefix(cfg, repo_path))
-        )
-    return aliases
+        rules.append(_tsconfig_rules(cfg, repo_path, governs=cfg.parent not in seen))
+        seen.add(cfg.parent)
+    return tuple(rules)
 
 
 def _has_aliased_scheme(specifier: str) -> bool:
@@ -924,7 +824,7 @@ def _has_aliased_scheme(specifier: str) -> bool:
     # `paths` alias (`@/util`) has no scheme and is not exempted here (it would be
     # indistinguishable from a scoped package `@scope/pkg`); it is instead resolved
     # PRECISELY to its real module upstream by _resolve_js_module_path via
-    # _load_ts_path_aliases, so no trie fallback is needed for it.
+    # _ts_alias_module_qn, so no trie fallback is needed for it.
     match = _JS_SCHEME_RE.match(specifier)
     return bool(match) and match.group(1).lower() not in cs.JS_EXTERNAL_IMPORT_SCHEMES
 
@@ -2293,9 +2193,7 @@ class ImportProcessor:
         "js_ts_bare_imports",
         "js_ts_package_imports",
         "js_tsconfigs",
-        "js_path_aliases",
-        "js_base_urls",
-        "js_custom_conditions",
+        "js_governing_configs",
         "js_workspace_packages",
         "stdlib_extractor",
         "_is_local_module_cached",
@@ -2813,18 +2711,9 @@ class ImportProcessor:
         # Every tsconfig and jsconfig found, with the rules resolution reads
         # of each, which the project index hand-off writes.
         self.js_tsconfigs = _load_tsconfig_rules(repo_path)
-        # tsconfig `paths` aliases (match_prefix, target_prefix, is_wildcard), parsed
-        # once from the repo-root tsconfig so `@/util` imports resolve to the real
-        # first-party module instead of being dropped as external.
-        self.js_path_aliases: list[tuple[str, str, bool]] = [
-            alias for rules in self.js_tsconfigs for alias in rules.aliases
-        ]
-        self.js_base_urls: tuple[tuple[str, str | None], ...] = _ts_base_urls(
-            self.js_tsconfigs
-        )
-        self.js_custom_conditions: tuple[tuple[str, frozenset[str]], ...] = (
-            _ts_custom_conditions(self.js_tsconfigs)
-        )
+        self.js_governing_configs = {
+            rule.directory: rule for rule in self.js_tsconfigs if rule.governs
+        }
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
         )
@@ -6843,19 +6732,26 @@ class ImportProcessor:
         if published:
             self.js_export_bindings.setdefault(module_qn, {}).update(published)
 
-    def _ts_alias_module_qn(self, import_path: str) -> str | None:
-        # Resolve a tsconfig `paths` alias (`@/util` -> `src/util`) to the
-        # first-party module qn, so the call binds to the real file instead of
-        # being dropped as external. Precise (maps to the actual path), so no
-        # trie-fallback collision risk. Longest matching prefix wins.
-        # Collect every matching alias (a monorepo may define `@/` in several
-        # tsconfigs pointing at different package dirs), then accept the first,
-        # longest-prefix one whose target is a real first-party file on disk. The
-        # disk check both disambiguates siblings and blocks a catch-all alias
-        # (`"*": ["src/*"]`) from capturing bare package imports (`lodash` ->
-        # `proj.src.lodash`) and rebinding them to same-named locals (#580).
+    def _js_governing_config(self, current_module: str) -> TsconfigRules | None:
+        # Walk the file's directories. A dotted stem (web.test.ts) or a
+        # dotted sibling (web.demo/) must never select web/tsconfig.json.
+        if not self.js_governing_configs:
+            return None
+        parts = self._js_module_directory_parts(current_module)[1:]
+        while parts:
+            directory = cs.SEPARATOR_SLASH.join(parts) + cs.SEPARATOR_SLASH
+            if rule := self.js_governing_configs.get(directory):
+                return rule
+            parts.pop()
+        return self.js_governing_configs.get("")
+
+    def _ts_alias_module_qn(
+        self, import_path: str, config: TsconfigRules
+    ) -> str | None:
+        # Only the importing file's config can resolve this alias. Require
+        # an on-disk target so a catch-all does not claim external packages.
         candidates = sorted(
-            _ts_alias_candidates(import_path, self.js_path_aliases),
+            _ts_alias_candidates(import_path, config.aliases),
             key=lambda c: c[0],
             reverse=True,
         )
@@ -6882,16 +6778,13 @@ class ImportProcessor:
                 return import_path[: -len(ext)]
         return import_path
 
-    def _js_base_url_module_qn(
-        self, import_path: str, current_module: str
-    ) -> str | None:
+    def _js_base_url_module_qn(self, import_path: str, base: str | None) -> str | None:
         # A bare specifier the importing file's own `baseUrl` resolves to a
         # project file is first-party even though no `paths` alias maps it,
         # and it names THAT module: with `"baseUrl": "src"`, `lib/format` is
         # `src/lib/format.ts`. Keeping the bare path as the qn pointed the
         # import at an ExternalModule `lib.format` and dropped every call
         # through it (issue #2808).
-        base = self._js_governing_base_url(current_module)
         if base is None:
             return None
         # `"baseUrl": "./src"` or a nested config's `"../shared"` spell dot
@@ -6907,40 +6800,6 @@ class ImportProcessor:
             return None
         dotted = module_rel.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
         return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
-
-    def _js_governing_base_url(self, current_module: str) -> str | None:
-        # The `baseUrl` of the nearest tsconfig whose directory holds the
-        # module; module qns spell directories as dotted segments, as the
-        # relative-specifier resolver below reads them.
-        project_prefix = f"{self.project_name}{cs.SEPARATOR_DOT}"
-        relative = current_module.removeprefix(project_prefix)
-        return next(
-            (
-                base
-                for directory, base in self.js_base_urls
-                if relative.startswith(directory)
-            ),
-            None,
-        )
-
-    def _js_governing_custom_conditions(self, current_module: str) -> frozenset[str]:
-        # The `customConditions` of the nearest tsconfig whose directory
-        # holds the module, read the way `_js_governing_base_url` reads its
-        # `baseUrl`. The importer's DIRECTORY is matched, as a path, not its
-        # qualified name: `packages/app.test.ts` is `packages.app.test`, which
-        # reads as though it sat inside `packages/app/`.
-        importer_dir = "".join(
-            f"{part}{cs.SEPARATOR_SLASH}"
-            for part in self._js_module_directory_parts(current_module)[1:]
-        )
-        return next(
-            (
-                conditions
-                for directory, conditions in self.js_custom_conditions
-                if importer_dir.startswith(directory)
-            ),
-            frozenset(),
-        )
 
     def _js_module_rel_on_disk(self, normalized: str) -> str | None:
         """The repo-relative module this path names on disk, or None.
@@ -7044,16 +6903,15 @@ class ImportProcessor:
     def _resolve_js_bare_import_target(
         self, import_path: str, current_module: str, require: bool
     ) -> JsImportTarget:
-        if aliased := self._ts_alias_module_qn(import_path):
-            return JsImportTarget(aliased, False)
-        # TypeScript tries `baseUrl` after `paths` and before node_modules,
-        # which the workspace mapping stands in for.
-        if based := self._js_base_url_module_qn(import_path, current_module):
-            return JsImportTarget(based, False)
+        config = self._js_governing_config(current_module)
+        if config is not None:
+            if aliased := self._ts_alias_module_qn(import_path, config):
+                return JsImportTarget(aliased, False)
+            # TypeScript tries baseUrl after paths and before node_modules.
+            if based := self._js_base_url_module_qn(import_path, config.base_url):
+                return JsImportTarget(based, False)
         if workspace := self._map_js_workspace_import(
-            import_path,
-            require,
-            self._js_governing_custom_conditions(current_module),
+            import_path, require, config.custom_conditions if config else frozenset()
         ):
             dotted = workspace.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
             return JsImportTarget(

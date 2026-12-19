@@ -1177,25 +1177,17 @@ class GoProjectIndex(NamedTuple):
 
 
 class TsconfigRules(NamedTuple):
-    """One tsconfig or jsconfig file as JS/TS module resolution reads it: its
-    path from the root, its folder as a path prefix from the root (empty at
-    the root), and its own `paths` aliases, each a match prefix, a target
-    prefix from the root and whether it is a wildcard.
+    """Effective options of a tsconfig or jsconfig, following extends.
 
-    A folder's `baseUrl` and `customConditions` come from the first file
-    found in it (`governs_base_url`, `governs_conditions`): by the folder's
-    dotted name for `baseUrl`, by its path for `customConditions`. Only that
-    file's are read, each through `extends`: `base_url` is a path prefix
-    from the root, or None where no file of the chain sets one, and
-    `custom_conditions` is empty where none does. Another file's are None
-    and empty, unread."""
+    Paths and target prefixes are relative to the repo root. Only the first
+    config in a directory governs imports from that directory.
+    """
 
     path: str
     directory: str
     aliases: tuple[tuple[str, str, bool], ...]
-    governs_base_url: bool
+    governs: bool
     base_url: str | None
-    governs_conditions: bool
     custom_conditions: frozenset[str]
 
 

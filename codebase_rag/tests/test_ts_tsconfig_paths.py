@@ -143,3 +143,66 @@ def test_an_extends_into_a_folder_cgr_may_not_enter_is_not_followed(
     assert _tsconfig_extends(data, cfg, tmp_path) == [base]
     with entry_denied(base.parent):
         assert _tsconfig_extends(data, cfg, tmp_path) == []
+
+
+@needs_ts_grammar
+def test_paths_use_only_the_importers_nearest_config(tmp_path: Path) -> None:
+    config = '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}'
+    user = 'import { format } from "@/util"; export function run() { return format(); }'
+    for package in ("api", "web"):
+        root = tmp_path / "packages" / package
+        (root / "src").mkdir(parents=True)
+        (root / "tsconfig.json").write_text(config, encoding="utf-8")
+        (root / "src/util.ts").write_text(
+            "export function format() {}", encoding="utf-8"
+        )
+        (root / "src/main.ts").write_text(user, encoding="utf-8")
+    (tmp_path / "packages/web.test.ts").write_text(user, encoding="utf-8")
+    (tmp_path / "packages/web/jsconfig.json").write_text(
+        '{"compilerOptions":{"paths":{"@/*":["../api/src/*"]}}}', encoding="utf-8"
+    )
+    calls = {
+        (source, target)
+        for _, source, rel, _, target in _capture(tmp_path, "proj").rels
+        if rel == "CALLS"
+    }
+    assert calls == {
+        (
+            f"proj.packages.{package}.src.main.run",
+            f"proj.packages.{package}.src.util.format",
+        )
+        for package in ("web", "api")
+    }
+
+
+@needs_ts_grammar
+def test_paths_follow_extends_and_replace_inherited_mappings(tmp_path: Path) -> None:
+    for name, text in {
+        "tsconfig.json": '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+        "src/util.ts": "export function format() {}",
+        "shared/config.json": '{"compilerOptions":{"paths":{"@/*":["./lib/*"]}}}',
+        "shared/lib/util.ts": "export function format() {}",
+        "app/tsconfig.json": '{"extends":"../shared/config"}',
+        "app/local/tsconfig.json": '{"extends":"../tsconfig", "compilerOptions":{"baseUrl":"."}}',
+        "app/local/lib/util.ts": "export function format() {}",
+        "app/reset/tsconfig.json": '{"extends":"../tsconfig", "compilerOptions":{"paths":{}}}',
+        "isolated/tsconfig.json": "{}",
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    for directory in ("src", "app", "app/local", "app/reset", "isolated"):
+        (tmp_path / directory / "main.ts").write_text(
+            'import { format } from "@/util"; export function run() { return format(); }',
+            encoding="utf-8",
+        )
+    calls = {
+        (source, target)
+        for _, source, rel, _, target in _capture(tmp_path, "proj").rels
+        if rel == "CALLS"
+    }
+    assert calls == {
+        ("proj.src.main.run", "proj.src.util.format"),
+        ("proj.app.main.run", "proj.shared.lib.util.format"),
+        ("proj.app.local.main.run", "proj.app.local.lib.util.format"),
+    }

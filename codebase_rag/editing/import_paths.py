@@ -38,11 +38,10 @@ from typing import NamedTuple
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
 from ..parsers.import_processor import (
-    _load_jsonc,
-    _load_ts_path_aliases,
-    _parse_tsconfig_aliases,
+    _load_tsconfig_rules,
     _ts_alias_candidates,
     _ts_alias_target,
+    _tsconfig_rules,
 )
 from ..utils.path_utils import module_stem
 
@@ -273,25 +272,24 @@ class ScriptConfig(NamedTuple):
 
 
 class ScriptConfigs:
-    """The project's TypeScript and JavaScript configs, read on first use.
-    tsconfig is JSONC; a file that does not parse is left out, and its
-    specifiers read as before."""
+    """The project's TypeScript and JavaScript configs, read on first use."""
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root
         self._nearest: dict[tuple[str, ...], ScriptConfig | None] = {}
 
     def nearest(self, directory: tuple[str, ...]) -> ScriptConfig | None:
-        """The configs of the nearest directory at or above `directory`
-        that has one; None where none has, or none of them parses."""
+        """Use the first config in the nearest directory, as indexing does."""
         if directory not in self._nearest:
-            files = [
-                path
-                for name in cs.TSCONFIG_FILENAMES
-                if (path := self.repo_root.joinpath(*directory) / name).is_file()
-            ]
-            if files:
-                self._nearest[directory] = self._read(directory, files)
+            for name in cs.TSCONFIG_FILENAMES:
+                path = self.repo_root.joinpath(*directory, name)
+                if path.is_file():
+                    rule = _tsconfig_rules(path, self.repo_root)
+                    base = None
+                    if rule.base_url is not None:
+                        base = PurePosixPath(posixpath.normpath(rule.base_url)).parts
+                    self._nearest[directory] = ScriptConfig(rule.aliases, base)
+                    break
             else:
                 self._nearest[directory] = (
                     self.nearest(directory[:-1]) if directory else None
@@ -303,23 +301,11 @@ class ScriptConfigs:
         """Every `paths` alias the project's configs declare, as the
         indexer reads them: an alias any of them matches may be the
         project's code wherever the file sits."""
-        return tuple(_load_ts_path_aliases(self.repo_root))
-
-    def _read(
-        self, directory: tuple[str, ...], files: list[Path]
-    ) -> ScriptConfig | None:
-        prefix = "".join(f"{part}/" for part in directory)
-        paths: list[tuple[str, str, bool]] = []
-        base: tuple[str, ...] | None = None
-        parsed = [data for path in files if (data := _load_jsonc(path))]
-        for data in parsed:
-            paths.extend(_parse_tsconfig_aliases(data, prefix))
-            options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-            url = options.get(cs.TS_BASE_URL_KEY) if isinstance(options, dict) else None
-            if base is None and isinstance(url, str):
-                joined = posixpath.normpath(posixpath.join(*directory, url))
-                base = () if joined == cs.SEPARATOR_DOT else tuple(joined.split("/"))
-        return ScriptConfig(tuple(paths), base) if parsed else None
+        return tuple(
+            alias
+            for rule in _load_tsconfig_rules(self.repo_root)
+            for alias in rule.aliases
+        )
 
 
 class ImportReader:
