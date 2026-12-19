@@ -190,6 +190,8 @@ CLI_MSG_CALL_PASS_FAILURES = (
     "incomplete (see the errors above): {files}"
 )
 CLI_CALL_PASS_FAILURES_SHOWN = 10
+CLI_STATUS_CALL_FAILURES = "call analysis failed in {count} file(s) ({files})"
+CLI_ERR_FAIL_WITHOUT_SYNC = "--fail-on-call-errors cannot be combined with --no-sync."
 CLI_MSG_GO_TYPES_DEGRADED = (
     "Go type check did not finish for {count} module(s); their IMPLEMENTS, "
     "OVERRIDES and calls are matched by name until the next sync reads their "
