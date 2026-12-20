@@ -646,13 +646,46 @@ def extract_return_type_name(func_node: Node) -> str | None:
     # typing (`parser(...).parse(...)`). Unwraps a template_declaration to the
     # inner function_definition, then reduces its `type` field to a class path.
     inner = _get_inner_function_node(func_node)
+    if inner.has_error and (qualified := _raw_qualified_declarator(inner)) is not None:
+        if recovered := _return_type_before_missing_scope(qualified):
+            return recovered
     type_node = inner.child_by_field_name(cs.FIELD_TYPE)
     if type_node is None:
         return None
     return _return_type_path(type_node)
 
 
+def _return_type_before_missing_scope(qualified: Node) -> str | None:
+    # In `API ns::LongResult make()` the grammar can read API as the type
+    # and insert a missing :: between LongResult and make (#3022). Only
+    # inspect separators on the name path, never inside template arguments.
+    parts: list[str] = []
+    current: Node | None = qualified
+    while current is not None and current.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        scope = current.child_by_field_name(cs.FIELD_SCOPE)
+        if scope is not None and (name := _scope_segment_name(scope)):
+            parts.append(name)
+        if any(
+            child.type == cs.SEPARATOR_DOUBLE_COLON and child.is_missing
+            for child in current.children
+        ):
+            return cs.SEPARATOR_DOT.join(parts)
+        current = current.child_by_field_name(cs.FIELD_NAME)
+    return None
+
+
 def _find_qualified_identifier_in_declarator(func_node: Node) -> Node | None:
+    qualified = _raw_qualified_declarator(func_node)
+    if (
+        qualified is not None
+        and qualified.has_error
+        and _return_type_before_missing_scope(qualified) is not None
+    ):
+        return None
+    return qualified
+
+
+def _raw_qualified_declarator(func_node: Node) -> Node | None:
     inner_node = _get_inner_function_node(func_node)
 
     declarator = inner_node.child_by_field_name(cs.FIELD_DECLARATOR)
