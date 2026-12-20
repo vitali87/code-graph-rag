@@ -418,6 +418,7 @@ MSG_CHAT_GRAPH_NOT_UPDATED = (
 # Span-preserving patchers (issue #1529).
 PATCH_BAD_POSITION = "No such position: line {line}, column {col}"
 PATCH_BAD_SPAN = "Span ({start}, {end}) is outside the file or reversed"
+PATCH_OVERLAP = "Edit ({start}, {end}) overlaps an earlier edit in the same file"
 PATCH_NO_FILE = "No such file to patch: {path}"
 PATCH_IDENTIFIER_MISMATCH = (
     "{path}:{line}:{col} holds {found!r}, not the identifier {expected!r}"
@@ -653,6 +654,7 @@ SIGNATURE_CPP_MULTIPLE_DEFAULT_PROTOS = (
     "forbids redefining default arguments"
 )
 SIGNATURE_PLANNED = "{count} site(s) would be rewritten, {skipped} left unmapped"
+SIGNATURE_STAGE_FAILED = "Cannot stage the signature change: {error}"
 SIGNATURE_PARSE_FAILED = "Signature change rolled back: {files} would no longer parse"
 SIGNATURE_CONTRACT_FAILED = (
     "Signature change rolled back, postcondition failed: {reasons}"

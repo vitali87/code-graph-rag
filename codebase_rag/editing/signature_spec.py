@@ -42,6 +42,7 @@ class ParamSpec(NamedTuple):
     text: str  # as written in a header: `b: str = 'x'`
     annotation: str | None
     has_default: bool
+    keyword_only: bool = False
 
 
 class SignatureSite(NamedTuple):
@@ -124,6 +125,7 @@ class _Candidate(NamedTuple):
     span: tuple[int, int]  # byte span of the argument list
     text: str  # the argument list as written
     bound: dict[int, _Binding]
+    callee_span: tuple[int, int] | None = None
 
 
 class _Unmapped(Exception):
@@ -350,21 +352,76 @@ def _new_specs(
     old: Sequence[ParamSpec],
     parse: Callable[[str, Mapping[str, ParamSpec]], ParamSpec] = _parse_new_param,
     defaults_last: bool = True,
+    *,
+    python_keywords: bool = False,
 ) -> list[ParamSpec]:
     by_name = {spec.name: spec for spec in old}
-    specs = [parse(text, by_name) for text in new_params]
+    specs = (
+        _python_keyword_specs(new_params, by_name, parse)
+        if python_keywords
+        else [parse(text, by_name) for text in new_params]
+    )
     seen: set[str] = set()
     defaulted = False
     for spec in specs:
         if spec.name in seen:
             raise SignatureRefused(cs.SIGNATURE_DUPLICATE_NEW.format(name=spec.name))
         seen.add(spec.name)
+        if spec.keyword_only:
+            continue
         if spec.has_default:
             defaulted = True
         elif defaulted and defaults_last:
             raise SignatureRefused(
                 cs.SIGNATURE_REQUIRED_AFTER_DEFAULT.format(name=spec.name)
             )
+    return specs
+
+
+def _is_python_keyword_param(
+    explicit: bool,
+    after_star: bool,
+    previous: ParamSpec | None,
+    saw_keyword: bool,
+) -> bool:
+    if explicit:
+        return after_star
+    if previous is not None:
+        return previous.keyword_only
+    return saw_keyword
+
+
+def _python_keyword_specs(
+    params: Sequence[str],
+    old: Mapping[str, ParamSpec],
+    parse: Callable[[str, Mapping[str, ParamSpec]], ParamSpec],
+) -> list[ParamSpec]:
+    entries = [text.strip() for text in params]
+    explicit = "*" in entries
+    if entries.count("*") > 1 or (explicit and entries[-1] == "*"):
+        raise SignatureRefused(
+            "List Python's bare * once, before at least one keyword-only parameter"
+        )
+    after_star = False
+    saw_keyword = False
+    specs: list[ParamSpec] = []
+    for text in entries:
+        if text == "*":
+            after_star = True
+            continue
+        spec = parse(text, old)
+        keyword = _is_python_keyword_param(
+            explicit, after_star, old.get(spec.name), saw_keyword
+        )
+        if saw_keyword and not keyword:
+            raise SignatureRefused(
+                f"Positional parameter {spec.name!r} follows a keyword-only "
+                "parameter; use * explicitly to declare a new boundary"
+            )
+        saw_keyword |= keyword
+        if spec.keyword_only != keyword:
+            spec = spec._replace(keyword_only=keyword)
+        specs.append(spec)
     return specs
 
 

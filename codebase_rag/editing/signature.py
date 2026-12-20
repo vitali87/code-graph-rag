@@ -40,6 +40,8 @@ from .. import graph_query
 from ..graph_query import QueryFn
 from ..language_spec import get_language_for_extension
 from ..parser_loader import load_parsers
+from ..sensitive_paths import is_sensitive_path
+from ..utils.source_encoding import grammar_bytes
 from .contract import Reingest
 from .patcher import Patcher, PatcherError
 from .signature_bind import (
@@ -48,11 +50,14 @@ from .signature_bind import (
     _definition_edits,
     _find_definition,
     _params_of,
+    _refuse_body_callee_changes,
     _refuse_body_conflicts,
+    _refuse_overlapping_edits,
     _render_arguments,
     _render_site,
     _take_receiver,
     _text,
+    explicit_body_edits,
 )
 from .signature_c import C
 from .signature_c_proto import PrototypePlan, apply_c_cpp_prototype_edits
@@ -85,7 +90,49 @@ from .signature_spec import (
 )
 from .signature_ts import TSX, TYPESCRIPT
 from .sites import AMBIGUOUS, call_node_at, hierarchy
-from .transaction import EditTransaction
+from .transaction import EditTransaction, unified_diff
+
+
+def _check_literal_sources(
+    dialect: SignatureDialect,
+    new: Sequence[ParamSpec],
+    sources: Sequence[_Source | None],
+) -> None:
+    for spec, source in zip(new, sources, strict=True):
+        if source is not None and source.literal is not None:
+            dialect.check_literal(spec, source.literal)
+
+
+def _apply_body_replacements(
+    headers: Sequence[_Header],
+    body_replacements: Mapping[str, str] | None,
+    edits: list[_Edit],
+) -> list[_Edit]:
+    if not body_replacements:
+        return []
+    if len(headers) != 1 or headers[0].language != cs.SupportedLanguage.PYTHON:
+        raise SignatureRefused(
+            "Body replacements require one Python definition, without overrides"
+        )
+    body_edits = explicit_body_edits(headers[0], body_replacements)
+    edits.extend(body_edits)
+    _refuse_overlapping_edits(edits)
+    return body_edits
+
+
+def _python_compiles(path: str, content: bytes) -> bool:
+    """Whether staged Python bytes compile without syntax errors (no execution)."""
+    if get_language_for_extension(Path(path).suffix) != cs.SupportedLanguage.PYTHON:
+        return True
+    try:
+        compile(content, path, "exec")
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
+class _SensitiveRefused(SignatureRefused):
+    """Refusal raised directly by a sensitive-path permission gate."""
 
 
 class SignatureChanger:
@@ -97,6 +144,9 @@ class SignatureChanger:
         fetch_all: QueryFn,
         project_name: str,
         reingest: Reingest | None = None,
+        *,
+        allow_sensitive: bool = True,
+        allow_sensitive_reads: bool = True,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.fetch_all = fetch_all
@@ -105,6 +155,9 @@ class SignatureChanger:
         # (issue #1531): the delta of what it wrote is measured and the
         # transaction undone when the contract fails.
         self.reingest = reingest
+        self.allow_sensitive = allow_sensitive
+        self.allow_sensitive_reads = allow_sensitive_reads
+        self._sensitive_seen: str | None = None
         parsers, _queries = load_parsers()
         self._parsers: dict[cs.SupportedLanguage, Parser] = dict(parsers)
 
@@ -118,7 +171,7 @@ class SignatureChanger:
         allow_heuristic: bool,
     ) -> tuple[SignatureReport, list[_Edit]]:
         """Everything the change touches, and the edits that do it."""
-        report, edits, _patcher, _renames = self._plan(
+        report, edits, _patcher, _renames, _strict = self._plan(
             qn, new_params, mapping, allow_heuristic
         )
         return report, edits
@@ -129,7 +182,28 @@ class SignatureChanger:
         new_params: Sequence[str],
         mapping: Mapping[str, str] | None,
         allow_heuristic: bool,
-    ) -> tuple[SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...]]:
+        body_replacements: Mapping[str, str] | None = None,
+    ) -> tuple[
+        SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...], bool
+    ]:
+        self._sensitive_seen = None
+        try:
+            return self._plan_inner(
+                qn, new_params, mapping, allow_heuristic, body_replacements
+            )
+        except SignatureRefused as error:
+            raise self._sanitize_refusal(error) from error
+
+    def _plan_inner(
+        self,
+        qn: str,
+        new_params: Sequence[str],
+        mapping: Mapping[str, str] | None,
+        allow_heuristic: bool,
+        body_replacements: Mapping[str, str] | None = None,
+    ) -> tuple[
+        SignatureReport, list[_Edit], Patcher, tuple[tuple[str, str], ...], bool
+    ]:
         """`plan`, plus the patcher holding the bytes every edit was read from.
 
         `_stage` splices the edits into those same bytes: a file re-read from
@@ -147,18 +221,24 @@ class SignatureChanger:
                 )
             )
         members = found_hierarchy.members
-        headers = [self._header(member, patcher) for member in members]
+        require_read = bool(body_replacements)
+        headers = [
+            self._header(member, patcher, require_read=require_read)
+            for member in members
+        ]
         dialect = _DIALECTS[headers[0].language]
         old = headers[0].params
         old_names = [p.name for p in old]
         _check_hierarchy(qn, headers, old_names)
         new = _new_specs(
-            new_params, old, dialect.parse_new_param, dialect.defaults_last
+            new_params,
+            old,
+            dialect.parse_new_param,
+            dialect.defaults_last,
+            python_keywords=headers[0].language == cs.SupportedLanguage.PYTHON,
         )
         sources = _resolve_sources(new, old, mapping or {})
-        for spec, source in zip(new, sources, strict=True):
-            if source is not None and source.literal is not None:
-                dialect.check_literal(spec, source.literal)
+        _check_literal_sources(dialect, new, sources)
         # A bare old name carries that parameter's own spelling over (each
         # override keeps its own); spelling a kept parameter out again
         # re-annotates it.
@@ -204,6 +284,7 @@ class SignatureChanger:
                     ),
                 )
             )
+        body_edits = _apply_body_replacements(headers, body_replacements, edits)
         apply_c_cpp_prototype_edits(
             headers,
             PrototypePlan(
@@ -213,8 +294,16 @@ class SignatureChanger:
             sites,
         )
         expected_renames = self._expected_renames(dialect, headers, header_texts)
-        unmapped = self._collect_sites(
-            headers, old, new, sources, allow_heuristic, patcher, sites, edits
+        unmapped: list[UnmappedSite] = []
+        candidates = self._candidates(headers, old, allow_heuristic, patcher, unmapped)
+        if body_edits:
+            _refuse_body_callee_changes(
+                headers[0], body_edits, candidates, self._parsers[headers[0].language]
+            )
+        unmapped.extend(
+            self._render_candidates(
+                headers[0].language, candidates, new, sources, sites, edits
+            )
         )
         report = SignatureReport(
             qualified_name=qn,
@@ -224,14 +313,15 @@ class SignatureChanger:
             transaction_id="",
             files=(),
             sites=tuple(sites),
-            unmapped=tuple(unmapped),
+            unmapped=self._redact_unmapped(unmapped),
             hierarchy=tuple(members),
             diff="",
             message=cs.SIGNATURE_PLANNED.format(
                 count=sum(1 for s in sites if s.kind == _CALL), skipped=len(unmapped)
             ),
         )
-        return report, edits, patcher, expected_renames
+        strict = bool(body_replacements) or any(p.keyword_only for p in (*old, *new))
+        return report, edits, patcher, expected_renames, strict
 
     def _expected_renames(
         self,
@@ -265,11 +355,56 @@ class SignatureChanger:
             pairs.append((header.qn, target_qn))
         return tuple(pairs)
 
-    def _header(self, qn: str, patcher: Patcher) -> _Header:
+    def _check_sensitive_path(self, path: str) -> None:
+        if not self.allow_sensitive and is_sensitive_path(self.repo_root / path):
+            raise _SensitiveRefused(cs.MCP_WRITE_SENSITIVE_REFUSED.format(path=path))
+
+    def _check_sensitive_read(self, path: str) -> None:
+        if not self.allow_sensitive_reads and is_sensitive_path(self.repo_root / path):
+            raise _SensitiveRefused(cs.MCP_READ_SENSITIVE_REFUSED.format(path=path))
+
+    def _note_sensitive(self, path: str) -> None:
+        if (
+            not self.allow_sensitive_reads
+            and self._sensitive_seen is None
+            and is_sensitive_path(self.repo_root / path)
+        ):
+            self._sensitive_seen = path
+
+    def _sanitize_refusal(self, error: SignatureRefused) -> SignatureRefused:
+        if (
+            isinstance(error, _SensitiveRefused)
+            or self.allow_sensitive_reads
+            or self._sensitive_seen is None
+        ):
+            return error
+        return SignatureRefused(
+            cs.MCP_READ_SENSITIVE_REFUSED.format(path=self._sensitive_seen)
+        )
+
+    def _redact_unmapped(
+        self, unmapped: Sequence[UnmappedSite]
+    ) -> tuple[UnmappedSite, ...]:
+        if self.allow_sensitive_reads:
+            return tuple(unmapped)
+        return tuple(
+            site._replace(reason=cs.MCP_DIFF_SENSITIVE_REDACTED.format(path=site.path))
+            if site.path and is_sensitive_path(self.repo_root / site.path)
+            else site
+            for site in unmapped
+        )
+
+    def _header(
+        self, qn: str, patcher: Patcher, *, require_read: bool = False
+    ) -> _Header:
         definition = graph_query.definition(self.fetch_all, self.project, qn, None)
         path = definition["path"]
         if not definition["found"] or not path:
             raise SignatureRefused(cs.RENAME_UNKNOWN.format(qn=qn))
+        self._check_sensitive_path(path)
+        if require_read:
+            self._check_sensitive_read(path)
+        self._note_sensitive(path)
         language = get_language_for_extension(Path(path).suffix)
         dialect = _DIALECTS.get(language) if language is not None else None
         if language is None or dialect is None:
@@ -311,20 +446,17 @@ class SignatureChanger:
             language,
         )
 
-    def _collect_sites(
+    def _render_candidates(
         self,
-        headers: Sequence[_Header],
-        old: Sequence[ParamSpec],
+        language: cs.SupportedLanguage,
+        candidates: Sequence[_Candidate],
         new: Sequence[ParamSpec],
         sources: Sequence[_Source | None],
-        allow_heuristic: bool,
-        patcher: Patcher,
         sites: list[SignatureSite],
         edits: list[_Edit],
     ) -> list[UnmappedSite]:
         unmapped: list[UnmappedSite] = []
-        render = _DIALECTS[headers[0].language].render_arguments
-        candidates = self._candidates(headers, old, allow_heuristic, patcher, unmapped)
+        render = _DIALECTS[language].render_arguments
         # Innermost first, so a site nested in another's arguments (or a
         # body rename inside a recursive call) is already planned when the
         # enclosing site folds it into its value text.
@@ -429,6 +561,8 @@ class SignatureChanger:
             raise _Unmapped(
                 f"site carries no location ({resolution or cs.EdgeResolution.DYNAMIC.value})"
             )
+        self._check_sensitive_path(path)
+        self._note_sensitive(path)
         if resolution in AMBIGUOUS and not allow_heuristic:
             raise _Unmapped(
                 f"site was resolved by {resolution}; pass allow_heuristic to rewrite it"
@@ -458,9 +592,19 @@ class SignatureChanger:
             raise _Unmapped("no call found at the recorded position")
         args = dialect.site_arguments(header, call, source)
         bound = dialect.bind_arguments(args, source, old)
+        fn_node = call.child_by_field_name(cs.FIELD_FUNCTION)
+        callee_span = (
+            (fn_node.start_byte, fn_node.end_byte)
+            if fn_node is not None
+            else (call.start_byte, args.start_byte)
+        )
         site = SignatureSite(_CALL, path, line, col, row["qualified_name"], resolution)
         return _Candidate(
-            site, (args.start_byte, args.end_byte), _text(args, source), bound
+            site,
+            (args.start_byte, args.end_byte),
+            _text(args, source),
+            bound,
+            callee_span,
         )
 
     # -- staging and applying --
@@ -475,30 +619,51 @@ class SignatureChanger:
         A file that changed on disk since is refused, since the transaction
         would otherwise record the new bytes as the baseline it overwrites.
         """
+        edit_list = list(edits)
+        for edit in edit_list:
+            self._check_sensitive_path(edit.path)
+            self._note_sensitive(edit.path)
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
-            for edit in edits:
+            for edit in edit_list:
                 planned.replace_span(edit.path, edit.span, edit.text)
             results = planned.stage_into(tx)
         except PatcherError as error:
             # A plan the patcher cannot apply (an overlap the folding did
             # not foresee) is a refusal, never a traceback past the tool.
             tx.rollback()
-            raise SignatureRefused(
-                f"Cannot stage the signature change: {error}"
+            raise self._sanitize_refusal(
+                SignatureRefused(cs.SIGNATURE_STAGE_FAILED.format(error=error))
             ) from error
         changed = [
             staged.path
             for staged in tx.staged
-            if staged.before != planned.source(staged.path)
+            if staged.before != planned.raw_source(staged.path)
         ]
         if changed:
             tx.rollback()
             raise SignatureRefused(
                 f"Cannot stage the signature change: {cs.SEPARATOR_COMMA_SPACE.join(changed)} changed on disk after the change was planned; retry once the tree is settled"
             )
-        broken = [key for key, result in results.items() if result.parses is False]
+        broken = [
+            key
+            for key, result in results.items()
+            if result.parses is False or not _python_compiles(key, result.content)
+        ]
         return tx, dict(results), broken
+
+    def _tx_diff(self, tx: EditTransaction) -> str:
+        if self.allow_sensitive_reads:
+            return tx.diff()
+        parts: list[str] = []
+        for staged in tx.staged:
+            if is_sensitive_path(self.repo_root / staged.path):
+                parts.append(
+                    cs.MCP_DIFF_SENSITIVE_REDACTED.format(path=staged.path) + "\n"
+                )
+            else:
+                parts.append(unified_diff(staged))
+        return "".join(parts)
 
     def preview(
         self,
@@ -506,14 +671,15 @@ class SignatureChanger:
         new_params: Sequence[str],
         mapping: Mapping[str, str] | None,
         allow_heuristic: bool,
+        body_replacements: Mapping[str, str] | None = None,
     ) -> SignatureReport:
         """Plan and stage, return the diff, and leave the tree untouched."""
-        report, edits, planned, _renames = self._plan(
-            qn, new_params, mapping, allow_heuristic
+        report, edits, planned, _renames, _strict = self._plan(
+            qn, new_params, mapping, allow_heuristic, body_replacements
         )
         tx, results, broken = self._stage(edits, planned)
         try:
-            diff = tx.diff()
+            diff = self._tx_diff(tx)
         finally:
             tx.rollback()
         message = (
@@ -531,11 +697,16 @@ class SignatureChanger:
         new_params: Sequence[str],
         mapping: Mapping[str, str] | None,
         allow_heuristic: bool,
+        body_replacements: Mapping[str, str] | None = None,
     ) -> SignatureReport:
         """Plan, patch, verify and commit; the tree is untouched on failure."""
-        report, edits, planned, expected_renames = self._plan(
-            qn, new_params, mapping, allow_heuristic
+        report, edits, planned, expected_renames, strict = self._plan(
+            qn, new_params, mapping, allow_heuristic, body_replacements
         )
+        if strict and report.unmapped:
+            return report._replace(
+                message="Nothing applied: resolve all unmapped calls before this signature edit"
+            )
         tx, results, broken = self._stage(edits, planned)
         if broken:
             tx.rollback()
@@ -546,7 +717,11 @@ class SignatureChanger:
                 ),
             )
         pre_unmapped = report.unmapped
-        staged_after = {staged.path: staged.after for staged in tx.staged}
+        staged_after = {
+            staged.path: self._after_view(staged.path, staged.after)
+            for staged in tx.staged
+        }
+        diff = self._tx_diff(tx)
         outcome = tx.commit()
         post_unmapped = (
             _shift_unmapped(pre_unmapped, edits, planned, staged_after)
@@ -558,7 +733,7 @@ class SignatureChanger:
             transaction_id=outcome.transaction_id,
             files=outcome.files,
             unmapped=post_unmapped,
-            diff=outcome.diff,
+            diff=diff if outcome.applied else "",
             message=outcome.message,
         )
         if outcome.applied and self.reingest is not None:
@@ -570,10 +745,46 @@ class SignatureChanger:
                 repo_root=self.repo_root,
                 reingest=self.reingest,
                 expected_renames=expected_renames,
+                edited_spans=_post_edit_spans(edits, staged_after),
             )
             if not report.applied:
                 report = report._replace(unmapped=pre_unmapped)
         return report
+
+    def _after_view(self, path: str, after: bytes | None) -> bytes | None:
+        if after is None:
+            return None
+        return grammar_bytes(
+            after,
+            get_language_for_extension(Path(path).suffix),
+            self.repo_root / path,
+        )
+
+
+def _post_edit_spans(
+    edits: Sequence[_Edit],
+    staged_after: Mapping[str, bytes | None],
+) -> tuple[tuple[str, int, int, int, int], ...]:
+    """Post-edit `(path, start_line, start_col, end_line, end_col)` per applied edit."""
+    by_path: dict[str, list[_Edit]] = {}
+    for edit in edits:
+        by_path.setdefault(edit.path, []).append(edit)
+    spans: list[tuple[str, int, int, int, int]] = []
+    for path, path_edits in sorted(by_path.items()):
+        after = staged_after.get(path)
+        if after is None:
+            continue
+        delta = 0
+        for edit in sorted(path_edits, key=lambda e: e.span[0]):
+            old_start, old_end = edit.span
+            new_len = len(edit.text.encode(cs.ENCODING_UTF8))
+            new_start = old_start + delta
+            new_end = new_start + new_len
+            start_line, start_col = _byte_to_line_col(after, new_start)
+            end_line, end_col = _byte_to_line_col(after, new_end)
+            spans.append((path, start_line, start_col, end_line, end_col))
+            delta += new_len - (old_end - old_start)
+    return tuple(spans)
 
 
 def _line_col_to_byte(source: bytes, line: int, col: int) -> int | None:
@@ -770,13 +981,28 @@ def change_signature(
     allow_heuristic: bool = False,
     dry_run: bool = False,
     reingest: Reingest | None = None,
+    *,
+    body_replacements: Mapping[str, str] | None = None,
+    allow_sensitive: bool = True,
+    allow_sensitive_reads: bool = True,
 ) -> SignatureReport:
     """The op: plan (and refuse what cannot be stated) or plan and apply.
 
     With `reingest` the applied change is measured through the structural
     delta and undone when its postcondition contract fails (issue #1531).
     """
-    changer = SignatureChanger(repo_root, fetch_all, project_name, reingest=reingest)
+    changer = SignatureChanger(
+        repo_root,
+        fetch_all,
+        project_name,
+        reingest=reingest,
+        allow_sensitive=allow_sensitive,
+        allow_sensitive_reads=allow_sensitive_reads,
+    )
     if dry_run:
-        return changer.preview(qualified_name, new_params, mapping, allow_heuristic)
-    return changer.apply(qualified_name, new_params, mapping, allow_heuristic)
+        return changer.preview(
+            qualified_name, new_params, mapping, allow_heuristic, body_replacements
+        )
+    return changer.apply(
+        qualified_name, new_params, mapping, allow_heuristic, body_replacements
+    )

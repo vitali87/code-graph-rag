@@ -923,6 +923,18 @@ class MCPToolsRegistry:
                     P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
                     P.NEW_PARAMS: _str_array(td.MCP_PARAM_NEW_PARAMS),
                     P.MAPPING: _prop(td.MCP_PARAM_MAPPING, S.OBJECT),
+                    P.BODY_REPLACEMENTS: _prop(
+                        (
+                            "Optional exact text replacements within one Python function "
+                            "body, committed together with signature and caller changes."
+                        ),
+                        S.OBJECT,
+                        additional_properties={cs.MCPSchemaField.TYPE: S.STRING},
+                    ),
+                    P.INCLUDE_DETAILS: _prop(
+                        "Include the complete diff and sites; false returns a short receipt.",
+                        S.BOOLEAN,
+                    ),
                     P.ALLOW_HEURISTIC: _prop(td.MCP_PARAM_ALLOW_HEURISTIC, S.BOOLEAN),
                     P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
                 },
@@ -4404,7 +4416,8 @@ class MCPToolsRegistry:
         run_fn: Callable[[Path, Callable[[list[str]], ReingestReport] | None], ReportT],
         *,
         wrong_root_payload: dict[str, object] | None = None,
-    ) -> tuple[ReportT | None, dict[str, object] | None]:
+        before_reingest: Callable[[], object | None] | None = None,
+    ) -> tuple[ReportT | None, object | None]:
         root = graph_query.source_root_for(
             self.ingestor.fetch_all, project_name, Path(self.project_root)
         )
@@ -4416,6 +4429,8 @@ class MCPToolsRegistry:
                     cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
                 }
             )
+        if before_reingest is not None and (early := before_reingest()) is not None:
+            return None, early
         reingest, release = (
             (None, None) if dry_run else self._signature_reingest(project_name)
         )
@@ -4807,7 +4822,7 @@ class MCPToolsRegistry:
         *,
         marker_error: str | None = None,
         extra: dict[str, object] | None = None,
-    ) -> object:
+    ) -> dict[str, object]:
         """Convert an edit report to JSON and record a partial graph on incomplete rollback."""
         payload = dict(report._asdict())
         if extra:
@@ -5134,6 +5149,8 @@ class MCPToolsRegistry:
         allow_heuristic: bool = False,
         dry_run: bool = False,
         project: str | None = None,
+        body_replacements: dict[str, str] | None = None,
+        include_details: bool | None = None,
     ) -> object:
         # Under the ingestor lock for the same reason as `rename`: a rebuild
         # landing between planning and writing would rewrite stale sites.
@@ -5141,7 +5158,14 @@ class MCPToolsRegistry:
             cs.MCPToolName.CHANGE_SIGNATURE,
             project,
             lambda name: self._run_change_signature(
-                name, qualified_name, new_params, mapping, allow_heuristic, dry_run
+                name,
+                qualified_name,
+                new_params,
+                mapping,
+                allow_heuristic,
+                dry_run,
+                body_replacements,
+                include_details,
             ),
         )
 
@@ -5280,6 +5304,25 @@ class MCPToolsRegistry:
 
         return reingest, release
 
+    def _resolve_signature_target(
+        self, project_name: str, qualified_name: str
+    ) -> tuple[str | None, object | None]:
+        if qualified_name.startswith(project_name + cs.SEPARATOR_DOT):
+            return qualified_name, None
+        matches = graph_query.resolve_one(
+            self.ingestor.fetch_all, project_name, qualified_name
+        )
+        if not isinstance(matches, list):
+            return None, matches
+        if len(matches) > 1:
+            return None, {
+                cs.DICT_KEY_ERROR: (
+                    f"Signature target {qualified_name!r} is ambiguous: "
+                    + ", ".join(matches[:8])
+                )
+            }
+        return (matches[0] if matches else qualified_name), None
+
     def _run_change_signature(
         self,
         project_name: str,
@@ -5288,6 +5331,8 @@ class MCPToolsRegistry:
         mapping: dict[str, str] | None,
         allow_heuristic: bool,
         dry_run: bool,
+        body_replacements: dict[str, str] | None = None,
+        include_details: bool | None = None,
     ) -> object:
         from codebase_rag.editing.signature import change_signature
         from codebase_rag.editing.signature_spec import (
@@ -5295,7 +5340,23 @@ class MCPToolsRegistry:
             sites_for,
             unmapped_for,
         )
+        from codebase_rag.mcp.signature_receipt import signature_receipt
 
+        resolved_qn = qualified_name
+
+        def resolve_target() -> object | None:
+            nonlocal resolved_qn
+            resolved, target_err = self._resolve_signature_target(
+                project_name, qualified_name
+            )
+            if target_err is not None or resolved is None:
+                return target_err
+            resolved_qn = resolved
+            return None
+
+        extra_kwargs = (
+            {"body_replacements": body_replacements} if body_replacements else {}
+        )
         try:
             report, err = self._run_guarded_edit(
                 project_name,
@@ -5304,25 +5365,32 @@ class MCPToolsRegistry:
                     root,
                     self.ingestor.fetch_all,
                     project_name,
-                    qualified_name,
+                    resolved_qn,
                     new_params,
                     mapping,
                     allow_heuristic=allow_heuristic,
                     dry_run=dry_run,
                     reingest=reingest,
+                    allow_sensitive=settings.ALLOW_SENSITIVE_WRITES,
+                    allow_sensitive_reads=settings.ALLOW_SENSITIVE_READS,
+                    **extra_kwargs,
                 ),
+                before_reingest=resolve_target,
             )
         except SignatureRefused as refused:
             return {cs.DICT_KEY_ERROR: str(refused)}
         if err is not None or report is None:
             return err
-        return self._edit_payload(
+        payload = self._edit_payload(
             project_name,
             report,
             extra={
                 cs.KEY_SITES: sites_for(report.sites),
                 cs.KEY_UNMAPPED: unmapped_for(report.unmapped),
             },
+        )
+        return signature_receipt(
+            payload, dry_run=dry_run, include_details=include_details
         )
 
     async def query_code_graph(

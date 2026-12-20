@@ -93,6 +93,10 @@ class Expectation(NamedTuple):
     # `(old_qn, global_parent_dotted)` pairs for verifying C# `global::`
     # qualifiers against the renamed type's actual namespace path.
     expected_namespaces: tuple[tuple[str, str], ...] = ()
+    # For `change_signature`: post-edit `(path, start_line, start_col, end_line,
+    # end_col)` spans of rewritten edits, so nested calls inserted inside a
+    # rewritten call's argument list remain in arity scope.
+    edited_spans: tuple[tuple[str, int, int, int, int], ...] = ()
 
 
 class Verdict(NamedTuple):
@@ -135,6 +139,9 @@ def change_signature_expectation(
     unmapped: Iterable[str],
     heuristic_allowed: bool = False,
     renames: Iterable[tuple[str, str]] = (),
+    *,
+    affected_callers: Iterable[str] = (),
+    edited_spans: Iterable[tuple[str, int, int, int, int]] = (),
 ) -> Expectation:
     return Expectation(
         operation=cs.CONTRACT_OP_CHANGE_SIGNATURE,
@@ -143,6 +150,8 @@ def change_signature_expectation(
         # A parameter added with a default changes no caller count.
         caller_count_unchanged=True,
         heuristic_allowed=heuristic_allowed,
+        affected_callers=tuple(sorted(set(affected_callers))),
+        edited_spans=tuple(edited_spans),
     )
 
 
@@ -636,11 +645,45 @@ def _in_affected_span(
     )
 
 
+def _in_edited_spans(
+    site: Mapping[str, object],
+    spans: tuple[tuple[str, int, int, int, int], ...],
+) -> bool:
+    if not spans:
+        return False
+    path = site.get(cs.KEY_PATH)
+    line = site.get(cs.KEY_LINE)
+    if not isinstance(path, str) or not isinstance(line, int) or isinstance(line, bool):
+        return False
+    col = site.get(cs.KEY_COL)
+    has_col = isinstance(col, int) and not isinstance(col, bool)
+    for span_path, start_line, start_col, end_line, end_col in spans:
+        if span_path != path:
+            continue
+        if has_col:
+            if (start_line, start_col) <= (line, col) < (end_line, end_col):
+                return True
+        elif start_line <= line <= end_line:
+            return True
+    return False
+
+
 def _arity_site_in_scope(
     expectation: Expectation,
     site: Mapping[str, object],
     affected_callers: tuple[str, ...],
 ) -> bool:
+    if expectation.operation == cs.CONTRACT_OP_CHANGE_SIGNATURE:
+        # A changed declaration affects its callers; explicit body
+        # replacements also affect calls inside the changed definition,
+        # and mapped arguments can introduce calls inside a rewritten call.
+        # A separate call elsewhere in a caller file is not any of those.
+        if not affected_callers or _in_edited_spans(site, expectation.edited_spans):
+            return True
+        return any(
+            isinstance(owner, str) and _in_affected_callers(owner, affected_callers)
+            for owner in (site.get("caller"), site.get("callee"))
+        )
     if expectation.operation != cs.CONTRACT_OP_REPLACE_SYMBOL:
         return True
     caller = site.get("caller")
@@ -683,7 +726,7 @@ def _check_sites_mapped(
     affected_callers = (
         _replace_affected_callers(expectation, delta)
         if expectation.operation == cs.CONTRACT_OP_REPLACE_SYMBOL
-        else ()
+        else expectation.affected_callers
     )
     for site in delta["arity_findings"]:
         if not _arity_site_in_scope(expectation, site, affected_callers):
