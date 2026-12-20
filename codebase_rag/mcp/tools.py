@@ -5839,6 +5839,20 @@ class MCPToolsRegistry:
                     cs.MCPParamName.MAPPING: prop(
                         cs.MCPSchemaType.OBJECT, td.MCP_PARAM_MAPPING
                     ),
+                    cs.MCPParamName.BODY_REPLACEMENTS: MCPInputSchemaProperty(
+                        type=cs.MCPSchemaType.OBJECT,
+                        description=(
+                            "Optional exact text replacements within one Python function "
+                            "body, committed together with signature and caller changes."
+                        ),
+                        additionalProperties={
+                            cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING
+                        },
+                    ),
+                    cs.MCPParamName.INCLUDE_DETAILS: prop(
+                        cs.MCPSchemaType.BOOLEAN,
+                        "Include the complete diff and sites; false returns a short receipt.",
+                    ),
                     cs.MCPParamName.ALLOW_HEURISTIC: prop(
                         cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_HEURISTIC
                     ),
@@ -5867,6 +5881,8 @@ class MCPToolsRegistry:
         allow_heuristic: bool = False,
         dry_run: bool = False,
         project: str | None = None,
+        body_replacements: dict[str, str] | None = None,
+        include_details: bool | None = None,
     ) -> object:
         # Under the ingestor lock for the same reason as `rename`: a rebuild
         # landing between planning and writing would rewrite stale sites.
@@ -5874,7 +5890,14 @@ class MCPToolsRegistry:
             cs.MCPToolName.CHANGE_SIGNATURE,
             project,
             lambda name: self._run_change_signature(
-                name, qualified_name, new_params, mapping, allow_heuristic, dry_run
+                name,
+                qualified_name,
+                new_params,
+                mapping,
+                allow_heuristic,
+                dry_run,
+                body_replacements,
+                include_details,
             ),
         )
 
@@ -6021,6 +6044,8 @@ class MCPToolsRegistry:
         mapping: dict[str, str] | None,
         allow_heuristic: bool,
         dry_run: bool,
+        body_replacements: dict[str, str] | None = None,
+        include_details: bool | None = None,
     ) -> object:
         from codebase_rag.editing.signature import change_signature
         from codebase_rag.editing.signature_spec import (
@@ -6038,6 +6063,21 @@ class MCPToolsRegistry:
             return {
                 cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
             }
+        if not qualified_name.startswith(project_name + cs.SEPARATOR_DOT):
+            matches = graph_query.resolve_one(
+                self.ingestor.fetch_all, project_name, qualified_name
+            )
+            if not isinstance(matches, list):
+                return matches
+            if len(matches) > 1:
+                return {
+                    cs.DICT_KEY_ERROR: (
+                        f"Signature target {qualified_name!r} is ambiguous: "
+                        + ", ".join(matches[:8])
+                    )
+                }
+            if matches:
+                qualified_name = matches[0]
         # A preview never re-ingests, so it gets no callback: building one
         # hydrates an updater and marks the project mid-update, and only the
         # callback itself clears that mark.
@@ -6055,6 +6095,13 @@ class MCPToolsRegistry:
                 allow_heuristic=allow_heuristic,
                 dry_run=dry_run,
                 reingest=reingest,
+                allow_sensitive=settings.ALLOW_SENSITIVE_WRITES,
+                allow_sensitive_reads=settings.ALLOW_SENSITIVE_READS,
+                **(
+                    {"body_replacements": body_replacements}
+                    if body_replacements
+                    else {}
+                ),
             )
         except SignatureRefused as refused:
             return {cs.DICT_KEY_ERROR: str(refused)}
@@ -6074,7 +6121,11 @@ class MCPToolsRegistry:
         payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
         if payload_marker_error is not None:
             payload[cs.DICT_KEY_ERROR] = payload_marker_error
-        return payload
+        from codebase_rag.mcp.signature_receipt import signature_receipt
+
+        return signature_receipt(
+            payload, dry_run=dry_run, include_details=include_details
+        )
 
     async def query_code_graph(
         self, natural_language_query: str, project: str | None = None
