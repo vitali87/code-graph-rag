@@ -1,0 +1,141 @@
+"""C identifiers which the C++ grammar reads as keywords in .h files (#2696)."""
+
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from codebase_rag import constants as cs
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+
+
+def _index(
+    root: Path, files: dict[str, str], *, evict: bool = False
+) -> set[tuple[str, str]]:
+    parsers, queries = load_parsers()
+    if not {cs.SupportedLanguage.C, cs.SupportedLanguage.CPP} <= parsers.keys():
+        pytest.skip("C and C++ parsers required")
+    for name, body in files.items():
+        (root / name).write_text(body, encoding="utf-8")
+    store = MagicMock()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name="proj",
+    )
+    if evict:
+        updater.ast_cache.max_entries = 1
+    updater.run()
+    return {
+        (call.args[0][2], call.args[2][2])
+        for call in store.ensure_relationship_batch.call_args_list
+        if call.args[1] == cs.RelationshipType.CALLS
+    }
+
+
+@pytest.mark.parametrize("keyword", ["new", "delete", "requires"])
+@pytest.mark.parametrize("evict", [False, True])
+def test_header_calls_survive_keyword_arguments(
+    tmp_path: Path, keyword: str, evict: bool
+) -> None:
+    calls = _index(
+        tmp_path,
+        {
+            "list.h": f"""
+struct list_head {{ struct list_head *next; }};
+static inline void __list_add(struct list_head *item, struct list_head *head) {{
+    item->next = head->next;
+    head->next = item;
+}}
+static inline void list_add(struct list_head *{keyword}, struct list_head *head) {{
+    __list_add({keyword}, head);
+}}
+""",
+            "main.c": """
+#include "list.h"
+int main(void) { struct list_head item, head = {0}; list_add(&item, &head); }
+""",
+            "z.h": """
+namespace nodes {
+struct Node {};
+inline Node *create() { return new Node(); }
+inline void drop() { auto *node = create(); delete node; }
+}
+""",
+        },
+        evict=evict,
+    )
+    assert ("proj.main.main", "proj.list.list_add") in calls
+    assert ("proj.list.list_add", "proj.list.__list_add") in calls
+    assert any(
+        caller.endswith(".drop") and target.endswith(".create")
+        for caller, target in calls
+    )
+
+
+def test_pointer_local_keeps_all_four_calls(tmp_path: Path) -> None:
+    calls = _index(
+        tmp_path,
+        {
+            "stack.h": """
+struct node { struct node *next; };
+static struct node *node_alloc(int v) { return 0; }
+static void node_init(struct node *n) {}
+static void trace_push(int v) {}
+static struct node *node_commit(struct node *n) { return n; }
+static inline struct node *push(struct node *head, int v) {
+    struct node *new = node_alloc(v);
+    if (!new) return head;
+    node_init(new);
+    new->next = head;
+    trace_push(v);
+    return node_commit(new);
+}
+"""
+        },
+    )
+    assert {target for caller, target in calls if caller == "proj.stack.push"} == {
+        f"proj.stack.{name}"
+        for name in ("node_alloc", "node_init", "trace_push", "node_commit")
+    }
+
+
+def test_single_argument_can_look_like_a_valid_cpp_declaration(tmp_path: Path) -> None:
+    calls = _index(
+        tmp_path,
+        {
+            "one.h": """
+static void link_node(int value) {}
+static void attach(int new) { link_node(new); }
+"""
+        },
+    )
+    assert ("proj.one.attach", "proj.one.link_node") in calls
+
+
+@pytest.mark.parametrize(
+    ("filename", "body"),
+    [
+        ("one.hpp", b"static void attach(int new) { link_node(new); }"),
+        ("one.h", b"/* int new; */ static void attach(int n) { link_node(n); }"),
+        ("one.h", b'const char *s = "int delete;";'),
+        ("one.h", b"void free_node(int *p) { delete(p); }"),
+        ("one.h", b"template<class T> T *create() { return new T; }"),
+    ],
+)
+def test_cpp_headers_retain_their_grammar(
+    tmp_path: Path, filename: str, body: bytes
+) -> None:
+    parsers, queries = load_parsers()
+    if not {cs.SupportedLanguage.C, cs.SupportedLanguage.CPP} <= parsers.keys():
+        pytest.skip("C and C++ parsers required")
+    updater = GraphUpdater(
+        ingestor=MagicMock(), repo_path=tmp_path, parsers=parsers, queries=queries
+    )
+    assert (
+        updater._c_header_root(tmp_path / filename, cs.SupportedLanguage.CPP, body)
+        is None
+    )
