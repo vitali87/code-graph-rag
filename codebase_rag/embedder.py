@@ -198,11 +198,12 @@ if has_torch() and has_transformers():
             case _:
                 return True
 
-    def _select_device() -> cs.EmbeddingDevice:
+    def _select_device(*, warn: bool = True) -> cs.EmbeddingDevice:
         if (override := settings.EMBEDDING_DEVICE) is not None:
             if _device_available(override):
                 return override
-            logger.warning(ls.EMBEDDING_DEVICE_UNAVAILABLE.format(device=override))
+            if warn:
+                logger.warning(ls.EMBEDDING_DEVICE_UNAVAILABLE.format(device=override))
         if torch.cuda.is_available():
             return cs.EmbeddingDevice.CUDA
         if torch.backends.mps.is_available():
@@ -286,6 +287,15 @@ else:
         snippets: list[str], max_length: int | None, batch_size: int
     ) -> list[list[float]]:
         raise RuntimeError(ex.SEMANTIC_EXTRA)
+
+
+def _embeddings_on_cpu() -> bool:
+    return (
+        settings.EMBEDDING_PROVIDER == cs.EmbeddingProvider.UNIXCODER
+        and has_torch()
+        and has_transformers()
+        and _select_device(warn=False) == cs.EmbeddingDevice.CPU
+    )
 
 
 def embed_code(code: str, max_length: int | None = None) -> list[float]:

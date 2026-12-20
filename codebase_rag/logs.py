@@ -268,7 +268,13 @@ EMBEDDING_DEVICE_UNAVAILABLE = (
 )
 NO_FUNCTIONS_FOR_EMBEDDING = "No functions or methods found for embedding generation"
 GENERATING_EMBEDDINGS = "Generating embeddings for {count} functions/methods"
-EMBEDDING_PROGRESS = "Generated {done}/{total} embeddings"
+EMBEDDING_CPU_HINT = (
+    "Embedding on CPU can take a long time for large repositories."
+    " Use --no-embeddings to skip this pass."
+)
+EMBEDDING_PROGRESS = (
+    "Embedding progress {done}/{total} processed, {saved} saved, ETA {eta}"
+)
 EMBEDDING_FAILED = "Failed to embed {name}: {error}"
 EMBEDDING_SNIPPET_FAILED = (
     "Failed to generate embedding for code snippet of length {length}"
