@@ -55,6 +55,7 @@ from ..js_ts import utils as js_ts_utils
 from ..js_ts.reexports import js_ts_module_qn
 from ..parameter_nodes import PendingParameterType, csharp_call_shape
 from ..php import namespaces as php_namespaces
+from ..php.class_names import ascii_fold as php_fold
 from ..py import (
     external_stdlib_base_method_names,
     resolve_class_name,
@@ -1152,6 +1153,8 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
+        if entry.language == cs.SupportedLanguage.PHP:
+            return self._resolve_php_base(entry)
         if entry.language == cs.SupportedLanguage.LEAN:
             return self._resolve_lean_base(entry)
         if entry.parent_qn == entry.child_qn:
@@ -1222,6 +1225,28 @@ class ClassIngestMixin:
         ):
             return resolved, False
         return self._externalize_written_base(raw_name, entry.language)
+
+    def _resolve_php_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
+        # A PHP namespace is independent of the file path. The namespace
+        # index includes interfaces and traits and is restored on sync.
+        key = php_fold(entry.parent_qn)
+        candidates = [
+            qn
+            for qn in self.import_processor.php_class_index.get(key, ())
+            if self.function_registry.get(qn) in bt.base_target_kinds(entry.language)
+        ]
+        if len(candidates) > 1 and cs.SEPARATOR_DOT not in key:
+            # Separate scripts can each define their own global base.
+            # As for `new`, prefer the declaration in the caller's file.
+            candidates = [
+                qn
+                for qn in candidates
+                if self.import_processor.php_class_module.get(qn) == entry.module_qn
+            ]
+        if len(candidates) != 1:
+            return entry.parent_qn, True
+        (target,) = candidates
+        return None if target == entry.child_qn else (target, False)
 
     def _resolve_lean_base(self, entry: DeferredInherit) -> tuple[str, bool] | None:
         """A Lean base by scope: the first of the names it can stand for
