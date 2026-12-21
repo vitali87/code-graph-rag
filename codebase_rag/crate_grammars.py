@@ -86,7 +86,7 @@ def language_loader(lang_name: str) -> LanguageLoader:
     the extension compiles no grammar for `lang_name`."""
     if (grammar := crate_grammar(lang_name)) is None:
         return None
-    loader: LanguageLoader = getattr(grammar, cs.EG_RUST_GRAMMAR_LANGUAGE)
+    loader: LanguageLoader = getattr(grammar, "language")
     return loader
 
 

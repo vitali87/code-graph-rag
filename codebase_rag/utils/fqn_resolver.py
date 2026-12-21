@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from .. import logs as ls
 from ..constants import SEPARATOR_DOT
 
 if TYPE_CHECKING:
@@ -57,7 +56,9 @@ def resolve_fqn_from_ast(
         return SEPARATOR_DOT.join([module_qn, *parts, func_name])
 
     except Exception as e:
-        logger.debug(ls.FQN_RESOLVE_FAILED, path=file_path, error=e)
+        logger.debug(
+            "Failed to resolve FQN for node at {path}: {error}", path=file_path, error=e
+        )
         return None
 
 
@@ -90,7 +91,12 @@ def find_function_source_by_fqn(
         return walk(root_node)
 
     except Exception as e:
-        logger.debug(ls.FQN_FIND_FAILED, fqn=target_fqn, path=file_path, error=e)
+        logger.debug(
+            "Failed to find function by FQN {fqn} in {path}: {error}",
+            fqn=target_fqn,
+            path=file_path,
+            error=e,
+        )
         return None
 
 
@@ -119,6 +125,10 @@ def extract_function_fqns(
         walk(root_node)
 
     except Exception as e:
-        logger.debug(ls.FQN_EXTRACT_FAILED, path=file_path, error=e)
+        logger.debug(
+            "Failed to extract function FQNs from {path}: {error}",
+            path=file_path,
+            error=e,
+        )
 
     return functions

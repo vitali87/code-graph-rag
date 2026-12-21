@@ -5,27 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..constants.embedded_graph import (
-    EG_BACKSLASH,
     EG_BACKTICK,
-    EG_BLOCK_COMMENT_CLOSE,
-    EG_BLOCK_COMMENT_OPEN,
     EG_EMPTY,
     EG_ERR_SYNTAX,
-    EG_ERR_UNTERMINATED_COMMENT,
-    EG_ERR_UNTERMINATED_IDENT,
-    EG_ERR_UNTERMINATED_STRING,
-    EG_EXPONENT,
     EG_HEX_BASE,
     EG_IDENT_EXTRA,
-    EG_LINE_COMMENT,
-    EG_NEWLINE,
-    EG_PARAM_SIGIL,
     EG_PUNCTUATION_1,
     EG_PUNCTUATION_2,
-    EG_QUOTES,
-    EG_SIGNS,
     EG_STRING_ESCAPES,
-    EG_UNICODE_ESCAPE,
     EG_UNICODE_ESCAPE_LEN,
     EG_VALUE_CLOSERS,
     EgPunct,
@@ -72,26 +59,26 @@ def tokenize(text: str) -> list[Token]:
 
 def _comment_end(text: str, i: int) -> int | None:
     """Where a comment starting at `i` ends; None if none starts there."""
-    if text.startswith(EG_LINE_COMMENT, i):
-        end = text.find(EG_NEWLINE, i)
+    if text.startswith("//", i):
+        end = text.find("\n", i)
         return len(text) if end < 0 else end + 1
-    if text.startswith(EG_BLOCK_COMMENT_OPEN, i):
-        end = text.find(EG_BLOCK_COMMENT_CLOSE, i + 2)
+    if text.startswith("/*", i):
+        end = text.find("*/", i + 2)
         if end < 0:
-            raise CypherSyntaxError(i, EG_ERR_UNTERMINATED_COMMENT)
+            raise CypherSyntaxError(i, "unterminated block comment")
         return end + 2
     return None
 
 
 def _read_token(text: str, i: int, tokens: list[Token]) -> tuple[Token, int]:
     ch = text[i]
-    if ch in EG_QUOTES:
+    if ch in "'\"":
         value, end = _read_string(text, i)
         return Token(EgTok.STRING, text[i:end], value, i), end
     if ch == EG_BACKTICK:
         value, end = _read_backtick(text, i)
         return Token(EgTok.QUOTED_IDENT, value, value, i), end
-    if ch == EG_PARAM_SIGIL:
+    if ch == "$":
         end = _word_end(text, i + 1)
         return Token(EgTok.PARAM, text[i:end], text[i + 1 : end], i), end
     if ch.isdigit() or (
@@ -159,10 +146,10 @@ def _fraction_end(text: str, i: int) -> int:
 def _exponent_end(text: str, i: int) -> int:
     # `1e` and `1e+` keep the `e` out of the number; it lexes as a name.
     n = len(text)
-    if i >= n or text[i] not in EG_EXPONENT:
+    if i >= n or text[i] not in "eE":
         return i
     k = i + 1
-    if k < n and text[k] in EG_SIGNS:
+    if k < n and text[k] in "+-":
         k += 1
     if k < n and text[k].isdigit():
         return _digits_end(text, k)
@@ -175,9 +162,9 @@ def _read_string(text: str, start: int) -> tuple[str, int]:
     i, n = start + 1, len(text)
     while i < n:
         ch = text[i]
-        if ch == EG_BACKSLASH and i + 1 < n:
+        if ch == "\\" and i + 1 < n:
             nxt = text[i + 1]
-            if nxt == EG_UNICODE_ESCAPE:
+            if nxt == "u":
                 code = text[i + 2 : i + 2 + EG_UNICODE_ESCAPE_LEN]
                 out.append(chr(int(code, EG_HEX_BASE)))
                 i += 2 + EG_UNICODE_ESCAPE_LEN
@@ -189,7 +176,7 @@ def _read_string(text: str, start: int) -> tuple[str, int]:
             return EG_EMPTY.join(out), i + 1
         out.append(ch)
         i += 1
-    raise CypherSyntaxError(start, EG_ERR_UNTERMINATED_STRING)
+    raise CypherSyntaxError(start, "unterminated string literal")
 
 
 def _read_backtick(text: str, start: int) -> tuple[str, int]:
@@ -204,4 +191,4 @@ def _read_backtick(text: str, start: int) -> tuple[str, int]:
             return EG_EMPTY.join(out), i + 1
         out.append(text[i])
         i += 1
-    raise CypherSyntaxError(start, EG_ERR_UNTERMINATED_IDENT)
+    raise CypherSyntaxError(start, "unterminated backtick identifier")

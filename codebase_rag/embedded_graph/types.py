@@ -13,7 +13,6 @@ from enum import Enum
 from functools import cache
 
 from ..constants.embedded_graph import (
-    EG_SCHEMA_BOOLEAN,
     EG_SCHEMA_FLOAT,
     EG_SCHEMA_INT,
     EG_SCHEMA_LIST_CLOSE,
@@ -78,7 +77,7 @@ def unify(types: list[T]) -> T:
 _DECLARED: dict[str, T] = {
     EG_SCHEMA_STRING: STRING,
     EG_SCHEMA_INT: INT,
-    EG_SCHEMA_BOOLEAN: BOOL,
+    "boolean": BOOL,
     EG_SCHEMA_FLOAT: FLOAT,
 }
 

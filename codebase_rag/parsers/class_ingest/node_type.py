@@ -31,7 +31,7 @@ def determine_node_type(
         case (
             cs.TS_ENUM_DECLARATION
             | cs.TS_ENUM_SPECIFIER
-            | cs.TS_ENUM_CLASS_SPECIFIER
+            | "enum_class_specifier"
             | cs.TS_RS_ENUM_ITEM
         ):
             logger.debug(logs.CLASS_FOUND_ENUM.format(name=class_name, qn=class_qn))
@@ -43,21 +43,17 @@ def determine_node_type(
             logger.debug(logs.CLASS_FOUND_STRUCT.format(name=class_name, qn=class_qn))
             return NodeType.CLASS
         case cs.TS_UNION_SPECIFIER | cs.TS_RS_UNION_ITEM:
-            logger.debug(logs.CLASS_FOUND_UNION.format(name=class_name, qn=class_qn))
+            logger.debug(f"  Found Union: {class_name} (qn: {class_qn})")
             return NodeType.UNION
         case cs.CppNodeType.TEMPLATE_DECLARATION:
             node_type = extract_template_class_type(class_node) or NodeType.CLASS
-            logger.debug(
-                logs.CLASS_FOUND_TEMPLATE.format(
-                    node_type=node_type, name=class_name, qn=class_qn
-                )
-            )
+            logger.debug(f"  Found Template {node_type}: {class_name} (qn: {class_qn})")
             return node_type
         case cs.CppNodeType.FUNCTION_DEFINITION if language == cs.SupportedLanguage.CPP:
             log_exported_class_type(class_node, class_name, class_qn)
             return NodeType.CLASS
         case _:
-            logger.debug(logs.CLASS_FOUND_CLASS.format(name=class_name, qn=class_qn))
+            logger.debug(f"  Found Class: {class_name} (qn: {class_qn})")
             return NodeType.CLASS
 
 
@@ -101,21 +97,15 @@ def log_exported_class_type(
     node_text = safe_decode_with_fallback(class_node) if class_node.text else ""
     match _detect_export_type(node_text):
         case cs.CPP_EXPORT_STRUCT_PREFIX:
-            logger.debug(
-                logs.CLASS_FOUND_EXPORTED_STRUCT.format(name=class_name, qn=class_qn)
-            )
+            logger.debug(f"  Found Exported Struct: {class_name} (qn: {class_qn})")
         case cs.CPP_EXPORT_UNION_PREFIX:
-            logger.debug(
-                logs.CLASS_FOUND_EXPORTED_UNION.format(name=class_name, qn=class_qn)
-            )
+            logger.debug(f"  Found Exported Union: {class_name} (qn: {class_qn})")
         case cs.CPP_EXPORT_TEMPLATE_PREFIX:
             logger.debug(
-                logs.CLASS_FOUND_EXPORTED_TEMPLATE.format(name=class_name, qn=class_qn)
+                f"  Found Exported Template Class: {class_name} (qn: {class_qn})"
             )
         case _:
-            logger.debug(
-                logs.CLASS_FOUND_EXPORTED_CLASS.format(name=class_name, qn=class_qn)
-            )
+            logger.debug(f"  Found Exported Class: {class_name} (qn: {class_qn})")
 
 
 def _detect_export_type(node_text: str) -> str | None:

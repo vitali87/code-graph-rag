@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator, Mapping
 from tree_sitter import Node
 
 from ... import constants as cs
+from ..js_ts.utils import js_ts_pattern_names
 from .constants import DYNAMIC_TARGET, URL_CONCAT_OPERATOR, UrlSyntax
 from .extract import placeholder, python_names_bound_by, string_parts
 from .models import RenderedText, UrlGrammar
@@ -144,10 +145,7 @@ def _unparenthesised(node: Node) -> Node:
 
 
 def _is_python_star_import(node: Node) -> bool:
-    # `from m import *`, at module level or nested in an `if` or `try`. It may
-    # bind any name, before or after the module's own assignment of it (bot
-    # review on PR #2596: a call made between the two sees the imported
-    # value, not the later constant).
+    # Star imports may bind any name (including before a later module constant).
     return node.type == cs.TS_PY_IMPORT_FROM_STATEMENT and any(
         child.type == cs.TS_WILDCARD_IMPORT for child in node.named_children
     )
@@ -227,13 +225,9 @@ _JS_NAMED_DEFINITIONS = frozenset(
         cs.TS_CLASS_EXPRESSION,
     }
 )
-_JS_PATTERN_CONTAINERS = frozenset(
-    {cs.TS_OBJECT_PATTERN, cs.TS_ARRAY_PATTERN, cs.TS_REST_PATTERN}
-)
 
 
-# The field holding the pattern a node binds, for the node types whose
-# binding sits in one fixed field.
+# Fixed field holding the pattern a node binds.
 _JS_BINDING_FIELDS: dict[str, str] = {
     cs.TS_VARIABLE_DECLARATOR: cs.FIELD_NAME,
     cs.TS_ARROW_FUNCTION: cs.FIELD_PARAMETER,
@@ -255,17 +249,17 @@ def _js_binding_field(node: Node) -> str | None:
 
 
 def _js_names_bound_by(node: Node) -> set[str]:
-    # The names one JS/TS node binds: declarators, parameters (a bare arrow
-    # parameter included), function/class names, catch and loop bindings,
-    # import bindings, and a plain `NAME = ...` reassignment.
+    # Names bound by one JS/TS node: declarators, parameters, definitions,
+    # catch/loop targets, imports, and plain reassignments.
     field = _js_binding_field(node)
     if field is not None:
-        return _js_pattern_names(node.child_by_field_name(field))
+        target = node.child_by_field_name(field)
+        return js_ts_pattern_names(target) if target is not None else set()
     if node.type == cs.TS_JS_FORMAL_PARAMETERS:
         names: set[str] = set()
         for parameter in node.named_children:
             pattern = parameter.child_by_field_name(cs.TS_FIELD_PATTERN) or parameter
-            names |= _js_pattern_names(pattern)
+            names |= js_ts_pattern_names(pattern)
         return names
     if node.type in (cs.TS_IMPORT_CLAUSE, cs.TS_NAMESPACE_IMPORT):
         return {
@@ -274,38 +268,3 @@ def _js_names_bound_by(node: Node) -> set[str]:
             if child.type == cs.TS_IDENTIFIER and child.text is not None
         }
     return set()
-
-
-_JS_PATTERN_NAME_NODES = frozenset(
-    {cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN}
-)
-_JS_DEFAULTED_PATTERNS = frozenset(
-    {cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN}
-)
-
-
-def _js_pattern_names(node: Node | None) -> set[str]:
-    names: set[str] = set()
-    stack = [node] if node is not None else []
-    while stack:
-        current = stack.pop()
-        if current.type not in _JS_PATTERN_NAME_NODES:
-            stack.extend(_js_nested_patterns(current))
-        elif current.text is not None:
-            names.add(current.text.decode(cs.ENCODING_UTF8))
-    return names
-
-
-def _js_nested_patterns(pattern: Node) -> list[Node]:
-    # The patterns one destructuring pattern holds: a pair's value, the
-    # target of a defaulted binding, every element of an object, array or
-    # rest pattern. Anything else binds nothing.
-    if pattern.type in _JS_PATTERN_CONTAINERS:
-        return list(pattern.named_children)
-    if pattern.type == cs.TS_PAIR_PATTERN:
-        nested = pattern.child_by_field_name(cs.FIELD_VALUE)
-    elif pattern.type in _JS_DEFAULTED_PATTERNS:
-        nested = pattern.child_by_field_name(cs.FIELD_LEFT)
-    else:
-        return []
-    return [nested] if nested is not None else []

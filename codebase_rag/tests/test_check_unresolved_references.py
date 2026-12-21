@@ -674,3 +674,110 @@ class TestUnresolvedReferencesReviewRegressions:
             )
             for r in refs
         ), refs
+
+    def test_python_type_checking_flag_respects_local_shadowing(
+        self, temp_repo: Path
+    ) -> None:
+        store, updater = _index(
+            temp_repo,
+            {
+                "lib.py": "def build():\n    return 1\n",
+                "cfg.py": "TYPE_CHECKING = True\n",
+                "tc_true_broken.py": "x = 1\n",
+                "tc_true_binding.py": "x = 1\n",
+                "tc_true_surface_consumer.py": "x = 1\n",
+                "tc_cfg_attr.py": "x = 1\n",
+                "tc_typing_alias.py": "x = 1\n",
+            },
+        )
+        delta = _observe_edit(
+            temp_repo,
+            store,
+            updater,
+            {
+                "tc_true_broken.py": (
+                    "TYPE_CHECKING = True\n"
+                    "if TYPE_CHECKING:\n"
+                    "    from .missing_mod import missing_sym\n"
+                    "    import lib\n"
+                    "    lib.missing_attr()\n"
+                    "    unknown_fn()\n"
+                ),
+                "tc_true_binding.py": (
+                    "TYPE_CHECKING = True\n"
+                    "if TYPE_CHECKING:\n"
+                    "    from lib import build\n"
+                    "    import lib\n"
+                    "else:\n"
+                    "    raise RuntimeError()\n"
+                    "def run():\n"
+                    "    return build() + lib.missing_in_fn()\n"
+                ),
+                "tc_true_surface_consumer.py": (
+                    "from tc_true_binding import build\ndef use():\n    return build()\n"
+                ),
+                "tc_cfg_attr.py": (
+                    "import cfg\n"
+                    "if cfg.TYPE_CHECKING:\n"
+                    "    from .missing_cfg_mod import missing_cfg\n"
+                ),
+                "tc_typing_alias.py": (
+                    "import typing as t\n"
+                    "if t.TYPE_CHECKING:\n"
+                    "    from lib import build\n"
+                    "    from .missing_typing_mod import missing_typing_sym\n"
+                    "    missing_typing_call()\n"
+                    "def run():\n"
+                    "    return build()\n"
+                ),
+            },
+        )
+        refs = delta["unresolved_references"]
+        summary = [(r["path"], r["kind"], r["name"], r["finding"]) for r in refs]
+        assert (
+            "tc_true_broken.py",
+            cs.UnresolvedRefKind.IMPORT,
+            "missing_sym",
+            True,
+        ) in summary, summary
+        assert (
+            "tc_true_broken.py",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "lib.missing_attr",
+            True,
+        ) in summary, summary
+        assert (
+            "tc_true_broken.py",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "unknown_fn",
+            True,
+        ) in summary, summary
+        assert not any(
+            r["path"] == "tc_true_binding.py" and r["name"] == "build" for r in refs
+        ), summary
+        assert (
+            "tc_true_binding.py",
+            cs.UnresolvedRefKind.MISSING_ATTRIBUTE,
+            "lib.missing_in_fn",
+            True,
+        ) in summary, summary
+        assert not any(r["path"] == "tc_true_surface_consumer.py" for r in refs), (
+            summary
+        )
+        assert (
+            "tc_cfg_attr.py",
+            cs.UnresolvedRefKind.IMPORT,
+            "missing_cfg",
+            True,
+        ) in summary, summary
+        assert (
+            "tc_typing_alias.py",
+            cs.UnresolvedRefKind.UNKNOWN_NAME,
+            "build",
+            True,
+        ) in summary, summary
+        assert not any(
+            r["path"] == "tc_typing_alias.py"
+            and r["name"] in ("missing_typing_sym", "missing_typing_call")
+            for r in refs
+        ), summary
