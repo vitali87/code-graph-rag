@@ -224,13 +224,14 @@ def _symfony_member_routes(
     resolver: CallResolver,
     owner_name: str,
     member: Node,
+    attrs: list[Node],
     prefixes: list[tuple[str | None, list[str]]],
 ) -> list[RouteRegistration]:
     method = _decode(member.child_by_field_name(cs.FIELD_NAME))
     if not method:
         return []
     routes: list[RouteRegistration] = []
-    for attr in _attributes(member):
+    for attr in attrs:
         path, methods = _attribute(attr)
         if path is None or not (qn := _method(resolver, owner_name, method)):
             continue
@@ -244,15 +245,26 @@ def _symfony(resolver: CallResolver, declaration: Node) -> list[RouteRegistratio
     if body is None or owner is None:
         return []
     owner_name = _class_name(owner)
-    prefixes = [_attribute(attr) for attr in _attributes(declaration)] or [
-        ("", [METHOD_ANY])
-    ]
+    class_attrs = [_attribute(attr) for attr in _attributes(declaration)]
+    prefixes = class_attrs or [("", [METHOD_ANY])]
     routes: list[RouteRegistration] = []
+    has_method_attr = False
     for member in body.named_children:
-        if member.type == cs.TS_PHP_METHOD_DECLARATION:
-            routes.extend(
-                _symfony_member_routes(resolver, owner_name, member, prefixes)
-            )
+        if member.type != cs.TS_PHP_METHOD_DECLARATION:
+            continue
+        attrs = _attributes(member)
+        if not attrs:
+            continue
+        has_method_attr = True
+        routes.extend(
+            _symfony_member_routes(resolver, owner_name, member, attrs, prefixes)
+        )
+    if (
+        not has_method_attr
+        and class_attrs
+        and (qn := _method(resolver, owner_name, _INVOKE))
+    ):
+        routes.extend(_expand_symfony_prefixes(qn, "", [METHOD_ANY], class_attrs))
     return routes
 
 

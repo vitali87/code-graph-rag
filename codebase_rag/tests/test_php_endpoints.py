@@ -144,6 +144,40 @@ class Post {
     }
 
 
+def test_symfony_invokable_controller_routes(tmp_path: Path) -> None:
+    routes = _routes(
+        tmp_path,
+        "app/Health.php",
+        r"""<?php
+namespace App;
+use Symfony\Component\Routing\Attribute\Route;
+#[Route('/health')]
+class HealthController {
+    public function __invoke() {}
+}
+#[Route('/metrics', methods: ['GET', 'HEAD'])]
+class MetricsController {
+    public function __invoke() {}
+}
+#[Route('/api')]
+class CombinedController {
+    #[Route('/ping', methods: ['GET'])]
+    public function __invoke() {}
+}
+#[Route('/empty')]
+class EmptyController {
+    public function helper() {}
+}
+""",
+    )
+    assert routes == {
+        ("app.Health.HealthController.__invoke", "ANY /health"),
+        ("app.Health.MetricsController.__invoke", "GET /metrics"),
+        ("app.Health.MetricsController.__invoke", "HEAD /metrics"),
+        ("app.Health.CombinedController.__invoke", "GET /api/ping"),
+    }
+
+
 @pytest.mark.parametrize(
     "make",
     [
