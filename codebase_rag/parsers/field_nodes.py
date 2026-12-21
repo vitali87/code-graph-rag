@@ -983,7 +983,7 @@ def php_declared_fields(class_node: Node) -> list[DeclaredField]:
         return []
     out: list[DeclaredField] = _php_promoted_properties(class_node)
     for member in body.children:
-        if member.type == "property_declaration":
+        if member.type == cs.TS_PHP_PROPERTY_DECLARATION:
             out.extend(_php_property_fields(member))
     return out
 
@@ -995,7 +995,7 @@ def _php_property_fields(member: Node) -> list[DeclaredField]:
     type_name = _type_text(member.child_by_field_name(cs.FIELD_TYPE))
     out: list[DeclaredField] = []
     for element in member.children:
-        if element.type != "property_element":
+        if element.type != cs.TS_PHP_PROPERTY_ELEMENT:
             continue
         name_node = _php_element_name_node(element)
         name = _php_property_name(name_node)
@@ -1021,7 +1021,9 @@ def _php_promoted_properties(class_node: Node) -> list[DeclaredField]:
     if body is None:
         return []
     out: list[DeclaredField] = []
-    for param in _constructor_parameters(body, "method_declaration", "__construct"):
+    for param in _constructor_parameters(
+        body, "method_declaration", cs.PHP_METHOD_CONSTRUCT
+    ):
         if param.type == "property_promotion_parameter":
             _add(out, _php_promoted_property(param))
     return out
