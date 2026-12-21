@@ -35,11 +35,11 @@ Scoped to: itsdangerous
 │ ACCEPTS             │    16 │
 │ CONTAINS_FOLDER     │     8 │
 │ RETURNS             │     4 │
-│ REFERENCES          │     3 │
 │ CONTAINS_SECTION    │     3 │
 │ CONTAINS_PACKAGE    │     3 │
+│ REFERENCES          │     2 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   615 │
+│ Total Relationships │   614 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

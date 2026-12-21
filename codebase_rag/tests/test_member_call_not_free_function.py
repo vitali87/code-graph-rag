@@ -1,4 +1,4 @@
-"""A Rust or C++ member call never binds to a free function.
+"""Member syntax alone cannot reach an unrelated free function.
 
 `recv.name()` / `p->name()` can only call a method. When cgr could not type
 the receiver, its name fallbacks still offered free functions, so
@@ -356,3 +356,108 @@ def test_a_deleted_type_takes_its_callable_members_with_it(tmp_path: Path) -> No
     (root / "hooks.h").write_text("struct Hooks { int cb; };\n", encoding="utf-8")
     updater.remove_file_from_state(root / "hooks.h")
     assert not fields, fields
+
+
+_PYTHON_MEMBERS = {
+    "filters.py": """\
+def lower(value):
+    return value.lower()
+
+def join(value, sep):
+    return sep.join(value)
+""",
+    "util.py": """\
+def close(): pass
+""",
+    "views.py": """\
+import util as helper
+
+def flush(): pass
+def request(): pass
+def render(): pass
+
+def norm(value): return value.lower()
+def csv(items): return ", ".join(items)
+def done(stream): stream.flush()
+def shut(stream): stream.close()
+def real(): helper.close()
+def run(x): return x.render()
+def local(): return flush()
+
+class Widget:
+    def render(self): pass
+
+class Client:
+    def request(self): pass
+    def send(self): self.request()
+""",
+}
+
+_PHP_MEMBERS = {
+    "helpers.php": """\
+<?php
+namespace App;
+function close() {}
+""",
+    "Views.php": """\
+<?php
+namespace App;
+function flush() {}
+class Views {
+    public function shut($conn) { $conn->close(); }
+    public function optional($conn) { $conn?->flush(); }
+    public function local() { flush(); }
+}
+""",
+}
+
+_LUA_MEMBERS = {
+    "util.lua": """\
+local function flush() end
+return {}
+""",
+    "views.lua": """\
+local function close() end
+local function done(stream) stream.flush() end
+local function shut(stream) stream.close() end
+local function real() close() end
+local M = {}
+function M.flushTable() end
+function M.dispatch() M.flushTable() end
+function M.untyped(other) other.flushTable() end
+return M
+""",
+}
+
+
+def test_python_member_lookups_skip_free_functions(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _PYTHON_MEMBERS, "python")
+    external = {
+        "filters.lower",
+        "filters.join",
+        "views.norm",
+        "views.csv",
+        "views.done",
+        "views.shut",
+    }
+    assert not {src for src, _ in calls} & external
+    assert calls.get(("views.real", "util.close")) == "exact"
+    assert calls.get(("views.local", "views.flush")) == "exact"
+    assert ("views.run", "views.render") not in calls
+    assert {dst for src, dst in calls if src == "views.Client.send"} == {
+        "views.Client.request"
+    }
+
+
+def test_php_member_lookups_skip_free_functions(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _PHP_MEMBERS, "php")
+    assert not {dst for src, dst in calls if src.endswith((".shut", ".optional"))}
+    assert any(src.endswith(".local") and dst.endswith(".flush") for src, dst in calls)
+
+
+def test_lua_member_lookups_skip_free_functions(tmp_path: Path) -> None:
+    calls = _calls(tmp_path, _LUA_MEMBERS, "lua")
+    assert not {dst for src, dst in calls if src in {"views.done", "views.shut"}}
+    assert calls.get(("views.real", "views.close")) == "exact"
+    assert calls.get(("views.M.dispatch", "views.M.flushTable")) == "exact"
+    assert calls.get(("views.M.untyped", "views.M.flushTable")) == "heuristic"
