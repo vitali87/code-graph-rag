@@ -78,19 +78,23 @@ def _manifest(index_dir: Path) -> tuple[str, JsonDict]:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise DiffError(cs.DIFF_ERR_NO_MANIFEST.format(path=index_dir)) from error
+        raise DiffError(
+            f"schema metadata missing: no readable manifest in {index_dir}; re-export with a manifest before diffing"
+        ) from error
     if not isinstance(manifest, dict) or not isinstance(
         value := manifest.get("codec_schema_sha256"), str
     ):
         # The manifest is there, so "write one" is the wrong advice: the cgr
         # that wrote it had no codec/schema.proto to hash, and re-exporting
         # from that same install writes the same null again (#2399).
-        raise DiffError(cs.DIFF_ERR_NO_SCHEMA_HASH.format(manifest=manifest_path))
+        raise DiffError(
+            f"schema metadata missing: {manifest_path} records no codec_schema_sha256 because the cgr that wrote it could not find codec/schema.proto; upgrade code-graph-rag and re-index before diffing"
+        )
     return value, manifest
 
 
 def _capture(manifest: JsonDict, path: Path) -> _Capture:
-    selection = manifest.get("capture")
+    selection = manifest.get(cs.KEY_CAPTURE)
 
     def names(key: str) -> frozenset[str]:
         values = selection.get(key) if isinstance(selection, dict) else None
@@ -98,7 +102,7 @@ def _capture(manifest: JsonDict, path: Path) -> _Capture:
             isinstance(name, str) and name for name in values
         ):
             raise DiffError(
-                cs.DIFF_ERR_NO_CAPTURE.format(manifest=path / MANIFEST_FILE)
+                f"capture metadata missing or malformed in {path / MANIFEST_FILE}. Re-index before diffing"
             )
         return frozenset(values)
 
@@ -319,12 +323,11 @@ def diff_indexes(
         old_only, new_only = old.only(new), new.only(old)
         if not allow_capture_mismatch:
             raise DiffError(
-                cs.DIFF_ERR_CAPTURE_MISMATCH.format(
-                    old=_describe_exclusions(old_only),
-                    new=_describe_exclusions(new_only),
-                )
+                f"capture mismatch. Old only ({_describe_exclusions(old_only)}). "
+                f"New only ({_describe_exclusions(new_only)}). "
+                "Use the same capture selection or pass --allow-capture-mismatch to compare shared facts"
             )
-        result["capture"] = {"old_only": old_only, "new_only": new_only}
+        result[cs.KEY_CAPTURE] = {"old_only": old_only, "new_only": new_only}
     excluded = _Capture(old.labels ^ new.labels, old.relationships ^ new.relationships)
     old_nodes = _load_indexes(old_dir, _NODE_FILES)
     new_nodes = _load_indexes(new_dir, _NODE_FILES)

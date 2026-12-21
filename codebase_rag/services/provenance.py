@@ -26,7 +26,6 @@ from loguru import logger
 import codec.schema_pb2 as pb
 
 from .. import constants as cs
-from .. import logs as ls
 from ..language_spec import get_language_spec
 
 type JsonDict = dict[str, object]
@@ -67,7 +66,9 @@ def _codec_schema_sha256() -> str | None:
     # The index itself is still sound, so indexing goes on; but diff-index
     # refuses a manifest without this hash, and saying so only then leaves the
     # user no clue that the install, not the index, is at fault (#2399).
-    logger.warning(ls.CODEC_SCHEMA_MISSING.format(path=_SCHEMA_FILE))
+    logger.warning(
+        f"Codec schema {_SCHEMA_FILE} is missing from this install, so the manifest records no codec_schema_sha256 and cgr diff-index will refuse this index; upgrade code-graph-rag"
+    )
     return None
 
 
@@ -190,7 +191,7 @@ def build_manifest(
         "manifest_version": _MANIFEST_VERSION,
         "analyzer_version": _analyzer_version(),
         "codec_schema_sha256": _codec_schema_sha256(),
-        "capture": capture,
+        cs.KEY_CAPTURE: capture,
         "source": source,
         "artifacts": artifacts,
         "coverage": _coverage_summary(index_dir),

@@ -16,7 +16,6 @@ from loguru import logger
 
 from .. import constants as cs
 from .. import cypher_queries as cq
-from .. import logs as ls
 from ..graph_updater import GraphUpdater, ReingestAborted
 from ..parser_loader import load_parsers
 from ..services import IngestorProtocol, QueryProtocol
@@ -78,13 +77,12 @@ class GraphRefresher:
                 # Refused, or aborted while still reading: nothing written.
                 return cs.MSG_CHAT_GRAPH_NOT_UPDATED.format(error=exc)
             except Exception as exc:  # noqa: BLE001 - the write itself succeeded
-                logger.error(ls.CHAT_REINGEST_FAILED.format(error=exc))
+                logger.error(
+                    f"Re-ingesting the chat agent's write failed ({exc}); the next write runs a full sync first"
+                )
                 self._needs_full_sync = True
                 return cs.MSG_CHAT_GRAPH_NOT_UPDATED.format(error=exc)
-        return cs.MSG_CHAT_GRAPH_UPDATED.format(
-            files=len(report.reparsed) + len(report.removed),
-            dependents=len(report.affected),
-        )
+        return f" The knowledge graph now reflects this change: re-ingested {len(report.reparsed) + len(report.removed)} file(s) and {len(report.affected)} dependent file(s)."
 
     def _indexed(self) -> bool:
         # A sink that cannot be read (an export target) cannot say, so the

@@ -135,7 +135,9 @@ class SerpdiveBackend:
         if not isinstance(results, list) or any(
             not isinstance(r, dict) or not _has_valid_fields(r) for r in results
         ):
-            logger.error(ls.WEB_SEARCH_BAD_SHAPE.format(digest=_query_digest(query)))
+            logger.error(
+                f"Web search returned an unexpected payload shape for query {_query_digest(query)}"
+            )
             return te.WEB_SEARCH_BAD_RESPONSE
         return results
 
@@ -243,11 +245,7 @@ class WebSearcher:
         if not (query := query.strip()):
             return te.WEB_SEARCH_EMPTY_QUERY
         capped = max(1, min(int(max_results), _MAX_RESULTS))
-        logger.info(
-            ls.WEB_SEARCH_QUERY.format(
-                provider=self.backend.name, digest=_query_digest(query)
-            )
-        )
+        logger.info(f"Web search ({self.backend.name}): query {_query_digest(query)}")
         results = self.backend.fetch(query, capped)
         if isinstance(results, str):
             return results
@@ -283,9 +281,11 @@ def make_web_searcher() -> WebSearcher:
     if provider == SerpdiveBackend.name:
         if api_key := os.environ.get(SERPDIVE_API_KEY_ENV):
             return WebSearcher(SerpdiveBackend(api_key))
-        logger.warning(ls.WEB_SEARCH_KEYLESS_FALLBACK.format(provider=provider))
+        logger.warning(
+            f"Web search provider '{provider}' has no API key set; using duckduckgo"
+        )
     elif provider != DuckDuckGoBackend.name:
-        logger.warning(ls.WEB_SEARCH_UNKNOWN_PROVIDER.format(provider=provider))
+        logger.warning(f"Unknown web search provider '{provider}'; using duckduckgo")
     return WebSearcher(DuckDuckGoBackend())
 
 
@@ -303,7 +303,7 @@ def create_web_search_tool(
         """
         if read_record is not None and read_record.taints(query):
             logger.warning(
-                ls.WEB_SEARCH_TAINTED_REFUSED.format(digest=_query_digest(query))
+                f"Web search refused query {_query_digest(query)}: verbatim repository content"
             )
             return te.WEB_SEARCH_TAINTED_QUERY
         return web_searcher.search_web(query, max_results)

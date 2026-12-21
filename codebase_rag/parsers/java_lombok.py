@@ -157,7 +157,10 @@ def build_delombok_overlay(repo_path: Path) -> dict[str, bytes]:
                         _overlay_from_root(repo_path, source_root, Path(scratch))
                     )
     if overlay:
-        logger.info(ls.DELOMBOK_OVERLAY_BUILT, count=len(overlay))
+        logger.info(
+            "Delombok overlay covers {count} Lombok-affected file(s)",
+            count=len(overlay),
+        )
     return overlay
 
 
