@@ -101,9 +101,11 @@ def test_binding_scopes_require_a_scoped_named_function_rule() -> None:
         "binding_scopes": True,
     }
     for missing in ("name_child", "has_child"):
+        partial = {k: v for k, v in fields.items() if k != missing}
         with pytest.raises(ValueError, match="binding_scopes"):
-            _parse({k: v for k, v in fields.items() if k != missing})
+            _parse(partial)
     with pytest.raises(ValueError, match="binding_scopes"):
         _parse_rule(fields, PATH, "classes")
+    parsed_rules = (_parse(fields),)
     with pytest.raises(ValueError, match="scoped_names"):
-        _require_scoped_names(False, (_parse(fields),), (), PATH)
+        _require_scoped_names(False, parsed_rules, (), PATH)
