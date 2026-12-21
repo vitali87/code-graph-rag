@@ -2890,6 +2890,24 @@ class CallResolver:
             if handled:
                 return True, result
 
+        # In a class member, `this` follows either the prototype or the
+        # constructor chain. The two lookups cannot share a cached answer.
+        if (
+            call.language in cs.JS_TS_LANGUAGES
+            and call.class_context
+            and call.call_name.startswith(cs.JS_THIS_CALL_PREFIX)
+            and call.call_name.count(cs.SEPARATOR_DOT) == 1
+            and (static := self._js_this_names_class(call.module_qn, call.call_point))
+            is not None
+        ):
+            method = call.call_name.removeprefix(cs.JS_THIS_CALL_PREFIX)
+            if self._method_by_mro(call.class_context, method):
+                if static:
+                    return True, self._js_static_member_target(
+                        call.class_context, method
+                    )
+                return True, self._js_instance_member(call.class_context, method)
+
         # Enclosing-scope (nested def) lookup is caller-specific, so it must run
         # before the module-keyed cache/trie, which would otherwise return a sibling
         # scope's same-named nested function.
@@ -8789,7 +8807,7 @@ class CallResolver:
         )
         for method_qn in method_qns:
             if method_qn in self.function_registry:
-                if language in cs.JS_TS_LANGUAGES and self._js_static_only(
+                if language in cs.JS_TS_LANGUAGES and self._js_needs_instance_lookup(
                     class_qn, method_name
                 ):
                     # The receiver is an instance of the class, and its
@@ -8812,16 +8830,21 @@ class CallResolver:
                 obj=object_name,
                 var_type=var_type,
             )
-            if language in cs.JS_TS_LANGUAGES and self._js_static_only(
+            if language in cs.JS_TS_LANGUAGES and self._js_needs_instance_lookup(
                 inherited[1].rpartition(cs.SEPARATOR_DOT)[0], method_name
             ):
                 return self._js_instance_member(class_qn, method_name)
             return inherited
         return None
 
-    def _js_static_only(self, class_qn: str, method: str) -> bool:
-        """Whether a JS/TS class declares `method` as a static member only."""
-        return self.type_inference.js_member_sides(class_qn, method) == (False, True)
+    def _js_needs_instance_lookup(self, class_qn: str, method: str) -> bool:
+        # Even beside a real instance field, the only registered method
+        # may be static. Only the runtime lookup can tell what the field hides.
+        member_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method}"
+        return self.function_registry.is_static(member_qn) or (
+            self.type_inference.js_member_sides(class_qn, method, runtime=True)
+            == (False, True)
+        )
 
     def _js_instance_member(self, class_qn: str, method: str) -> tuple[str, str] | None:
         """`(label, qn)` of the `method` an instance of the class runs: the
@@ -8836,11 +8859,11 @@ class CallResolver:
             member_qn = f"{owner}{cs.SEPARATOR_DOT}{method}"
             registered = member_qn in self.function_registry
             if self._js_declares_for_instances(owner, method, registered):
-                return (
-                    (self.function_registry[member_qn], member_qn)
-                    if registered
-                    else None
-                )
+                if registered:
+                    for variant in self.function_registry.variants(member_qn):
+                        if not self.function_registry.is_static(variant):
+                            return self.function_registry[variant], variant
+                return None
             for base in self.class_inheritance.get(owner, []):
                 if base not in seen:
                     seen.add(base)
@@ -8854,7 +8877,7 @@ class CallResolver:
         # declaration there, through a registration from outside it (a
         # prototype write, a merged interface). With no class body to read,
         # the registered member is the declaration.
-        sides = self.type_inference.js_member_sides(class_qn, method)
+        sides = self.type_inference.js_member_sides(class_qn, method, runtime=True)
         if sides is None:
             return registered
         instance, static = sides
@@ -9806,14 +9829,15 @@ class CallResolver:
                 )
         return None
 
-    def _js_chained_instance_target(self, method_qn: str) -> tuple[str, str]:
+    def _js_chained_instance_target(
+        self, class_qn: str, method_qn: str
+    ) -> tuple[str, str] | None:
         # A call result typed as an instance must select the instance twin
         # before the receiver's type is lost at the end of the chain.
         registry = self.function_registry
         if registry.is_static(method_qn):
-            for variant in registry.variants(method_qn):
-                if not registry.is_static(variant):
-                    return registry[variant], variant
+            method = method_qn.rpartition(cs.SEPARATOR_DOT)[2]
+            return self._js_instance_member(class_qn, method)
         return registry[method_qn], method_qn
 
     def _js_static_member_target(
@@ -9945,7 +9969,11 @@ class CallResolver:
             return None
         receiver = class_context if is_this else named
         static = this_static or named is not None
-        returned = self._hop_return_type(callee_qn, language, static, receiver)
+        # The selected variant can carry a line marker. The declaration
+        # lookup reads the source name and selects its side separately.
+        returned = self._hop_return_type(
+            qn_markers.strip_dup_marker(callee_qn), language, static, receiver
+        )
         return (returned, parts[1:]) if returned else None
 
     def _first_hop_callee(
@@ -10769,7 +10797,7 @@ class CallResolver:
                 obj_type=object_type,
             )
             if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(method_qn)
+                return self._js_chained_instance_target(full_object_type, method_qn)
             return self.function_registry[method_qn], method_qn
 
         if inherited_method := self._resolve_inherited_method(
@@ -10783,7 +10811,9 @@ class CallResolver:
                 obj_type=object_type,
             )
             if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(inherited_method[1])
+                return self._js_chained_instance_target(
+                    full_object_type, inherited_method[1]
+                )
             return inherited_method
 
         if language == cs.SupportedLanguage.DART and (

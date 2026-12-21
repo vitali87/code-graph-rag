@@ -8652,6 +8652,15 @@ class CallProcessor:
         callee_info: tuple[str, str] | None,
     ) -> tuple[str, str] | None:
         # What the name lookup found, checked against what the call site says.
+        if ctx.is_js_ts and call_name.count(cs.SEPARATOR_DOT) >= 2:
+            member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
+            if member is not None and _ts_cast_receiver_call_name(member):
+                # A namespace-qualified cast names the instance type. A
+                # plain `ns.Child.run()` still names the class.
+                name, _, method = call_name.rpartition(cs.SEPARATOR_DOT)
+                if owner := self._js_qualified_class(name, ctx.module_qn):
+                    self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                    return self._resolver._js_instance_member(owner, method)
         if ctx.is_csharp and call_node.type in _OBJECT_CREATION_NODE_TYPES:
             return self._csharp_construction_by_arity(call_node, call_name, callee_info)
         if (
@@ -10202,7 +10211,7 @@ class CallProcessor:
             # same-name ambiguity, is dropped, so M reports dead (issue
             # #971). Anchor on the enclosing class instead and emit the
             # self-dispatch edge(s).
-            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name)
+            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name, call_node)
         if ctx.is_arg_ref_lang:
             # The callee is not first-party (a framework/stdlib call such as
             # grpclib Handler(self.__rpc_x), JS setTimeout(target), or a
@@ -10225,14 +10234,17 @@ class CallProcessor:
             )
 
     def _emit_js_this_dispatch(
-        self, ctx: _CallScanContext, class_context: str, call_name: str
+        self, ctx: _CallScanContext, class_context: str, call_name: str, call_node: Node
     ) -> None:
+        static = self._js_ts_is_static_context(call_node)
         _, _, self_method = call_name.partition(cs.SEPARATOR_DOT)
         if self_method and cs.SEPARATOR_DOT not in self_method:
             for target_type, target_qn in self._resolver.self_dispatch_targets(
                 class_context, self_method
             ):
                 for variant in self._resolver.function_registry.variants(target_qn):
+                    if self._resolver.function_registry.is_static(variant) != static:
+                        continue
                     ctx.ensure_rel(
                         ctx.caller_spec,
                         cs.RelationshipType.CALLS,
@@ -10446,7 +10458,7 @@ class CallProcessor:
             # runs a subclass override, never the declaration. Before the
             # declaration had a node the call went unresolved and dispatched
             # to those overrides; keep those edges beside the static one.
-            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name)
+            self._emit_js_this_dispatch(ctx, ctx.class_context, call_name, call_node)
 
         if ctx.is_flow_lang:
             # f(...) invoked through a parameter: the edge runs from the
@@ -10899,6 +10911,20 @@ class CallProcessor:
                 ctx, callee[1], ctor_rel=cs.RelationshipType.REFERENCES
             )
 
+    def _js_qualified_class(self, name: str, module_qn: str) -> str | None:
+        root, _, path = name.partition(cs.SEPARATOR_DOT)
+        imports = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        if root not in imports:
+            return None
+        owner = self._resolver._follow_reexports(
+            f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
+        )
+        return (
+            owner
+            if self._resolver.function_registry.get(owner) == NodeType.CLASS
+            else None
+        )
+
     def _js_method_variants(
         self, ctx: _CallScanContext, call_node: Node, targets: list[str]
     ) -> list[str]:
@@ -10939,19 +10965,7 @@ class CallProcessor:
             return self._resolver.function_registry.is_static(targets[0])
         if receiver.type == cs.TS_MEMBER_EXPRESSION:
             name = safe_decode_text(receiver) or ""
-            root, _, path = name.partition(cs.SEPARATOR_DOT)
-            imports = self._resolver.import_processor.import_mapping.get(
-                ctx.module_qn, {}
-            )
-            if (
-                root in imports
-                and self._resolver.function_registry.get(
-                    f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
-                )
-                == NodeType.CLASS
-            ):
-                return True
-            return None
+            return True if self._js_qualified_class(name, ctx.module_qn) else None
         if receiver.type == cs.TS_SUPER:
             return self._js_ts_is_static_context(member)
         return None

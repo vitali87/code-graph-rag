@@ -425,6 +425,7 @@ TS_PRIVATE_PROPERTY_IDENTIFIER = "private_property_identifier"
 
 TS_IMPORT_DECLARATION = "import_declaration"
 TS_STATIC = "static"
+TS_DECLARE = "declare"
 TS_SCOPED_IDENTIFIER = "scoped_identifier"
 
 TS_USE_DECLARATION = "use_declaration"
