@@ -210,15 +210,43 @@ def _derived_python_binding(
     return parent
 
 
-def inherited_python_handles(
+def python_bindings_from_node(
+    node: Node,
+    import_map: dict[str, str],
+    ctor_by_name: dict[str, HandleConstructor],
+    handles: dict[str, frozenset[HandleBinding]],
+) -> tuple[str, frozenset[HandleBinding]] | None:
+    pair = _py_binding_pair(node)
+    if pair is None:
+        return None
+    target_name, call = pair
+    raw = call_name(call)
+    ctor = registry_match(ctor_by_name, raw, import_map)
+    if ctor is None:
+        if raw is None:
+            return None
+        receiver, sep, method = raw.rpartition(cs.SEPARATOR_DOT)
+        if not sep:
+            return None
+        derived = frozenset(
+            parent
+            for parent in handles.get(receiver, frozenset())
+            if method in IO_HANDLE_DERIVES.get(parent.kind, frozenset())
+        )
+        return None if not derived else (target_name, derived)
+    identity = literal_target(call, ctor.target_arg, ctor.target_kw)
+    return target_name, frozenset({HandleBinding(kind=ctor.kind, identity=identity)})
+
+
+def _collect_inherited_python_handles(
     caller_node: Node,
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
-) -> dict[str, HandleBinding]:
+) -> dict[str, dict[HandleBinding, None]]:
     # Walk enclosing scopes innermost-first so nearer bindings shadow outer ones.
     # Nearest class contributes `self.<attr>` handles; enclosing functions/module
     # contribute own-body bindings (nested scopes pruned).
-    handles: dict[str, HandleBinding] = {}
+    handles: dict[str, dict[HandleBinding, None]] = {}
     shadowed: set[str] = set()
     class_scanned = False
     node = caller_node.parent
@@ -237,16 +265,45 @@ def inherited_python_handles(
     return handles
 
 
+def inherited_python_handle_sets(
+    caller_node: Node,
+    import_map: dict[str, str],
+    ctor_by_name: dict[str, HandleConstructor],
+) -> dict[str, frozenset[HandleBinding]]:
+    return {
+        name: frozenset(bindings)
+        for name, bindings in _collect_inherited_python_handles(
+            caller_node, import_map, ctor_by_name
+        ).items()
+        if bindings
+    }
+
+
+def inherited_python_handles(
+    caller_node: Node,
+    import_map: dict[str, str],
+    ctor_by_name: dict[str, HandleConstructor],
+) -> dict[str, HandleBinding]:
+    return {
+        name: next(iter(bindings))
+        for name, bindings in _collect_inherited_python_handles(
+            caller_node, import_map, ctor_by_name
+        ).items()
+        if bindings
+    }
+
+
 def _collect_scope_var_handles(
     scope_node: Node,
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
-    handles: dict[str, HandleBinding],
+    handles: dict[str, dict[HandleBinding, None]],
     shadowed: set[str],
 ) -> None:
-    # Reverse source-order own-body walk so the last binding decides each name:
-    # an unconditional non-handle rebind (`f = None`) kills an earlier handle,
-    # whereas a branched rebind may not run.
+    # Reverse source-order own-body walk so an unconditional binding decides
+    # each name: an unconditional non-handle rebind (`f = None`) kills an
+    # earlier handle, whereas a branched or skippable walrus binding keeps
+    # earlier bindings alive alongside any new handle it may install.
     decided: set[str] = set()
     stack = list(scope_seed_nodes(scope_node))
     while stack:
@@ -264,11 +321,15 @@ def _collect_scope_var_handles(
         name = target.text.decode(cs.ENCODING_UTF8)
         if name in decided or name in shadowed:
             continue
-        bound = python_binding_from_node(node, import_map, ctor_by_name, handles)
+        bound = python_bindings_from_node(
+            node,
+            import_map,
+            ctor_by_name,
+            {k: frozenset(v) for k, v in handles.items()},
+        )
         if bound is not None:
-            decided.add(name)
-            handles.setdefault(name, bound[1])
-        elif not _under_branch(node, scope_node):
+            handles.setdefault(name, {}).update(dict.fromkeys(bound[1]))
+        if not python_binding_is_conditional(node, scope_node):
             decided.add(name)
 
 
@@ -280,7 +341,7 @@ def _annotates_only(node: Node) -> bool:
     )
 
 
-def _under_branch(node: Node, scope_node: Node) -> bool:
+def python_binding_is_conditional(node: Node, scope_node: Node) -> bool:
     if node.type == cs.TS_PY_NAMED_EXPRESSION and python_walrus_may_not_run(node):
         return True
     parent = node.parent
@@ -295,7 +356,7 @@ def _collect_self_attr_handles(
     class_node: Node,
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
-    handles: dict[str, HandleBinding],
+    handles: dict[str, dict[HandleBinding, None]],
 ) -> None:
     # `self.<attr> = <constructor>()` bindings anywhere in the class body
     # (descending method bodies, since __init__ is the usual site); nested
@@ -305,9 +366,14 @@ def _collect_self_attr_handles(
         node = stack.pop()
         if node.type == cs.TS_PY_CLASS_DEFINITION:
             continue
-        bound = python_binding_from_node(node, import_map, ctor_by_name, handles)
+        bound = python_bindings_from_node(
+            node,
+            import_map,
+            ctor_by_name,
+            {k: frozenset(v) for k, v in handles.items()},
+        )
         if bound is not None and bound[0].startswith(cs.PY_SELF_PREFIX):
-            handles.setdefault(bound[0], bound[1])
+            handles.setdefault(bound[0], dict.fromkeys(bound[1]))
         stack.extend(node.children)
 
 

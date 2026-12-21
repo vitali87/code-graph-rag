@@ -74,9 +74,10 @@ from .models import (
     UrlGrammar,
 )
 from .py_handles import (
-    inherited_python_handles,
+    inherited_python_handle_sets,
     inline_python_handle,
-    python_binding_from_node,
+    python_binding_is_conditional,
+    python_bindings_from_node,
     python_stream_target,
     sql_direction,
 )
@@ -121,6 +122,9 @@ _LEAN_ASSIGNMENT_TYPES = frozenset(
 )
 _DART_BINDING_TYPES = frozenset(
     {cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION, cs.TS_DART_ASSIGNMENT_EXPRESSION}
+)
+_PY_BINDING_NODES = frozenset(
+    {cs.TS_PY_ASSIGNMENT, cs.TS_PY_NAMED_EXPRESSION, cs.TS_PY_AS_PATTERN}
 )
 
 # The call hop `dart_call_name` keeps in a receiver (`File().read`).
@@ -402,7 +406,7 @@ class IOAccessProcessor:
         # Inherited plain names reassigned anywhere in this body are local to the
         # whole function in Python; drop them before DFS so only post-assignment
         # uses resolve. Attribute keys (`self.x`) are never locals.
-        handles = inherited_python_handles(caller_node, import_map, ctor_by_name)
+        handles = inherited_python_handle_sets(caller_node, import_map, ctor_by_name)
         locally_assigned = self._locally_assigned_names(caller_node)
         for name in locally_assigned:
             if cs.SEPARATOR_DOT not in name:
@@ -418,28 +422,31 @@ class IOAccessProcessor:
         self,
         seeds: list[Node],
         ctx: _PyScopeCtx,
-        handles: dict[str, HandleBinding],
+        handles: dict[str, frozenset[HandleBinding]],
         locally_assigned: set[str],
     ) -> None:
         # Forward source-order DFS over caller's own scope; nested defs contribute
         # only their definition-time headers (defaults/annotations/bases/decorators),
         # and lambdas walk their defaults in the enclosing scope and their body
-        # with an isolated handle map (Greptile P1, #4045).
-        stack = list(reversed(seeds))
+        # with an isolated handle map (Greptile P1, #4045). Bindings apply in
+        # post-order so `(p := Path(p.read_text()))` evaluates its RHS against
+        # the previous handle before replacing it (Codex P2, #4045).
+        stack: list[tuple[bool, Node]] = [(False, node) for node in reversed(seeds)]
         while stack:
-            node = stack.pop()
+            bind_after, node = stack.pop()
+            if bind_after:
+                self._apply_py_binding(node, ctx, handles)
+                continue
             if node.type in PY_SCOPE_BOUNDARIES:
-                stack.extend(reversed(definition_header_nodes(node)))
+                stack.extend(
+                    (False, child) for child in reversed(definition_header_nodes(node))
+                )
                 continue
             if node.type == cs.TS_PY_LAMBDA:
                 self._walk_py_lambda(node, ctx, handles, locally_assigned)
                 continue
-            bound = python_binding_from_node(
-                node, ctx.import_map, ctx.ctor_by_name, handles
-            )
-            if bound is not None:
-                var, binding = bound
-                handles[var] = binding
+            if node.type in _PY_BINDING_NODES:
+                stack.append((True, node))
             elif node.type == cs.TS_PY_CALL:
                 self._emit_call(
                     node,
@@ -457,13 +464,30 @@ class IOAccessProcessor:
                     ctx.caller_node,
                     locally_assigned,
                 )
-            stack.extend(reversed(node.children))
+            stack.extend((False, child) for child in reversed(node.children))
+
+    @staticmethod
+    def _apply_py_binding(
+        node: Node,
+        ctx: _PyScopeCtx,
+        handles: dict[str, frozenset[HandleBinding]],
+    ) -> None:
+        bound = python_bindings_from_node(
+            node, ctx.import_map, ctx.ctor_by_name, handles
+        )
+        if bound is None:
+            return
+        var, bindings = bound
+        if python_binding_is_conditional(node, ctx.caller_node):
+            handles[var] = handles.get(var, frozenset()) | bindings
+        else:
+            handles[var] = bindings
 
     def _walk_py_lambda(
         self,
         lambda_node: Node,
         ctx: _PyScopeCtx,
-        handles: dict[str, HandleBinding],
+        handles: dict[str, frozenset[HandleBinding]],
         locally_assigned: set[str],
     ) -> None:
         if (params := lambda_node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
@@ -472,8 +496,8 @@ class IOAccessProcessor:
             return
         lambda_locals = python_lambda_local_names(lambda_node)
         lambda_handles = {
-            name: binding
-            for name, binding in handles.items()
+            name: bindings
+            for name, bindings in handles.items()
             if name not in lambda_locals
         }
         self._walk_py_nodes(
@@ -1445,18 +1469,16 @@ class IOAccessProcessor:
         caller_spec: tuple[str, str, str],
         import_map: dict[str, str],
         sink_by_name: dict[str, IOSink],
-        handles: dict[str, HandleBinding],
+        handles: dict[str, frozenset[HandleBinding]],
         ctor_by_name: dict[str, HandleConstructor],
     ) -> None:
         raw = call_name(node)
         if raw is None:
             return
-        binding = self._method_receiver_handle(
+        bindings = self._method_receiver_handles(
             node, raw, handles, import_map, ctor_by_name
         )
-        if binding is not None and self._emit_handle_method(
-            node, caller_spec, raw, binding
-        ):
+        if bindings and self._emit_handle_methods(node, caller_spec, raw, bindings):
             return
         sink = registry_match(sink_by_name, raw, import_map)
         if sink is None:
@@ -1564,20 +1586,34 @@ class IOAccessProcessor:
         )
 
     @staticmethod
-    def _method_receiver_handle(
+    def _method_receiver_handles(
         call_node: Node,
         raw_name: str,
-        handles: dict[str, HandleBinding],
+        handles: dict[str, frozenset[HandleBinding]],
         import_map: dict[str, str],
         ctor_by_name: dict[str, HandleConstructor],
-    ) -> HandleBinding | None:
+    ) -> frozenset[HandleBinding]:
         receiver, sep, _method = raw_name.rpartition(cs.SEPARATOR_DOT)
         if not sep:
-            return None
+            return frozenset()
         bound = handles.get(receiver)
-        if bound is not None:
+        if bound:
             return bound
-        return inline_python_handle(call_node, import_map, ctor_by_name)
+        inline = inline_python_handle(call_node, import_map, ctor_by_name)
+        return frozenset({inline}) if inline is not None else frozenset()
+
+    def _emit_handle_methods(
+        self,
+        call_node: Node,
+        caller_spec: tuple[str, str, str],
+        raw_name: str,
+        bindings: frozenset[HandleBinding],
+    ) -> bool:
+        emitted = False
+        for binding in bindings:
+            if self._emit_handle_method(call_node, caller_spec, raw_name, binding):
+                emitted = True
+        return emitted
 
     def _emit_handle_method(
         self,

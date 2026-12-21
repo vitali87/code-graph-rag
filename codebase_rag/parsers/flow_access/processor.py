@@ -83,7 +83,7 @@ from ..io_access.py_handles import (
     PY_WALRUS_SCOPE_STOPS as _PY_WALRUS_SCOPE_STOPS,
 )
 from ..io_access.py_handles import (
-    inherited_python_handles,
+    inherited_python_handle_sets,
     python_binding_from_node,
     python_bound_target,
     python_handle_access,
@@ -3834,8 +3834,8 @@ class FlowProcessor:
         # Enclosing-scope handles (`self.conn`, module `f`) unless rebound locally.
         local_names = python_locally_assigned_names(caller_node)
         return {
-            _py_handle_key(name): Taint(frozenset({binding}), frozenset())
-            for name, binding in inherited_python_handles(
+            _py_handle_key(name): Taint(bindings, frozenset())
+            for name, bindings in inherited_python_handle_sets(
                 caller_node, ctx.import_map, self._py_handle_ctors
             ).items()
             if name not in local_names

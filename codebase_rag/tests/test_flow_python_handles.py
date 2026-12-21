@@ -563,3 +563,102 @@ def outer():
         caller.endswith(".outer") and target == "resource::FILE::/tmp/outer"
         for caller, target in reads
     ), reads
+
+
+def test_enclosing_skipped_constructor_walrus_preserves_both_handles(
+    temp_repo: Path,
+) -> None:
+    # Codex P2, PR #4045: `flag and (f := open('/tmp/new', 'w'))` in an
+    # enclosing scope may be skipped, so a function writing through `f` must
+    # keep both `/tmp/old` and `/tmp/new` for FLOWS_TO and WRITES_TO.
+    source = """\
+import os
+
+flag = os.getenv("FLAG")
+
+f = open("/tmp/old", "w")
+flag and (f := open("/tmp/new", "w"))
+
+
+def emit():
+    f.write(os.getenv("BOTH_TOKEN"))
+"""
+    (temp_repo / "app.py").write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        capture=_CAPTURE_IO,
+    ).run()
+    flows = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == FLOWS_TO
+    }
+    writes = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.WRITES_TO.value
+    }
+    assert ("resource::ENV::BOTH_TOKEN", "resource::FILE::/tmp/old") in flows
+    assert ("resource::ENV::BOTH_TOKEN", "resource::FILE::/tmp/new") in flows
+    assert any(
+        caller.endswith(".emit") and target == "resource::FILE::/tmp/old"
+        for caller, target in writes
+    ), writes
+    assert any(
+        caller.endswith(".emit") and target == "resource::FILE::/tmp/new"
+        for caller, target in writes
+    ), writes
+
+
+def test_walrus_constructor_evaluates_value_before_replacing_io_handle(
+    temp_repo: Path,
+) -> None:
+    # Codex P2, PR #4045: `(p := Path(p.read_text()))` must evaluate
+    # `p.read_text()` against `/tmp/input` before updating `p` to the new
+    # dynamic Path handle.
+    source = """\
+from pathlib import Path
+
+
+def chain():
+    p = Path("/tmp/input")
+    (p := Path(p.read_text()))
+    p.write_text("done")
+"""
+    (temp_repo / "app.py").write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        capture=_CAPTURE_IO,
+    ).run()
+    reads = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.READS_FROM.value
+    }
+    writes = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.WRITES_TO.value
+    }
+    assert any(
+        caller.endswith(".chain") and target == "resource::FILE::/tmp/input"
+        for caller, target in reads
+    ), reads
+    assert not any(
+        caller.endswith(".chain") and target == "resource::FILE::<dynamic>"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".chain") and target == "resource::FILE::<dynamic>"
+        for caller, target in writes
+    ), writes
