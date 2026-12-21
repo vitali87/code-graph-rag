@@ -35,11 +35,9 @@ from typing import TYPE_CHECKING
 from .. import constants as cs
 from .pprof import _decompress
 from .records import (
-    CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
-    write_trace_file,
+    write_edge_trace,
 )
 
 if TYPE_CHECKING:
@@ -79,8 +77,8 @@ def _read_trace_lines(trace_path: Path) -> list[str]:
     raw = _decompress(
         trace_path.read_bytes(),
         trace_path,
-        bad_template=cs.TRACE_ERR_BAD_XDEBUG_GZIP,
-        too_large_template=cs.TRACE_ERR_XDEBUG_TOO_LARGE,
+        bad_template="{path} is gzip-compressed but truncated or corrupt, so it cannot be read as an Xdebug trace.",
+        too_large_template="{path} decompresses to more than {limit} bytes; refusing to inflate it in memory. If the trace is genuine, gunzip it and convert the .xt file.",
     )
     return raw.decode(cs.ENCODING_UTF8, errors="replace").splitlines()
 
@@ -158,8 +156,10 @@ def convert_xdebug_trace(
 ) -> int:
     """Write ``trace_path``'s call edges to ``output``; returns record count."""
     lines = _read_trace_lines(trace_path)
-    if not any(line.startswith(cs.TRACE_XDEBUG_FORMAT_LINE) for line in lines[:5]):
-        raise TraceFormatError(cs.TRACE_ERR_BAD_XDEBUG.format(path=trace_path))
+    if not any(line.startswith("File format: 4") for line in lines[:5]):
+        raise TraceFormatError(
+            f"{trace_path} is not an Xdebug computerized trace (expected 'File format: 4')."
+        )
 
     calls = _parse_calls(lines)
     # Runtime names embed the namespace, so they identify one declaration;
@@ -186,23 +186,13 @@ def convert_xdebug_trace(
         key = (caller, callee)
         edges[key] = edges.get(key, 0) + 1
 
-    workloads = (workload,) if workload else ()
-    records = [
-        CallRecord(
-            caller=caller,
-            callee=callee,
-            count=count,
-            workloads=workloads,
-            receiver_types=_receiver_types(callee.qualname),
-        )
-        for (caller, callee), count in edges.items()
-    ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    return write_edge_trace(
+        output,
+        edges,
         language=cs.TRACE_LANGUAGE_PHP,
         repo_root="",
         tracer=cs.TRACE_TOOL_NAME_XDEBUG,
         sampled=False,
+        workload=workload,
+        receiver_types_fn=lambda callee: _receiver_types(callee.qualname),
     )
-    write_trace_file(output, header, records)
-    return len(records)

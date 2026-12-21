@@ -11,6 +11,7 @@ from loguru import logger
 
 from ... import constants as cs
 from ... import logs
+from ... import logs as ls
 from ...types_defs import (
     CSharpCallShape,
     CSharpGenericShape,
@@ -106,7 +107,7 @@ def process_all_method_overrides(
     # `linked_apart`: the types whose overrides another pass links (Go's
     # interfaces, link_go_interfaces), which neither walk below visits. A
     # walk per type up a chain of embeds was quadratic in its length.
-    logger.info(logs.CLASS_PASS_4)
+    logger.info(ls.CLASS_PASS_4)
 
     facts = csharp or CSharpOverrideFacts()
     implemented_interfaces = _invert_implementers(interface_implementers or {})

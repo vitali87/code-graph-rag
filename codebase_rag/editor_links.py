@@ -81,7 +81,7 @@ def _fields_problem(template: str, allowed: frozenset[str]) -> str | None:
         if name not in allowed or spec or conversion:
             rendered = name + (f"!{conversion}" if conversion else "")
             rendered += f":{spec}" if spec else ""
-            return cs.EDITOR_ERR_UNSUPPORTED_FIELD.format(field=rendered)
+            return f"unsupported placeholder {{{rendered}}}"
     return None
 
 
@@ -100,9 +100,7 @@ def url_template_problem() -> str | None:
         template, frozenset((cs.TEMPLATE_KEY_PATH, cs.TEMPLATE_KEY_LINE))
     )
     if problem is not None:
-        return cs.CLI_DUPLICATES_URL_TEMPLATE_INVALID.format(
-            template=template, error=problem
-        )
+        return f"CGR_EDITOR_URL_TEMPLATE {template!r} is invalid ({problem}); locations are shown as plain text. The template may use only {{path}} and {{line}}."
     return None
 
 
@@ -136,7 +134,7 @@ def diff_link(left: Path, left_line: int, right: Path, right_line: int) -> str |
         return None
     # POSIX form for the same reason as editor_url: URL consumers parse
     # forward slashes; native Windows separators would arrive as %5C.
-    return cs.DIFF_LINK_TEMPLATE.format(
+    return "diff://open?left={left}&right={right}".format(
         left=quote(f"{left.as_posix()}:{left_line}", safe=""),
         right=quote(f"{right.as_posix()}:{right_line}", safe=""),
     )
@@ -174,7 +172,7 @@ def diff_command(left: Path, right: Path) -> list[str] | None:
         # actionable error instead (whitespace-only *settings* already read
         # as unset above, so this guards degenerate built-ins/quoting).
         if not tokens:
-            raise ValueError(cs.EDITOR_ERR_EMPTY_COMMAND)
+            raise ValueError("command is empty")
         return [token.format(**substitutions) for token in tokens]
     except _TEMPLATE_ERRORS as e:
         raise EditorTemplateError(

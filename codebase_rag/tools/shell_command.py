@@ -19,7 +19,6 @@ from loguru import logger
 from pydantic_ai import ApprovalRequired, RunContext, Tool
 
 from .. import constants as cs
-from .. import logs as ls
 from .. import tool_errors as te
 from ..config import settings
 from ..decorators import async_timing_decorator
@@ -456,7 +455,7 @@ def _git_config_exec_key(cmd_parts: list[str]) -> str | None:
     if len(cmd_parts) < 3 or cmd_parts[0] != cs.SHELL_CMD_GIT:
         return None
     index = _git_subcommand_index(cmd_parts)
-    if index is None or cmd_parts[index] != cs.SHELL_GIT_SUBCMD_CONFIG:
+    if index is None or cmd_parts[index] != "config":
         return None
 
     args = cmd_parts[index + 1 :]
@@ -558,7 +557,7 @@ def _xargs_launched_command(cmd_parts: list[str]) -> str | None:
     if index is None:
         return None
     if index < 0:
-        return cs.SHELL_XARGS_UNKNOWN_LAUNCH
+        return "<unknown>"
     return cmd_parts[index]
 
 
@@ -661,7 +660,7 @@ def _awk_exec_construct(cmd_parts: list[str]) -> str | None:
     supplied with -f, a newline in the program -- because the command name
     need never appear literally. The constructs cannot be avoided.
     """
-    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_AWK:
+    if not cmd_parts or cmd_parts[0] != "awk":
         return None
 
     # A program given with -f lives in a file this validator cannot read, so
@@ -1060,7 +1059,7 @@ def _sed_exec_construct(cmd_parts: list[str]) -> str | None:
     others are harmless -- but CI runs GNU, where they work, and a policy that
     depends on which binary is installed fails open exactly where it matters.
     """
-    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_SED:
+    if not cmd_parts or cmd_parts[0] != "sed":
         return None
 
     if _sed_names_script_file(cmd_parts):
@@ -1294,7 +1293,7 @@ def _sed_script_construct(arg: str, ambiguous: bool) -> str | None:
             # appear in a filename slot without a preceding real command,
             # so only the file anchors are meaningful here.
             continue
-        if ambiguous and reason == cs.SHELL_SED_FILE_REASON:
+        if ambiguous and reason == "reads or writes a named file":
             if _sed_ambiguous_slot_writes(skeleton):
                 return reason
             continue
@@ -1307,7 +1306,9 @@ def _sed_script_construct(arg: str, ambiguous: bool) -> str | None:
 def _sed_ambiguous_slot_writes(skeleton: str) -> bool:
     # In this slot the token may be an input filename, so the
     # file command must show a separated or path-like target...
-    if re.search(cs.SHELL_SED_FILE_ESCAPING, skeleton):
+    if re.search(
+        "(?:^|[;{\\n]|[\\d/%+!~,IM$])\\s*[wWrR](?:\\s+\\S|[^\\s;]*/|~)", skeleton
+    ):
         return True
     # ...but a bare `w<name>` is a write to <name> even with no
     # slash in it. BSD sed reads the token AS a script here, so
@@ -1316,7 +1317,7 @@ def _sed_ambiguous_slot_writes(skeleton: str) -> bool:
     # verified emptying the file, rc=1 only AFTER the truncation.
     # GNU reads the operands the other way round and is unharmed,
     # but the policy must deny whichever binary is present.
-    return re.match(cs.SHELL_SED_BARE_WRITE_TOKEN, skeleton) is not None
+    return re.match("[wW][^\\s;]", skeleton) is not None
 
 
 def _program_naming_flag(cmd_parts: list[str], known: frozenset[str]) -> str | None:
@@ -1355,7 +1356,7 @@ def _rg_exec_flag(cmd_parts: list[str]) -> str | None:
 
 def _sort_exec_flag(cmd_parts: list[str]) -> str | None:
     """Return a sort flag naming a program sort would execute (incl. GNU prefixes)."""
-    if not cmd_parts or cmd_parts[0] != cs.SHELL_CMD_SORT:
+    if not cmd_parts or cmd_parts[0] != "sort":
         return None
 
     # Do not stop at `--`: GNU sort treats `--` as the value of a preceding
@@ -1430,9 +1431,9 @@ def _uv_launched_parts(cmd_parts: list[str]) -> tuple[bool, list[str] | None]:
     rest = args[index + 1 :]
     if subcmd in cs.SHELL_UV_SAFE_READ_SUBCOMMANDS:
         return True, None
-    if subcmd == cs.SHELL_UV_SUBCMD_PIP:
+    if subcmd == "pip":
         return bool(rest and rest[0] in cs.SHELL_UV_SAFE_PIP_SUBCOMMANDS), None
-    if subcmd != cs.SHELL_UV_SUBCMD_RUN:
+    if subcmd != "run":
         return False, None
     return _uv_run_launched_parts(rest)
 
@@ -1481,15 +1482,6 @@ def _find_exec_entries(
         entries.append((action, cmd_parts[start:index]))
         index += 1
     return entries
-
-
-def _find_exec_commands(cmd_parts: list[str]) -> list[list[str]] | None:
-    """Extract every `-exec`/`-execdir`/`-ok`/`-okdir` command block from `find`.
-
-    Returns `None` if an exec action is empty or lacks a valid terminator.
-    """
-    entries = _find_exec_entries(cmd_parts)
-    return None if entries is None else [block for _, block in entries]
 
 
 def _git_repo_location_target(block: list[str], idx: int) -> str:
@@ -1707,7 +1699,11 @@ def _validate_segment(
         )
 
     if not bypass_allowlist and base_cmd not in settings.SHELL_COMMAND_ALLOWLIST:
-        suggestion = cs.GREP_SUGGESTION if base_cmd == cs.SHELL_CMD_GREP else ""
+        suggestion = (
+            " Use 'rg' instead of 'grep' for text searching."
+            if base_cmd == "grep"
+            else ""
+        )
         return te.COMMAND_NOT_ALLOWED.format(
             cmd=base_cmd, suggestion=suggestion, available=available_commands
         )
@@ -1792,7 +1788,8 @@ def _validate_uv_launch(
     ok, launched = _uv_launched_parts(cmd_parts)
     if not ok:
         return te.COMMAND_DANGEROUS_BLOCKED.format(
-            cmd=cmd_parts[0], reason=cs.SHELL_UV_UNCONFINED_REASON
+            cmd=cmd_parts[0],
+            reason="uv carries an unsupported subcommand or option that may execute unvetted code",
         )
     if launched is None:
         return None
@@ -1817,7 +1814,8 @@ def _validate_find_exec_launch(
     entries = _find_exec_entries(cmd_parts)
     if entries is None:
         return te.COMMAND_DANGEROUS_BLOCKED.format(
-            cmd=cmd_parts[0], reason=cs.SHELL_FIND_UNTERMINATED_EXEC_REASON
+            cmd=cmd_parts[0],
+            reason="find exec action is missing a command or terminator and cannot be vetted",
         )
     for action, block in entries:
         if reason := _find_exec_git_escape_reason(action, block):
@@ -1943,7 +1941,7 @@ class ShellCommander:
         self.project_root = Path(project_root).resolve()
         self.timeout = timeout
         self.is_yolo = is_yolo or (lambda: False)
-        logger.info(ls.SHELL_COMMANDER_INIT.format(root=self.project_root))
+        logger.info(f"ShellCommander initialized with root: {self.project_root}")
 
     async def _spawn_segment(
         self, segment: str, env: dict[str, str], pipe_stdin: bool
@@ -2096,7 +2094,7 @@ class ShellCommander:
     @async_timing_decorator
     async def execute(self, command: str) -> ShellCommandResult:
         """Run a command after the safety checks, capturing both streams."""
-        logger.info(ls.TOOL_SHELL_EXEC.format(cmd=command))
+        logger.info(f"Executing shell command: {command}")
         try:
             err_msg, groups = self._screen(command)
             if err_msg:
@@ -2109,11 +2107,11 @@ class ShellCommander:
                 groups
             )
 
-            logger.info(ls.TOOL_SHELL_RETURN.format(code=last_return_code))
+            logger.info(f"Return code: {last_return_code}")
             if final_stdout:
-                logger.info(ls.TOOL_SHELL_STDOUT.format(stdout=final_stdout))
+                logger.info(f"Stdout: {final_stdout}")
             if final_stderr:
-                logger.warning(ls.TOOL_SHELL_STDERR.format(stderr=final_stderr))
+                logger.warning(f"Stderr: {final_stderr}")
 
             return ShellCommandResult(
                 return_code=last_return_code,
@@ -2127,7 +2125,7 @@ class ShellCommander:
                 return_code=cs.SHELL_RETURN_CODE_ERROR, stdout="", stderr=msg
             )
         except Exception as e:
-            logger.error(ls.TOOL_SHELL_ERROR.format(error=e))
+            logger.error(f"An error occurred while executing command: {e}")
             return ShellCommandResult(
                 return_code=cs.SHELL_RETURN_CODE_ERROR, stdout="", stderr=str(e)
             )
@@ -2322,7 +2320,7 @@ _CONFINED_READ_OPTION_KINDS: dict[str, dict[str, cs.ReadOptionKind]] = {
     }
     for command, table in cs.SHELL_CONFINED_READ_OPTIONS.items()
 }
-_FIND_NEWER_XY = re.compile(cs.SHELL_FIND_NEWER_XY)
+_FIND_NEWER_XY = re.compile("-newer[aBcm][aBcmt]")
 _VALUED_OPTION_KINDS = (cs.ReadOptionKind.VALUE, cs.ReadOptionKind.PATH)
 
 
@@ -2541,7 +2539,7 @@ def _reaches_sensitive_file(parts: list[str], root: Path) -> bool:
     # newer `--no-ignore-*` counts too.
     if command == cs.SHELL_CMD_RG and (
         names & cs.SHELL_RG_HIDDEN_SWITCHES
-        or any(name.startswith(cs.SHELL_RG_NO_IGNORE_PREFIX) for name in names)
+        or any(name.startswith("--no-ignore") for name in names)
     ):
         return True
     files = [
@@ -2596,14 +2594,14 @@ def _rg_searches_sensitive_file(
                 cs.SHELL_RG_LIST_FILES,
                 *filters,
                 "--",
-                *(roots or [cs.SHELL_RG_DEFAULT_ROOT]),
+                *(roots or ["."]),
             ],
             cwd=root,
             capture_output=True,
             text=True,
             encoding=cs.ENCODING_UTF8,
             # A file name that is not UTF-8 still maps back to the same path.
-            errors=cs.SHELL_RG_LIST_DECODE_ERRORS,
+            errors="surrogateescape",
             timeout=cs.SHELL_RG_LIST_TIMEOUT_SECONDS,
             check=False,
         )
@@ -2626,7 +2624,7 @@ def _read_operands(parts: list[str], kinds: dict[str, cs.ReadOptionKind]) -> lis
             break
         if not arg.startswith("-"):
             operands.append(arg)
-        elif arg == cs.SHELL_STDIN_OPERAND:
+        elif arg == "-":
             continue
         elif arg.startswith("--"):
             _parse_long_option(parts[0], arg, kinds, rest)

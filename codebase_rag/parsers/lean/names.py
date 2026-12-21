@@ -32,7 +32,7 @@ from .utils import LeanScope
 
 _ROOT_PREFIX = cs.LEAN_ROOT_NAMESPACE + cs.SEPARATOR_DOT
 _GUILLEMETS = str.maketrans("", "", "«»")
-_SRC_DIR = re.compile(cs.LEAN_SRC_DIR_PATTERN.encode(cs.ENCODING_UTF8))
+_SRC_DIR = re.compile('\\bsrcDir\\s*:=\\s*"([^"\\n]*)"'.encode(cs.ENCODING_UTF8))
 
 
 class _Module(NamedTuple):
@@ -98,11 +98,7 @@ def _toml_src_dirs(text: str) -> list[str]:
     for value in table.values():
         if isinstance(value, list):
             tables.extend(item for item in value if isinstance(item, dict))
-    return [
-        value
-        for each in tables
-        if isinstance(value := each.get(cs.LEAN_SRC_DIR_KEY), str)
-    ]
+    return [value for each in tables if isinstance(value := each.get("srcDir"), str)]
 
 
 def _lean_src_dirs(text: str) -> list[str]:

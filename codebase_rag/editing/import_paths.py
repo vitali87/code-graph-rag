@@ -28,7 +28,7 @@ is UNKNOWN: it may be the project's code, and names no module for sure.
 import posixpath
 import re
 import tomllib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from enum import Enum, auto
 from functools import cached_property
 from itertools import product
@@ -391,7 +391,7 @@ class ImportReader:
         bindings: dict[str, tuple[ModulePath, ...]] = {}
         wildcards: list[tuple[ModulePath, ...]] = []
         for name, alias in _ITEM.findall(items.strip(" \t\r\n()\\")):
-            if name == cs.RENAME_IMPORT_ALL:
+            if name == "*":
                 wildcards.append((module,))
                 continue
             member = ModulePath((*module.segments, name), module.kind)
@@ -614,3 +614,94 @@ def _without_suffix(segments: tuple[str, ...]) -> tuple[str, ...]:
     if last.suffix and get_language_for_extension(last.suffix) is not None:
         return (*segments[:-1], module_stem(last.name))
     return segments
+
+
+def py_source_root_prefix(repo_root: Path, rel_path: str) -> tuple[str, ...] | None:
+    """Return the non-package source-root prefix above `rel_path`'s top package.
+
+    Returns `()` for flat-layout packages (`pkg/__init__.py` at repo root),
+    `('src',)` for `src/pkg/__init__.py`, or `None` when no enclosing directory
+    has `__init__.py`.
+    """
+    parts = Path(rel_path).parent.parts
+    top_pkg_idx: int | None = None
+    for i in range(len(parts), 0, -1):
+        if (repo_root / Path(*parts[:i]) / cs.INIT_PY).is_file():
+            top_pkg_idx = i - 1
+        elif top_pkg_idx is not None:
+            break
+    return parts[:top_pkg_idx] if top_pkg_idx is not None else None
+
+
+def _split_py_relative(
+    module: str, old_path: str
+) -> tuple[list[str], list[str]] | None:
+    """Resolve leading dots of `module` from `old_path` into `(anchor, rest)`."""
+    level = len(module) - len(module.lstrip(cs.SEPARATOR_DOT))
+    old_package = list(Path(old_path).parent.parts)
+    ups = level - 1
+    if level == 0 or ups > len(old_package):
+        return None
+    rest = [p for p in module[level:].split(cs.SEPARATOR_DOT) if p]
+    return old_package[: len(old_package) - ups], rest
+
+
+def _common_prefix_len(left: Sequence[str], right: Sequence[str]) -> int:
+    common = 0
+    limit = min(len(left), len(right))
+    while common < limit and left[common] == right[common]:
+        common += 1
+    return common
+
+
+def rebase_py_relative(module: str, old_path: str, new_path: str) -> str:
+    """`module` as `new_path` must spell it to reach what `old_path` meant.
+
+    A relative import counts its dots from the importing file's package,
+    so copying `from .deps import X` from `pkg/sub/util.py` into
+    `pkg/core.py` would silently switch it from `pkg.sub.deps` to
+    `pkg.deps` -- the wrong module, or none. The target is resolved from
+    the old file's directory and re-expressed from the new one's; both
+    are directories, which is also right for `__init__.py`, whose `.` is
+    its own package.
+    """
+    parts = _split_py_relative(module, old_path)
+    if parts is None:
+        return module
+    anchor, rest = parts
+    target = anchor + rest
+    new_package = list(Path(new_path).parent.parts)
+    common = _common_prefix_len(target, new_package)
+    if common == 0:
+        # No shared package: a relative import cannot climb there.
+        return cs.SEPARATOR_DOT.join(target)
+    dots = cs.SEPARATOR_DOT * (len(new_package) - common + 1)
+    return dots + cs.SEPARATOR_DOT.join(target[common:])
+
+
+def rebase_py_relative_verified(
+    repo_root: Path, src_rel: str, dst_rel: str, spelled: str
+) -> str | None:
+    """Rebase a relative Python import from `src_rel` to `dst_rel` with root verification.
+
+    Uses the verified package source root when `__init__.py` identifies one
+    (so `src/pkg/old.py` -> `src/pkg/sub/old.py` rewrites `.dep` to `pkg.dep`,
+    never `src.pkg.dep`), or computes a relative import when both files stay
+    inside the same namespace tree. Returns `None` when neither can be verified.
+    """
+    parts = _split_py_relative(spelled, src_rel)
+    if parts is None:
+        return None
+    anchor, rest = parts
+    src_root = py_source_root_prefix(repo_root, src_rel)
+    if src_root is not None:
+        if len(anchor) <= len(src_root) or tuple(anchor[: len(src_root)]) != src_root:
+            return None
+        target = anchor[len(src_root) :] + rest
+        return cs.SEPARATOR_DOT.join(target) if target else None
+    dst_pkg = list(Path(dst_rel).parent.parts)
+    common = _common_prefix_len(dst_pkg, anchor)
+    if common == 0:
+        return None
+    up = len(dst_pkg) - common + 1
+    return cs.SEPARATOR_DOT * up + cs.SEPARATOR_DOT.join(anchor[common:] + rest)

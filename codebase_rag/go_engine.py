@@ -289,7 +289,7 @@ def go_index(
     if (
         made is None
         or naming is None
-        or not hasattr(made, cs.EG_RUST_GO_INDEX)
+        or not hasattr(made, "go_index")
         or not hasattr(made, cs.EG_RUST_GO_LINK)
     ):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
@@ -534,7 +534,7 @@ def go_definition_props(
     the properties pass 2 writes on that node but the file's path; none for
     a file the index did not read. Raises `RuntimeError` when the extension
     reads no such rows, or the index was read without asking for them."""
-    if not hasattr(held, cs.EG_RUST_GO_DEFINITION_PROPS):
+    if not hasattr(held, "go_definition_props"):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
     return [
         GoDefinitionFile(
@@ -569,9 +569,7 @@ def go_definition_rows(
     bytes the engine read its rows from. Raises `RuntimeError` when the
     extension builds no such rows, or the index was read without asking for
     them."""
-    if not hasattr(held, cs.EG_RUST_GO_DEFINITION_ROWS) or not hasattr(
-        held, cs.EG_RUST_GO_READ_DIGESTS
-    ):
+    if not hasattr(held, "go_definition_rows") or not hasattr(held, "go_read_digests"):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
     found = held.go_definition_rows(
         list(paths), list(elements), list(others), engine_frame.path_case_table()
@@ -760,7 +758,7 @@ def go_definition_facts(
     groups were asked for, and each import's IMPORTS entry; empty for a file
     the index did not read. Raises `RuntimeError` when the extension reads no
     such facts, or the index was read without asking for its rows."""
-    if not hasattr(held, cs.EG_RUST_GO_DEFINITION_FACTS):
+    if not hasattr(held, "go_definition_facts"):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
     return [
         GoDefinitionFacts(
@@ -978,9 +976,7 @@ def write_definition_rows(
         for link in file.relationships
     )
     logger.debug(
-        ls.GO_ENGINE_DEFINITIONS_WRITTEN.format(
-            files=len(found), nodes=len(written), relationships=relationships
-        )
+        f"The Rust engine's Go definition rows replaced Python's: {len(found)} files, {len(written)} definitions, {relationships} relationships"
     )
     attempts.raise_first()
     return frozenset(written)
@@ -1417,7 +1413,7 @@ def hand_back_calls(
             unresolved.setdefault(file.module_qn, set()).update(file.unresolved)
     relationships += _write_call_rows(found.flow_rows, sink)
     logger.debug(
-        ls.GO_ENGINE_CALLED.format(files=len(found.files), relationships=relationships)
+        f"The Rust engine's Go call pass replaced Python's: {len(found.files)} files, {relationships} relationships"
     )
 
 
@@ -1458,9 +1454,7 @@ def hand_back_link(
     if link.guessed:
         logger.info(ls.GO_IMPLICIT_IMPLEMENTS_LINKED.format(count=len(link.guessed)))
     logger.debug(
-        ls.GO_ENGINE_LINKED.format(
-            relationships=len(link.relationships), interfaces=len(link.nodes)
-        )
+        f"The Rust engine's Go interface link replaced Python's: {len(link.relationships)} relationships, {len(link.nodes)} interfaces"
     )
 
 
@@ -1579,7 +1573,5 @@ def hand_back(parts: GoIndexParts, into: GoRegistries) -> None:
     for rel_path, constraint in parts.builds.items():
         into.builds.adopt(rel_path, constraint)
     logger.debug(
-        ls.GO_ENGINE_HANDED_BACK.format(
-            modules=len(parts.modules), definitions=len(parts.definitions)
-        )
+        f"The Rust engine's Go index replaced Python's: {len(parts.modules)} modules, {len(parts.definitions)} definitions"
     )
