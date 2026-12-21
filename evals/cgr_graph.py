@@ -1195,6 +1195,9 @@ class _StatefulIngestor:
                 {
                     cs.KEY_NAME: _result(props.get(cs.KEY_NAME)),
                     cs.KEY_LAST_SYNCED_AT: _result(props.get(cs.KEY_LAST_SYNCED_AT)),
+                    cs.KEY_CALL_PASS_FAILURES: _result(
+                        props.get(cs.KEY_CALL_PASS_FAILURES)
+                    ),
                 }
                 for (label, _uid), props in self.nodes.items()
                 if label == cs.NodeLabel.PROJECT.value
@@ -2602,6 +2605,10 @@ class _StatefulIngestor:
                     project[cs.KEY_LAST_SYNCED_AT] = params[cs.KEY_LAST_SYNCED_AT]
                     if (frontend := params.get(cs.KEY_PYTHON_FRONTEND)) is not None:
                         project[cs.KEY_PYTHON_FRONTEND] = frontend
+                    if failed := params.get(cs.KEY_CALL_PASS_FAILURES):
+                        project[cs.KEY_CALL_PASS_FAILURES] = failed
+                    else:
+                        project.pop(cs.KEY_CALL_PASS_FAILURES, None)
             case cq.CYPHER_RELEASE_PROJECT_CLAIM:
                 self._release_project_claim(params or {})
             case cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES:

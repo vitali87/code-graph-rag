@@ -397,6 +397,7 @@ def _pre_chat_sync(
     capture: list[str] | None,
     no_embeddings: bool,
     assume_yes: bool = False,
+    fail_on_call_errors: bool = False,
 ) -> tuple[Callable[[], None], str]:
     # The sync to run before the chat opens: every workspace repo when a
     # workspace is active, else just the target repo.
@@ -411,6 +412,7 @@ def _pre_chat_sync(
         capture=capture,
         skip_embeddings=no_embeddings or None,
         assume_yes=assume_yes,
+        fail_on_call_errors=fail_on_call_errors,
     )
     return (
         workspace_sync,
@@ -491,6 +493,7 @@ def _start_update_graph(
     skip_embeddings: bool | None,
     assume_yes: bool,
     defer_workspace_sync: bool = False,
+    fail_on_call_errors: bool = False,
 ) -> bool:
     """`start --update-graph`: sync, and say whether the assistant opens next.
 
@@ -513,6 +516,7 @@ def _start_update_graph(
                 capture=capture,
                 skip_embeddings=skip_embeddings,
                 assume_yes=assume_yes,
+                fail_on_call_errors=fail_on_call_errors,
             )
             _info(style(cs.CLI_MSG_GRAPH_UPDATED, cs.Color.GREEN))
         return True
@@ -532,6 +536,7 @@ def _start_update_graph(
             capture=capture,
             skip_embeddings=skip_embeddings,
             assume_yes=assume_yes,
+            fail_on_call_errors=fail_on_call_errors,
         )
     except KeyboardInterrupt as stop:
         # Ctrl+C is a request, not a crash (#2442): one line when it left the
@@ -766,6 +771,7 @@ def _sync_workspace(
     capture: list[str] | None = None,
     skip_embeddings: bool | None = None,
     assume_yes: bool = False,
+    fail_on_call_errors: bool = False,
 ) -> None:
     total = len(config.repos)
     if total == 0:
@@ -800,6 +806,7 @@ def _sync_workspace(
             capture=capture,
             skip_embeddings=skip_embeddings,
             assume_yes=assume_yes,
+            fail_on_call_errors=fail_on_call_errors,
         )
 
 
@@ -1188,6 +1195,7 @@ def _run_graph_sync(
     capture: list[str] | None = None,
     skip_embeddings: bool | None = None,
     assume_yes: bool = False,
+    fail_on_call_errors: bool = False,
 ) -> None:
     # Resolved before any graph write: see `_import_vector_store`.
     from .graph_updater import GraphUpdater
@@ -1308,6 +1316,8 @@ def _run_graph_sync(
         _report_go_types_degraded(updater.go_types_degraded)
     if interrupted is not None:
         raise interrupted
+    if fail_on_call_errors and updater.call_pass_failures:
+        raise typer.Exit(1)
 
 
 def _report_call_pass_failures(repo: Path, failed: list[Path]) -> None:
@@ -1442,6 +1452,9 @@ def start(
     repo_path: str | None = typer.Option(
         None, "--repo-path", help=ch.HELP_REPO_PATH_RETRIEVAL
     ),
+    fail_on_call_errors: bool = typer.Option(
+        False, "--fail-on-call-errors", help=ch.HELP_FAIL_ON_CALL_ERRORS
+    ),
     update_graph: bool = typer.Option(
         False,
         "--update-graph",
@@ -1567,6 +1580,8 @@ def start(
     target_repo_path = str(resolved_repo)
     resolved_project_name = _start_project_name(project_name, resolved_repo)
 
+    if fail_on_call_errors and no_sync:
+        _exit_with_error("--fail-on-call-errors cannot be combined with --no-sync.")
     _exit_if_output_unusable(output, update_graph)
 
     workspace_config = _load_workspace_or_exit(workspace)
@@ -1611,6 +1626,7 @@ def start(
         capture=capture,
         skip_embeddings=no_embeddings or None,
         assume_yes=yes,
+        fail_on_call_errors=fail_on_call_errors,
         defer_workspace_sync=bool(ask_agent),
     ):
         return
@@ -1631,12 +1647,14 @@ def start(
                 capture=capture,
                 skip_embeddings=no_embeddings or None,
                 assume_yes=yes,
+                fail_on_call_errors=fail_on_call_errors,
             ),
             effective_batch_size,
             exclude,
             capture,
             no_embeddings,
             assume_yes=yes,
+            fail_on_call_errors=fail_on_call_errors,
         )
 
     session_project, session_named = _session_project(
@@ -3163,6 +3181,12 @@ def _project_syncs() -> list[ProjectSync] | None:
         for row in projects
         if row.get(cs.KEY_NAME)
     }
+    failures = {
+        str(row[cs.KEY_NAME]): tuple(name for name in failed if isinstance(name, str))
+        for row in projects
+        if row.get(cs.KEY_NAME)
+        and isinstance(failed := row.get(cs.KEY_CALL_PASS_FAILURES), list)
+    }
     roots = project_roots_from_rows(projects)
     interrupted = {str(row["project"]) for row in markers if row.get("project")}
     return [
@@ -3171,6 +3195,7 @@ def _project_syncs() -> list[ProjectSync] | None:
             last_synced_at=_stamp_text(synced_at.get(name)),
             interrupted=name in interrupted,
             root_path=roots.get(name),
+            call_pass_failures=failures.get(name, ()),
         )
         for name in sorted(synced_at.keys() | interrupted)
     ]
@@ -3212,6 +3237,16 @@ def _sync_row(sync: ProjectSync, root_missing: bool = False) -> str:
         details.append(cs.CLI_STATUS_SYNC_NOT_RECORDED)
     if sync.root_path:
         details.append(f"({escape(sync.root_path)})")
+    if sync.call_pass_failures:
+        count = len(sync.call_pass_failures)
+        names = sync.call_pass_failures[: cs.CLI_CALL_PASS_FAILURES_SHOWN]
+        unit = "file" if count == 1 else "files"
+        details.append(
+            style(
+                f"call analysis failed in {count} {unit} ({escape(', '.join(names))})",
+                cs.Color.YELLOW,
+            )
+        )
     if root_missing:
         details.append(style(cs.CLI_STATUS_ROOT_MISSING, cs.Color.RED))
     if sync.interrupted:

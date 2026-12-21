@@ -50,8 +50,16 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
     # graph cgr can write back to, which the protobuf sink is not, and as a
     # per-run time it would make two exports of an unchanged project differ.
     # The frontend is live sync metadata, like the relationship selection.
+    # `call_pass_failures` describes the last live sync, just like its
+    # timestamp. A fresh export does not inherit that run's retry queue.
     "Project": frozenset(
-        {"root_path", "captured_relationships", "last_synced_at", "python_frontend"}
+        {
+            "root_path",
+            "captured_relationships",
+            "last_synced_at",
+            "python_frontend",
+            "call_pass_failures",
+        }
     ),
     # `write_id` is the per-call nonce the write tool reads back to prove its
     # statement ran; it means nothing outside that call. `mention_qns` is the
