@@ -1815,9 +1815,20 @@ def _write_graph_json(
     row is written — closes the object.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_name(f".{output_path.name}.tmp")
     try:
-        with open(tmp_path, "w", encoding=cs.ENCODING_UTF8) as f:
+        target_mode: int | None = stat.S_IMODE(output_path.stat().st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        target_mode = 0o666 & ~umask
+    fd, tmp_name = tempfile.mkstemp(
+        dir=output_path.parent,
+        prefix=".cgr-export-",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=cs.ENCODING_UTF8) as f:
             f.write('{"nodes": [')
             total_nodes = _stream_rows(f, ingestor.iter_export_nodes(project_names))
             f.write('], "relationships": [')
@@ -1830,7 +1841,10 @@ def _write_graph_json(
             f.write('], "metadata": ')
             f.write(json.dumps(metadata, ensure_ascii=False))
             f.write("}")
-        tmp_path.replace(output_path)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, target_mode)
+        os.replace(tmp_path, output_path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise

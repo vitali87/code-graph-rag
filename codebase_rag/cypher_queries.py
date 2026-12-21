@@ -889,21 +889,21 @@ RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as prope
 """
 )
 
-# The paged forms of the project export queries: the same owned/exported
-# sets, one id-range window at a time ($lo inclusive, $hi exclusive), so the
-# export never holds more than one page of rows in memory.
-CYPHER_EXPORT_PROJECT_NODES_PAGE = (
+# The project scope is resolved once, as ids, and the rows are then fetched
+# in id-list pages. Paging the project queries by global id window would
+# rebuild the whole ownership/exported-node walk for every window, turning
+# one project walk into one per page on a shared database.
+CYPHER_EXPORT_PROJECT_NODE_IDS = (
     _CYPHER_PROJECT_OWNED_NODES
     + """OPTIONAL MATCH (n)-->(reached)
-WITH collect(DISTINCT n) + collect(DISTINCT reached) AS exported
-UNWIND exported AS node
-WITH DISTINCT node
-WHERE id(node) >= $lo AND id(node) < $hi
-RETURN id(node) as node_id, labels(node) as labels, properties(node) as properties
+WITH collect(DISTINCT id(n)) + collect(DISTINCT id(reached)) AS exported_ids
+UNWIND exported_ids AS node_id
+WITH DISTINCT node_id
+RETURN node_id AS node_id
 """
 )
 
-CYPHER_EXPORT_PROJECT_RELATIONSHIPS_PAGE = (
+CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS = (
     _CYPHER_PROJECT_OWNED_NODES
     + """WITH collect(n) AS owned
 UNWIND owned AS n
@@ -912,10 +912,20 @@ WITH owned, collect(DISTINCT reached) AS reached
 WITH owned, owned + reached AS exported, [x IN reached WHERE x:Resource] AS resources
 UNWIND owned + resources AS a
 MATCH (a)-[r]->(b)
-WHERE (NOT a:Resource OR b IN exported) AND id(r) >= $lo AND id(r) < $hi
-RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+WHERE NOT a:Resource OR b IN exported
+RETURN DISTINCT id(r) AS rel_id
 """
 )
+
+CYPHER_EXPORT_NODES_BY_IDS = """
+MATCH (n) WHERE id(n) IN $ids
+RETURN id(n) as node_id, labels(n) as labels, properties(n) as properties
+"""
+
+CYPHER_EXPORT_RELATIONSHIPS_BY_IDS = """
+MATCH (a)-[r]->(b) WHERE id(r) IN $ids
+RETURN id(a) as from_id, id(b) as to_id, type(r) as type, properties(r) as properties
+"""
 
 # Rows written, not edges matched: a MERGE without the per-site keys matches
 # every parallel edge between its endpoints, so `count(r)` let one row count

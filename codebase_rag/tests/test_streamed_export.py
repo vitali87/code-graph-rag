@@ -22,10 +22,12 @@ import pytest
 import codebase_rag.services.graph_service as gs
 from codebase_rag.cypher_queries import (
     CYPHER_EXPORT_NODES,
+    CYPHER_EXPORT_NODES_BY_IDS,
     CYPHER_EXPORT_NODES_PAGE,
-    CYPHER_EXPORT_PROJECT_NODES_PAGE,
-    CYPHER_EXPORT_PROJECT_RELATIONSHIPS_PAGE,
+    CYPHER_EXPORT_PROJECT_NODE_IDS,
+    CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS,
     CYPHER_EXPORT_RELATIONSHIPS,
+    CYPHER_EXPORT_RELATIONSHIPS_BY_IDS,
     CYPHER_EXPORT_RELATIONSHIPS_PAGE,
     CYPHER_MAX_NODE_ID,
     CYPHER_MAX_RELATIONSHIP_ID,
@@ -52,6 +54,7 @@ class FakeIngestor(gs.MemgraphIngestor):
     def __init__(self, page_size=200_000):
         self.page_size = page_size
         self.page_sizes_seen: list[int] = []
+        self.project_scope_calls = {"nodes": 0, "rels": 0}
 
     def fetch_all(self, query, params=None):  # noqa: D102 - fake query server
         params = params or {}
@@ -83,35 +86,46 @@ class FakeIngestor(gs.MemgraphIngestor):
                 for r in RELS
                 if params["lo"] <= r["rel_id"] < params["hi"]
             ]
-        if query == CYPHER_EXPORT_PROJECT_NODES_PAGE:
-            span = params["hi"] - params["lo"]
-            self.page_sizes_seen.append(span)
+        if query == CYPHER_EXPORT_PROJECT_NODE_IDS:
+            self.project_scope_calls["nodes"] += 1
             assert params["project_names"] == ["alpha"]
+            return [{"node_id": n["node_id"]} for n in NODES]
+        if query == CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS:
+            self.project_scope_calls["rels"] += 1
+            assert params["project_names"] == ["alpha"]
+            return [{"rel_id": r["rel_id"]} for r in RELS]
+        if query == CYPHER_EXPORT_NODES_BY_IDS:
+            ids = params["ids"]
+            self.page_sizes_seen.append(len(ids))
+            assert len(ids) <= self.page_size
             return [
                 {k: v for k, v in n.items() if k != "rel_id"}
                 for n in NODES
-                if params["lo"] <= n["node_id"] < params["hi"]
+                if n["node_id"] in ids
             ]
-        if query == CYPHER_EXPORT_PROJECT_RELATIONSHIPS_PAGE:
-            span = params["hi"] - params["lo"]
-            self.page_sizes_seen.append(span)
-            assert params["project_names"] == ["alpha"]
+        if query == CYPHER_EXPORT_RELATIONSHIPS_BY_IDS:
+            ids = params["ids"]
+            self.page_sizes_seen.append(len(ids))
+            assert len(ids) <= self.page_size
             return [
                 {k: v for k, v in r.items() if k != "rel_id"}
                 for r in RELS
-                if params["lo"] <= r["rel_id"] < params["hi"]
+                if r["rel_id"] in ids
             ]
         raise AssertionError(f"unexpected query: {query}")
 
     def export_graph_to_dict(self, project_names=()) -> GraphData:
         """The un-paged path, kept for the equivalence test."""
-        nodes, rels = self.fetch_all(CYPHER_EXPORT_NODES), self.fetch_all(
-            CYPHER_EXPORT_RELATIONSHIPS
+        nodes, rels = (
+            self.fetch_all(CYPHER_EXPORT_NODES),
+            self.fetch_all(CYPHER_EXPORT_RELATIONSHIPS),
         )
         return {
             "nodes": nodes,
             "relationships": rels,
-            "metadata": self.export_graph_metadata(project_names, len(nodes), len(rels)),
+            "metadata": self.export_graph_metadata(
+                project_names, len(nodes), len(rels)
+            ),
         }
 
 
@@ -148,7 +162,9 @@ class TestStreamedExport:
         out = tmp_path / "graph.json"
         _write(FakeIngestor(), out)
         text = out.read_text(encoding="utf-8")
-        assert [text.index(k) for k in ('"nodes"', '"relationships"', '"metadata"')] == [
+        assert [
+            text.index(k) for k in ('"nodes"', '"relationships"', '"metadata"')
+        ] == [
             text.index('"nodes"'),
             text.index('"relationships"'),
             text.index('"metadata"'),
@@ -170,7 +186,9 @@ class TestStreamedExport:
     def test_empty_graph_writes_empty_sections(self, tmp_path):
         empty = FakeIngestor()
         empty.fetch_all = lambda query, params=None: (
-            [{"max_id": None}] if query in (CYPHER_MAX_NODE_ID, CYPHER_MAX_RELATIONSHIP_ID) else []
+            [{"max_id": None}]
+            if query in (CYPHER_MAX_NODE_ID, CYPHER_MAX_RELATIONSHIP_ID)
+            else []
         )  # noqa: E501
         out = tmp_path / "graph.json"
         written = _write(empty, out)
@@ -181,12 +199,33 @@ class TestStreamedExport:
 
     def test_project_scoped_export_records_its_projects(self, tmp_path):
         out = tmp_path / "graph.json"
-        written = _write(FakeIngestor(), out, ("alpha",))
+        ingestor = FakeIngestor()
+        written = _write(ingestor, out, ("alpha",))
         assert written["metadata"]["projects"] == ["alpha"]
+        assert written["nodes"] == [
+            {k: v for k, v in n.items() if k != "rel_id"} for n in NODES
+        ]
+        assert written["relationships"] == [
+            {k: v for k, v in r.items() if k != "rel_id"} for r in RELS
+        ]
+
+    def test_project_scope_is_walked_once_across_pages(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(gs, "EXPORT_PAGE_SIZE", 2)
+        ingestor = FakeIngestor(page_size=2)
+        out = tmp_path / "graph.json"
+        written = _write(ingestor, out, ("alpha",))
+
+        assert ingestor.project_scope_calls == {"nodes": 1, "rels": 1}
+        assert ingestor.page_sizes_seen
+        assert all(size <= 2 for size in ingestor.page_sizes_seen)
+        assert written["metadata"]["total_nodes"] == 4
+        assert written["metadata"]["total_relationships"] == 3
 
     def test_failed_export_preserves_previous_file_and_cleans_up_tmp(self, tmp_path):
         out = tmp_path / "graph.json"
         out.write_text('{"original": true}', encoding="utf-8")
+        decoy = out.with_name(f".{out.name}.tmp")
+        decoy.write_text("not ours", encoding="utf-8")
         failing = FakeIngestor()
 
         def boom(*args, **kwargs):
@@ -197,8 +236,38 @@ class TestStreamedExport:
             _write(failing, out)
 
         assert out.read_text(encoding="utf-8") == '{"original": true}'
-        tmp = out.with_name(f".{out.name}.tmp")
-        assert not tmp.exists()
+        assert decoy.read_text(encoding="utf-8") == "not ours"
+        assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+            [out.name, decoy.name]
+        )
+
+    def test_failed_stream_midway_leaves_previous_file_intact(self, tmp_path):
+        out = tmp_path / "graph.json"
+        out.write_text('{"original": true}', encoding="utf-8")
+        failing = FakeIngestor()
+
+        def partial_nodes(*args, **kwargs):
+            yield {"node_id": 0, "labels": ["Project"], "properties": {}}
+            raise RuntimeError("disk full")
+
+        failing.iter_export_nodes = partial_nodes
+        with pytest.raises(RuntimeError, match="disk full"):
+            _write(failing, out)
+
+        assert out.read_text(encoding="utf-8") == '{"original": true}'
+        assert [p.name for p in tmp_path.iterdir()] == [out.name]
+
+    def test_overwrite_preserves_existing_permissions(self, tmp_path):
+        out = tmp_path / "graph.json"
+        out.write_text('{"original": true}', encoding="utf-8")
+        out.chmod(0o600)
+
+        _write(FakeIngestor(), out)
+
+        assert out.stat().st_mode & 0o777 == 0o600
+        assert (
+            json.loads(out.read_text(encoding="utf-8"))["metadata"]["total_nodes"] == 4
+        )
 
 
 class TestIterIdPaged:
@@ -214,9 +283,7 @@ class TestIterIdPaged:
                 if i in {0, 2, 5, 9, 10}
             ]
 
-        rows = list(
-            gs._iter_id_paged(fetch, "q", {}, max_id=10, page_size=3)
-        )
+        rows = list(gs._iter_id_paged(fetch, "q", {}, max_id=10, page_size=3))
         seen = [r["id"] for r in rows]
         assert seen == [0, 2, 5, 9, 10]
         assert calls == [(0, 3), (3, 6), (6, 9), (9, 12)]

@@ -6,7 +6,7 @@ import threading
 import time
 import types
 from collections import defaultdict
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
@@ -65,12 +65,14 @@ from ..cypher_queries import (
     CYPHER_DELETE_PROJECT_CUT_OFF_UNITS_IF_GONE,
     CYPHER_DELETE_PROJECT_IF_ROOT,
     CYPHER_EXPORT_NODES,
+    CYPHER_EXPORT_NODES_BY_IDS,
     CYPHER_EXPORT_NODES_PAGE,
+    CYPHER_EXPORT_PROJECT_NODE_IDS,
     CYPHER_EXPORT_PROJECT_NODES,
-    CYPHER_EXPORT_PROJECT_NODES_PAGE,
+    CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS,
     CYPHER_EXPORT_PROJECT_RELATIONSHIPS,
-    CYPHER_EXPORT_PROJECT_RELATIONSHIPS_PAGE,
     CYPHER_EXPORT_RELATIONSHIPS,
+    CYPHER_EXPORT_RELATIONSHIPS_BY_IDS,
     CYPHER_EXPORT_RELATIONSHIPS_PAGE,
     CYPHER_LIST_PROJECTS,
     CYPHER_MAX_NODE_ID,
@@ -350,6 +352,22 @@ def _iter_id_paged(
         page_params.update({"lo": lo, "hi": lo + page_size})
         yield from fetch(page_query, page_params)
         lo += page_size
+
+
+def _iter_rows_by_ids(
+    fetch: Callable[[str, PropertyParams | None], list[ResultRow]],
+    page_query: str,
+    ids: Iterable[int],
+    page_size: int = EXPORT_PAGE_SIZE,
+) -> Generator[ResultRow, None, None]:
+    """Yield *page_query* rows for *ids* in sorted pages of at most *page_size*.
+
+    The project scope is walked once to collect ids; each page then looks the
+    rows up by id instead of rebuilding the ownership walk.
+    """
+    ordered = sorted(set(ids))
+    for start in range(0, len(ordered), page_size):
+        yield from fetch(page_query, {"ids": ordered[start : start + page_size]})
 
 
 class MemgraphIngestor:
@@ -1429,41 +1447,58 @@ class MemgraphIngestor:
     def iter_export_nodes(
         self, project_names: Sequence[str] = ()
     ) -> Generator[ResultRow, None, None]:
-        """Stream the export's node rows one id-range page at a time (#3149).
+        """Stream the export's node rows one page at a time (#3149).
 
         The rows are exactly what :meth:`export_graph_to_dict` collects in
-        memory; only bounded pages are ever fetched.
+        memory; only bounded pages are ever fetched. A project's scope is
+        walked once for its ids, then the rows are fetched page by id.
         """
-        params: PropertyParams = {}
         if project_names:
-            params = {KEY_PROJECT_NAMES: list(project_names)}
-            query = CYPHER_EXPORT_PROJECT_NODES_PAGE
-        else:
-            query = CYPHER_EXPORT_NODES_PAGE
+            params: PropertyParams = {KEY_PROJECT_NAMES: list(project_names)}
+            scope_rows = self.fetch_all(CYPHER_EXPORT_PROJECT_NODE_IDS, params)
+            yield from _iter_rows_by_ids(
+                self.fetch_all,
+                CYPHER_EXPORT_NODES_BY_IDS,
+                [row["node_id"] for row in scope_rows],
+                page_size=EXPORT_PAGE_SIZE,
+            )
+            return
         max_rows = self.fetch_all(CYPHER_MAX_NODE_ID)
         max_id = max_rows[0]["max_id"] if max_rows else None
         if not isinstance(max_id, int):
             return
         yield from _iter_id_paged(
-            self.fetch_all, query, params, max_id, page_size=EXPORT_PAGE_SIZE
+            self.fetch_all,
+            CYPHER_EXPORT_NODES_PAGE,
+            {},
+            max_id,
+            page_size=EXPORT_PAGE_SIZE,
         )
 
     def iter_export_relationships(
         self, project_names: Sequence[str] = ()
     ) -> Generator[ResultRow, None, None]:
-        """Stream the export's relationship rows one id-range page at a time."""
-        params: PropertyParams = {}
+        """Stream the export's relationship rows one page at a time."""
         if project_names:
-            params = {KEY_PROJECT_NAMES: list(project_names)}
-            query = CYPHER_EXPORT_PROJECT_RELATIONSHIPS_PAGE
-        else:
-            query = CYPHER_EXPORT_RELATIONSHIPS_PAGE
+            params: PropertyParams = {KEY_PROJECT_NAMES: list(project_names)}
+            scope_rows = self.fetch_all(CYPHER_EXPORT_PROJECT_RELATIONSHIP_IDS, params)
+            yield from _iter_rows_by_ids(
+                self.fetch_all,
+                CYPHER_EXPORT_RELATIONSHIPS_BY_IDS,
+                [row["rel_id"] for row in scope_rows],
+                page_size=EXPORT_PAGE_SIZE,
+            )
+            return
         max_rows = self.fetch_all(CYPHER_MAX_RELATIONSHIP_ID)
         max_id = max_rows[0]["max_id"] if max_rows else None
         if not isinstance(max_id, int):
             return
         yield from _iter_id_paged(
-            self.fetch_all, query, params, max_id, page_size=EXPORT_PAGE_SIZE
+            self.fetch_all,
+            CYPHER_EXPORT_RELATIONSHIPS_PAGE,
+            {},
+            max_id,
+            page_size=EXPORT_PAGE_SIZE,
         )
 
     def export_graph_metadata(

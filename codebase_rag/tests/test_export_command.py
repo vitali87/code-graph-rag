@@ -51,8 +51,10 @@ def _isolated_output(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, N
 def connect() -> Generator[MagicMock, None, None]:
     ingestor = MagicMock()
     ingestor.list_projects.return_value = INDEXED
-    ingestor.iter_export_nodes.return_value = iter(GRAPH["nodes"])
-    ingestor.iter_export_relationships.return_value = iter(GRAPH["relationships"])
+    ingestor.iter_export_nodes.side_effect = lambda *a, **k: iter(GRAPH["nodes"])
+    ingestor.iter_export_relationships.side_effect = lambda *a, **k: iter(
+        GRAPH["relationships"]
+    )
     ingestor.export_graph_metadata.return_value = GRAPH["metadata"]
     with patch("codebase_rag.cli.connect_memgraph") as mock_connect:
         mock_connect.return_value.__enter__ = MagicMock(return_value=ingestor)
