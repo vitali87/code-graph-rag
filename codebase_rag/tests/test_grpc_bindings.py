@@ -511,3 +511,170 @@ c.sayHello(req);
         "READS_FROM",
         "resource::RPC::Greeter.SayHello",
     ) in no_proto_edges
+
+
+def test_js_generated_client_and_service_exports(tmp_path: Path) -> None:
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "services.js": "module.exports = {};\n",
+            "static_grpc.js": """const grpc = require('@grpc/grpc-js');
+const services = require('./services');
+function sayHello(call, callback) { callback(null, {}); }
+function serve(server) {
+    server.addService(services.GreeterService, { sayHello });
+}
+function callGenerated(addr) {
+    const client = new services.GreeterClient(addr, grpc.credentials.createInsecure());
+    client.sayHello({});
+}
+function callFallback(addr) {
+    const client = new unknownPkg.GreeterClient(addr, grpc.credentials.createInsecure());
+    client.sayBye({});
+}
+""",
+        },
+    )
+    assert (
+        "proj.static_grpc.sayHello",
+        "EXPOSES",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.static_grpc.callGenerated",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.static_grpc.callGenerated",
+        "WRITES_TO",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.static_grpc.callFallback",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) in edges
+    assert not any("GreeterClient" in dst for _, _, dst in edges)
+    assert not any("GreeterService" in dst for _, _, dst in edges)
+
+
+def test_enclosing_scope_clients_and_shadowing(tmp_path: Path) -> None:
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "go.mod": _FILES["go.mod"],
+            "gen/greeter_grpc.pb.go": _FILES["gen/greeter_grpc.pb.go"],
+            "py_mod.py": """import greeter_pb2_grpc as pb
+stub = pb.GreeterStub(channel)
+def call_mod(req):
+    return stub.SayHello(req)
+def call_alias(req):
+    local = stub
+    return local.SayBye(req)
+def shadowed_param(stub, req):
+    return stub.SayHello(req)
+def shadowed_local(req):
+    stub = Other()
+    return stub.SayHello(req)
+""",
+            "js_mod.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+const client = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+function callMod(req) {
+    client.sayHello(req);
+}
+function shadowedParam(client, req) {
+    client.sayHello(req);
+}
+function shadowedLocal(req) {
+    const client = other();
+    client.sayHello(req);
+}
+""",
+            "go_mod/client.go": """package go_mod
+import pb "example.com/app/gen"
+var client = pb.NewGreeterClient(conn)
+func callPkg() { client.SayHello() }
+func shadowedParam(client any) { client.SayHello() }
+""",
+        },
+    )
+    assert (
+        "proj.py_mod.call_mod",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.py_mod.call_alias",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) in edges
+    assert not any("shadowed_param" in src for src, _, _ in edges)
+    assert not any("shadowed_local" in src for src, _, _ in edges)
+
+    assert (
+        "proj.js_mod.callMod",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert not any("shadowedParam" in src for src, _, _ in edges)
+    assert not any("shadowedLocal" in src for src, _, _ in edges)
+
+    assert (
+        "proj.go_mod.client.callPkg",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert not any(src.endswith("shadowedParam") for src, _, _ in edges)
+
+
+def test_go_qualified_impl_type_registration(tmp_path: Path) -> None:
+    base_files = {
+        "greeter.proto": _FILES["greeter.proto"],
+        "go.mod": _FILES["go.mod"],
+        "gen/greeter_grpc.pb.go": _FILES["gen/greeter_grpc.pb.go"],
+        "impl/server.go": """package impl
+type Server struct{}
+func (s *Server) SayHello() {}
+func (s *Server) SayBye() {}
+""",
+    }
+    cases = {
+        "inline": "func serve(s any) { pb.RegisterGreeterServer(s, &impl.Server{}) }",
+        "local": "func serve(s any) { h := &impl.Server{}; pb.RegisterGreeterServer(s, h) }",
+        "var": "func serve(s any) { var h *impl.Server; pb.RegisterGreeterServer(s, h) }",
+        "param": "func serve(s any, h *impl.Server) { pb.RegisterGreeterServer(s, h) }",
+    }
+    for name, body in cases.items():
+        edges = _edges(
+            tmp_path / name,
+            {
+                **base_files,
+                "main.go": f"""package main
+import (
+    pb "example.com/app/gen"
+    "example.com/app/impl"
+)
+type Server struct{{}}
+func (s *Server) SayHello() {{}}
+func (s *Server) SayBye() {{}}
+{body}
+""",
+            },
+        )
+        exposes = {(src, dst) for src, rel, dst in edges if rel == "EXPOSES"}
+        assert (
+            f"{name}.impl.server.Server.SayHello",
+            "resource::RPC::Greeter.SayHello",
+        ) in exposes, (name, exposes)
+        assert (
+            f"{name}.impl.server.Server.SayBye",
+            "resource::RPC::Greeter.SayBye",
+        ) in exposes, (name, exposes)
+        assert not any(f"{name}.main.Server." in src for src, _ in exposes), (
+            name,
+            exposes,
+        )

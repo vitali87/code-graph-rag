@@ -330,7 +330,7 @@ class RpcProcessor:
     @staticmethod
     def _collect_param_entries(param: Node, types: dict[str, str]) -> None:
         type_node = param.child_by_field_name(cs.FIELD_TYPE)
-        type_name = _type_identifier_text(type_node) if type_node else None
+        type_name = _written_type_text(type_node) if type_node else None
         if type_name is None:
             return
         for child in param.named_children:
@@ -400,7 +400,7 @@ class RpcProcessor:
             if spec.type != cs.TS_GO_VAR_SPEC:
                 continue
             type_node = spec.child_by_field_name(cs.FIELD_TYPE)
-            type_name = _type_identifier_text(type_node) if type_node else None
+            type_name = _written_type_text(type_node) if type_node else None
             kind = "type" if type_name else None
             for child in spec.named_children:
                 if child.type == cs.TS_GO_IDENTIFIER and (
@@ -430,6 +430,15 @@ class RpcProcessor:
                 last = binding
         return last
 
+    def _resolve_written_type(self, type_name: str, module_qn: str) -> str | None:
+        if cs.SEPARATOR_DOT in type_name:
+            qualifier, bare = type_name.split(cs.SEPARATOR_DOT, 1)
+            members = self._imported_package_members(module_qn, qualifier)
+            return self._resolve_type_in_package(bare, members)
+        return self._resolve_type_in_package(
+            type_name, self._package_members(module_qn)
+        )
+
     def _resolve_impl_qn(
         self,
         module_qn: str,
@@ -450,9 +459,7 @@ class RpcProcessor:
             segments = _callee_segments(arg)
             return self._ctor_return_impl(module_qn, segments) if segments else None
         if type_name := _value_type(arg):
-            return self._resolve_type_in_package(
-                type_name, self._package_members(module_qn)
-            )
+            return self._resolve_written_type(type_name, module_qn)
         return None
 
     def _resolve_identifier_arg(
@@ -468,16 +475,12 @@ class RpcProcessor:
             return None
         if binding := self._binding_at(bindings, arg_name, position):
             if binding.kind == "type" and isinstance(binding.data, str):
-                return self._resolve_type_in_package(
-                    binding.data, self._package_members(module_qn)
-                )
+                return self._resolve_written_type(binding.data, module_qn)
             if binding.kind == "call" and isinstance(binding.data, list):
                 return self._ctor_return_impl(module_qn, binding.data)
             return None
         if type_name := param_types.get(arg_name):
-            return self._resolve_type_in_package(
-                type_name, self._package_members(module_qn)
-            )
+            return self._resolve_written_type(type_name, module_qn)
         return None
 
     def _ctor_return_impl(self, module_qn: str, segments: list[str]) -> str | None:
@@ -494,6 +497,8 @@ class RpcProcessor:
             if type_name := self._go_function_return_types.get(
                 f"{member}{cs.SEPARATOR_DOT}{ctor}"
             ):
+                if cs.SEPARATOR_DOT in type_name:
+                    return self._resolve_written_type(type_name, member)
                 return self._resolve_type_in_package(type_name, members)
         return None
 

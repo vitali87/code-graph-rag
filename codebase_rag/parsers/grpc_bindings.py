@@ -25,7 +25,7 @@ _JAVA_STUB = re.compile(
 )
 _JAVA_BASE = re.compile(r"(?:^|\.)([A-Z]\w*)Grpc\.\1ImplBase$")
 _GO_STUB = re.compile(r"^(\w+)\.New([A-Z]\w*)Client$")
-_JS_SERVICE = re.compile(r"^(?:\w+\.)*([A-Z]\w*)\.service$")
+_JS_SERVICE = re.compile(r"^(?:\w+\.)*([A-Z]\w*?)(?:\.service|Service)$")
 _JS_CLIENT = re.compile(r"^(?:\w+\.)+([A-Z]\w*)$")
 _JS_ADD = "addService"
 _JS_CREDENTIALS = "credentials"
@@ -134,6 +134,7 @@ class _BindingCtx(NamedTuple):
     module: str
     imports: Mapping[str, str]
     bindings: dict[str, Node | None]
+    enclosing: Mapping[str, Node | None]
 
 
 _JS_LOAD_METHODS = ("loadPackageDefinition", "load")
@@ -253,6 +254,12 @@ def _is_js_grpc_load_call(node: Node, ctx: _BindingCtx, *, local: bool) -> bool:
     return _js_is_grpc_module_binding(recv_name, ctx, local=local)
 
 
+def _root_node(node: Node) -> Node:
+    while (parent := node.parent) is not None:
+        node = parent
+    return node
+
+
 def _may_use_grpc(
     caller: Node,
     source: Source,
@@ -273,8 +280,49 @@ def _may_use_grpc(
     if lang == _L.JAVA:
         return source[0] == cs.NodeLabel.METHOD or _GRPC in text
     if lang == _L.GO:
-        return bool(imports) and b"Client" in text
+        return bool(imports) and (
+            b"Client" in text or b"Client" in (_root_node(caller).text or b"")
+        )
     return False
+
+
+def _is_excluded_block(
+    node: Node, body: Node, target_span: tuple[int, int] | None
+) -> bool:
+    if node == body or node.type not in (cs.TS_GO_BLOCK, cs.TS_STATEMENT_BLOCK):
+        return False
+    if target_span is None:
+        return True
+    return not (node.start_byte <= target_span[0] and target_span[1] <= node.end_byte)
+
+
+def _is_enclosing_scope(node: Node, lang: cs.SupportedLanguage) -> bool:
+    if node.parent is None:
+        return True
+    if node.type in _SCOPES and node.type != cs.TS_PY_CLASS_DEFINITION:
+        return True
+    return lang == _L.JAVA and node.type == cs.TS_CLASS_DECLARATION
+
+
+def _scan_scope_bindings(
+    scope: Node,
+    lang: cs.SupportedLanguage,
+    bindings: dict[str, Node | None],
+    target_span: tuple[int, int] | None = None,
+) -> None:
+    body = scope.child_by_field_name(cs.FIELD_BODY) or scope
+    pending = [body]
+    expires: list[_Expiry] = []
+    while pending:
+        node = pending.pop()
+        if node != body and node.type in _SCOPES:
+            continue
+        if _is_excluded_block(node, body, target_span):
+            continue
+        if node.type in _ASSIGNMENTS or node.type in _DECLARATIONS:
+            _record_binding(node, scope.end_byte, lang, bindings, expires)
+            continue
+        pending.extend(reversed(node.named_children))
 
 
 def _init_param_bindings(
@@ -405,9 +453,13 @@ class GrpcBindings:
         self._registry = registry
         self._go_package = go_package
         self._methods: dict[str, set[str]] | None = None
+        self._module_bindings: dict[
+            tuple[int, cs.SupportedLanguage], dict[str, Node | None]
+        ] = {}
 
     def reset(self) -> None:
         self._methods = None
+        self._module_bindings.clear()
 
     def methods(self, stem: str) -> set[str]:
         # Load only on evidence of a stub or server. The same exclusions as
@@ -486,21 +538,29 @@ class GrpcBindings:
             return self._is_js_grpc_expr(mod_val, anchor, ctx, next_seen, local=False)
         return False
 
+    def _normalize_js_stem(self, name: str) -> str:
+        if not self.methods(name) and name.endswith("Client"):
+            trimmed = name.removesuffix("Client")
+            if trimmed and self.methods(trimmed):
+                return trimmed
+        return name
+
     def _js_client(self, node: Node, ctx: _BindingCtx) -> str | None:
         ctor = _field(node, cs.FIELD_CONSTRUCTOR)
         match = _JS_CLIENT.fullmatch(ctor)
         if not match:
             return None
+        stem = self._normalize_js_stem(match[1])
         root = ctor.partition(cs.SEPARATOR_DOT)[0]
         if not self._js_has_grpc_provenance(root, node, ctx, set(), local=True):
             if root in ctx.bindings or self._module_binding(node, root)[0]:
                 return None
-            return match[1] if _has_js_credentials(node, ctx) else None
-        if self.methods(match[1]):
-            return match[1]
+            return stem if _has_js_credentials(node, ctx) else None
+        if self.methods(stem):
+            return stem
         # A dynamic grpc-js load may read the proto at runtime. A
         # qualified constructor by itself could instantiate any class.
-        return match[1] if _has_js_credentials(node, ctx) else None
+        return stem if _has_js_credentials(node, ctx) else None
 
     def _go_client(self, name: str, module: str) -> str | None:
         match = _GO_STUB.fullmatch(name)
@@ -639,7 +699,10 @@ class GrpcBindings:
         match = _PY_ADD.search(_expand(_qualified_call(node), ctx.imports))
         if not match:
             return
-        impl = ctx.bindings.get(safe_decode_text(first) or "", first)
+        key = safe_decode_text(first) or ""
+        impl = (
+            ctx.bindings[key] if key in ctx.bindings else ctx.enclosing.get(key, first)
+        )
         if impl is None or impl.type != cs.TS_PY_CALL:
             return
         ctor = _qualified_call(impl)
@@ -708,6 +771,64 @@ class GrpcBindings:
         elif ctx.lang in _JS and _call(node)[1] == _JS_ADD:
             yield from self._js_registered(node, (first, second), scope, ctx)
 
+    def _cached_module_bindings(
+        self, root: Node, lang: cs.SupportedLanguage
+    ) -> dict[str, Node | None]:
+        key = (root.id, lang)
+        cached = self._module_bindings.get(key)
+        if cached is None:
+            cached = {}
+            _scan_scope_bindings(root, lang, cached)
+            self._module_bindings[key] = cached
+        return cached
+
+    def _enclosing_bindings(
+        self, caller: Node, lang: cs.SupportedLanguage
+    ) -> dict[str, Node | None]:
+        scopes: list[Node] = []
+        in_block = False
+        parent = caller.parent
+        while parent is not None:
+            if parent.type in (cs.TS_GO_BLOCK, cs.TS_STATEMENT_BLOCK):
+                in_block = True
+            if _is_enclosing_scope(parent, lang):
+                scopes.append(parent)
+            parent = parent.parent
+        if not scopes:
+            return {}
+        scopes.reverse()
+        if len(scopes) == 1 and not in_block:
+            return self._cached_module_bindings(scopes[0], lang)
+        bindings: dict[str, Node | None] = {}
+        span = (caller.start_byte, caller.end_byte)
+        for scope in scopes:
+            if scope.parent is not None:
+                bindings.update(_init_param_bindings(scope, lang))
+            _scan_scope_bindings(scope, lang, bindings, span)
+        return bindings
+
+    @staticmethod
+    def _resolve_receiver(
+        recv: Node, ctx: _BindingCtx
+    ) -> tuple[Node | None, _BindingCtx]:
+        key = safe_decode_text(recv) or ""
+        if key in ctx.bindings:
+            val = ctx.bindings[key]
+            if (
+                val is not None
+                and val.type == cs.TS_IDENTIFIER
+                and (ident := safe_decode_text(val) or "") not in ctx.bindings
+                and ident in ctx.enclosing
+            ):
+                return (
+                    ctx.enclosing[ident],
+                    ctx._replace(bindings=dict(ctx.enclosing)),
+                )
+            return val, ctx
+        if key in ctx.enclosing:
+            return ctx.enclosing[key], ctx._replace(bindings=dict(ctx.enclosing))
+        return recv, ctx
+
     def _call_edges(
         self, node: Node, source: Source, ctx: _BindingCtx
     ) -> Iterator[RpcEdge]:
@@ -716,8 +837,8 @@ class GrpcBindings:
             yield from self._registered(node, ctx, source[2])
         if recv is None:
             return
-        value = ctx.bindings.get(safe_decode_text(recv) or "", recv)
-        stem = self._client(value, ctx)
+        value, eval_ctx = self._resolve_receiver(recv, ctx)
+        stem = self._client(value, eval_ctx)
         if stem and (op := self._operation(stem, method, ctx.lang)):
             yield RpcEdge(source, stem, op)
 
@@ -737,10 +858,17 @@ class GrpcBindings:
         if (
             lang == _L.JAVA
             and _GRPC not in (caller.text or b"")
+            and _GRPC not in (_root_node(caller).text or b"")
             and not any(_GRPC.decode() in target for target in imports.values())
         ):
             return
-        ctx = _BindingCtx(lang, module, imports, _init_param_bindings(caller, lang))
+        ctx = _BindingCtx(
+            lang,
+            module,
+            imports,
+            _init_param_bindings(caller, lang),
+            self._enclosing_bindings(caller, lang),
+        )
         expires: list[_Expiry] = []
         for node, end in _visits(caller, has_own_pass):
             while expires and expires[-1][0] <= node.start_byte:
