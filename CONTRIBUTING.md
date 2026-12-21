@@ -122,7 +122,7 @@ All pull requests are automatically validated by our CI workflow, which runs in 
 3. **Unit Tests** - Fast tests without Docker:
    - Parallel execution with `pytest-xdist`
    - Code coverage reporting to Codecov
-   - On the engine `--engine-mode` picks ([PHASE1_SEAMS.md](docs/reports/PHASE1_SEAMS.md), section 2): `python` in the Python 3.12 cells; `rust` in the Windows and macOS 3.13 cells, where the whole session, its shared fixtures and any `cgr` a test starts run with `CGR_INDEX_ENGINE=rust`; and `both` in the Ubuntu 3.13 cells, which also index each indexed repository afresh on each engine and fail the tests that indexed it, or that use the fixture that did, when the two runs' file plans, project indexes or graphs differ; the report takes them in that order and marks the first that differs. In the `rust` and `both` cells every index also compares the Rust engine's file plan (its walk of the repository and the files' hashes, [PHASE2_FRAME.md](docs/reports/PHASE2_FRAME.md), section 4) with Python's walk, its change detection (the in-sync check, the files new, changed and deleted, and the hash cache and folder times the run would publish, section 6) with Python's, its structure (the Package, Folder and File rows and the map of each folder's package, section 7) with Python's, and, on a run whose module map starts empty, its module-name plan (which file claims each module's name, section 10) with Python's module map, and fails the test on any difference; the `rust` cells index with the Rust plan, changes and structure, and every cell with Python's module names. The `python` cells run the frame as users do: on, beside Python's walk, and on a difference, or anything the frame raises, the run logs one warning and goes on with Python's answers. While no language runs on Rust, all three run the same suite. A test that must stay on Python sets `@pytest.mark.index_engine("go=python")`. `--engine-preview go` puts a language whose port is under way on Rust for a local session (`index_engine.PREVIEW`, [PHASE3_GO.md](docs/reports/PHASE3_GO.md), section 10); no cell passes it
+   - On the engine `--engine-mode` picks ([PHASE1_SEAMS.md](docs/reports/PHASE1_SEAMS.md), section 2): `python` in the Python 3.12 cells; `rust` in the Windows and macOS 3.13 cells, where the whole session, its shared fixtures and any `cgr` a test starts run with `CGR_INDEX_ENGINE=rust`; and `both` in the Ubuntu 3.13 cells, which also index each indexed repository on each engine and fail the tests that indexed it, or that use the fixture that did, when the two runs' file plans, project indexes or graphs differ; the report takes them in that order and marks the first that differs. The first run of a test on a repository indexes it afresh on each side, and each later one (a sync, a forced rebuild or a `reingest`) is applied to the same two scratch graphs and compared again: a sync on its plan and graph, a re-ingest on its graph. In the `rust` and `both` cells every index also compares the Rust engine's file plan (its walk of the repository and the files' hashes, [PHASE2_FRAME.md](docs/reports/PHASE2_FRAME.md), section 4) with Python's walk, its change detection (the in-sync check, the files new, changed and deleted, and the hash cache and folder times the run would publish, section 6) with Python's, its structure (the Package, Folder and File rows and the map of each folder's package, section 7) with Python's, and its module-name plan (which file claims each module's name, section 10) with Python's naming, on a run whose module map starts empty and on any run that names its modules by the plan, and fails the test on any difference; the `rust` cells index with the Rust plan, changes and structure. A run whose selection puts a language on Rust names its modules by the Rust plan, with Python's naming beside it ([PHASE3_GO.md](docs/reports/PHASE3_GO.md), section 4): the `rust` cells keep the plan's names where the two differ, and the other cells, as users do, go on with Python's. The `python` cells run the frame as users do: on, beside Python's walk, and on a difference, or anything the frame raises, the run logs one warning and goes on with Python's answers. While no language runs on Rust, all three run the same suite. A test that must stay on Python sets `@pytest.mark.index_engine("go=python")`. `--engine-preview go` puts a language whose port is under way on Rust for a local session (`index_engine.PREVIEW`, [PHASE3_GO.md](docs/reports/PHASE3_GO.md), section 10); no cell passes it
 
 4. **Integration Tests** - Full stack testing:
    - Tests with real Memgraph database
@@ -240,7 +240,7 @@ workflows:
 
 | Workflow | When | What it does |
 | --- | --- | --- |
-| `cflite_pr.yml` | every pull request | 600 seconds of fuzzing on every core, in a job per language (the harnesses, and the Rust targets below) capped at 45 minutes so it never holds a PR for long. It fuzzes only the targets the change can reach, judged by the latest coverage report, or all of them when there is no report |
+| `cflite_pr.yml` | every pull request | 600 seconds of fuzzing on every core, in a job per language (the harnesses, and the Rust targets below) capped at 45 minutes so it never holds a PR for long. It fuzzes only the targets the change can reach, judged by the latest coverage report, or all of them when there is no report. A target with no corpus yet, such as one the pull request adds, is first given an empty one: ClusterFuzzLite looks a corpus up by paging through the repository's artifacts, and for one that does not exist it pages on until the API's rate limit stops it |
 | `cflite_batch.yml` | nightly at 03:17 UTC, or by hand | one job per harness, each fuzzing on every core for 7200 seconds (`fuzz-seconds` on a manual run) and growing the corpus the PR job starts from, and one job giving the Rust targets an hour between them |
 | `cflite_cron.yml` | nightly at 06:17 UTC, or by hand | prunes each corpus to the inputs that still add coverage (a job per harness, one for the Rust targets), then replays the harnesses' pruned corpora under coverage.py and uploads the report as the `cifuzz-coverage-latest` artifact |
 | `cflite_build.yml` | every push to `main` | uploads the harnesses' fuzz build, so a crash a PR meets that already happens on `main` is not blamed on the PR |
@@ -249,7 +249,8 @@ A crash fails the job with the reproducing input attached as an artifact.
 The PR jobs and the harnesses' batch jobs also upload a SARIF report to code
 scanning, so crashes appear in the Security tab. The batch report is written
 even when nothing crashed, so an alert closes on the first night its crash
-is gone.
+is gone. A PR job whose fuzzing found nothing still passes when that upload
+fails, as it does when another workflow has used up the API's rate limit.
 
 There are five targets:
 
@@ -330,6 +331,8 @@ drives and checks:
 | `xml_elements` | the XML project-file reader (`formats::xml`) on any bytes |
 | `ignore_patterns` | the walk's ignore rules (`engine::ignore`) on any patterns and paths |
 | `go_build_constraint` | the Go build-constraint reader, `decide` and the package clause (`engine::go`) on any file name and head |
+| `gotypes_payload` | the reader of the Go type checker's answer (`engine::go::gotypes::payload`) on any bytes as the helper's output: facts or a refusal, never a part of them |
+| `go_extract` | the Go engine's extraction, fold, interface link and call pass (`engine::go`), with the callers the I/O group's walks read, on any bytes as a Go file: no panic, and the same index, rows and callers on one thread and on four |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 
@@ -884,42 +887,16 @@ def save_item(item):
 
 Never use `# type: ignore` comments, `cast()`, `Any` type, or `object` as a type hint. These provide no useful type information. Fix the underlying type issue using proper typing, type narrowing, specific union types (e.g., `str | int | bool | None`), or TypedDict for dict values.
 
-#### No Hardcoded Strings
+#### Shared Strings and Constants
 
-All repeated string literals should be constants or StrEnum members:
+Extract repeated string literals, public schema values, or dynamically looked-up names into `constants/` or `StrEnum` members. Do **not** create single-use constants or log templates that only add indirection; inline one-off log messages and error strings at their call site.
 
 ```python
-# Bad
-if node.type == "predicate_definition":
-    ...
-artifact_type = "srg_v1"
-
-# Good
+# Good - reused constant or StrEnum
 if node.type == ElementType.PREDICATE:
     ...
-artifact_type = ARTIFACT_SRG
-```
-
-#### Almost No Strings in Code Files
-
-Files that are NOT `config.py`, `models.py`, `constants.py`, `logs.py`, or CLI modules should have almost no string literals. Move all strings to:
-
-- `logs.py` - all log messages (info, debug, warning, error, success)
-- `constants.py` - non-log constants, StrEnums, format strings
-- `tool_descriptions.py` - tool/function descriptions (for tools modules)
-- `config.py` - configuration defaults
-
-```python
-# Bad - strings in service/tool files
+# Good - one-off log message inline
 logger.info(f"Processing file: {path}")
-description = "Reads file content from disk."
-
-# Good - import from dedicated modules
-from .. import logs
-from . import tool_descriptions as td
-
-logger.info(logs.PROCESSING_FILE.format(path=path))
-description = td.FILE_READER
 ```
 
 #### Function Signatures Use Proper Types

@@ -53,13 +53,13 @@ def c_function_value_identifiers(
 
 def _value_slots(node: Node) -> list[Node]:
     match node.type:
-        case cs.TS_CPP_INITIALIZER_LIST | cs.TS_CPP_ARGUMENT_LIST:
+        case cs.TS_CPP_INITIALIZER_LIST | "argument_list":
             # An initializer_pair or nested initializer_list entry is not an
             # identifier; the walk reaches its value when it visits it.
             return node.named_children
-        case cs.TS_CPP_INITIALIZER_PAIR | cs.CppNodeType.INIT_DECLARATOR:
+        case "initializer_pair" | cs.CppNodeType.INIT_DECLARATOR:
             field = cs.FIELD_VALUE
-        case cs.TS_CPP_ASSIGNMENT_EXPRESSION:
+        case "assignment_expression":
             field = cs.FIELD_RIGHT
         case cs.TS_RETURN_STATEMENT:
             # `return handler;` hands the function to the caller, which may
@@ -80,16 +80,15 @@ def _designated_identifiers(value: Node) -> Iterator[Node]:
                 yield node
             case cs.TS_PARENTHESIZED_EXPRESSION:
                 pending.extend(node.named_children[:1])
-            case cs.TS_CPP_CAST_EXPRESSION:
+            case "cast_expression":
                 pending.extend(_fields(node, cs.FIELD_VALUE))
-            case cs.TS_CPP_CONDITIONAL_EXPRESSION:
+            case "conditional_expression":
                 # The condition is only tested; either branch is the value.
                 pending.extend(
                     _fields(node, cs.FIELD_CONSEQUENCE, cs.FIELD_ALTERNATIVE)
                 )
             case cs.TS_CPP_POINTER_EXPRESSION if (
-                safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR))
-                == cs.CPP_OP_ADDRESS_OF
+                safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR)) == "&"
             ):
                 pending.extend(_fields(node, cs.CPP_FIELD_ARGUMENT))
 

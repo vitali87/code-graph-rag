@@ -35,7 +35,7 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
-from ..types_defs import JsonValue, ResultRow
+from ..types_defs import GoFlowScan, JsonValue, ResultRow
 from .cpp import utils as cpp_utils
 from .go import utils as go_utils
 from .handlers import get_handler
@@ -108,6 +108,8 @@ _GO_IMPORT_SPEC = "import_spec"
 _CPP_PREPROC_INCLUDE = "preproc_include"
 _CPP_USING_DECLARATION = "using_declaration"
 _CPP_NAMESPACE_ALIAS = "namespace_alias_definition"
+_CPP_COMPOUND_LITERAL_EXPRESSION = "compound_literal_expression"
+_CPP_ADDRESS_OF = "&"
 _PY_SCOPE_BOUNDARY_TYPES = frozenset(
     {
         cs.TS_PY_FUNCTION_DEFINITION,
@@ -166,6 +168,16 @@ class _Handed(NamedTuple):
     position: int | None
     keyword: str | None
     name: str | None
+
+
+class _CallSiteHanded(NamedTuple):
+    # Richer handed-argument record for Go/C++ call-site fingerprinting
+    # (issue #3835), kept separate from `_Handed` so `FileCalls` stays in
+    # lockstep with the Rust engine's Go flow scan (`go_file_flow`).
+    callee: str
+    position: int | None
+    keyword: str | None
+    name: str | None
     callee_text: str = ""
     arg_text: str = ""
     is_param: bool = False
@@ -176,30 +188,53 @@ class _Handed(NamedTuple):
 class FileCalls(NamedTuple):
     # What a file's calls name: the factories whose result they call
     # (`factory()(cb)`, `f = factory(); f(cb)`), each argument they hand a
-    # callee, the locals the file assigns (`b = handler; run(b)`), the dotted
-    # attribute call names (`spec.handler()`) for Python callable-field
-    # closure, called `(var, factory_callee_text)` alias bindings, and
-    # Go/C++ import/include bindings for call-site retarget detection.
+    # callee, the locals the file assigns (`b = handler; run(b)`), and the
+    # dotted attribute call names (`spec.handler()`) for Python callable-field
+    # closure.
     factories: frozenset[str]
     handed: tuple[_Handed, ...]
     assigned: frozenset[str]
     attr_calls: frozenset[str] = frozenset()
+
+
+class CallSiteScan(NamedTuple):
+    # Call-site fingerprint inputs for Go and C++ files (issue #3835):
+    # factories, detailed handed arguments, called `(var, factory_callee_text)`
+    # alias bindings, Go/C++ import/include bindings, and callable class/struct
+    # names matching `CYPHER_FLOW_CALLABLE_NAMES` (`Class` nodes only).
+    factories: frozenset[str]
+    handed: tuple[_CallSiteHanded, ...]
     factory_bindings: frozenset[tuple[str, str]] = frozenset()
     import_bindings: tuple[tuple[str, str], ...] = ()
+    callable_classes: frozenset[str] = frozenset()
 
 
-class FlowNames(NamedTuple):
+class FlowNames:
     """The functions taking part in callable flow, by simple name: the
     parameter slots a callback handed to each reaches an invocation through,
     and those returning one."""
 
-    positions: Mapping[str, Collection[int]]
-    keywords: Mapping[str, Collection[str]]
-    producers: frozenset[str]
+    __slots__ = ("positions", "keywords", "producers", "_names")
+
+    def __init__(
+        self,
+        positions: Mapping[str, Collection[int]],
+        keywords: Mapping[str, Collection[str]],
+        producers: frozenset[str],
+    ) -> None:
+        self.positions = positions
+        self.keywords = keywords
+        self.producers = producers
+        self._names: frozenset[str] | None = None
 
     @property
     def names(self) -> frozenset[str]:
-        return frozenset(self.positions) | self.producers
+        """Every name holding a slot or among the producers, built on first
+        use and kept: the closure asks it of every re-parsed file each round.
+        The settle reads only `takes` of the names it is still growing."""
+        if self._names is None:
+            self._names = frozenset(self.positions) | self.producers
+        return self._names
 
     def takes(self, name: str, slot: Slot) -> bool:
         """Whether a callback handed to `name` at `slot` reaches an
@@ -228,6 +263,7 @@ class FileFlowFunctions:
         "_language",
         "_aliases",
         "_calls",
+        "_call_sites",
     )
 
     def __init__(
@@ -276,16 +312,43 @@ class FileFlowFunctions:
             )
         self.functions = tuple(functions)
         class_list = tuple(class_nodes)
-        self.classes = _callable_class_names(class_list, language)
+        self.classes = frozenset(
+            name
+            for class_node in class_list
+            if (name_node := class_node.child_by_field_name(cs.FIELD_NAME)) is not None
+            and (name := safe_decode_text(name_node))
+        )
         self.ctor_specs = (
             _extract_python_ctor_specs(class_list)
             if language == cs.SupportedLanguage.PYTHON
             else {}
         )
-        self._root = root
+        self._root: Node | None = root
         self._language = language
         self._aliases = aliases
         self._calls: FileCalls | None = None
+        self._call_sites: CallSiteScan | None = None
+
+    @classmethod
+    def read(
+        cls,
+        functions: Iterable[_Function],
+        classes: Iterable[str],
+        language: cs.SupportedLanguage,
+        calls: FileCalls,
+    ) -> FileFlowFunctions:
+        """A file whose functions, classes and calls were read already, as
+        the engine reads a Go file (`go_file_flow`): it holds no tree."""
+        flow = cls.__new__(cls)
+        flow.functions = tuple(functions)
+        flow.classes = frozenset(classes)
+        flow.ctor_specs = {}
+        flow._root = None
+        flow._language = language
+        flow._aliases = {}
+        flow._calls = calls
+        flow._call_sites = None
+        return flow
 
     @property
     def language(self) -> cs.SupportedLanguage:
@@ -296,8 +359,21 @@ class FileFlowFunctions:
         """What the file's calls name, read on first use: most re-parsed
         files are neither edited nor in a language with closure calls."""
         if self._calls is None:
+            if self._root is None:
+                return FileCalls(frozenset(), (), frozenset())
             self._calls = _file_calls(self._root, self._aliases, self._language)
         return self._calls
+
+    def call_sites(self) -> CallSiteScan | None:
+        """Detailed call-site scan for Go/C++ fingerprinting when a parsed
+        tree is retained; None for engine-read flows that hold no tree."""
+        if self._call_sites is None:
+            if self._root is None:
+                return None
+            self._call_sites = _call_site_scan(
+                self._root, self._aliases, self._language
+            )
+        return self._call_sites
 
     @property
     def has_closure_calls(self) -> bool:
@@ -374,32 +450,6 @@ class FileFlowFunctions:
 
     def named(self, name: str) -> list[_Function]:
         return [fn for fn in self.functions if fn.name == name]
-
-
-def _is_callable_class_node(node: Node, language: cs.SupportedLanguage) -> bool:
-    # In Go, `type_spec` covers interfaces (`Interface`) and defined types
-    # (`Type`) as well as structs (`Class`); keep only structs so
-    # `defined_names` matches `CYPHER_FLOW_CALLABLE_NAMES` (Function|Method|Class).
-    if language != cs.SupportedLanguage.GO:
-        return True
-    underlying = node.child_by_field_name(cs.FIELD_TYPE)
-    return underlying is not None and underlying.type == cs.TS_GO_STRUCT_TYPE
-
-
-def _callable_class_names(
-    class_nodes: Iterable[Node], language: cs.SupportedLanguage
-) -> frozenset[str]:
-    names: set[str] = set()
-    for class_node in class_nodes:
-        if not _is_callable_class_node(class_node, language):
-            continue
-        name_node = class_node.child_by_field_name(cs.FIELD_NAME)
-        if name_node is None:
-            continue
-        name = safe_decode_text(name_node)
-        if name:
-            names.add(name)
-    return frozenset(names)
 
 
 _CtorSpec = tuple[tuple[str, ...], tuple[tuple[str, str], ...]]
@@ -499,6 +549,35 @@ def _extract_python_ctor_specs(class_nodes: Iterable[Node]) -> dict[str, _CtorSp
     return specs
 
 
+def go_file_flow(scan: GoFlowScan) -> FileFlowFunctions:
+    """A Go file as the engine read it (`go_engine.go_flow_scans`), as
+    `FileFlowFunctions` reads it from the file's tree. No Go argument is a
+    keyword, and Go returns no call's result the scan reads."""
+    functions, classes, factories, handed, assigned = scan
+    # Each forward and handed argument crosses in its tuple's own fields, so
+    # it is made as it is: a sync reads tens of thousands of them.
+    return FileFlowFunctions.read(
+        [
+            _Function(
+                name,
+                tuple(parameters),
+                frozenset(invoked),
+                tuple(map(_Forward._make, forwards)),
+                frozenset(returned),
+                frozenset(),
+            )
+            for name, parameters, invoked, forwards, returned in functions
+        ],
+        classes,
+        cs.SupportedLanguage.GO,
+        FileCalls(
+            frozenset(factories),
+            tuple(map(_Handed._make, handed)),
+            frozenset(assigned),
+        ),
+    )
+
+
 def _reached(fn: _Function, flow: FlowNames) -> set[int]:
     # The parameters of `fn` it forwards into a slot `flow` holds.
     return {
@@ -539,15 +618,18 @@ def _settle_flow_step(
     flow: FlowNames,
 ) -> bool:
     grown = False
+    # Every name that holds a slot or produces one, kept as each grows: built
+    # once per step, not once per function, which made a step quadratic in
+    # the functions a large sync re-parses.
+    names = {*positions, *producers}
     for fn in functions:
-        if (reached := _reached(fn, flow)) and _record_flow_slots(
-            positions, keywords, fn, reached
-        ):
-            grown = True
-        if fn.name not in producers and _produces_flow_name(
-            fn, {*positions, *producers}
-        ):
+        if reached := _reached(fn, flow):
+            if _record_flow_slots(positions, keywords, fn, reached):
+                grown = True
+            names.add(fn.name)
+        if fn.name not in producers and _produces_flow_name(fn, names):
             producers.add(fn.name)
+            names.add(fn.name)
             grown = True
     return grown
 
@@ -572,6 +654,103 @@ def settled_flow_names(files: Iterable[FileFlowFunctions]) -> FlowNames:
         {name: frozenset(slots) for name, slots in keywords.items()},
         frozenset(producers),
     )
+
+
+class FlowSettler:
+    """`settled_flow_names` over files handed in again as their set grows,
+    which the closure does each round (issue #3781): settling the whole set
+    from nothing each time read every function of a thousand re-parsed files
+    a hundred times over in one sync of golang/tools.
+
+    Each answer resumes from the last, and a function is read again only
+    when a name it forwards into gains a slot or a name it returns starts to
+    hand a callback on. Every rule only adds, and each is read again
+    whenever what it reads grows, so the answer is the one a settle from
+    nothing gives over the same files. A set that drops a file settles from
+    nothing."""
+
+    __slots__ = (
+        "_files",
+        "_positions",
+        "_keywords",
+        "_producers",
+        "_names",
+        "_forwarding",
+        "_returning",
+        "_pending",
+        "_live",
+        "_answer",
+    )
+
+    def __init__(self) -> None:
+        self._reset()
+
+    def _reset(self) -> None:
+        self._files: dict[int, FileFlowFunctions] = {}
+        self._positions: dict[str, set[int]] = {}
+        self._keywords: dict[str, set[str]] = {}
+        self._producers: set[str] = set()
+        # Every name holding a slot or among the producers.
+        self._names: set[str] = set()
+        # The functions to read again when a name gains a slot (those that
+        # forward into it) and when it starts to hand one on (those that
+        # return it or its call).
+        self._forwarding: dict[str, list[_Function]] = {}
+        self._returning: dict[str, list[_Function]] = {}
+        self._pending: list[_Function] = []
+        # The slots as they grow, for `_reached`, and the last answer, kept
+        # until something grows: the closure asks again each round.
+        self._live = FlowNames(self._positions, self._keywords, frozenset())
+        self._answer: FlowNames | None = None
+
+    def settle(self, files: Iterable[FileFlowFunctions]) -> FlowNames:
+        """The flow names of `files`, as `settled_flow_names` gives them."""
+        given = {id(file): file for file in files}
+        if any(ident not in given for ident in self._files):
+            self._reset()
+        for ident, file in given.items():
+            if ident not in self._files:
+                self._files[ident] = file
+                self._add(file)
+        while self._pending:
+            self._read(self._pending.pop())
+        if self._answer is None:
+            self._answer = FlowNames(
+                {name: frozenset(slots) for name, slots in self._positions.items()},
+                {name: frozenset(slots) for name, slots in self._keywords.items()},
+                frozenset(self._producers),
+            )
+        return self._answer
+
+    def _add(self, file: FileFlowFunctions) -> None:
+        for fn in file.functions:
+            for forward in fn.forwards:
+                self._forwarding.setdefault(forward.callee, []).append(fn)
+            for name in fn.returned | fn.called:
+                self._returning.setdefault(name, []).append(fn)
+            if fn.invoked:
+                self._record(fn, fn.invoked)
+            self._pending.append(fn)
+
+    def _read(self, fn: _Function) -> None:
+        if reached := _reached(fn, self._live):
+            self._record(fn, reached)
+        if fn.name not in self._producers and _produces_flow_name(fn, self._names):
+            self._producers.add(fn.name)
+            self._answer = None
+            self._name(fn.name)
+
+    def _record(self, fn: _Function, slots: Iterable[int]) -> None:
+        if _record_flow_slots(self._positions, self._keywords, fn, slots):
+            self._answer = None
+            self._pending.extend(self._forwarding.get(fn.name, ()))
+        self._name(fn.name)
+
+    def _name(self, name: str) -> None:
+        # A name new among the names may make those returning it producers.
+        if name not in self._names:
+            self._names.add(name)
+            self._pending.extend(self._returning.get(name, ()))
 
 
 def flow_caller_paths(
@@ -666,16 +845,26 @@ class FlowCallees:
         if not edited:
             return
         calls = flow.calls
+        assigned_triggers = flow.language not in CALL_SITE_FINGERPRINT_LANGUAGES
         for handed in calls.handed:
             if (
-                handed.name in calls.assigned
+                (assigned_triggers and handed.name in calls.assigned)
                 or changed
-                and (handed.name is None or handed.name in functions or handed.is_param)
+                and (handed.name is None or handed.name in functions)
             ):
                 slot = (
                     handed.position if handed.position is not None else handed.keyword
                 )
                 self._want([(handed.callee, _Need.RECEIVER, slot)])
+        if changed:
+            for fn in flow.functions:
+                for forward in fn.forwards:
+                    slot = (
+                        forward.position
+                        if forward.position is not None
+                        else forward.keyword
+                    )
+                    self._want([(forward.callee, _Need.RECEIVER, slot)])
 
     def noted(self, key: str) -> bool:
         return key in self._seen
@@ -968,7 +1157,7 @@ class _ScopeScanState:
     def __init__(self, aliases: Mapping[str, str]) -> None:
         self.aliases = aliases
         self.chained: set[str] = set()
-        self.handed: list[tuple[int, _Handed]] = []
+        self.handed: list[tuple[int, _CallSiteHanded]] = []
         self.assigned: set[str] = set()
         self.attr_calls: set[str] = set()
         self.bound_by_scope: dict[int, dict[str, set[str]]] = {}
@@ -1018,10 +1207,7 @@ def _record_binding_node(
     for variable, factory, factory_text in _binding(node, state.aliases):
         bound.setdefault(variable, set()).add(factory)
         bound_text.setdefault(variable, set()).add(factory_text)
-        if node.type not in (
-            cs.TS_GO_SHORT_VAR_DECLARATION,
-            cs.TS_CPP_INIT_DECLARATOR,
-        ):
+        if node.type != cs.TS_CPP_INIT_DECLARATOR:
             state.assigned.add(variable)
     if (
         node.type == cs.TS_PY_ASSIGNMENT
@@ -1040,9 +1226,9 @@ def _handed_arg_entry(
     value: Node,
     state: _ScopeScanState,
     scope_id: int,
-) -> _Handed | None:
+) -> _CallSiteHanded | None:
     if value.type in _FUNCTION_LITERALS:
-        return _Handed(
+        return _CallSiteHanded(
             callee_name, position, keyword, None, callee_text, _FN_LITERAL_MARKER
         )
     if (value.type == cs.TS_PY_IDENTIFIER or value.type in _MEMBERS) and (
@@ -1052,16 +1238,18 @@ def _handed_arg_entry(
         is_param = value.type == cs.TS_PY_IDENTIFIER and state.is_enclosing_param(
             scope_id, arg_text
         )
-        return _Handed(
+        return _CallSiteHanded(
             callee_name, position, keyword, argument, callee_text, arg_text, is_param
         )
     if (
-        value.type == cs.TS_CPP_COMPOUND_LITERAL_EXPRESSION
+        value.type == _CPP_COMPOUND_LITERAL_EXPRESSION
         and (type_node := value.child_by_field_name(cs.FIELD_TYPE)) is not None
         and (type_name := _written_name(type_node, state.aliases))
     ):
         arg_text = safe_decode_text(value) or type_name
-        return _Handed(callee_name, position, keyword, type_name, callee_text, arg_text)
+        return _CallSiteHanded(
+            callee_name, position, keyword, type_name, callee_text, arg_text
+        )
     return None
 
 
@@ -1215,7 +1403,9 @@ def _scope_factories(
     language: cs.SupportedLanguage,
     scope_types: frozenset[str],
     func_types: frozenset[str],
-) -> tuple[set[str], set[str], set[tuple[str, str]], list[_Handed], set[str], set[str]]:
+) -> tuple[
+    set[str], set[str], set[tuple[str, str]], list[_CallSiteHanded], set[str], set[str]
+]:
     """Walk `root` keeping `bound`, `called`, and enclosing parameters per
     lexical scope so a variable bound in one function is not paired with an
     unrelated call in another, while nested closures still see enclosing
@@ -1332,11 +1522,15 @@ def _language_import_bindings(
     return ()
 
 
-def _file_calls(
+def _scan_scoped_calls(
     root: Node, aliases: Mapping[str, str], language: cs.SupportedLanguage
-) -> FileCalls:
-    """What the file's calls name (`FileCalls`), scoping alias bindings
-    (`f = factory(); f(...)`) and enclosing parameters to their lexical scope."""
+) -> tuple[
+    frozenset[str],
+    list[_CallSiteHanded],
+    frozenset[str],
+    frozenset[str],
+    frozenset[tuple[str, str]],
+]:
     spec = LANGUAGE_SPECS.get(language)
     func_types = frozenset(spec.function_node_types) if spec else frozenset()
     scope_types = func_types
@@ -1355,21 +1549,70 @@ def _file_calls(
         factories |= chained
     if language in _ALIAS_LANGUAGES:
         factories |= aliased
-    return FileCalls(
+    return (
         frozenset(factories),
-        tuple(handed),
+        handed,
         frozenset(assigned),
         frozenset(attr_calls),
         frozenset(factory_bindings),
-        _language_import_bindings(root, language),
     )
 
 
-def extract_file_calls(root: Node, language: cs.SupportedLanguage) -> FileCalls:
-    """Extract `FileCalls` directly from a parsed AST without querying
+def _file_calls(
+    root: Node, aliases: Mapping[str, str], language: cs.SupportedLanguage
+) -> FileCalls:
+    """What the file's calls name (`FileCalls`), scoping alias bindings
+    (`f = factory(); f(...)`) to their lexical scope."""
+    factories, handed, assigned, attr_calls, _factory_bindings = _scan_scoped_calls(
+        root, aliases, language
+    )
+    return FileCalls(
+        factories,
+        tuple(_Handed(h.callee, h.position, h.keyword, h.name) for h in handed),
+        assigned,
+        attr_calls,
+    )
+
+
+def _go_struct_names(root: Node) -> frozenset[str]:
+    # In Go, `type_spec` covers interfaces (`Interface`) and defined types
+    # (`Type`) as well as structs (`Class`); keep only structs so Go call-site
+    # callables match `CYPHER_FLOW_CALLABLE_NAMES` (Function|Method|Class).
+    names: set[str] = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_GO_TYPE_SPEC:
+            underlying = node.child_by_field_name(cs.FIELD_TYPE)
+            if underlying is not None and underlying.type == cs.TS_GO_STRUCT_TYPE:
+                name_node = node.child_by_field_name(cs.FIELD_NAME)
+                if name_node is not None and (name := safe_decode_text(name_node)):
+                    names.add(name)
+            continue
+        stack.extend(node.children)
+    return frozenset(names)
+
+
+def _call_site_scan(
+    root: Node, aliases: Mapping[str, str], language: cs.SupportedLanguage
+) -> CallSiteScan:
+    factories, handed, _assigned, _attr_calls, factory_bindings = _scan_scoped_calls(
+        root, aliases, language
+    )
+    return CallSiteScan(
+        factories,
+        tuple(handed),
+        factory_bindings,
+        _language_import_bindings(root, language),
+        _go_struct_names(root) if language == cs.SupportedLanguage.GO else frozenset(),
+    )
+
+
+def extract_file_calls(root: Node, language: cs.SupportedLanguage) -> CallSiteScan:
+    """Extract `CallSiteScan` directly from a parsed AST without querying
     function definitions (used when recording Go/C++ call-site fingerprints)."""
     aliases = _import_aliases(root) if language in _ALIASING_LANGUAGES else {}
-    return _file_calls(root, aliases, language)
+    return _call_site_scan(root, aliases, language)
 
 
 def _qualify_expr(
@@ -1385,7 +1628,7 @@ def _qualify_expr(
 
 
 def _qualify_callee_with_factories(
-    handed: _Handed,
+    handed: _CallSiteHanded,
     import_map: Mapping[str, tuple[str, ...]],
     dot_imports: tuple[str, ...],
 ) -> str:
@@ -1398,7 +1641,7 @@ def _qualify_callee_with_factories(
     return f"{callee}[{factories}]"
 
 
-def call_site_fingerprint(calls: FileCalls, callables: Collection[str]) -> str:
+def call_site_fingerprint(calls: CallSiteScan, callables: Collection[str]) -> str:
     """Digest of a Go or C++ file's callback call sites (issue #3835).
 
     Hashes the sorted unique (callee[factory_bindings], argument position,
@@ -1495,7 +1738,7 @@ def _peel_cpp_address_of(node: Node) -> Node | None:
     if (
         operator is not None
         and argument is not None
-        and safe_decode_text(operator) == cs.CPP_ADDRESS_OF
+        and safe_decode_text(operator) == _CPP_ADDRESS_OF
     ):
         return argument
     return None

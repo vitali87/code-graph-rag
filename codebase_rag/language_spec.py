@@ -118,7 +118,7 @@ def sql_object_reference_name(node: Node) -> str | None:
     caller still finds a qualified definition.
     """
     for child in node.named_children:
-        if child.type != cs.TS_SQL_OBJECT_REFERENCE:
+        if child.type != "object_reference":
             continue
         if not child.text:
             return None
@@ -645,7 +645,7 @@ _TS_FUNCTION_QUERY = " ".join(
             f"({node_type}) @{cs.CAPTURE_FUNCTION}"
             for node_type in _TS_FUNCTION_NODE_TYPES
         ),
-        f"({cs.TS_INTERFACE_BODY} ({cs.TS_METHOD_SIGNATURE}) @{cs.CAPTURE_FUNCTION})",
+        f"({'interface_body'} ({cs.TS_METHOD_SIGNATURE}) @{cs.CAPTURE_FUNCTION})",
         f"({cs.TS_CLASS_BODY} ({cs.TS_ABSTRACT_METHOD_SIGNATURE}) @{cs.CAPTURE_FUNCTION})",
     ]
 )
@@ -988,7 +988,7 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         # _dart_get_name (bare captures); the signature/body split is
         # repaired by dart_definition_end_point at ingestion.
         call_node_types=cs.SPEC_DART_CALL_TYPES,
-        call_query=cs.DART_CALL_QUERY,
+        call_query="\n(selector (argument_part)) @call\n(cascade_section (argument_part)) @call\n(new_expression) @call\n(const_object_expression) @call\n(constructor_invocation) @call\n(relational_expression\n  (relational_expression)\n  (relational_operator)\n  (parenthesized_expression)) @call\n",
         import_node_types=cs.SPEC_DART_IMPORT_TYPES,
         import_from_node_types=cs.SPEC_DART_IMPORT_TYPES,
     ),
@@ -1072,6 +1072,15 @@ def get_language_for_extension(file_extension: str) -> cs.SupportedLanguage | No
     if spec and isinstance(spec.language, cs.SupportedLanguage):
         return spec.language
     return None
+
+
+def get_indexed_language(file_extension: str) -> cs.SupportedLanguage | None:
+    """The language a file of `file_extension` is indexed as: its grammar's,
+    or Python for a notebook, which maps to no grammar but whose cells are
+    parsed as Python (issue #2480) and registered as Python's."""
+    if file_extension == cs.EXT_IPYNB:
+        return cs.SupportedLanguage.PYTHON
+    return get_language_for_extension(file_extension)
 
 
 def language_family(language: cs.SupportedLanguage) -> LanguageFamily:

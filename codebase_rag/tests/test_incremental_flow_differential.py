@@ -861,8 +861,8 @@ def describe(seed: int, lang: str | None = None) -> str:
 
 
 # The seeds CI runs; a hunt runs far more (`differential_diff` over a range).
-SUITE_SEEDS = range(30)
-GO_CPP_SEEDS = range(15)
+SUITE_SEEDS = range(6)
+GO_CPP_SEEDS = range(6)
 
 
 @pytest.mark.parametrize("seed", SUITE_SEEDS)

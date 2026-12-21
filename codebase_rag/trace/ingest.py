@@ -59,7 +59,7 @@ def _resolver_for(
         return JvmFrameResolver(nodes)
     if header.language in (
         cs.TRACE_LANGUAGE_JS,
-        cs.TRACE_LANGUAGE_LUA,
+        "lua",
         cs.TRACE_LANGUAGE_DART,
         cs.TRACE_LANGUAGE_GO,
         cs.TRACE_LANGUAGE_CPP,
@@ -100,16 +100,35 @@ class TraceIngestSummary:
         return self.resolution.total
 
 
-def load_callables(fetch_all: QueryFn, project_prefix: str) -> list[CallableNode]:
+def load_callables(
+    fetch_all: QueryFn,
+    project_prefix: str,
+    *,
+    excluded_projects: tuple[str, ...] = (),
+) -> list[CallableNode]:
     """The Function/Method/Module nodes of one project, ready for resolution.
 
     Shared with the crash-correlation query layer, which resolves traceback
-    frames against the same node shapes trace ingestion does.
+    frames against the same node shapes trace ingestion does. Pass
+    ``excluded_projects`` to exclude nodes belonging to separately indexed
+    projects whose names extend this project's prefix (e.g. ``svc.private``).
     """
     rows: list[ResultRow] = fetch_all(
         CYPHER_TRACE_CALLABLES, {cs.KEY_PREFIX: project_prefix}
     )
-    return [node for row in rows if (node := callable_node(row)) is not None]
+    excluded_set = frozenset(excluded_projects)
+    excluded_prefixes = tuple(
+        f"{other}{cs.SEPARATOR_DOT}" for other in excluded_projects
+    )
+    return [
+        node
+        for row in rows
+        if (node := callable_node(row)) is not None
+        and node.qualified_name not in excluded_set
+        and not (
+            excluded_prefixes and node.qualified_name.startswith(excluded_prefixes)
+        )
+    ]
 
 
 def callable_node(row: ResultRow) -> CallableNode | None:
@@ -226,13 +245,7 @@ def ingest_trace(
         )
     ingestor.flush_all()
     logger.info(
-        cs.TRACE_MSG_INGEST_SUMMARY.format(
-            records=summary.records,
-            edges=summary.edges,
-            confirmed=summary.confirmed_static,
-            missed=summary.static_missed,
-            unresolved=summary.unresolved,
-        )
+        f"records={summary.records} edges={summary.edges} confirmed_static={summary.confirmed_static} static_missed={summary.static_missed} unresolved={summary.unresolved}"
     )
     return summary
 

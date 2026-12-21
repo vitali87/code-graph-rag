@@ -25,8 +25,8 @@ from .records import (
     CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
-    write_trace_file,
+    read_bounded_trace_text,
+    write_trace_records,
 )
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ def _scoped_name(name: object, include: Sequence[str]) -> str | None:
     """The frame's assembly-stripped, argument-stripped dotted name, if in scope."""
     if not isinstance(name, str):
         return None
-    _assembly, separator, rest = name.partition(cs.TRACE_DOTNET_ASSEMBLY_SEPARATOR)
+    _assembly, separator, rest = name.partition("!")
     if not separator:
         return None
     args_start = rest.find("(")
@@ -203,7 +203,12 @@ def convert_speedscope(
     workload: str | None = None,
 ) -> int:
     """Write ``profile_path``'s in-scope call edges to ``output``; returns count."""
-    raw = json.loads(profile_path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(read_bounded_trace_text(profile_path))
+    except json.JSONDecodeError as e:
+        raise TraceFormatError(
+            cs.TRACE_ERR_BAD_SPEEDSCOPE.format(path=profile_path)
+        ) from e
     shared = raw.get("shared") if isinstance(raw, dict) else None
     frames = shared.get("frames") if isinstance(shared, dict) else None
     profiles = raw.get("profiles") if isinstance(raw, dict) else None
@@ -231,12 +236,11 @@ def convert_speedscope(
         )
         for (caller, callee), count in edges.items()
     ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    return write_trace_records(
+        output,
+        records,
         language=cs.TRACE_LANGUAGE_DOTNET,
         repo_root="",
         tracer=cs.TRACE_TOOL_NAME_SPEEDSCOPE,
         sampled=sampled,
     )
-    write_trace_file(output, header, records)
-    return len(records)

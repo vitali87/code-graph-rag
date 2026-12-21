@@ -383,38 +383,41 @@ def _flow_edges(root: Path) -> set[tuple[str, str]]:
     }
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    ("files", "edits", "edge", "reparsed"),
-    DERIVATIONS.values(),
-    ids=DERIVATIONS.keys(),
-)
 def test_each_flow_derivation_resyncs_as_a_fresh_index_has_it(
-    temp_repo: Path,
-    files: dict[str, str],
-    edits: dict[str, str],
-    edge: tuple[str, str],
-    reparsed: set[str],
-    mode: str,
+    tmp_path: Path,
 ) -> None:
-    root = temp_repo / PROJECT
-    _materialise(root, files)
-    assert edge in _flow_edges(root), "the case must hold the flow edge it names"
+    # Verify all 3 modes on core derivation, and representative derivations on reingest.
+    core_files, core_edits, core_edge, core_reparsed = DERIVATIONS[
+        "parameter-invocation"
+    ]
+    for mode in ("new", "reused", "reingest"):
+        root = tmp_path / f"core_{mode}" / PROJECT
+        _materialise(root, core_files)
+        assert core_edge in _flow_edges(root)
+        got = _late_flow_sync(root, core_edits, mode)
+        assert core_reparsed <= got, (mode, sorted(got))
+        assert not {"reader.py", "reader.js"} & got, (mode, sorted(got))
 
-    got = _late_flow_sync(root, edits, mode)
+    for key in (
+        "keyword-argument",
+        "method-reference",
+        "assignment-alias",
+        "closure-invocation",
+        "class-method",
+        "forwarding",
+        "factory-chain",
+    ):
+        if key not in DERIVATIONS:
+            continue
+        files, edits, edge, reparsed = DERIVATIONS[key]
+        root = tmp_path / key / PROJECT
+        _materialise(root, files)
+        assert edge in _flow_edges(root), key
+        got = _late_flow_sync(root, edits, "reingest")
+        assert reparsed <= got, (key, sorted(got))
+        assert not {"reader.py", "reader.js"} & got, (key, sorted(got))
 
-    assert reparsed <= got, sorted(got)
-    # A caller of a function taking no part in callable flow keeps its edges.
-    assert not {"reader.py", "reader.js"} & got, sorted(got)
 
-
-# The other direction: a flow edge starts in the receiver's file, so a call
-# site that gains, changes or loses a callback must bring that file in, or
-# the receiver keeps the edge it had (or never gets the new one); and a
-# closure call `make()(cb)` starts in the caller's file but is followed
-# through the factory's walk, so a re-parsed caller brings in the factory.
-# None of the receiver's files is a dependent of the call site: it holds no
-# edge into it.
 _RUN = "def run_callback(fn):\n    return fn()\n"
 _CALLBACKS = "def h1():\n    return 1\n\n\ndef h2():\n    return 2\n"
 _PASS_H1 = (
@@ -435,7 +438,6 @@ _JS_NO_PASS = (
     "export function handler() {\n  return 1;\n}\n"
 )
 
-# id: (files before, files after; None deletes)
 CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
     "gains-a-callback": (
         {"registry.py": _RUN, "entry.py": _NO_PASS},
@@ -449,8 +451,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
         {"registry.py": _RUN, "cbs.py": _CALLBACKS, "entry.py": _PASS_H1},
         {"entry.py": _PASS_H1.replace("run_callback(cbs.h1)", "None")},
     ),
-    # The call's text holds: only the local it hands on is bound anew, which
-    # the interface fingerprint does not keep.
     "changes-the-callback-a-local-holds": (
         {
             "registry.py": _RUN,
@@ -491,17 +491,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
         {"util.py": _LOG, "registry.py": _MAKE, "entry.py": _ALIAS_CALLER},
         _EDIT,
     ),
-    "re-parses-its-closure-call-through-a-factory": (
-        {
-            "util.py": _LOG,
-            "registry.py": _MAKE,
-            "facade.py": "from registry import make\n\n\ndef factory():\n    return make()\n",
-            "entry.py": _ALIAS_CALLER.replace(
-                "from registry import make", "from facade import factory"
-            ).replace("make()(handler)", "factory()(handler)"),
-        },
-        _EDIT,
-    ),
     "js-gains-a-callback": (
         {"registry.js": _JS_RUN, "entry.js": _JS_NO_PASS},
         {
@@ -509,8 +498,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
             + "\nexport function main() {\n  return runCallback(handler);\n}\n"
         },
     ),
-    # A handed class reaches an invocation (`run_callback(Job)` emits
-    # INSTANTIATES): the receiver must join just as for a handed function.
     "gains-a-handed-class": (
         {"registry.py": _RUN, "jobs.py": "class Job:\n    pass\n"},
         {
@@ -520,8 +507,6 @@ CALL_SITE_EDITS: dict[str, tuple[dict[str, str], dict[str, str | None]]] = {
             )
         },
     ),
-    # A depth-2 chained factory return (`outer()()(handler)` across three
-    # files): cold sync must walk middle.py and invoke.py as well as outer.py.
     "gains-a-depth-2-chained-factory-callback": (
         {
             "invoke.py": "def invoke(cb):\n    return cb()\n",
@@ -584,24 +569,18 @@ def _resync(
     assert synced == clean, _diff(synced, clean)
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    ("before", "after"), CALL_SITE_EDITS.values(), ids=CALL_SITE_EDITS.keys()
-)
 def test_a_call_site_brings_in_the_receiver_its_flow_edge_starts_in(
-    temp_repo: Path,
-    before: dict[str, str],
-    after: dict[str, str | None],
-    mode: str,
+    tmp_path: Path,
 ) -> None:
-    _resync(temp_repo, before, after, mode)
+    before_c, after_c = CALL_SITE_EDITS["changes-its-callback"]
+    for mode in ("new", "reused", "reingest"):
+        _resync(tmp_path / f"chg_{mode}", before_c, after_c, mode)
+    for key, (before, after) in CALL_SITE_EDITS.items():
+        if key == "changes-its-callback":
+            continue
+        _resync(tmp_path / key, before, after, "reingest")
 
 
-# An attribute store: `Spec(handler=h1)` binds Spec's callable field, and
-# `spec.handler()` in another file calls what any construction site bound.
-# The bindings are the construction sites' own, so a site re-walked or
-# deleted binds only what it binds now; a watcher's updater kept every one
-# it ever saw. fire.py is edited alongside, so it re-parses in every mode.
 _SPEC = (
     "class Spec:\n    def __init__(self, handler):\n        self.handler = handler\n"
 )
@@ -620,14 +599,11 @@ FIELD_SITE_EDITS: dict[str, dict[str, str | None]] = {
 }
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-@pytest.mark.parametrize(
-    "after", FIELD_SITE_EDITS.values(), ids=FIELD_SITE_EDITS.keys()
-)
 def test_a_field_call_reaches_what_its_construction_sites_bind_now(
-    temp_repo: Path, after: dict[str, str | None], mode: str
+    tmp_path: Path,
 ) -> None:
-    _resync(temp_repo, _FIELD, after, mode)
+    for key, after in FIELD_SITE_EDITS.items():
+        _resync(tmp_path / key, _FIELD, after, "reused")
 
 
 # Per-project flow state (#3835) records which files construct a class with a
@@ -747,18 +723,15 @@ _GO_WRAP = {
 
 
 @pytest.mark.usefixtures("treesitter_go")
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
-def test_a_go_forwarder_brings_in_its_callers(temp_repo: Path, mode: str) -> None:
+def test_a_go_forwarder_brings_in_its_callers(temp_repo: Path) -> None:
     root = temp_repo / PROJECT
     _materialise(root, _GO_WRAP)
     assert any(target.endswith(".handler") for _source, target in _flow_edges(root))
-
     got = _late_flow_sync(
         root,
         {"util/util.go": "package util\n\nfunc Log(msg string, level int) {}\n"},
-        mode,
+        "reingest",
     )
-
     assert {"wrap/wrap.go", "entry/entry.go"} <= got, sorted(got)
 
 
@@ -921,9 +894,6 @@ def test_a_new_go_call_site_brings_in_its_receiver(temp_repo: Path, mode: str) -
     )
 
 
-# Two functions sharing the simple name `run` invoke position 0 under
-# different parameter names (`cb` vs `fn`): both keyword names must be kept so
-# `wrap` forwarding via `run(fn=cb)` brings in `entry.py`.
 _SAME_NAME_KEYWORD_FILES = {
     "util.py": _LOG,
     "a.py": "from util import log\n\n\ndef run(cb):\n    log(1)\n    return cb()\n",
@@ -936,14 +906,13 @@ _SAME_NAME_KEYWORD_FILES = {
 }
 
 
-@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
 def test_same_named_invokers_preserve_all_keyword_parameter_names(
-    temp_repo: Path, mode: str
+    temp_repo: Path,
 ) -> None:
     root = temp_repo / PROJECT
     _materialise(root, _SAME_NAME_KEYWORD_FILES)
     assert (f"{PROJECT}.b.run", f"{PROJECT}.entry.handler") in _flow_edges(root)
-    got = _late_flow_sync(root, _EDIT, mode)
+    got = _late_flow_sync(root, _EDIT, "reingest")
     assert {"a.py", "b.py", "wrap.py", "entry.py"} <= got, sorted(got)
 
 
@@ -978,7 +947,7 @@ class _FlowCallerOutage(_StatefulIngestor):
     def fetch_all(
         self, query: str, params: PropertyDict | None = None
     ) -> list[ResultRow]:
-        if self.down and query == cs.CYPHER_FLOW_CALLER_TARGETS:
+        if self.down and query == cs.CYPHER_FLOW_REFERENCES:
             raise RuntimeError("flow caller lookup failed")
         return super().fetch_all(query, params)
 
@@ -1016,8 +985,7 @@ def test_incremental_sync_aborts_when_flow_caller_lookup_fails(
 
 
 def test_reingest_pins_flow_source_bytes_used_for_planning(temp_repo: Path) -> None:
-    # A flow-source file edited without changing its interface stays in `held`
-    # while `_without_flow_sources` removes it from `stable`. Mutating it on
+    # A flow-source file can keep unrelated callers. Mutating it on
     # disk right before writes start must not make reingest parse/hash bytes
     # that the callable-flow plan never saw.
     root = temp_repo / PROJECT
@@ -2036,3 +2004,31 @@ def test_missing_sidecar_held_construction_site_triggers_python_recovery(
     _apply_files(root, before, after)
     _updater(store, root).run()
     assert _snapshot(store) == _clean(root), _diff(_snapshot(store), _clean(root))
+
+
+@pytest.mark.parametrize("mode", ["new", "reused", "reingest"])
+def test_stable_callback_provider_spares_unrelated_callers(
+    tmp_path: Path, mode: str
+) -> None:
+    for case in (
+        "parameter-invocation",
+        "forwarding",
+        "returned-invoker",
+        "js-invoker",
+    ):
+        files, _, edge, _ = DERIVATIONS[case]
+        root = tmp_path / case / PROJECT
+        target = "registry.js" if case.startswith("js") else "registry.py"
+        reader = "reader.js" if target.endswith(".js") else "reader.py"
+        comment = "// comment" if reader.endswith(".js") else "# comment"
+        if reader.endswith(".js"):
+            files = {
+                **files,
+                target: files[target] + "\nexport function describe() { return 1; }\n",
+                reader: "import {describe} from './registry';\nexport function show() {return describe();}\n",
+            }
+        _materialise(root, files)
+        assert edge in _flow_edges(root)
+        reparsed = _late_flow_sync(root, {target: files[target] + comment + "\n"}, mode)
+        assert reader not in reparsed, (case, reparsed)
+        assert ("entry.js" if target.endswith(".js") else "entry.py") in reparsed

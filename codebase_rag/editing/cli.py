@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from .. import cli_help as ch
 from .. import constants as cs
 from .transaction import (
     TransactionConflict,
+    TransactionError,
     entry_diff,
     entry_project,
     load_history,
@@ -43,6 +45,31 @@ def _repo_option[F: Callable[..., None]](fn: F) -> F:
     )(fn)
 
 
+def _sanitise_terminal_line(value: object) -> str:
+    """Escape control, ANSI escape, and Unicode format/bidi characters on one line."""
+    text = str(value)
+    return "".join(
+        ch
+        if ch.isprintable() and unicodedata.category(ch) != "Cf"
+        else cs.UI_ESCAPED_CHAR.format(code=ord(ch))
+        for ch in text
+    )
+
+
+def _sanitise_terminal_block(text: str) -> str:
+    """Escape terminal control/bidi chars while preserving ordinary newlines and tabs."""
+    normalised = text.replace("\r\n", "\n")
+    return "".join(
+        ch
+        if (
+            ch in ("\n", "\t")
+            or (ch.isprintable() and unicodedata.category(ch) != "Cf")
+        )
+        else cs.UI_ESCAPED_CHAR.format(code=ord(ch))
+        for ch in normalised
+    )
+
+
 @cli.command(
     "show",
     help=ch.CMD_EDITS_SHOW,
@@ -64,24 +91,29 @@ def _repo_option[F: Callable[..., None]](fn: F) -> F:
 def show_cmd(count: int, show_diff: bool, repo_path: Path) -> None:
     entries = load_history(repo_path.resolve())
     if not entries:
-        click.echo(cs.EDIT_SHOW_NONE)
+        click.echo("No recorded edit transactions")
         return
     for entry in reversed(entries[-count:]):
         files = entry.get(cs.EDIT_KEY_FILES, [])
         verification = entry.get(cs.EDIT_KEY_VERIFICATION, {})
-        header = cs.EDIT_SHOW_HEADER.format(
-            tx=entry.get(cs.EDIT_KEY_ID, ""),
-            at=entry.get(cs.EDIT_KEY_AT, ""),
+        ok_value = (
+            verification.get(cs.EDIT_KEY_OK, True)
+            if isinstance(verification, dict)
+            else True
+        )
+        header = "{tx}  {at}  {count} file(s)  verification={ok}".format(
+            tx=_sanitise_terminal_line(entry.get(cs.EDIT_KEY_ID, "")),
+            at=_sanitise_terminal_line(entry.get(cs.EDIT_KEY_AT, "")),
             count=len(files),
-            ok=verification.get(cs.EDIT_KEY_OK, True),
+            ok=_sanitise_terminal_line(ok_value),
         )
         if recorded_project := entry_project(entry):
-            header += cs.EDIT_SHOW_PROJECT.format(project=recorded_project)
-        click.echo(header)
+            header += f"  project={_sanitise_terminal_line(recorded_project)}"
+        click.echo(_sanitise_terminal_line(header))
         for staged in files:
-            click.echo(f"  {staged.get(cs.KEY_PATH, '')}")
+            click.echo(f"  {_sanitise_terminal_line(staged.get(cs.KEY_PATH, ''))}")
         if show_diff:
-            click.echo(entry_diff(entry))
+            click.echo(_sanitise_terminal_block(entry_diff(entry)))
 
 
 @cli.command(
@@ -114,22 +146,20 @@ def undo_cmd(count: int, repo_path: Path, project: str | None) -> None:
                 target = project or outcome.project or default_project
                 restored_by_project.setdefault(target, set()).update(outcome.files)
                 click.echo(
-                    cs.EDIT_UNDO_DONE.format(
-                        tx=outcome.transaction_id, count=len(outcome.files)
-                    )
+                    f"Undid transaction {_sanitise_terminal_line(outcome.transaction_id)} ({len(outcome.files)} file(s))"
                 )
+                for restored_path in outcome.files:
+                    click.echo(f"  {_sanitise_terminal_line(restored_path)}")
             else:
                 failed = True
                 click.secho(
-                    cs.EDIT_UNDO_STOPPED.format(
-                        tx=outcome.transaction_id, reason=outcome.message
-                    ),
+                    f"Stopped at transaction {_sanitise_terminal_line(outcome.transaction_id)}: {_sanitise_terminal_line(outcome.message)}",
                     fg="red",
                     err=True,
                 )
-    except TransactionConflict as error:
+    except (TransactionConflict, TransactionError) as error:
         failed = True
-        click.secho(str(error), fg="red", err=True)
+        click.secho(_sanitise_terminal_line(error), fg="red", err=True)
     finally:
         # Also when a later step stopped the run: what the earlier steps
         # restored is on disk either way, and the graph has to follow it.
@@ -144,9 +174,9 @@ def undo_cmd(count: int, repo_path: Path, project: str | None) -> None:
 def _resync_command(
     root: Path, name: str, explicit_project: str | None, default_project: str
 ) -> str:
-    command = cs.EDIT_UNDO_RESYNC_COMMAND.format(repo=root)
+    command = f"cgr start --repo-path {root} --update-graph"
     if explicit_project is not None or name != default_project:
-        command += cs.EDIT_UNDO_RESYNC_PROJECT.format(project=name)
+        command += f" --project-name {name}"
     return command
 
 
@@ -158,17 +188,17 @@ def _report_resync(
     default_project: str,
     result: bool | Exception,
 ) -> None:
+    safe_name = _sanitise_terminal_line(name)
     if isinstance(result, Exception):
-        command = _resync_command(root, name, explicit_project, default_project)
-        click.secho(
-            cs.EDIT_UNDO_GRAPH_STALE.format(error=result, command=command),
-            fg="yellow",
-            err=True,
-        )
+        command = _resync_command(root, safe_name, explicit_project, default_project)
+        message = f"The files are restored but the graph was not updated ({_sanitise_terminal_line(result)}); it still describes the undone edit. Run '{_sanitise_terminal_line(command)}' to bring it in line."
+        click.secho(_sanitise_terminal_line(message), fg="yellow", err=True)
     elif result:
-        click.echo(cs.EDIT_UNDO_GRAPH_SYNCED.format(count=count, project=name))
+        message = f"Re-ingested {count} restored file(s) into the graph ({safe_name})"
+        click.echo(_sanitise_terminal_line(message))
     else:
-        click.echo(cs.EDIT_UNDO_GRAPH_NOT_INDEXED.format(project=name), err=True)
+        message = f"No graph to update: project {safe_name} is not indexed (pass --project if the edit was made under another name)"
+        click.echo(_sanitise_terminal_line(message), err=True)
 
 
 def _resync_projects(

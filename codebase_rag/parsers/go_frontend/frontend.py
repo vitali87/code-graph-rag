@@ -224,7 +224,9 @@ def _cache_dir() -> Path:
     # (PR #2417 review). Each floor gets a cache directory of its own.
     required = _required_go_version()
     key = _dotted(required) if required is not None else _UNKNOWN_FLOOR
-    return settings.CGR_HOME.expanduser() / f"{_CACHE_DIR_PREFIX}-{key}"
+    # Absolute: `go build` runs in the cache's `src` folder, so a relative
+    # CGR_HOME's `-o` would put the helper under it, where nothing looks.
+    return (settings.CGR_HOME.expanduser() / f"{_CACHE_DIR_PREFIX}-{key}").absolute()
 
 
 def _newest_source_mtime() -> float:
@@ -880,7 +882,7 @@ def _go_output(go: str, args: list[str], folder: str | None = None) -> str | Non
     command = [go, *args]
     env = {**os.environ, **_GO_ENV}
     if folder is not None:
-        env[cs.GO_ENV_PWD] = folder
+        env["PWD"] = folder
     try:
         proc = subprocess.run(
             command,
@@ -932,18 +934,15 @@ def _local_replace_paths(view: _EditView) -> list[str]:
     """The folder each `replace` in `view` names. A target that carries a
     version is a module Go fetches, not a folder."""
     paths: list[str] = []
-    for entry in _entries(view, cs.GO_MOD_JSON_REPLACE):
-        new = entry.get(cs.GO_MOD_JSON_NEW)
-        if isinstance(new, dict) and not new.get(cs.GO_MOD_JSON_VERSION):
-            paths.append(new.get(cs.GO_MOD_JSON_PATH, ""))
+    for entry in _entries(view, "Replace"):
+        new = entry.get("New")
+        if isinstance(new, dict) and not new.get("Version"):
+            paths.append(new.get("Path", ""))
     return [path for path in paths if isinstance(path, str) and path]
 
 
 def _use_paths(view: _EditView) -> list[str]:
-    paths = [
-        entry.get(cs.GO_WORK_JSON_DISK_PATH)
-        for entry in _entries(view, cs.GO_WORK_JSON_USE)
-    ]
+    paths = [entry.get("DiskPath") for entry in _entries(view, "Use")]
     return [path for path in paths if isinstance(path, str) and path]
 
 
@@ -1040,7 +1039,7 @@ def _local_replace_targets(go: str, module: str, modfile: str = "") -> list[str]
     not mention `replace` costs no `go` run.
     """
     gomod = Path(module) / (modfile or cs.DEP_FILE_GOMOD)
-    if not _mentions(gomod, cs.GO_KEYWORD_REPLACE):
+    if not _mentions(gomod, "replace"):
         return []
     view = _edit_view(go, cs.GO_MOD_EDIT_JSON_ARGS, gomod)
     return _joined(module, _local_replace_paths(view))
@@ -1048,7 +1047,7 @@ def _local_replace_targets(go: str, module: str, modfile: str = "") -> list[str]
 
 def _workfile_above(folder: str) -> bool:
     """Whether `folder` or one above it holds an entry named go.work."""
-    while not os.path.lexists(os.path.join(folder, cs.GO_WORK_FILE)):
+    while not os.path.lexists(os.path.join(folder, "go.work")):
         parent = os.path.dirname(folder)
         if parent == folder:
             return False

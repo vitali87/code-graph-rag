@@ -35,17 +35,17 @@ repos:
     hooks:
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
-        exclude: ^(codec/schema_pb2\.(py|pyi)|benchmarks/|optimize/)$
+        exclude: ^(codec/schema_pb2\.(py|pyi)|benchmarks/)$
       - id: ruff-format
-        exclude: ^(codec/schema_pb2\.(py|pyi)|benchmarks/|optimize/)$
+        exclude: ^(codec/schema_pb2\.(py|pyi)|benchmarks/)$
   - repo: local
     hooks:
       - id: ty
         name: ty check
-        entry: uv run --frozen --no-sync ty check --exclude codebase_rag/tests/ --exclude benchmarks/ --exclude optimize/ --exclude codec/ --exclude grammars/ --exclude query_modules/ --exclude fuzz/
+        entry: uv run --frozen --no-sync ty check --exclude codebase_rag/tests/ --exclude benchmarks/ --exclude codec/ --exclude grammars/ --exclude query_modules/ --exclude fuzz/
         language: system
         types: [python]
-        exclude: ^(codec/.*_pb2\.py|benchmarks/|optimize/|grammars/|query_modules/|fuzz/)$
+        exclude: ^(codec/.*_pb2\.py|benchmarks/|grammars/|query_modules/|fuzz/)$
         pass_filenames: false
   - repo: local
     hooks:
@@ -77,7 +77,7 @@ repos:
       - id: bandit
         args: ["-c", "pyproject.toml", "--severity-level", "high"]
         additional_dependencies: ["bandit[toml]"]
-        exclude: ^(codebase_rag/tests/|scripts/|benchmarks/|optimize/)
+        exclude: ^(codebase_rag/tests/|scripts/|benchmarks/)
   # Security audit of the workflows. It runs offline, so the audits that
   # query GitHub (impostor commits, known-vulnerable actions) are left out.
   # zizmor goes online whenever a GitHub token is in the environment, so

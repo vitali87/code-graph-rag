@@ -8,7 +8,6 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from .. import constants as cs
-from .. import logs as ls
 from ..language_spec import has_other_language_sibling, own_extension_module_qn
 from ..parser_loader import COMBINED_FUNC_CLASS_IMPORT_QUERIES
 from ..types_defs import (
@@ -69,10 +68,12 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from ..engine_frame import ModulePlan
     from ..services import IngestorProtocol
     from ..types_defs import LanguageQueries
     from .handlers import LanguageHandler
     from .import_processor import ImportProcessor
+    from .type_facts import TypeFacts
 from .io_access import FLOW_REGISTERED_LANGUAGES
 
 
@@ -125,6 +126,10 @@ class DefinitionProcessor(
         self.simple_name_lookup = simple_name_lookup
         self.import_processor = import_processor
         self.module_qn_to_file_path = module_qn_to_file_path
+        # The frame's module-name plan pass 2 names each module by on a run
+        # that has one (`GraphUpdater._plan_module_names`), set for that
+        # pass alone; None, Python's naming alone.
+        self.module_plan: ModulePlan | None = None
         self.flow_capture_enabled = flow_capture_enabled
         # The indexer's eligibility policy, needed by the declaration
         # tie-break: a declaration must yield only to an implementation that
@@ -535,6 +540,26 @@ class DefinitionProcessor(
         self.go_proven_pairs.clear()
         self.go_guessed_pairs.clear()
 
+    def _module_qn(self, relative_path: Path, file_path: Path) -> str:
+        # Python's naming always runs: on a run with the frame's plan it is
+        # what the plan's name is checked against, module by module, and
+        # what the run falls back to (engine_frame.ModulePlan).
+        python = self._disambiguate_module_qn(
+            base_module_qn(relative_path, self.project_name), file_path
+        )
+        if self.module_plan is None:
+            return python
+        return self.module_plan.name(relative_path.as_posix(), file_path, python)
+
+    def file_module_qn(self, file_path: Path) -> str:
+        """The module name a file's parse takes now, by the run's plan where
+        it has one (`_module_qn`): a Go file read by the Rust engine takes it
+        at its place in pass 2 without being parsed (go_engine.py), so the
+        plan compares and falls back on its name as on every other."""
+        return self._module_qn(
+            cached_relative_path(file_path, self.repo_path), file_path
+        )
+
     def _disambiguate_module_qn(self, module_qn: str, file_path: Path) -> str:
         # A notebook always carries its extension (`proj.analysis.ipynb`). No
         # import can load it, so the bare name belongs to `analysis.py` or the
@@ -601,7 +626,9 @@ class DefinitionProcessor(
         )
 
     def emit_type_edges(
-        self, restore_imports: Callable[[str], None] | None = None
+        self,
+        restore_imports: Callable[[str], None] | None = None,
+        recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
     ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 
@@ -639,7 +666,12 @@ class DefinitionProcessor(
             self.csharp_class_generic_arity,
         )
         resolver.join_partial_groups(self.csharp_partial_groups)
-        resolver.join_unparsed(self.rehydrated_definition_paths, restore_imports)
+        resolver.join_csharp_namespaces(
+            self.csharp_namespaced_qns, self.csharp_class_namespaced
+        )
+        resolver.join_unparsed(
+            self.rehydrated_definition_paths, restore_imports, recover_facts
+        )
         emitted = emit_type_edges(self.pending_type_facts, resolver, self.ingestor)
         # Parameter OF_TYPE edges resolve in the same pass, for the same
         # reason: the annotation may name a type from a later file.
@@ -678,21 +710,37 @@ class DefinitionProcessor(
         source_bytes: bytes | None = None,
         pre_parsed: tuple[ASTNode, dict[str, list] | None] | None = None,
     ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
+        # Every definition the file registers is recorded as its language's,
+        # which is what keeps a call from fanning out to another language's
+        # namesake (issue #3954).
+        with self.function_registry.in_language(language):
+            return self._process_file(
+                file_path,
+                language,
+                queries,
+                structural_elements,
+                source_bytes,
+                pre_parsed,
+            )
+
+    def _process_file(
+        self,
+        file_path: Path,
+        language: cs.SupportedLanguage,
+        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
+        structural_elements: dict[Path, str | None],
+        source_bytes: bytes | None,
+        pre_parsed: tuple[ASTNode, dict[str, list] | None] | None,
+    ) -> tuple[ASTNode, cs.SupportedLanguage] | None:
         if isinstance(file_path, str):
             file_path = Path(file_path)
         relative_path = cached_relative_path(file_path, self.repo_path)
         relative_path_str = relative_path.as_posix()
-        logger.debug(
-            ls.DEF_PARSING_AST.format(language=language, path=relative_path_str)
-        )
+        logger.debug(f"Parsing and Caching AST for {language}: {relative_path_str}")
 
         try:
             if language not in queries:
-                logger.warning(
-                    ls.DEF_UNSUPPORTED_LANGUAGE.format(
-                        language=language, path=file_path
-                    )
-                )
+                logger.warning(f"Unsupported language '{language}' for {file_path}")
                 return None
 
             self._handler = get_handler(language)
@@ -712,8 +760,7 @@ class DefinitionProcessor(
                     file_path, relative_path_str, root_node, source_bytes
                 )
 
-            module_qn = base_module_qn(relative_path, self.project_name)
-            module_qn = self._disambiguate_module_qn(module_qn, file_path)
+            module_qn = self._module_qn(relative_path, file_path)
             self.module_qn_to_file_path[module_qn] = file_path
             if language == cs.SupportedLanguage.GO and (
                 package_name := go_utils.extract_package_name(root_node)
@@ -852,7 +899,7 @@ class DefinitionProcessor(
             return (root_node, language)
 
         except Exception as e:
-            logger.error(ls.DEF_PARSE_FAILED.format(path=file_path, error=e))
+            logger.error(f"Failed to parse or ingest {file_path}: {e}")
             return None
 
     def _parse_file_root(
@@ -870,7 +917,7 @@ class DefinitionProcessor(
                 source_bytes = file_path.read_bytes()
             parser = queries[language].get(cs.KEY_PARSER)
             if parser is None:
-                logger.warning(ls.DEF_NO_PARSER.format(language=language))
+                logger.warning(f"No parser available for {language}")
                 return None
             tree = parse_with_preproc_recovery(
                 parser, grammar_bytes(source_bytes, language, file_path), language
@@ -929,7 +976,11 @@ class DefinitionProcessor(
         if source is None:
             source = file_path.read_bytes()
         if count := lost_sql_functions(source, root_node):
-            logger.warning(ls.SQL_FUNCTIONS_UNPARSED, path=relative_path, count=count)
+            logger.warning(
+                "{path}: {count} CREATE FUNCTION statement(s) could not be parsed and are not in the graph (tree-sitter-sql cannot read their header, e.g. OUT/INOUT parameters)",
+                path=relative_path,
+                count=count,
+            )
 
     @staticmethod
     def _warn_lost_lean_declarations(
@@ -943,8 +994,41 @@ class DefinitionProcessor(
         source = grammar_bytes(source, cs.SupportedLanguage.LEAN, file_path)
         if count := lost_lean_declarations(source, root_node):
             logger.warning(
-                ls.LEAN_DECLARATIONS_UNPARSED, path=relative_path, count=count
+                "{path}: {count} Lean declaration(s) could not be parsed and are not in the graph (tree-sitter-lean4 reads a subset of Lean's syntax)",
+                path=relative_path,
+                count=count,
             )
+
+    def module_file_props(
+        self, file_path: Path, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        """What a Module node holds of its file and the run rather than of
+        its source, which the Rust engine's Go rows leave to the run
+        (go_engine.py): its paths, whether the flow pass covers its
+        language, and the generator a generated file names."""
+        relative_path_str = cached_relative_path(file_path, self.repo_path).as_posix()
+        return {
+            **self._module_location_props(file_path, relative_path_str, language),
+            **self._generator_props(relative_path_str),
+        }
+
+    def _module_location_props(
+        self, file_path: Path, relative_path_str: str, language: cs.SupportedLanguage
+    ) -> PropertyDict:
+        return {
+            cs.KEY_PATH: relative_path_str,
+            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
+            cs.KEY_FLOW_COVERED: (
+                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
+            ),
+        }
+
+    def _generator_props(self, relative_path_str: str) -> PropertyDict:
+        if self.generated_source_prefixes and (
+            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
+        ):
+            return {cs.KEY_GENERATED: True, cs.KEY_GENERATOR: hint}
+        return {}
 
     def _ingest_module_node(
         self,
@@ -959,11 +1043,7 @@ class DefinitionProcessor(
         module_props: PropertyDict = {
             cs.KEY_QUALIFIED_NAME: module_qn,
             cs.KEY_NAME: file_path.name,
-            cs.KEY_PATH: relative_path_str,
-            cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(file_path),
-            cs.KEY_FLOW_COVERED: (
-                self.flow_capture_enabled and language in FLOW_REGISTERED_LANGUAGES
-            ),
+            **self._module_location_props(file_path, relative_path_str, language),
         }
         if docstring := self._get_module_docstring(root_node, language):
             module_props[cs.KEY_DOCSTRING] = docstring
@@ -975,11 +1055,7 @@ class DefinitionProcessor(
             namespace := declared_namespace(root_node)
         ):
             module_props[cs.KEY_PHP_NAMESPACE] = namespace
-        if self.generated_source_prefixes and (
-            hint := generator_hint(relative_path_str, self.generated_source_prefixes)
-        ):
-            module_props[cs.KEY_GENERATED] = True
-            module_props[cs.KEY_GENERATOR] = hint
+        module_props.update(self._generator_props(relative_path_str))
         self.ingestor.ensure_node_batch(cs.NodeLabel.MODULE, module_props)
 
         parent_rel_path = relative_path.parent
@@ -1126,7 +1202,7 @@ class DefinitionProcessor(
         self.record_esm_default_export(root_node, module_qn)
 
     def process_dependencies(self, filepath: Path) -> None:
-        logger.debug(ls.DEF_PARSING_DEPENDENCY.format(path=filepath))
+        logger.debug(f"  Parsing dependency file: {filepath}")
 
         manifest = read_manifest(filepath)
         if manifest.unparsable is not None:
@@ -1140,7 +1216,7 @@ class DefinitionProcessor(
         if not dep_name or dep_name.lower() in cs.EXCLUDED_DEPENDENCY_NAMES:
             return
 
-        logger.debug(ls.DEF_FOUND_DEPENDENCY.format(name=dep_name, spec=dep_spec))
+        logger.debug(f"    Found dependency: {dep_name} (spec: {dep_spec})")
         self.ingestor.ensure_node_batch(
             cs.NodeLabel.EXTERNAL_PACKAGE, {cs.KEY_NAME: dep_name}
         )
@@ -1211,7 +1287,7 @@ class DefinitionProcessor(
             if text is not None:
                 result: str = safe_decode_with_fallback(
                     first_statement.children[0]
-                ).strip(cs.DOCSTRING_STRIP_CHARS)
+                ).strip("'\" \n")
                 return result
         return None
 

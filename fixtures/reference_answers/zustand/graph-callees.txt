@@ -1,0 +1,51 @@
+$ cgr -q graph callees zustand.src.react.createImpl --project zustand
+status: 0
+--- stdout
+[
+  {
+    "arg_count": null,
+    "callee_path": "src/react.ts",
+    "col": 16,
+    "depth": 1,
+    "end_col": 29,
+    "end_line": 58,
+    "kwarg_names": null,
+    "label": "Function",
+    "line": 58,
+    "path": "src/react.ts",
+    "qualified_name": "zustand.src.react.createImpl.useBoundStore",
+    "resolution": "exact",
+    "through": "zustand.src.react.createImpl"
+  },
+  {
+    "arg_count": 2,
+    "callee_path": "src/react.ts",
+    "col": 49,
+    "depth": 1,
+    "end_col": 72,
+    "end_line": 56,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 56,
+    "path": "src/react.ts",
+    "qualified_name": "zustand.src.react.useStore",
+    "resolution": "exact",
+    "through": "zustand.src.react.createImpl"
+  },
+  {
+    "arg_count": 1,
+    "callee_path": "src/vanilla.ts",
+    "col": 14,
+    "depth": 1,
+    "end_col": 38,
+    "end_line": 54,
+    "kwarg_names": [],
+    "label": "Function",
+    "line": 54,
+    "path": "src/react.ts",
+    "qualified_name": "zustand.src.vanilla.createStore",
+    "resolution": "exact",
+    "through": "zustand.src.react.createImpl"
+  }
+]
+--- stderr

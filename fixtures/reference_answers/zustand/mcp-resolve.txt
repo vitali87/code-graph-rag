@@ -1,0 +1,40 @@
+> tools/call resolve {"target": "createStore"}
+isError: false
+--- text
+[
+  {
+    "label": "Function",
+    "qualified_name": "zustand.src.vanilla.createStore",
+    "path": "src/vanilla.ts",
+    "start_line": 99,
+    "end_line": 100
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.persistAsync.test.createStore",
+    "path": "tests/persistAsync.test.tsx",
+    "start_line": 151,
+    "end_line": 161
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.persistSync.test.createStore",
+    "path": "tests/persistSync.test.tsx",
+    "start_line": 101,
+    "end_line": 111
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.persistAsync.test.createStore@865",
+    "path": "tests/persistAsync.test.tsx",
+    "start_line": 865,
+    "end_line": 875
+  },
+  {
+    "label": "Function",
+    "qualified_name": "zustand.tests.persistSync.test.createStore@695",
+    "path": "tests/persistSync.test.tsx",
+    "start_line": 695,
+    "end_line": 705
+  }
+]

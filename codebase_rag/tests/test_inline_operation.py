@@ -43,6 +43,8 @@ def test_inline_trivial_wrapper_with_three_callers_removes_the_definition(
     assert util == "def other():\n    return 2\n"
     assert report.verdict is not None
     assert report.verdict.ok
+    assert report.verdict.delta is not None
+    assert report.verdict.delta["dangling_callers"] == []
     _smoke(root)
 
 

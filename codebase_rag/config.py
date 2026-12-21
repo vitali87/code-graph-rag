@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import reprlib
+import stat
 import subprocess
 from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass
@@ -60,7 +62,7 @@ def merge_dotenv(path: Path) -> dict[str, str]:
         try:
             os.environ[name] = value
         except ValueError as error:
-            problem = ex.SETTING_NOT_SETTABLE.format(error=error)
+            problem = f"the operating system refused it ({error})."
             refused[name] = ex.SETTING_INVALID.format(
                 name=name, origin=cs.SETTING_ORIGIN_DOTENV, problem=problem
             )
@@ -212,8 +214,8 @@ class ModelConfig:
 
     def to_update_kwargs(self) -> ModelConfigKwargs:
         result = asdict(self)
-        del result[cs.FIELD_PROVIDER]
-        del result[cs.FIELD_MODEL_ID]
+        del result["provider"]
+        del result["model_id"]
         return ModelConfigKwargs(**result)
 
     def validate_api_key(self, role: str = cs.DEFAULT_MODEL_ROLE) -> None:
@@ -500,7 +502,7 @@ class AppConfig(BaseSettings):
         cs.EmbeddingProvider.UNIXCODER, validation_alias="CGR_EMBEDDING_PROVIDER"
     )
     OPENAI_EMBEDDING_BASE_URL: str = cs.OPENAI_DEFAULT_ENDPOINT
-    OPENAI_EMBEDDING_MODEL: str = cs.OPENAI_EMBEDDING_DEFAULT_MODEL
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     OPENAI_EMBEDDING_API_KEY: str | None = None
     OPENAI_EMBEDDING_DIMENSIONS: int | None = Field(default=None, gt=0)
     OPENAI_EMBEDDING_BATCH_SIZE: int = Field(default=128, gt=0)
@@ -568,14 +570,16 @@ class AppConfig(BaseSettings):
         try:
             return json.loads(value)
         except json.JSONDecodeError as error:
-            raise ValueError(ex.SETTING_NOT_JSON_LIST.format(value=value)) from error
+            raise ValueError(
+                f'{value!r} is not a JSON list, such as ["ls", "cat"].'
+            ) from error
         except RecursionError as error:
             # Arrays nested past the decoder's limit raise this rather than a
             # decode error; it is not a ValueError, so pydantic let it escape
             # the settings import and `--version` failed with it (Greptile,
             # PR #2556). The value runs to thousands of brackets: shortened.
             raise ValueError(
-                ex.SETTING_JSON_LIST_TOO_DEEP.format(value=reprlib.repr(value))
+                f'{reprlib.repr(value)} is nested too deeply to read as a JSON list, such as ["ls", "cat"].'
             ) from error
 
     @field_validator("GRAPH_BACKEND")
@@ -669,6 +673,15 @@ class AppConfig(BaseSettings):
     # (serve_http refuses a non-loopback bind without it).
     MCP_HTTP_AUTH_TOKEN: str | None = None
 
+    @field_validator("MCP_HTTP_AUTH_TOKEN")
+    @classmethod
+    def _validate_mcp_http_auth_token(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value or value != value.strip():
+            raise ValueError(ex.MCP_HTTP_AUTH_TOKEN_INVALID)
+        return value
+
     def _get_default_config(self, role: str) -> ModelConfig:
         role_upper = role.upper()
 
@@ -687,12 +700,7 @@ class AppConfig(BaseSettings):
                 else (model_var, model, provider_var)
             )
             raise ValueError(
-                ex.MODEL_ROLE_HALF_CONFIGURED.format(
-                    set_var=set_var,
-                    value=value,
-                    missing_var=missing_var,
-                    role=role_upper,
-                )
+                f"{set_var}={value} is set but {missing_var} is not. Set both {role_upper}_PROVIDER and {role_upper}_MODEL, or neither to use the local Ollama default."
             )
 
         if provider and model:
@@ -754,7 +762,7 @@ class AppConfig(BaseSettings):
     def resolve_batch_size(self, batch_size: int | None) -> int:
         resolved = self.MEMGRAPH_BATCH_SIZE if batch_size is None else batch_size
         if resolved < 1:
-            raise ValueError(ex.BATCH_SIZE_POSITIVE)
+            raise ValueError("batch_size must be a positive integer")
         return resolved
 
 
@@ -766,8 +774,8 @@ def _variable_name(name: str, field: FieldInfo) -> str:
 def _describe_refusal(error: ErrorDetails, inherited_env: Collection[str]) -> str:
     name = str(error["loc"][0])
     exported = name.upper() in {key.upper() for key in inherited_env}
-    origin = cs.SETTING_ORIGIN_ENVIRONMENT if exported else cs.SETTING_ORIGIN_DOTENV
-    template = ex.SETTING_PROBLEMS.get(error["type"], ex.SETTING_PROBLEM_OTHER)
+    origin = "the environment" if exported else cs.SETTING_ORIGIN_DOTENV
+    template = ex.SETTING_PROBLEMS.get(error["type"], "{input!r}: {msg}")
     problem = template.format(
         input=error["input"], msg=error["msg"], **error.get("ctx", {})
     )
@@ -859,7 +867,131 @@ def trim_ignore_line(line: str) -> str:
     return line[:end].lstrip()
 
 
-def _read_ignore_lines(ignore_file: Path) -> tuple[str, ...]:
+def _nofollow_opener(path: str, flags: int) -> int:
+    return os.open(
+        path,
+        flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+    )
+
+
+def _nonblock_opener(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
+def _is_inside_repo_root(path: Path, repo_root: Path, read_error_template: str) -> bool:
+    try:
+        resolved_path = path.resolve()
+        resolved_root = repo_root.resolve()
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return False
+    if not resolved_path.is_relative_to(resolved_root):
+        logger.warning(f"Skipping {path}: resolves outside repository root")
+        return False
+    return True
+
+
+def _validate_bounded_regular_path(
+    path: Path,
+    *,
+    max_bytes: int,
+    repo_root: Path | None,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> bool:
+    try:
+        st = os.lstat(path) if reject_symlinks else path.stat()
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return False
+    if reject_symlinks and stat.S_ISLNK(st.st_mode):
+        logger.warning(logs.CGR_FILE_SKIPPED_SYMLINK.format(path=path))
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISDIR(st.st_mode):
+            logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+        return False
+    if repo_root is not None and not _is_inside_repo_root(
+        path, repo_root, read_error_template
+    ):
+        return False
+    if st.st_size > max_bytes:
+        logger.warning(
+            logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+        )
+        return False
+    return True
+
+
+def _read_open_bounded_bytes(
+    path: Path,
+    *,
+    max_bytes: int,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> bytes | None:
+    opener = _nofollow_opener if reject_symlinks else _nonblock_opener
+    try:
+        with open(path, "rb", opener=opener) as f:
+            fst = os.fstat(f.fileno())
+            if not stat.S_ISREG(fst.st_mode):
+                logger.warning(logs.CGR_FILE_SKIPPED_NON_REGULAR.format(path=path))
+                return None
+            if fst.st_size > max_bytes:
+                logger.warning(
+                    logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+                )
+                return None
+            raw = f.read(max_bytes + 1)
+    except OSError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return None
+    if len(raw) > max_bytes:
+        logger.warning(
+            logs.CGR_FILE_SKIPPED_TOO_LARGE.format(path=path, limit=max_bytes)
+        )
+        return None
+    return raw
+
+
+def _read_bounded_regular_text(
+    path: Path,
+    *,
+    max_bytes: int,
+    encoding: str,
+    repo_root: Path | None,
+    reject_symlinks: bool,
+    read_error_template: str,
+) -> str | None:
+    """Read a regular UTF-8 file up to ``max_bytes`` with optional symlink/root confinement."""
+    if not _validate_bounded_regular_path(
+        path,
+        max_bytes=max_bytes,
+        repo_root=repo_root,
+        reject_symlinks=reject_symlinks,
+        read_error_template=read_error_template,
+    ):
+        return None
+    raw = _read_open_bounded_bytes(
+        path,
+        max_bytes=max_bytes,
+        reject_symlinks=reject_symlinks,
+        read_error_template=read_error_template,
+    )
+    if raw is None:
+        return None
+    try:
+        return raw.decode(encoding)
+    except ValueError as e:
+        logger.warning(read_error_template.format(path=path, error=e))
+        return None
+
+
+def _read_ignore_lines(
+    ignore_file: Path, repo_root: Path | None = None
+) -> tuple[str, ...]:
     """The file's pattern lines in order, comments and blank lines dropped.
 
     A UTF-8 byte-order mark, which some editors save and git skips, is not
@@ -869,14 +1001,18 @@ def _read_ignore_lines(ignore_file: Path) -> tuple[str, ...]:
     whose unignore it refuses: `!!` is a valid line, but the bare `!` left
     once its first `!` is dropped negates nothing.
     """
-    if not ignore_file.is_file():
+    content = _read_bounded_regular_text(
+        ignore_file,
+        max_bytes=cs.CGR_IGNORE_FILE_MAX_BYTES,
+        encoding=cs.ENCODING_UTF8_SIG,
+        repo_root=repo_root if repo_root is not None else ignore_file.parent,
+        reject_symlinks=True,
+        read_error_template="Failed to read {path}: {error}",
+    )
+    if content is None:
         return ()
-    try:
-        with ignore_file.open(encoding=cs.ENCODING_UTF8_SIG) as f:
-            trimmed = [trim_ignore_line(line) for line in f]
-    except (OSError, ValueError) as e:
-        logger.warning(logs.CGRIGNORE_READ_FAILED.format(path=ignore_file, error=e))
-        return ()
+    # `newline=None` matches text-mode `open()` universal newlines (`\r\n`, `\r`, `\n`).
+    trimmed = [trim_ignore_line(line) for line in io.StringIO(content, newline=None)]
     lines: list[str] = []
     for line_number, line in enumerate(trimmed, start=1):
         if not line or line.startswith("#"):
@@ -886,9 +1022,7 @@ def _read_ignore_lines(ignore_file: Path) -> tuple[str, ...]:
             error = ignore_line_error(_unignore_pattern(line))
         if error is not None:
             logger.warning(
-                logs.CGRIGNORE_LINE_SKIPPED.format(
-                    line_number=line_number, path=ignore_file, error=error
-                )
+                f"Skipping line {line_number} of {ignore_file}, which is not a valid ignore pattern: {error}"
             )
             continue
         lines.append(line)
@@ -914,21 +1048,19 @@ def _split_ignore_lines(lines: tuple[str, ...], ignore_file: Path) -> CgrignoreP
     patterns = _ignore_patterns(lines)
     if patterns.exclude or patterns.unignore:
         logger.info(
-            logs.CGRIGNORE_LOADED.format(
-                exclude_count=len(patterns.exclude),
-                unignore_count=len(patterns.unignore),
-                path=ignore_file,
-            )
+            f"Loaded {len(patterns.exclude)} exclude and {len(patterns.unignore)} unignore patterns from {ignore_file}"
         )
     return patterns
 
 
-def _load_ignore_file(ignore_file: Path) -> CgrignorePatterns:
-    return _split_ignore_lines(_read_ignore_lines(ignore_file), ignore_file)
+def _load_ignore_file(
+    ignore_file: Path, repo_root: Path | None = None
+) -> CgrignorePatterns:
+    return _split_ignore_lines(_read_ignore_lines(ignore_file, repo_root), ignore_file)
 
 
 def load_cgrignore_patterns(repo_path: Path) -> CgrignorePatterns:
-    return _load_ignore_file(repo_path / CGRIGNORE_FILENAME)
+    return _load_ignore_file(repo_path / CGRIGNORE_FILENAME, repo_path)
 
 
 def _gitignore_excludes(lines: tuple[str, ...], cancelled: frozenset[str]) -> set[str]:
@@ -966,9 +1098,9 @@ def load_ignore_patterns(repo_path: Path) -> CgrignorePatterns:
     # exclude of the same string. .gitignore's own `!` lines follow git
     # (`_gitignore_excludes`), and also rescue built-in exclusions.
     # ponytail: root .gitignore only.
-    cgr = _load_ignore_file(repo_path / CGRIGNORE_FILENAME)
+    cgr = _load_ignore_file(repo_path / CGRIGNORE_FILENAME, repo_path)
     git_file = repo_path / GITIGNORE_FILENAME
-    git_lines = _read_ignore_lines(git_file)
+    git_lines = _read_ignore_lines(git_file, repo_path)
     git = _split_ignore_lines(git_lines, git_file)
     return CgrignorePatterns(
         exclude=cgr.exclude | _gitignore_excludes(git_lines, cgr.unignore),
@@ -985,8 +1117,10 @@ def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]
     cancels included, tells it which keeps another line still excludes
     before it reports them saved.
     """
-    cgr = _ignore_patterns(_read_ignore_lines(repo_path / CGRIGNORE_FILENAME))
-    git_lines = _read_ignore_lines(repo_path / GITIGNORE_FILENAME)
+    cgr = _ignore_patterns(
+        _read_ignore_lines(repo_path / CGRIGNORE_FILENAME, repo_path)
+    )
+    git_lines = _read_ignore_lines(repo_path / GITIGNORE_FILENAME, repo_path)
     return frozenset(
         (cgr.exclude - keeps) | _gitignore_excludes(git_lines, cgr.unignore | keeps)
     )
@@ -1051,7 +1185,7 @@ def _tracked_source_dirs(repo_path: Path) -> frozenset[str]:
     if kept_dirs and (repo_path, kept_dirs) not in _TRACKED_SOURCE_LOGGED:
         _TRACKED_SOURCE_LOGGED.add((repo_path, kept_dirs))
         logger.info(
-            logs.TRACKED_SOURCE_DIRS_KEPT.format(
+            "Indexing git-tracked source under default-excluded directory names: {dirs} (add them to .cgrignore to skip them)".format(
                 dirs=", ".join(f"{d}/" for d in sorted(kept_dirs))
             )
         )
@@ -1090,15 +1224,20 @@ CGR_INSTRUCTIONS_FILENAME = ".cgr.md"
 GLOBAL_CGR_INSTRUCTIONS_PATH = Path.home() / CGR_INSTRUCTIONS_FILENAME
 
 
-def _read_cgr_instructions_file(path: Path) -> str | None:
-    if not path.is_file():
+def _read_cgr_instructions_file(
+    path: Path, *, repo_root: Path | None = None
+) -> str | None:
+    content = _read_bounded_regular_text(
+        path,
+        max_bytes=cs.CGR_INSTRUCTIONS_MAX_BYTES,
+        encoding=cs.ENCODING_UTF8,
+        repo_root=repo_root,
+        reject_symlinks=repo_root is not None,
+        read_error_template="Failed to read project instructions {path}: {error}",
+    )
+    if content is None:
         return None
-    try:
-        with path.open(encoding="utf-8") as f:
-            body = f.read().strip()
-    except OSError as e:
-        logger.warning(logs.CGR_INSTRUCTIONS_READ_FAILED.format(path=path, error=e))
-        return None
+    body = content.strip()
     return body or None
 
 
@@ -1128,7 +1267,7 @@ def set_by_dotenv(
 # The names the working directory's `.env` sets, merged or not:
 # pydantic-settings reads the file itself.
 _DOTENV_NAMES = frozenset(DotEnv(Path.cwd() / ".env", encoding=cs.ENCODING_UTF8).dict())
-_DEFAULT_CGR_HOME = Path.home() / cs.CGR_HOME_DIRNAME
+_DEFAULT_CGR_HOME = Path.home() / ".cgr"
 _CGR_HOME_FROM_DOTENV = set_by_dotenv(cs.ENV_CGR_HOME, _INHERITED_ENV, _DOTENV_NAMES)
 
 
@@ -1143,7 +1282,7 @@ def _trust_store() -> Path:
 def repo_instructions(repo_path: Path) -> RepoInstructions | None:
     """The repository's own .cgr.md with its approval state, if it has one."""
     path = repo_path / CGR_INSTRUCTIONS_FILENAME
-    if (body := _read_cgr_instructions_file(path)) is None:
+    if (body := _read_cgr_instructions_file(path, repo_root=repo_path)) is None:
         return None
     return RepoInstructions(
         path,
@@ -1179,5 +1318,7 @@ def load_cgr_instructions(repo_path: Path | None) -> str | None:
             )
             bodies.append(repo.body)
         else:
-            logger.warning(logs.CGR_INSTRUCTIONS_UNAPPROVED.format(path=repo.path))
-    return cs.CGR_INSTRUCTIONS_SEPARATOR.join(bodies) or None
+            logger.warning(
+                f"Skipped {repo.path}: its current content has not been approved. Approve it in an interactive session (cgr start), or export CGR_TRUST_PROJECT_INSTRUCTIONS=true (a .env file cannot set it)"
+            )
+    return "\n\n---\n\n".join(bodies) or None

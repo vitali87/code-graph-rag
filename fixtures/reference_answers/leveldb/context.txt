@@ -4,6 +4,8 @@ status: 0
 {
   "target": "leveldb.db.db_impl.leveldb.SanitizeOptions",
   "resolved": "leveldb.db.db_impl.leveldb.SanitizeOptions",
+  "resolved_by": "name",
+  "reason": null,
   "budget_tokens": 1500,
   "used_tokens": 1500,
   "pieces": [
@@ -164,6 +166,8 @@ status: 0
     "leveldb.db.corruption_test.leveldb.CorruptionTest.Reopen (test reaching it at depth 4 through leveldb.db.corruption_test.leveldb.CorruptionTest.TryReopen)"
   ],
   "omitted_count": 24,
-  "truncated": false
+  "truncated": false,
+  "source_unavailable": false,
+  "warning": null
 }
 --- stderr

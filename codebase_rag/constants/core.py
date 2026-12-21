@@ -13,13 +13,9 @@ ENCODING_UTF8_SIG = "utf-8-sig"
 # BOM-aware: decoding picks the byte order from the mark and drops it.
 ENCODING_UTF16 = "utf-16"
 ENCODING_UTF32 = "utf-32"
-# One byte order each, for the text after a BOM: writing that text back in
-# one of these, behind the same mark, gives the file's own bytes.
-ENCODING_UTF16_LE = "utf-16-le"
-ENCODING_UTF16_BE = "utf-16-be"
-ENCODING_UTF32_LE = "utf-32-le"
-ENCODING_UTF32_BE = "utf-32-be"
 ENCODING_ASCII = "ascii"
+ENCODING_LATIN1 = "latin-1"
+DECODE_ERRORS_STRICT = "strict"
 # The decode error handler a name that is not valid UTF-8 is logged with: each
 # byte that does not decode reads as `\xff` (issue #3722).
 DECODE_ERRORS_BACKSLASHREPLACE = "backslashreplace"
@@ -30,6 +26,17 @@ DECODE_ERRORS_SURROGATEESCAPE = "surrogateescape"
 # The decode error handler that substitutes U+FFFD for undecodable bytes,
 # matching Rust's `String::from_utf8_lossy` (issue #3817).
 DECODE_ERRORS_REPLACE = "replace"
+SOURCE_ENCODING_NON_ROUNDTRIP = (
+    "{path} declares encoding {codec!r}, which does not round-trip its bytes "
+    "cleanly, so it cannot be edited safely"
+)
+SOURCE_ENCODING_LOSSY_WRITE = (
+    "{path} contains non-UTF-8 bytes that cannot be round-tripped safely from "
+    "the supplied replacement text"
+)
+SOURCE_ENCODING_BINARY = (
+    "{path} appears to be a binary file and cannot be edited as text"
+)
 # Codec names (as `codecs.lookup` normalises them) whose bytes the grammar
 # already reads as they are, so a source declaring one needs no transcoding.
 UTF8_CODEC_NAMES: frozenset[str] = frozenset({ENCODING_UTF8, ENCODING_UTF8_SIG})
@@ -46,9 +53,6 @@ ASCII_BYTES = bytes(range(128))
 # Longest UTF-8 sequence, so a window this size either side of a name spans
 # any single character that could legitimately sit next to it.
 UTF8_MAX_SEQUENCE_BYTES = 4
-# Sigils an ingestor prepends to a synthesized symbol name (a C# destructor
-# is stored as `~Greeter` while the source leaf is `Greeter`).
-SYNTHETIC_NAME_PREFIXES = "~"
 # What `errors="replace"` substitutes for an undecodable byte. Its presence
 # in an extracted symbol name means the name is damaged.
 UNICODE_REPLACEMENT_CHAR = "\ufffd"
@@ -58,17 +62,8 @@ UNICODE_REPLACEMENT_CHAR = "\ufffd"
 LINE_FEED = "\n"
 CARRIAGE_RETURN = "\r"
 CRLF = "\r\n"
-NEWLINE_UNTRANSLATED = ""
 
-ARG_TARGET_CODE = "target_code"
-ARG_REPLACEMENT_CODE = "replacement_code"
 ARG_FILE_PATH = "file_path"
-ARG_CONTENT = "content"
-ARG_COMMAND = "command"
-ARG_PATTERN = "pattern"
-ARG_REWRITE = "rewrite"
-ARG_LANGUAGE = "language"
-ARG_DRY_RUN = "dry_run"
 
 SEPARATOR_DOT = "."
 # The type of a span-scoped local whose type cannot be read (Go's `x := f()`
@@ -78,9 +73,6 @@ SEPARATOR_DOT = "."
 UNTYPED_SPAN_BINDING = ""
 SEPARATOR_SLASH = "/"
 SEPARATOR_BACKSLASH = "\\"
-# Splits "provider:model" both in user-supplied settings and in the model
-# names pydantic-ai enumerates.
-MODEL_STRING_SEPARATOR = ":"
 # `derive_project_name` builds "<name>__<8-hex-digest>", so this marker is
 # what distinguishes a project-qualified name from free text that merely
 # contains dots (a docstring, a file path).
@@ -88,14 +80,6 @@ PROJECT_NAME_DIGEST_MARKER = "__"
 # Hex digits after the marker. Shared so `derive_project_name` and the
 # scoping filter that recognises its output cannot drift apart.
 PROJECT_NAME_DIGEST_LEN = 8
-# Qualified names are `<project>.<package path>.<module>.<symbol>` and nodes
-# merge on them, so a `.` in a project name aliases another project's package
-# (issue #2412).
-ERR_PROJECT_NAME_HAS_SEPARATOR = (
-    "Project name '{name}' contains '.', which separates the parts of a "
-    "qualified name: its nodes would merge with those of a package at the "
-    "same path in another project. Use a name without '.', e.g. '{suggestion}'."
-)
 # Disambiguates definitions that share one qualified name (if/else import
 # fallbacks, typing.overload, try/except fallbacks): "<qn>@<start_line>".
 DUP_QN_MARKER = "@"
@@ -120,13 +104,11 @@ TRIE_INTERNAL_PREFIX = "__"
 BYTES_PER_MB = 1024 * 1024
 
 EMPTY_PARENS = "()"
-DOCSTRING_STRIP_CHARS = "'\" \n"
 
 INLINE_MODULE_PATH_PREFIX = "inline_module_"
 
 # Method name constants for getattr/hasattr
 METHOD_FIND_WITH_PREFIX = "find_with_prefix"
-METHOD_ITEMS = "items"
 
 JSON_INDENT = 2
 
@@ -153,10 +135,7 @@ RULE_INPUT_EVENT_TYPES = CONTENT_EVENT_TYPES | {EventType.MOVED, EventType.CLOSE
 
 WATCHER_SLEEP_INTERVAL = 1
 LOG_LEVEL_INFO = "INFO"
-LOG_LEVEL_ERROR = "ERROR"
 ENV_LOGURU_LEVEL = "LOGURU_LEVEL"
-# Where a refused setting came from, as its error message names it.
-SETTING_ORIGIN_ENVIRONMENT = "the environment"
 SETTING_ORIGIN_DOTENV = "./.env"
 # python-dotenv's switch for not loading `.env`, and the values that turn it on,
 # honoured as `load_dotenv` honours them.
@@ -170,7 +149,6 @@ DEFAULT_MAX_WAIT_SECONDS = 30
 
 CHAR_HYPHEN = "-"
 CHAR_UNDERSCORE = "_"
-CHAR_EQUALS = "="
 
 CHAR_SEMICOLON = ";"
 CHAR_COMMA = ","
@@ -184,16 +162,13 @@ CHAR_QUESTION_MARK = "?"
 
 CHAR_SPACE = " "
 SEPARATOR_COMMA_SPACE = ", "
-SEPARATOR_SEMICOLON_SPACE = "; "
 PUNCTUATION_TYPES = (CHAR_PAREN_OPEN, CHAR_PAREN_CLOSE, CHAR_COMMA)
 
-REGEX_METHOD_CHAIN_SUFFIX = r"\)\.[^)]*$"
 # Receiver chains longer than this many hops stay unresolved. Every call in a
 # chain re-reads its whole receiver, so resolving an n-hop chain cost O(n^2):
 # a 20 KB file of `.m()` hops took minutes and gigabytes (#2262). Hand-written
 # fluent chains are far shorter.
 MAX_RECEIVER_CHAIN_HOPS = 64
-REGEX_FINAL_METHOD_CAPTURE = r"\.([^.()]+)$"
 
 DEFAULT_NAME = "Unknown"
 TEXT_UNKNOWN = "unknown"
@@ -260,9 +235,6 @@ HASH_CACHE_FILENAME = ".cgr-hash-cache.json"
 # re-parses it with the delete-before-reparse a KNOWN file gets (issue #1983).
 HASH_CACHE_UNREADABLE = "unreadable"
 DIR_MTIMES_FILENAME = ".cgr-dir-mtimes.json"
-# `cgr index` keeps a run's sync state in a throwaway directory with this
-# prefix instead of the repository (issue #2401).
-INDEX_STATE_DIR_PREFIX = "cgr-index-state-"
 # Present while an EXPOSES cleanup the last run skipped (its project registry
 # was unreadable) is still owed; the in-sync fast path refuses until a batch
 # run has done it (issue #2193).
@@ -358,17 +330,20 @@ EDIT_HISTORY_LEDGER_FILENAME = ".cgr-edit-history-ledger.json"
 PLATFORM_WINDOWS = "win32"
 # Permission bits copied onto a replacement file (rwx for u/g/o, setuid etc.).
 EDIT_MODE_MASK = 0o7777
+# Safe permission bits replayed on edit/undo: strips setuid, setgid, and sticky.
+EDIT_SAFE_MODE_MASK = 0o777
+EDIT_INVALID_MODE = "Invalid file mode {mode!r} in edit history."
 # Mode of the exclusively created temp sibling before the target's mode is
 # copied onto it: owner-only, so nothing reads staged bytes mid-write.
 EDIT_TEMP_FILE_MODE = 0o600
 # Approvals of repositories' .cgr.md files, under CGR_HOME (issue #3456).
 TRUSTED_INSTRUCTIONS_FILENAME = "trusted_instructions.json"
 ENV_CGR_HOME = "CGR_HOME"
-CGR_HOME_DIRNAME = ".cgr"
 TRUST_STORE_FILE_MODE = 0o600
 TRUST_STORE_DIR_MODE = 0o700
-# Between ~/.cgr.md and the repository's .cgr.md in the system prompt.
-CGR_INSTRUCTIONS_SEPARATOR = "\n\n---\n\n"
+# Size caps for repository-supplied instruction and ignore files.
+CGR_INSTRUCTIONS_MAX_BYTES = 64 * 1024
+CGR_IGNORE_FILE_MAX_BYTES = 1024 * 1024
 # Read only from the environment cgr starts with, never from `.env` in the
 # working directory, which usually belongs to the repository being analysed.
 ENVIRONMENT_ONLY_SETTINGS = frozenset(
@@ -401,6 +376,9 @@ CGR_STATE_FILENAMES: frozenset[str] = frozenset(
         SYNC_LOCK_FILENAME,
     }
 )
+CGR_STATE_FILENAMES_FOLDED: frozenset[str] = frozenset(
+    name.casefold() for name in CGR_STATE_FILENAMES
+)
 # The state files that are locks. One an older cgr left in the tree is never
 # moved, copied or removed: another process may hold it, or be about to open
 # it by that path, so replacing it would let two holders run at once.
@@ -420,10 +398,7 @@ EDIT_HISTORY_LIMIT = 50
 # retention limit; at the limit an entry can have been EVICTED with its
 # rename still on disk.
 RENAME_UNDO_STACKED = "stacked"
-RENAME_UNDO_UNDONE = "undone"
-RENAME_UNDO_UNKNOWN = "unknown"
 EDIT_TRANSACTION_ID_LENGTH = 12
-EDIT_STAGING_PREFIX = "cgr-edit-"
 DIFF_DEV_NULL = "/dev/null"
 EDIT_KEY_ID = "id"
 EDIT_KEY_AT = "at"
@@ -458,12 +433,10 @@ PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     # in a declared-encoding file depends on it (issue #2445).
     "utils/source_encoding.py",
 )
-PY_SOURCE_GLOB = "*.py"
 # The bundled Roslyn C# frontend tool is parser code too, though .cs/.csproj
 # rather than Python: an edit changes the semantic edges it produces, so its
 # sources are folded into the parser fingerprint.
 PARSER_FINGERPRINT_TOOL_DIR = "parsers/csharp_frontend/roslyn"
-PARSER_FINGERPRINT_TOOL_GLOBS: tuple[str, ...] = ("*.cs", "*.csproj")
 # Bundled semantic-frontend tool sources (per (dir, globs)): parser code that
 # is not Python, so an edit must still trip the staleness fingerprint.
 PARSER_FINGERPRINT_TOOL_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -486,31 +459,25 @@ GRAMMAR_VERSION_FMT = "{name}=={version}"
 # changes what unchanged sources produce as a grammar release does (#3725).
 RUST_EXTENSION_DIST = "cgr-graph-rs"
 GIT_DIR_NAME = ".git"
+VCS_METADATA_DIR_NAMES: frozenset[str] = frozenset(
+    {GIT_DIR_NAME, ".hg", ".svn", ".bzr"}
+)
 ROOT_DIR_KEY = "."
 # What `os.readlink` puts before a Windows junction's target, and its form
 # for a share: the drive or share path after it names the same folder.
 WINDOWS_VERBATIM_PREFIX = "\\\\?\\"
 WINDOWS_VERBATIM_UNC_PREFIX = "\\\\?\\UNC\\"
-WINDOWS_UNC_PREFIX = "\\\\"
-WINDOWS_DRIVE_SEPARATOR = ":"
 JSON_EMPTY_OBJECT = "{}"
 
-STR_NONE = "None"
 
-ENTITY_CLASS = "Class"
 ENTITY_FUNCTION = "Function"
 ENTITY_METHOD = "Method"
 
-PREFIX_LAMBDA = "lambda_"
 PREFIX_ANONYMOUS = "anonymous_"
 PREFIX_IIFE = "iife_"
 PREFIX_IIFE_DIRECT = "iife_direct_"
-PREFIX_ARROW = "arrow"
 PREFIX_FUNC = "func"
 
-# JSON keys for stdlib introspection subprocess responses
-JSON_KEY_HAS_ENTITY = "hasEntity"
-JSON_KEY_ENTITY_TYPE = "entityType"
 
 IMPORT_DEFAULT_SUFFIX = ".default"
 # The simple name of a JS/TS module's default export: an unnamed
@@ -518,10 +485,6 @@ IMPORT_DEFAULT_SUFFIX = ".default"
 # target a default import is mapped to (IMPORT_DEFAULT_SUFFIX) is a real node.
 JS_DEFAULT_EXPORT_NAME = "default"
 IMPORT_STD_PREFIX = "std."
-CPP_STD_PREFIX = "std"
-IMPORT_MODULE_LABEL = "Module"
-IMPORT_QUALIFIED_NAME = "qualified_name"
-IMPORT_RELATIONSHIP = "IMPORTS"
 
 # Delimiter tokens for argument parsing
 DELIMITER_TOKENS = frozenset({"(", ")", ","})
