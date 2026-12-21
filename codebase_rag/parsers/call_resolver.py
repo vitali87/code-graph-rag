@@ -5406,7 +5406,14 @@ class CallResolver:
         if (
             language == cs.SupportedLanguage.RUST
             and cs.SEPARATOR_DOT in imported_qn
-            and (published := self._follow_rust_scope_target(imported_qn))
+            and (
+                published := self._follow_rust_scope_item(
+                    imported_qn,
+                    {imported_qn},
+                    via_glob_from=module_qn,
+                    glob_viewers=(module_qn,) if module_qn is not None else (),
+                )[0]
+            )
             and published[0] == cs.NodeLabel.FUNCTION
         ):
             return published
@@ -7892,11 +7899,25 @@ class CallResolver:
             return self.import_processor._rust_resolve_relative(owner, segments, owner)
         return None
 
+    def _rust_fn_visible_to(self, target_type: str, qn: str, viewer: str) -> bool:
+        if target_type != NodeType.FUNCTION:
+            return True
+        if (path := self.function_registry.rust_visibility(qn)) is None:
+            return True
+        root = self.import_processor.rust_visibility_root(
+            path, qn.rpartition(cs.SEPARATOR_DOT)[0]
+        )
+        return root is None or self._rust_module_sees(viewer, root)
+
     def _follow_rust_scope_target(self, target: str) -> tuple[str, str] | None:
         return self._follow_rust_scope_item(target, {target})[0]
 
     def _follow_rust_scope_item(
-        self, target: str, seen: set[str], via_glob_from: str | None = None
+        self,
+        target: str,
+        seen: set[str],
+        via_glob_from: str | None = None,
+        glob_viewers: tuple[str, ...] = (),
     ) -> tuple[tuple[str, str] | None, bool]:
         """Chase a candidate qn through re-export hops to a registered fn.
 
@@ -7916,6 +7937,11 @@ class CallResolver:
         """
         while True:
             if (target_type := self.function_registry.get(target)) is not None:
+                if any(
+                    not self._rust_fn_visible_to(target_type, target, viewer)
+                    for viewer in glob_viewers
+                ):
+                    return None, False
                 return (target_type, target), False
             owner, _, item = target.rpartition(cs.SEPARATOR_DOT)
             owner_map = self.import_processor.import_mapping.get(owner)
@@ -7934,7 +7960,9 @@ class CallResolver:
                 # already checked is visible where it is written.
                 via_glob_from = None
                 continue
-            return self._expand_rust_glob_hops(owner_map, owner, item, seen, hidden)
+            return self._expand_rust_glob_hops(
+                owner_map, owner, item, seen, hidden, glob_viewers
+            )
 
     def _rust_names_hidden_from_glob(
         self, owner: str, via_glob_from: str | None
@@ -7976,8 +8004,10 @@ class CallResolver:
         item: str,
         seen: set[str],
         hidden: Collection[str] = frozenset(),
+        glob_viewers: tuple[str, ...] = (),
     ) -> tuple[tuple[str, str] | None, bool]:
         unknown = False
+        next_viewers = (*glob_viewers, owner)
         for key, value in owner_map.items():
             if not key.startswith(cs.RS_WILDCARD_PREFIX) or key in hidden:
                 continue
@@ -7990,7 +8020,7 @@ class CallResolver:
                 continue
             seen.add(candidate)
             result, sub_unknown = self._follow_rust_scope_item(
-                candidate, seen, via_glob_from=owner
+                candidate, seen, via_glob_from=owner, glob_viewers=next_viewers
             )
             if result is not None:
                 return result, False

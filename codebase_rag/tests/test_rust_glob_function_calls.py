@@ -309,3 +309,21 @@ def test_named_import_follows_the_published_function(
     assert _callees(calls, f"src.user.{caller}") == {
         f"src.text.{name}": cs.EdgeResolution.EXACT for name in names
     }
+
+
+def test_named_import_through_globs_skips_private_functions(tmp_path: Path) -> None:
+    # Greptile P1, PR #4095: `pub use crate::hidden::*; pub use crate::visible::*;`
+    # cannot re-export a private `hidden::helper`, so `use crate::facade::helper`
+    # must resolve to `visible::helper` rather than `hidden::helper`.
+    files = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/lib.rs": "pub mod hidden;\npub mod visible;\npub mod facade;\npub mod user;\n",
+        "src/hidden.rs": "fn helper() {}\n",
+        "src/visible.rs": "pub fn helper() {}\n",
+        "src/facade.rs": "pub use crate::hidden::*;\npub use crate::visible::*;\n",
+        "src/user.rs": "use crate::facade::helper;\npub fn run() { helper(); }\n",
+    }
+    calls = _calls(tmp_path / "rsnamedvis", files, "rust")
+    assert _callees(calls, "src.user.run") == {
+        "src.visible.helper": cs.EdgeResolution.EXACT
+    }
