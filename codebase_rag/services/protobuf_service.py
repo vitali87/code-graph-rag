@@ -183,6 +183,10 @@ class ProtobufFileIngestor:
         self, payload_message: Message, properties: PropertyDict
     ) -> None:
         for key, value in properties.items():
+            # Enforce checkout independence even if a future payload declares
+            # one of the graph's machine-local properties (#2671).
+            if key in (cs.KEY_ABSOLUTE_PATH, cs.KEY_ROOT_PATH):
+                continue
             if value is not None and hasattr(payload_message, key):
                 self._assign_payload_field(payload_message, key, value)
 
