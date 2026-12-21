@@ -57,6 +57,7 @@ from .php.utils import (
     type_declaration_qn,
 )
 from .py import (
+    class_object_target,
     external_class_members,
     module_binds_name,
     python_literal_text_type,
@@ -730,9 +731,28 @@ class CallResolver:
         return set(), False
 
     def _resolve_class_qn_from_type(
-        self, var_type: str, import_map: dict[str, str], module_qn: str
+        self,
+        var_type: str,
+        import_map: dict[str, str],
+        module_qn: str,
+        *,
+        allow_class_object: bool = True,
     ) -> str:
         var_type = self._strip_optional(var_type)
+        if (
+            allow_class_object
+            and "[" in var_type
+            and (
+                target := class_object_target(
+                    var_type,
+                    import_map,
+                    is_defined=lambda name: (
+                        f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry
+                    ),
+                )
+            )
+        ):
+            var_type = target
         if cs.SEPARATOR_DOUBLE_COLON in var_type:
             return self._resolve_rust_class_qn(var_type, module_qn)
         if cs.SEPARATOR_DOT in var_type:
@@ -9356,7 +9376,9 @@ class CallResolver:
         if not local_var_types or not (var_type := local_var_types.get(operand_text)):
             return set()
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        class_qn = self._resolve_class_qn_from_type(var_type, import_map, module_qn)
+        class_qn = self._resolve_class_qn_from_type(
+            var_type, import_map, module_qn, allow_class_object=False
+        )
         if not class_qn:
             return set()
         if class_qn in self._protocol_classes():
@@ -11006,7 +11028,9 @@ class CallResolver:
         if not returned:
             return set()
         import_map = self.import_processor.import_mapping.get(module_qn, {})
-        class_qn = self._resolve_class_qn_from_type(returned, import_map, module_qn)
+        class_qn = self._resolve_class_qn_from_type(
+            returned, import_map, module_qn, allow_class_object=False
+        )
         if not class_qn or self.function_registry.get(class_qn) != NodeType.CLASS:
             return set()
         hit = self._try_resolve_method(class_qn, cs.PY_DUNDER_CALL)

@@ -12,7 +12,7 @@ from ...types_defs import FunctionRegistryTrieProtocol, NodeType, SimpleNameLook
 from ...utils import qn_markers
 from ..import_processor import ImportProcessor
 from ..utils import follow_reexports, safe_decode_text
-from .utils import resolve_class_name, resolve_dotted_class
+from .utils import class_object_target, resolve_class_name, resolve_dotted_class
 
 # An inline receiver is handed to the expression rules only when its text can
 # be one: an operator, `or`/`and`, or a conditional. Everything else keeps the
@@ -653,6 +653,16 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     def _resolve_class_method(
         self, class_name: str, method_name: str, module_qn: str
     ) -> str | None:
+        if "[" in class_name:
+            imports = self.import_processor.import_mapping.get(module_qn, {})
+            if target := class_object_target(
+                class_name,
+                imports,
+                is_defined=lambda name: (
+                    f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry
+                ),
+            ):
+                class_name = target
         # A receiver typed with a full class qn (`self`, seeded from the
         # enclosing class, issue #1901) is looked up as it is; a bare name
         # goes through the module, the imports and the simple-name index.

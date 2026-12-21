@@ -2,6 +2,7 @@ from .ast_analyzer import PythonAstAnalyzerMixin, under_type_checking
 from .expression_analyzer import PythonExpressionAnalyzerMixin
 from .type_inference import PythonTypeInferenceEngine
 from .utils import (
+    class_object_target,
     external_class_members,
     external_stdlib_base_method_names,
     module_binds_name,
@@ -15,6 +16,7 @@ __all__ = [
     "PythonExpressionAnalyzerMixin",
     "PythonTypeInferenceEngine",
     "PythonVariableAnalyzerMixin",
+    "class_object_target",
     "external_class_members",
     "external_stdlib_base_method_names",
     "module_binds_name",

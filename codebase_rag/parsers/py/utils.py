@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache, lru_cache
 from typing import TYPE_CHECKING
 
@@ -400,13 +400,27 @@ def _stdlib_class(qualified_name: str) -> type | None:
     return base if isinstance(base, type) else None
 
 
-def class_object_target(annotation: str, imports: Mapping[str, str]) -> str | None:
+def class_object_target(
+    annotation: str,
+    imports: Mapping[str, str],
+    *,
+    is_defined: Callable[[str], bool] | None = None,
+) -> str | None:
     """The class held by a `type[T]` parameter, resolving typing aliases."""
     wrapper, _, args = annotation.partition("[")
     if not args.endswith("]"):
         return None
     head, dot, tail = wrapper.strip().partition(SEPARATOR_DOT)
-    if imports.get(head, head) + dot + tail not in cs.PY_CLASS_OBJECT_QNS:
+    if is_defined is not None and is_defined(head):
+        return None
+    resolved = imports.get(head, head) + dot + tail
+    if resolved == "Type" and not any(
+        target in cs.PY_OVERLOAD_MODULES
+        for key, target in imports.items()
+        if key.startswith("*")
+    ):
+        return None
+    if resolved not in cs.PY_CLASS_OBJECT_QNS:
         return None
     target = args[:-1].strip().strip(cs.PY_ANNOTATION_QUOTES)
     return (

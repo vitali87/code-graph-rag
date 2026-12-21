@@ -374,5 +374,56 @@ def test_class_object_targets_respect_imports_and_reject_other_wrappers() -> Non
     assert class_object_target("t.Type[pkg.A]", {"t": "typing"}) == "pkg.A"
     assert class_object_target("ClassOf[A]", {"ClassOf": "typing.Type"}) == "A"
     assert class_object_target("Type[A]", {"Type": "custom.Type"}) is None
+    assert class_object_target("Type[A]", {}) is None
+    assert class_object_target("Type[A]", {"*typing": "typing"}) == "A"
+    assert (
+        class_object_target(
+            "Type[A]", {"*typing": "typing"}, is_defined=lambda name: name == "Type"
+        )
+        is None
+    )
+    assert (
+        class_object_target("type[A]", {}, is_defined=lambda name: name == "type")
+        is None
+    )
     assert class_object_target("type[A, B]", {}) is None
     assert class_object_target("list[A]", {}) is None
+
+
+def test_class_object_call_does_not_hit_instance_dunder_call(tmp_path: Path) -> None:
+    # Greptile P1, PR #4033: calling `factory()` on `factory: type[A]` constructs
+    # `A`, not `A.__call__`; an instance parameter still calls `A.__call__`.
+    root = tmp_path / "factory_call"
+    _write(
+        root,
+        "mod.py",
+        "class A:\n"
+        "    def __call__(self): return 1\n"
+        "def build(factory: type[A]):\n"
+        "    return factory()\n"
+        "def invoke(inst: A):\n"
+        "    return inst()\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.__call__" not in _calls(recorded, "mod.build")
+    assert _calls(recorded, "mod.invoke").get("mod.A.__call__") == "exact"
+
+
+def test_shadowed_type_wrapper_does_not_target_inner_class(tmp_path: Path) -> None:
+    # Greptile P1, PR #4033: a module-defined `class Type(Generic[T])` must not
+    # be unwrapped to its type argument `A` when resolving `x.send()`.
+    root = tmp_path / "custom_wrapper"
+    _write(
+        root,
+        "mod.py",
+        "from typing import Generic, TypeVar\n"
+        "T = TypeVar('T')\n"
+        "class Type(Generic[T]):\n"
+        "    def send(self): return 1\n"
+        "class A:\n"
+        "    def send(self): return 2\n"
+        "def run(x: Type[A]):\n"
+        "    return x.send()\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.send" not in _calls(recorded, "mod.run")
