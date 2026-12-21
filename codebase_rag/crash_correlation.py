@@ -489,8 +489,9 @@ def _parse_section(lines: list[_TracebackLine], level: int) -> ParsedTraceback:
         ):
             continue
         earlier = _parse_single_section(lines[start:index], level)
+        omitted += earlier.omitted_causes
         if earlier.exception_type or earlier.frames or earlier.members:
-            causes.append(earlier._replace(relation=relation))
+            causes.append(earlier._replace(relation=relation, omitted_causes=0))
         else:
             omitted += 1
         start = index + 1

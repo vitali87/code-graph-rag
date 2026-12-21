@@ -152,3 +152,29 @@ def test_missing_section_breaks_an_explicit_chain(temp_repo: Path) -> None:
     assert report.omitted_causes == 1
     assert _short(report.failing) == "start"
     assert _short(report.causes[0].failing) == "read_path"
+
+
+def test_earlier_section_omissions_propagate_to_chain_report(temp_repo: Path) -> None:
+    # Codex P2, PR #4086: two traceback blocks whose separator was truncated
+    # away before a surviving explicit-cause link must surface omitted_causes
+    # on the top-level report and keep the anchor on the final exception.
+    source = _run(temp_repo, "app.py", _APP)
+    prefixed = (
+        "Traceback (most recent call last):\n"
+        '  File "lost.py", line 1, in lost\n'
+        "ValueError: lost\n\n" + source
+    )
+    project, store = _graph(temp_repo)
+    explained = explain_traceback(
+        MagicMock(side_effect=_fetch_all(store)), project, temp_repo, prefixed
+    )
+    assert explained.omitted_causes == 1
+    assert explained.causes[0].omitted_causes == 0
+    assert explained.note is not None
+    assert "skipped 1" in explained.note
+    ranked = rank_root_causes(
+        MagicMock(side_effect=_fetch_all(store)), project, temp_repo, prefixed
+    )
+    assert ranked.omitted_causes == 1
+    assert _short(ranked.failing) == "start"
+    assert _short(ranked.causes[0].failing) == "read_path"
