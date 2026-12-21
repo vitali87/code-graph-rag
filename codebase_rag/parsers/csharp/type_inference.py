@@ -1815,35 +1815,42 @@ class CSharpTypeInferenceEngine:
             element = self._element_text(written)
             if not element:
                 return None
-            annotated = annotate_type_ref(element)
-            if self._names_own_parameter(annotated, owner):
-                core = split_type_ref(annotated)[0].removesuffix(cs.CHAR_QUESTION_MARK)
-                return (
-                    element
-                    if owner in self._partial_roots(class_qn)
-                    and core in _type_parameter_bounds_at(loop)
-                    else None
-                )
-            return self._qualify_field_element(element, owner)
+            bounds = (
+                _type_parameter_bounds_at(loop)
+                if owner in self._partial_roots(class_qn)
+                else {}
+            )
+            return self._qualify_field_element(element, owner, bounds)
         # A local function may have no registered containing class.
         declared = self._field_type_text(loop, name)
         return self._element_text(declared) if declared else None
 
-    def _qualify_field_element(self, element: str, owner: str) -> str | None:
+    def _qualify_field_element(
+        self, element: str, owner: str, bounds: Mapping[str, tuple[str, ...]]
+    ) -> str | None:
         # Resolve inherited/partial field element types in the declaring
-        # owner's file so a namesake type in the caller's file cannot hijack
-        # the loop variable (Greptile P1, #4062).
-        owner_module = self.csharp_class_owner_module.get(owner)
-        if owner_module is None:
-            return element
+        # owner's file while checking type parameters at every nesting level
+        # before resolving project types (Greptile P1, #4062).
         if (inner := array_element_text(element)) is not None:
-            qualified = self._qualify_field_element(inner, owner)
-            return f"{qualified}[]" if qualified is not None else None
+            qualified = self._qualify_field_element(inner, owner, bounds)
+            return None if qualified is None else f"{qualified}[]"
         if (inner := collection_element_text(element)) is not None:
             head = element.partition(cs.CHAR_ANGLE_OPEN)[0].strip()
             if not self._may_name_project_type(head):
-                qualified = self._qualify_field_element(inner, owner)
-                return f"{head}<{qualified}>" if qualified is not None else None
+                qualified = self._qualify_field_element(inner, owner, bounds)
+                return None if qualified is None else f"{head}<{qualified}>"
+        return self._qualify_leaf_field_element(element, owner, bounds)
+
+    def _qualify_leaf_field_element(
+        self, element: str, owner: str, bounds: Mapping[str, tuple[str, ...]]
+    ) -> str | None:
+        annotated = annotate_type_ref(element)
+        if self._names_own_parameter(annotated, owner):
+            core = split_type_ref(annotated)[0].removesuffix(cs.CHAR_QUESTION_MARK)
+            return element if bounds.get(core) else None
+        owner_module = self.csharp_class_owner_module.get(owner)
+        if owner_module is None:
+            return element
         stripped = strip_generic_arguments(element.removesuffix(cs.CHAR_QUESTION_MARK))
         arity = generic_arity_of_type_text(element)
         if resolved := self._resolve_in(owner_module, stripped, arity):

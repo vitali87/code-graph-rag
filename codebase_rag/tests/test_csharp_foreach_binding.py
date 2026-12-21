@@ -655,3 +655,64 @@ def test_constrained_type_parameter_field_resolves_while_unconstrained_does_not(
         and props["resolution"] == "exact"
     }
     assert exact == {("Constrained", "ISink")}
+
+
+def test_nested_foreach_over_type_parameter_containers_respects_bounds(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4062: nested `T[][]` and `List<T[]>` fields must check
+    # declaring type parameters at every recursive level so `T` resolves through
+    # `where T : ISink` rather than binding to an unrelated project `class T`.
+    _write(
+        tmp_path,
+        "NestedGeneric.cs",
+        """using System.Collections.Generic;
+namespace Acme {
+    public interface ISink { void Emit(string m); }
+    public class T { public void Emit(string m) {} }
+    public class ConstrainedJagged<T> where T : ISink {
+        readonly T[][] items;
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+    public class ConstrainedList<T> where T : ISink {
+        readonly List<T[]> items;
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+    public class UnconstrainedJagged<T> {
+        readonly T[][] items;
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+    public class BaseGenericJagged<T> where T : ISink { protected T[][] items; }
+    public class DerivedJagged : BaseGenericJagged<ISink> {
+        public void Run(string m) {
+            foreach (var row in items)
+                foreach (var x in row)
+                    x.Emit(m);
+        }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    exact = {
+        (src.split(".")[-2].split("@")[0], dst.split(".")[-2])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS"
+        and dst.endswith(".Emit(string)")
+        and props["resolution"] == "exact"
+    }
+    assert exact == {
+        ("ConstrainedJagged", "ISink"),
+        ("ConstrainedList", "ISink"),
+    }
