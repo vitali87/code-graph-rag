@@ -1587,3 +1587,51 @@ export function run(flag: boolean) {
 """
     edges = _index(temp_repo, {"uncertain_loop.ts": source}, mock_ingestor)
     assert not any(r == cs.EdgeResolution.EXACT.value for _, r in edges.get(8, ()))
+
+
+def test_short_circuit_and_loop_writes_are_uncertain_after_skipped_paths(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4057: writes inside short-circuit RHS or 0+ loops may be
+    # skipped, so calls after them must not bind exact to the overwritten type.
+    source = """class A { m() {} }
+class B { m() {} }
+function makeB() { return new B(); }
+export function shortCircuit(flag: boolean) {
+  let x = new A();
+  flag && (x = makeB());
+  x.m();
+  let y = new A();
+  flag || (y = makeB());
+  y.m();
+}
+export function loops(flag: boolean, items: number[]) {
+  let w = new A();
+  while (flag) {
+    w = makeB();
+    w.m();
+  }
+  w.m();
+  let f = new A();
+  for (let i = 0; i < items.length; i++) {
+    f = makeB();
+    f.m();
+  }
+  f.m();
+  let o = new A();
+  for (const _item of items) {
+    o = makeB();
+    o.m();
+  }
+  o.m();
+}
+"""
+    edges = _index(temp_repo, {"skipped.ts": source}, mock_ingestor)
+    # Calls inside loop bodies after the write still resolve exact to B.m.
+    for line in (16, 22, 28):
+        assert edges[line] == _exact("B.m")
+    # Calls after short-circuit expressions or loops must not bind exact.
+    for line in (7, 10, 18, 24, 30):
+        assert not any(
+            r == cs.EdgeResolution.EXACT.value for _, r in edges.get(line, ())
+        ), (line, edges.get(line))

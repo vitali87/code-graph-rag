@@ -537,19 +537,65 @@ def local_write_spans(
         yield start, stop, typed if certain else cs.UNTYPED_SPAN_BINDING
 
 
+_SHORT_CIRCUIT_OPERATORS = frozenset({"&&", "||", "??", "&&=", "||=", "??="})
+_ZERO_OR_MORE_LOOP_TYPES = frozenset(
+    {
+        cs.TS_JS_WHILE_STATEMENT,
+        cs.TS_JS_FOR_IN_STATEMENT,
+        cs.TS_ENHANCED_FOR_STATEMENT,
+    }
+)
+_SWITCH_BODY_TYPES = frozenset({cs.TS_JS_SWITCH_BODY, cs.TS_JAVA_SWITCH_BLOCK})
+
+
+def _is_short_circuit_right(current: ASTNode, parent: ASTNode) -> bool:
+    if parent.type not in (
+        cs.TS_BINARY_EXPRESSION,
+        cs.TS_JS_AUGMENTED_ASSIGNMENT_EXPRESSION,
+    ):
+        return False
+    operator = safe_decode_text(parent.child_by_field_name(cs.FIELD_OPERATOR))
+    return (
+        operator in _SHORT_CIRCUIT_OPERATORS
+        and current == parent.child_by_field_name(cs.FIELD_RIGHT)
+    )
+
+
+def _skipped_write_join(current: ASTNode, parent: ASTNode) -> int | None:
+    """Byte offset where a potentially skipped write becomes uncertain, or None."""
+    ptype = parent.type
+    if ptype in (
+        cs.TS_JS_IF_STATEMENT,
+        cs.TS_JS_TERNARY_EXPRESSION,
+    ) and current != parent.child_by_field_name(cs.TS_FIELD_CONDITION):
+        return parent.end_byte
+    if ptype in _SWITCH_BODY_TYPES or _is_short_circuit_right(current, parent):
+        return parent.end_byte
+    if ptype in _ZERO_OR_MORE_LOOP_TYPES and current == parent.child_by_field_name(
+        cs.FIELD_BODY
+    ):
+        return parent.end_byte
+    if ptype == cs.TS_JS_FOR_STATEMENT and current in (
+        parent.child_by_field_name(cs.FIELD_BODY),
+        parent.child_by_field_name("increment"),
+        parent.child_by_field_name("update"),
+    ):
+        return current.end_byte
+    if ptype == cs.TS_JS_TRY_STATEMENT and current.type == cs.TS_JS_CATCH_CLAUSE:
+        return current.end_byte
+    return None
+
+
 def write_reach(write: ASTNode, end: int) -> Iterator[tuple[int, int, bool]]:
     """Yield intervals after a write and whether reaching them implies the write ran."""
     start = write.end_byte
     certain = True
     current = write
     while (parent := current.parent) is not None and parent.end_byte <= end:
-        if parent.type in (
-            cs.TS_JS_IF_STATEMENT,
-            cs.TS_JS_TERNARY_EXPRESSION,
-        ) and current != parent.child_by_field_name(cs.TS_FIELD_CONDITION):
+        if (join := _skipped_write_join(current, parent)) is not None:
             if start < current.end_byte:
                 yield start, current.end_byte, certain
-            start = parent.end_byte
+            start = join
             certain = False
         current = parent
     if start < end:
