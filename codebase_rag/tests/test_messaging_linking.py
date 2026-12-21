@@ -1,9 +1,12 @@
 """Linking after incremental updates and across independent checkouts."""
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
+from codebase_rag import constants as cs
+from codebase_rag import cypher_queries as cq
 from codebase_rag.messaging.linking import matches
 from codebase_rag.tests.test_database_schema import _build, _db
 
@@ -159,3 +162,22 @@ def test_single_file_replaces_only_its_own_routes(tmp_path: Path) -> None:
             capture=resolve_capture(["+io"]),
         ).run()
         assert [s["receiver"] for s in db.fetch_all(_LINKS)] == ["rabbitmq::save"] * 3
+
+
+def test_forced_rebuild_defers_topic_cleanup_when_the_graph_is_unreadable(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    def unavailable(query: str, params: dict | None = None) -> list:
+        if query in (cs.CYPHER_PROJECT_MODULE_PATHS, cq.CYPHER_TOPIC_BINDINGS):
+            raise RuntimeError("graph down")
+        return []
+
+    mock_ingestor.fetch_all.side_effect = unavailable
+    updater = _build(
+        tmp_path / "app", mock_ingestor, capture="", files=_PUBLISH, force=True
+    )
+    assert updater.committed
+    assert all(
+        call.args[0] != cq.CYPHER_TOPIC_BINDINGS
+        for call in mock_ingestor.fetch_all.call_args_list
+    )

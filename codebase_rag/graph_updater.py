@@ -5702,7 +5702,14 @@ class GraphUpdater:
             from .database_schema.graph import clear_schema
 
             clear_schema(self.ingestor, self.project_name)
-        if not self.capture.topics_enabled and (self._parser_changed or force):
+        # Topic cleanup reads the other projects' routing rules before it
+        # deletes anything. Leave them intact if a full rebuild has already
+        # found the graph unreadable.
+        if (
+            not self.capture.topics_enabled
+            and (self._parser_changed or force)
+            and not (self._is_full_build and self._graph_state_unknown)
+        ):
             from .messaging.graph import clear_topics
 
             clear_topics(self.ingestor, self.project_name)
