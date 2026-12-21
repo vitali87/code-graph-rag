@@ -230,6 +230,9 @@ SELF_RECEIVER_KEYWORDS = frozenset({"self", "cls", "this"})
 
 # Incremental update hash cache
 HASH_CACHE_FILENAME = ".cgr-hash-cache.json"
+# Like the per-project markers, this cache has only lived under CGR_HOME.
+# No checkout file of that name belongs to cgr or needs migrating.
+C_POINTER_FILES_FILENAME = "pointer-files.json"
 # The cache entry of a file the run could not read: never a real digest, so
 # the next run hashes the file whatever its mtime and, finding no match,
 # re-parses it with the delete-before-reparse a KNOWN file gets (issue #1983).

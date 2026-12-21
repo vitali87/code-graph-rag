@@ -22,7 +22,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -8226,6 +8226,51 @@ class GraphUpdater:
             )
         )
 
+    def _pointer_partners(self, eligible: Collection[str]) -> set[str]:
+        # A function pointer store and its dispatcher need not import
+        # one another. Keep their paths, never parsed nodes or targets.
+        # Missing or corrupt hints cost a fresh C-family pass.
+        try:
+            keys = loads_json(
+                (self.state_dir / cs.C_POINTER_FILES_FILENAME).read_text(
+                    encoding=cs.ENCODING_UTF8
+                )
+            )
+            if isinstance(keys, dict) and all(
+                isinstance(v, str) for v in keys.values()
+            ):
+                return {
+                    k
+                    for k in keys
+                    if k in eligible and k.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+                }
+        except (ValueError, OSError):
+            pass
+        return {
+            key for key in eligible if key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+        }
+
+    def _save_pointer_partners(self) -> None:
+        scanned, participants = self.factory.call_processor.pointer_modules()
+        if not scanned or self._single_file is not None:
+            return
+        paths = self.factory.definition_processor.module_qn_to_file_path
+        keys = {
+            cached_relative_path(path, self.repo_path).as_posix(): module
+            for module, path in paths.items()
+            if path.is_relative_to(self.repo_path)
+            and path.name.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS)
+        }
+        selected = {key for key, module in keys.items() if module in participants}
+        if not self._is_full_build:
+            selected.update(
+                key for key in self._pointer_partners(keys) if keys[key] not in scanned
+            )
+        cache = self.state_dir / cs.C_POINTER_FILES_FILENAME
+        if not _publish_hash_cache(cache, {k: keys[k] for k in sorted(selected)}, None):
+            with suppress(OSError):
+                cache.unlink(missing_ok=True)
+
     def _name_partner_keys(
         self,
         partners: NamePartners,
@@ -8247,6 +8292,9 @@ class GraphUpdater:
         changed = {key: (path, data) for path, key, _new, data in entries}
         reparsed = set(partners.touched)
         sources: set[str] = set(partners.touched)
+        if any(key.endswith(cs.C_EXTENSIONS + cs.CPP_EXTENSIONS) for key in sources):
+            sources.update(self._pointer_partners(eligible_by_key))
+            reparsed.update(sources)
         while sources:
             joined = partners.partners(sources, reparsed)
             reparsed |= joined
@@ -12474,6 +12522,7 @@ class GraphUpdater:
         self.factory.call_processor.finalize_callable_param_flow()
         self.factory.call_processor.finalize_flow()
         self.factory.call_processor.finalize_dispatch()
+        self._save_pointer_partners()
 
     # --- Scoped re-ingest (issue #1524) --------------------------------------
 
