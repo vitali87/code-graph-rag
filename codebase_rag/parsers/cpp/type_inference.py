@@ -47,7 +47,7 @@ def _pointer_declaration(statement: Node) -> tuple[int, str] | None:
     # call, optionally on the left of an assignment. Require a built-in
     # type so a real `factory(*f)()` does not declare a local.
     call = next((c for c in statement.named_children if not c.is_extra), None)
-    if call is not None and call.type == cs.TS_CPP_ASSIGNMENT_EXPRESSION:
+    if call is not None and call.type == cs.TS_ASSIGNMENT_EXPRESSION:
         call = call.child_by_field_name(cs.FIELD_LEFT)
     if call is None or call.type != cs.TS_CPP_CALL_EXPRESSION:
         return None
@@ -65,10 +65,7 @@ def _pointer_declaration(statement: Node) -> tuple[int, str] | None:
     args = [c for c in arguments.named_children if not c.is_extra]
     if len(args) != 1 or args[0].type != cs.TS_CPP_POINTER_EXPRESSION:
         return None
-    if (
-        safe_decode_text(args[0].child_by_field_name(cs.FIELD_OPERATOR))
-        != cs.CPP_DEREFERENCE
-    ):
+    if safe_decode_text(args[0].child_by_field_name(cs.FIELD_OPERATOR)) != "*":
         return None
     ident = args[0].child_by_field_name(cs.CPP_FIELD_ARGUMENT)
     if (
@@ -428,23 +425,25 @@ class CppTypeInferenceEngine:
                 if pointer := _pointer_declaration(declaration):
                     yield pointer[0], block_end, pointer[1], False
                 continue
-            if declaration.type not in _QUALIFIABLE_DECLARATION_TYPES:
+            if declaration.type in _QUALIFIABLE_DECLARATION_TYPES:
+                yield from self._declaration_names(declaration, block_end)
+
+    def _declaration_names(
+        self, declaration: Node, block_end: int
+    ) -> Iterator[tuple[int, int, str, bool]]:
+        type_node = declaration.child_by_field_name(cs.FIELD_TYPE)
+        qualified = type_node is not None and local_types.is_qualified_type(type_node)
+        for declarator in declaration.children_by_field_name(cs.FIELD_DECLARATOR):
+            if (name := self._declarator_name(declarator)) is None:
                 continue
-            type_node = declaration.child_by_field_name(cs.FIELD_TYPE)
-            qualified = type_node is not None and local_types.is_qualified_type(
-                type_node
+            # A name is visible in its initializer and those of
+            # later declarators in the same statement (#3684).
+            bound = (
+                declarator.child_by_field_name(cs.FIELD_DECLARATOR) or declarator
+                if declarator.type == cs.CppNodeType.INIT_DECLARATOR
+                else declarator
             )
-            for declarator in declaration.children_by_field_name(cs.FIELD_DECLARATOR):
-                if (name := self._declarator_name(declarator)) is not None:
-                    # A name is visible in its initializer and those of
-                    # later declarators in the same statement (#3684).
-                    bound = declarator
-                    if declarator.type == cs.CppNodeType.INIT_DECLARATOR:
-                        bound = (
-                            declarator.child_by_field_name(cs.FIELD_DECLARATOR)
-                            or declarator
-                        )
-                    yield bound.end_byte, block_end, name, qualified
+            yield bound.end_byte, block_end, name, qualified
 
     def _record_declaration(self, node: Node, decls: list[tuple[str, str]]) -> None:
         type_node = node.child_by_field_name(cs.FIELD_TYPE)

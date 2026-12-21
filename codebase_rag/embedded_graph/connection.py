@@ -15,8 +15,6 @@ from typing import TYPE_CHECKING
 
 from ..constants.embedded_graph import (
     EG_BATCH_PARAM,
-    EG_ERR_CLOSED,
-    EG_ERR_PARAMS_MAPPING,
 )
 from ..types_defs import (
     BatchParams,
@@ -82,7 +80,9 @@ class EmbeddedCursor:
         elif isinstance(params, dict):
             plain = _as_params(params)
         else:
-            raise TypeError(EG_ERR_PARAMS_MAPPING.format(kind=type(params).__name__))
+            raise TypeError(
+                f"embedded graph parameters must be a mapping, not {type(params).__name__}; batched writes pass {{'batch': rows}}"
+            )
         result = self._conn.run(query, plain)
         self._description = [_Column(c) for c in result.columns] or None
         self._rows = result.rows
@@ -117,7 +117,7 @@ class EmbeddedConnection:
     ) -> Result:
         """Run one statement; past `timeout_s` it stops with QueryTimeout."""
         if self._closed:
-            raise ConnectionError(EG_ERR_CLOSED)
+            raise ConnectionError("the embedded graph connection is closed")
         with self._lock, native.turn(self.native):
             return self._executor.execute(query, params, timeout_s)
 

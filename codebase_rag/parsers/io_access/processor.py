@@ -16,12 +16,9 @@ from ..dart.utils import (
     dart_body_node,
     dart_call_name,
     dart_first_string_arg,
-    dart_member_read_name,
-    dart_parameter_names,
-    dart_string_literal,
 )
 from ..import_processor import ImportProcessor
-from ..utils import cpp_declarator_name, safe_decode_text
+from ..utils import safe_decode_text
 from .constants import (
     DYNAMIC_TARGET,
     HTTP_METHOD_OPTION_KEY,
@@ -52,21 +49,24 @@ from .extract import (
     is_require_alias,
     iter_token_tree_calls,
     literal_target,
-    match_normalised,
     mode_direction,
-    normalise,
     positional_arg_node,
     python_globally_rebound_before,
     python_locally_assigned_names,
     registry_match,
-    rust_unwrap_result,
     scope_seed_nodes,
     string_literal,
     target_arg_node,
 )
+from .handles import (
+    HandleResolveEnv,
+    LeanHandleTables,
+    lean_handle_tables,
+    resolve_lean_handles,
+    type_decl_handle_bindings,
+)
 from .models import (
     PYTHON_URL_GRAMMAR,
-    ArgHandleSink,
     HandleBinding,
     HandleConstructor,
     IOSink,
@@ -80,25 +80,25 @@ from .py_handles import (
     sql_direction,
 )
 from .registry import (
-    IO_ARG_HANDLE_SINKS,
-    IO_CALL_HANDLE_WRAPPERS,
     IO_HANDLE_CONSTRUCTORS,
-    IO_HANDLE_DERIVES,
     IO_HANDLE_METHODS,
-    IO_IDENTITY_UNWRAP_CALLS,
-    IO_IDENTITY_UNWRAP_NEW_TYPES,
-    IO_LEAN_HANDLE_CONSTRUCTORS,
-    IO_LEAN_HANDLE_METHODS,
     IO_MACRO_SINKS,
     IO_MEMBER_READS,
-    IO_NEW_HANDLE_CONSTRUCTORS,
-    IO_NEW_HANDLE_WRAPPERS,
     IO_SINKS,
     IO_STREAM_SINKS,
-    IO_TYPE_HANDLE_CONSTRUCTORS,
     LIBC_STD_STREAMS,
 )
 from .resource_names import resource_qn
+from .shared import (
+    binding_pattern_names,
+    callable_param_names,
+    dart_selector_is_call,
+    dart_unwrap_rhs,
+    match_member_read,
+    match_py_env_subscript,
+    resolve_sink,
+    stream_chain,
+)
 from .url_folding import module_url_constants, url_target
 
 _DIRECTION_REL = {
@@ -106,8 +106,6 @@ _DIRECTION_REL = {
     IODirection.WRITE: cs.RelationshipType.WRITES_TO,
 }
 
-# Binding assignment nodes shared across the lean grammars: `x = expr` is an
-# assignment_expression in JS/Java/Rust/C++ and assignment_statement in Go.
 _LEAN_ASSIGNMENT_TYPES = frozenset(
     {cs.TS_ASSIGNMENT_EXPRESSION, cs.TS_GO_ASSIGNMENT_STATEMENT}
 )
@@ -115,109 +113,49 @@ _DART_BINDING_TYPES = frozenset(
     {cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION, cs.TS_DART_ASSIGNMENT_EXPRESSION}
 )
 
-
-def _pattern_children(node: Node, descriptor: LanguageDescriptor) -> list[Node]:
-    # The sub-targets a non-identifier binding pattern delegates to.
-    node_type = node.type
-    if node_type == cs.TS_PAIR_PATTERN:
-        # `{ key: local }` binds the VALUE (local), not the property key.
-        value = node.child_by_field_name(cs.FIELD_VALUE)
-        return [value] if value is not None else []
-    if node_type in (cs.TS_GO_PARAMETER_DECLARATION, cs.TS_FORMAL_PARAMETER):
-        # Go `func f(os Config)` / Java `void f(Object System)`: the `name`
-        # field(s) are the bound locals.
-        return list(node.children_by_field_name(cs.TS_FIELD_NAME))
-    if node_type == cs.TS_SPREAD_PARAMETER:
-        # Java varargs `void f(Object... System)`: the type is a sibling and the
-        # bound name lives in a `variable_declarator` child (its `name` field).
-        return [
-            name
-            for child in node.named_children
-            if child.type == descriptor.declarator_type
-            for name in child.children_by_field_name(cs.TS_FIELD_NAME)
-        ]
-    if node_type in (
-        cs.TS_OBJECT_PATTERN,
-        cs.TS_ARRAY_PATTERN,
-        cs.TS_REST_PATTERN,
-        cs.TS_GO_EXPRESSION_LIST,
-    ):
-        return list(node.named_children)
-    return []
+# The call hop `dart_call_name` keeps in a receiver (`File().read`).
+_DART_CALL_HOP = "()"
 
 
 def _always_own_pass(_node: Node) -> bool:
     return True
 
 
-# The call hop `dart_call_name` keeps in a receiver (`File().read`).
-_DART_CALL_HOP = "()"
-
-
-def _dart_index_key(following: Node | None) -> str:
-    # The string key of the index selector right after a Dart member read
-    # (`Platform.environment['K']` -> `K`), else <dynamic>.
-    stack = [following] if following is not None else []
-    while stack:
-        node = stack.pop()
-        if node.type == cs.TS_DART_INDEX_SELECTOR:
-            literal = next(
-                (c for c in node.named_children if c.type == cs.TS_DART_STRING_LITERAL),
-                None,
-            )
-            return (
-                dart_string_literal(literal, DYNAMIC_TARGET)
-                if literal is not None
-                else DYNAMIC_TARGET
-            )
-        stack.extend(node.named_children)
-    return DYNAMIC_TARGET
-
-
-# Dart nodes that wrap a binding's value chain one level deep without changing
-# which handle it yields (`await Socket.connect(...)`).
-_DART_VALUE_WRAPPERS = frozenset(
-    {cs.TS_DART_UNARY_EXPRESSION, cs.TS_DART_AWAIT_EXPRESSION}
-)
-
-
 class _LeanHandles(NamedTuple):
-    # Per-caller handle state for the lean non-Python walk (issue #714): the
-    # per-language constructor/wrapper/method tables plus the mutable
-    # variable -> HandleBinding map, threaded as one unit.
-    ctors: dict[str, HandleConstructor]
-    new_ctors: dict[str, HandleConstructor]
-    new_wrappers: frozenset[str]
-    call_wrappers: dict[str, str]
-    type_ctors: dict[str, ResourceKind]
-    methods: dict[ResourceKind, dict[str, IODirection]]
-    identity_calls: frozenset[str]
-    identity_new_types: dict[str, ResourceKind]
-    arg_sinks: dict[str, ArgHandleSink]
+    """Per-caller mutable handle state for the lean non-Python walk."""
+
+    tables: LeanHandleTables
     bindings: dict[str, HandleBinding]
-    # connect-go generated client bindings (`userv1connect.NewUserServiceClient`)
-    # are recognised by shape, not by a registry entry (issue #912). Go only:
-    # the `<pkg>connect.New<Stem>Client` convention is connect-go codegen.
+    # Go connect-go generated clients (`<pkg>connect.New<Stem>Client`).
     rpc_clients: bool
-    # Struct fields DECLARED with a generated client type in this module
-    # (`userClient userv1connect.UserServiceClient`): field name -> stem.
-    # Injected clients are called through these, not through a local binding.
+    # Package struct fields declared with a generated client type: field -> stem.
     rpc_fields: dict[str, str]
 
 
+class _WalkCtx(NamedTuple):
+    """Per-caller immutable context threaded through the lean I/O walk."""
+
+    caller_spec: tuple[str, str, str]
+    import_map: dict[str, str]
+    sink_by_name: dict[str, IOSink]
+    macro_sinks: dict[str, IOSink]
+    stream_sinks: dict[str, IOSink]
+    member_reads: tuple[tuple[str, ResourceKind], ...]
+    descriptor: LanguageDescriptor
+    lean_handles: _LeanHandles | None
+
+
 class _Visit(NamedTuple):
-    # Nodes of the lean walk that share the names in scope: `in_scope` for the
-    # nodes themselves, `body_extra` added for a body block among them (a loop
-    # clause's variables). `nodes` is a stack, its last node walked next.
+    """Nodes sharing an in-scope shadow set (`body_extra` seeds loop body blocks)."""
+
     nodes: list[Node]
     in_scope: frozenset[str]
     body_extra: frozenset[str]
 
 
 class _ScopeEnd(NamedTuple):
-    # Where a child scope's walk ends: the enclosing handle bindings it puts
-    # back. It sits beneath the scope's own nodes on the walk's stack, so it
-    # pops once they are all walked.
+    """Restores enclosing handle bindings when a child lexical scope exits."""
+
     bindings: dict[str, HandleBinding]
 
 
@@ -227,8 +165,6 @@ type _PendingItem = Iterator[_Visit] | _Visit | _ScopeEnd
 def _pop_next_visit(
     pending: list[_PendingItem], lean_handles: _LeanHandles | None
 ) -> _Visit | None:
-    # Pull the next visit off the walk stack, restoring saved handle bindings
-    # on scope exit and advancing lazy scope iterators one statement at a time.
     item = pending.pop()
     if isinstance(item, _ScopeEnd):
         if lean_handles is not None:
@@ -246,11 +182,8 @@ def _pop_next_visit(
 def _open_handle_scope(
     lean_handles: _LeanHandles | None, unbound: Iterable[str] = ()
 ) -> _ScopeEnd | None:
-    # A nested block or an inline callback walked within its caller is a child
-    # lexical scope for handles too: what it binds (`const out = {}`) is out of
-    # scope afterwards, so it must not leak to, kill or replace the enclosing
-    # bindings, and a name it binds anew (a callback parameter `out`) is not the
-    # enclosing handle inside it (mirrors the in_scope shadow set, by value).
+    # Child lexical scope (nested block or inline callback): snapshot bindings
+    # so inner rebinds/kills do not leak out, and unbind shadowed parameters.
     if lean_handles is None:
         return None
     snapshot = dict(lean_handles.bindings)
@@ -259,12 +192,12 @@ def _open_handle_scope(
     return _ScopeEnd(snapshot)
 
 
-# The connect-go constructor: `New<Stem>Client`, qualified by a generated
-# package whose name ends in `connect`.
+# connect-go constructor `New<Stem>Client` qualified by a `*connect` package.
 _RPC_CLIENT_RE = re.compile(r"^New([A-Z]\w*)Client$")
+_RPC_CLIENT_TYPE_RE = re.compile(r"^([A-Z]\w*)Client$")
+_RPC_PACKAGE_SUFFIX = "connect"
 
-# HTTP verb methods of options-object clients (`client.get({url})`, the
-# HeyApi generated-SDK shape, issue #912): verb name -> edge direction.
+# Options-object HTTP client verbs (`client.get({url})`, HeyApi SDK shape).
 _HTTP_VERB_DIRECTIONS: dict[str, IODirection] = {
     "get": IODirection.READ,
     "head": IODirection.READ,
@@ -274,8 +207,6 @@ _HTTP_VERB_DIRECTIONS: dict[str, IODirection] = {
     "delete": IODirection.WRITE,
 }
 _CLIENT_RECEIVER_NAME = "client"
-_RPC_CLIENT_TYPE_RE = re.compile(r"^([A-Z]\w*)Client$")
-_RPC_PACKAGE_SUFFIX = "connect"
 
 
 def _rpc_qualifier_resolves(qualifier: str, import_map: dict[str, str]) -> bool:
@@ -288,8 +219,6 @@ def _rpc_qualifier_resolves(qualifier: str, import_map: dict[str, str]) -> bool:
 def _collect_go_param_bindings(
     parameter: Node, import_map: dict[str, str], bindings: dict[str, HandleBinding]
 ) -> None:
-    # One parameter declaration: every name of a connect-client type binds
-    # like a constructor result would (issue #912).
     stem = _go_client_type_stem(
         parameter.child_by_field_name(cs.FIELD_TYPE), import_map
     )
@@ -316,8 +245,6 @@ def _collect_go_file_fields(
     fields: dict[str, str],
     conflicted: set[str],
 ) -> None:
-    # All connect-client-typed struct fields of one file, resolved with THAT
-    # file's imports (the declaring file names the generated package).
     stack = [root]
     while stack:
         node = stack.pop()
@@ -332,9 +259,6 @@ def _collect_go_field_stems(
     fields: dict[str, str],
     conflicted: set[str],
 ) -> None:
-    # One struct field declaration: every named field of a connect-client
-    # type maps to the service stem (several names may share one type). A
-    # name already mapped to a DIFFERENT stem is marked conflicted.
     stem = _go_client_type_stem(node.child_by_field_name(cs.FIELD_TYPE), import_map)
     if stem is None:
         return
@@ -349,8 +273,6 @@ def _collect_go_field_stems(
 def _go_client_type_stem(
     type_node: Node | None, import_map: dict[str, str]
 ) -> str | None:
-    # `userv1connect.UserServiceClient` (pointer unwrapped): the declared
-    # generated client type; its stem is the service (issue #912).
     if type_node is not None and type_node.type == cs.TS_GO_POINTER_TYPE:
         type_node = next(iter(type_node.named_children), None)
     if (
@@ -371,10 +293,6 @@ def _go_client_type_stem(
 def _rpc_client_binding(
     raw: str, import_map: dict[str, str], in_scope: frozenset[str]
 ) -> HandleBinding | None:
-    # The qualifier must be an IMPORTED package (aliases resolve through the
-    # import map) that is not shadowed by an in-scope local, and the resolved
-    # import path's last segment must carry the connect-go marker. A bare or
-    # locally-shadowed name is a value, not the generated package.
     qualifier, sep, func = raw.rpartition(cs.SEPARATOR_DOT)
     if not sep or qualifier in in_scope:
         return None
@@ -386,40 +304,12 @@ def _rpc_client_binding(
     return HandleBinding(kind=ResourceKind.RPC, identity=match.group(1))
 
 
-def _new_type_node(node: Node) -> Node | None:
-    # The constructed type of a new-expression: the `type` field where the
-    # grammar has one; Scala's instance_expression has no such field, so the
-    # type is the one named child that is not the arguments field.
-    type_node = node.child_by_field_name(cs.TS_FIELD_TYPE)
-    if type_node is not None:
-        return type_node
-    args = node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-    return next(
-        (
-            c
-            for c in node.named_children
-            if (args is None or c.id != args.id) and c.type != cs.TS_COMMENT
-        ),
-        None,
-    )
-
-
 def _lean_handles_for(language: cs.SupportedLanguage) -> _LeanHandles | None:
-    ctors = {c.callee: c for c in IO_LEAN_HANDLE_CONSTRUCTORS.get(language, ())}
-    new_ctors = IO_NEW_HANDLE_CONSTRUCTORS.get(language, {})
-    type_ctors = IO_TYPE_HANDLE_CONSTRUCTORS.get(language, {})
-    if not ctors and not new_ctors and not type_ctors:
+    tables = lean_handle_tables(language)
+    if not tables.has_ctors:
         return None
     return _LeanHandles(
-        ctors=ctors,
-        new_ctors=new_ctors,
-        new_wrappers=IO_NEW_HANDLE_WRAPPERS.get(language, frozenset()),
-        call_wrappers=IO_CALL_HANDLE_WRAPPERS.get(language, {}),
-        type_ctors=type_ctors,
-        methods=IO_LEAN_HANDLE_METHODS.get(language, {}),
-        identity_calls=IO_IDENTITY_UNWRAP_CALLS.get(language, frozenset()),
-        identity_new_types=IO_IDENTITY_UNWRAP_NEW_TYPES.get(language, {}),
-        arg_sinks=IO_ARG_HANDLE_SINKS.get(language, {}),
+        tables=tables,
         bindings={},
         rpc_clients=language is cs.SupportedLanguage.GO,
         rpc_fields={},
@@ -441,43 +331,24 @@ class IOAccessProcessor:
         project_name: str | None = None,
     ) -> None:
         self.ingestor = ingestor
-        # Scopes a same-origin URL's resource to the project requesting it.
         self._project_name = project_name
-        # import_processor owns import_mapping[module_qn][local] = full_name, used to
-        # expand a callee head token to its imported module path.
         self._import_processor = import_processor
-        # When neither I/O edge is enabled, skip the body walk entirely.
         self._selection = selection
         self._enabled = selection.io_enabled
-        # Sibling-file lookups for the package-level field map: Go splits a
-        # struct declaration and its method files across one directory. This
-        # map and the next are the run's, held as given: an empty one is
-        # still filled after this processor is built (issue #3818).
+        # Held as given: populated after this processor is constructed.
         self._module_paths = module_paths if module_paths is not None else {}
         self._ast_cache = ast_cache
-        # Go module qn -> `package` clause; membership is (directory, clause),
-        # so an external `package svc_test` file shares a directory with
-        # `package svc` production files without sharing their fields.
+        # Go module qn -> `package` clause; separates `package svc_test` from `svc`.
         self._go_package_names: Mapping[str, str] = (
             go_package_names if go_package_names is not None else {}
         )
-        # (package_qn, sorted root ids of every participating file) ->
-        # {field name: service stem} for connect-client-typed struct fields
-        # (issue #912). Fingerprinting EVERY root id keys out stale entries
-        # when a long-lived processor (realtime updater) re-parses ANY file
-        # of the package: a re-parsed file gets a new root id.
+        # (package_qn, sorted file root ids) -> {field: stem}; root ids invalidate
+        # stale entries when any sibling file is re-parsed.
         self._rpc_field_cache: dict[tuple[str, tuple[int, ...]], dict[str, str]] = {}
-        # Per-caller: resolves a name standing for an env mapping (`const env =
-        # process.env`), so `env.KEY` reads KEY (issue #2753). Reset for each
-        # caller by _emit_direct_sinks; the processor walks one caller at a time.
         self._env_aliases: EnvAliases | None = None
-        # Whether a nested inline callable gets a caller pass of its own; set
-        # per caller by process_io_for_caller (issue #2772).
         self._has_own_pass: Callable[[Node], bool] = _always_own_pass
-        # The module-level string constants of the module last asked about
-        # (issue #2521). Callers arrive module by module, so one entry is
-        # enough; holding the root keeps its tree alive, so a re-parsed
-        # module can never be mistaken for it by a reused node id.
+        # Hold the root node alongside its constants so its tree cannot be freed
+        # and have its node id reused by a re-parsed module.
         self._url_constants: tuple[Node, dict[str, str]] | None = None
 
     def process_io_for_caller(
@@ -490,9 +361,6 @@ class IOAccessProcessor:
     ) -> None:
         if not self._enabled:
             return
-        # An inline callback (`items.forEach(x => console.log(x))`) the call
-        # pass does not walk as its own caller runs as part of this one; without
-        # the predicate every nested callable is assumed to be walked alone.
         self._has_own_pass = has_own_pass or _always_own_pass
         sinks = IO_SINKS.get(language, ())
         constructors = IO_HANDLE_CONSTRUCTORS.get(language, ())
@@ -500,58 +368,37 @@ class IOAccessProcessor:
             return
         import_map = self._import_processor.import_mapping.get(module_qn, {})
         sink_by_name = {s.callee: s for s in sinks}
-        # Per-language macro sink table (Rust print macros), threaded through the
-        # walk to _emit_macro as a parameter, not instance state, so the processor
-        # stays stateless, mirroring sink_by_name.
-        macro_sinks = IO_MACRO_SINKS.get(language, {})
-        # Per-language stream-insertion sink table (C++ std::cout/cerr `<<`), threaded
-        # the same way; empty for languages without operator I/O.
-        stream_sinks = IO_STREAM_SINKS.get(language, {})
-        # Non-Python languages take a lean direct-sink walk (issue #714): match
-        # call sinks and emit, without Python's handle/scope machinery (streams
-        # and data-flow are a follow-up). Python keeps the full handle-aware walk.
         if language != cs.SupportedLanguage.PYTHON:
             self._process_lean_caller(
-                caller_node,
-                caller_spec,
-                module_qn,
-                language,
-                import_map,
-                sink_by_name,
-                macro_sinks,
-                stream_sinks,
+                caller_node, caller_spec, module_qn, language, import_map, sink_by_name
             )
             return
-        ctor_by_name = {c.callee: c for c in constructors}
+        self._process_py_caller(
+            caller_node,
+            caller_spec,
+            import_map,
+            sink_by_name,
+            {c.callee: c for c in constructors},
+        )
 
-        # Single forward pre-order DFS: bindings and accesses interleave in
-        # source order, so a handle method resolves only against bindings seen
-        # before it (no forward-reference edge) and a rebind resolves to the
-        # last prior assignment. `reversed` keeps children left-to-right.
-        # ponytail: source-order, not path-sensitive; add a CFG pass if
-        # branch-precise handle resolution ever matters.
-        # Seed from the caller's OWN scope (a def/class contributes only its
-        # body block; a module every child) and, on hitting a nested def,
-        # descend into its HEADER only -- default args, annotations, bases and
-        # decorators execute in THIS scope at definition time, while the
-        # nested body is its own caller. So a read/write is credited to the
-        # scope that actually runs it (matches flow_access and CALLS).
-        # Seed with handles bound in ENCLOSING scopes -- an instance attribute
-        # set in another method (`self.conn = sqlite3.connect(...)` in __init__)
-        # or a module/outer-function local -- so a handle method here resolves
-        # against the scope that constructed it, not only same-body bindings. A
-        # local rebind in this body shadows the inherited one (DFS overwrites).
-        # But Python makes a name local for the WHOLE function if it is assigned
-        # anywhere in the body, so an inherited plain-name handle is invisible
-        # even before that assignment (a use before it is UnboundLocalError).
-        # Drop inherited plain names rebound locally; the DFS re-adds them at the
-        # assignment, so uses after it still resolve. Attribute keys (self.x) are
-        # never locals, so they are unaffected.
+    def _process_py_caller(
+        self,
+        caller_node: Node,
+        caller_spec: tuple[str, str, str],
+        import_map: dict[str, str],
+        sink_by_name: dict[str, IOSink],
+        ctor_by_name: dict[str, HandleConstructor],
+    ) -> None:
+        # Inherited plain names reassigned anywhere in this body are local to the
+        # whole function in Python; drop them before DFS so only post-assignment
+        # uses resolve. Attribute keys (`self.x`) are never locals.
         handles = inherited_python_handles(caller_node, import_map, ctor_by_name)
         locally_assigned = self._locally_assigned_names(caller_node)
         for name in locally_assigned:
             if cs.SEPARATOR_DOT not in name:
                 handles.pop(name, None)
+        # Forward source-order DFS over caller's own scope; nested defs contribute
+        # only their definition-time headers (defaults/annotations/bases/decorators).
         stack = list(reversed(scope_seed_nodes(caller_node)))
         while stack:
             node = stack.pop()
@@ -575,97 +422,44 @@ class IOAccessProcessor:
     def _locally_assigned_names(self, caller_node: Node) -> set[str]:
         return python_locally_assigned_names(caller_node)
 
-    def _emit_direct_sinks(
-        self,
-        caller_node: Node,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        macro_sinks: dict[str, IOSink],
-        stream_sinks: dict[str, IOSink],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles | None,
-    ) -> None:
-        # Lean non-Python walk (issue #714): find call sinks in the caller body,
-        # crediting I/O to the scope that runs it. No handle/stream tracking yet.
-        # The walk is lexically scope-aware so a same-named local (`const fs`,
-        # `function fetch`, a parameter) shadows the builtin ONLY where it is in
-        # scope: block-scoped const/let shadow inside their own block and nested
-        # blocks, never a sibling/outer use.
+    def _emit_direct_sinks(self, caller_node: Node, ctx: _WalkCtx) -> None:
         pending: list[_PendingItem] = [
-            self._callable_visits(
-                caller_node,
-                frozenset(),
-                caller_spec,
-                import_map,
-                member_reads,
-                descriptor,
-            )
+            self._callable_visits(caller_node, frozenset(), ctx)
         ]
-        self._walk_stmt_sinks(
-            pending,
-            caller_spec,
-            import_map,
-            sink_by_name,
-            macro_sinks,
-            stream_sinks,
-            member_reads,
-            descriptor,
-            lean_handles,
-        )
+        self._walk_stmt_sinks(pending, ctx)
 
     def _callable_visits(
-        self,
-        caller_node: Node,
-        inherited: frozenset[str],
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        descriptor: LanguageDescriptor,
+        self, caller_node: Node, inherited: frozenset[str], ctx: _WalkCtx
     ) -> Iterator[_Visit]:
-        # The statements of a caller, or of an inline callback walked within
-        # it, each yielded with the names in scope for it; their walk starts
-        # here, so the callable's env aliases are set and its parameters' env
-        # reads emitted. A function/method caller exposes its statements under
-        # the `body` field; the module root (top-level calls) has no body
-        # field, so seed from its own children.
+        descriptor = ctx.descriptor
         body = caller_node.child_by_field_name(cs.FIELD_BODY) or dart_body_node(
             caller_node
         )
         if body is None:
-            # Module root (top-level calls): its own children are the statements.
             statements = list(caller_node.named_children)
         elif body.type == descriptor.block_scope_type:
             statements = list(body.named_children)
         else:
-            # Expression-bodied arrow (`() => fetch(url)`): the body IS the
-            # statement/expression, so walk it directly.
             statements = [body]
-        # Parameters are visible in every block of the function body and always
-        # shadow a same-named builtin (a parameter is never an import alias).
-        # An inline callback walked within its enclosing caller also sees the
-        # names in scope where it is written (`inherited`).
-        params = inherited | self._param_names(caller_node, descriptor)
+        params = inherited | callable_param_names(
+            caller_node, descriptor, include_dart=True
+        )
         if descriptor.enclosing_scope_shadows:
             params |= self._enclosing_scope_names(caller_node, descriptor)
 
         def head_is_live(head: str) -> bool:
             return head not in params and head_is_genuine_module(
-                import_map.get(head), head
+                ctx.import_map.get(head), head
             )
 
-        # An alias's `process` is resolved where the alias is bound, so only
-        # the imports are judged here (bot review on PR #2767).
+        # Alias `process` heads are checked at the binding site, so pass imports only.
         self._env_aliases = EnvAliases(
             caller_node,
             descriptor,
-            member_reads,
-            lambda head: head_is_genuine_module(import_map.get(head), head),
+            ctx.member_reads,
+            lambda head: head_is_genuine_module(ctx.import_map.get(head), head),
         )
-        self._emit_param_env_reads(
-            caller_node, caller_spec, member_reads, descriptor, head_is_live
-        )
+        self._emit_param_env_reads(caller_node, ctx, head_is_live)
         return self._scope_visits(statements, frozenset(params), descriptor)
 
     def _scope_visits(
@@ -674,12 +468,7 @@ class IOAccessProcessor:
         inherited: frozenset[str],
         descriptor: LanguageDescriptor,
     ) -> Iterator[_Visit]:
-        # Yield the statements of one scope in source order, computing each
-        # statement's shadow set only when the walk reaches it so large
-        # declare-at-point functions keep one active scope instead of retaining
-        # quadratic snapshots.
-        # Go wraps a block's statements in a single `statement_list`; unwrap it so the
-        # source-order walk iterates the real statements, not one container.
+        # Unwrap Go `statement_list` so per-statement shadowing sees real boundaries.
         if descriptor.statement_container_type is not None:
             statements = [
                 child
@@ -690,16 +479,7 @@ class IOAccessProcessor:
                     else (stmt,)
                 )
             ]
-        # Names in scope for calls in these statements: the enclosing scopes' names
-        # plus this block's own declarations. A `const fs = require('fs')` declarator
-        # is an import alias (the genuine module, resolved by _resolve_sink), so
-        # _block_declarations skips it; but a local `const fs = {}` IS a shadow, even
-        # if `fs` is imported module-wide, so import names are NOT blanket-removed
-        # here.
         if descriptor.hoisted_declarations:
-            # JS/TS: declarations hoist / are lexically in scope block-wide (a use
-            # before a const/let is a TDZ error, not the outer name), so every
-            # declaration shadows the whole block at once.
             in_scope = inherited | self._block_declarations(statements, descriptor)
             return (_Visit([stmt], in_scope, frozenset()) for stmt in statements)
         return self._declare_at_point_visits(statements, inherited, descriptor)
@@ -710,18 +490,8 @@ class IOAccessProcessor:
         inherited: frozenset[str],
         descriptor: LanguageDescriptor,
     ) -> Iterator[_Visit]:
-        # Declare-at-point languages (Go, Java): a local is in scope only from its
-        # own declaration onward, so grow the shadow set in SOURCE ORDER. A call
-        # BEFORE a later same-named local is the real global and still emits; the
-        # local shadows only the statements from its own on. Whether the declaring
-        # statement's OWN initialiser sees the name is language-specific
-        # (decl_in_own_initializer): Java adds it BEFORE walking (JLS 6.3:
-        # `T System = System.getenv()` and later comma-declarators resolve the
-        # local); Go adds it AFTER (scope starts after the ShortVarDecl, so
-        # `os := os.Getenv()` still reads the package). Loop-clause vars are the
-        # exception: in scope in the BODY only (not the iterable header, evaluated
-        # before the var binds, nor sibling statements), so they are seeded via
-        # body_extra and never added to `live` here.
+        # Grow shadow set in source order; loop-clause vars seed only the body via
+        # `body_extra` so the iterable header still sees outer globals.
         live = inherited
         for stmt in statements:
             loop_vars = self._loop_declarations(stmt, descriptor)
@@ -731,13 +501,8 @@ class IOAccessProcessor:
                 descriptor.declaration_statement_type is not None
                 and stmt.type == descriptor.declaration_statement_type
             ):
-                # Java multi-declarator: each declarator's initialiser sees only the
-                # declarators up to and including itself, so walk them in source order.
                 yield from self._declaration_ordered_visits(stmt, live, descriptor)
             else:
-                # decl_in_own_initializer (Java): the name is in scope in its own
-                # initialiser, so seed BEFORE walking; Go (=False): the initialiser
-                # still reads the global, so the name is added only AFTER (below).
                 pre = after if descriptor.decl_in_own_initializer else live
                 yield _Visit([stmt], pre, loop_vars)
             live = after
@@ -745,10 +510,8 @@ class IOAccessProcessor:
     def _declaration_ordered_visits(
         self, stmt: Node, base_scope: frozenset[str], descriptor: LanguageDescriptor
     ) -> Iterator[_Visit]:
-        # Walk a declaration statement's declarators in SOURCE ORDER (Java
-        # `local_variable_declaration`): a declarator's name enters scope for its own
-        # initialiser (JLS 6.3) and the following declarators, so an EARLIER
-        # initialiser's sink is not shadowed by a LATER declarator's name.
+        # Java multi-declarator (`T a = sink(), System = ...`): each declarator
+        # enters scope for itself and later declarators only (JLS 6.3).
         cur = base_scope
         for child in stmt.named_children:
             if child.type != descriptor.declarator_type:
@@ -761,9 +524,6 @@ class IOAccessProcessor:
     def _loop_declarations(
         self, stmt: Node, descriptor: LanguageDescriptor
     ) -> frozenset[str]:
-        # Names bound by a loop clause (Java for-each var, Go `range` var) within
-        # this statement: in scope in the loop body only. Stops at nested scopes /
-        # blocks so an inner loop's var is not hoisted to the outer statement.
         names: set[str] = set()
         stack = [stmt]
         while stack:
@@ -778,49 +538,17 @@ class IOAccessProcessor:
             stack.extend(node.named_children)
         return frozenset(names)
 
-    def _walk_stmt_sinks(
-        self,
-        pending: list[_PendingItem],
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        macro_sinks: dict[str, IOSink],
-        stream_sinks: dict[str, IOSink],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles | None,
-    ) -> None:
-        # Emit the direct sinks / member reads of every pending node, each under
-        # its visit's in-scope shadow set. A nested { } is a child lexical scope:
-        # its statements take their scopes from _scope_visits, so its
-        # declarations shadow only inside it (and, for declare-at-point langs, in
-        # its own source order). body_extra seeds a loop var into the body scope
-        # (the loop's own block) without exposing it to the header expressions.
-        # The LIFO stacks push children reversed so siblings pop in SOURCE order:
-        # a try-with-resources binds its resource handles before its body block
-        # reads them. A child scope goes on `pending`, not a frame of its own:
-        # Lua's `else if` opens a block per link, so a generated chain nests a
-        # block per branch (issue #3825).
+    def _walk_stmt_sinks(self, pending: list[_PendingItem], ctx: _WalkCtx) -> None:
+        # Iterative scope stack (no recursion per block; avoids stack overflow on
+        # deeply nested generated chains like Lua `else if`).
         while pending:
-            visit = _pop_next_visit(pending, lean_handles)
+            visit = _pop_next_visit(pending, ctx.lean_handles)
             if visit is None:
                 continue
-            entered = self._walk_visit(
-                visit,
-                caller_spec,
-                import_map,
-                sink_by_name,
-                macro_sinks,
-                stream_sinks,
-                member_reads,
-                descriptor,
-                lean_handles,
-            )
+            entered = self._walk_visit(visit, ctx)
             if entered is None:
                 continue
             child, end = entered
-            # The child scope walks next, then its end puts the enclosing
-            # handles back, then the rest of this visit's nodes resume.
             if visit.nodes:
                 pending.append(visit)
             if end is not None:
@@ -828,407 +556,184 @@ class IOAccessProcessor:
             pending.append(child)
 
     def _walk_visit(
-        self,
-        visit: _Visit,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        macro_sinks: dict[str, IOSink],
-        stream_sinks: dict[str, IOSink],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles | None,
+        self, visit: _Visit, ctx: _WalkCtx
     ) -> tuple[Iterator[_Visit], _ScopeEnd | None] | None:
         nodes, in_scope, body_extra = visit
+        descriptor = ctx.descriptor
         while nodes:
             node = nodes.pop()
             if node.type in descriptor.nested_scope_types:
-                # Nested function/method: its own caller, walked separately.
-                # An inline callback the call pass never walks alone runs
-                # here, as a Python lambda does, so its I/O lands on this
-                # caller (#2772).
                 if not is_inline_callback(node, descriptor, self._has_own_pass):
                     continue
                 end = _open_handle_scope(
-                    lean_handles, self._param_names(node, descriptor)
+                    ctx.lean_handles,
+                    callable_param_names(node, descriptor, include_dart=True),
                 )
-                child = self._callable_visits(
-                    node,
-                    in_scope | body_extra,
-                    caller_spec,
-                    import_map,
-                    member_reads,
-                    descriptor,
-                )
+                child = self._callable_visits(node, in_scope | body_extra, ctx)
                 return child, end
             if node.type == descriptor.block_scope_type:
-                # A nested block is a child lexical scope for handles too: a
-                # handle declared inside it is out of scope after the block.
-                end = _open_handle_scope(lean_handles)
+                end = _open_handle_scope(ctx.lean_handles)
                 child = self._scope_visits(
                     list(node.named_children), in_scope | body_extra, descriptor
                 )
                 return child, end
-            if lean_handles is not None:
-                self._maybe_bind_lean_handle(
-                    node, in_scope, import_map, descriptor, lean_handles
-                )
-            if self._emit_node_sinks(
-                node,
-                in_scope,
-                caller_spec,
-                import_map,
-                sink_by_name,
-                macro_sinks,
-                stream_sinks,
-                member_reads,
-                descriptor,
-                lean_handles,
-            ):
+            if ctx.lean_handles is not None:
+                self._maybe_bind_lean_handle(node, in_scope, ctx)
+            if self._emit_node_sinks(node, in_scope, ctx):
                 nodes.extend(reversed(node.named_children))
         return None
 
     def _emit_node_sinks(
-        self,
-        node: Node,
-        in_scope: frozenset[str],
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        macro_sinks: dict[str, IOSink],
-        stream_sinks: dict[str, IOSink],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles | None,
+        self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> bool:
-        # Emit whatever sink `node` itself is; returns whether the walk should
-        # descend into its children (False only for macros, whose token-stream body
-        # _emit_macro consumes whole).
+        # Returns False only for macros, whose token-stream body _emit_macro consumes.
+        descriptor = ctx.descriptor
         if node.type == descriptor.call_type:
-            self._emit_direct_call(
-                node,
-                caller_spec,
-                import_map,
-                sink_by_name,
-                descriptor,
-                in_scope,
-                lean_handles,
-            )
-            # A Dart `selector` is a call or a member access: the
-            # `.environment` of `Platform.environment['K']` is a read.
-            if member_reads and node.type == cs.TS_DART_SELECTOR:
-                self._emit_member_read(
-                    node, caller_spec, member_reads, in_scope, import_map, descriptor
-                )
+            self._emit_direct_call(node, in_scope, ctx)
+            if ctx.member_reads and node.type == cs.TS_DART_SELECTOR:
+                self._emit_member_read(node, in_scope, ctx)
         elif descriptor.macro_type is not None and node.type == descriptor.macro_type:
-            # A macro sink (`println!`) writes STDOUT AND may inline a real call
-            # sink in its args (`println!("{}", env::var("X"))`); tree-sitter
-            # flattens the macro body to raw tokens (no call_expression node), so
-            # _emit_macro reconstructs scoped calls from the token stream itself.
-            self._emit_macro(
-                node,
-                caller_spec,
-                import_map,
-                sink_by_name,
-                macro_sinks,
-                in_scope,
-                descriptor,
-            )
+            self._emit_macro(node, in_scope, ctx)
             return False
         elif (
-            (stream_sinks or lean_handles is not None)
+            (ctx.stream_sinks or ctx.lean_handles is not None)
             and descriptor.stream_sink_type is not None
             and node.type == descriptor.stream_sink_type
         ):
-            # A stream-insertion sink (`std::cout << x`) or a stream operator on
-            # a bound handle (`out << x`, `in >> word`); descend still so a call
-            # sink in an inserted operand (`std::cout << getenv("X")`) is caught.
-            self._emit_stream_sink(
-                node, caller_spec, stream_sinks, descriptor, lean_handles
-            )
-        elif member_reads and node.type in (
+            self._emit_stream_sink(node, ctx)
+        elif ctx.member_reads and node.type in (
             descriptor.member_expression_type,
             descriptor.subscript_type,
         ):
-            self._emit_member_read(
-                node, caller_spec, member_reads, in_scope, import_map, descriptor
-            )
+            self._emit_member_read(node, in_scope, ctx)
         elif node.type in descriptor.keyword_stdout_write_types:
-            # PHP `echo $x;` / `print $x`: a keyword, not a call, that writes
-            # its operands to STDOUT (issue #2761; the flow walk's
-            # _flow_keyword_write). Descend for calls in the operands.
             self._emit(
-                caller_spec, IODirection.WRITE, ResourceKind.STDOUT, DYNAMIC_TARGET
+                ctx.caller_spec, IODirection.WRITE, ResourceKind.STDOUT, DYNAMIC_TARGET
             )
         return True
 
-    def _emit_stream_sink(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        stream_sinks: dict[str, IOSink],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles | None,
-    ) -> None:
-        # A `<<` chain like `std::cout << a << b` nests left-associatively:
-        # (((cout << a) << b)). Act only at the TOP of the chain (parent is not
-        # itself a stream operation) and walk the `left` spine to the base operand.
-        # A stream-sink base (cout/cerr) emits ONE STDOUT write; a bound handle
-        # base emits a WRITE (`out << x`) or READ (`in >> word`) of its resource
-        # (issue #714). A non-stream base (arithmetic `x << 2`) emits nothing.
-        op = self._stream_operator(node, descriptor)
-        if op is None:
+    def _emit_stream_sink(self, node: Node, ctx: _WalkCtx) -> None:
+        chain = stream_chain(node, ctx.descriptor, include_extract=True)
+        if chain is None:
             return
-        parent = node.parent
-        if parent is not None and self._stream_operator(parent, descriptor) is not None:
-            return
-        base = node
-        while self._stream_operator(base, descriptor) is not None:
-            left = base.child_by_field_name(cs.FIELD_LEFT)
-            if left is None:
-                return
-            base = left
-        if base.text is None:
-            return
-        base_text = base.text.decode(cs.ENCODING_UTF8)
-        if op == descriptor.stream_sink_operator:
-            sink = stream_sinks.get(base_text)
+        op, base_text, _operands = chain
+        if op == ctx.descriptor.stream_sink_operator:
+            sink = ctx.stream_sinks.get(base_text)
             if sink is not None:
-                self._emit(caller_spec, sink.direction, sink.kind, DYNAMIC_TARGET)
+                self._emit(ctx.caller_spec, sink.direction, sink.kind, DYNAMIC_TARGET)
                 return
-        if lean_handles is None:
+        if ctx.lean_handles is None:
             return
-        binding = lean_handles.bindings.get(base_text)
+        binding = ctx.lean_handles.bindings.get(base_text)
         if binding is None:
             return
         direction = (
             IODirection.WRITE
-            if op == descriptor.stream_sink_operator
+            if op == ctx.descriptor.stream_sink_operator
             else IODirection.READ
         )
-        self._emit(caller_spec, direction, binding.kind, binding.identity)
+        self._emit(ctx.caller_spec, direction, binding.kind, binding.identity)
 
-    @staticmethod
-    def _stream_operator(node: Node, descriptor: LanguageDescriptor) -> str | None:
-        # The stream operator (`<<` insertion / `>>` extraction) of a
-        # binary_expression, or None when the node is not a stream operation.
-        if node.type != descriptor.stream_sink_type:
-            return None
-        operator = node.child_by_field_name(cs.FIELD_OPERATOR)
-        if operator is None or operator.text is None:
-            return None
-        text = operator.text.decode(cs.ENCODING_UTF8)
-        if text == descriptor.stream_sink_operator or (
-            descriptor.stream_extract_operator is not None
-            and text == descriptor.stream_extract_operator
-        ):
-            return text
-        return None
-
-    def _emit_macro(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        macro_sinks: dict[str, IOSink],
-        in_scope: frozenset[str],
-        descriptor: LanguageDescriptor,
-    ) -> None:
-        # Match a macro invocation's name (`macro` field) against the per-language
-        # macro sink table (Rust `println!`/`eprintln!` -> STDOUT); the target is a
-        # format template, so the STDOUT identity is always <dynamic>. Then scan the
-        # macro's token_tree for an inlined call sink (`println!("{}", env::var("X"))`).
-        # ponytail: a macro name is matched by text alone; a locally redefined macro
-        # (`macro_rules! println`) would false-match. Tracking macro shadowing is the
-        # upgrade path if that pathological case ever matters.
+    def _emit_macro(self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx) -> None:
         macro = node.child_by_field_name(cs.TS_RS_FIELD_MACRO)
         if macro is None or macro.text is None:
             return
-        sink = macro_sinks.get(macro.text.decode(cs.ENCODING_UTF8))
+        sink = ctx.macro_sinks.get(macro.text.decode(cs.ENCODING_UTF8))
         if sink is not None:
-            self._emit(caller_spec, sink.direction, sink.kind, DYNAMIC_TARGET)
+            self._emit(ctx.caller_spec, sink.direction, sink.kind, DYNAMIC_TARGET)
         for child in node.named_children:
             if child.type == cs.TS_RS_TOKEN_TREE:
-                self._scan_token_tree_calls(
-                    child, caller_spec, import_map, sink_by_name, in_scope, descriptor
-                )
+                self._scan_token_tree_calls(child, in_scope, ctx)
 
     def _scan_token_tree_calls(
-        self,
-        token_tree: Node,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        in_scope: frozenset[str],
-        descriptor: LanguageDescriptor,
+        self, token_tree: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> None:
-        # Rebuild each inlined scoped call from the flat token stream (shared with the
-        # flow walk), resolve it against the sink table (respecting shadowing), and
-        # take arg0's string literal as the resource identity.
         for raw, args in iter_token_tree_calls(
             token_tree, cs.TS_RS_TOKEN_SCOPE, cs.TS_IDENTIFIER, cs.TS_RS_TOKEN_TREE
         ):
-            self._emit_token_tree_call(
-                raw, args, caller_spec, import_map, sink_by_name, in_scope, descriptor
-            )
+            self._emit_token_tree_call(raw, args, in_scope, ctx)
 
     def _emit_token_tree_call(
-        self,
-        raw: str,
-        args: Node,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        in_scope: frozenset[str],
-        descriptor: LanguageDescriptor,
+        self, raw: str, args: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> None:
-        # A reconstructed scoped call (name `raw`, `args` = its token_tree), resolved
-        # with the same import-expansion / shadow rules as a real call.
-        sink = self._resolve_sink(
-            raw,
-            import_map,
-            sink_by_name,
-            in_scope,
-            descriptor.sinks_require_import,
-            descriptor.scope_separator,
-        )
+        sink = self._resolve_in_ctx(raw, ctx.sink_by_name, in_scope, ctx)
         if sink is None:
             return
-        # ponytail: only arg0 (or a kwless <dynamic>) is resolved from the flat
-        # token stream -- every Rust I/O sink targets arg 0 or nothing. A sink at a
-        # higher arg index would need positional token counting (upgrade path).
-        identity = DYNAMIC_TARGET
-        if sink.target_arg == 0:
-            identity = first_token_arg_string(
+        identity = (
+            first_token_arg_string(
                 args, cs.TS_RS_STRING_LITERAL, cs.TS_RS_STRING_CONTENT
             )
-        self._emit(caller_spec, sink.direction, sink.kind, identity)
+            if sink.target_arg == 0
+            else DYNAMIC_TARGET
+        )
+        self._emit(ctx.caller_spec, sink.direction, sink.kind, identity)
 
     def _emit_param_env_reads(
         self,
         caller_node: Node,
-        caller_spec: tuple[str, str, str],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        descriptor: LanguageDescriptor,
+        ctx: _WalkCtx,
         head_is_live: Callable[[str], bool],
     ) -> None:
-        # `function f({ PORT } = process.env)`: the default sits in the
-        # parameter list, which the body walk never visits (issue #2753).
-        params = caller_node.child_by_field_name(descriptor.params_field)
-        if params is None or not member_reads:
+        # `function f({ PORT } = process.env)`: default sits outside the body walk.
+        params = caller_node.child_by_field_name(ctx.descriptor.params_field)
+        if params is None or not ctx.member_reads:
             return
         for param in params.named_children:
             for slot in param.named_children:
-                self._emit_env_destructure(
-                    slot, caller_spec, member_reads, head_is_live
-                )
+                self._emit_env_destructure(slot, ctx, head_is_live)
 
     def _emit_env_destructure(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        head_is_live: Callable[[str], bool],
+        self, node: Node, ctx: _WalkCtx, head_is_live: Callable[[str], bool]
     ) -> bool:
-        # `const { PORT, DB: url } = process.env` reads each property it names
-        # (issue #2753). True when `node` is such a destructured env mapping.
         pattern = destructured_pattern(node)
         if pattern is None:
             return False
-        kind = env_mapping_kind(node, member_reads, head_is_live)
+        kind = env_mapping_kind(node, ctx.member_reads, head_is_live)
         if kind is None:
             return False
         for _local, key in object_pattern_reads(pattern):
-            self._emit(caller_spec, IODirection.READ, kind, key)
+            self._emit(ctx.caller_spec, IODirection.READ, kind, key)
         return True
 
     def _emit_member_read(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        member_reads: tuple[tuple[str, ResourceKind], ...],
-        in_scope: frozenset[str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
+        self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> None:
-        # Env-style member reads: `process.env.X` (member) / `process.env['X']`
-        # (subscript) read env var X. Match on the object prefix; skip when the prefix
-        # head (`process`) is shadowed by a local binding or a non-global import,
-        # mirroring the call-sink shadow rules.
-
         def head_is_live(head: str) -> bool:
             return head not in in_scope and head_is_genuine_module(
-                import_map.get(head), head
+                ctx.import_map.get(head), head
             )
 
-        if self._emit_env_destructure(node, caller_spec, member_reads, head_is_live):
+        if self._emit_env_destructure(node, ctx, head_is_live):
             return
-        if (
-            self._env_aliases is not None
-            and (obj := node.child_by_field_name(descriptor.object_field)) is not None
-            and (alias_kind := self._env_aliases.kind_of(obj)) is not None
-        ):
-            # `env.KEY` where `const env = process.env` (issue #2753).
-            self._emit_member_access(node, caller_spec, alias_kind, descriptor)
-            return
-        obj_text = self._member_object_text(node, descriptor)
-        if obj_text is None:
-            return
-        for prefix, kind in member_reads:
-            if obj_text != prefix:
-                continue
-            if head_is_live(prefix.partition(cs.SEPARATOR_DOT)[0]):
-                self._emit_member_access(node, caller_spec, kind, descriptor)
-            return
+        alias_kind = (
+            self._env_aliases.kind_of if self._env_aliases is not None else None
+        )
+        hit = match_member_read(
+            node,
+            ctx.member_reads,
+            ctx.descriptor,
+            alias_kind,
+            head_is_live,
+            allow_dart=True,
+        )
+        if hit is not None:
+            kind, identity = hit
+            self._emit_member_access(node, kind, identity, ctx)
 
     def _emit_member_access(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        kind: ResourceKind,
-        descriptor: LanguageDescriptor,
+        self, node: Node, kind: ResourceKind, identity: str, ctx: _WalkCtx
     ) -> None:
-        # One access of the member's key, in each direction its position
-        # gives (_member_directions): a read, a write, or both for `+=`.
-        identity = self._member_identity(node, descriptor)
-        for direction in self._member_directions(node, descriptor):
-            # Assigning `$_GET["q"]` rewrites a local copy of the request;
-            # only an environment entry outlives the assignment (children
-            # inherit it), so only that is a write of the resource.
+        for direction in self._member_directions(node, ctx.descriptor):
+            # Assigning `$_GET["q"]` mutates only a local copy; only ENV writes persist.
             if direction == IODirection.WRITE and kind not in WRITABLE_MEMBER_KINDS:
                 continue
-            self._emit(caller_spec, direction, kind, identity)
-
-    @staticmethod
-    def _member_object_text(node: Node, descriptor: LanguageDescriptor) -> str | None:
-        # The accessed object's source text (`process.env`), matched against the
-        # member-read prefixes; None when the node has no readable object.
-        if node.type == cs.TS_DART_SELECTOR:
-            # `Platform.environment['K']` is a sibling chain: the `.environment`
-            # selector names the member, a following index selector the key.
-            return dart_member_read_name(node)
-        obj = node.child_by_field_name(descriptor.object_field)
-        if obj is None and node.type == descriptor.subscript_type:
-            # PHP `$_GET["q"]` is a FIELDLESS subscript: the indexed object
-            # is the first named child, as the flow walk reads it.
-            obj = next(
-                (c for c in node.named_children if c.type != cs.TS_COMMENT), None
-            )
-        if obj is None or obj.text is None:
-            return None
-        return obj.text.decode(cs.ENCODING_UTF8)
+            self._emit(ctx.caller_spec, direction, kind, identity)
 
     @staticmethod
     def _member_directions(
         node: Node, descriptor: LanguageDescriptor
     ) -> list[IODirection]:
-        # A member access on an assignment's LHS mutates the resource:
-        # `process.env.KEY = v` is a WRITE (mislabelling it a read hid dotenv's core
-        # behaviour); `+=` reads the old value AND writes. Any other position (the
-        # assignment RHS included) stays a read. Parent type gates first: most member
-        # accesses are plain reads, so the field lookup runs only for assignment
-        # parents. Node equality is by .id (the bindings hand out fresh Node objects).
+        # Member on assignment LHS writes; augmented/update forms read and write.
         parent = node.parent
         if parent is None or parent.type not in (
             descriptor.assignment_type,
@@ -1236,7 +741,6 @@ class IOAccessProcessor:
             descriptor.update_expression_type,
         ):
             return [IODirection.READ]
-        # `++`/`--` wrap the mutated operand in the `argument` field.
         target_field = (
             cs.TS_JS_FIELD_ARGUMENT
             if parent.type == descriptor.update_expression_type
@@ -1249,38 +753,9 @@ class IOAccessProcessor:
             return [IODirection.WRITE]
         return [IODirection.READ, IODirection.WRITE]
 
-    def _member_identity(self, node: Node, descriptor: LanguageDescriptor) -> str:
-        # The accessed key: a member's `property` (`process.env.SECRET` -> SECRET), or
-        # a subscript's string index (`process.env['T']` -> T); else <dynamic>.
-        if node.type == cs.TS_DART_SELECTOR:
-            return _dart_index_key(node.next_named_sibling)
-        if node.type == descriptor.member_expression_type:
-            prop = node.child_by_field_name(descriptor.property_field)
-            if prop is not None and prop.text is not None:
-                return prop.text.decode(cs.ENCODING_UTF8)
-            return DYNAMIC_TARGET
-        index = node.child_by_field_name(descriptor.subscript_index_field)
-        if index is None:
-            # Fieldless subscript (PHP `$_GET["q"]`): the key is the first
-            # string-literal child.
-            index = next(
-                (c for c in node.named_children if c.type == descriptor.string_type),
-                None,
-            )
-        if index is not None and index.type == descriptor.string_type:
-            return string_literal(
-                index, descriptor.string_type, descriptor.string_content_type
-            )
-        return DYNAMIC_TARGET
-
     def _block_declarations(
         self, statements: list[Node], descriptor: LanguageDescriptor
     ) -> set[str]:
-        # Names declared directly in these statements: const/let/var declarators
-        # and hoisted `function` declarations. Nested blocks and nested functions
-        # are their own scopes and are not descended into (their locals are theirs).
-        # ponytail: `var` is really function-scoped, but a var redefining a
-        # builtin name is rare enough to treat block-locally.
         names: set[str] = set()
         stack = list(statements)
         while stack:
@@ -1299,76 +774,21 @@ class IOAccessProcessor:
             stack.extend(node.named_children)
         return names
 
-    def _declarator_names(
-        self, declarator: Node, descriptor: LanguageDescriptor
-    ) -> set[str]:
-        # The local names a declaration binds: JS `const fs = ...` / destructuring
-        # uses the `name` field; Go `var/const os = ...` also has `name` field(s),
-        # while `os := ...` / `range` use the `left` field (an expression_list of
-        # identifiers); Rust `let s = ...` uses the `pattern` field. All collected so
-        # they shadow a same-named builtin.
+    @staticmethod
+    def _declarator_names(declarator: Node, descriptor: LanguageDescriptor) -> set[str]:
         names: set[str] = set()
         for name in declarator.children_by_field_name(cs.TS_FIELD_NAME):
-            self._pattern_names(name, descriptor, names)
+            binding_pattern_names(name, descriptor, names)
         if (left := declarator.child_by_field_name(cs.FIELD_LEFT)) is not None:
-            self._pattern_names(left, descriptor, names)
+            binding_pattern_names(left, descriptor, names)
         for pattern in declarator.children_by_field_name(cs.TS_FIELD_PATTERN):
-            self._pattern_names(pattern, descriptor, names)
-        return names
-
-    def _pattern_names(
-        self, node: Node, descriptor: LanguageDescriptor, out: set[str]
-    ) -> None:
-        if node.type in (
-            descriptor.identifier_type,
-            cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
-        ):
-            if node.text:
-                out.add(node.text.decode(cs.ENCODING_UTF8))
-            return
-        for child in _pattern_children(node, descriptor):
-            self._pattern_names(child, descriptor, out)
-
-    def _param_names(
-        self, caller_node: Node, descriptor: LanguageDescriptor
-    ) -> set[str]:
-        # Parameter names bound in the whole function body. A param is a bare
-        # identifier, a destructuring pattern (`function f({ http }) {}`), a TS
-        # `required_parameter` wrapper whose `pattern` field holds either, or a Go
-        # `parameter_declaration` (`os Config`), all handled by _pattern_names,
-        # unwrapping the TS wrapper first.
-        names: set[str] = set()
-        params = caller_node.child_by_field_name(descriptor.params_field)
-        if params is not None and params.type in (
-            descriptor.identifier_type,
-            cs.TS_CSHARP_IMPLICIT_PARAMETER,
-        ):
-            # A lone lambda parameter is the field itself: Java `x -> ...`,
-            # C# `x => ...`.
-            if params.text:
-                names.add(params.text.decode(cs.ENCODING_UTF8))
-        elif params is not None:
-            for child in params.named_children:
-                target = child.child_by_field_name(cs.TS_FIELD_PATTERN) or child
-                self._pattern_names(target, descriptor, names)
-        elif caller_node.type in cs.DART_SIGNATURE_TYPES:
-            # A Dart signature's parameter list is a plain child (#2761).
-            names.update(dart_parameter_names(caller_node))
-        # A JS arrow's lone parameter has a field of its own: `x => ...`.
-        if (
-            single := caller_node.child_by_field_name(cs.TS_FIELD_PARAMETER)
-        ) is not None:
-            self._pattern_names(single, descriptor, names)
+            binding_pattern_names(pattern, descriptor, names)
         return names
 
     def _enclosing_scope_names(
         self, caller_node: Node, descriptor: LanguageDescriptor
     ) -> set[str]:
-        # Declaration names visible from the caller's ENCLOSING scopes: sibling
-        # object/class/trait definitions and val/var bindings at every ancestor
-        # level (Scala members are visible regardless of declaration order).
-        # Over-shadowing is conservative: it suppresses an edge, never
-        # fabricates one.
+        # Sibling definitions/bindings at ancestor levels (Scala).
         names: set[str] = set()
         ancestor = caller_node.parent
         while ancestor is not None:
@@ -1396,49 +816,31 @@ class IOAccessProcessor:
         return None
 
     def _emit_direct_call(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        descriptor: LanguageDescriptor,
-        local_names: frozenset[str],
-        lean_handles: _LeanHandles | None,
+        self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> None:
+        descriptor = ctx.descriptor
         if descriptor.object_url_client_calls and self._emit_object_url_client_call(
-            node, caller_spec, descriptor
+            node, ctx
         ):
             return
         raw = call_name(node)
         if raw is None:
-            self._emit_dart_call(
-                node,
-                caller_spec,
-                import_map,
-                sink_by_name,
-                descriptor,
-                local_names,
-                lean_handles,
-            )
+            self._emit_dart_call(node, in_scope, ctx)
             return
-        if lean_handles is not None and self._emit_lean_handle_method(
-            node, caller_spec, raw, descriptor, lean_handles
+        if ctx.lean_handles is not None and (
+            self._emit_lean_handle_method(node, raw, ctx)
+            or self._emit_arg_handle_sink(node, raw, ctx)
         ):
             return
-        if lean_handles is not None and self._emit_arg_handle_sink(
-            node, caller_spec, raw, lean_handles
-        ):
-            return
-        sink = self._resolve_sink(
-            raw,
-            import_map,
-            sink_by_name,
-            local_names,
-            descriptor.sinks_require_import,
-            descriptor.scope_separator,
-        )
+        sink = self._resolve_in_ctx(raw, ctx.sink_by_name, in_scope, ctx)
         if sink is None:
             return
+        identity = self._direct_call_identity(node, sink, ctx)
+        direction = self._direct_call_direction(node, sink, descriptor)
+        self._emit(ctx.caller_spec, direction, sink.kind, identity)
+
+    def _direct_call_identity(self, node: Node, sink: IOSink, ctx: _WalkCtx) -> str:
+        descriptor = ctx.descriptor
         identity = self._network_identity(
             node,
             sink,
@@ -1448,15 +850,7 @@ class IOAccessProcessor:
         )
         if identity is None:
             identity = literal_target(
-                node,
-                sink.target_arg,
-                sink.target_kw,
-                string_type=descriptor.string_type,
-                content_type=descriptor.string_content_type,
-                keyword_arg_type=descriptor.keyword_arg_type,
-                wrapper_type=descriptor.argument_wrapper_type,
-                template_type=descriptor.template_string_type,
-                substitution_type=descriptor.template_substitution_type,
+                node, sink.target_arg, sink.target_kw, descriptor=descriptor
             )
         if (
             identity == DYNAMIC_TARGET
@@ -1468,12 +862,11 @@ class IOAccessProcessor:
                     node, sink.target_arg, descriptor.argument_wrapper_type
                 ),
                 descriptor,
-                import_map,
+                ctx.import_map,
             )
             if formatted is not None:
-                identity = formatted
-        direction = self._direct_call_direction(node, sink, descriptor)
-        self._emit(caller_spec, direction, sink.kind, identity)
+                return formatted
+        return identity
 
     def _direct_call_direction(
         self, node: Node, sink: IOSink, descriptor: LanguageDescriptor
@@ -1486,50 +879,19 @@ class IOAccessProcessor:
         return direction
 
     def _emit_dart_call(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        sink_by_name: dict[str, IOSink],
-        descriptor: LanguageDescriptor,
-        local_names: frozenset[str],
-        lean_handles: _LeanHandles | None,
+        self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> None:
-        # Dart has no call node: a `selector` holding an `argument_part` is the
-        # call, named by its sibling chain as the flow walk names it (issue
-        # #2761). A method on a handle, bound (`f.readAsString()`) or built
-        # inline (`File(p).readAsStringSync()`), is I/O on its resource; any
-        # other call matches the sink table, keyed by its first string arg.
-        if node.type != cs.TS_DART_SELECTOR or not any(
-            c.type == cs.TS_DART_ARGUMENT_PART for c in node.named_children
-        ):
+        if not dart_selector_is_call(node):
             return
         raw = dart_call_name(node)
         if raw is None:
             return
-        if lean_handles is not None and (
-            self._emit_dart_inline_handle(
-                node,
-                raw,
-                caller_spec,
-                import_map,
-                descriptor,
-                local_names,
-                lean_handles,
-            )
-            or self._emit_lean_handle_method(
-                node, caller_spec, raw, descriptor, lean_handles
-            )
+        if ctx.lean_handles is not None and (
+            self._emit_dart_inline_handle(node, raw, in_scope, ctx)
+            or self._emit_lean_handle_method(node, raw, ctx)
         ):
             return
-        sink = self._resolve_sink(
-            raw,
-            import_map,
-            sink_by_name,
-            local_names,
-            descriptor.sinks_require_import,
-            descriptor.scope_separator,
-        )
+        sink = self._resolve_in_ctx(raw, ctx.sink_by_name, in_scope, ctx)
         if sink is None:
             return
         identity = (
@@ -1537,36 +899,24 @@ class IOAccessProcessor:
             if sink.target_arg == 0
             else DYNAMIC_TARGET
         )
-        self._emit(caller_spec, sink.direction, sink.kind, identity)
+        self._emit(ctx.caller_spec, sink.direction, sink.kind, identity)
 
     def _emit_dart_inline_handle(
-        self,
-        node: Node,
-        raw: str,
-        caller_spec: tuple[str, str, str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
-        local_names: frozenset[str],
-        lean_handles: _LeanHandles,
+        self, node: Node, raw: str, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> bool:
-        # `File('a.txt').readAsStringSync()` is named `File().readAsStringSync`:
-        # the constructor's call selector sits two siblings back, past the
-        # `.readAsStringSync` member selector.
+        # `File('a.txt').readAsStringSync()` -> `File().readAsStringSync`:
+        # the constructor's call selector sits two siblings back.
+        lean_handles = ctx.lean_handles
+        if lean_handles is None:
+            return False
         receiver, sep, method = raw.rpartition(cs.SEPARATOR_DOT)
         ctor_name = receiver.removesuffix(_DART_CALL_HOP)
         if not sep or ctor_name == receiver or _DART_CALL_HOP in ctor_name:
             return False
-        ctor = self._resolve_sink(
-            ctor_name,
-            import_map,
-            lean_handles.ctors,
-            local_names,
-            descriptor.sinks_require_import,
-            descriptor.scope_separator,
-        )
+        ctor = self._resolve_in_ctx(ctor_name, lean_handles.tables.ctors, in_scope, ctx)
         if ctor is None:
             return False
-        direction = lean_handles.methods.get(ctor.kind, {}).get(method)
+        direction = lean_handles.tables.methods.get(ctor.kind, {}).get(method)
         member = node.prev_named_sibling
         ctor_call = member.prev_named_sibling if member is not None else None
         if direction is None or ctor_call is None:
@@ -1576,18 +926,12 @@ class IOAccessProcessor:
             if ctor.target_arg == 0
             else DYNAMIC_TARGET
         )
-        self._emit(caller_spec, direction, ctor.kind, identity)
+        self._emit(ctx.caller_spec, direction, ctor.kind, identity)
         return True
 
-    def _emit_object_url_client_call(
-        self,
-        node: Node,
-        caller_spec: tuple[str, str, str],
-        descriptor: LanguageDescriptor,
-    ) -> bool:
-        # `(options?.client ?? this.client).get({ url: '/x', ...options })`:
-        # an HTTP verb on a client-shaped receiver with a literal `url` in the
-        # options object is a NETWORK sink attributed to the calling method.
+    def _emit_object_url_client_call(self, node: Node, ctx: _WalkCtx) -> bool:
+        # `(options?.client ?? this.client).get({ url: '/x', ... })`:
+        descriptor = ctx.descriptor
         func = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None or func.type != descriptor.member_expression_type:
             return False
@@ -1611,19 +955,13 @@ class IOAccessProcessor:
         url = self._object_pair_string(first, descriptor)
         if url is None:
             return False
-        self._emit(caller_spec, direction, ResourceKind.NETWORK, url)
+        self._emit(ctx.caller_spec, direction, ResourceKind.NETWORK, url)
         return True
 
     @classmethod
     def _names_client(cls, receiver: Node, descriptor: LanguageDescriptor) -> bool:
-        # The verb's IMMEDIATE receiver must itself be client-shaped: a bare
-        # `client`, a member whose TAIL property is `client` (`this.client`,
-        # `options?.client`), or wrappers/alternatives thereof
-        # (`(options?.client ?? this.client)`, `client!`). An ancestor
-        # mention is not enough: `this.client.cache.get(...)` calls the
-        # cache, not the client. The operands are checked off an explicit
-        # stack: a generated `a || b || ...` nests one node per term (issue
-        # #3825).
+        # Immediate receiver (and every operand of `??`/`||`/ternary) must be
+        # client-shaped; iterative so long `a || b || ...` chains do not overflow.
         pending = [receiver]
         while pending:
             node = pending.pop()
@@ -1637,14 +975,9 @@ class IOAccessProcessor:
 
     @staticmethod
     def _client_operands(node: Node) -> list[Node] | None:
-        # The operands a wrapper or an alternative may yield, every one of
-        # which must name a client; None for any other node.
         if node.type in (cs.TS_PARENTHESIZED_EXPRESSION, cs.TS_NON_NULL_EXPRESSION):
             return node.named_children[:1]
         if node.type == cs.TS_BINARY_EXPRESSION:
-            # `a ?? b` / `a || b` yields ONE operand at runtime, so EVERY
-            # operand must be client-shaped; a mixed pair may select the
-            # non-client.
             return node.named_children
         if node.type == cs.TS_JS_TERNARY_EXPRESSION:
             return node.named_children[1:]
@@ -1661,9 +994,6 @@ class IOAccessProcessor:
 
     @staticmethod
     def _object_pair_string(obj: Node, descriptor: LanguageDescriptor) -> str | None:
-        # The identity of the object's `url` property, if any: plain and
-        # template-literal urls render exactly like every other sink target
-        # (issue #884); a quoted key (`{ "url": ... }`) counts too.
         for pair in obj.named_children:
             if pair.type != descriptor.pair_type:
                 continue
@@ -1682,10 +1012,7 @@ class IOAccessProcessor:
     def _method_options_direction(
         self, call_node: Node, sink: IOSink, descriptor: LanguageDescriptor
     ) -> IODirection:
-        # fetch(url, {method: 'POST'}) is a write even though the sink's
-        # declared direction is READ (the no-options default GET). A verb
-        # that cannot be read (options variable, spread, computed value)
-        # is honest READ_WRITE rather than a guessed read.
+        # Refine fetch(url, {method: 'POST'}); non-literal or spread options -> READ_WRITE.
         options = positional_arg_node(
             call_node, sink.method_options_arg or 0, descriptor.argument_wrapper_type
         )
@@ -1703,8 +1030,6 @@ class IOAccessProcessor:
             if key is not None and key.strip("'\"") == HTTP_METHOD_OPTION_KEY:
                 method_pair = child
         if method_pair is None:
-            # A spread ({...opts}) can smuggle a verb in; a plain object
-            # without one keeps the declared default.
             return IODirection.READ_WRITE if saw_non_pair else sink.direction
         verb = string_literal(
             method_pair.child_by_field_name(cs.FIELD_VALUE),
@@ -1718,39 +1043,35 @@ class IOAccessProcessor:
         return IODirection.READ_WRITE
 
     def _emit_arg_handle_sink(
-        self,
-        call_node: Node,
-        caller_spec: tuple[str, str, str],
-        raw_name: str,
-        lean_handles: _LeanHandles,
+        self, call_node: Node, raw_name: str, ctx: _WalkCtx
     ) -> bool:
-        # libc FILE* access: the handle is an ARGUMENT (`fprintf(f, ..)`,
-        # `fgets(buf, n, f)`). A bound handle resolves to its resource; the pre-bound
-        # stdin/stdout/stderr globals resolve to their streams; any other handle
-        # expression is a FILE by signature (<dynamic>).
-        sink = lean_handles.arg_sinks.get(raw_name)
+        lean_handles = ctx.lean_handles
+        if lean_handles is None:
+            return False
+        sink = lean_handles.tables.arg_sinks.get(raw_name)
         if sink is None:
             return False
         arguments = call_node.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-        # Comments are named nodes inside the argument list and must not shift the
-        # handle-argument index; safe_decode_text keeps malformed bytes from raising.
-        args = (
-            [child for child in arguments.named_children if child.type != cs.TS_COMMENT]
-            if arguments is not None
-            else []
-        )
-        handle = next(
-            (arg for index, arg in enumerate(args) if index == sink.handle_arg), None
-        )
+        handle: Node | None = None
+        if arguments is not None:
+            args = [
+                child
+                for child in arguments.named_children
+                if child.type != cs.TS_COMMENT
+            ]
+            if 0 <= sink.handle_arg < len(args):
+                handle = args[sink.handle_arg]
         text = safe_decode_text(handle)
         if text is not None:
             if (binding := lean_handles.bindings.get(text)) is not None:
-                self._emit(caller_spec, sink.direction, binding.kind, binding.identity)
+                self._emit(
+                    ctx.caller_spec, sink.direction, binding.kind, binding.identity
+                )
                 return True
             if (stream_kind := LIBC_STD_STREAMS.get(text)) is not None:
-                self._emit(caller_spec, sink.direction, stream_kind, DYNAMIC_TARGET)
+                self._emit(ctx.caller_spec, sink.direction, stream_kind, DYNAMIC_TARGET)
                 return True
-        self._emit(caller_spec, sink.direction, ResourceKind.FILE, DYNAMIC_TARGET)
+        self._emit(ctx.caller_spec, sink.direction, ResourceKind.FILE, DYNAMIC_TARGET)
         return True
 
     def _process_lean_caller(
@@ -1761,17 +1082,11 @@ class IOAccessProcessor:
         language: cs.SupportedLanguage,
         import_map: dict[str, str],
         sink_by_name: dict[str, IOSink],
-        macro_sinks: dict[str, IOSink],
-        stream_sinks: dict[str, IOSink],
     ) -> None:
-        # Non-Python languages take a lean direct-sink walk (issue #714),
-        # seeded with connect-client evidence for Go (issue #912).
         descriptor = LANGUAGE_DESCRIPTORS.get(language)
         if descriptor is None:
             return
-        # A Dart caller's body is the signature's SIBLING `function_body`. The
-        # module itself holds every function body, so, as in the flow walk, it
-        # is walked by none of its own (issue #2761).
+        # Dart module root owns no body of its own (every function body is a sibling).
         if (
             language == cs.SupportedLanguage.DART
             and dart_body_node(caller_node) is None
@@ -1780,17 +1095,17 @@ class IOAccessProcessor:
         lean_handles = _lean_handles_for(language)
         if lean_handles is not None and lean_handles.rpc_clients:
             self._seed_go_rpc_evidence(caller_node, module_qn, import_map, lean_handles)
-        self._emit_direct_sinks(
-            caller_node,
-            caller_spec,
-            import_map,
-            sink_by_name,
-            macro_sinks,
-            stream_sinks,
-            IO_MEMBER_READS.get(language, ()),
-            descriptor,
-            lean_handles,
+        ctx = _WalkCtx(
+            caller_spec=caller_spec,
+            import_map=import_map,
+            sink_by_name=sink_by_name,
+            macro_sinks=IO_MACRO_SINKS.get(language, {}),
+            stream_sinks=IO_STREAM_SINKS.get(language, {}),
+            member_reads=IO_MEMBER_READS.get(language, ()),
+            descriptor=descriptor,
+            lean_handles=lean_handles,
         )
+        self._emit_direct_sinks(caller_node, ctx)
 
     def _seed_go_rpc_evidence(
         self,
@@ -1799,9 +1114,6 @@ class IOAccessProcessor:
         import_map: dict[str, str],
         lean_handles: _LeanHandles,
     ) -> None:
-        # Parameters declared with a generated client type bind like a
-        # constructor would; struct fields go into the module-level field map
-        # consulted by the dotted-receiver fallback.
         parameters = caller_node.child_by_field_name(cs.FIELD_PARAMETERS)
         for parameter in parameters.named_children if parameters is not None else []:
             _collect_go_param_bindings(parameter, import_map, lean_handles.bindings)
@@ -1816,8 +1128,6 @@ class IOAccessProcessor:
         while root.parent is not None:
             root = root.parent
         package_qn = module_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
-        # Go splits a package across files: the struct (and its typed field)
-        # may live in a sibling of the calling file.
         sources = self._go_rpc_field_sources(root, module_qn, import_map)
         key = (package_qn, tuple(sorted(node.id for node, _imports in sources)))
         cached = self._rpc_field_cache.get(key)
@@ -1827,8 +1137,7 @@ class IOAccessProcessor:
         conflicted: set[str] = set()
         for source_root, source_imports in sources:
             _collect_go_file_fields(source_root, source_imports, fields, conflicted)
-        # A name typed to DIFFERENT services in this package cannot be told
-        # apart by the flat receiver-tail lookup: drop it rather than guess.
+        # Drop ambiguous field names typed to different services in the same package.
         for name in conflicted:
             fields.pop(name, None)
         self._rpc_field_cache[key] = fields
@@ -1837,11 +1146,7 @@ class IOAccessProcessor:
     def _go_rpc_field_sources(
         self, root: Node, module_qn: str, import_map: dict[str, str]
     ) -> list[tuple[Node, dict[str, str]]]:
-        # Package membership groups by the file's PARENT DIRECTORY when the
-        # requester's path is known: extension disambiguation (`service.go`
-        # next to `service.ts` -> qn `pkg.service.go`) would split a file
-        # from its Go package under qn-prefix grouping (issue #930 review).
-        # `_test.go` files, including the requesting one, contribute nothing.
+        # Group siblings by directory when known (handles extension-disambiguated qns).
         requester = self._module_paths.get(module_qn)
         requester_dir = requester.parent if requester is not None else None
         package_qn = module_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
@@ -1870,9 +1175,6 @@ class IOAccessProcessor:
         package_qn: str,
         requester_package: str | None,
     ) -> bool:
-        # Membership is (directory, `package` clause): an external
-        # `package svc_test` requester shares a directory with `package svc`
-        # production files without sharing their fields.
         if path.stem.endswith(cs.GO_TEST_FILE_SUFFIX):
             return False
         if not _same_go_package(sibling_qn, path, requester_dir, package_qn):
@@ -1891,8 +1193,6 @@ class IOAccessProcessor:
         caller_spec: tuple[str, str, str],
         lean_handles: _LeanHandles,
     ) -> bool:
-        # `a.userClient.GetUser(...)`: the receiver's LAST segment names a
-        # struct field declared with a generated client type in this module.
         if cs.SEPARATOR_DOT not in receiver or not method[:1].isupper():
             return False
         stem = lean_handles.rpc_fields.get(receiver.rsplit(cs.SEPARATOR_DOT, 1)[-1])
@@ -1907,106 +1207,81 @@ class IOAccessProcessor:
         return True
 
     def _emit_lean_handle_method(
-        self,
-        call_node: Node,
-        caller_spec: tuple[str, str, str],
-        raw_name: str,
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
+        self, call_node: Node, raw_name: str, ctx: _WalkCtx
     ) -> bool:
-        # `f.WriteString(s)` / `br.readLine()` / `out.write(..)`: a method call whose
-        # receiver is a bound handle variable is I/O on that handle's resource. Most
-        # lean grammars spell the receiver `recv.method` in the callee text (Rust
-        # field_expression methods included); Lua spells it `recv:method` (`f:write`),
-        # so the split uses the descriptor's handle-method separator (issue #1204).
-        receiver, sep, method = raw_name.rpartition(descriptor.handle_method_separator)
+        lean_handles = ctx.lean_handles
+        if lean_handles is None:
+            return False
+        receiver, sep, method = raw_name.rpartition(
+            ctx.descriptor.handle_method_separator
+        )
         if not sep:
             return False
         binding = lean_handles.bindings.get(receiver)
         if binding is None:
             return self._emit_rpc_field_method(
-                receiver, method, caller_spec, lean_handles
+                receiver, method, ctx.caller_spec, lean_handles
             )
         if binding.kind == ResourceKind.RPC:
-            # A generated client exposes exactly its RPC methods, all
-            # exported; the operation is request AND response (issue #912).
             if not method[:1].isupper():
                 return False
             self._emit(
-                caller_spec,
+                ctx.caller_spec,
                 IODirection.READ_WRITE,
                 ResourceKind.RPC,
                 f"{binding.identity}{cs.SEPARATOR_DOT}{method}",
             )
             return True
-        direction = lean_handles.methods.get(binding.kind, {}).get(method)
+        direction = lean_handles.tables.methods.get(binding.kind, {}).get(method)
         if direction is None:
             return False
         if (
             direction == IODirection.READ_WRITE
             and binding.kind == ResourceKind.DATABASE
         ):
-            # java.sql `execute(sql)`: refine by the SQL first keyword.
-            direction = sql_direction(call_node, direction, descriptor)
-        self._emit(caller_spec, direction, binding.kind, binding.identity)
+            direction = sql_direction(call_node, direction, ctx.descriptor)
+        self._emit(ctx.caller_spec, direction, binding.kind, binding.identity)
         return True
 
     def _maybe_bind_lean_handle(
-        self,
-        node: Node,
-        in_scope: frozenset[str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
+        self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> None:
-        # Track handle bindings as the source-ordered walk passes each binding node.
-        # Flat like Python's handle walk: last binding wins, no path-sensitivity
-        # (branch-precise handles are an upgrade path).
-        if lean_handles.type_ctors and node.type == cs.TS_CPP_DECLARATION:
-            self._bind_type_decl_handle(node, descriptor, lean_handles)
+        lean_handles = ctx.lean_handles
+        if lean_handles is None:
             return
-        # A Dart assignment shares its node type with the other grammars', but
-        # its value is a flat sibling chain the generic pairing cannot read,
-        # so `f = File('b')` left `f` on its first file (#2761 review).
+        if lean_handles.tables.type_ctors and node.type == cs.TS_CPP_DECLARATION:
+            for name, binding in type_decl_handle_bindings(
+                node, ctx.descriptor, lean_handles.tables.type_ctors
+            ):
+                lean_handles.bindings[name] = binding
+            return
         if (
             node.type in _DART_BINDING_TYPES
-            and descriptor.declarator_type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION
+            and ctx.descriptor.declarator_type
+            == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION
         ):
-            self._bind_dart_handle(node, in_scope, import_map, descriptor, lean_handles)
+            self._bind_dart_handle(node, in_scope, ctx)
             return
         if (
-            node.type != descriptor.declarator_type
+            node.type != ctx.descriptor.declarator_type
             and node.type not in _LEAN_ASSIGNMENT_TYPES
-            and node.type not in descriptor.extra_declarator_types
+            and node.type not in ctx.descriptor.extra_declarator_types
         ):
             return
-        targets, values = binding_targets_values(node, descriptor)
+        targets, values = binding_targets_values(node, ctx.descriptor)
         for name, value in self._paired_binding_values(targets, values):
-            self._apply_lean_binding(
-                name, value, in_scope, import_map, descriptor, lean_handles
-            )
+            self._apply_lean_binding(name, value, in_scope, ctx)
 
     def _bind_dart_handle(
-        self,
-        node: Node,
-        in_scope: frozenset[str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
+        self, node: Node, in_scope: frozenset[str], ctx: _WalkCtx
     ) -> None:
-        # `var f = File('out.txt');` binds `f` to the file, read off the value
-        # chain's last call selector (issue #2761); any other value unbinds
-        # the name, as a rebind does in the other lean grammars.
+        lean_handles = ctx.lean_handles
+        if lean_handles is None:
+            return
         name, rhs = dart_binding_name_and_rhs(node)
         if name is None:
             return
-        # `var s = await Socket.connect(...)` wraps the chain in a unary and an
-        # await node, and the awaited value is the handle: unwrap them as the
-        # flow walk's `_dart_rhs` does, or the flow reaches a socket nothing
-        # writes.
-        while len(rhs) == 1 and rhs[0].type in _DART_VALUE_WRAPPERS:
-            rhs = [c for c in rhs[0].named_children if c.type != cs.TS_COMMENT]
-        # `var g = f;` copies f's handle, as the flow walk does (#2761 review).
+        rhs = dart_unwrap_rhs(rhs)
         alias = (
             lean_handles.bindings.get(safe_decode_text(rhs[0]) or "")
             if len(rhs) == 1 and rhs[0].type == cs.TS_DART_IDENTIFIER
@@ -2023,14 +1298,7 @@ class IOAccessProcessor:
         ctor = (
             None
             if raw is None
-            else self._resolve_sink(
-                raw,
-                import_map,
-                lean_handles.ctors,
-                in_scope,
-                descriptor.sinks_require_import,
-                descriptor.scope_separator,
-            )
+            else self._resolve_in_ctx(raw, lean_handles.tables.ctors, in_scope, ctx)
         )
         if ctor is None:
             return
@@ -2045,9 +1313,7 @@ class IOAccessProcessor:
     def _paired_binding_values(
         targets: list[str | None], values: list[Node]
     ) -> Iterator[tuple[str, Node | None]]:
-        # Pair each named LHS target with its RHS value. One multi-value call feeding
-        # several LHS (Go `f, err := os.Open(..)`): the handle is the FIRST return
-        # value; the later targets (err) are not handles.
+        # Multi-target single-RHS (`f, err := os.Open(..)`): handle is return 0 only.
         spread = len(values) == 1 and len(targets) > 1
         for index, name in enumerate(targets):
             if name is None:
@@ -2063,349 +1329,54 @@ class IOAccessProcessor:
         name: str,
         value: Node | None,
         in_scope: frozenset[str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
+        ctx: _WalkCtx,
     ) -> None:
-        # A C++ init_declarator whose value is an argument_list is the
-        # declaration-constructor form (`std::ifstream in("x")`), owned by
-        # _bind_type_decl_handle: neither bind nor kill here.
-        if value is not None and value.type == cs.TS_ARGUMENT_LIST:
+        # C++ declaration-constructor (`std::ifstream in("x")`) has an argument_list
+        # value and is owned by type_decl_handle_bindings: neither bind nor kill here.
+        lean_handles = ctx.lean_handles
+        if lean_handles is None or (
+            value is not None and value.type == cs.TS_ARGUMENT_LIST
+        ):
             return
-        binding = self._resolve_handle_value(
-            value, in_scope, import_map, descriptor, lean_handles
+
+        def _lookup(key: str) -> frozenset[HandleBinding]:
+            bound = lean_handles.bindings.get(key)
+            return frozenset({bound}) if bound is not None else frozenset()
+
+        env = HandleResolveEnv(
+            descriptor=ctx.descriptor,
+            tables=lean_handles.tables,
+            import_map=ctx.import_map,
+            local_names=in_scope,
+            lookup=_lookup,
+            sinks_require_import=ctx.descriptor.sinks_require_import,
+            follow_call_wrappers=True,
+            follow_derives=True,
+            allow_unnamed_new_type=True,
+            rpc_fallback=(
+                (lambda raw: _rpc_client_binding(raw, ctx.import_map, in_scope))
+                if lean_handles.rpc_clients
+                else None
+            ),
         )
+        binding = next(iter(resolve_lean_handles(value, env)), None)
         if binding is not None:
             lean_handles.bindings[name] = binding
         else:
-            # Rebinding to a non-handle kills the handle.
             lean_handles.bindings.pop(name, None)
 
-    def _resolve_handle_value(
-        self,
-        value: Node | None,
-        in_scope: frozenset[str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
-    ) -> HandleBinding | None:
-        # The HandleBinding an RHS expression yields: a constructor call, a wrapper
-        # around a nested constructor or bound variable, a derive call on a bound
-        # handle, a `new` handle expression, or a handle alias.
-        if value is None:
-            return None
-        node = self._unwrap_result(value)
-        if node.type == descriptor.call_type:
-            return self._handle_from_call(
-                node, in_scope, import_map, descriptor, lean_handles
-            )
-        if (
-            descriptor.new_expression_type is not None
-            and node.type == descriptor.new_expression_type
-        ):
-            return self._handle_from_new(
-                node, in_scope, import_map, descriptor, lean_handles
-            )
-        if node.type == descriptor.identifier_type and node.text is not None:
-            # `g := f` aliases the handle.
-            return lean_handles.bindings.get(node.text.decode(cs.ENCODING_UTF8))
-        return None
-
-    _unwrap_result = staticmethod(rust_unwrap_result)
-
-    def _handle_from_call(
-        self,
-        node: Node,
-        in_scope: frozenset[str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
-    ) -> HandleBinding | None:
-        raw = call_name(node)
-        if raw is None:
-            return None
-        # Wrapper first (`BufReader::new(f)`, `bufio.NewReader(f)`): the resource is
-        # arg0's.
-        if (
-            lean_handles.call_wrappers
-            and self._resolve_sink(
-                raw,
-                import_map,
-                lean_handles.call_wrappers,
-                in_scope,
-                descriptor.sinks_require_import,
-                descriptor.scope_separator,
-            )
-            is not None
-        ):
-            return self._resolve_handle_value(
-                positional_arg_node(node, 0, None),
-                in_scope,
-                import_map,
-                descriptor,
-                lean_handles,
-            )
-        # Derive (`conn.createStatement()`): a same-resource sub-handle.
-        receiver, sep, method = raw.rpartition(cs.SEPARATOR_DOT)
-        if sep:
-            parent = lean_handles.bindings.get(receiver)
-            if parent is not None and method in IO_HANDLE_DERIVES.get(
-                parent.kind, frozenset()
-            ):
-                return parent
-        if lean_handles.rpc_clients:
-            rpc = _rpc_client_binding(raw, import_map, in_scope)
-            if rpc is not None:
-                return rpc
-        ctor = self._resolve_sink(
-            raw,
-            import_map,
-            lean_handles.ctors,
-            in_scope,
-            descriptor.sinks_require_import,
-            descriptor.scope_separator,
-        )
-        if ctor is None:
-            return None
-        return HandleBinding(
-            kind=ctor.kind,
-            identity=self._ctor_identity(
-                node, ctor, descriptor, lean_handles, import_map
-            ),
-        )
-
-    def _handle_from_new(
-        self,
-        node: Node,
-        in_scope: frozenset[str],
-        import_map: dict[str, str],
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
-    ) -> HandleBinding | None:
-        # Java `new`-shaped handles. A wrapper type delegates to arg0 (a nested
-        # constructor or a bound variable); PrintWriter falls through to its filename
-        # overload when arg0 is not a handle.
-        type_node = _new_type_node(node)
-        if type_node is None or type_node.text is None:
-            return None
-        type_name = type_node.text.decode(cs.ENCODING_UTF8)
-        if type_name in lean_handles.new_wrappers:
-            inner = self._resolve_handle_value(
-                positional_arg_node(node, 0, None),
-                in_scope,
-                import_map,
-                descriptor,
-                lean_handles,
-            )
-            if inner is not None:
-                return inner
-        ctor = lean_handles.new_ctors.get(type_name)
-        if ctor is None:
-            # An identity-carrier reached through a wrapper
-            # (`new Scanner(new File("x"))`): `new File` is not a handle, but it
-            # designates the resource, so it resolves to one here.
-            kind = lean_handles.identity_new_types.get(type_name)
-            if kind is None:
-                return None
-            return HandleBinding(
-                kind=kind, identity=self._literal_arg0(node, descriptor)
-            )
-        if ctor.handle_arg is not None:
-            # `new SqlCommand(sql, conn)`: the resource is the connection's, so
-            # inherit the bound handle at handle_arg; fall back to <dynamic> when that
-            # argument is not a handle we track.
-            inner = positional_arg_node(
-                node, ctor.handle_arg, descriptor.argument_wrapper_type
-            )
-            parent = self._resolve_handle_value(
-                inner, in_scope, import_map, descriptor, lean_handles
-            )
-            identity = parent.identity if parent is not None else DYNAMIC_TARGET
-            return HandleBinding(kind=ctor.kind, identity=identity)
-        return HandleBinding(
-            kind=ctor.kind,
-            identity=self._ctor_identity(
-                node, ctor, descriptor, lean_handles, import_map
-            ),
-        )
-
-    def _bind_type_decl_handle(
-        self,
-        node: Node,
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
-    ) -> None:
-        # C++ declaration-constructor handles: `std::ifstream in("x.txt")`
-        # (init_declarator with an argument_list value) and the most vexing parse
-        # `std::ifstream dyn(path)` (a function_declarator), which still binds a FILE
-        # handle with a <dynamic> identity. A bare default-constructed stream
-        # (`std::ifstream f;` + later `f.open(..)`) is an upgrade path.
-        type_node = node.child_by_field_name(cs.TS_FIELD_TYPE)
-        if type_node is None or type_node.text is None:
-            return
-        kind = lean_handles.type_ctors.get(type_node.text.decode(cs.ENCODING_UTF8))
-        if kind is None:
-            return
-        for child in node.named_children:
-            if child.type == cs.TS_CPP_INIT_DECLARATOR:
-                name = cpp_declarator_name(
-                    child.child_by_field_name(cs.FIELD_DECLARATOR)
-                )
-                value = child.child_by_field_name(cs.FIELD_VALUE)
-                if name is not None:
-                    lean_handles.bindings[name] = HandleBinding(
-                        kind=kind,
-                        identity=self._first_string_arg(value, descriptor),
-                    )
-            elif child.type == cs.TS_CPP_FUNCTION_DECLARATOR:
-                name = cpp_declarator_name(
-                    child.child_by_field_name(cs.FIELD_DECLARATOR)
-                )
-                if name is not None:
-                    lean_handles.bindings[name] = HandleBinding(
-                        kind=kind, identity=DYNAMIC_TARGET
-                    )
-
     @staticmethod
-    def _first_string_arg(args: Node | None, descriptor: LanguageDescriptor) -> str:
-        # The first string-literal argument of a constructor's argument_list
-        # (`std::ifstream in("x.txt", std::ios::binary)` -> x.txt).
-        if args is None:
-            return DYNAMIC_TARGET
-        for child in args.named_children:
-            if child.type == descriptor.string_type:
-                return string_literal(
-                    child, descriptor.string_type, descriptor.string_content_type
-                )
-        return DYNAMIC_TARGET
-
-    def _ctor_identity(
-        self,
-        call_node: Node,
-        ctor: HandleConstructor,
-        descriptor: LanguageDescriptor,
-        lean_handles: _LeanHandles,
-        import_map: dict[str, str],
-    ) -> str:
-        """Resolve the handle's resource identity: the constructor's literal
-        target, or -- when that is a factory call / `new` identity-carrier one
-        level down (`Files.newBufferedWriter(Path.of("cfg"))`) -- the literal
-        it carries."""
-        identity = literal_target(
-            call_node,
-            ctor.target_arg,
-            ctor.target_kw,
-            string_type=descriptor.string_type,
-            content_type=descriptor.string_content_type,
-            keyword_arg_type=descriptor.keyword_arg_type,
-            wrapper_type=descriptor.argument_wrapper_type,
-            template_type=descriptor.template_string_type,
-            substitution_type=descriptor.template_substitution_type,
-        )
-        if identity != DYNAMIC_TARGET or ctor.target_arg != 0:
-            return identity
-        # Identity one level down: `Files.newBufferedReader(Path.of("cfg"))` and
-        # `new Scanner(new File("x"))` carry the literal in the factory call / File
-        # constructor at the target position.
-        arg = positional_arg_node(call_node, 0, None)
-        if arg is None:
-            return identity
-        if lean_handles.identity_calls and arg.type == descriptor.call_type:
-            raw = call_name(arg)
-            # A static import (`import static java.nio.file.Path.of`) spells the
-            # factory bare (`of("cfg")`); resolve it through the import map to its
-            # qualified form so the literal is still recovered (Greptile review, #1204).
-            # Membership is NOT shadow-aware (#1216, accepted limitation): a
-            # same-class/inherited `of(..)` or a local nested `Path` class still
-            # matches, mis-attributing a literal identity where `<dynamic>` would
-            # be correct. Fixing it needs the full call resolver in this
-            # deliberately lightweight path, for triggers that are valid but
-            # uncommon Java (a shadowed static import, or a local nested class
-            # reusing a well-known name).
-            if raw is not None and (
-                raw in lean_handles.identity_calls
-                or import_map.get(raw) in lean_handles.identity_calls
-            ):
-                return self._literal_arg0(arg, descriptor)
-        if (
-            lean_handles.identity_new_types
-            and descriptor.new_expression_type is not None
-            and arg.type == descriptor.new_expression_type
-        ):
-            inner_type = _new_type_node(arg)
-            if (
-                inner_type is not None
-                and inner_type.text is not None
-                and inner_type.text.decode(cs.ENCODING_UTF8)
-                in lean_handles.identity_new_types
-            ):
-                return self._literal_arg0(arg, descriptor)
-        return identity
-
-    @staticmethod
-    def _literal_arg0(node: Node, descriptor: LanguageDescriptor) -> str:
-        return literal_target(
-            node,
-            0,
-            None,
-            string_type=descriptor.string_type,
-            content_type=descriptor.string_content_type,
-            keyword_arg_type=descriptor.keyword_arg_type,
-            wrapper_type=descriptor.argument_wrapper_type,
-            template_type=descriptor.template_string_type,
-            substitution_type=descriptor.template_substitution_type,
-        )
-
-    @staticmethod
-    def _resolve_sink[T](
-        raw: str,
-        import_map: dict[str, str],
-        sink_by_name: dict[str, T],
-        local_names: frozenset[str],
-        sinks_require_import: bool,
-        scope_separator: str | None = None,
+    def _resolve_in_ctx[T](
+        raw: str, mapping: dict[str, T], in_scope: frozenset[str], ctx: _WalkCtx
     ) -> T | None:
-        # Rust (scope_separator="::"): sinks are keyed only under the full `std::`
-        # form. Expand the head segment through the import map on `::` (`use std::fs;
-        # fs::write` -> `std::fs::write`; a fully-qualified `std::fs::write` has an
-        # unimported `std` head and stays as-is). A bare `fs::write` with no import
-        # does not expand and misses, so no false match on a local `mod fs`. A head
-        # bound to a local name is shadowed.
-        if scope_separator is not None:
-            head, _, rest = raw.partition(scope_separator)
-            if head in local_names:
-                return None
-            base = import_map.get(head)
-            if base is not None:
-                raw = f"{base}{scope_separator}{rest}" if rest else base
-            return sink_by_name.get(raw)
-        # Match a JS/TS/Go call against the sink table, respecting shadowing:
-        #  - a name bound locally (a local `const fs`, `function fetch`, or a
-        #    parameter) is never the builtin, so no match.
-        #  - the import-normalised name is tried first, so an ALIASED builtin
-        #    (`const myfs = require('fs')` -> myfs.x resolves to fs.x) matches.
-        #  - the raw dotted name is a last resort, allowed only when the head
-        #    resolves to the genuine module (a builtin maps `fs` -> `fs` /
-        #    `fs.default` / `node:fs...`; a local `import fs from './x'` maps it
-        #    elsewhere, so its raw `fs.writeFileSync` must not fire).
-        head, sep, _ = raw.partition(cs.SEPARATOR_DOT)
-        if (head if sep else raw) in local_names:
-            return None
-        # Go stdlib is always imported, so a dotted sink whose package head is NOT
-        # imported (e.g. a package-scope `var os`) is not the stdlib package.
-        if sinks_require_import and sep and head not in import_map:
-            return None
-        # The import-normalised name matches first: a JS named import may resolve to
-        # `node:fs.writeFileSync` (node:-stripped too), and a Go call resolves through
-        # its package path (`http.Get` -> `net/http.Get`, aliases included), which the
-        # registry keys on, so a third-party pkg named `http` misses.
-        if (sink := match_normalised(raw, import_map, sink_by_name)) is not None:
-            return sink
-        if not sep:
-            return None
-        if not head_is_genuine_module(import_map.get(head), head):
-            return None
-        return sink_by_name.get(raw)
+        return resolve_sink(
+            raw,
+            ctx.import_map,
+            mapping,
+            in_scope,
+            sinks_require_import=ctx.descriptor.sinks_require_import,
+            scope_separator=ctx.descriptor.scope_separator,
+        )
 
     def _emit_call(
         self,
@@ -2461,10 +1432,6 @@ class IOAccessProcessor:
         keyword_arg_type: str | None,
         wrapper_type: str | None,
     ) -> str | None:
-        # A request URL built from a module constant or a `+` still names
-        # the endpoint it calls (issue #2521). Only NETWORK targets fold:
-        # they are what endpoint linking reads, and every other resource
-        # kind keeps the identity shape its consumers already match on.
         if grammar is None or sink.kind is not ResourceKind.NETWORK:
             return None
         target = target_arg_node(
@@ -2499,54 +1466,28 @@ class IOAccessProcessor:
         scope_node: Node,
         in_scope: set[str],
     ) -> None:
-        # `os.environ['K']` reads (and, on an assignment's LHS, writes) the
-        # process-env mapping: the subscript spelling of the `os.getenv` /
-        # `os.environ.get` env sink, matched against the shared member-read
-        # catalog (issue #1324). The object's dotted text is import-normalised,
-        # so an aliased import (`import os as o` -> `o.environ['K']`) still
-        # reads `os.environ`. The receiver head must be an imported name (an
-        # unimported `os` is a local or a NameError, never the stdlib module),
-        # and a name bound anywhere in the enclosing scope is local for the
-        # whole scope, shadowing the import -- except a `global`-declared name,
-        # whose rebinding only shadows reads AFTER the rebind in source order.
-        member_reads = IO_MEMBER_READS.get(cs.SupportedLanguage.PYTHON, ())
-        if not member_reads:
-            return
-        obj = node.child_by_field_name(cs.FIELD_VALUE)
-        if obj is None or obj.text is None:
-            return
-        obj_text = obj.text.decode(cs.ENCODING_UTF8)
-        raw_head, _, _ = obj_text.partition(cs.SEPARATOR_DOT)
-        if (
-            import_map.get(raw_head) is None
-            or raw_head in in_scope
-            or python_globally_rebound_before(
-                scope_node, raw_head, node.start_byte or 0
+        # `os.environ['K']` reads (or writes on assignment LHS) ENV::K when `os`
+        # is imported and not shadowed by a local or prior `global` rebind.
+        at_byte = node.start_byte or 0
+        matched = match_py_env_subscript(
+            node,
+            import_map,
+            IO_MEMBER_READS.get(cs.SupportedLanguage.PYTHON, ()),
+            is_shadowed=lambda head: (
+                head in in_scope
+                or python_globally_rebound_before(scope_node, head, at_byte)
+            ),
+        )
+        if matched is not None:
+            self._emit(
+                caller_spec,
+                self._py_subscript_direction(node),
+                matched.kind,
+                matched.identity,
             )
-        ):
-            return
-        normalised = normalise(obj_text, import_map)
-        if normalised is None:
-            return
-        for prefix, kind in member_reads:
-            if normalised != prefix:
-                continue
-            index = node.child_by_field_name(cs.TS_PY_FIELD_SUBSCRIPT)
-            identity = (
-                string_literal(index, cs.TS_PY_STRING, cs.TS_PY_STRING_CONTENT)
-                if index is not None and index.type == cs.TS_PY_STRING
-                else DYNAMIC_TARGET
-            )
-            self._emit(caller_spec, self._py_subscript_direction(node), kind, identity)
-            return
 
     @staticmethod
     def _py_subscript_direction(node: Node) -> IODirection:
-        # A subscript on an assignment's LHS mutates the resource:
-        # `os.environ['K'] = v` is a WRITE (mislabelling it a read hid dotenv's
-        # core behaviour); `+=` reads the old value AND writes. Any other
-        # position (the assignment RHS included) stays a read. Node equality is
-        # by .id (the bindings hand out fresh Node objects).
         parent = node.parent
         if parent is None:
             return IODirection.READ
@@ -2569,8 +1510,6 @@ class IOAccessProcessor:
         import_map: dict[str, str],
         ctor_by_name: dict[str, HandleConstructor],
     ) -> HandleBinding | None:
-        # The handle a method call runs on: a bound name (`p.read_text()`),
-        # or the constructor call itself (`Path("/x").read_text()`).
         receiver, sep, _method = raw_name.rpartition(cs.SEPARATOR_DOT)
         if not sep:
             return None
@@ -2587,8 +1526,7 @@ class IOAccessProcessor:
         binding: HandleBinding,
     ) -> bool:
         method = raw_name.rpartition(cs.SEPARATOR_DOT)[2]
-        methods = IO_HANDLE_METHODS.get(binding.kind, {})
-        direction = methods.get(method)
+        direction = IO_HANDLE_METHODS.get(binding.kind, {}).get(method)
         if direction is None:
             return False
         if binding.kind == ResourceKind.DATABASE and method.startswith("execute"):
@@ -2603,8 +1541,8 @@ class IOAccessProcessor:
         kind: ResourceKind,
         identity: str,
     ) -> None:
-        # Only enabled edges survive the filter; if none do, skip the Resource node
-        # too so selective capture never leaves an orphaned I/O node.
+        # Skip the Resource node when no edge is enabled so selective capture leaves
+        # no orphaned nodes.
         rels = [r for r in self._rels(direction) if self._selection.rel_enabled(r)]
         if not rels:
             return

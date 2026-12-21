@@ -14,16 +14,6 @@ from codebase_rag.tools.file_writer import (
 pytestmark = [pytest.mark.anyio]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
-@pytest.fixture
-def temp_project_root(tmp_path: Path) -> Path:
-    return tmp_path
-
-
 @pytest.fixture
 def file_writer(temp_project_root: Path) -> FileWriter:
     return FileWriter(str(temp_project_root))

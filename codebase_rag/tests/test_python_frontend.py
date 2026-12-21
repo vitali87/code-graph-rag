@@ -182,20 +182,19 @@ def test_unicode_call_site_and_column_conversions() -> None:
 
 
 def test_record_site_degrades_on_parso_cache_keyerror() -> None:
-    # parso evicts a module and jedi's lookup raises KeyError (issue #3290).
     script = MagicMock()
     script.infer.side_effect = KeyError("evicted")
     facts = SemanticFacts()
     _record_site(
         script, ["x = obj.method()\n"], "a.py", ("method", 1, 8), Path("/repo"), facts
     )
-    assert not facts.resolved_call_sites and not facts.external_sites
+    assert not facts.resolved_call_sites
+    assert not facts.external_sites
 
 
 def test_parso_cache_eviction_does_not_abort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Trigger 5 stands in for parso's mid-run eviction (issue #3290).
     from parso import cache
 
     monkeypatch.setattr(cache, "_CACHED_SIZE_TRIGGER", 5)
@@ -217,7 +216,6 @@ def test_parso_cache_eviction_does_not_abort(
 def test_python_frontend_failure_leaves_heuristics_in_charge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A failure past the per-site handler must not abort the sync (#3290).
     from codebase_rag.parsers.frontends.registry import FRONTENDS
 
     def crash(*_args, **_kwargs):
@@ -233,4 +231,5 @@ def test_python_frontend_failure_leaves_heuristics_in_charge(
     updater.factory.definition_processor.python_call_sites = sites
     updater.factory.definition_processor.python_external_sites = externals
     GraphUpdater._run_python_frontend(updater)
-    assert sites == {} and externals == set()
+    assert sites == {}
+    assert externals == set()
