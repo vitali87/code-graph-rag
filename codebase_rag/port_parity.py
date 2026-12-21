@@ -40,7 +40,7 @@ from .structural_delta import _is_receiver, _language
 from .types_defs import PropertyDict, PropertyValue, ResultValue
 from .utils.path_utils import portable_posix
 
-_CAMEL_BOUNDARY = re.compile(cs.PORT_CAMEL_BOUNDARY_PATTERN)
+_CAMEL_BOUNDARY = re.compile("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
 class PortCheckError(ValueError):
@@ -190,18 +190,18 @@ class _Pairing(NamedTuple):
 def normalize_name(name: str) -> str:
     """Fold case convention and surrounding underscores, so `_read_number`,
     `readNumber` and `ReadNumber` compare equal."""
-    core = name.strip(cs.PORT_NAME_STRIP_CHARS) or name
-    return _CAMEL_BOUNDARY.sub(cs.PORT_NAME_JOIN, core).lower()
+    core = name.strip("_") or name
+    return _CAMEL_BOUNDARY.sub("_", core).lower()
 
 
 def parse_pairs(values: Iterable[str]) -> list[tuple[str, str]]:
     """`OLD=NEW` options as (old, new) targets."""
     pairs: list[tuple[str, str]] = []
     for value in values:
-        old, sep, new = value.partition(cs.PORT_PAIR_SEPARATOR)
+        old, sep, new = value.partition("=")
         if not sep or not old.strip() or not new.strip():
             raise PortCheckError(
-                cs.PORT_ERR_PAIR_FORMAT.format(value=value), cs.PORT_EXIT_USAGE
+                f"--pair takes OLD=NEW, got '{value}'.", cs.PORT_EXIT_USAGE
             )
         pairs.append((old.strip(), new.strip()))
     return pairs
@@ -223,9 +223,7 @@ def port_check(
     new_scope = _normalise_scope(new.scope)
     if old.project == new.project and _overlaps(old_scope, new_scope):
         raise PortCheckError(
-            cs.PORT_ERR_OVERLAPPING_SCOPES.format(
-                old=old.scope, new=new.scope, project=old.project
-            ),
+            f"The scopes '{old.scope}' and '{new.scope}' overlap in project '{old.project}': each definition must belong to one side.",
             cs.PORT_EXIT_USAGE,
         )
     graphs: dict[str, _ProjectGraph] = {}
@@ -448,9 +446,7 @@ def _side(
     }
     if not chosen:
         raise PortCheckError(
-            cs.PORT_ERR_EMPTY_SCOPE.format(
-                project=spec.project, scope=spec.scope or cs.SEPARATOR_DOT
-            )
+            f"No function or method of project '{spec.project}' lies under '{spec.scope or cs.SEPARATOR_DOT}'. A scope is a path relative to the repository root, as `cgr graph definition` prints it."
         )
     calls = {
         caller: {callee: res for callee, res in callees.items() if callee in chosen}
@@ -472,11 +468,7 @@ def _resolve_target(side: _Side, target: str) -> str:
     matches = [qn for qn in side.callables if qn.endswith(cs.SEPARATOR_DOT + target)]
     if len(matches) != 1:
         raise PortCheckError(
-            cs.PORT_ERR_PAIR_TARGET.format(
-                target=target,
-                count=len(matches),
-                scope=side.spec.scope or cs.SEPARATOR_DOT,
-            )
+            f"--pair: '{target}' names {len(matches)} definitions under '{side.spec.scope or cs.SEPARATOR_DOT}'; give a qualified name, or a dotted suffix of one, that names exactly one."
         )
     return matches[0]
 
@@ -537,9 +529,7 @@ def _pair_explicit(
         n = _resolve_target(new, new_target)
         if o in taken_old or n in taken_new:
             raise PortCheckError(
-                cs.PORT_ERR_PAIR_TWICE.format(
-                    qualified_name=o if o in taken_old else n
-                ),
+                f"--pair: '{o if o in taken_old else n}' is paired more than once.",
                 cs.PORT_EXIT_USAGE,
             )
         taken_old.add(o)

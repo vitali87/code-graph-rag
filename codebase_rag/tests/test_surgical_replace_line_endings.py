@@ -23,11 +23,6 @@ CRLF = b"def a():\r\n    return 1\r\n\r\n\r\ndef b():\r\n    return 1\r\n"
 DUP = b"def x():\n    total = 0\n    return total\n\n\ndef y():\n    total = 0\n    return total\n"
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 def _editor(root: Path, files: dict[str, bytes]) -> FileEditor:
     for name, data in files.items():
         (root / name).write_bytes(data)

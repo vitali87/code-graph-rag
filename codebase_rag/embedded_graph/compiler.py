@@ -20,14 +20,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..constants.embedded_graph import (
-    EG_ALL_LIVE,
-    EG_ERR_NOT_NODE,
-    EG_ERR_NOT_REL,
     EG_ERR_UNSUPPORTED,
-    EG_ERR_VARLEN_VAR,
     EG_WHAT_PARAM_PATTERN_PROPS,
     EG_WHAT_PATH_VARIABLES,
-    EG_WHAT_VARLEN_ROW_PROPS,
     EgBinary,
     EgDecode,
     EgDirection,
@@ -48,7 +43,7 @@ from .expressions import (
 )
 from .types import Kind, T
 
-ALL_LIVE = EG_ALL_LIVE
+ALL_LIVE = "*"
 
 
 @dataclass
@@ -535,7 +530,7 @@ class _MatchBuilder:
         bound = self.scope.get(np.var) if np.var and self.scope.has(np.var) else None
         if bound is not None:
             if bound.t.kind not in (Kind.NODE, Kind.ANY, Kind.NULL):
-                raise CompileError(EG_ERR_NOT_NODE.format(name=np.var))
+                raise CompileError(f"expected a node for `{np.var}`")
             self.conds.append(sq.eq(sq.column(alias, sq.ID), bound.sql))
         labels = np.labels or self._labels_from_where(np.var)
         names = labels or (bound.names if bound is not None else ())
@@ -601,7 +596,7 @@ class _MatchBuilder:
             if self.scope.has(rp.var):
                 bound = self.scope.get(rp.var)
                 if bound.t.kind != Kind.REL:
-                    raise CompileError(EG_ERR_NOT_REL.format(name=rp.var))
+                    raise CompileError(f"expected a relationship for `{rp.var}`")
                 self.conds.append(sq.eq(sq.column(alias, sq.ID), bound.sql))
             else:
                 self._bind(rp.var, CE(sq.column(alias, sq.ID), ty.REL, alias, rp.types))
@@ -696,7 +691,9 @@ class _MatchBuilder:
         right: CE,
     ) -> None:
         if rp.var is not None:
-            raise CompileError(EG_ERR_VARLEN_VAR)
+            raise CompileError(
+                "a variable-length relationship cannot be bound to a variable"
+            )
         low, high = rp.var_length or (1, None)
         seeds, forward = self._walk_seeds(left_np, right_np)
         # Walked from its far end, an outgoing pattern follows edges in.
@@ -737,7 +734,9 @@ class _MatchBuilder:
         for key, value in rp.props.items:
             if free_vars(value):
                 raise CompileError(
-                    EG_ERR_UNSUPPORTED.format(what=EG_WHAT_VARLEN_ROW_PROPS)
+                    EG_ERR_UNSUPPORTED.format(
+                        what="variable-length relationship properties that read a variable"
+                    )
                 )
             rhs = self.x.native(self.x.compile(value, Scope()))
             conds.append(sq.eq(sq.prop_of(sq.EDGE, key), rhs))
