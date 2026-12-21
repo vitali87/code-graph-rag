@@ -436,11 +436,11 @@ def test_scoped_reingest_drops_the_old_constant_annotation(tmp_path: Path) -> No
 
 
 def test_a_requeued_constant_keeps_its_disambiguated_owner(tmp_path: Path) -> None:
-    """The requeue rebuilds a Constant's owner from its qn, not its path.
+    """The requeue uses the disambiguated module recorded for the file.
 
     `settings.c` beside `settings.py` suffixes the Python module to
     `proj.settings.py`. `base_module_qn` runs before that disambiguation and
-    yields the bare `proj.settings`, so a requeue keyed on the path resolved
+    yields the bare `proj.settings`, so deriving it from the path alone resolved
     `Widget` through the C module's scope and gained an OF_TYPE edge a clean
     index never has (Copilot, PR #1931; the Parameter/Field shape is #1935).
     Touching an unrelated third file leaves the constant to the requeue.

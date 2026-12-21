@@ -785,7 +785,7 @@ CAPTURE_GROUP_SUMMARIES: dict[CaptureGroup, str] = {
         "One node per enum member, with its position and value."
     ),
     CaptureGroup.CONSTANTS: (
-        "One node per module-level constant, with its declared type and value. "
+        "One node per constant declared by a module or type, with its declared type and value. "
         "A constant's OF_TYPE edge belongs to parameters, so constant types "
         "need both."
     ),
@@ -1324,7 +1324,7 @@ CYPHER_PROJECT_FIELD_TYPES = (
     "RETURN f.qualified_name AS qualified_name, f.type_name AS type_name, "
     "f.path AS path"
 )
-# The Constant counterpart (issue #1806): an annotated module-level
+# The Constant counterpart (issue #1806): an annotated
 # constant carries OF_TYPE the same way, so the incremental requeue needs
 # the same read-back for files a run does not re-parse.
 CYPHER_PROJECT_CONSTANT_TYPES = (

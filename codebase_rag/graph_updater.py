@@ -89,7 +89,11 @@ from .parsers.callable_flow_scope import (
     go_file_flow,
     handed_names,
 )
-from .parsers.constant_nodes import PendingConstantType
+from .parsers.constant_nodes import (
+    DeclaredConstant,
+    PendingConstantType,
+    emit_constant_rows,
+)
 from .parsers.contract_linking import link_contracts
 from .parsers.cpp.included_tables import TableReader
 from .parsers.cpp.preproc_recovery import parse_with_preproc_recovery
@@ -5660,7 +5664,6 @@ class GraphUpdater:
         requeued: set[str],
         make: Callable[[str, str, str, str], P],
         *,
-        owner_of: Callable[[str, str], str] | None = None,
         require_registry_read: bool = False,
     ) -> None:
         # OF_TYPE for Parameter, Field, and Constant nodes of unchanged files
@@ -5692,12 +5695,9 @@ class GraphUpdater:
                 continue
             if path in self._reparsed_file_keys:
                 continue
-            owner = (
-                owner_of(qn, path)
-                if owner_of is not None
-                else self._recorded_module_qn(path)
-            )
-            pending.append(make(qn, owner, type_name, path))
+            # A class or inline module may own a constant. Type names still
+            # resolve in the file's disambiguated module, just as at ingest.
+            pending.append(make(qn, self._recorded_module_qn(path), type_name, path))
             requeued.add(qn)
 
     def _fetch_rehydrate_rows(
@@ -5900,7 +5900,6 @@ class GraphUpdater:
             dp.pending_constant_types,
             dp.requeued_constant_qns,
             PendingConstantType,
-            owner_of=lambda qn, _path: qn.rpartition(cs.SEPARATOR_DOT)[0],
             require_registry_read=True,
         )
 
@@ -12117,6 +12116,24 @@ class GraphUpdater:
         dp = self.factory.definition_processor
         module_qn = dp.file_module_qn(filepath)
         dp.module_qn_to_file_path[module_qn] = filepath
+        if self._go_read is not None and self.capture.rel_enabled(
+            cs.RelationshipType.DEFINES_CONSTANT
+        ):
+            # The rows gate releases these after the engine's Module node.
+            constants = [
+                DeclaredConstant(name, line, col, ty, value, None, doc)
+                for name, line, col, ty, value, doc in self._go_read.go_constants(
+                    key or ""
+                )
+            ]
+            if constants:
+                emit_constant_rows(
+                    self._sink,
+                    dp.pending_constant_types,
+                    module_qn,
+                    constants,
+                    dp.module_file_props(filepath, cs.SupportedLanguage.GO),
+                )
         with self.function_registry.in_language(cs.SupportedLanguage.GO):
             go_engine.register_slot(
                 module_qn,
@@ -12167,6 +12184,7 @@ class GraphUpdater:
             rows_paths=rows,
             parameters=self._go_members(cs.RelationshipType.HAS_PARAMETER),
             fields=self._go_members(cs.RelationshipType.HAS_FIELD),
+            constants=self._go_members(cs.RelationshipType.DEFINES_CONSTANT),
         )
         self._go_slots = go_engine.go_slot_definitions(self._go_read, rows)
 

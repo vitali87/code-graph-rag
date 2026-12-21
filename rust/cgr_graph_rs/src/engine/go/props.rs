@@ -38,7 +38,7 @@ use super::docs;
 use super::extract::{
     chain_return, field_types, first_result, named_children, signature, text, Site,
 };
-use super::facts::{Groups, Lists, Members};
+use super::facts::{DeclaredConstant, Groups, Lists, Members};
 use super::syntax::{
     FIELD_BODY, FIELD_NAME, FIELD_PARAMETERS, FIELD_RESULT, PARAMETER_DECLARATION, PARAMETER_LIST,
     VARIADIC_PARAMETER_DECLARATION,
@@ -193,6 +193,7 @@ pub struct DefinitionProps {
 /// (`Engine::go_index_members`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileProps {
+    pub constants: Vec<DeclaredConstant>,
     pub docstring: Option<String>,
     pub definitions: Vec<(usize, DefinitionProps)>,
     pub enclosed: Vec<(usize, Enclosing)>,

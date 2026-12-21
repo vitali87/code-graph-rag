@@ -8157,7 +8157,7 @@
     },
     {
       "label": "Constant",
-      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, value: string?}"
+      "properties": "{qualified_name: string, name: string, path: string, absolute_path: string, start_line: int?, start_col: int?, type_name: string?, value: string?, docstring: string?}"
     }
   ],
   "graph_relationships": [
@@ -8599,7 +8599,12 @@
     {
       "type": "DEFINES_CONSTANT",
       "sources": [
-        "Module"
+        "Module",
+        "Class",
+        "Interface",
+        "Enum",
+        "Type",
+        "Union"
       ],
       "targets": [
         "Constant"
@@ -9596,6 +9601,12 @@
         {
           "name": "value",
           "number": 8,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "docstring",
+          "number": 9,
           "type": "STRING",
           "repeated": false
         }

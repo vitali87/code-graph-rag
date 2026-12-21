@@ -2285,11 +2285,11 @@ _ENUM_VARIANT_NODE_PROPS = (
     "start_line: int?, start_col: int?, index: int, value: string?, docstring: string?}"
 )
 
-# A module-level constant (issue #1806). `value` is the right-hand side as
+# A constant declared by a module or type (issue #1806). `value` is the right-hand side as
 # written, absent when it is longer than CONSTANT_VALUE_MAX_CHARS.
 _CONSTANT_NODE_PROPS = (
     "{qualified_name: string, name: string, path: string, absolute_path: string, "
-    "start_line: int?, start_col: int?, type_name: string?, value: string?}"
+    "start_line: int?, start_col: int?, type_name: string?, value: string?, docstring: string?}"
 )
 
 _GLOSS_NODE_PROPS = (
@@ -2681,10 +2681,8 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
         RelationshipType.HAS_VARIANT,
         (NodeLabel.ENUM_VARIANT,),
     ),
-    # Only a Module declares one today: a class-level member is a Field
-    # (issue #1805), so the two labels never share a qualified name.
     RelationshipSchema(
-        (NodeLabel.MODULE,),
+        (NodeLabel.MODULE, *_FIELD_OWNER_LABELS),
         RelationshipType.DEFINES_CONSTANT,
         (NodeLabel.CONSTANT,),
     ),
