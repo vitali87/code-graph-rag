@@ -88,6 +88,33 @@ def test_unit_suite_jobs_prefetch_this_model_before_pytest(
     )
 
 
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [(w, j) for w, j, _ in _jobs_running_the_unit_suite()],
+)
+def test_unit_suite_jobs_check_local_cache_before_downloading(
+    workflow: str, job: str
+) -> None:
+    steps = _steps_for(workflow, job)
+    scripts = [
+        _step_script(step)
+        for step in steps
+        if f'snapshot_download("{EMBEDDING_MODEL}")' in _step_script(step)
+        or f"snapshot_download('{EMBEDDING_MODEL}')" in _step_script(step)
+    ]
+    assert scripts, f"{workflow}:{job} has no prefetch step"
+    script = scripts[0]
+    probe_pos = script.find("has_local_embedding_weights()")
+    download_pos = script.find("snapshot_download(")
+    assert probe_pos != -1, (
+        f"{workflow}:{job} calls snapshot_download without checking "
+        "has_local_embedding_weights() first, hitting HuggingFace on warm caches"
+    )
+    assert probe_pos < download_pos, (
+        f"{workflow}:{job} checks local weights after snapshot_download"
+    )
+
+
 class TestLocalWeightsProbe:
     """`has_local_embedding_weights()` must answer without touching the network.
 
