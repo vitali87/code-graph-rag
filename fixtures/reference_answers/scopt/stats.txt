@@ -34,8 +34,9 @@ Scoped to: scopt
 │ CONTAINS_FOLDER     │    35 │
 │ OVERRIDES           │    11 │
 │ LINKS_TO            │     1 │
+│ DEPENDS_ON_EXTERNAL │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 2,539 │
+│ Total Relationships │ 2,540 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

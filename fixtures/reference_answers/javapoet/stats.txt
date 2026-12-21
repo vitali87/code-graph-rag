@@ -37,10 +37,11 @@ Scoped to: javapoet
 │ OVERRIDES           │    20 │
 │ INHERITS            │    13 │
 │ CONTAINS_FOLDER     │    12 │
+│ DEPENDS_ON_EXTERNAL │     9 │
 │ IMPLEMENTS          │     6 │
 │ REFERENCES          │     5 │
 ├─────────────────────┼───────┤
-│ Total Relationships │ 6,955 │
+│ Total Relationships │ 6,964 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

@@ -57,6 +57,11 @@ MANIFESTS: tuple[str, ...] = (
     "composer.json",
     "pubspec.yaml",
     "app.csproj",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "build.sbt",
+    "libs.versions.toml",
 )
 
 SHAPES = 5
@@ -410,6 +415,66 @@ def _csproj(entries: list[Entry], _shapes: int) -> Manifest:
     return Manifest("\n".join(lines) + "\n", expected, [])
 
 
+def _maven(entries: list[Entry], _shapes: int) -> Manifest:
+    lines = ["<project><dependencies>"]
+    expected: list[Triple] = []
+    for e in entries:
+        tag = "plugin" if e.shape == SHAPE_DECOY else "dependency"
+        lines.append(f"<{tag}><groupId>org</groupId><artifactId>{e.name}</artifactId>")
+        version = e.version if e.shape in (SHAPE_VERSIONED, SHAPE_RICH) else ""
+        if version:
+            lines.append(f"<version>{version}</version>")
+        elif e.shape == SHAPE_WRONG:
+            lines.append("<version>${missing}</version>")
+        scope = "test" if e.shape == SHAPE_RICH else "compile"
+        if scope == "test":
+            lines.append("<scope>test</scope>")
+        lines.append(f"</{tag}>")
+        if e.shape != SHAPE_DECOY:
+            expected.append(_triple(f"org:{e.name}", version, {"group": scope}))
+    lines.append("</dependencies></project>")
+    return Manifest("\n".join(lines), expected, [])
+
+
+def _gradle(entries: list[Entry], _shapes: int) -> Manifest:
+    lines = ["dependencies {"]
+    expected: list[Triple] = []
+    for e in entries:
+        if e.shape == SHAPE_DECOY:
+            lines.append(f'// api("org:{e.name}:{e.version}")')
+            continue
+        group = "testImplementation" if e.shape == SHAPE_RICH else "api"
+        version = e.version if e.shape in (SHAPE_RICH, SHAPE_VERSIONED) else ""
+        suffix = f":{version}" if version else ""
+        if e.shape == SHAPE_WRONG:
+            suffix = ":$unresolved"
+        lines.append(f'{group}("org:{e.name}{suffix}")')
+        expected.append(_triple(f"org:{e.name}", version, {"group": group}))
+    return Manifest("\n".join([*lines, "}"]), expected, [])
+
+
+def _sbt(entries: list[Entry], _shapes: int) -> Manifest:
+    lines: list[str] = []
+    expected: list[Triple] = []
+    for e in entries:
+        if e.shape == SHAPE_DECOY:
+            lines.append(f'val other = "org" % "{e.name}" % "{e.version}"')
+            continue
+        version = e.version if e.shape in (SHAPE_RICH, SHAPE_VERSIONED) else ""
+        token = f'"{version}"' if version else "managedVersion"
+        suffix = " % Test" if e.shape == SHAPE_RICH else ""
+        lines.append(f'libraryDependencies += "org" %% "{e.name}" % {token}{suffix}')
+        scope = "test" if suffix else "compile"
+        expected.append(_triple(f"org:{e.name}", version, {"group": scope}))
+    return Manifest("\n".join(lines), expected, [])
+
+
+def _catalog(entries: list[Entry], _shapes: int) -> Manifest:
+    # Even a valid entry introduces no edge without an accessor in a script.
+    lines = [f'"{e.name}" = "org:{e.name}:{e.version}"' for e in entries]
+    return Manifest("\n".join(["[libraries]", *lines]), [], [])
+
+
 def _package_json(entries: list[Entry], shapes: int) -> Manifest:
     keys = ("dependencies", "devDependencies", "peerDependencies")
     return _object_manifest(keys, "scripts", _json_spec, entries, shapes, json.dumps)
@@ -438,6 +503,11 @@ BUILDERS: tuple[tuple[int, Callable[[list[Entry], int], Manifest]], ...] = (
     (2, _composer),
     (2, _pubspec),
     (1, _csproj),
+    (1, _maven),
+    (1, _gradle),
+    (1, _gradle),
+    (1, _sbt),
+    (1, _catalog),
 )
 
 

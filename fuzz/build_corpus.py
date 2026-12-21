@@ -658,6 +658,11 @@ DEPENDENCY_MANIFESTS = {
     "composer": ("composer.json", 2),
     "pubspec": ("pubspec.yaml", 2),
     "csproj": ("app.csproj", 1),
+    "maven": ("pom.xml", 1),
+    "gradle": ("build.gradle", 1),
+    "gradlekts": ("build.gradle.kts", 1),
+    "sbt": ("build.sbt", 1),
+    "catalog": ("libs.versions.toml", 1),
 }
 DEPENDENCY_SHAPES = ("versioned", "bare", "rich", "wrong", "decoy")
 DEPENDENCY_SECTION_SHAPES = ("well_formed", "string", "number", "container")
@@ -758,6 +763,19 @@ DEPENDENCY_SEEDS: dict[str, bytes] = {
         b'<!DOCTYPE p [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]>'
         b'<Project><ItemGroup><PackageReference Include="&b;" /></ItemGroup></Project>',
     ),
+    "raw_maven_entity": _dependency_raw(
+        "maven", b'<!DOCTYPE project [<!ENTITY a "text">]><project>&a;</project>'
+    ),
+    "raw_gradle_map": _dependency_raw(
+        "gradle", b"dependencies { api group: 'org', name: 'one', version: '1' }"
+    ),
+    "raw_gradlekts_alias": _dependency_raw(
+        "gradlekts", b"dependencies { implementation(libs.core) }"
+    ),
+    "raw_sbt_sequence": _dependency_raw(
+        "sbt", b'libraryDependencies ++= Seq("g" %% "lib" % v % Test)'
+    ),
+    "raw_catalog_invalid": _dependency_raw("catalog", b"[libraries]\na = {"),
     "raw_csproj_namespaced": _dependency_raw(
         "csproj",
         b'<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">'

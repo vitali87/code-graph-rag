@@ -11977,6 +11977,10 @@ class GraphUpdater:
         Every file gets a File node regardless, so an unclaimed extension is
         still represented in the graph.
         """
+        # A build.gradle.kts is also Kotlin source. Reading its dependency
+        # declarations must not take its module away from the structural tier.
+        if filepath.name.lower() in cs.JVM_BUILD_SCRIPTS:
+            self.factory.definition_processor.process_dependencies(filepath)
         match self._route(filepath):
             case FileRoute(tier=cs.FileTier.CPP_FRONTEND):
                 # The libclang frontend already emitted this file's
@@ -12296,7 +12300,10 @@ class GraphUpdater:
             return FileRoute(cs.FileTier.CPP_FRONTEND, language)
         if language is not None:
             return FileRoute(cs.FileTier.TREE_SITTER, language)
-        if self._is_dependency_file(filepath.name, filepath):
+        if (
+            self._is_dependency_file(filepath.name, filepath)
+            and filepath.name.lower() not in cs.JVM_BUILD_SCRIPTS
+        ):
             return FileRoute(cs.FileTier.MANIFEST)
         if is_notebook_path(filepath):
             return FileRoute(cs.FileTier.NOTEBOOK)

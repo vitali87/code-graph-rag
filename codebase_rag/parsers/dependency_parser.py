@@ -10,6 +10,7 @@ from .. import constants as cs
 from ..models import Dependency
 from ..types_defs import JsonValue
 from ..utils import safe_xml
+from .jvm_manifests import BuildFiles, read_jvm_dependencies
 
 
 def _extract_pep508_package_name(dep_string: str) -> tuple[str, str]:
@@ -143,7 +144,7 @@ class PyProjectTomlParser(DependencyParser):
                 dep_name, _ = _extract_pep508_package_name(dep_line)
                 if dep_name:
                     dependencies.append(
-                        Dependency(dep_name, dep_line, {"group": group_name})
+                        Dependency(dep_name, dep_line, {cs.DEP_KEY_GROUP: group_name})
                     )
 
 
@@ -192,7 +193,9 @@ class CargoTomlParser(DependencyParser):
         for key in (cs.DEP_KEY_DEPENDENCIES, "dev-dependencies"):
             for dep_name, dep_spec in _table(data.get(key)).items():
                 version = (
-                    dep_spec.get("version") if isinstance(dep_spec, dict) else dep_spec
+                    dep_spec.get(cs.DEP_KEY_VERSION)
+                    if isinstance(dep_spec, dict)
+                    else dep_spec
                 )
                 dependencies.append(Dependency(dep_name, _version(version)))
 
@@ -344,8 +347,23 @@ class _PubspecScanner:
         return Dependency(name, spec.strip()) if name else None
 
 
-def _parser_for(file_path: Path) -> DependencyParser | None:
+class JvmManifestParser(DependencyParser):
+    __slots__ = ("files",)
+    failure_message = "Error parsing JVM build manifest {path}: {error}"
+
+    def __init__(self, files: BuildFiles) -> None:
+        self.files = files
+
+    def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
+        dependencies.extend(read_jvm_dependencies(file_path, self.files))
+
+
+def _parser_for(
+    file_path: Path, files: BuildFiles | None = None
+) -> DependencyParser | None:
     match file_path.name.lower():
+        case name if name in cs.JVM_MANIFESTS:
+            return JvmManifestParser(files or BuildFiles(file_path.parent))
         case "pyproject.toml":
             return PyProjectTomlParser()
         case "requirements.txt":
@@ -368,8 +386,17 @@ def _parser_for(file_path: Path) -> DependencyParser | None:
             return None
 
 
-def read_manifest(file_path: Path) -> ManifestParse:
-    parser = _parser_for(file_path)
+def read_manifest(
+    file_path: Path,
+    *,
+    repo_path: Path | None = None,
+    exclude_paths: frozenset[str] | None = None,
+    unignore_paths: frozenset[str] | None = None,
+) -> ManifestParse:
+    parser = _parser_for(
+        file_path,
+        BuildFiles(repo_path or file_path.parent, exclude_paths, unignore_paths),
+    )
     return parser.read(file_path) if parser else ManifestParse([])
 
 
