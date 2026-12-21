@@ -212,6 +212,17 @@ def _collect_root_module_names(
     return names
 
 
+def _inside_package(directory: Path, repo_path: Path) -> bool:
+    """Whether `directory` or an ancestor up to `repo_path` is a package."""
+    candidate = directory
+    while True:
+        if is_regular_file(candidate / cs.INIT_PY):
+            return True
+        if candidate in (repo_path, candidate.parent):
+            return False
+        candidate = candidate.parent
+
+
 def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
     """Filesystem search paths and import names, even for a caller-only refresh.
 
@@ -233,7 +244,7 @@ def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
             and not is_regular_file(current.parent / cs.INIT_PY)
         ):
             roots.add(current.parent)
-        if current.name == cs.LANG_SRC_DIR:
+        if current.name == cs.LANG_SRC_DIR and not _inside_package(current, repo_path):
             roots.add(current)
         if cs.PYPROJECT_PATH in filenames:
             _collect_pyproject_import_targets(current, repo_path, roots, names)

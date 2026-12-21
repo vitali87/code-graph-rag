@@ -204,6 +204,39 @@ def test_only_python_sources_can_shadow_an_installed_name(tmp_path: Path) -> Non
     assert ("caller.py", 2, 6, "echo") in facts.external_sites
 
 
+def test_src_package_does_not_shadow_installed_module(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "src/click.py").write_text("def echo(s): return s\n", encoding="utf-8")
+    caller = tmp_path / "caller.py"
+    caller.write_text(
+        'import click\nimport src.click\nclick.echo("hi")\nsrc.click.echo("hi")\n',
+        encoding="utf-8",
+    )
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 3, 6, "echo") in facts.external_sites
+    assert ("caller.py", 3, 6, "echo") not in facts.resolved_call_sites
+    assert (
+        facts.resolved_call_sites[("caller.py", 4, 10, "echo")].target_file
+        == "src/click.py"
+    )
+
+
+def test_nested_src_inside_package_does_not_shadow_installed_module(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "pkg/src").mkdir(parents=True)
+    (tmp_path / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg/src/click.py").write_text(
+        "def echo(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import click\nclick.echo("hi")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 6, "echo") in facts.external_sites
+    assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
+
+
 def test_stdlib_call_is_proven_external(tmp_path: Path) -> None:
     repo = tmp_path / "proj"
     repo.mkdir()
