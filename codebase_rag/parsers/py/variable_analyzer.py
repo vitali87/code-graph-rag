@@ -1429,25 +1429,38 @@ class PythonVariableAnalyzerMixin(_VarBase):
         self._class_member_type_cache[class_qn] = members
         blocked: set[str] = set()
         for owner in self._get_mro(class_qn):
-            class_node = self._find_class_node(owner)
-            if class_node is None:
-                continue
-            class_module_qn = owner.rpartition(cs.SEPARATOR_DOT)[0]
-            self._merge_owner_member_types(
-                class_node, class_module_qn, members, blocked
-            )
+            self._merge_owner_member_types(owner, members, blocked)
         return members
 
     def _merge_owner_member_types(
         self,
-        class_node: ASTNode,
-        class_module_qn: str,
+        class_qn: str,
         members: dict[str, str],
         blocked: set[str],
     ) -> None:
-        raw: dict[str, str] = {}
-        self._collect_property_return_types(class_node, raw)
-        self._collect_class_annotation_types(class_node, raw)
+        class_node = self._find_class_node(class_qn)
+        if class_node is not None:
+            class_module_qn = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            raw: dict[str, str] = {}
+            self._collect_property_return_types(class_node, raw)
+            self._collect_class_annotation_types(class_node, raw)
+            self._merge_assigned_member_types(class_node, class_module_qn, raw, blocked)
+            for attr, attr_type in raw.items():
+                if not attr.startswith(cs.PY_SELF_PREFIX):
+                    continue
+                member = attr[len(cs.PY_SELF_PREFIX) :]
+                if member in blocked:
+                    continue
+                resolved = self._class_qn_of_type(attr_type, class_module_qn)
+                members.setdefault(member, resolved or attr_type)
+
+    def _merge_assigned_member_types(
+        self,
+        class_node: ASTNode,
+        class_module_qn: str,
+        raw: dict[str, str],
+        blocked: set[str],
+    ) -> None:
         for attr, attr_type in self._assigned_member_types(
             class_node, class_module_qn
         ).items():
@@ -1458,14 +1471,6 @@ class PythonVariableAnalyzerMixin(_VarBase):
                     blocked.add(attr[len(cs.PY_SELF_PREFIX) :])
             else:
                 raw.setdefault(attr, attr_type)
-        for attr, attr_type in raw.items():
-            if not attr.startswith(cs.PY_SELF_PREFIX):
-                continue
-            member = attr[len(cs.PY_SELF_PREFIX) :]
-            if member in blocked:
-                continue
-            resolved = self._class_qn_of_type(attr_type, class_module_qn)
-            members.setdefault(member, resolved or attr_type)
 
     def _infer_variable_element_type(
         self, var_name: str, local_var_types: dict[str, str], module_qn: str
