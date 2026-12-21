@@ -1625,6 +1625,22 @@ class _StatefulIngestor:
                 | cq.CYPHER_DEAD_CODE_RELS
             ):
                 return self._delta_rows(query, params or {})
+            case cq.CYPHER_PROJECT_CAPTURE:
+                name = _str((params or {}).get(cs.KEY_PROJECT_NAME))
+                project = self.nodes.get((cs.NodeLabel.PROJECT.value, name))
+                if project is None:
+                    return []
+                props = _result_props(project)
+                return [
+                    {
+                        key: props.get(key)
+                        for key in (
+                            cs.KEY_ROOT_PATH,
+                            cs.KEY_CAPTURED_RELATIONSHIPS,
+                            cs.KEY_PYTHON_FRONTEND,
+                        )
+                    }
+                ]
             case cq.CYPHER_PROJECT_ROOT_PATH:
                 return self._project_root_rows(params or {})
             case cq.CYPHER_GRAPH_NODE_EXISTS:
@@ -2569,6 +2585,8 @@ class _StatefulIngestor:
                 project_key = (cs.NodeLabel.PROJECT.value, params[cs.KEY_PROJECT_NAME])
                 if (project := self.nodes.get(project_key)) is not None:
                     project[cs.KEY_LAST_SYNCED_AT] = params[cs.KEY_LAST_SYNCED_AT]
+                    if (frontend := params.get(cs.KEY_PYTHON_FRONTEND)) is not None:
+                        project[cs.KEY_PYTHON_FRONTEND] = frontend
             case cq.CYPHER_RELEASE_PROJECT_CLAIM:
                 self._release_project_claim(params or {})
             case cs.CYPHER_CLEAR_UNRESOLVED_REFERENCES:

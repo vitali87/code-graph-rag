@@ -70,6 +70,7 @@ class TestGenerateSemanticEmbeddings:
         updater_with_query: GraphUpdater,
         query_ingestor: MagicMock,
     ) -> None:
+        query_ingestor.fetch_all.reset_mock()  # Discard the project settings lookup.
         updater_with_query._generate_semantic_embeddings()
         query_ingestor.fetch_all.assert_not_called()
 

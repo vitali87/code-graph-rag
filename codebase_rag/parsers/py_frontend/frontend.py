@@ -49,11 +49,11 @@ def python_frontend_available() -> bool:
     return True
 
 
-def resolve_python_frontend() -> cs.PythonFrontend:
+def resolve_python_frontend(mode: cs.PythonFrontend | None = None) -> cs.PythonFrontend:
     # Only two modes: anything not explicitly HEURISTIC means JEDI when jedi
     # is importable, so the non-fallback branch always lands on JEDI.
     return resolve_frontend_mode(
-        settings.PYTHON_FRONTEND,
+        mode or settings.PYTHON_FRONTEND,
         cs.PythonFrontend.HEURISTIC,
         python_frontend_available,
         auto_resolves_to=cs.PythonFrontend.JEDI,

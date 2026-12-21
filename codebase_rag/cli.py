@@ -1256,7 +1256,12 @@ def _run_graph_sync(
             exclude_paths=exclude_paths,
             project_name=project_name,
             project_named=project_named,
-            capture=_capture_selection(capture),
+            capture=_capture_selection(capture)
+            if capture or settings.CGR_CAPTURE
+            else None,
+            python_frontend=settings.PYTHON_FRONTEND
+            if cs.SETTING_PYTHON_FRONTEND in settings.model_fields_set
+            else None,
             skip_embeddings=skip_embeddings,
         )
         interrupted = _run_updater_deferring_interrupt(updater, rebuild=bool(stranded))
@@ -2326,6 +2331,9 @@ def check_command(
         False, "--fail-on-found", help=ch.HELP_CHECK_FAIL_ON_FOUND
     ),
     isolated: bool = typer.Option(False, "--isolated", help=ch.HELP_CHECK_ISOLATED),
+    capture: list[str] | None = typer.Option(
+        None, "--capture", help=capture_help(), callback=_known_capture
+    ),
     include_generated: bool = typer.Option(
         False, "--include-generated", help=ch.HELP_CHECK_INCLUDE_GENERATED
     ),
@@ -2356,6 +2364,7 @@ def check_command(
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
+                capture=_capture_selection(capture) if capture else None,
                 include_generated=include_generated,
             )
         except CheckError as error:

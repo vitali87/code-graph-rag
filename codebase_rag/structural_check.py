@@ -31,7 +31,7 @@ from tree_sitter import Parser
 
 from . import constants as cs
 from . import cypher_queries as cq
-from .capture import CaptureSelection, default_capture
+from .capture import CaptureSelection
 from .check_isolation import GraphStore, IsolationGuard
 from .checkout_state import state_file
 from .config import load_ignore_patterns
@@ -503,7 +503,7 @@ def run_check(  # NOSONAR
                 changed, deleted=deleted, before_write=before_write
             )
         )
-    _refuse_unrestorable_capture(capture or default_capture())
+    _refuse_unrestorable_capture(updater.capture)
     _refuse_project_holding_io_links(ingestor, project_name)
     return _measure_then_restore(
         updater,

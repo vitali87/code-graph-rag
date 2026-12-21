@@ -160,6 +160,7 @@ class Snapshot(NamedTuple):
     modules: frozenset[tuple[str, str]] = frozenset()
     module_bindings: tuple[ImportBinding, ...] = ()
     bases: frozenset[tuple[str, str]] = frozenset()
+    remote: Mapping[str, list[RemoteCaller]] | None = None
 
 
 class RenameFinding(TypedDict):
@@ -3467,8 +3468,7 @@ def _arity_findings(after: Snapshot, repo_root: Path | None) -> list[ArityAtSite
 def _remote_callers(
     fetch_all: QueryFn, project_name: str, handlers: list[str]
 ) -> dict[str, list[RemoteCaller]]:
-    """Per changed definition, the call sites in OTHER projects reaching an
-    endpoint it exposes; one read per shape, only when something changed."""
+    """Callers in other projects reaching the given handlers, one read per shape."""
     found: dict[str, list[RemoteCaller]] = {}
     if not handlers:
         return found
@@ -3526,17 +3526,21 @@ def _signature_changes(
     # the same parameters, so its remote callers are not broken by the flip
     # (Greptile, PR #2951); only a parameter change is looked up for them.
     remote = (
-        _remote_callers(
-            fetch_all,
-            project_name,
-            [
-                qn
-                for qn in changed
-                if _params_moved(before.definitions[qn], after.definitions[qn])
-            ],
+        before.remote
+        if before.remote is not None
+        else (
+            _remote_callers(
+                fetch_all,
+                project_name,
+                [
+                    qn
+                    for qn in changed
+                    if _params_moved(before.definitions[qn], after.definitions[qn])
+                ],
+            )
+            if fetch_all is not None
+            else {}
         )
-        if fetch_all is not None
-        else {}
     )
     for qn in changed:
         old, new = before.definitions[qn], after.definitions[qn]
@@ -3560,7 +3564,7 @@ def _signature_changes(
                 after=list(new.positional_params) if new.positional_params else None,
                 sites=sorted(sites, key=_site_order),
                 async_change=async_change,
-                remote_callers=remote.get(qn, []),
+                remote_callers=remote.get(qn, []) if _params_moved(old, new) else [],
             )
         )
     return out
@@ -5414,6 +5418,11 @@ def observe(
         project_name,
         path_list,
         longer_project_prefixes=longer_prefixes,
+    )
+    # Replacing a handler also replaces its endpoint links. Only the clients
+    # that reached it before the edit can have been broken by that edit.
+    before = before._replace(
+        remote=_remote_callers(fetch_all, project_name, list(before.definitions))
     )
     apply_started = time.perf_counter()
     report = apply()

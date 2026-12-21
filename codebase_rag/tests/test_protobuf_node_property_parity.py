@@ -49,7 +49,10 @@ _NOT_EXPORTED: dict[str, frozenset[str]] = {
     # the graph holding the node, for `cgr status`. It is stamped only on a
     # graph cgr can write back to, which the protobuf sink is not, and as a
     # per-run time it would make two exports of an unchanged project differ.
-    "Project": frozenset({"root_path", "captured_relationships", "last_synced_at"}),
+    # The frontend is live sync metadata, like the relationship selection.
+    "Project": frozenset(
+        {"root_path", "captured_relationships", "last_synced_at", "python_frontend"}
+    ),
     # `write_id` is the per-call nonce the write tool reads back to prove its
     # statement ran; it means nothing outside that call. `mention_qns` is the
     # note's own record of what it mentions, from which the MENTIONS edges are

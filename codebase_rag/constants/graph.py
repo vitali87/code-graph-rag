@@ -29,6 +29,9 @@ KEY_ROOT_PATHS = "root_paths"
 # the shape the index manifest records them: an empty endpoint answer from a
 # project that never captured `io` is "not recorded", not "none".
 KEY_CAPTURED_RELATIONSHIPS = "captured_relationships"
+KEY_PYTHON_FRONTEND = "python_frontend"
+KEY_CLEAR_PYTHON_FRONTEND = "clear_python_frontend"
+SETTING_PYTHON_FRONTEND = "PYTHON_FRONTEND"
 KEY_QUALIFIED_NAME = "qualified_name"
 KEY_IS_PROPERTY = "is_property"
 # The other member names a Python class body binds a method to
