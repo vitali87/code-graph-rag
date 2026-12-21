@@ -184,7 +184,7 @@ def commonjs_export_bindings(root: Node) -> dict[str, CommonjsBinding]:
     return published
 
 
-def export_assignment_is_object(statement: Node) -> bool:
+def is_object_export_assignment(statement: Node) -> bool:
     """Whether a TypeScript `export = value` statement publishes an object literal."""
     if statement.type != cs.TS_EXPORT_STATEMENT or not any(
         child.type == cs.TS_EXPORT_ASSIGNMENT_TOKEN for child in statement.children

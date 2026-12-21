@@ -77,8 +77,8 @@ from .go import discover_go_module_paths, resolve_go_import_path
 from .js_ts.commonjs_exports import (
     LocalBindings,
     commonjs_export_bindings,
-    export_assignment_is_object,
     is_commonjs_module,
+    is_object_export_assignment,
 )
 from .js_ts.module_paths import (
     discover_js_workspace_packages,
@@ -7507,8 +7507,6 @@ class ImportProcessor:
         qn: str,
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
-        *,
-        member: bool = False,
     ) -> str:
         """Where a JS/TS import of `qn` leads through the barrels re-exporting
         it; see `js_ts.reexports.follow_js_reexports`."""
@@ -7524,7 +7522,6 @@ class ImportProcessor:
             self.js_export_bindings,
             module_paths,
             function_registry,
-            member=member,
         )
 
     def follow_module_reexports(
@@ -7591,7 +7588,7 @@ class ImportProcessor:
                 exported[cs.TS_EXPORT_DEFAULT] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
                 )
-        if export_assignment_is_object(statement):
+        if is_object_export_assignment(statement):
             # TypeScript lowers export = { ... } to module.exports. The
             # CommonJS reader records the members and their aliases, so
             # make its table the namespace an import assignment reads
