@@ -745,7 +745,10 @@ class CallResolver:
             target = import_map[var_type]
             if cs.SEPARATOR_DOUBLE_COLON in target:
                 return self._resolve_rust_class_qn(target, module_qn)
-            return self._follow_reexports(target)
+            return self._follow_reexports(
+                target,
+                member=self.import_processor.is_js_member_import(module_qn, var_type),
+            )
         if (scoped := self._rust_glob_imported_type(var_type, module_qn)) is not None:
             return scoped
         return self._resolve_class_name(var_type, module_qn) or ""
@@ -777,7 +780,7 @@ class CallResolver:
         ]
         return non_none[0] if len(non_none) == 1 else var_type
 
-    def _follow_reexports(self, class_qn: str) -> str:
+    def _follow_reexports(self, class_qn: str, *, member: bool = False) -> str:
         if class_qn in self.function_registry:
             return class_qn
         # A JS/TS barrel passes on only what it exports: a type it imports
@@ -786,6 +789,7 @@ class CallResolver:
             class_qn,
             self.type_inference.module_qn_to_file_path,
             self.function_registry,
+            member=member,
         )
         if (
             followed in self.function_registry
@@ -3385,10 +3389,17 @@ class CallResolver:
             # export table: `export { publicApi as api }` beside a private
             # `const api` gives the importer `publicApi` (bot review on PR
             # #3118).
+            is_member = self.import_processor.is_js_member_import(
+                call.module_qn, head
+            ) or (
+                bool(rest)
+                and self.import_processor.binds_js_whole_module(call.module_qn, head)
+            )
             followed = self.import_processor.follow_js_reexports(
                 binding_qn,
                 self.type_inference.module_qn_to_file_path,
                 self.function_registry,
+                member=is_member,
             )
             if followed != binding_qn:
                 return self._object_member_result(followed, key)
@@ -4376,8 +4387,9 @@ class CallResolver:
                 value,
                 self.type_inference.module_qn_to_file_path,
                 self.function_registry,
+                member=self.import_processor.is_js_member_import(module_qn, local),
             )
-            for value in imported
+            for local, value in import_map.items()
         }
         if in_view is not None:
             imported.add(in_view)
@@ -4860,6 +4872,7 @@ class CallResolver:
             imported_qn,
             self.type_inference.module_qn_to_file_path,
             self.function_registry,
+            member=self.import_processor.is_js_member_import(module_qn, call_name),
         )
         return None if followed == imported_qn else followed
 
@@ -4869,6 +4882,7 @@ class CallResolver:
         import_map: dict[str, str],
         language: cs.SupportedLanguage | None,
         local_var_types: dict[str, str] | None,
+        module_qn: str,
     ) -> str | None:
         # `math.add()` with `math` imported from a barrel that re-exports it
         # as a namespace (`export * as math from "./math"`): the member is
@@ -4885,10 +4899,14 @@ class CallResolver:
         if local_var_types and head in local_var_types:
             return None
         imported_qn = f"{import_map[head]}{cs.SEPARATOR_DOT}{member}"
+        is_member = self.import_processor.is_js_member_import(
+            module_qn, head
+        ) or self.import_processor.binds_js_whole_module(module_qn, head)
         followed = self.import_processor.follow_js_reexports(
             imported_qn,
             self.type_inference.module_qn_to_file_path,
             self.function_registry,
+            member=is_member,
         )
         return None if followed == imported_qn else followed
 
@@ -4964,7 +4982,7 @@ class CallResolver:
 
         if (
             followed := self._followed_js_namespace_member(
-                call_name, import_map, language, local_var_types
+                call_name, import_map, language, local_var_types, module_qn
             )
         ) and (
             result := self._try_resolve_direct_import(
@@ -8589,7 +8607,7 @@ class CallResolver:
             return result
 
         if result := self._try_resolve_via_import(
-            object_name, method_name, separator, call_name, import_map, language
+            object_name, method_name, separator, import_map, module_qn, language
         ):
             return result
 
@@ -8865,19 +8883,21 @@ class CallResolver:
         object_name: str,
         method_name: str,
         separator: str,
-        call_name: str,
         import_map: dict[str, str],
+        module_qn: str,
         language: cs.SupportedLanguage | None = None,
     ) -> tuple[str, str] | None:
         if object_name not in import_map:
             return None
 
+        call_name = f"{object_name}{separator}{method_name}"
         if language == cs.SupportedLanguage.LUA:
             return self._try_resolve_lua_module_member(
                 import_map[object_name], object_name, method_name, separator, call_name
             )
 
         target = import_map[object_name]
+        is_js_member = self.import_processor.is_js_member_import(module_qn, object_name)
         if language in cs.JS_TS_LANGUAGES and target.endswith(
             (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
         ):
@@ -8887,6 +8907,7 @@ class CallResolver:
                 target,
                 self.type_inference.module_qn_to_file_path,
                 self.function_registry,
+                member=is_js_member,
             )
             if self.function_registry.get(exported) == cs.NodeLabel.CLASS and (
                 member := self._js_static_member_target(exported, method_name)
@@ -8918,7 +8939,7 @@ class CallResolver:
             )
             return self.function_registry[method_qn], method_qn
         if result := self._try_resolve_js_namespace_member(
-            target, method_name, language
+            target, method_name, language, member_import=is_js_member
         ):
             return result
         if language == cs.SupportedLanguage.PYTHON:
@@ -8939,7 +8960,12 @@ class CallResolver:
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(
-        self, module_qn: str, member: str, language: cs.SupportedLanguage | None
+        self,
+        module_qn: str,
+        member: str,
+        language: cs.SupportedLanguage | None,
+        *,
+        member_import: bool = False,
     ) -> tuple[str, str] | None:
         # `import * as ns from "./lib/index.js"; ns.f()` names the barrel,
         # where nothing is registered: `f` is what its `export *` or
@@ -8948,10 +8974,13 @@ class CallResolver:
         # did not, and bound nothing (issue #2933).
         if language not in cs.JS_TS_LANGUAGES:
             return None
+        module_paths = self.type_inference.module_qn_to_file_path
         followed = self.import_processor.follow_js_reexports(
             f"{module_qn}{cs.SEPARATOR_DOT}{member}",
-            self.type_inference.module_qn_to_file_path,
+            module_paths,
             self.function_registry,
+            member=member_import
+            or js_ts_module_qn(module_qn, module_paths) is not None,
         )
         if followed not in self.function_registry:
             return None

@@ -616,6 +616,7 @@ class TypeInferenceEngine:
                 project_name=self.project_name,
                 find_method_ast_node_func=self.python_type_inference._find_method_ast_node,
                 queries=self.queries,
+                module_qn_to_file_path=self.module_qn_to_file_path,
             )
         return self._js_type_inference
 

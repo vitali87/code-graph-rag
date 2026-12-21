@@ -106,6 +106,8 @@ class _ScopedNames:
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ...types_defs import LanguageQueries
     from ..import_processor import ImportProcessor
 
@@ -332,6 +334,7 @@ class JsTypeInferenceEngine:
         "project_name",
         "_find_method_ast_node",
         "_queries",
+        "_module_qn_to_file_path",
         "_binding_root",
         "_binding_module_strict",
         "_binding_indexes",
@@ -344,12 +347,14 @@ class JsTypeInferenceEngine:
         project_name: str,
         find_method_ast_node_func: Callable[[str], ASTNode | None],
         queries: Mapping[cs.SupportedLanguage, LanguageQueries] | None = None,
+        module_qn_to_file_path: Mapping[str, Path] | None = None,
     ):
         self.import_processor = import_processor
         self.function_registry = function_registry
         self.project_name = project_name
         self._find_method_ast_node = find_method_ast_node_func
         self._queries = queries
+        self._module_qn_to_file_path = module_qn_to_file_path
         # Binding indexes of the callables in ONE parsed file. Holding that
         # file's root keeps its tree alive, so a node id can never be
         # recycled into a newer parse that the stale indexes would answer.
@@ -1487,6 +1492,17 @@ class JsTypeInferenceEngine:
                 ):
                     return full_class_qn
 
+                if self._module_qn_to_file_path is not None and not (
+                    self.import_processor.binds_js_whole_module(module_qn, class_name)
+                ):
+                    return self.import_processor.follow_js_reexports(
+                        imported_qn,
+                        self._module_qn_to_file_path,
+                        self.function_registry,
+                        member=self.import_processor.is_js_member_import(
+                            module_qn, class_name
+                        ),
+                    )
                 return imported_qn
 
         local_class_qn = f"{module_qn}{cs.SEPARATOR_DOT}{class_name}"

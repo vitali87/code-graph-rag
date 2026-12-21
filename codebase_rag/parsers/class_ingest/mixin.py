@@ -1104,8 +1104,17 @@ class ClassIngestMixin:
         """
         if entry.language not in cs.JS_TS_LANGUAGES:
             return None
+        is_member = bool(
+            entry.written_ref
+            and self.import_processor.is_js_member_import(
+                entry.module_qn, entry.written_ref
+            )
+        )
         followed = self.import_processor.follow_js_reexports(
-            entry.parent_qn, self.module_qn_to_file_path, self.function_registry
+            entry.parent_qn,
+            self.module_qn_to_file_path,
+            self.function_registry,
+            member=is_member,
         )
         # A subclass may take the base's declared name (hono's `Hono extends
         # HonoBase`); a chain ending on the child itself names no base.
@@ -1269,8 +1278,15 @@ class ClassIngestMixin:
         # member is what the barrel EXPORTS under that name, followed on to
         # its declaring module. A name the barrel only imports for its own
         # use is no member: tsc rejects `implements r.Router` then.
+        head = raw_name.partition(cs.SEPARATOR_DOT)[0]
+        is_member = self.import_processor.is_js_member_import(
+            entry.module_qn, head
+        ) or self.import_processor.binds_js_whole_module(entry.module_qn, head)
         member = self.import_processor.follow_js_reexports(
-            candidate, self.module_qn_to_file_path, self.function_registry
+            candidate,
+            self.module_qn_to_file_path,
+            self.function_registry,
+            member=is_member,
         )
         if (
             member == entry.child_qn

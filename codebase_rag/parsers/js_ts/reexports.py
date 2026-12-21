@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import NamedTuple
 
@@ -35,12 +36,23 @@ class JsNamespaceExport(JsExport):
     __slots__ = ()
 
 
+class JsMemberExport(JsExport):
+    """Export forwarding a property destructured from a CommonJS or module
+    object (`const { default: fn } = require("./obj")`), so a `.default`
+    target reads the property rather than an ES default import."""
+
+    __slots__ = ()
+
+
 def follow_js_reexports(
     qn: str,
     import_mapping: Mapping[str, Mapping[str, str]],
     exports: Mapping[str, Mapping[str, JsExport]],
     module_paths: Mapping[str, Path],
     function_registry: FunctionRegistryTrieProtocol,
+    *,
+    member: bool = False,
+    member_imports: Mapping[str, AbstractSet[str]] | None = None,
 ) -> str:
     """Where the import of `qn` (`<module>.<name>`) leads through barrels.
 
@@ -50,8 +62,12 @@ def follow_js_reexports(
     known by no name.
     """
     return _ReexportWalk(
-        import_mapping, exports, module_paths, function_registry
-    ).follow(qn)[0]
+        import_mapping,
+        exports,
+        module_paths,
+        function_registry,
+        member_imports=member_imports,
+    ).follow(qn, member=member)[0]
 
 
 def js_ts_module_qn(module_qn: str, module_paths: Mapping[str, Path]) -> str | None:
@@ -77,6 +93,7 @@ class _Step(NamedTuple):
     qn: str
     local: bool
     module: bool = False
+    member: bool = False
 
 
 class _Walked(NamedTuple):
@@ -189,6 +206,7 @@ class _ReexportWalk:
         "_exports",
         "_modules",
         "_registry",
+        "_member_imports",
         "_path",
         "_trail",
         "_settled",
@@ -202,11 +220,14 @@ class _ReexportWalk:
         exports: Mapping[str, Mapping[str, JsExport]],
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        *,
+        member_imports: Mapping[str, AbstractSet[str]] | None = None,
     ) -> None:
         self._imports = import_mapping
         self._exports = exports
         self._modules = module_paths
         self._registry = function_registry
+        self._member_imports: Mapping[str, AbstractSet[str]] = member_imports or {}
         self._path: set[_Step] = set()
         # The steps entered, in order, and in place of a cut walk taken again
         # the steps it entered: what a walk entered is the trail from its
@@ -216,11 +237,11 @@ class _ReexportWalk:
         self._cut: dict[_Step, _CutWalk] = {}
         self._kept = 0
 
-    def follow(self, qn: str) -> tuple[str, _Walked]:
+    def follow(self, qn: str, *, member: bool = False) -> tuple[str, _Walked]:
         # `qn` names a module's export, then possibly one of its own bindings
         # (`local`). Also says what the walk read of the path. A registered
         # export the module publishes for another binding does not end it.
-        step = _Step(qn, local=False)
+        step = _Step(qn, local=False, member=self._effective_member(qn, member))
         places: list[int] = []
         walks: list[_Walked] = []
         end = _UNCUT
@@ -247,6 +268,28 @@ class _ReexportWalk:
                 # spells a file goes on.
                 break
         return step.qn, self._leave(places, walks, end, step.qn)
+
+    def _effective_member(self, qn: str, member: bool) -> bool:
+        """Whether `member=True` changes the lookup for `qn`.
+
+        Keeping `member=False` on steps that never touch `.default` on an
+        `export =` module ensures cycle detection and cut-walk reuse treat
+        equivalent steps identically.
+        """
+        if not member:
+            return False
+        current = qn
+        while True:
+            module_qn, separator, name = current.rpartition(cs.SEPARATOR_DOT)
+            if not separator:
+                return False
+            barrel = js_ts_module_qn(module_qn, self._modules)
+            if barrel is not None:
+                return (
+                    name == cs.TS_EXPORT_DEFAULT
+                    and cs.TS_EXPORT_ASSIGNMENT_TOKEN in self._exports.get(barrel, {})
+                )
+            current = module_qn
 
     def _recall(self, step: _Step) -> tuple[_Step, _Walked] | None:
         """Where the walk from `step` ends without walking it, if known: a
@@ -327,9 +370,9 @@ class _ReexportWalk:
     def _next(self, step: _Step) -> tuple[_Step | None, _Walked]:
         if step.local:
             return self._binding(step.qn), _UNCUT
-        return self._export(step.qn)
+        return self._export(step.qn, member=step.member)
 
-    def _export(self, qn: str) -> tuple[_Step | None, _Walked]:
+    def _export(self, qn: str, *, member: bool = False) -> tuple[_Step | None, _Walked]:
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
         if not separator:
             return None, _UNCUT
@@ -338,33 +381,49 @@ class _ReexportWalk:
             # `math.add` where `math` is a namespace a barrel re-exports
             # (`export * as math from "./math"`): the member is looked up in
             # the module the namespace names (issue #3249).
-            namespace, walked = self.follow(module_qn)
+            namespace, walked = self.follow(module_qn, member=member)
             if (
                 namespace == module_qn
                 or js_ts_module_qn(namespace, self._modules) is None
             ):
                 return None, walked
-            # The object's own default property is distinct from a default
-            # import of the whole TypeScript export assignment.
-            if name == cs.TS_EXPORT_DEFAULT:
-                members = self._exports.get(namespace, {})
-                if cs.TS_EXPORT_ASSIGNMENT_TOKEN in members:
-                    if prop := members.get(name):
-                        return _Step(prop.target, prop.local), walked
-                    return None, walked
+            next_qn = f"{namespace}{cs.SEPARATOR_DOT}{name}"
             return (
-                _Step(f"{namespace}{cs.SEPARATOR_DOT}{name}", local=False),
+                _Step(
+                    next_qn,
+                    local=False,
+                    member=self._effective_member(next_qn, True),
+                ),
                 walked,
             )
-        published = self._exports.get(barrel, {})
-        if name == cs.TS_EXPORT_DEFAULT and cs.TS_EXPORT_ASSIGNMENT_TOKEN in published:
-            name = cs.TS_EXPORT_ASSIGNMENT_TOKEN
-        if (export := published.get(name)) is not None:
+        barrel_exports = self._exports.get(barrel, {})
+        # Under TypeScript `esModuleInterop`, an ES default import (`import ops
+        # from "./obj"`, `member=False`) reads the module's whole `export =`
+        # value, while a property lookup or CommonJS destructure (`ops.default()`,
+        # `const { default: fn } = require("./obj")`, `member=True`) reads the
+        # property named `default` (Greptile P1, #4093).
+        lookup = (
+            cs.TS_EXPORT_ASSIGNMENT_TOKEN
+            if not member
+            and name == cs.TS_EXPORT_DEFAULT
+            and cs.TS_EXPORT_ASSIGNMENT_TOKEN in barrel_exports
+            else name
+        )
+        if (export := barrel_exports.get(lookup)) is not None:
+            is_namespace = isinstance(export, JsNamespaceExport)
+            is_member = (
+                not export.local
+                and not is_namespace
+                and self._effective_member(
+                    export.target, isinstance(export, JsMemberExport)
+                )
+            )
             return (
                 _Step(
                     export.target,
                     export.local,
-                    module=isinstance(export, JsNamespaceExport),
+                    module=is_namespace,
+                    member=is_member,
                 ),
                 _UNCUT,
             )
@@ -383,7 +442,15 @@ class _ReexportWalk:
         # it: `import { pad } from "./pad"; export { pad as leftPad }`.
         module_qn, _separator, name = qn.rpartition(cs.SEPARATOR_DOT)
         imported = self._imports.get(module_qn, {}).get(name)
-        return _Step(imported, local=False) if imported is not None else None
+        if imported is None:
+            return None
+        return _Step(
+            imported,
+            local=False,
+            member=self._effective_member(
+                imported, name in self._member_imports.get(module_qn, ())
+            ),
+        )
 
     def _star_source(self, barrel: str, name: str) -> tuple[str | None, _Walked]:
         # Each `export * from` source may export the name, itself possibly

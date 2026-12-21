@@ -81,6 +81,30 @@ export = { default: fallback, pad: adjust };
     "src/barrel_default.ts": """import raw = require("./with_default");
 export = raw;
 """,
+    "src/with_default_class.ts": """import Box = require("./box");
+export = { default: Box };
+""",
+    "src/cjs_barrel_default.ts": """const { default: runDefault } = require("./with_default");
+module.exports = { runDefault };
+""",
+    "src/cjs_destructured.ts": """const { default: runDefault, pad: runPad } = require("./with_default");
+const raw = require("./with_default");
+const { default: runRawDefault } = raw;
+const cjsBarrel = require("./cjs_barrel_default");
+const { default: DefBox } = require("./with_default_class");
+export function directDestructure() {
+  return runDefault() + runPad();
+}
+export function namespaceDestructure() {
+  return runRawDefault();
+}
+export function forwardedDestructure() {
+  return cjsBarrel.runDefault();
+}
+export function destructuredClass() {
+  return new DefBox().size() + DefBox.make().size();
+}
+""",
     "src/consumer.ts": """import API = require("./barrel");
 import paren = require("./wrapped_paren");
 import asConst = require("./wrapped_const");
@@ -212,6 +236,30 @@ def test_default_import_interop_object_and_default_property(graph: MagicMock) ->
         graph, cs.RelationshipType.INSTANTIATES, "default.interopForwarded"
     ) == {"box.Box"}
     assert _targets(graph, cs.RelationshipType.CALLS, "default.interopForwarded") == {
+        "box.Box.make",
+        "box.Box.size",
+    }
+
+
+def test_commonjs_destructured_default_property(graph: MagicMock) -> None:
+    assert _targets(
+        graph, cs.RelationshipType.CALLS, "cjs_destructured.directDestructure"
+    ) == {
+        "with_default.fallback",
+        "with_default.adjust",
+    }
+    assert _targets(
+        graph, cs.RelationshipType.CALLS, "cjs_destructured.namespaceDestructure"
+    ) == {"with_default.fallback"}
+    assert _targets(
+        graph, cs.RelationshipType.CALLS, "cjs_destructured.forwardedDestructure"
+    ) == {"with_default.fallback"}
+    assert _targets(
+        graph, cs.RelationshipType.INSTANTIATES, "cjs_destructured.destructuredClass"
+    ) == {"box.Box"}
+    assert _targets(
+        graph, cs.RelationshipType.CALLS, "cjs_destructured.destructuredClass"
+    ) == {
         "box.Box.make",
         "box.Box.size",
     }
