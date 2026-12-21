@@ -239,6 +239,28 @@ _FILES = {
         "  return inner;\n"
         "}\n"
     ),
+    "hoistedvar.mjs": (
+        "if (true) {\n"
+        "  var api = { run() { return 1; } };\n"
+        "}\n"
+        "api = other;\n"
+        "export function use() { return api.run(); }\n"
+    ),
+    "destructure.mjs": (
+        "const api = {\n"
+        "  run() { return 1; },\n"
+        "  keep() { return 2; },\n"
+        "  written() { return 3; },\n"
+        "  arrWritten() { return 4; },\n"
+        "};\n"
+        "export function reads(options) {\n"
+        "  ({ callback = api.run } = options);\n"
+        "  ([first = api.keep] = options);\n"
+        "  ({ k: api.written = fallback } = options);\n"
+        "  ([api.arrWritten = fallback] = options);\n"
+        "  return api.run() + api.keep() + api.written() + api.arrWritten();\n"
+        "}\n"
+    ),
 }
 
 
@@ -428,3 +450,23 @@ def test_computed_member_write_from_a_closure_can_replace_any_key(
     calls: dict[tuple[str, str], str],
 ) -> None:
     assert cs.EdgeResolution.EXACT not in _targets(calls, "computedwrite.use").values()
+
+
+def test_hoisted_module_var_reassignment_invalidates_members(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    assert (
+        _targets(calls, "hoistedvar.use").get("hoistedvar.run")
+        != cs.EdgeResolution.EXACT
+    )
+
+
+def test_destructuring_defaults_stay_exact_while_targets_invalidate(
+    calls: dict[tuple[str, str], str],
+) -> None:
+    exact = {
+        target
+        for target, verdict in _targets(calls, "destructure.reads").items()
+        if verdict == cs.EdgeResolution.EXACT
+    }
+    assert exact == {"destructure.run", "destructure.keep"}

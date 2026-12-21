@@ -73,6 +73,8 @@ _FUNCTIONS = frozenset(
         cs.TS_METHOD_DEFINITION,
     }
 )
+# Scopes across which a `var` declaration does not hoist.
+_VAR_SCOPE_BOUNDARIES = _FUNCTIONS | {cs.TS_CLASS_STATIC_BLOCK}
 # A function invoked where it is written, directly or through `.call` /
 # `.apply`, runs its body at once.
 _INVOKABLE = frozenset({cs.TS_FUNCTION_EXPRESSION, cs.TS_ARROW_FUNCTION})
@@ -233,16 +235,16 @@ class LocalBindings:
         self, identifier: Node, key: str | None, *, mutable: bool
     ) -> bool:
         """Whether a write may replace this binding's literal member (#3665)."""
-        if self._member_writes is None:
-            self._member_writes = self._index_member_writes()
-        if not self._member_writes and not mutable:
+        if not (name := safe_decode_text(identifier)):
             return False
         scope = self._module.binding_scope(identifier)
-        if scope is None or not (name := safe_decode_text(identifier)):
-            return False
+        if scope is None:
+            return True
         binding = (name, _key(scope))
         if mutable and binding in self._reassigned():
             return True
+        if self._member_writes is None:
+            self._member_writes = self._index_member_writes()
         keys = self._member_writes.get(binding)
         return bool(keys and (None in keys or key in keys))
 
@@ -1130,6 +1132,14 @@ def _is_written(node: Node) -> bool:
     # Assigned, updated, deleted, or bound by a `for` head or a pattern.
     child, parent = _outermost(node)
     while parent is not None and parent.type in _PATTERNS:
+        if (
+            parent.type in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN)
+            and parent.child_by_field_name(cs.FIELD_LEFT) != child
+        ) or (
+            parent.type == cs.TS_PAIR_PATTERN
+            and parent.child_by_field_name(cs.FIELD_VALUE) != child
+        ):
+            return False
         child, parent = parent, parent.parent
     if parent is None:
         return False
@@ -1182,7 +1192,9 @@ def _declared_names(scope: Node, strict: bool = False) -> Iterator[str]:
 
 def _module_names(root: Node) -> Iterator[str]:
     # The names the module's own statements declare or import, once per
-    # declaration.
+    # declaration, including `var` declarations hoisted from module-level
+    # blocks and statements.
+    pending: list[Node] = []
     for statement in root.named_children:
         node = statement
         if node.type == cs.TS_EXPORT_STATEMENT:
@@ -1193,6 +1205,16 @@ def _module_names(root: Node) -> Iterator[str]:
             yield from _declarator_names(node)
         elif node.type in _NAMED_DECLARATIONS:
             yield from _pattern_names(node.child_by_field_name(cs.FIELD_NAME))
+        else:
+            pending.append(node)
+    while pending:
+        node = pending.pop()
+        if node.type == cs.TS_VARIABLE_DECLARATION:
+            yield from _declarator_names(node)
+        elif node.type == cs.TS_JS_FOR_IN_STATEMENT and _declares_var(node):
+            yield from _pattern_names(node.child_by_field_name(cs.FIELD_LEFT))
+        if node.type not in _VAR_SCOPE_BOUNDARIES:
+            pending.extend(node.named_children)
 
 
 def _function_names(function: Node, strict: bool = False) -> Iterator[str]:
@@ -1223,7 +1245,7 @@ def _function_scope_names(function: Node, strict: bool = False) -> Iterator[str]
             yield from _declarator_names(node)
         elif node.type == cs.TS_JS_FOR_IN_STATEMENT and _declares_var(node):
             yield from _pattern_names(node.child_by_field_name(cs.FIELD_LEFT))
-        if node.type not in _FUNCTIONS:
+        if node.type not in _VAR_SCOPE_BOUNDARIES:
             pending.extend((child, False) for child in node.named_children)
 
 
