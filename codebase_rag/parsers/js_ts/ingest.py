@@ -30,6 +30,7 @@ from .utils import (
     arrow_binding_name,
     get_js_ts_language_obj,
     mark_js_ts_object_binding,
+    named_expression_binding,
 )
 
 if TYPE_CHECKING:
@@ -624,6 +625,10 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
             # SECOND node under a module-anchored qn for the same function.
             if cs.SEPARATOR_PROTOTYPE in member_text:
                 continue
+            # The whole-module export pass owns this expression. 'exports'
+            # is not an additional property of the exported function.
+            if member_text == f"{cs.JS_MODULE_KEYWORD}.{cs.JS_EXPORTS_KEYWORD}":
+                continue
 
             function_name = member_text.split(cs.SEPARATOR_DOT)[-1]
             function_qn = self._resolve_member_expr_qn(
@@ -810,6 +815,8 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         if node.type not in naming_types:
             return None
 
+        if bound := named_expression_binding(node):
+            return bound
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         if name_node and name_node.text:
             return safe_decode_text(name_node)

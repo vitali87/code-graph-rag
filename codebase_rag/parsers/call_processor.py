@@ -3367,7 +3367,7 @@ class CallProcessor:
         # the plain byte span.
         if all_call_nodes is None or call_starts is None:
             return None
-        if language in (
+        if language in _JS_TS_LANGUAGES or language in (
             cs.SupportedLanguage.RUST,
             cs.SupportedLanguage.JULIA,
         ):
@@ -4653,14 +4653,17 @@ class CallProcessor:
             lang_config, captures = result
             func_nodes = captures.get(cs.CAPTURE_FUNCTION, [])
             has_classes = bool(captures.get(cs.CAPTURE_CLASS))
-        # Rust only: calls inside a NAMED nested `fn` (which gets its own caller
-        # node) must be owned by that nested fn, not double-counted onto the
-        # enclosing free function. Anonymous closures (not attributable) stay
-        # excluded so their calls still bubble up. Other languages keep the flat
-        # _filter_calls_in_node behavior their flow-tracing relies on.
-        owned_func_nodes = self._attributable_func_nodes(
-            func_nodes, language, module_qn
-        )
+        # A bound expression owns its calls, including recursion through
+        # its private name. Keep the other JS callbacks on the existing
+        # path, where anonymous callbacks can contribute to outer flow.
+        if language in _JS_TS_LANGUAGES:
+            owned_func_nodes = [
+                n for n in func_nodes if js_ts_utils.named_expression_binding(n)
+            ]
+        else:
+            owned_func_nodes = self._attributable_func_nodes(
+                func_nodes, language, module_qn
+            )
         for func_node in func_nodes:
             # Anything scoped inside a class body -- a method, and a function
             # nested in a method -- is walked by _process_methods_in_class
@@ -4711,6 +4714,10 @@ class CallProcessor:
             return self._class_method_name(func_node, language, module_qn)
         if language in _C_FAMILY_LANGUAGES:
             return self._c_family_caller_func_name(func_node, language, module_qn)
+        if language in _JS_TS_LANGUAGES and (
+            bound := js_ts_utils.named_expression_binding(func_node)
+        ):
+            return bound
         func_name = self._get_node_name(func_node)
         if not func_name and language in _JS_TS_LANGUAGES:
             func_name = self._js_ts_arrow_binding_name(func_node)
@@ -5035,6 +5042,10 @@ class CallProcessor:
             # the field lookup skipped every factory and its body was never
             # scanned (issue #2482); the definition pass names it this way.
             method_name = dart_utils.dart_get_name(method_node)
+        elif language in _JS_TS_LANGUAGES:
+            method_name = js_ts_utils.named_expression_binding(
+                method_node
+            ) or self._get_node_name(method_node)
         else:
             method_name = self._get_node_name(method_node)
         if method_name or language not in _JS_TS_LANGUAGES:
@@ -8080,6 +8091,15 @@ class CallProcessor:
         self._ingest_inline_call_arg_references(
             call_node, ctx.caller_spec, ctx.ensure_rel, ctx.caller_qn, ctx.module_qn
         )
+        if call_name and (
+            recursive := self._js_expression_alias(call_node, call_name, ctx.module_qn)
+        ):
+            ctx.ensure_rel(
+                ctx.caller_spec,
+                cs.RelationshipType.CALLS,
+                (recursive.label, cs.KEY_QUALIFIED_NAME, recursive.qualified_name),
+            )
+            return None
         # `fn.call(this, ...)` / `fn.apply(this, ...)` invokes fn, but
         # the callee names Function.prototype.call, so the resolve
         # below fails (or, cast-wrapped, never even names the site)
@@ -12198,10 +12218,8 @@ class CallProcessor:
             # it: referencing it from the scope rooted every arrow const and
             # dead-code never reported one (issue #2857). Its uses reference
             # it by name like any function's. That holds only when it is
-            # registered as foo: `const run = function worker() {}` registers
-            # worker and `const b = (() => {}).bind(x)` an anonymous function,
-            # which calls to run or b never resolve to, so those keep the
-            # reference.
+            # registered as foo. A .bind wrapper keeps its reference to
+            # the expression it binds.
             return
         if (
             value.type in _ASSIGNMENT_RHS_REF_TYPES
@@ -17834,6 +17852,10 @@ class CallProcessor:
     def _ancestor_function_name(
         self, function_node: Node, lang_config: LanguageSpec
     ) -> str | None:
+        if lang_config.language in _JS_TS_LANGUAGES and (
+            bound := js_ts_utils.named_expression_binding(function_node)
+        ):
+            return bound
         name_node = function_node.child_by_field_name(cs.FIELD_NAME)
         if name_node is not None:
             if name_node.text is None:
@@ -18732,28 +18754,57 @@ class CallProcessor:
         # duplicate declarations all collapse into "a second relevant
         # introduction", with no scope simulation; an introduction confined
         # to a SIBLING scope is irrelevant here and cannot suppress.
-        root = site
-        while root.parent is not None:
-            root = root.parent
-        bindings = self._js_file_receiver_bindings.get(module_qn)
-        if bindings is None:
-            bindings = self._js_collect_file_bindings(root)
-            self._js_file_receiver_bindings[module_qn] = bindings
-        entries = bindings.get(name)
-        if not entries:
-            return None
-        relevant = [
-            (fn_node, container)
-            for fn_node, container in entries
-            if container is None
-            or container.start_byte <= site.start_byte < container.end_byte
-        ]
+        relevant = self._js_bindings_at(site, name, module_qn)
         if len(relevant) != 1:
             return None
         fn_node, _container = relevant[0]
         if fn_node is None:
             return None
         return self._recorded_caller(fn_node, module_qn)
+
+    def _js_bindings_at(
+        self, site: Node, name: str, module_qn: str
+    ) -> list[tuple[Node | None, Node | None]]:
+        bindings = self._js_file_receiver_bindings.get(module_qn)
+        if bindings is None:
+            root = site
+            while root.parent is not None:
+                root = root.parent
+            bindings = self._js_collect_file_bindings(root)
+            self._js_file_receiver_bindings[module_qn] = bindings
+        return [
+            (fn_node, container)
+            for fn_node, container in bindings.get(name, ())
+            if container is None
+            or container.start_byte <= site.start_byte < container.end_byte
+        ]
+
+    def _js_expression_alias(
+        self, site: Node, name: str, module_qn: str
+    ) -> FunctionLocation | None:
+        # The inner name in `const run = function work() { work() }`
+        # denotes this expression by span, even with an outer work. A
+        # parameter or local in the same or a closer scope shadows it.
+        callee = site.child_by_field_name(cs.FIELD_FUNCTION)
+        if callee is None or callee.type != cs.TS_IDENTIFIER:
+            return None
+        entries = self._js_bindings_at(site, name, module_qn)
+        for fn, owner in entries:
+            if fn is None or owner != fn:
+                continue
+            binding = js_ts_utils.named_expression_binding(fn)
+            if not binding:
+                continue
+            if any(
+                other != fn
+                and scope is not None
+                and fn.start_byte <= scope.start_byte
+                and scope.end_byte <= fn.end_byte
+                for other, scope in entries
+            ):
+                continue
+            return self._recorded_caller(fn, module_qn)
+        return None
 
     def _js_collect_file_bindings(
         self, root: Node

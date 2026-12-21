@@ -2518,7 +2518,7 @@ status: 0
         },
         {
           "label": "Function",
-          "qualified_name": "zustand.src.middleware.persist.then@167",
+          "qualified_name": "zustand.src.middleware.persist.toThenable.then",
           "name": "then",
           "path": "src/middleware/persist.ts",
           "start_line": 167,
@@ -2526,7 +2526,7 @@ status: 0
         },
         {
           "label": "Function",
-          "qualified_name": "zustand.src.middleware.persist.then",
+          "qualified_name": "zustand.src.middleware.persist.toSyncThenable.then",
           "name": "then",
           "path": "src/middleware/persist.ts",
           "start_line": 152,
@@ -2535,14 +2535,14 @@ status: 0
       ],
       "exact_subgroups": [
         [
-          "zustand.src.middleware.persist.then",
-          "zustand.src.middleware.persist.then@167"
+          "zustand.src.middleware.persist.toSyncThenable.then",
+          "zustand.src.middleware.persist.toThenable.then"
         ]
       ],
       "links": [
         {
           "first": "zustand.src.middleware.persist.toSyncThenable",
-          "second": "zustand.src.middleware.persist.then@167",
+          "second": "zustand.src.middleware.persist.toThenable.then",
           "similarity": 1.0
         }
       ]

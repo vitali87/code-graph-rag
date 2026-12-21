@@ -2281,6 +2281,10 @@ class FunctionIngestMixin:
         skip_classes: bool,
     ) -> str | None | Literal[False]:
         if current.type in lang_config.function_node_types:
+            if lang_config.language in cs.JS_TS_LANGUAGES and (
+                bound := js_ts_utils.named_expression_binding(current)
+            ):
+                return bound
             return self._get_name_from_function_ancestor(current)
 
         if current.type in lang_config.class_node_types:

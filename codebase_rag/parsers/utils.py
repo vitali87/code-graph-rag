@@ -1756,6 +1756,11 @@ def _resolve_method_name(
         from .dart import dart_get_name
 
         return dart_get_name(method_node) or None
+    if language in cs.JS_TS_LANGUAGES:
+        from .js_ts.utils import named_expression_binding
+
+        if bound := named_expression_binding(method_node):
+            return bound
     if (method_name_node := method_node.child_by_field_name(cs.FIELD_NAME)) is None:
         # A JS/TS class-field arrow / fn-expr (`helper = () => ...`) has no name
         # field on the function node; take the binding name from the enclosing
