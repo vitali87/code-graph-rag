@@ -24,12 +24,12 @@ Scoped to: leveldb
 ┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━┓
 ┃ Relationship Type   ┃  Count ┃
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━┩
-│ CALLS               │  5,950 │
+│ CALLS               │  5,854 │
 │ DEFINES_METHOD      │  1,328 │
 │ IMPORTS             │    763 │
 │ INSTANTIATES        │    699 │
 │ DEFINES             │    560 │
-│ REFERENCES          │    421 │
+│ REFERENCES          │    514 │
 │ RETURNS             │    393 │
 │ OVERRIDES           │    277 │
 │ CONTAINS_FILE       │    152 │
@@ -40,7 +40,7 @@ Scoped to: leveldb
 │ LINKS_TO            │      5 │
 │ CONTAINS_PACKAGE    │      1 │
 ├─────────────────────┼────────┤
-│ Total Relationships │ 10,832 │
+│ Total Relationships │ 10,829 │
 └─────────────────────┴────────┘
 --- stderr
 Fetching graph statistics...

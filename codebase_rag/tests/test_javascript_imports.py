@@ -534,14 +534,22 @@ modulePromise.then(({ shared }) => {
 
     run_updater(javascript_imports_project, mock_ingestor)
 
-    call_relationships = get_relationships(mock_ingestor, "CALLS")
-
-    dynamic_calls = [
-        call for call in call_relationships if "dynamic_imports" in call.args[0][2]
-    ]
-
-    assert len(dynamic_calls) >= 1, (
-        f"Expected at least 1 dynamic import call, found {len(dynamic_calls)}"
+    module = f"{javascript_imports_project.name}.dynamic_imports"
+    imported = {
+        edge.args[2][2]
+        for edge in get_relationships(mock_ingestor, "IMPORTS")
+        if edge.args[0][2] == module
+    }
+    assert f"{javascript_imports_project.name}.src.utils.math" in imported
+    callbacks = {
+        edge.args[2][2]
+        for edge in get_relationships(mock_ingestor, "REFERENCES")
+        if edge.args[0][2].startswith(module) and ".anonymous_" in edge.args[2][2]
+    }
+    assert len(callbacks) == 3
+    assert not any(
+        edge.args[2][2] in callbacks
+        for edge in get_relationships(mock_ingestor, "CALLS")
     )
 
 

@@ -526,12 +526,6 @@ PY_GENERATOR_ANNOTATION_QNS: frozenset[str] = frozenset(
     for name in PY_GENERATOR_ANNOTATIONS
 )
 
-# Eager builtins that invoke a callable argument synchronously in the caller's
-# stack frame, so the trace attributes the call to the enclosing function (no
-# Python frame exists for the builtin). Lazy higher-order builtins (map/filter)
-# are excluded: they defer invocation until the result is consumed, elsewhere.
-HIGHER_ORDER_BUILTINS: frozenset[str] = frozenset({"sorted", "min", "max", "reduce"})
-
 PY_SELF_PREFIX = "self."
 
 PY_CLASS_REPOSITORY = "Repository"

@@ -349,7 +349,10 @@ def test_bound_function_argument_is_referenced(tmp_path: Path) -> None:
     rels = _run_rels(tmp_path, files)
     assert _has(
         rels, "inlines.formset", REFERENCES, "inlines.formset.inlineDeleteHandler"
-    ) or _has(rels, "inlines.formset", "CALLS", "inlines.formset.inlineDeleteHandler")
+    )
+    assert not _has(
+        rels, "inlines.formset", "CALLS", "inlines.formset.inlineDeleteHandler"
+    )
 
 
 def test_bound_function_assignment_rhs_is_referenced(tmp_path: Path) -> None:
@@ -391,9 +394,8 @@ def test_cast_wrapped_bound_function_argument_is_referenced(tmp_path: Path) -> N
         ),
     }
     rels = _run_rels(tmp_path, files)
-    assert _has(rels, "wrapped.attach", REFERENCES, "wrapped.attach.onSave") or _has(
-        rels, "wrapped.attach", "CALLS", "wrapped.attach.onSave"
-    )
+    assert _has(rels, "wrapped.attach", REFERENCES, "wrapped.attach.onSave")
+    assert not _has(rels, "wrapped.attach", "CALLS", "wrapped.attach.onSave")
 
 
 def test_bound_function_argument_flows_to_callable_param(tmp_path: Path) -> None:
@@ -548,9 +550,16 @@ def test_inspecting_a_class_references_it_without_calling_init(tmp_path: Path) -
     assert {
         src.split(".checks.")[-1]
         for src, edge, dst in rels
-        if edge == cs.RelationshipType.CALLS and dst.endswith("models.Circle.__init__")
+        if edge == REFERENCES and dst.endswith("models.Circle.__init__")
     } == {"make_all", "ordered", "factory", "thread", "Cases.check_pattern"}
-    assert _has(rels, "checks.Cases.check", cs.RelationshipType.CALLS, "checks.action")
+    assert not any(
+        edge == cs.RelationshipType.CALLS and dst.endswith("models.Circle.__init__")
+        for _, edge, dst in rels
+    )
+    assert _has(rels, "checks.Cases.check", REFERENCES, "checks.action")
+    assert not _has(
+        rels, "checks.Cases.check", cs.RelationshipType.CALLS, "checks.action"
+    )
 
 
 def test_custom_cast_can_still_construct_its_argument(tmp_path: Path) -> None:
@@ -561,6 +570,7 @@ def test_custom_cast_can_still_construct_its_argument(tmp_path: Path) -> None:
             "checks.py": "from models import Circle\nfrom plugin import cast\ndef build(): return cast(Circle)\n",
         },
     )
-    assert _has(
+    assert _has(rels, "checks.build", REFERENCES, "models.Circle.__init__")
+    assert not _has(
         rels, "checks.build", cs.RelationshipType.CALLS, "models.Circle.__init__"
     )

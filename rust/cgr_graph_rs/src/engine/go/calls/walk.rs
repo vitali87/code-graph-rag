@@ -805,7 +805,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                         continue;
                     }
                     if matches!(value.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge(caller, label, value, REFERENCES);
+                        self.callback_edge(caller, label, value);
                     }
                 }
             }
@@ -826,7 +826,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             if node.kind() == RETURN_STATEMENT {
                 for value in named_children(node) {
                     for expanded in first_class_values(value) {
-                        self.callback_edge(caller, label, expanded, REFERENCES);
+                        self.callback_edge(caller, label, expanded);
                     }
                 }
             }
@@ -854,7 +854,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     // Resolved in its caller, whose local of the name makes
                     // the package's function only a guess.
                     if matches!(inner.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
-                        self.callback_edge_as(caller, label, inner, CALLS, Some(&caller.qn));
+                        self.callback_edge_as(caller, label, inner, Some(&caller.qn));
                     }
                     (self.site, self.resolution) = saved;
                 }
@@ -1003,15 +1003,9 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
 
     // Callback edges (`_emit_callback_edge`).
 
-    fn callback_edge(
-        &mut self,
-        caller: &Caller<'_>,
-        label: Option<Label>,
-        arg: Node<'_>,
-        rel_type: &'static str,
-    ) {
+    fn callback_edge(&mut self, caller: &Caller<'_>, label: Option<Label>, arg: Node<'_>) {
         let caller_qn = caller.resolve_as.clone();
-        self.callback_edge_as(caller, label, arg, rel_type, caller_qn.as_deref());
+        self.callback_edge_as(caller, label, arg, caller_qn.as_deref());
     }
 
     fn callback_edge_as(
@@ -1019,7 +1013,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         caller: &Caller<'_>,
         label: Option<Label>,
         arg: Node<'_>,
-        rel_type: &'static str,
         caller_qn: Option<&str>,
     ) {
         let saved = (self.site.clone(), self.resolution);
@@ -1056,7 +1049,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                         Some(Label::Function | Label::Method)
                     )
                 }) {
-                    self.callback_targets(caller, label, Label::Class, &res_qn, rel_type);
+                    self.callback_targets(caller, label, Label::Class, &res_qn);
                 }
                 None
             } else {
@@ -1066,7 +1059,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 if matches!(res_label, Label::Function | Label::Method)
                     && self.view().contains(&res_qn)
                 {
-                    self.callback_targets(caller, label, res_label, &res_qn, rel_type);
+                    self.callback_targets(caller, label, res_label, &res_qn);
                 }
             }
         }
@@ -1080,7 +1073,6 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         label: Option<Label>,
         res_label: Label,
         res_qn: &str,
-        rel_type: &'static str,
     ) {
         let saved = self.resolution;
         let targets = self.view().variants(res_qn);
@@ -1096,23 +1088,17 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 Some(_) => continue,
             };
             let spec = self.spec(caller, label);
-            self.emit((spec.0, spec.1), rel_type, (target_label, &variant));
+            self.emit((spec.0, spec.1), REFERENCES, (target_label, &variant));
         }
         self.resolution = saved;
     }
 
     /// `_ingest_argument_function_references`, the resolver's verdict kept.
-    fn argument_references(
-        &mut self,
-        caller: &Caller<'_>,
-        label: Option<Label>,
-        call: Node<'_>,
-        rel_type: &'static str,
-    ) {
+    fn argument_references(&mut self, caller: &Caller<'_>, label: Option<Label>, call: Node<'_>) {
         let saved = self.resolver.last_resolution;
         for arg in call_arguments(call) {
             for value in first_class_values(arg) {
-                self.callback_edge(caller, label, value, rel_type);
+                self.callback_edge(caller, label, value);
             }
         }
         self.resolver.last_resolution = saved;
@@ -1476,7 +1462,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         self.resolution = Resolution::Exact;
         self.resolver.last_resolution = Resolution::Exact;
         let Some(call_name) = self.call_target_name(call) else {
-            self.argument_references(caller, label, call, REFERENCES);
+            self.argument_references(caller, label, call);
             return;
         };
         let locals = self.overlay_span_binding(caller, &call_name, call);
@@ -1496,7 +1482,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 self.out
                     .unresolved
                     .insert(written_simple_name(&call_name).to_owned());
-                self.argument_references(caller, label, call, CALLS);
+                self.argument_references(caller, label, call);
             }
             Some(callee) => self.resolved_call(caller, label, call, &call_name, callee),
         }
@@ -1996,11 +1982,11 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         let (callee_label, callee_qn) = self.own_family_callee(callee);
         let defined_qn = self.defined_qn(&callee_qn);
         if callee_qn.starts_with(BUILTIN_PREFIX) {
-            self.argument_references(caller, label, call, CALLS);
+            self.argument_references(caller, label, call);
             return;
         }
         self.collect_callable_flow(caller, call, &defined_qn);
-        self.argument_references(caller, label, call, REFERENCES);
+        self.argument_references(caller, label, call);
         // `_ingest_first_party_call`.
         self.callable_param_calls(caller, call, callee_label, &defined_qn);
         if callee_label == Label::Class {

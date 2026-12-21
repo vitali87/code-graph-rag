@@ -964,8 +964,6 @@ E	CALLS	Function	"afero.gcsfs.file_info.newFileInfo"	Method	"afero.gcsfs.fs.Fs.s
 E	CALLS	Function	"afero.gcsfs.file_info.newFileInfo"	Method	"afero.gcsfs.gcs_mocks.bucketMock.Attrs"	{"arg_count":1,"col":22,"end_col":35,"end_line":55,"kwarg_names":[],"line":55,"resolution":"heuristic"}
 E	CALLS	Function	"afero.gcsfs.file_info.newFileInfo"	Method	"afero.gcsfs.gcs_mocks.objectItMock.Next"	{"arg_count":0,"col":18,"end_col":24,"end_line":68,"kwarg_names":[],"line":68,"resolution":"heuristic"}
 E	CALLS	Function	"afero.gcsfs.file_info.newFileInfo"	Method	"afero.gcsfs.internal.stiface.interfaces.Client.Bucket"	{"arg_count":1,"col":19,"end_col":37,"end_line":66,"kwarg_names":[],"line":66,"resolution":"exact"}
-E	CALLS	Function	"afero.gcsfs.file_info.newFileInfoFromAttrs"	Method	"afero.gcsfs.file_info.FileInfo.Name"	{"col":12,"end_col":25,"end_line":87,"line":87,"resolution":"heuristic"}
-E	CALLS	Function	"afero.gcsfs.file_info.newFileInfoFromAttrs"	Method	"afero.gcsfs.file_info.FileInfo.Size"	{"col":12,"end_col":25,"end_line":88,"line":88,"resolution":"heuristic"}
 E	CALLS	Function	"afero.gcsfs.fs.NewGcsFs"	Function	"afero.gcsfs.fs.NewGcsFsWithSeparator"	{"arg_count":3,"col":8,"end_col":47,"end_line":49,"kwarg_names":[],"line":49,"resolution":"exact"}
 E	CALLS	Function	"afero.gcsfs.gcs.NewGcsFS"	Function	"afero.gcsfs.gcs.NewGcsFSFromClient"	{"arg_count":2,"col":8,"end_col":39,"end_line":47,"kwarg_names":[],"line":47,"resolution":"exact"}
 E	CALLS	Function	"afero.gcsfs.gcs.NewGcsFSFromClient"	Function	"afero.gcsfs.fs.NewGcsFs"	{"arg_count":2,"col":15,"end_col":31,"end_line":68,"kwarg_names":[],"line":68,"resolution":"exact"}
@@ -1164,11 +1162,9 @@ E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Function	"afero.iofs_test.a
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.Afero.IsDir"	{"arg_count":0,"col":11,"end_col":18,"end_line":457,"kwarg_names":[],"line":457,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.Afero.IsDir"	{"arg_count":0,"col":12,"end_col":19,"end_line":452,"kwarg_names":[],"line":452,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.Afero.IsDir"	{"arg_count":0,"col":13,"end_col":20,"end_line":355,"kwarg_names":[],"line":355,"resolution":"heuristic"}
-E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.Afero.IsDir"	{"col":6,"end_col":28,"end_line":456,"line":456,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Name"	{"arg_count":0,"col":11,"end_col":17,"end_line":448,"kwarg_names":[],"line":448,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Name"	{"arg_count":0,"col":12,"end_col":18,"end_line":443,"kwarg_names":[],"line":443,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Name"	{"arg_count":0,"col":18,"end_col":24,"end_line":397,"kwarg_names":[],"line":397,"resolution":"heuristic"}
-E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Name"	{"col":6,"end_col":27,"end_line":447,"line":447,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Readdir"	{"arg_count":1,"col":18,"end_col":29,"end_line":404,"kwarg_names":[],"line":404,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Readdir"	{"arg_count":1,"col":22,"end_col":33,"end_line":417,"kwarg_names":[],"line":417,"resolution":"heuristic"}
 E	CALLS	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Readdirnames"	{"arg_count":1,"col":18,"end_col":34,"end_line":475,"kwarg_names":[],"line":475,"resolution":"heuristic"}
@@ -7757,6 +7753,10 @@ E	OVERRIDES	Method	"afero.zipfs.fs.Fs.RemoveAll"	Method	"afero.afero.Fs.RemoveAl
 E	OVERRIDES	Method	"afero.zipfs.fs.Fs.Rename"	Method	"afero.afero.Fs.Rename"	{"resolution":"heuristic"}
 E	OVERRIDES	Method	"afero.zipfs.fs.Fs.Stat"	Method	"afero.afero.Fs.Stat"	{"resolution":"heuristic"}
 E	REFERENCES	Function	"afero.gcsfs.file_info.newFileInfo"	Method	"afero.gcsfs.file_info.FileInfo.Size"	{"col":12,"end_col":25,"end_line":79,"line":79,"resolution":"heuristic"}
+E	REFERENCES	Function	"afero.gcsfs.file_info.newFileInfoFromAttrs"	Method	"afero.gcsfs.file_info.FileInfo.Name"	{"col":12,"end_col":25,"end_line":87,"line":87,"resolution":"heuristic"}
+E	REFERENCES	Function	"afero.gcsfs.file_info.newFileInfoFromAttrs"	Method	"afero.gcsfs.file_info.FileInfo.Size"	{"col":12,"end_col":25,"end_line":88,"line":88,"resolution":"heuristic"}
+E	REFERENCES	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.Afero.IsDir"	{"col":6,"end_col":28,"end_line":456,"line":456,"resolution":"heuristic"}
+E	REFERENCES	Function	"afero.iofs_test.TestFromIOFS_File"	Method	"afero.afero.File.Name"	{"col":6,"end_col":27,"end_line":447,"line":447,"resolution":"heuristic"}
 E	REFERENCES	Function	"afero.tarfs.fs.New"	Method	"afero.tarfs.fs.Fs.Name"	{"col":20,"end_col":28,"end_line":42,"line":42,"resolution":"heuristic"}
 E	REFERENCES	Function	"afero.zipfs.fs.New"	Method	"afero.zipfs.fs.Fs.Name"	{"col":20,"end_col":29,"end_line":32,"line":32,"resolution":"heuristic"}
 E	REFERENCES	Method	"afero.gcsfs.file_resource.gcsFileResource.WriteAt"	Method	"afero.gcsfs.file_info.FileInfo.Size"	{"col":21,"end_col":34,"end_line":196,"line":196,"resolution":"heuristic"}

@@ -242,6 +242,7 @@ REFERENCES = str(cs.RelationshipType.REFERENCES)
 def test_a_passed_local_named_like_its_function_is_a_guess(edges: Edges) -> None:
     # A passed parameter rules out even a name-only guess (#3141).
     assert (CALLS, AUTHORS, AUTHORS) not in edges, edges
+    assert (REFERENCES, AUTHORS, AUTHORS) not in edges, edges
     assert (REFERENCES, NAMES, NAMES) not in edges, edges
     use = "proj.local.local.Use"
     assert edges[(CALLS, use, AUTHORS)] == {cs.EdgeResolution.EXACT}, edges
@@ -249,7 +250,11 @@ def test_a_passed_local_named_like_its_function_is_a_guess(edges: Edges) -> None
     table_param = "proj.sorted.sorted.TableParam"
     table_pkg = "proj.sorted.sorted.TablePkg"
     assert (CALLS, table_param, HANDLER_QN) not in edges, edges
-    assert edges[(CALLS, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
+    assert (REFERENCES, table_param, HANDLER_QN) not in edges, edges
+    assert (CALLS, table_pkg, HANDLER_QN) not in edges, edges
+    assert edges[(REFERENCES, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, (
+        edges
+    )
 
 
 def test_a_passed_function_of_a_sibling_file_is_exact(edges: Edges) -> None:
@@ -257,7 +262,8 @@ def test_a_passed_function_of_a_sibling_file_is_exact(edges: Edges) -> None:
     # the pass, all bind exact and never hit the decoy package.
     use, keep = "proj.sorted.sorted.Use", "proj.sorted.sorted.Keep"
     direct = "proj.sorted.sorted.Direct"
-    assert edges[(CALLS, use, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
+    assert (CALLS, use, HANDLER_QN) not in edges, edges
+    assert edges[(REFERENCES, use, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(REFERENCES, keep, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
     assert edges[(CALLS, direct, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
     assert not any(callee == DECOY_QN for _, _, callee in edges), edges
@@ -269,7 +275,7 @@ def test_a_passed_bare_name_in_a_method_is_not_the_method(edges: Edges) -> None:
     printf = "proj.printer.printer.T.Printf"
     bound = "proj.printer.printer.T.Bound"
     assert not any(caller == printf for _, caller, _ in edges), edges
-    assert edges[(CALLS, bound, FORMAT)] == {cs.EdgeResolution.EXACT}, edges
+    assert (CALLS, bound, FORMAT) not in edges, edges
     assert edges[(REFERENCES, bound, FORMAT)] == {cs.EdgeResolution.EXACT}, edges
 
 
@@ -303,10 +309,7 @@ def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
     _, edges, ingestor = indexed
     for caller in ("Before", "After"):
         caller_qn = f"{SHADOW_QN}.{caller}"
-        assert edges[(CALLS, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, (
-            caller,
-            edges,
-        )
+        assert (CALLS, caller_qn, HELPER) not in edges, (caller, edges)
         assert edges[(REFERENCES, caller_qn, HELPER)] == {cs.EdgeResolution.EXACT}, (
             caller,
             edges,
@@ -315,6 +318,7 @@ def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
         edges
     )
     assert (CALLS, f"{SHADOW_QN}.Inside", HELPER) not in edges, edges
+    assert (REFERENCES, f"{SHADOW_QN}.Inside", HELPER) not in edges, edges
     alias, factory = f"{SHADOW_QN}.Alias", f"{SHADOW_QN}.factory"
     assert edges[(CALLS, alias, factory)] == {cs.EdgeResolution.EXACT}, edges
     kept = [
@@ -326,4 +330,8 @@ def test_a_passed_name_outside_the_block_of_its_local_is_the_function(
     table_param = "proj.sorted.sorted.TableParam"
     table_pkg = "proj.sorted.sorted.TablePkg"
     assert (CALLS, table_param, HANDLER_QN) not in edges, edges
-    assert edges[(CALLS, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, edges
+    assert (REFERENCES, table_param, HANDLER_QN) not in edges, edges
+    assert (CALLS, table_pkg, HANDLER_QN) not in edges, edges
+    assert edges[(REFERENCES, table_pkg, HANDLER_QN)] == {cs.EdgeResolution.EXACT}, (
+        edges
+    )

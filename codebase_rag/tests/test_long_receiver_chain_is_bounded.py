@@ -131,9 +131,9 @@ def test_a_typed_chain_past_the_cap_leaves_its_tail_unresolved(tmp_path: Path) -
 
 
 def _references(ingestor) -> set[tuple[str, str]]:
-    # A function stored in a literal is a dispatch table entry, recorded as a
-    # call from the enclosing scope.
-    return {(str(f), str(t)) for _fl, f, rel, _tl, t in ingestor.rels if rel == "CALLS"}
+    return {
+        (str(f), str(t)) for _fl, f, rel, _tl, t in ingestor.rels if rel == "REFERENCES"
+    }
 
 
 def test_handlers_at_every_level_of_a_nested_literal_are_referenced(
