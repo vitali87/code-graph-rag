@@ -505,6 +505,12 @@ def _ts_type_reference_name(node: Node) -> str | None:
     return safe_decode_text(name_node) if name_node is not None else None
 
 
+class _JsValueContext(NamedTuple):
+    module_qn: str
+    language: cs.SupportedLanguage
+    class_context: str | None
+
+
 class _ReceiverDeclaration(NamedTuple):
     """What a JS/TS call site declares its receiver to be (issue #2609).
 
@@ -9316,17 +9322,7 @@ class CallProcessor:
             self._resolver.last_resolution = cs.EdgeResolution.EXACT
             return target
         if callee_info is None or not self._js_class_owns(class_qn, callee_info):
-            if (
-                self._resolver.function_registry.get(class_qn)
-                in (NodeType.CLASS, NodeType.FUNCTION)
-                and (prop := func.child_by_field_name(cs.FIELD_PROPERTY))
-                and (method := safe_decode_text(prop))
-                and (target := self._resolver._js_instance_member(class_qn, method))
-                and self._js_member_is_exposed(
-                    target[1].rpartition(cs.SEPARATOR_DOT)[0], method
-                )
-            ):
-                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            if target := self._js_declared_instance_member(class_qn, func):
                 return target
             # The declaration brings its class into view for this receiver,
             # as importing the class would: an imported alias may be all that
@@ -9388,8 +9384,25 @@ class CallProcessor:
             or self._resolver._js_static_member_target(class_qn, method) is not None
         )
 
+    def _js_declared_instance_member(
+        self, class_qn: str, member: Node
+    ) -> tuple[str, str] | None:
+        if (
+            self._resolver.function_registry.get(class_qn)
+            in (NodeType.CLASS, NodeType.FUNCTION)
+            and (prop := member.child_by_field_name(cs.FIELD_PROPERTY))
+            and (method := safe_decode_text(prop))
+            and (target := self._resolver._js_instance_member(class_qn, method))
+            and self._js_member_is_exposed(
+                target[1].rpartition(cs.SEPARATOR_DOT)[0], method
+            )
+        ):
+            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            return target
+        return None
+
     def _js_receiver_declaration(
-        self, ctx: _CallScanContext, receiver: Node | None
+        self, ctx: _CallScanContext | _JsValueContext, receiver: Node | None
     ) -> _ReceiverDeclaration | None:
         # Read h.store.client from the inside out, looking up each field
         # in its declaring module. A chain can be arbitrarily long (#3003).
@@ -9430,7 +9443,7 @@ class CallProcessor:
         return declared
 
     def _js_receiver_root(
-        self, ctx: _CallScanContext, receiver: Node
+        self, ctx: _CallScanContext | _JsValueContext, receiver: Node
     ) -> _ReceiverDeclaration | None:
         if receiver.type == cs.TS_AS_EXPRESSION:
             cast = receiver.named_children[-1] if receiver.named_children else None
@@ -9446,7 +9459,7 @@ class CallProcessor:
         return None
 
     def _js_identifier_declaration(
-        self, ctx: _CallScanContext, ident: Node
+        self, ctx: _CallScanContext | _JsValueContext, ident: Node
     ) -> _ReceiverDeclaration | None:
         name = safe_decode_text(ident)
         if not name:
@@ -9465,19 +9478,22 @@ class CallProcessor:
                 and declarator.type == cs.TS_VARIABLE_DECLARATOR
                 else None
             )
+            if annotation is not None:
+                return self._ts_annotation_declaration(annotation, ctx.module_qn)
+            # Value reads have no flow spans here. Trust the resolver's
+            # local types, never recover a possibly stale initializer.
+            if isinstance(ctx, _JsValueContext):
+                return None
             # An untyped write or an ambiguous join invalidated the
             # initializer. A fresh lookup must not resurrect its class.
             if (
-                annotation is None
-                and ctx.span_bindings
+                ctx.span_bindings
                 and self._narrowest_span_binding(
                     name, ident.start_byte, ctx.span_bindings, ctx.span_bindings_by_name
                 )
                 == cs.UNTYPED_SPAN_BINDING
             ):
                 return None
-            if annotation is not None:
-                return self._ts_annotation_declaration(annotation, ctx.module_qn)
             # A local assigned new Child().fluent() takes the same result
             # as an inline chain through that instance (#3099).
             if (
@@ -9504,7 +9520,7 @@ class CallProcessor:
         return _ReceiverDeclaration(class_qn, foreign=False) if class_qn else None
 
     def _js_subscript_declaration(
-        self, ctx: _CallScanContext, receiver: Node
+        self, ctx: _CallScanContext | _JsValueContext, receiver: Node
     ) -> _ReceiverDeclaration | None:
         # `xs[0]` is an element of what `xs` is declared as.
         obj = receiver.child_by_field_name(cs.FIELD_OBJECT)
@@ -9538,7 +9554,7 @@ class CallProcessor:
         return None
 
     def _js_param_declaration(
-        self, ctx: _CallScanContext, callable_node: Node, name: str
+        self, ctx: _CallScanContext | _JsValueContext, callable_node: Node, name: str
     ) -> _ReceiverDeclaration | None:
         annotation = self._js_param_annotation(callable_node, name)
         if annotation is not None:
@@ -14420,6 +14436,69 @@ class CallProcessor:
             return
         self._flow_bucket.returned_calls.setdefault(caller_qn, set()).add(resolved[1])
 
+    def _callback_value_target(
+        self,
+        node: Node,
+        name: str,
+        module_qn: str,
+        class_context: str | None,
+        language: cs.SupportedLanguage | None,
+        resolved: tuple[str, str] | None,
+    ) -> tuple[str, str] | None:
+        if (
+            language is not None
+            and language in _JS_TS_LANGUAGES
+            and node.type == cs.TS_MEMBER_EXPRESSION
+            and (
+                resolved is None
+                or self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+            )
+        ):
+            declared = self._js_receiver_declaration(
+                _JsValueContext(module_qn, language, class_context),
+                node.child_by_field_name(cs.FIELD_OBJECT),
+            )
+            if declared is None or declared.foreign:
+                return None
+            target = self._js_declared_instance_member(
+                self._resolver._follow_reexports(declared.qn), node
+            )
+            if target is None or self._is_accessor_variant(target[1]):
+                return None
+            return target
+        if resolved is None or self._unbound_callback_value(
+            language, name, resolved[1], module_qn, node
+        ):
+            return None
+        return resolved
+
+    def _unbound_callback_value(
+        self,
+        language: cs.SupportedLanguage | None,
+        name: str,
+        target: str,
+        module_qn: str,
+        argument: Node | None = None,
+    ) -> bool:
+        # A value read offers no evidence the member is even callable.
+        # A name-only candidate must not become an exact call later when
+        # the value is returned from a factory or passed through a parameter.
+        if language == cs.SupportedLanguage.PYTHON:
+            if self._resolver.function_registry.is_property(target):
+                return True
+        elif language not in _JS_TS_LANGUAGES:
+            return False
+        if self._resolver.last_resolution != cs.EdgeResolution.HEURISTIC:
+            return False
+        if cs.SEPARATOR_DOT in name:
+            return True
+        return (
+            language in _JS_TS_LANGUAGES
+            and argument is not None
+            and argument.type == cs.TS_IDENTIFIER
+            and not self._js_collection_binding(argument, name, module_qn)
+        )
+
     def _record_returned_callable(
         self,
         name: str,
@@ -14454,6 +14533,7 @@ class CallProcessor:
             if (
                 resolved is None
                 or resolved[0] not in _CALLABLE_NODE_LABELS
+                or self._unbound_callback_value(language, name, resolved[1], module_qn)
                 or (
                     language == cs.SupportedLanguage.GO
                     and self._resolver.last_resolution != cs.EdgeResolution.EXACT
@@ -14578,6 +14658,23 @@ class CallProcessor:
             return None
         if not (text := safe_decode_text(node)):
             return None
+        resolved = self._flow_argument_target(
+            node, text, module_qn, local_var_types, class_context, caller_qn, language
+        )
+        if resolved is None or resolved[0] not in _CALLABLE_NODE_LABELS:
+            return None
+        return resolved[1]
+
+    def _flow_argument_target(
+        self,
+        node: Node,
+        text: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        class_context: str | None,
+        caller_qn: str | None,
+        language: cs.SupportedLanguage,
+    ) -> tuple[str, str] | None:
         resolved = self._resolver.resolve_function_call(
             text,
             module_qn,
@@ -14587,9 +14684,14 @@ class CallProcessor:
             language,
             call_point=node.start_byte,
         )
-        if resolved is None or resolved[0] not in _CALLABLE_NODE_LABELS:
+        resolved = self._callback_value_target(
+            node, text, module_qn, class_context, language, resolved
+        )
+        if resolved is None:
             return None
-        return resolved[1]
+        if language in _JS_TS_LANGUAGES and self._is_accessor_variant(resolved[1]):
+            return None
+        return resolved
 
     def _record_python_chained_call(
         self, ctx: _CallScanContext, call_node: Node
@@ -14783,17 +14885,19 @@ class CallProcessor:
         # binds what a call of the same name would not (#3822). Without the
         # site a local's rule counts the value inside every block declaring
         # the name, before or after it (PR #3829 review).
-        if not (
-            resolved := resolve_func(
-                arg_text,
-                module_qn,
-                local_var_types,
-                class_context,
-                caller_qn,
-                language,
-                call_point=arg_node.start_byte,
-            )
-        ):
+        resolved = resolve_func(
+            arg_text,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_point=arg_node.start_byte,
+        )
+        resolved = self._callback_value_target(
+            arg_node, arg_text, module_qn, class_context, language, resolved
+        )
+        if resolved is None:
             return
         if go_base and not self._exact_go_function(resolved):
             return
@@ -15310,14 +15414,14 @@ class CallProcessor:
                     )
                 )
                 continue
-            resolved = self._resolver.resolve_function_call(
+            resolved = self._flow_argument_target(
+                arg_node,
                 arg_text,
                 module_qn,
                 local_var_types,
                 class_context,
                 caller_qn,
                 language,
-                call_point=arg_node.start_byte,
             )
             if (
                 resolved is not None
