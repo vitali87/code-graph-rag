@@ -23,10 +23,10 @@ class FileReader:
     def __init__(self, project_root: str = ".", *, files: ProjectFiles | None = None):
         self.files = files if files is not None else ProjectFiles(Path(project_root))
         self.project_root = self.files.root
-        logger.info(ls.FILE_READER_INIT.format(root=self.project_root))
+        logger.info(f"FileReader initialized with root: {self.project_root}")
 
     async def read_file(self, file_path: str) -> FileReadResult:
-        logger.info(ls.TOOL_FILE_READ.format(path=file_path))
+        logger.info(f"[FileReader] Attempting to read file: {file_path}")
         return await self._read_validated(file_path)
 
     def is_sensitive(self, file_path: str) -> bool:
@@ -52,7 +52,7 @@ class FileReader:
                 content = raw_content.replace(cs.CRLF, cs.LINE_FEED).replace(
                     cs.CARRIAGE_RETURN, cs.LINE_FEED
                 )
-                logger.info(ls.TOOL_FILE_READ_SUCCESS.format(path=file_path))
+                logger.info(f"[FileReader] Successfully read text from {file_path}")
                 return FileReadResult(file_path=str(file_path), content=content)
             except SourceEncodingError as exc:
                 error_msg = (
@@ -64,12 +64,12 @@ class FileReader:
                 return FileReadResult(file_path=str(file_path), error_message=error_msg)
 
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError) as e:
-            logger.error(ls.FILE_READER_ERR.format(path=file_path, error=e))
+            logger.error(f"Error reading file {file_path}: {e}")
             return FileReadResult(
                 file_path=str(file_path), error_message=te.FILE_NOT_FOUND
             )
         except Exception as e:
-            logger.error(ls.FILE_READER_ERR.format(path=file_path, error=e))
+            logger.error(f"Error reading file {file_path}: {e}")
             return FileReadResult(
                 file_path=str(file_path),
                 error_message=ls.UNEXPECTED.format(error=e),

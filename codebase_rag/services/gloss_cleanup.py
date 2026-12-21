@@ -33,7 +33,6 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as lg
 
 if TYPE_CHECKING:
     from . import QueryProtocol
@@ -89,6 +88,8 @@ def prune_orphaned_glosses(ingestor: QueryProtocol, project_name: str) -> bool:
             },
         )
     except Exception as error:  # noqa: BLE001 -- see docstring
-        logger.warning(lg.GLOSS_PRUNE_FAILED.format(error=error))
+        logger.warning(
+            f"Could not sweep orphaned glosses: {error}. The project delete itself succeeded; the orphans are unreachable rather than wrong, and the next deliberate project delete sweeps them."
+        )
         return False
     return True

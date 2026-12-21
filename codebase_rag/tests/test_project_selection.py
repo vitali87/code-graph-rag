@@ -31,11 +31,6 @@ EMPTY_REPORT = DuplicatesReport(groups=[], skipped_symbols=0, truncated=False)
 pytestmark = [pytest.mark.anyio]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 @pytest.fixture(autouse=True)
 def _wide_console(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.app_context, "console", Console(width=1000))

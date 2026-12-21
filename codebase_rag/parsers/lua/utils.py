@@ -1,7 +1,7 @@
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..utils import contains_node, safe_decode_text
+from ..utils import contains_node, safe_decode_text, unparenthesized
 
 
 def extract_assigned_name(
@@ -182,8 +182,8 @@ def _is_lua_name(text: str) -> bool:
 def find_ancestor_statement(node: Node) -> Node | None:
     stmt = node.parent
     while stmt and not (
-        stmt.type.endswith(cs.LUA_STATEMENT_SUFFIX)
-        or stmt.type in {cs.TS_LUA_ASSIGNMENT_STATEMENT, cs.TS_LUA_LOCAL_STATEMENT}
+        stmt.type.endswith("statement")
+        or stmt.type in {cs.TS_LUA_ASSIGNMENT_STATEMENT, "local_statement"}
     ):
         stmt = stmt.parent
     return stmt
@@ -223,7 +223,7 @@ def field_key_name(field: Node) -> str | None:
     key = field.child_by_field_name(cs.FIELD_NAME)
     if key is None:
         return None
-    bracketed = bool(field.children) and field.children[0].type == cs.LUA_OPEN_BRACKET
+    bracketed = bool(field.children) and field.children[0].type == "["
     if key.type == cs.TS_LUA_IDENTIFIER:
         return None if bracketed else safe_decode_text(key)
     return _string_literal_content(key)
@@ -329,8 +329,8 @@ def returned_table_name(chunk: Node) -> str | None:
             continue
         for values in statement.named_children:
             if is_chunk_return_list(values) and values.named_children:
-                table = _unparenthesized(values.named_children[0])
-                if table.type == cs.TS_LUA_IDENTIFIER:
+                table = unparenthesized(values.named_children[0])
+                if table is not None and table.type == cs.TS_LUA_IDENTIFIER:
                     return safe_decode_text(table)
     return None
 
@@ -356,6 +356,17 @@ def table_call_name(index: Node) -> str | None:
     return None
 
 
+def _setmetatable_table(call: Node) -> str | None:
+    arguments = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if not arguments or arguments.named_child_count != 2:
+        return None
+    table = arguments.named_children[1]
+    if table is None or table.type != cs.TS_LUA_IDENTIFIER:
+        return None
+    name = safe_decode_text(table)
+    return None if name == cs.KEYWORD_SELF else name
+
+
 def _returned_table(statement: Node) -> str | None:
     values = next(
         (c for c in statement.named_children if c.type == cs.TS_LUA_EXPRESSION_LIST),
@@ -363,8 +374,8 @@ def _returned_table(statement: Node) -> str | None:
     )
     if not values or not values.named_child_count:
         return None
-    call = _unparenthesized(values.named_children[0])
-    if call.type != cs.TS_LUA_FUNCTION_CALL:
+    call = unparenthesized(values.named_children[0])
+    if call is None or call.type != cs.TS_LUA_FUNCTION_CALL:
         return None
     callee = call.child_by_field_name(cs.FIELD_NAME)
     if callee is None:
@@ -375,16 +386,8 @@ def _returned_table(statement: Node) -> str | None:
             return None
         return parts[0] if parts[0] != cs.KEYWORD_SELF else None
     if safe_decode_text(callee) == cs.LUA_SETMETATABLE:
-        arguments = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if not arguments or arguments.named_child_count != 2:
-            return None
-        table = arguments.named_children[1]
-    else:
-        return None
-    if table is None or table.type != cs.TS_LUA_IDENTIFIER:
-        return None
-    name = safe_decode_text(table)
-    return None if name == cs.KEYWORD_SELF else name
+        return _setmetatable_table(call)
+    return None
 
 
 def factory_table(function: Node) -> str | None:
@@ -547,7 +550,7 @@ def _scope_names(scope: Node) -> set[str]:
         params = scope.child_by_field_name(cs.FIELD_PARAMETERS)
         return _identifiers(params.named_children) if params is not None else set()
     clause = (
-        scope.child_by_field_name(cs.TS_LUA_FIELD_CLAUSE)
+        scope.child_by_field_name("clause")
         if scope.type == cs.TS_LUA_FOR_STATEMENT
         else None
     )
@@ -601,22 +604,14 @@ def _name_value_pairs(assignment: Node) -> list[tuple[Node, Node | None]]:
     ]
 
 
-def _unparenthesized(value: Node) -> Node:
-    # `local cmp = (function() end)` holds the function the parentheses
-    # wrap, which the definition pass registers as `cmp` (CodeRabbit, PR #2974).
-    while value.type == cs.TS_PARENTHESIZED_EXPRESSION and value.named_children:
-        value = value.named_children[0]
-    return value
-
-
 def _paired_names(assignment: Node, function_valued: bool) -> set[str]:
     return {
         text
         for target, value in _name_value_pairs(assignment)
         if target.type == cs.TS_LUA_IDENTIFIER
         and (
-            value is not None
-            and _unparenthesized(value).type == cs.TS_LUA_FUNCTION_DEFINITION
+            (unwrapped := unparenthesized(value)) is not None
+            and unwrapped.type == cs.TS_LUA_FUNCTION_DEFINITION
         )
         == function_valued
         and (text := safe_decode_text(target))

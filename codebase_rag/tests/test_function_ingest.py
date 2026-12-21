@@ -42,11 +42,6 @@ def find_node_by_name(root: Node, name: str, node_type: str) -> Node | None:
 
 
 @pytest.fixture
-def parsers_and_queries() -> tuple:
-    return load_parsers()
-
-
-@pytest.fixture
 def definition_processor(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> DefinitionProcessor:

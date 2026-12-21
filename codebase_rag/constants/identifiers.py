@@ -7,11 +7,6 @@ parsers already hold (`CSHARP_RESERVED_KEYWORDS`, `LUA_RESERVED_WORDS`).
 
 import keyword
 
-# The Unicode general categories Go spells identifiers with: every letter
-# category (`Lu`, `Ll`, `Lo`, ...) and the decimal digits.
-UNICODE_LETTER_CATEGORY_PREFIX = "L"
-UNICODE_DECIMAL_DIGIT_CATEGORY = "Nd"
-
 PY_RESERVED_WORDS = frozenset(keyword.kwlist)
 # ECMAScript reserved words everywhere, literals included. The words reserved
 # only in some code are below: a CommonJS script may name a function `let` or
@@ -73,20 +68,8 @@ JS_STRICT_RESERVED_WORDS = frozenset(
 )
 # Reserved in a module and inside an async function's body.
 JS_AWAIT = "await"
-# Reserved inside a generator's body.
-JS_YIELD = "yield"
-# No `let` or `const` declaration may bind `let`.
-JS_LET = "let"
-# The token that makes a method or function a generator (`*gen() {}`).
-JS_GENERATOR_STAR = "*"
-# A package.json `type` that makes its `.js` files ES modules, and the one
-# that keeps them CommonJS.
-JS_PACKAGE_TYPE_MODULE = "module"
-JS_PACKAGE_TYPE_COMMONJS = "commonjs"
 # Names strict code may read but not bind.
 JS_STRICT_RESTRICTED_BINDINGS = frozenset({"eval", "arguments"})
-# The `#!` line tree-sitter-javascript parses before a script's statements.
-TS_JS_HASH_BANG_LINE = "hash_bang_line"
 # ZWNJ and ZWJ, which a JS name may hold after its first character.
 JS_IDENTIFIER_JOINERS = frozenset({"\u200c", "\u200d"})
 # The characters in Unicode's ID_Start, which a JS name may begin and
@@ -98,9 +81,6 @@ JS_ID_ONLY_CHARACTERS = frozenset(
     "\ufc5e\ufc5f\ufc60\ufc61\ufc62\ufc63\ufdfa\ufdfb"
     "\ufe70\ufe72\ufe74\ufe76\ufe78\ufe7a\ufe7c\ufe7e\uff9e\uff9f"
 )
-# How Python reads an identifier: NFKC-normalised, so `K` (the Kelvin sign)
-# binds `K` (PEP 3131).
-PY_IDENTIFIER_NORMAL_FORM = "NFKC"
 
 JAVA_RESERVED_WORDS = frozenset(
     {

@@ -167,9 +167,7 @@ def _has_rust_test_attribute(props: PropertyDict) -> bool:
         # same attribute as `#[tokio::test]`, so drop internal whitespace
         # before matching.
         name = "".join(head.split())
-        if name in cs.RUST_TEST_ATTRIBUTE_NAMES or name.endswith(
-            cs.RUST_TEST_ATTRIBUTE_SUFFIX
-        ):
+        if name in cs.RUST_TEST_ATTRIBUTE_NAMES or name.endswith("::test"):
             return True
     return False
 
@@ -342,7 +340,7 @@ def _is_cpp_operator_root(name: str, path: str) -> bool:
     # the graph sees, so it is a reachability root (like Python dunders / Rust
     # trait methods). `operator` heads every such definition (member or free),
     # so the name prefix on a C++ file identifies them.
-    return name.startswith(cs.CPP_OPERATOR_PREFIX) and path.endswith(cs.CPP_EXTENSIONS)
+    return name.startswith("operator") and path.endswith(cs.CPP_EXTENSIONS)
 
 
 def _is_js_well_known_symbol_root(name: str, is_method: bool, path: str) -> bool:
@@ -396,7 +394,7 @@ def _js_registry_symbol_key(member: str | None) -> str | None:
 
 
 def _js_unquote(text: str) -> str | None:
-    if len(text) > 1 and text[0] == text[-1] and text[0] in cs.JS_STRING_QUOTES:
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"":
         return text[1:-1]
     return None
 
@@ -455,7 +453,7 @@ def _is_csharp_operator_or_finalizer_root(name: str, path: str) -> bool:
     )
 
 
-_CSHARP_TYPE_QUALIFIER_RE = re.compile(cs.CSHARP_TYPE_QUALIFIER_PATTERN)
+_CSHARP_TYPE_QUALIFIER_RE = re.compile("(?:\\w+(?:\\.|::))+")
 
 
 def _is_csharp_entry_point_root(
@@ -467,9 +465,7 @@ def _is_csharp_entry_point_root(
     # was reported dead with its whole call tree (issue #2471). The
     # compiler's own signature test decides, so an instance `Main`, a
     # `ValueTask Main` or a `Main(string)` stays ordinary code.
-    if not (
-        is_method and name == cs.CSHARP_ENTRY_METHOD_NAME and path.endswith(cs.EXT_CS)
-    ):
+    if not (is_method and name == "Main" and path.endswith(cs.EXT_CS)):
         return False
     params = _str_items(props.get(cs.KEY_PARAM_TYPES))
     return (
@@ -540,7 +536,7 @@ def _dispatch_registration(qn: str, decorator: str) -> str | None:
     """The qualified name `@<generic>.register` names, beside `qn`, or None."""
     head = decorator.replace(cs.DECORATOR_AT, "").strip().split(cs.CHAR_PAREN_OPEN)[0]
     generic, dot, last = head.strip().rpartition(cs.SEPARATOR_DOT)
-    if not dot or last != cs.DISPATCH_REGISTER_DECORATOR or not generic:
+    if not dot or last != "register" or not generic:
         return None
     owner = qn_markers.natural_qn(qn).rpartition(cs.SEPARATOR_DOT)[0]
     return f"{owner}{cs.SEPARATOR_DOT}{generic}"
@@ -687,7 +683,7 @@ def _is_react_base_qn(base_qn: str) -> bool:
     return (
         bool(sep)
         and leaf in cs.REACT_COMPONENT_BASE_NAMES
-        and namespace.lower() == cs.REACT_NAMESPACE_TOKEN
+        and namespace.lower() == "react"
     )
 
 
@@ -728,9 +724,7 @@ def _is_py_ast_visitor_root(
     # ordinary code.
     if not is_method or not path.endswith(cs.EXT_PY):
         return False
-    if member != cs.PY_AST_GENERIC_VISIT_METHOD and not member.startswith(
-        cs.PY_AST_VISIT_METHOD_PREFIX
-    ):
+    if member != "generic_visit" and not member.startswith("visit_"):
         return False
     cls = method_to_class.get(qn)
     return cls is not None and cls in ast_visitor_classes
@@ -742,7 +736,7 @@ def _is_pytest_hook_root(name: str, path: str, props: PropertyDict) -> bool:
     # Being a plugin attribute needs module or class scope, which the export
     # mark gives: a function nested in another is neither.
     return (
-        name.startswith(cs.PYTEST_HOOK_PREFIX)
+        name.startswith("pytest_")
         and path.endswith(cs.EXT_PY)
         and props.get(cs.KEY_IS_EXPORTED) is True
     )
@@ -1045,7 +1039,7 @@ def _scan_candidates(
 def _is_external_nest_options_factory(to_qn: str, project_prefix: str) -> bool:
     return not to_qn.startswith(project_prefix) and to_qn.rsplit(cs.SEPARATOR_DOT, 1)[
         -1
-    ].endswith(cs.NEST_OPTIONS_FACTORY_SUFFIX)
+    ].endswith("OptionsFactory")
 
 
 def _record_inherits(found: _StructuralRels, from_qn: str, to_qn: str) -> None:
@@ -1234,7 +1228,7 @@ def _is_php_test_path(path: str) -> bool:
         return False
     normalized = cs.SEPARATOR_SLASH + path.lstrip(cs.SEPARATOR_SLASH)
     filename = normalized.rsplit(cs.SEPARATOR_SLASH, 1)[-1]
-    return cs.PHP_TEST_DIR_SEGMENT in normalized or (
+    return "/Tests/" in normalized or (
         filename.endswith(cs.PHP_TEST_FILE_SUFFIX)
         and filename != cs.PHP_TEST_FILE_SUFFIX
     )
