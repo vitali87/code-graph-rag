@@ -757,6 +757,7 @@ class TestReplica:
         "exclude_paths": "exclude_paths",
         "project_name": "project_name",
         "capture": "capture",
+        "python_frontend": "python_frontend",
         "skip_embeddings": "skip_embeddings",
         "project_named": "project_named",
         "state_dir": "state_dir",
@@ -784,6 +785,7 @@ class TestReplica:
             state_dir=tmp_path / "original-state",
             index_engine=parse_index_engine("python,go=rust"),
             handoff_dir=tmp_path / "original-handoffs",
+            python_frontend=cs.PythonFrontend.JEDI,
         )
 
     def test_the_table_names_every_input(self) -> None:
