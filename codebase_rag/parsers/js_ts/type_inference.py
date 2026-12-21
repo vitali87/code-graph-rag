@@ -18,6 +18,7 @@ from ...types_defs import (
     NodeType,
     SpanBinding,
 )
+from ..type_guards import guarded_regions
 from ..utils import (
     conflicting_declaration_spans,
     get_cached_query,
@@ -715,6 +716,7 @@ class JsTypeInferenceEngine:
         """
         found: dict[str, list[tuple[int, int, ASTNode]]] = {}
         assigned: dict[str, list[tuple[ASTNode, ASTNode]]] = {}
+        narrowed: list[SpanBinding] = []
         self._scoped_parameters(caller_node, found)
         stack: list[tuple[ASTNode, ASTNode]] = [
             (child, caller_node)
@@ -732,6 +734,8 @@ class JsTypeInferenceEngine:
                 and (name := safe_decode_text(target))
             ):
                 assigned.setdefault(name, []).append((node, owner))
+            elif node.type == cs.TS_BINARY_EXPRESSION:
+                narrowed.extend(self._instanceof_bindings(node, module_qn))
             else:
                 self._scoped_binding(node, owner, found)
             stack.extend(
@@ -746,7 +750,41 @@ class JsTypeInferenceEngine:
             language or cs.SupportedLanguage.JS,
             local_var_types,
         )
-        return self._scoped_spans(names)
+        bindings = self._scoped_spans(names)
+        for start, end, name, bound in narrowed:
+            # Any assignment to this variable can end its narrowing, even
+            # when we cannot infer the replacement's type.
+            for write, _ in assigned.get(name, ()):
+                if start <= write.start_byte < end:
+                    end = write.start_byte
+            bindings.append((start, end, name, bound))
+            # A callback parameter or local inside the branch can shadow
+            # the tested variable, even if the inner binding is untyped.
+            bindings.extend(
+                (left, right, name, typed or cs.UNTYPED_SPAN_BINDING)
+                for left, right, typed in names.spans.get(name, ())
+                if start < left and right <= end
+            )
+        return bindings
+
+    def _instanceof_bindings(self, node: ASTNode, module_qn: str) -> list[SpanBinding]:
+        if (
+            safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR))
+            != "instanceof"
+        ):
+            return []
+        left = node.child_by_field_name(cs.FIELD_LEFT)
+        if left is None or left.type != cs.TS_IDENTIFIER:
+            return []
+        name = safe_decode_text(left)
+        written = safe_decode_text(node.child_by_field_name(cs.FIELD_RIGHT))
+        if (
+            not name
+            or not written
+            or not (bound := self._scoped_class(node, written, module_qn))
+        ):
+            return []
+        return [(start, end, name, bound) for start, end in guarded_regions(node)]
 
     def _scoped_spans(self, names: _ScopedNames) -> list[SpanBinding]:
         # Evaluate the declarations in scope-start order. A loop reads the

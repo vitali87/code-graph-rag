@@ -445,6 +445,7 @@ TS_BREAK_STATEMENT = "break_statement"
 TS_TYPE_IDENTIFIER = "type_identifier"
 
 TS_RETURN_STATEMENT = "return_statement"
+TS_GUARD_IF = "if_statement"
 TS_NEW_EXPRESSION = "new_expression"
 
 TS_IMPL_ITEM = "impl_item"

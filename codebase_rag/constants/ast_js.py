@@ -213,9 +213,13 @@ JS_AWAIT_IDENTIFIER = "await"
 TS_JS_AWAIT_EXPRESSION = "await_expression"
 TS_JS_UNARY_EXPRESSION = "unary_expression"
 TS_JS_PREFIXED_CALLEES = frozenset({TS_JS_AWAIT_EXPRESSION, TS_JS_UNARY_EXPRESSION})
+JS_OPERATOR_LOGICAL_AND = "&&"
+JS_OPERATOR_LOGICAL_OR = "||"
 # Short-circuit operators whose result IS one of the operands, so a
 # bind through them unions both operands' taints.
-JS_SHORT_CIRCUIT_OPERATORS: frozenset[str] = frozenset({"||", "??", "&&"})
+JS_SHORT_CIRCUIT_OPERATORS: frozenset[str] = frozenset(
+    {JS_OPERATOR_LOGICAL_OR, "??", JS_OPERATOR_LOGICAL_AND}
+)
 # The computed-name leaf prefix of a well-known-symbol class member
 # (`[Symbol.iterator]`, `[Symbol.toStringTag]`) as the definition pass
 # registers it; user symbol keys register without the `Symbol.` path.
@@ -418,4 +422,4 @@ JS_INERT_VALUE_TYPES = JS_LITERAL_VALUE_TYPES | {
     TS_JS_UPDATE_EXPRESSION,
 }
 # The binary operators that yield one of their operands, not a primitive.
-JS_OPERAND_OPERATORS = frozenset({"&&", "||", "??"})
+JS_OPERAND_OPERATORS = JS_SHORT_CIRCUIT_OPERATORS

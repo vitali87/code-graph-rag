@@ -12,6 +12,7 @@ from ... import logs as ls
 from ...decorators import depth_exhausted, depth_guard, recursion_guard
 from ...types_defs import ASTNode, SpanBinding
 from ...utils.path_utils import cached_relative_path
+from ..type_guards import java_pattern
 from ..utils import conflicting_declaration_spans, local_write_spans, safe_decode_text
 from .utils import (
     extract_class_info,
@@ -303,6 +304,7 @@ class JavaVariableAnalyzerMixin:
         # Each node with the end of the body a write in it can affect: the
         # method's, or that of the class body or lambda nested in it, whose
         # code runs when it is called, if ever.
+        patterns: list[SpanBinding] = []
         pending = [(scope_node, scope_node.end_byte)]
         while pending:
             current, limit = pending.pop()
@@ -311,6 +313,20 @@ class JavaVariableAnalyzerMixin:
                 # to one is not a write to the enclosing method's local.
                 self._scoped_parameters(current, found)
             self._scoped_local(current, scope_node, found)
+            if current.type in (
+                cs.TS_JAVA_INSTANCEOF,
+                "type_pattern",
+                "record_pattern_component",
+            ):
+                patterns.extend(
+                    (
+                        start,
+                        end,
+                        name,
+                        self._resolve_java_type_name(written, module_qn, current),
+                    )
+                    for start, end, name, written in java_pattern(current)
+                )
             if current.type == cs.TS_ASSIGNMENT_EXPRESSION and (
                 name := _assigned_local(current)
             ):
@@ -330,9 +346,9 @@ class JavaVariableAnalyzerMixin:
             if len(declarations) > 1 or name in enclosing_bindings or name in assigned
         ]
         if not conflicting:
-            return []
+            return patterns
         collected = _ScopedCollection(found, assigned, enclosing_bindings)
-        return self._resolve_scoped_bindings(
+        return patterns + self._resolve_scoped_bindings(
             collected, conflicting, module_qn, local_var_types
         )
 

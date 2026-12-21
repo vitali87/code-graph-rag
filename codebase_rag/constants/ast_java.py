@@ -74,6 +74,7 @@ TS_TRUE = "true"
 TS_FALSE = "false"
 
 TS_JAVA_BLOCK = "block"
+TS_JAVA_INSTANCEOF = "instanceof_expression"
 # The nodes a local variable declaration is scoped to, the innermost one
 # around it ending its scope: a block, a constructor body, a switch block
 # (whose colon groups share one scope) and a for statement (its header's).
