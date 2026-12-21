@@ -93,6 +93,8 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Module, Function, Method, Class | REFERENCES | Function, Method, Class, Module |
 | Module, Function, Method, Class | INSTANTIATES | Class |
 | Module, Function, Method | REFERENCES | Interface, Enum |
+| Module, Function, Method | PUBLISHES_TO (opt-in: [`io`](#capture-groups)) | Resource |
+| Module, Function, Method | CONSUMES_FROM (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method | READS_FROM (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method | WRITES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method, Resource | FLOWS_TO (opt-in: [`io`](#capture-groups)) | Module, Function, Method, Resource |
@@ -194,6 +196,7 @@ The indexer reads repository files without running build scripts or downloading 
 
 | Edge types | Property | Meaning |
 |---|---|---|
+| PUBLISHES_TO, CONSUMES_FROM | `project: string`, `path: string`, `line: int`, `col: int`, `end_line: int`, `end_col: int`, `env: string?`, `parameter: int?` | One edge per source site. Its merge key includes the registration path and start position. `env` is a key name. `parameter` is the zero-based message argument of a resolved handler. |
 | CALLS, REFERENCES, INSTANTIATES, IMPORTS | `line: int`, `col: int`, `end_line: int`, `end_col: int` | Span of the producing expression (the call, the referencing name, the constructor invocation) or of the import statement. Lines are 1-based, columns are 0-based UTF-8 byte offsets into the line, and the end is exclusive, matching node `start_line` / `start_col`. |
 | CALLS, REFERENCES, INSTANTIATES | `arg_count: int?`, `kwarg_names: list[string]?` | Present when the site has an argument list: the number of arguments passed (positional plus keyword) and the keyword names in source order. A Python `*rest` or `**opts` unpacking is not counted: it passes an unknown number of arguments, and `star_args` / `star_kwargs` record it instead. A reference site (a bare function value) carries neither. |
 | CALLS, REFERENCES, INSTANTIATES | `star_args: boolean?`, `star_kwargs: boolean?` | `true` when the Python argument list unpacks a sequence (`f(*rest)`) or a mapping (`f(**opts)`); absent otherwise (issue #2635). The arguments written beside a `*rest` are a lower bound on the positionals passed, which is how `cgr check` reads them. |
@@ -306,7 +309,7 @@ Which parts of the schema above an index writes is chosen per capture group. Eve
 | `imports` | ✓ | - | IMPORTS, EXPORTS, EXPORTS_MODULE, DEPENDS_ON_EXTERNAL, LINKS_TO | Imports and exports between modules, the project's external package dependencies, and document links to files. |
 | `schema` | - | Table, Column | HAS_TABLE, DEFINES_TABLE, ALTERS_TABLE, HAS_COLUMN, MAPS_TO, READS_TABLE, WRITES_TABLE, READS_COLUMN, WRITES_COLUMN, SAME_TABLE | Database tables and columns, migrations, ORM mappings and the code that reads and writes them. |
 | `deployment` | - | Service, Environment, ConfigKey | HAS_SERVICE, HAS_ENVIRONMENT, HAS_CONFIG, DEPLOYS, BUILDS, INJECTS, DEFINES_ENV, MAY_REACH | Deployment services, environments and configuration keys, with network paths and links to code that reads them. |
-| `io` | - | Resource | READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints), value flow between them, and client calls resolved to the endpoints they reach. |
+| `io` | - | Resource | PUBLISHES_TO, CONSUMES_FROM, READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints, message topics), value flow between them, and client calls resolved to the endpoints they reach. |
 | `findings` | - | Pattern, CodeSmell, SecurityIssue | IMPLEMENTS_PATTERN, HAS_SMELL, HAS_VULNERABILITY | ast-grep findings on each module: design patterns, code smells and security issues. |
 | `glosses` | - | Gloss | ANNOTATES, MENTIONS | Notes agents write about definitions with the annotate MCP tool, rather than anything parsed from source. |
 | `parameters` | - | Parameter | HAS_PARAMETER, OF_TYPE | One node per declared parameter of a function or method, and the OF_TYPE edge from a parameter or field to the project type its annotation names. |
@@ -398,6 +401,15 @@ writes, exposes or calls. Its `kind` is one of:
 | CONTRACT | A codegen contract operation shared by client stubs and server implementations |
 | RPC | An RPC method a handler exposes; callers join it directly |
 | DISPATCH | A string-keyed dispatch target (a queue name, a command key); callers join it directly, or through `RESOLVES_TO` from a `key/deployment` variant of the key |
+| TOPIC | A broker and destination shared across projects. The qualified name is `resource::TOPIC::<broker>::<name>`. |
+
+`PUBLISHES_TO` and `CONSUMES_FROM` join a module, function or method to a
+TOPIC. The broker is part of its identity across projects. A queue
+`RESOLVES_TO` the source topic it is bound to. A dynamic topic can also
+resolve to the ENV key read at the site. Dynamic names never join two
+sites in a messaging report. The live index retains per-project binding
+rules in `Project._topic_bindings` to relink when another project arrives.
+See [Messaging](../guide/messaging.md).
 
 `EXPOSES` joins a handler to the ENDPOINT, RPC or DISPATCH resource it
 serves. `RESOLVES_TO` joins a client's NETWORK resource to the ENDPOINT its

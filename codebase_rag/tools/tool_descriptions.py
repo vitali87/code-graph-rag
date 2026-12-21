@@ -254,6 +254,10 @@ MCP_PARAM_SERVICE = (
     "Service name or full qualified name instead of project. The service "
     "must identify one deployment in this workspace."
 )
+MCP_PARAM_TOPIC = "A topic name or broker::name as shown by topics."
+MCP_TOPICS = "List the project's message destinations, counts of publish and consume sites by project and unmatched sides. Requires +io."
+MCP_TOPIC_CONSUMERS = "List handlers and registration sites consuming a topic, including bound queues in other indexed projects. Requires +io."
+MCP_TOPIC_PUBLISHERS = "List publish sites for a topic or bound subscription in the project's messaging graph. Requires +io."
 MCP_PARAM_KEY = "Case-sensitive configuration key or injected environment name."
 MCP_PARAM_ENVIRONMENT = "Only report missing reads in this named environment."
 MCP_SERVICES = "List deployment services, their hosts, ports and indexed projects."
@@ -330,7 +334,7 @@ MCP_ENDPOINT_CALLERS = (
     "dynamic ones do not and are absent here. " + _MCP_DETERMINISTIC_NOTE
 )
 MCP_REMOTE_DEPENDENCIES = (
-    "Every network access a project makes, one row per call site and URL, with "
+    "Network requests and topic publishes (via async), one row per site and destination, with "
     "the endpoint, handler and project it resolves to when one is indexed; a "
     "row with no endpoint is a dependency the graph cannot place (a dynamic "
     "URL, or a service not indexed). " + _MCP_DETERMINISTIC_NOTE
@@ -722,6 +726,9 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.CONFIG_READERS: MCP_CONFIG_READERS,
     MCPToolName.CONFIG_DEFINITIONS: MCP_CONFIG_DEFINITIONS,
     MCPToolName.UNRESOLVED_CONFIG: MCP_UNRESOLVED_CONFIG,
+    MCPToolName.TOPICS: MCP_TOPICS,
+    MCPToolName.TOPIC_CONSUMERS: MCP_TOPIC_CONSUMERS,
+    MCPToolName.TOPIC_PUBLISHERS: MCP_TOPIC_PUBLISHERS,
     MCPToolName.TOPOLOGY: MCP_TOPOLOGY,
     MCPToolName.TABLES: MCP_TABLES,
     MCPToolName.COLUMNS: MCP_COLUMNS,

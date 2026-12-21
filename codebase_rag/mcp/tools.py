@@ -127,7 +127,11 @@ if TYPE_CHECKING:
         RootCauseReport,
         TracebackReport,
     )
+    from codebase_rag.messaging.queries import SiteRow, TopicRow
     from codebase_rag.trace.records import FramePoint
+
+
+type _TopicResponse = list[TopicRow] | list[SiteRow] | dict[str, JsonValue]
 
 
 def _found_nothing(result: object) -> bool:
@@ -274,6 +278,7 @@ _READS_THE_GRAPH = frozenset(
         cs.MCPToolName.IMPORTERS,
         cs.MCPToolName.TESTS_REACHING,
         *cs.MCP_DEPLOYMENT_TOOLS,
+        *cs.MCP_TOPIC_TOOLS,
         *cs.MCP_SCHEMA_TOOLS,
         cs.MCPToolName.ENDPOINTS,
         cs.MCPToolName.ENDPOINT_CALLERS,
@@ -303,6 +308,12 @@ _READS_THE_GRAPH = frozenset(
 # join. All sit in opt-in groups, so on a project synced without one
 # an empty answer means "never recorded", not "none" (issue #2521).
 _CAPTURE_READ_BY: dict[cs.MCPToolName, frozenset[cs.RelationshipType]] = {
+    **dict.fromkeys(
+        cs.MCP_TOPIC_TOOLS,
+        frozenset(
+            {cs.RelationshipType.PUBLISHES_TO, cs.RelationshipType.CONSUMES_FROM}
+        ),
+    ),
     **dict.fromkeys(cs.MCP_SCHEMA_TOOLS, cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.SCHEMA]),
     cs.MCPToolName.ENDPOINTS: frozenset({cs.RelationshipType.EXPOSES}),
     # A caller reaches the handler's EXPOSES through its own READS_FROM or
@@ -969,6 +980,21 @@ class MCPToolsRegistry:
                 {P.ENVIRONMENT: _prop(td.MCP_PARAM_ENVIRONMENT)},
                 with_project=True,
             ),
+            T.TOPICS: self._tool(T.TOPICS, self.topics, with_project=True),
+            T.TOPIC_CONSUMERS: self._tool(
+                T.TOPIC_CONSUMERS,
+                self.topic_consumers,
+                {P.BROKER_TOPIC: _prop(td.MCP_PARAM_TOPIC)},
+                [P.BROKER_TOPIC],
+                with_project=True,
+            ),
+            T.TOPIC_PUBLISHERS: self._tool(
+                T.TOPIC_PUBLISHERS,
+                self.topic_publishers,
+                {P.BROKER_TOPIC: _prop(td.MCP_PARAM_TOPIC)},
+                [P.BROKER_TOPIC],
+                with_project=True,
+            ),
             T.TOPOLOGY: self._tool(T.TOPOLOGY, self.topology, with_project=True),
             T.TABLES: self._tool(T.TABLES, self.tables, with_project=True),
             T.COLUMNS: self._tool(
@@ -1610,6 +1636,11 @@ class MCPToolsRegistry:
             "verdict": result.verdict,
             "path": list(result.path),
             "gaps": list(result.gaps),
+            **(
+                {"async_hops": [list(hop) for hop in result.async_hops]}
+                if result.async_hops
+                else {}
+            ),
             # Where the path crosses a service boundary (issue #1603).
             "remote_hops": [list(hop) for hop in result.remote_hops],
         }
@@ -3752,6 +3783,57 @@ class MCPToolsRegistry:
             raise DeploymentError("No indexed project matches this service.")
         return inventory.builds.get(qn, owner)
 
+    def _topic_read(
+        self, project: str, tool: cs.MCPToolName, topic: str | None = None
+    ) -> _TopicResponse:
+        from codebase_rag.messaging.queries import TopicError, Topics
+
+        allowed = frozenset(self.workspace.project_names()) if self.workspace else None
+        index = Topics(self.ingestor.fetch_all, allowed)
+        if project not in index.projects:
+            gap = self._uncaptured_refusal(tool, project, [])
+            if isinstance(gap, dict):
+                return {cs.DICT_KEY_ERROR: gap[cs.DICT_KEY_ERROR]}
+        for linked in sorted(index.related(project) - {project}):
+            if refusal := self._incomplete_refusal(linked, tool):
+                return {cs.DICT_KEY_ERROR: refusal}
+        if topic is None:
+            return index.rows(project)
+        role = (
+            cs.RelationshipType.CONSUMES_FROM
+            if tool == cs.MCPToolName.TOPIC_CONSUMERS
+            else cs.RelationshipType.PUBLISHES_TO
+        )
+        try:
+            return index.sites(project, topic, role)
+        except TopicError as exc:
+            return {cs.DICT_KEY_ERROR: str(exc)}
+
+    async def topics(self, project: str | None = None) -> _TopicResponse:
+        return await self._graph_query(
+            cs.MCPToolName.TOPICS,
+            project,
+            lambda name: self._topic_read(name, cs.MCPToolName.TOPICS),
+        )
+
+    async def topic_consumers(
+        self, topic: str, project: str | None = None
+    ) -> _TopicResponse:
+        return await self._graph_query(
+            cs.MCPToolName.TOPIC_CONSUMERS,
+            project,
+            lambda name: self._topic_read(name, cs.MCPToolName.TOPIC_CONSUMERS, topic),
+        )
+
+    async def topic_publishers(
+        self, topic: str, project: str | None = None
+    ) -> _TopicResponse:
+        return await self._graph_query(
+            cs.MCPToolName.TOPIC_PUBLISHERS,
+            project,
+            lambda name: self._topic_read(name, cs.MCPToolName.TOPIC_PUBLISHERS, topic),
+        )
+
     def _deployment_read[T](
         self,
         tool: cs.MCPToolName,
@@ -3985,7 +4067,13 @@ class MCPToolsRegistry:
             lambda name: self._uncaptured_refusal(
                 cs.MCPToolName.REMOTE_DEPENDENCIES,
                 name,
-                graph_query.remote_dependencies(self.ingestor.fetch_all, name),
+                graph_query.remote_dependencies(
+                    self.ingestor.fetch_all,
+                    name,
+                    allowed=frozenset(self.workspace.project_names())
+                    if self.workspace
+                    else None,
+                ),
             ),
         )
 
@@ -4248,6 +4336,7 @@ class MCPToolsRegistry:
                 cs.KEY_QUALIFIED_NAME: str(row.get(cs.KEY_QUALIFIED_NAME, "")),
                 cs.KEY_PATH: str(row.get(cs.KEY_PATH) or ""),
                 cs.KEY_START_LINE: row.get(cs.KEY_START_LINE, 0),
+                **({"reason": row["reason"]} if "reason" in row else {}),
                 cs.KEY_END_LINE: row.get(cs.KEY_END_LINE, 0),
             }
             for row in rows

@@ -600,6 +600,61 @@
       "required": [],
       "type": "object"
     },
+    "name": "topics"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "name": "topic_consumers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
+    "name": "topic_publishers"
+  },
+  {
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
     "name": "topology"
   },
   {

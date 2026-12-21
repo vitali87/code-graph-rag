@@ -9,7 +9,10 @@ from dataclasses import field as dataclass_field
 from functools import lru_cache, wraps
 from pathlib import Path
 from types import MappingProxyType
-from typing import Concatenate, NamedTuple
+from typing import TYPE_CHECKING, Concatenate, NamedTuple
+
+if TYPE_CHECKING:
+    from ..messaging.plan import Plan as MessagePlan
 
 from loguru import logger
 from tree_sitter import Node, Query, QueryCursor
@@ -16025,6 +16028,14 @@ class CallProcessor:
                         self._resolver.last_resolution,
                     )
                 )
+
+    def select_messages(self, plan: MessagePlan, path: Path) -> None:
+        self._dispatch_registry.celery_decorators = plan.celery_decorators.get(
+            path, frozenset()
+        )
+        if plan.flow_enabled:
+            plan.select(path)
+            self._flow_processor.messages = plan
 
     def finalize_dispatch(self) -> None:
         self._dispatch_registry.finalize()

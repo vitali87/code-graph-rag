@@ -103,6 +103,12 @@ CYPHER_PROJECT_CAPTURE = (
     "RETURN p.captured_relationships AS captured_relationships, "
     "p.root_path AS root_path"
 )
+# Internal linker state. Exported snapshots carry the resulting RESOLVES_TO
+# links. The live index also needs rules for projects indexed later.
+CYPHER_TOPIC_BINDINGS = (
+    "MATCH (p:Project) WHERE p._topic_bindings IS NOT NULL "
+    "RETURN p.name AS project, p._topic_bindings AS bindings"
+)
 CYPHER_DEPLOYMENT_PRESENT = (
     "MATCH (e:Environment) RETURN e.qualified_name AS qualified_name LIMIT 1"
 )
@@ -1163,6 +1169,7 @@ _DEAD_CODE_REL_TYPES = "|".join(
         RelationshipType.DEFINES.value,
         RelationshipType.DEFINES_METHOD.value,
         RelationshipType.OVERRIDES.value,
+        RelationshipType.CONSUMES_FROM.value,
         RelationshipType.MAPS_TO.value,
         RelationshipType.IMPLEMENTS.value,
     )
@@ -1838,6 +1845,12 @@ OPTIONAL MATCH (n)-[:RESOLVES_TO]->(e:Resource)<-[:EXPOSES]-(h)
 RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
        n.name AS url, type(r) AS direction, e.name AS endpoint,
        h.qualified_name AS handler, e.project AS handler_project
+UNION ALL
+MATCH (c)-[r:PUBLISHES_TO]->(n:Resource)
+WHERE r.project + '.' = $project_prefix
+RETURN labels(c)[0] AS label, c.qualified_name AS qualified_name, c.path AS path,
+       n.name AS url, type(r) AS direction, NULL AS endpoint,
+       NULL AS handler, NULL AS handler_project
 ORDER BY qualified_name, url, handler"""
 # The dead-code walk's view of the same joins: per exposing handler, how many
 # call sites reach its resource (through RESOLVES_TO, or directly). Each

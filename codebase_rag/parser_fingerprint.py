@@ -502,6 +502,12 @@ def _capture_entries(capture: "CaptureSelection | None") -> list[str]:
         from .database_schema.sharing import sharing_groups
 
         shared = [f"shared-database:{group!r}" for group in sharing_groups()]
+    if selection.topics_enabled and selection.rel_enabled(
+        cs.RelationshipType.RESOLVES_TO
+    ):
+        from .messaging.infrastructure import workspace_rules
+
+        shared.extend(f"topic-routes:{rules!r}" for rules in workspace_rules())
     # Prefixed and counted so a relationship named like a node label cannot
     # move between the two lists without changing the digest.
     return [

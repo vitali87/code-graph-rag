@@ -520,6 +520,8 @@ class RelationshipType(StrEnum):
     INJECTS = "INJECTS"
     DEFINES_ENV = "DEFINES_ENV"
     MAY_REACH = "MAY_REACH"
+    PUBLISHES_TO = "PUBLISHES_TO"
+    CONSUMES_FROM = "CONSUMES_FROM"
     READS_FROM = "READS_FROM"
     WRITES_TO = "WRITES_TO"
     FLOWS_TO = "FLOWS_TO"
@@ -655,6 +657,8 @@ CAPTURE_GROUP_RELS: dict[CaptureGroup, frozenset[RelationshipType]] = {
     ),
     CaptureGroup.IO: frozenset(
         {
+            RelationshipType.PUBLISHES_TO,
+            RelationshipType.CONSUMES_FROM,
             RelationshipType.READS_FROM,
             RelationshipType.WRITES_TO,
             RelationshipType.FLOWS_TO,
@@ -834,7 +838,7 @@ CAPTURE_GROUP_SUMMARIES: dict[CaptureGroup, str] = {
     ),
     CaptureGroup.IO: (
         "External resources code reads, writes or exposes (files, environment "
-        "variables, network, databases, endpoints), value flow between them, "
+        "variables, network, databases, endpoints, message topics), value flow between them, "
         "and client calls resolved to the endpoints they reach."
     ),
     CaptureGroup.FINDINGS: (
@@ -2175,6 +2179,8 @@ FAILED_REL_ROWS_SHOWN = 10
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
+    RelationshipType.PUBLISHES_TO.value: (KEY_LINE, KEY_COL, KEY_PATH),
+    RelationshipType.CONSUMES_FROM.value: (KEY_LINE, KEY_COL, KEY_PATH),
     RelationshipType.INJECTS.value: (KEY_AS_NAME,),
     RelationshipType.DEFINES_ENV.value: (KEY_PROJECT,),
     RelationshipType.ALTERS_TABLE.value: ("step",),
