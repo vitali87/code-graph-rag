@@ -19,6 +19,162 @@ KIND_INCLUSION_DIRECTIVE = "INCLUSION_DIRECTIVE"
 # clang driver flag: resolve relative paths against this directory
 CLANG_WORKING_DIRECTORY_FLAG = "-working-directory"
 
+# Compilation-database arguments libclang is given. A build's command also
+# carries options that make the compiler write files (-MD -MF dep.d, -MJ,
+# -Wp,-MD,..., -Xclang -dependency-file ...) or load code (-fplugin=), and
+# libclang honours several of them while it parses, so only options that
+# change how the source parses pass through; everything else is dropped.
+CLANG_END_OF_OPTIONS = "--"
+CLANG_OPTION_PREFIX = "-"
+# Kept with their value, which is either the next argument or joined to the
+# option (`-I inc`, `-Iinc`). Each is JoinedOrSeparate in clang's driver.
+COMPDB_KEPT_VALUE_OPTIONS: tuple[str, ...] = (
+    "-I",
+    "-D",
+    "-U",
+    "-isystem",
+    "-iquote",
+    "-idirafter",
+    "-iframework",
+    "-include",
+    "-imacros",
+    "-isysroot",
+    "-F",
+    "-x",
+)
+# Kept with the next argument as their value; clang's driver takes these
+# options only in the separate form (the joined forms are listed below).
+COMPDB_KEPT_SEPARATE_OPTIONS: frozenset[str] = frozenset(
+    {"-target", "--sysroot", "-arch"}
+)
+# clang's driver spells these with `=` too, and the joined form is a single
+# argument, so nothing after it can be taken for its value.
+COMPDB_JOINED_SPELLINGS: dict[str, str] = {
+    "-target": "--target=",
+    "--sysroot": "--sysroot=",
+}
+# Kept flags with no value. libclang's database loader adds the driver mode
+# the compiler's name implies (`c++` -> g++, which parses a .c file as C++);
+# other modes (cl, cpp) read options in another syntax, so they are dropped.
+COMPDB_KEPT_FLAGS: frozenset[str] = frozenset(
+    {
+        "--driver-mode=gcc",
+        "--driver-mode=g++",
+        "-nostdinc",
+        "-nostdinc++",
+        "-nostdlibinc",
+        "-nobuiltininc",
+        "-undef",
+        "-ansi",
+        "-pedantic",
+        "-pedantic-errors",
+        "-pthread",
+        "-w",
+        "-m32",
+        "-m64",
+    }
+)
+# Kept single arguments whose value is joined to the option.
+COMPDB_KEPT_JOINED_PREFIXES: tuple[str, ...] = (
+    "-std=",
+    "--std=",
+    "-stdlib=",
+    "--target=",
+    "--sysroot=",
+    "-march=",
+    "-mcpu=",
+    "-mtune=",
+    "-O",
+)
+# Language (-f) and warning (-W) options are kept as a family, minus the
+# members below.
+COMPDB_FEATURE_PREFIX = "-f"
+COMPDB_WARNING_PREFIX = "-W"
+# -Wp, -Wl, -Wa and the like hand the text after the comma to another tool
+# (`-Wp,-MD,dep.d` writes a dependency file); no warning name has a comma.
+COMPDB_PASSTHROUGH_SEPARATOR = ","
+# -f options that load code (plugins), write files (profiles, coverage,
+# traces, crash reports, optimization records, module caches and outputs)
+# or read prebuilt binary inputs (module files, profiles, ThinLTO indexes).
+# None of them changes what the parser sees in the source.
+COMPDB_DROPPED_FEATURE_PREFIXES: tuple[str, ...] = (
+    "-fplugin",
+    "-fpass-plugin",
+    "-fprofile",
+    "-fcs-profile",
+    "-fauto-profile",
+    "-fcoverage",
+    "-ftest-coverage",
+    "-fcrash-diagnostics",
+    "-ftime-trace",
+    "-ftime-report",
+    "-fproc-stat-report",
+    "-fsave-optimization-record",
+    "-foptimization-record",
+    "-fmodule",
+    "-fcxx-modules",
+    "-fimplicit-module",
+    "-fprebuilt-module",
+    "-fbuild-session",
+    "-fdepfile",
+    "-fsanitize-",
+    "-fexperimental-sanitize",
+    "-fxray",
+    "-fthinlto",
+    "-fbasic-block-sections",
+    "-fstack-usage",
+)
+# Dropped options whose value is the next argument: their value is dropped
+# with them, so `-MF dep.d` or `-o a.o` leaves no stray input behind. The
+# entry's own -working-directory goes too: the frontend sets it from the
+# entry's `directory`.
+COMPDB_DROPPED_SEPARATE_OPTIONS: frozenset[str] = frozenset(
+    {
+        CLANG_WORKING_DIRECTORY_FLAG,
+        "-o",
+        "-MF",
+        "-MT",
+        "-MQ",
+        "-MJ",
+        "-Xclang",
+        "-Xpreprocessor",
+        "-Xlinker",
+        "-Xassembler",
+        "-Xanalyzer",
+        "-Xflang",
+        "-Xoffload-linker",
+        "-Xcuda-fatbinary",
+        "-Xcuda-ptxas",
+        "-Xopenmp-target",
+        "-mllvm",
+        "-include-pch",
+        "-dependency-file",
+        "-dependency-dot",
+        "--serialize-diagnostics",
+        "-ivfsoverlay",
+        "-iprefix",
+        "-iwithprefix",
+        "-iwithprefixbefore",
+        "-iwithsysroot",
+        "-isystem-after",
+        "-cxx-isystem",
+        "-L",
+        "-l",
+        "-T",
+        "-u",
+        "-z",
+        "-e",
+        "-framework",
+        "-filelist",
+    }
+)
+# `-Xarch_<arch> <arg>` and `-Xopenmp-target=<triple> <arg>` name their
+# target in the option and still take the next argument.
+COMPDB_DROPPED_SEPARATE_PREFIXES: tuple[str, ...] = (
+    "-Xarch_",
+    "-Xopenmp-target=",
+)
+
 # class/struct/union and their templated forms -> a Class node (cgr collapses
 # struct/class to Class, matching parsers/cpp + the oracle).
 CLASS_KIND_NAMES: frozenset[str] = frozenset(

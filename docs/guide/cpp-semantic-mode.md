@@ -24,7 +24,7 @@ Both semantic modes need two things:
 
     Without them the frontend automatically falls back to tree-sitter and logs a warning naming this extra.
 
-2. **A `compile_commands.json`.** libclang parses translation units with the exact flags your build uses, discovered from a compile database in the indexed directory, any ancestor, or a conventional `build/` subdirectory beside either. Generate one with:
+2. **A `compile_commands.json`.** libclang parses translation units with the flags your build uses that affect parsing (include paths, macro definitions, language and standard, target, `-f` and `-W` options), discovered from a compile database in the indexed directory, any ancestor, or a conventional `build/` subdirectory beside either. Options that make the compiler write or load files, such as `-o`, dependency-file options (`-MD`, `-MF`, `-Wp,...`), `-Xclang` pass-throughs and `-fplugin=`, are dropped, so indexing never writes your build's outputs. Generate one with:
 
     ```bash
     cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -B build

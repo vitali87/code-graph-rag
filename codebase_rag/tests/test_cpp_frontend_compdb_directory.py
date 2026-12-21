@@ -188,3 +188,72 @@ def test_parent_of_a_symlinked_directory_is_the_link_targets_parent(
     assert functions["cpplink.pkg.main.linked_main"][cs.KEY_ABSOLUTE_PATH] == (
         (root / "pkg" / "main.cpp").resolve().as_posix()
     )
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("-MD", "-MF", "{out}", "-MT", "x"),
+        ("-MMD", "-MF", "{out}"),
+        ("-Wp,-MD,{out}",),
+        (
+            "-Xclang",
+            "-dependency-file",
+            "-Xclang",
+            "{out}",
+            "-Xclang",
+            "-MT",
+            "-Xclang",
+            "x",
+        ),
+        ("-MJ", "{out}"),
+    ],
+    ids=["md", "mmd", "wp", "xclang", "mj"],
+)
+def test_output_options_in_a_compdb_entry_write_no_file(
+    tmp_path: Path, elsewhere: Path, flags: tuple[str, ...]
+) -> None:
+    # Parsing needs only the options that change how the source reads; a
+    # build's dependency and output files are not cgr's to write.
+    root = tmp_path / "cppout"
+    _write_geometry(root, relative=True)
+    out = tmp_path / "dep.d"
+    entry = _entry(root, "geometry.cpp", "-Iinc", *(f.format(out=out) for f in flags))
+    (root / "compile_commands.json").write_text(json.dumps([entry]), encoding="utf-8")
+    ingestor = MagicMock()
+    covered = run_cpp_frontend(ingestor, root, root.name, root)
+
+    assert not out.exists(), out.read_text(encoding="utf-8")
+    assert "geometry.cpp" in covered, sorted(covered)
+    assert "cppout.geometry.rect_area" in _functions(ingestor)
+
+
+def test_separate_include_and_define_options_still_reach_the_parser(
+    tmp_path: Path, elsewhere: Path
+) -> None:
+    # scale.h is reachable only through `-I inc`, and `scaled_area` exists
+    # only when `-D WITH_SCALE` is given: both in the separate-value form.
+    root = tmp_path / "cppflags"
+    _write_geometry(root, relative=True)
+    (root / "geometry.cpp").write_text(
+        _GEOMETRY_SRC
+        + "#ifdef WITH_SCALE\nint scaled_area(int w) { return SCALE * w; }\n#endif\n",
+        encoding="utf-8",
+    )
+    entry = _entry(
+        root, "geometry.cpp", "-I", "inc", "-D", "WITH_SCALE", "-o", "geometry.o"
+    )
+    (root / "compile_commands.json").write_text(json.dumps([entry]), encoding="utf-8")
+    ingestor = MagicMock()
+    run_cpp_frontend(ingestor, root, root.name, root)
+
+    functions = _functions(ingestor)
+    assert "cppflags.geometry.scaled_area" in functions, sorted(functions)
+    calls = {
+        (c.args[0][2], c.args[2][2])
+        for c in get_relationships(ingestor, cs.RelationshipType.CALLS)
+    }
+    assert ("cppflags.geometry.scaled_area", "cppflags.inc.scale.SCALE") in calls, (
+        sorted(calls)
+    )
+    assert not (root / "geometry.o").exists()
