@@ -20,6 +20,7 @@ from loguru import logger
 from .. import constants as cs
 from .. import logs as ls
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
+from .ast_grep_elixir import definition_head
 from .ast_grep_scope import (
     Declaration,
     DeclKind,
@@ -82,6 +83,7 @@ class _Rule:
     binding_scopes: bool = False
     # Multiple equations directly inside the same binding group form one span.
     group_clauses: bool = False
+    definition_macros: tuple[str, ...] = ()
     # pattern rules only: keep just the leading identifier of the capture.
     # Elixir defs are macro calls, so the only pattern that matches a
     # zero-arg or guarded `def` captures the whole signature
@@ -116,6 +118,7 @@ def _require_selector_applies(
         ("name_head", pattern, "pattern"),
         ("has_child", kind, "kind"),
         ("binding_scopes", kind, "kind"),
+        ("definition_macros", kind, "kind"),
         ("name_child", kind, "kind"),
         ("name_paths", kind, "kind"),
         ("receiver_child", kind, "kind"),
@@ -140,6 +143,9 @@ def _parse_rule(raw: object, path_name: str, section: str) -> _Rule:
     has_child = fields.get("has_child")
     receiver_child = fields.get("receiver_child")
     name_paths = fields.get("name_paths")
+    macros = fields.get("definition_macros", [])
+    if not isinstance(macros, list) or not all(isinstance(m, str) for m in macros):
+        raise ValueError(f"{path_name}: 'definition_macros' must be a list of names")
     if fields.get("binding_scopes") and not (
         section == "functions" and name_child and has_child
     ):
@@ -156,6 +162,7 @@ def _parse_rule(raw: object, path_name: str, section: str) -> _Rule:
         has_child=str(has_child) if has_child else None,
         binding_scopes=bool(fields.get("binding_scopes")),
         group_clauses=bool(fields.get("group_clauses")),
+        definition_macros=tuple(macros),
         name_head=bool(fields.get("name_head")),
         receiver_child=str(receiver_child) if receiver_child else None,
     )
@@ -520,7 +527,7 @@ class AstGrepTier:
                         # equation. Using only the function name would join
                         # the two workers of two sibling lets.
                         span = parent.range()
-                        key = (span.start.index, span.end.index, declaration.name)
+                        key = (span.start.index, span.end.index, declaration.local_name)
                         if key in clauses:
                             index = clauses[key]
                             declarations[index] = _cover(
@@ -538,9 +545,15 @@ class AstGrepTier:
         node: SgNode,
         claimed: set[tuple[int, int]],
     ) -> Declaration | None:
-        name = self._definition_name(node, rule)
-        if name is None:
-            return None
+        arity = None
+        if rule.definition_macros:
+            if (head := definition_head(node, rule.definition_macros)) is None:
+                return None
+            name, arity = head
+        else:
+            name = self._definition_name(node, rule)
+            if name is None:
+                return None
         start = node.range().start
         # Keyed on (line, column), not line alone: overlapping rules for the
         # SAME declaration start at the same column, so a specific pattern
@@ -551,7 +564,10 @@ class AstGrepTier:
         if position in claimed:
             return None
         claimed.add(position)
-        return _declaration(kind, name, node, rule)
+        declaration = _declaration(kind, name, node, rule)
+        if declaration and arity is not None:
+            return declaration._replace(arity=arity)
+        return declaration
 
     def _definition_name(self, node: SgNode, rule: _Rule) -> str | None:
         """The declared name of a matched node, or None if it has none."""

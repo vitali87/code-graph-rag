@@ -61,6 +61,11 @@ class Declaration(NamedTuple):
     # The type a top-level receiver function adds itself to.
     receiver: str | None = None
     binding_path: tuple[str, ...] = ()
+    arity: int | None = None
+
+    @property
+    def local_name(self) -> str:
+        return self.name if self.arity is None else f"{self.name}/{self.arity}"
 
 
 class PlacedDefinition(NamedTuple):
@@ -126,6 +131,9 @@ def _owner(
 def _label(decl: Declaration, owner: _Scope | None) -> cs.NodeLabel:
     if decl.kind == DeclKind.TYPE:
         return cs.NodeLabel.CLASS
+    # A name/arity definition in an Elixir module is a function.
+    if decl.arity is not None:
+        return cs.NodeLabel.FUNCTION
     if owner is not None and owner.label in _TYPE_SCOPES:
         return cs.NodeLabel.METHOD
     return cs.NodeLabel.FUNCTION
@@ -196,7 +204,7 @@ def place_declarations(
         label = _label(decl, owner)
         base = owner.qualified_name if owner else module_qn
         qualified_name = registry.register_unique_qn(
-            cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.name)),
+            cs.SEPARATOR_DOT.join((base, *decl.binding_path, decl.local_name)),
             decl.start_line,
             decl.start_col,
         )
