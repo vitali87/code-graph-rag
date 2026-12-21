@@ -392,6 +392,18 @@ PY_CLASS_OBJECT_QNS = PY_CLASS_OBJECT_TYPES | {
     "typing.Type",
     "typing_extensions.Type",
 }
+PY_FACTORY_STAR_MODULES = {
+    "Type": PY_OVERLOAD_MODULES,
+    "Callable": PY_OVERLOAD_MODULES | {"collections.abc"},
+}
+PY_CALLABLE_QNS = frozenset(
+    {
+        "Callable",
+        "typing.Callable",
+        "typing_extensions.Callable",
+        "collections.abc.Callable",
+    }
+)
 PY_LIST_TYPE_PREFIX = "list["
 PY_LIST_TYPE_FORMAT = "list[{element}]"
 
