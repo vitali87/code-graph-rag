@@ -7445,6 +7445,14 @@ class ImportProcessor:
             (source_module, site)
         )
 
+    def js_namespace_export_targets(self, module_qn: str) -> list[str]:
+        """Target modules named by `export * as ns from ...` in `module_qn`."""
+        return [
+            export.target
+            for export in self.js_export_bindings.get(module_qn, {}).values()
+            if isinstance(export, JsNamespaceExport)
+        ]
+
     def _record_js_reexport_specifier(
         self,
         specifier: Node,

@@ -382,3 +382,47 @@ def test_parameter_shadows_namespace_only_in_its_caller(
     assert calls.get("app.direct") == {("ops.add", cs.EdgeResolution.EXACT)}
     assert not calls.get("app.viaParam")
     assert ("ops.add", cs.EdgeResolution.EXACT) not in calls.get("app.typed", set())
+
+
+def test_incremental_sync_restores_namespace_reexport_targets(temp_repo: Path) -> None:
+    # Greptile P1, PR #4047: syncing an edited importer with a fresh updater
+    # must follow `export * as math from "./ops"` from the restored barrel so
+    # `ops.ts`'s re-exports (`add as plus`) load and `math.plus()` stays exact.
+    repo = temp_repo / "sync_ns"
+    _write(
+        repo,
+        {
+            "impl.ts": _ADD,
+            "ops.ts": 'export { add as plus } from "./impl";\n',
+            "barrel.ts": 'export * as math from "./ops";\n',
+            "app.ts": (
+                'import { math } from "./barrel";\n'
+                "export function run(): number { return math.plus(1, 2); }\n"
+            ),
+        },
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+
+    def _new_updater() -> GraphUpdater:
+        return GraphUpdater(
+            ingestor=store,
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name=repo.name,
+        )
+
+    _new_updater().run(force=True)
+    (repo / "app.ts").write_text(
+        'import { math } from "./barrel";\n'
+        "export function run(): number { return math.plus(3, 4); }\n",
+        encoding="utf-8",
+    )
+    _new_updater().reingest(["app.ts"], deleted=[])
+    edges = {
+        (str(edge[4]), str(store.props_for(edge).get(cs.KEY_RESOLUTION)))
+        for edge in store.keyed_edges
+        if edge[1] == "sync_ns.app.run" and edge[2] == cs.RelationshipType.CALLS.value
+    }
+    assert edges == {("sync_ns.impl.add", cs.EdgeResolution.EXACT.value)}
