@@ -83,6 +83,7 @@ from .js_ts.module_paths import (
     discover_js_workspace_packages,
     names_js_workspace_package,
     resolve_js_workspace_import,
+    workspace_tsconfig_index,
 )
 from .js_ts.reexports import (
     JsExport,
@@ -7785,8 +7786,10 @@ class ImportProcessor:
         """The `paths`, `baseUrl` and `customConditions` of the repository's
         tsconfig and jsconfig files, read on first use."""
         if self._tsconfig_rules is None:
-            self._tsconfig_rules = tc.TsconfigIndex(
-                self.repo_path, _find_tsconfig_files(self.repo_path)
+            self._tsconfig_rules = workspace_tsconfig_index(
+                self.repo_path,
+                _find_tsconfig_files(self.repo_path),
+                self.js_workspace_packages,
             )
         return self._tsconfig_rules
 

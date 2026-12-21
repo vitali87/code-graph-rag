@@ -113,26 +113,70 @@ def tsconfig_dir_prefix(cfg: Path, repo_path: Path) -> str:
 
 
 def tsconfig_extends_entries(extends_val: JsonValue) -> list[str]:
-    """Relative `extends` specifiers in override order (last entry first)."""
+    """String `extends` specifiers in override order (last entry first)."""
     raw = extends_val if isinstance(extends_val, list) else [extends_val]
-    return [
-        entry
-        for entry in reversed(raw)
-        if isinstance(entry, str) and entry.startswith(cs.PATH_CURRENT_DIR)
-    ]
+    return [entry for entry in reversed(raw) if isinstance(entry, str) and entry]
+
+
+class ConfigBase(NamedTuple):
+    """A candidate for `extends` and the directory it may not leave."""
+
+    path: Path
+    root: Path
+    exact: bool = False
+
+
+type PackageBases = Callable[[str], Iterable[ConfigBase]]
+type ConfigParents = Callable[[Mapping[str, JsonValue], Path], list[Path]]
+
+
+def _config_file(
+    base: ConfigBase, repo_path: Path, extended_keys: set[str] | None
+) -> Path | None:
+    path = Path(os.path.normpath(base.path))
+    if path == base.root or not path.is_relative_to(base.root):
+        return None
+    # Track even missing targets so a later addition can change an import.
+    candidates = [path]
+    if not base.exact and path.suffix != cs.TSCONFIG_EXTENSION:
+        candidates.append(path.with_name(path.name + cs.TSCONFIG_EXTENSION))
+    for candidate in candidates:
+        if extended_keys is not None:
+            extended_keys.add(candidate.relative_to(repo_path).as_posix())
+        if not is_regular_file(candidate):
+            continue
+        try:
+            # Do not follow a link in any component, even back into the repo.
+            if candidate.resolve(
+                strict=True
+            ) == repo_path.resolve() / candidate.relative_to(repo_path):
+                return candidate
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
 
 
 def tsconfig_extends(
-    data: Mapping[str, JsonValue], cfg: Path, repo_path: Path
+    data: Mapping[str, JsonValue],
+    cfg: Path,
+    repo_path: Path,
+    package_bases: PackageBases | None = None,
+    extended_keys: set[str] | None = None,
 ) -> list[Path]:
-    """In-repo configs `cfg` extends, most-overriding first (skips package bases)."""
+    """Resolve each base within its package or repo, last entry first."""
     found: list[Path] = []
     for entry in tsconfig_extends_entries(data.get(cs.TS_EXTENDS_KEY)):
-        target = Path(os.path.normpath(cfg.parent / entry))
-        if not is_regular_file(target):
-            target = target.with_name(f"{target.name}{cs.TSCONFIG_EXTENSION}")
-        if is_regular_file(target) and target.is_relative_to(repo_path):
-            found.append(target)
+        targets: Iterable[ConfigBase]
+        if entry.startswith(cs.PATH_CURRENT_DIR):
+            targets = (ConfigBase(cfg.parent / entry, repo_path),)
+        elif package_bases is not None:
+            targets = package_bases(entry)
+        else:
+            continue
+        for target in targets:
+            if path := _config_file(target, repo_path, extended_keys):
+                found.append(path)
+                break
     return found
 
 
@@ -147,6 +191,8 @@ def resolve_tsconfig_extends_rel(
     cfg_dir = (repo_root / cfg_rel).parent
     out: list[str] = []
     for entry in tsconfig_extends_entries(extends_val):
+        if not entry.startswith(cs.PATH_CURRENT_DIR):
+            continue
         cand = cfg_dir / entry
         if cand.suffix != cs.TSCONFIG_EXTENSION:
             cand = Path(f"{cand}{cs.TSCONFIG_EXTENSION}")
@@ -179,7 +225,7 @@ def _alias_from_entry(
 
 
 def _options_by_precedence(
-    config: Path, repo_path: Path, extended_keys: set[str]
+    config: Path, repo_path: Path, parents: ConfigParents
 ) -> Iterator[tuple[str, Mapping[str, JsonValue]]]:
     """Visit the child first, then each parent in TypeScript override order."""
     seen: set[Path] = set()
@@ -193,29 +239,17 @@ def _options_by_precedence(
             continue
         if isinstance(options := data.get(cs.TS_COMPILER_OPTIONS_KEY), dict):
             yield tsconfig_dir_prefix(current, repo_path), options
-        # A later sync may create a missing base under either spelling. Keep
-        # both keys even if the child's options already cover every field.
-        for entry in tsconfig_extends_entries(data.get(cs.TS_EXTENDS_KEY)):
-            written = Path(os.path.normpath(current.parent / entry))
-            if not written.name:
-                continue
-            for candidate in (
-                written,
-                written.with_name(written.name + cs.TSCONFIG_EXTENSION),
-            ):
-                if candidate.is_relative_to(repo_path):
-                    extended_keys.add(candidate.relative_to(repo_path).as_posix())
-        pending.extend(reversed(tsconfig_extends(data, current, repo_path)))
+        pending.extend(reversed(parents(data, current)))
 
 
 def _tsconfig_rules(
-    cfg: Path, repo_path: Path, governs: bool, extended_keys: set[str]
+    cfg: Path, repo_path: Path, governs: bool, parents: ConfigParents
 ) -> TsconfigRules:
     base_url: str | None = None
     conditions: frozenset[str] | None = None
     paths: dict[str, JsonValue] | None = None
     paths_dir = ""
-    for directory, options in _options_by_precedence(cfg, repo_path, extended_keys):
+    for directory, options in _options_by_precedence(cfg, repo_path, parents):
         # Even an empty paths object replaces the entire inherited table.
         if paths is None and isinstance(mapping := options.get(cs.TS_PATHS_KEY), dict):
             paths, paths_dir = mapping, directory
@@ -245,14 +279,25 @@ class TsconfigIndex:
 
     __slots__ = ("configs", "extended_keys", "_governing")
 
-    def __init__(self, repo_path: Path, files: Iterable[Path]) -> None:
+    def __init__(
+        self,
+        repo_path: Path,
+        files: Iterable[Path],
+        package_bases: PackageBases | None = None,
+    ) -> None:
         configs: list[TsconfigRules] = []
         extended_keys: set[str] = set()
         self._governing: dict[str, TsconfigRules] = {}
+
+        def parents(data: Mapping[str, JsonValue], config: Path) -> list[Path]:
+            return tsconfig_extends(
+                data, config, repo_path, package_bases, extended_keys
+            )
+
         for cfg in files:
             directory = tsconfig_dir_prefix(cfg, repo_path)
             rule = _tsconfig_rules(
-                cfg, repo_path, directory not in self._governing, extended_keys
+                cfg, repo_path, directory not in self._governing, parents
             )
             configs.append(rule)
             if rule.governs:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -9,6 +10,7 @@ from loguru import logger
 
 from ... import constants as cs
 from ...types_defs import JsonValue
+from ...utils import tsconfig as tc
 from ...utils.json_io import loads_json
 from ...utils.path_utils import is_regular_file, is_utf8_name, walk_tree
 
@@ -76,6 +78,46 @@ def discover_js_workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
     # tree) resolve the same way on every run and platform.
     packages.sort(key=lambda p: (-len(p[0]), p[0], p[1].as_posix()))
     return packages
+
+
+def _package_config_bases(
+    directory: Path, subpath: str, repo_path: Path
+) -> Iterator[tc.ConfigBase]:
+    manifest = _read_manifest(directory, repo_path)
+    # TypeScript resolves extends in require mode. An exports map blocks
+    # private subpaths and all legacy fallbacks, even when no target exists.
+    if cs.JS_PACKAGE_EXPORTS_KEY in manifest:
+        targets = _exports_matches(
+            manifest[cs.JS_PACKAGE_EXPORTS_KEY],
+            subpath,
+            require=True,
+            conditions=frozenset({"node", "types"}),
+        )
+        for target in targets.paths:
+            if target.startswith("./") and target.endswith(cs.TSCONFIG_EXTENSION):
+                yield tc.ConfigBase(directory / target, directory, exact=True)
+        return
+    if subpath != cs.PATH_CURRENT_DIR:
+        yield tc.ConfigBase(directory / subpath, directory)
+        return
+    configured = manifest.get("tsconfig")
+    if isinstance(configured, str) and not Path(configured).is_absolute():
+        yield tc.ConfigBase(directory / configured, directory)
+    yield tc.ConfigBase(directory / cs.TSCONFIG_FILENAMES[0], directory, exact=True)
+
+
+def workspace_tsconfig_index(
+    repo_path: Path, files: Iterable[Path], packages: Sequence[tuple[str, Path]]
+) -> tc.TsconfigIndex:
+    """Share the workspace walk used by imports with named config bases."""
+
+    def package_bases(entry: str) -> Iterator[tc.ConfigBase]:
+        for name, directory in packages:
+            if (subpath := _package_subpath(name, entry)) is not None:
+                yield from _package_config_bases(directory, subpath, repo_path)
+                return
+
+    return tc.TsconfigIndex(repo_path, files, package_bases)
 
 
 def resolve_js_workspace_import(
