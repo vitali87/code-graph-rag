@@ -678,3 +678,69 @@ func (s *Server) SayBye() {{}}
             name,
             exposes,
         )
+
+
+def test_js_generated_client_and_service_join_without_proto(tmp_path: Path) -> None:
+    # Greptile P1, PR #4109: even without a local .proto file, generated
+    # `GreeterClient` and `GreeterService` must join on `RPC::Greeter.SayHello`.
+    edges = _edges(
+        tmp_path / "proj_noproto",
+        {
+            "services.js": "module.exports = {};\n",
+            "app.js": """const grpc = require('@grpc/grpc-js');
+const services = require('./services');
+function sayHello(call, callback) { callback(null, {}); }
+function serve(server) {
+    server.addService(services.GreeterService, { sayHello });
+}
+function callClient(addr) {
+    const client = new services.GreeterClient(addr, grpc.credentials.createInsecure());
+    client.sayHello({});
+}
+""",
+        },
+    )
+    assert (
+        "proj_noproto.app.sayHello",
+        "EXPOSES",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj_noproto.app.callClient",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert not any("GreeterClient" in dst for _, _, dst in edges)
+
+
+def test_reassigned_enclosing_binding_does_not_create_false_rpc_edges(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4109: a later reassignment in an enclosing scope must
+    # leave the binding unresolved rather than linking an earlier nested call.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "reassigned.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+function outer(addr) {
+    let c = other;
+    function inner() {
+        c.sayHello({});
+    }
+    inner();
+    c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+}
+""",
+            "reassigned.py": """import greeter_pb2_grpc as pb
+stub = other
+def call(req):
+    return stub.SayHello(req)
+call({})
+stub = pb.GreeterStub(channel)
+""",
+        },
+    )
+    assert not any("inner" in src for src, _, _ in edges), edges
+    assert not any("reassigned.call" in src for src, _, _ in edges), edges

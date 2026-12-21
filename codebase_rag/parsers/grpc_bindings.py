@@ -312,7 +312,9 @@ def _scan_scope_bindings(
 ) -> None:
     body = scope.child_by_field_name(cs.FIELD_BODY) or scope
     pending = [body]
-    expires: list[_Expiry] = []
+    local: dict[str, Node | None] = (
+        _init_param_bindings(scope, lang) if scope.parent is not None else {}
+    )
     while pending:
         node = pending.pop()
         if node != body and node.type in _SCOPES:
@@ -320,9 +322,13 @@ def _scan_scope_bindings(
         if _is_excluded_block(node, body, target_span):
             continue
         if node.type in _ASSIGNMENTS or node.type in _DECLARATIONS:
-            _record_binding(node, scope.end_byte, lang, bindings, expires)
+            step: dict[str, Node | None] = {}
+            _record_binding(node, scope.end_byte, lang, step, [])
+            for key, val in step.items():
+                local[key] = None if key in local else val
             continue
         pending.extend(reversed(node.named_children))
+    bindings.update(local)
 
 
 def _init_param_bindings(
@@ -541,7 +547,7 @@ class GrpcBindings:
     def _normalize_js_stem(self, name: str) -> str:
         if not self.methods(name) and name.endswith("Client"):
             trimmed = name.removesuffix("Client")
-            if trimmed and self.methods(trimmed):
+            if trimmed:
                 return trimmed
         return name
 
