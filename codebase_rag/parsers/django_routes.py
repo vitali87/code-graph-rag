@@ -179,6 +179,21 @@ def _function_verbs(module: _Module, function: _Function) -> tuple[str, ...]:
     return (METHOD_ANY,)
 
 
+def _decorator_action_routes(
+    method: _Method, deco: ast.Call, prefix: str
+) -> Iterator[Endpoint]:
+    detail = _arg(deco, _DETAIL, 1)
+    if not isinstance(detail, ast.Constant) or not isinstance(detail.value, bool):
+        return
+    base = prefix + (_PK if detail.value else "")
+    custom = _arg(deco, _URL_PATH)
+    path = _route(base, custom, True) if custom else base + method.function.name
+    verbs = _arg(deco, _METHODS, 0)
+    allowed = _verbs(verbs) if verbs else ("GET",)
+    for verb in allowed:
+        yield Endpoint(cs.NodeLabel.METHOD, method.qn, f"{verb} {path.rstrip('/')}/")
+
+
 def _action_routes(method: _Method, prefix: str) -> Iterator[Endpoint]:
     fn = method.function
     if fn.name in _ACTIONS:
@@ -186,19 +201,8 @@ def _action_routes(method: _Method, prefix: str) -> Iterator[Endpoint]:
         yield Endpoint(cs.NodeLabel.METHOD, method.qn, f"{verb} {prefix}{suffix}")
         return
     for deco in fn.decorator_list:
-        if not isinstance(deco, ast.Call) or method.owner.short(deco.func) != _ACTION:
-            continue
-        detail = _arg(deco, _DETAIL, 1)
-        if not isinstance(detail, ast.Constant) or not isinstance(detail.value, bool):
-            continue
-        path = prefix + (_PK if detail.value else "")
-        custom = _arg(deco, _URL_PATH)
-        path = _route(path, custom, True) if custom else path + fn.name
-        verbs = _arg(deco, _METHODS, 0)
-        for verb in _verbs(verbs) if verbs else ("GET",):
-            yield Endpoint(
-                cs.NodeLabel.METHOD, method.qn, f"{verb} {path.rstrip('/')}/"
-            )
+        if isinstance(deco, ast.Call) and method.owner.short(deco.func) == _ACTION:
+            yield from _decorator_action_routes(method, deco, prefix)
 
 
 class _Registry:
@@ -256,6 +260,18 @@ class _Registry:
                     stack.append((parent, definition))
         return methods
 
+    def _class_view_routes(
+        self, module: _Module, definition: ast.ClassDef, path: str
+    ) -> Iterator[Endpoint]:
+        methods = self.methods(module, definition)
+        emitted = False
+        for method, info in methods.items():
+            if method.upper() in _HTTP_METHODS and method.islower():
+                emitted = True
+                yield Endpoint(cs.NodeLabel.METHOD, info.qn, f"{method.upper()} {path}")
+        if not emitted and (fallback := methods.get(_DISPATCH)):
+            yield Endpoint(cs.NodeLabel.METHOD, fallback.qn, f"{METHOD_ANY} {path}")
+
     def view(self, owner: _Module, expr: ast.expr, path: str) -> Iterator[Endpoint]:
         class_view = False
         if (
@@ -278,16 +294,7 @@ class _Registry:
                     cs.NodeLabel.FUNCTION, f"{module.name}.{name}", f"{verb} {path}"
                 )
         elif isinstance(definition, ast.ClassDef) and class_view:
-            methods = self.methods(module, definition)
-            emitted = False
-            for method, info in methods.items():
-                if method.upper() in _HTTP_METHODS and method.islower():
-                    emitted = True
-                    yield Endpoint(
-                        cs.NodeLabel.METHOD, info.qn, f"{method.upper()} {path}"
-                    )
-            if not emitted and (fallback := methods.get(_DISPATCH)):
-                yield Endpoint(cs.NodeLabel.METHOD, fallback.qn, f"{METHOD_ANY} {path}")
+            yield from self._class_view_routes(module, definition, path)
 
     def router(self, owner: _Module, expr: ast.expr, prefix: str) -> Iterator[Endpoint]:
         module, router = self.symbol(owner, expr)
@@ -308,6 +315,36 @@ class _Registry:
 
     def included(self, owner: _Module, expr: ast.expr) -> _Module | None:
         return self.module(_text(expr) or owner.dotted(expr))
+
+    def _expand_call(
+        self,
+        module: _Module,
+        expr: ast.Call,
+        prefix: str,
+        seen: frozenset[tuple[str, str]],
+        depth: int,
+    ) -> Iterator[Endpoint]:
+        factory = module.short(expr.func)
+        if factory not in (_PATH, _REGEX):
+            return
+        dotted = module.dotted(expr.func)
+        if dotted in module.definitions or (
+            "." in dotted and not dotted.startswith("django.")
+        ):
+            return
+        route_key = "route" if factory == _PATH else "regex"
+        path = _route(prefix, _arg(expr, route_key, 0), factory == _REGEX)
+        view = _arg(expr, "view", 1)
+        if isinstance(view, ast.Call) and module.short(view.func) == _INCLUDE:
+            if not view.args:
+                return
+            target = view.args[0]
+            if included := self.included(module, target):
+                yield from self.patterns(included, _PATTERNS, path, seen, depth + 1)
+            else:
+                yield from self.expand(module, target, path, seen, depth + 1)
+        elif view:
+            yield from self.view(module, view, path)
 
     def expand(
         self,
@@ -331,31 +368,8 @@ class _Registry:
             source, name = self.symbol(module, expr)
             if source:
                 yield from self.patterns(source, name, prefix, seen, depth + 1)
-        elif isinstance(expr, ast.Call) and (factory := module.short(expr.func)) in (
-            _PATH,
-            _REGEX,
-        ):
-            dotted = module.dotted(expr.func)
-            if dotted in module.definitions or (
-                "." in dotted and not dotted.startswith("django.")
-            ):
-                return
-            path = _route(
-                prefix,
-                _arg(expr, "route" if factory == _PATH else "regex", 0),
-                factory == _REGEX,
-            )
-            view = _arg(expr, "view", 1)
-            if isinstance(view, ast.Call) and module.short(view.func) == _INCLUDE:
-                if not view.args:
-                    return
-                target = view.args[0]
-                if included := self.included(module, target):
-                    yield from self.patterns(included, _PATTERNS, path, seen, depth + 1)
-                else:
-                    yield from self.expand(module, target, path, seen, depth + 1)
-            elif view:
-                yield from self.view(module, view, path)
+        elif isinstance(expr, ast.Call):
+            yield from self._expand_call(module, expr, prefix, seen, depth)
 
     def patterns(
         self,
@@ -371,6 +385,17 @@ class _Registry:
         for value in module.values.get(name, []):
             yield from self.expand(module, value, prefix, seen | {key}, depth + 1)
 
+    def _included_modules(self, module: _Module) -> Iterator[str]:
+        for value in module.values[_PATTERNS]:
+            for node in ast.walk(value):
+                if (
+                    isinstance(node, ast.Call)
+                    and module.short(node.func) == _INCLUDE
+                    and node.args
+                    and (target := self.included(module, node.args[0]))
+                ):
+                    yield target.name
+
     def roots_of_routes(self) -> list[_Module]:
         configs: dict[str, _Module] = {}
         configured: set[str] = set()
@@ -384,15 +409,7 @@ class _Registry:
             if _PATTERNS not in module.values:
                 continue
             configs[name] = module
-            for value in module.values[_PATTERNS]:
-                for node in ast.walk(value):
-                    if (
-                        isinstance(node, ast.Call)
-                        and module.short(node.func) == _INCLUDE
-                        and node.args
-                    ):
-                        if target := self.included(module, node.args[0]):
-                            included.add(target.name)
+            included.update(self._included_modules(module))
         return [
             m
             for name, m in configs.items()

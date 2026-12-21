@@ -7,6 +7,7 @@ from codebase_rag import cypher_queries as cq
 from codebase_rag import graph_updater as gu
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers import django_routes
 from codebase_rag.parsers.flow_access.constants import KEY_SCOPE, KEY_THROUGH
 from codebase_rag.types_defs import (
     PropertyDict,
@@ -2435,6 +2436,8 @@ class _StatefulIngestor:
             case cs.CYPHER_ALL_METHOD_LOCATIONS:
                 prefix = _text(params.get(cs.KEY_PROJECT_PREFIX)) if params else None
                 return self._definition_location_rows(prefix, cs.NodeLabel.METHOD.value)
+            case django_routes.CYPHER_PREVIOUS:
+                return self._django_exposes_handlers(params or {})
             case _:
                 if query in _NOT_MODELLED:
                     return []
@@ -2604,8 +2607,58 @@ class _StatefulIngestor:
                 self._delete_check_findings(params or {})
             case cq.CYPHER_CHECK_DELETE_SHARED_NODES:
                 self._delete_created_shared_nodes(params or {})
+            case django_routes.CYPHER_DROP:
+                self._drop_django_exposes(params or {})
             case _:
                 return None
+
+    def _is_django_exposes_edge(self, edge: _EdgeKey) -> bool:
+        if edge[2] != cs.RelationshipType.EXPOSES.value or edge[3] != _RESOURCE_LABEL:
+            return False
+        if self.nodes.get((edge[3], edge[4]), {}).get("kind") != "ENDPOINT":
+            return False
+        return self.edge_props.get(edge, {}).get(django_routes.ORIGIN) is True
+
+    def _django_exposes_handlers(self, params: PropertyDict) -> list[ResultRow]:
+        prefix = _text(params.get(cs.KEY_PROJECT_PREFIX))
+        if not prefix:
+            return []
+        handlers = {
+            qn
+            for edge in self.keyed_edges
+            if self._is_django_exposes_edge(edge)
+            and isinstance(
+                qn := self.nodes.get((edge[0], edge[1]), {}).get(cs.KEY_QUALIFIED_NAME)
+                or edge[1],
+                str,
+            )
+            and qn.startswith(prefix)
+        }
+        return [{cs.KEY_QUALIFIED_NAME: qn} for qn in sorted(handlers)]
+
+    def _drop_django_exposes(self, params: PropertyDict) -> None:
+        raw_qns = params.get(cs.KEY_QNS)
+        qns = (
+            {qn for qn in raw_qns if isinstance(qn, str)}
+            if isinstance(raw_qns, list)
+            else set()
+        )
+        if not qns:
+            return
+        doomed = [
+            edge
+            for edge in self.keyed_edges
+            if self._is_django_exposes_edge(edge)
+            and (
+                self.nodes.get((edge[0], edge[1]), {}).get(cs.KEY_QUALIFIED_NAME)
+                or edge[1]
+            )
+            in qns
+        ]
+        for edge in doomed:
+            self.edge_props.pop(edge, None)
+            self._out.get((edge[0], edge[1]), set()).discard(edge)
+            self._in.get((edge[3], edge[4]), set()).discard(edge)
 
     # --- isolated check capture (issue #1718) --------------------------------
 
