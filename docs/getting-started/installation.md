@@ -98,7 +98,7 @@ Python, C, C++ and Lean 4 parse on the plain install: C and C++ with the patched
 pip install 'code-graph-rag[treesitter-full]'
 ```
 
-Ruby, Kotlin, Swift, Elixir, Haskell, Solidity, Bash and Nix are parsed by the [ast-grep tier](../architecture/language-support.md#structural-support-ast-grep-tier), which is its own `ast-grep` extra. Without it their files are indexed as bare `File` nodes, and a sync that meets them says so in a warning:
+Ruby, Perl, Kotlin, Swift, Elixir, Haskell, Solidity, Bash and Nix are parsed by the [ast-grep tier](../architecture/language-support.md#structural-support-ast-grep-tier), which is its own `ast-grep` extra. Without it their files are indexed as bare `File` nodes, and a sync that meets them says so in a warning:
 
 ```bash
 pip install 'code-graph-rag[treesitter-full,ast-grep]'

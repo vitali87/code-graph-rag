@@ -453,6 +453,7 @@ class EgProcCol(StrEnum):
 EG_DEGREE_UNDIRECTED = "undirected"
 # The optional Rust extension and the one function the engine calls in it.
 EG_RUST_MODULE = "cgr_graph_rs"
+PYO3_PANIC_TYPE = ("pyo3_runtime", "PanicException")
 # Its parts native.py uses: the long-lived reader and writer of a graph file,
 # and the result-row decoder.
 EG_RUST_READER = "Reader"

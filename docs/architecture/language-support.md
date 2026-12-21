@@ -193,6 +193,33 @@ method `Worker.build` and the singleton method `Worker.self.build` stay
 distinct. Both `def self.build` and `def build` in `class << self` use the
 singleton form. A leading `::` starts a constant path at the file root.
 
+Perl uses the [tree-sitter-perl](https://pypi.org/project/tree-sitter-perl/)
+grammar installed with the `ast-grep` extra. Each `package` or `class`
+is a `Class` container. A named `sub` with a body is a `Function` and a
+`method` is a `Method`. Anonymous subs and forward declarations add no
+definition. A semicolon package applies until the next such declaration
+or the end of its scope. A block package restores the previous namespace
+on exit.
+
+```perl
+package Shop::Cart;
+sub total { return 42 }
+package Shop::Test { sub total { 0 } }
+sub display { total() }
+1;
+```
+
+In `lib/Shop/Cart.pm`, `cgr graph resolve total` finds both
+`<project>.lib.Shop.Cart_pm.Shop.Cart.total` and
+`<project>.lib.Shop.Cart_pm.Shop.Test.total`. The `display` sub belongs
+to `Shop::Cart`.
+
+`use Shop::Cart` and `require Shop::Cart` look up `Shop/Cart.pm` in the
+project root and conventional `lib/` directories. A quoted literal such
+as `require "Shop/Cart.pm"` keeps its filename. Only a unique match
+receives a local edge. The indexer skips computed paths. It does not run
+Perl, evaluate `@INC` changes, or infer dispatch from `bless`.
+
 Nix qualifies functions by their enclosing bindings. For example,
 `str = { check = x: true; };` defines `<module>.str.check`. Ordinary
 attribute sets supply names without adding class nodes. Functions nested
@@ -261,6 +288,7 @@ without `--clean`.
 | Language | Extensions | Functions | Classes/Types | Imports |
 |---|---|---|---|---|
 | Ruby | .rb | methods, singleton methods | classes, modules | require, require_relative |
+| Perl | .pl, .pm, .t, .psgi | named subs and methods with bodies | packages, classes | use, static require |
 | Kotlin | .kt, .kts | functions incl. suspend/private/override, companion members, extension functions | classes, interfaces, data classes, objects, enums | import |
 | Swift | .swift | functions, initializers, protocol requirements, extension members | classes, structs, enums, protocols | import |
 | Elixir | .ex, .exs | def, defp, defmacro, defmacrop, defdelegate, defguard, defguardp incl. zero-arg and guarded | defmodule, defprotocol, defimpl | import, alias, require, use |
@@ -276,8 +304,8 @@ without `--clean`.
 To add another language, drop a YAML file into
 `codebase_rag/parsers/ast_grep_patterns/`; see the
 [README](https://github.com/vitali87/code-graph-rag/blob/main/codebase_rag/parsers/ast_grep_patterns/README.md)
-there for the rule format. Only languages with an ast-grep built-in grammar
-are supported.
+there for the rule format. YAML alone works for grammars bundled with
+ast-grep. Other grammars need an installed library and a registration step.
 
 ## Document Support (document tier)
 

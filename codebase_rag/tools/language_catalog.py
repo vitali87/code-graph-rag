@@ -33,6 +33,7 @@ from ..parsers import (
     py_frontend,
 )
 from ..parsers.ast_grep_tier import (
+    grammar_available,
     structural_tier_config_names,
     structural_tier_languages,
 )
@@ -130,7 +131,7 @@ def ast_grep_languages() -> list[LanguageEntry]:
         return []
     installed = has_ast_grep()
     return [
-        _ast_grep_entry(name, extensions, installed)
+        _ast_grep_entry(name, extensions, installed and grammar_available(name))
         for name, extensions in languages.items()
     ]
 

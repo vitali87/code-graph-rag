@@ -22,7 +22,7 @@ from .. import logs as ls
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
 from . import ast_grep_imports as imports
 from . import ast_grep_instances as instances
-from . import ast_grep_ruby
+from . import ast_grep_perl, ast_grep_ruby
 from .ast_grep_elixir import definition_head
 from .ast_grep_scope import (
     Declaration,
@@ -283,6 +283,11 @@ def ast_grep_importable() -> bool:
     return True
 
 
+def grammar_available(language: str) -> bool:
+    """Check a non-bundled grammar after checking the ast-grep dependency."""
+    return language != ast_grep_perl.LANGUAGE or ast_grep_perl.available()
+
+
 def structural_tier_languages() -> dict[str, tuple[str, ...]]:
     """Each configured language's name, mapped to the extensions routed to it.
 
@@ -441,8 +446,15 @@ class AstGrepTier:
             extension: config.language for extension, config in configs.items()
         }
 
+    def _config(self, suffix: str) -> _LangConfig | None:
+        config = self._configs.get(suffix)
+        if config is not None and not grammar_available(config.ast_grep_id):
+            self._languages_without_extra[suffix] = config.language
+            return None
+        return config
+
     def handles(self, suffix: str) -> bool:
-        return suffix in self._configs
+        return self._config(suffix) is not None
 
     def note_unparsed(self, suffix: str) -> None:
         """Count a file this tier would have parsed with the [ast-grep] extra."""
@@ -477,6 +489,8 @@ class AstGrepTier:
     ) -> None:
         config = self._configs.get(file_path.suffix)
         if config is None:
+            return
+        if not grammar_available(config.ast_grep_id):
             return
         try:
             source = file_path.read_text(encoding="utf-8")
@@ -544,6 +558,8 @@ class AstGrepTier:
                         continue
                     if language == ast_grep_ruby.LANGUAGE:
                         declaration = ast_grep_ruby.scoped(declaration, node)
+                    elif language == ast_grep_perl.LANGUAGE:
+                        declaration = ast_grep_perl.scoped(declaration, node)
                     if rule.group_clauses and (parent := node.parent()) is not None:
                         # A where/let has its own group even inside a single
                         # equation. Using only the function name would join
@@ -769,9 +785,7 @@ class AstGrepTier:
         if not self._configs:
             return set()
         languages = {
-            c.ast_grep_id
-            for key in changed
-            if (c := self._configs.get(Path(key).suffix))
+            c.ast_grep_id for key in changed if (c := self._config(Path(key).suffix))
         }
         if not languages:
             return set()

@@ -64,6 +64,7 @@ class Declaration(NamedTuple):
     arity: int | None = None
     implementation: tuple[str, str] | None = None
     absolute: bool = False
+    function_only: bool = False
 
     @property
     def local_name(self) -> str:
@@ -138,8 +139,8 @@ def _owner(
 def _label(decl: Declaration, owner: _Scope | None) -> cs.NodeLabel:
     if decl.kind == DeclKind.TYPE:
         return cs.NodeLabel.CLASS
-    # A name/arity definition in an Elixir module is a function.
-    if decl.arity is not None:
+    # Elixir definitions and Perl subs remain functions in a namespace.
+    if decl.arity is not None or decl.function_only:
         return cs.NodeLabel.FUNCTION
     if owner is not None and owner.label in _TYPE_SCOPES:
         return cs.NodeLabel.METHOD

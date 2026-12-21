@@ -1034,9 +1034,9 @@ def _frame_failed(error: BaseException) -> bool:
     a name no module exports. An interrupt, an exit or a cancelled task
     stops the run as before."""
     kind = type(error)
-    return isinstance(error, Exception) or (kind.__module__, kind.__qualname__) == (
-        "pyo3_runtime",
-        "PanicException",
+    return (
+        isinstance(error, Exception)
+        or (kind.__module__, kind.__qualname__) == cs.PYO3_PANIC_TYPE
     )
 
 

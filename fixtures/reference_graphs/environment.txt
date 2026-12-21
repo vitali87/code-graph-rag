@@ -3,6 +3,7 @@ ast-grep	elixir
 ast-grep	haskell
 ast-grep	kotlin
 ast-grep	nix
+ast-grep	perl
 ast-grep	ruby
 ast-grep	solidity
 ast-grep	swift
