@@ -374,6 +374,39 @@ class PythonTypeInferenceEngine(
             return []
         return [receiver]
 
+    def _inherited_return_type(self, requested: str) -> str | None:
+        """Read the first declaration in C3 order, binding Self at the call."""
+        receiver, _, method = requested.rpartition(cs.SEPARATOR_DOT)
+        registry = self.function_registry
+        if registry.get(receiver) != cs.NodeLabel.CLASS:
+            return None
+        for owner in self._get_mro(receiver):
+            if registry.binds_non_method(owner, method):
+                return None
+            declared = f"{owner}{cs.SEPARATOR_DOT}{method}"
+            if declared not in registry:
+                continue
+            if owner == receiver or registry[declared] != cs.NodeLabel.METHOD:
+                return None
+            node = self._find_method_ast_node(declared)
+            if not node or node.type != cs.TS_PY_FUNCTION_DEFINITION:
+                return None
+            if not self._is_static_method(node) and not any(
+                child.type == cs.TS_PY_ASYNC for child in node.children
+            ):
+                module = owner.rpartition(cs.SEPARATOR_DOT)[0]
+                if node.child_by_field_name(cs.FIELD_RETURN_TYPE) is not None:
+                    if self._annotated_return_type(node, requested, module) == receiver:
+                        return receiver
+                elif (
+                    names := self._receiver_parameter_names(node)
+                ) and self._returns_receiver(
+                    node, names[0], self.receiver_is_the_class(node)
+                ):
+                    return receiver
+            return self._get_method_return_type_from_ast(declared)
+        return None
+
     def name_typed_parameters(
         self, caller_node: Node, module_qn: str
     ) -> dict[str, str]:

@@ -515,6 +515,7 @@ class _ReceiverDeclaration(NamedTuple):
 
     qn: str
     foreign: bool
+    from_chain: bool = False
 
 
 # Ancestors bounding a `let`/`const` declaration's scope (mirrors the
@@ -9305,6 +9306,15 @@ class CallProcessor:
         if declared.foreign:
             return None
         class_qn = self._resolver._follow_reexports(declared.qn)
+        if (
+            declared.from_chain
+            and (prop := func.child_by_field_name(cs.FIELD_PROPERTY))
+            and (member := safe_decode_text(prop))
+            and (target := self._resolver._try_resolve_method(class_qn, member))
+            and self._js_class_owns(class_qn, target)
+        ):
+            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            return target
         if callee_info is None or not self._js_class_owns(class_qn, callee_info):
             if (
                 self._resolver.function_registry.get(class_qn)
@@ -9468,6 +9478,26 @@ class CallProcessor:
                 return None
             if annotation is not None:
                 return self._ts_annotation_declaration(annotation, ctx.module_qn)
+            # A local assigned new Child().fluent() takes the same result
+            # as an inline chain through that instance (#3099).
+            if (
+                value.type == cs.TS_CALL_EXPRESSION
+                and (func := value.child_by_field_name(cs.FIELD_FUNCTION))
+                and func.type == cs.TS_MEMBER_EXPRESSION
+                and (obj := func.child_by_field_name(cs.FIELD_OBJECT))
+                and obj.type in (cs.TS_NEW_EXPRESSION, cs.TS_CALL_EXPRESSION)
+                and (text := safe_decode_text(value))
+                and (
+                    result := self._resolver._infer_chained_object_type(
+                        text,
+                        ctx.module_qn,
+                        None,
+                        language=ctx.language,
+                        call_point=value.start_byte,
+                    )
+                )
+            ):
+                return _ReceiverDeclaration(result, foreign=False, from_chain=True)
         class_qn = self._js_introduction_class_qn(
             kind, value, name, ctx.module_qn, depth=0
         )

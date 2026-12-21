@@ -414,6 +414,9 @@ PY_UNION_SEPARATOR = "|"
 PY_NONE = "None"
 # `-> Self` names the enclosing class, not a class called Self.
 PY_ANNOTATION_SELF = "Self"
+PY_RECEIVER_ANNOTATIONS = frozenset(
+    {PY_ANNOTATION_SELF, "typing.Self", "typing_extensions.Self"}
+)
 # Homogeneous-container return annotations (`-> list[Widget]`): the container
 # spelling is irrelevant downstream, only "iterable of element" survives, in
 # the canonical `list[<element>]` marker consumed by loop-variable inference.

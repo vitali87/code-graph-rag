@@ -9260,6 +9260,21 @@ class CallResolver:
         ):
             return result
 
+        if language == cs.SupportedLanguage.PYTHON and object_name not in (
+            local_var_types or {}
+        ):
+            owner = import_map.get(
+                object_name, f"{module_qn}{cs.SEPARATOR_DOT}{object_name}"
+            )
+            if (
+                self.function_registry.get(owner) == cs.NodeLabel.CLASS
+                and f"{owner}{cs.SEPARATOR_DOT}{method_name}"
+                not in self.function_registry
+                and not self._unknown_base_may_bind_first(owner, method_name)
+                and (inherited := self._method_by_mro(owner, method_name))
+            ):
+                return inherited
+
         if result := self._try_resolve_via_import(
             object_name, method_name, separator, call_name, import_map, language
         ):
@@ -10632,6 +10647,10 @@ class CallResolver:
             return self.type_inference.rust_callable_return_type(callable_qn)
         recorded = self.type_inference.method_return_types.get(callable_qn)
         if recorded is None and language in cs.JS_TS_LANGUAGES:
+            if receiver and not static and callable_qn not in self.function_registry:
+                method = callable_qn.rpartition(cs.SEPARATOR_DOT)[2]
+                if inherited := self._resolve_inherited_method(receiver, method):
+                    callable_qn = inherited[1]
             return _bind_receiver(self._js_return_class(callable_qn, static), receiver)
         return recorded
 
