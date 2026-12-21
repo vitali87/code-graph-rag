@@ -575,3 +575,42 @@ class D extends P { String run() => label(); }
         c = _callees(dart, caller)
         assert c.get(callee) == "exact"
         assert all(r != "exact" for to, r in c.items() if to != callee)
+
+
+def test_cpp_using_selections_follow_inheritance_and_preproc_blocks(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4038: `using Mid::ping` where `Mid` inherits `A::ping`,
+    # subclass inheritance of that selection, and `#ifdef`-guarded selections.
+    cpp = _calls(
+        tmp_path / "cpp",
+        {
+            "using_sel.cpp": """\
+struct A { int ping() { return 1; } };
+struct Mid : A {};
+struct B { int ping() { return 2; } };
+struct Extra { int ping() { return 3; } };
+struct C : Mid, B {
+  using Mid::ping;
+  int run() { return ping(); }
+};
+struct Sub : C {
+  int run() { return ping(); }
+};
+struct AmbigSub : C, Extra {
+  int run() { return ping(); }
+};
+struct Cond : A, B {
+#ifdef USE_B
+  using B::ping;
+#endif
+  int run() { return ping(); }
+};
+"""
+        },
+        "cpp",
+    )
+    assert _callees(cpp, "using_sel.C.run") == {"using_sel.A.ping": "exact"}
+    assert _callees(cpp, "using_sel.Sub.run") == {"using_sel.A.ping": "exact"}
+    assert not _callees(cpp, "using_sel.AmbigSub.run")
+    assert _callees(cpp, "using_sel.Cond.run") == {"using_sel.B.ping": "exact"}

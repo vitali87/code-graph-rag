@@ -3215,8 +3215,83 @@ class CallResolver:
             )
         ]
 
+    def _cpp_class_using_base(self, class_qn: str, call_name: str) -> str | None:
+        module = module_qn_for_entity(
+            class_qn, self.type_inference.module_qn_to_file_path
+        )
+        if not module or (root := self._cached_module_root(module)) is None:
+            return None
+        return cpp_local_types.using_base(
+            root, class_qn.removeprefix(module), call_name
+        )
+
+    def _cpp_using_selected_owner(
+        self,
+        cls: str,
+        cls_mro: list[str],
+        covered: list[str],
+        call_name: str,
+        seen: frozenset[str],
+    ) -> tuple[bool, str | None]:
+        base = self._cpp_class_using_base(cls, call_name)
+        if not base:
+            return False, None
+        suffix = f"{cs.SEPARATOR_DOT}{base}"
+        bases = [
+            qn
+            for qn in cls_mro
+            if qn != cls
+            and (qn == base or qn.endswith(suffix))
+            and any(definer in self._mro(qn) for definer in covered)
+        ]
+        if len(bases) != 1:
+            return True, None
+        target = self._cpp_unique_member_method(
+            self._cpp_member_definers(bases[0], call_name),
+            call_name,
+            owner=bases[0],
+            seen=seen | {cls},
+        )
+        if target is None:
+            return True, None
+        return True, target[1].rsplit(cs.SEPARATOR_DOT, 1)[0]
+
+    def _cpp_apply_using_selections(
+        self,
+        owner: str,
+        found: list[str],
+        call_name: str,
+        seen: frozenset[str],
+    ) -> list[str]:
+        remaining = list(found)
+        for cls in self._mro(owner):
+            if cls in seen:
+                continue
+            cls_mro = self._mro(cls)
+            covered = [qn for qn in remaining if qn in cls_mro]
+            if len(covered) <= 1:
+                continue
+            applied, selected = self._cpp_using_selected_owner(
+                cls, cls_mro, covered, call_name, seen
+            )
+            if not applied:
+                continue
+            if selected is None:
+                return []
+            remaining = [qn for qn in remaining if qn not in covered]
+            if selected not in remaining:
+                remaining.append(selected)
+            if len(remaining) <= 1:
+                break
+        return remaining
+
     def _cpp_unique_member_method(
-        self, definers: list[str], call_name: str, *, owner: str | None = None
+        self,
+        definers: list[str],
+        call_name: str,
+        *,
+        owner: str | None = None,
+        seen: frozenset[str] = frozenset(),
     ) -> tuple[str, str] | None:
         """The method lookup of `call_name` finds among `definers`, or None
         when the name it finds is no single method (a data member, or an
@@ -3236,17 +3311,7 @@ class CallResolver:
         if len(found) > 1 and owner is not None:
             # Only an otherwise ambiguous lookup needs the class body.
             # An out-of-line definition can live in a different file.
-            module = module_qn_for_entity(
-                owner, self.type_inference.module_qn_to_file_path
-            )
-            if not module or (root := self._cached_module_root(module)) is None:
-                return None
-            base = cpp_local_types.using_base(
-                root, owner.removeprefix(module), call_name
-            )
-            if not base:
-                return None
-            found = [qn for qn in found if qn.endswith(f"{cs.SEPARATOR_DOT}{base}")]
+            found = self._cpp_apply_using_selections(owner, found, call_name, seen)
         if len(found) != 1 or not self._declares_cpp_method(found[0], call_name):
             return None
         return (

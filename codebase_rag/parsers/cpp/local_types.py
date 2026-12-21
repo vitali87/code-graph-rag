@@ -338,12 +338,15 @@ def using_base(root: Node, class_path: str, name: str) -> str | None:
     if body is None:
         return None
     selected: set[str] = set()
-    for member in body.named_children:
-        if member.type != cs.TS_CPP_USING_DECLARATION:
-            continue
-        if member.has_error:
-            return None
-        selected.update(_using_declaration_bases(member, name))
+    stack = list(reversed(body.named_children))
+    while stack:
+        member = stack.pop()
+        if member.type == cs.TS_CPP_USING_DECLARATION:
+            if member.has_error:
+                return None
+            selected.update(_using_declaration_bases(member, name))
+        elif member.type in cs.CPP_PREPROC_CONDITIONAL_TYPES:
+            stack.extend(reversed(member.named_children))
     return next(iter(selected)) if len(selected) == 1 else None
 
 
