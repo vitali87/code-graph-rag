@@ -41,6 +41,8 @@ def follow_js_reexports(
     exports: Mapping[str, Mapping[str, JsExport]],
     module_paths: Mapping[str, Path],
     function_registry: FunctionRegistryTrieProtocol,
+    *,
+    require_exported: bool = False,
 ) -> str:
     """Where the import of `qn` (`<module>.<name>`) leads through barrels.
 
@@ -50,7 +52,11 @@ def follow_js_reexports(
     known by no name.
     """
     return _ReexportWalk(
-        import_mapping, exports, module_paths, function_registry
+        import_mapping,
+        exports,
+        module_paths,
+        function_registry,
+        require_exported=require_exported,
     ).follow(qn)[0]
 
 
@@ -189,6 +195,7 @@ class _ReexportWalk:
         "_exports",
         "_modules",
         "_registry",
+        "_require_exported",
         "_path",
         "_trail",
         "_settled",
@@ -202,11 +209,14 @@ class _ReexportWalk:
         exports: Mapping[str, Mapping[str, JsExport]],
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        *,
+        require_exported: bool = False,
     ) -> None:
         self._imports = import_mapping
         self._exports = exports
         self._modules = module_paths
         self._registry = function_registry
+        self._require_exported = require_exported
         self._path: set[_Step] = set()
         # The steps entered, in order, and in place of a cut walk taken again
         # the steps it entered: what a walk entered is the trail from its
@@ -225,7 +235,7 @@ class _ReexportWalk:
         walks: list[_Walked] = []
         end = _UNCUT
         while step.qn not in self._registry or (
-            not step.local and self._exported_as_another(step.qn)
+            not step.local and self._not_own_export(step.qn)
         ):
             if (recalled := self._recall(step)) is not None:
                 step, end = recalled
@@ -309,20 +319,29 @@ class _ReexportWalk:
             del self._trail[places[0] :]
         return walked
 
-    def _exported_as_another(self, qn: str) -> bool:
-        """Whether the module publishes `qn`'s name for another binding.
+    def _not_own_export(self, qn: str) -> bool:
+        """Whether `qn` is not what its module exports under that name.
 
-        `export { beta as renamed }` or `module.exports = { renamed: beta }`
-        beside a local `renamed`: an importer of `renamed` gets `beta`, so
-        the registered local of that name must not end the walk (bot review
-        on PR #2994).
+        Always skips `export { beta as renamed }` or `module.exports =
+        { renamed: beta }` beside a local `renamed` (PR #2994). When
+        `require_exported` is set, also looks past private declarations
+        (`is_module_private`) and declarations omitted from the barrel's
+        recorded export table so a local decoy cannot hide `export *`
+        (Greptile P1, #4154).
         """
+        if self._require_exported and self._registry.is_module_private(qn):
+            return True
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
         barrel = js_ts_module_qn(module_qn, self._modules) if separator else None
         if barrel is None:
             return False
-        export = self._exports.get(barrel, {}).get(name)
-        return export is not None and export.target != qn
+        exports = self._exports.get(barrel)
+        if not exports:
+            return False
+        export = exports.get(name)
+        if export is None:
+            return self._require_exported
+        return export.target != qn
 
     def _next(self, step: _Step) -> tuple[_Step | None, _Walked]:
         if step.local:

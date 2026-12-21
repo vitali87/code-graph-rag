@@ -7490,6 +7490,8 @@ class ImportProcessor:
         qn: str,
         module_paths: Mapping[str, Path],
         function_registry: FunctionRegistryTrieProtocol,
+        *,
+        require_exported: bool = False,
     ) -> str:
         """Where a JS/TS import of `qn` leads through the barrels re-exporting
         it; see `js_ts.reexports.follow_js_reexports`."""
@@ -7505,6 +7507,7 @@ class ImportProcessor:
             self.js_export_bindings,
             module_paths,
             function_registry,
+            require_exported=require_exported,
         )
 
     def follow_module_reexports(
