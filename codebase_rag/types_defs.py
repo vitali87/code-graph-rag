@@ -2138,6 +2138,8 @@ class ScalaPackageScan(NamedTuple):
     # Class qn relative to the module -> where it sits and its bases as
     # written, so a base resolves through the imports of its own block.
     class_bases: dict[str, ScalaClassBases]
+    # The file-local path of a method -> position and written result type.
+    method_results: dict[str, tuple[int, str]]
 
 
 class ScalaImportBinding(NamedTuple):

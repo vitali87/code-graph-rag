@@ -767,6 +767,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
             function: (generic_function) @name) @call
         (macro_invocation
             macro: (identifier) @name) @call
+        (binary_expression) @call
+        (unary_expression) @call
+        (compound_assignment_expr) @call
+        (index_expression) @call
         (token_tree
             (identifier) @name @call
             .
@@ -995,6 +999,10 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         (invocation_expression) @call
         (object_creation_expression) @call
         (implicit_object_creation_expression) @call
+        (binary_expression) @call
+        (prefix_unary_expression) @call
+        (postfix_unary_expression) @call
+        (element_access_expression) @call
         """,
     ),
     cs.SupportedLanguage.DART: LanguageSpec(

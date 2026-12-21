@@ -7681,6 +7681,58 @@ class CallProcessor:
             arg_ref_rel=arg_ref_rel,
         )
 
+    def _ingest_operator(self, ctx: _CallScanContext, node: Node) -> bool:
+        """Consume operator syntax even when it invokes no method.
+
+        Built-in and unresolved operations must never fall through to a
+        project-wide guess by the symbol's method name.
+        """
+        if ctx.language == cs.SupportedLanguage.SCALA and node.type in (
+            cs.TS_SCALA_INFIX_EXPRESSION,
+            cs.TS_SCALA_CALL_EXPRESSION,
+        ):
+            return self._ingest_scala_operator(ctx, node)
+        if ctx.is_cpp and node.type == cs.TS_CPP_SUBSCRIPT_EXPRESSION:
+            argument = node.child_by_field_name(cs.TS_FIELD_ARGUMENT)
+            owner = self._cpp_operand_class(ctx, argument, ctx.local_var_types)
+            name = cs.CPP_OPERATOR_SUBSCRIPT_NAME
+            if owner and (method := self._resolver.cpp_member_operator(name, owner)):
+                self._ingest_resolved_call(ctx, node, name, method)
+            return True
+        if ctx.is_csharp and node.type in cs.CSHARP_OPERATOR_EXPRESSIONS:
+            engine = self._resolver.type_inference.csharp_type_inference
+            if target := engine.operator_target(
+                node, ctx.module_qn, ctx.local_var_types or {}, ctx.caller_qn
+            ):
+                name = target.rpartition(cs.SEPARATOR_DOT)[2]
+                self._ingest_resolved_call(
+                    ctx, node, name, (cs.NodeLabel.METHOD, target)
+                )
+            return True
+        if (
+            ctx.language == cs.SupportedLanguage.RUST
+            and node.type in cs.RS_OPERATOR_EXPRESSIONS
+        ):
+            if operator := rs_utils.operator_receiver(node):
+                receiver, trait, method_name = operator
+                local = self._call_var_types_for_node(ctx, node, receiver)
+                if (
+                    local
+                    and (typed := local.get(receiver))
+                    and (
+                        resolved := self._resolver.rust_operator_method(
+                            typed,
+                            trait,
+                            method_name,
+                            ctx.module_qn,
+                            node.child_by_field_name(cs.FIELD_RIGHT),
+                        )
+                    )
+                ):
+                    self._ingest_resolved_call(ctx, node, method_name, resolved)
+            return True
+        return False
+
     def _ingest_nameless_call(self, ctx: _CallScanContext, call_node: Node) -> bool:
         """Bind a call the name lookup must not see; True when it was bound."""
         if ctx.is_java and call_node.type == cs.TS_JAVA_METHOD_REFERENCE:
@@ -7740,6 +7792,8 @@ class CallProcessor:
                     cs.RelationshipType.CALLS,
                     (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target),
                 )
+            return
+        if self._ingest_operator(ctx, call_node):
             return
         if self._ingest_nameless_call(ctx, call_node):
             return
@@ -7994,6 +8048,73 @@ class CallProcessor:
                     cs.RelationshipType.CALLS,
                     (target_label, cs.KEY_QUALIFIED_NAME, target_qn),
                 )
+
+    def _ingest_scala_operator(self, ctx: _CallScanContext, node: Node) -> bool:
+        infix = node.type == cs.TS_SCALA_INFIX_EXPRESSION
+        if infix:
+            member = safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR))
+            if not member:
+                return True
+            # A colon-ending infix name selects the operand on the right.
+            field = cs.FIELD_RIGHT if member.endswith(cs.CHAR_COLON) else cs.FIELD_LEFT
+            operand = node.child_by_field_name(field)
+        else:
+            member = cs.SCALA_APPLY
+            operand = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if operand is None:
+            return infix
+        if ctx.scala_bindings is None:
+            ctx.scala_bindings = scala_utils.scala_bindings(ctx.caller_node)
+        if operand.type == cs.TS_SCALA_IDENTIFIER and (
+            receiver := safe_decode_text(operand)
+        ):
+            # A bare name can be a def or a companion factory. Leave those
+            # to ordinary call resolution, including construction edges.
+            if not infix and not scala_utils.scala_binding_at(
+                ctx.scala_bindings, receiver, node.start_byte
+            ):
+                return False
+            method = self._scala_named_selection(ctx, node, receiver, member)
+        elif infix and (owner := self._scala_operand_class(ctx, operand)):
+            method = self._resolver.scala_member(owner, member)
+        else:
+            return infix
+        if not method:
+            return infix
+        if infix and (result := self._scala_result_type(method[1])):
+            scala_utils.bind_infix_result(node, ctx.scala_bindings, result)
+        self._ingest_resolved_call(ctx, node, member, method)
+        return True
+
+    def _scala_result_type(self, method_qn: str) -> str | None:
+        declaring = module_qn_for_entity(method_qn, self.module_qn_to_file_path)
+        if not declaring:
+            return None
+        return self._resolver.import_processor.scala_method_result(declaring, method_qn)
+
+    def _scala_operand_class(self, ctx: _CallScanContext, operand: Node) -> str | None:
+        # In `factory[A](x) op y` the annotation on factory owns the result
+        # type, even if another method named op is visible in the caller.
+        if operand.type != cs.TS_SCALA_CALL_EXPRESSION or not ctx.class_context:
+            return None
+        callee = operand.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if callee and callee.type == cs.TS_SCALA_GENERIC_FUNCTION:
+            callee = callee.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if (
+            not callee
+            or callee.type != cs.TS_SCALA_IDENTIFIER
+            or not (name := safe_decode_text(callee))
+            or scala_utils.scala_local_def(operand, name)
+            or (
+                ctx.scala_bindings
+                and scala_utils.scala_binding_at(
+                    ctx.scala_bindings, name, operand.start_byte
+                )
+            )
+        ):
+            return None
+        factory = self._resolver.scala_member(ctx.class_context, name)
+        return self._scala_result_type(factory[1]) if factory else None
 
     def _ingest_scala_selection(self, ctx: _CallScanContext, node: Node) -> None:
         # `c.size` with no parentheses: a parameterless method call, or a

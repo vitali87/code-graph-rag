@@ -4340,6 +4340,60 @@ class CallResolver:
                 target = candidate
         return (cs.NodeLabel.METHOD, target) if target else None
 
+    def rust_operator_method(
+        self,
+        type_name: str,
+        trait: str,
+        method: str,
+        module_qn: str,
+        right: Node | None,
+    ) -> tuple[str, str] | None:
+        # An inherent add or a project's own Add does not implement +.
+        # Restrict lookup to a unique std/core trait impl for this type,
+        # including an impl registered in a different file.
+        if type_name in cs.RS_PRIMITIVE_TYPES:
+            return None
+        owner = (
+            type_name
+            if type_name in self.function_registry
+            else self._rust_written_type(type_name, module_qn)
+        )
+        if not owner or self.function_registry.get(owner) not in (
+            NodeType.CLASS,
+            NodeType.ENUM,
+            NodeType.TYPE,
+        ):
+            return None
+        owners = frozenset({owner})
+        names = frozenset({owner.rpartition(cs.SEPARATOR_DOT)[2]})
+        found = None
+        for qn in self.function_registry.find_ending_with(method):
+            written = self.import_processor.rust_impl_trait_paths.get(qn)
+            if not written or not self._rust_method_owner_matches(
+                qn, owners, names, owner
+            ):
+                continue
+            module = qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
+            head, sep, tail = written.partition(cs.SEPARATOR_DOUBLE_COLON)
+            imports = self.import_processor.import_mapping.get(module, {})
+            path = imports.get(head, head) + sep + tail
+            crate, _, name = path.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+            if crate not in cs.RS_OPS_MODULES or name != trait:
+                continue
+            if (
+                right is not None
+                and right.type == cs.TS_RS_REFERENCE_EXPRESSION
+                and qn not in self.import_processor.rust_borrowed_trait_args
+            ):
+                continue
+            if found is not None:
+                return None
+            found = qn
+        if found is None:
+            return None
+        self.last_bound_member = found
+        return (NodeType.METHOD, found)
+
     def _rust_owned_method(
         self,
         item: str,
@@ -9862,6 +9916,8 @@ class CallResolver:
             )
             if called and class_qn and class_qn.endswith(cs.SCALA_COMPANION_SUFFIX):
                 return self.scala_companion_callable(class_qn, member)
+        elif self.function_registry.get(receiver_type) == NodeType.CLASS:
+            class_qn = receiver_type
         else:
             class_qn = self.scala_class_qn(receiver_type, module_qn, position)
         if class_qn is None:

@@ -743,8 +743,14 @@ class TestOperatorsIndexersAndRenamedOverridesBindAsCSharpDoes:
         # Greptile 4244182212: `a && b` on a struct declaring `operator &`,
         # `true` and `false` is that struct, so `M(S)` runs, not `M(bool)`.
         calls = _resolved_calls(USER_OPERATOR_CS, temp_repo, mock_ingestor)
-        assert calls["And"] == {("Uo.C.M(S)", _EXACT)}, calls
-        assert calls["Or"] == {("Uo.C.M(S)", _EXACT)}, calls
+        assert calls["And"] == {
+            ("Uo.C.M(S)", _EXACT),
+            ("Uo.S.operator_&(S, S)", _EXACT),
+        }, calls
+        assert calls["Or"] == {
+            ("Uo.C.M(S)", _EXACT),
+            ("Uo.S.operator_|(S, S)", _EXACT),
+        }, calls
         # Negatives: bool operands, and a type converting to bool with no
         # `operator &`, give a bool.
         assert calls["Bools"] == {("Uo.C.M(bool)", _EXACT)}, calls
@@ -755,8 +761,14 @@ class TestOperatorsIndexersAndRenamedOverridesBindAsCSharpDoes:
     ) -> None:
         # Greptile 4244182214: the project's `List<Left>` indexes to `Right`.
         calls = _resolved_calls(INDEXER_CS, temp_repo, mock_ingestor)
-        assert calls["Own"] == {("Ix.Right.Run", _EXACT)}, calls
-        assert calls["Argument"] == {("Ix.C.M(Right)", _EXACT)}, calls
+        assert calls["Own"] == {
+            ("Ix.Right.Run", _EXACT),
+            ("Ix.List.this[](int)", _EXACT),
+        }, calls
+        assert calls["Argument"] == {
+            ("Ix.C.M(Right)", _EXACT),
+            ("Ix.List.this[](int)", _EXACT),
+        }, calls
 
     def test_an_override_renaming_its_type_parameters_stands_in_its_place(
         self, temp_repo: Path, mock_ingestor: MagicMock

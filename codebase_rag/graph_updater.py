@@ -4147,8 +4147,7 @@ class GraphUpdater:
         return targets
 
     def _restore_unparsed_rust_impl_self_paths(self) -> None:
-        """Re-read the self path of each unparsed Rust impl block away from
-        its type.
+        """Restore Rust impl paths for out-of-module and operator methods.
 
         A call written with its type's path (`crate::model::Foo::run()`)
         binds such a block only when the block's own self path names that
@@ -4230,18 +4229,19 @@ class GraphUpdater:
             self._restore_requeued_imports(module_qn)
 
     def _unparsed_rust_impl_modules(self) -> set[str]:
-        # The files of the Rust methods read back from the graph whose impl
-        # block sits away from its type: only such a block's owner is
-        # unregistered, and only its written path says which type it is on.
+        # A block away from its type needs its written self path. Even a
+        # local block needs its trait path for operator syntax: a method
+        # named add might be inherent, or one of several Add impls.
         modules: set[str] = set()
         rehydrated = self.factory.definition_processor.rehydrated_definition_paths
         for qn, path in rehydrated.items():
             if (
-                path.endswith(cs.EXT_RS)
-                and self.function_registry.get(qn) == NodeType.METHOD
-                and _natural_qn(qn).rpartition(cs.SEPARATOR_DOT)[0]
-                not in self.function_registry
+                not path.endswith(cs.EXT_RS)
+                or self.function_registry.get(qn) != NodeType.METHOD
             ):
+                continue
+            owner, _, method = _natural_qn(qn).rpartition(cs.SEPARATOR_DOT)
+            if owner not in self.function_registry or method in cs.RS_OPERATOR_METHODS:
                 modules.add(self._recorded_module_qn(path))
         return modules
 

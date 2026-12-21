@@ -593,6 +593,13 @@ class _CallSite(NamedTuple):
     modes: tuple[str, ...] = ()
 
 
+class _IndexChoice(NamedTuple):
+    """Tied overloads can still give a known result type, but no method."""
+
+    result: str | None = None
+    method: str | None = None
+
+
 class _IndexSite(NamedTuple):
     """An element access whose indexer is being chosen, and where its
     index's arguments are typed: the caller's locals, file and method."""
@@ -3190,6 +3197,44 @@ class CSharpTypeInferenceEngine:
             sign, cast_to, operand.named_children[-1], depth, module_qn
         )
 
+    def operator_target(
+        self,
+        node: Node,
+        module_qn: str,
+        local_var_types: dict[str, str],
+        caller_qn: str | None,
+    ) -> str | None:
+        """The unique overload the existing expression type rules picked."""
+        if node.type == cs.TS_CSHARP_ELEMENT_ACCESS_EXPRESSION:
+            return self._element_choice(
+                node, local_var_types, module_qn, caller_qn
+            ).method
+        operands: tuple[Node, ...]
+        if node.type == cs.TS_BINARY_EXPRESSION:
+            left = node.child_by_field_name(cs.FIELD_LEFT)
+            right = node.child_by_field_name(cs.FIELD_RIGHT)
+            operator = safe_decode_text(node.child_by_field_name(cs.FIELD_OPERATOR))
+            if left is None or right is None or not operator:
+                return None
+            operands = (left, right)
+        else:
+            symbol = next(
+                (child for child in node.children if not child.is_named), None
+            )
+            value = next(
+                (child for child in node.named_children if child.type != cs.TS_COMMENT),
+                None,
+            )
+            operator = safe_decode_text(symbol)
+            if value is None or not operator:
+                return None
+            operands = (value,)
+        types = tuple(
+            self._value_keyword(operand, 1, module_qn) for operand in operands
+        )
+        picked = self._operator_choice(operator, operands, types, module_qn)
+        return picked if isinstance(picked, str) else None
+
     def _user_operator(
         self,
         operator: str,
@@ -3197,7 +3242,19 @@ class CSharpTypeInferenceEngine:
         operands: tuple[str | None, ...],
         module_qn: str | None,
     ) -> str | _Sentinel | None:
-        # The type of the user-defined operator C# binds the operands to
+        selected = self._operator_choice(operator, nodes, operands, module_qn)
+        return (
+            self._operator_return(selected) if isinstance(selected, str) else selected
+        )
+
+    def _operator_choice(
+        self,
+        operator: str,
+        nodes: tuple[Node, ...],
+        operands: tuple[str | None, ...],
+        module_qn: str | None,
+    ) -> str | _Sentinel | None:
+        # The user-defined operator C# binds the operands to
         # (§12.4.4, §12.4.5): of the operators their types declare, those
         # that take them, ranked as a method call's overloads are, the best
         # one known to apply. `_PASSED_OVER` when none can take them, so a
@@ -3217,7 +3274,7 @@ class CSharpTypeInferenceEngine:
         best = best_candidates(found, self._better_target)
         if len(best) != 1 or not certainly_applies(best[0]):
             return None
-        return self._operator_return(best[0].qn)
+        return best[0].qn
 
     def _operator_candidates(
         self,
@@ -3422,7 +3479,9 @@ class CSharpTypeInferenceEngine:
         # The type name an element or a local, parameter or field receiver
         # is declared with, read where it is written (`_named_at`).
         if receiver.type == cs.TS_CSHARP_ELEMENT_ACCESS_EXPRESSION:
-            held = self._element_type(receiver, local_var_types, module_qn, caller_qn)
+            held = self._element_choice(
+                receiver, local_var_types, module_qn, caller_qn
+            ).result
         else:
             held = self._local_result_type(
                 receiver, local_var_types, module_qn, caller_qn
@@ -3505,18 +3564,18 @@ class CSharpTypeInferenceEngine:
         )
         return self._field_type(owner, field) if owner else None
 
-    def _element_type(
+    def _element_choice(
         self,
         receiver: Node,
         local_var_types: dict[str, str],
         module_qn: str,
         caller_qn: str | None,
-    ) -> str | None:
+    ) -> _IndexChoice:
         # `arr[0]`, `Holder.Arr[0]` or `list[0]`: the element of an array, a
         # string's char, or what the indexed type's indexer returns.
         expr = receiver.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
         if expr is None:
-            return None
+            return _IndexChoice()
         if expr.type == cs.TS_CSHARP_IDENTIFIER:
             written = self._written_receiver_type(expr)
         elif expr.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
@@ -3524,21 +3583,21 @@ class CSharpTypeInferenceEngine:
                 expr, local_var_types, module_qn, caller_qn
             )
         else:
-            return None
+            return _IndexChoice()
         if not written:
-            return None
+            return _IndexChoice()
         if written.endswith(cs.CSHARP_ARRAY_SUFFIX):
-            return written.removesuffix(cs.CSHARP_ARRAY_SUFFIX)
+            return _IndexChoice(written.removesuffix(cs.CSHARP_ARRAY_SUFFIX))
         # A string's indexer returns its chars.
         if _predefined_at(written.removesuffix(cs.CHAR_QUESTION_MARK), expr) == (
             cs.CSHARP_STRING_KEYWORD
         ):
-            return "char"
-        return self._indexed_type(
+            return _IndexChoice("char")
+        return self._indexed_choice(
             written, _IndexSite(receiver, local_var_types, module_qn, caller_qn)
         )
 
-    def _indexed_type(self, written: str, site: _IndexSite) -> str | None:
+    def _indexed_choice(self, written: str, site: _IndexSite) -> _IndexChoice:
         # What indexing a value of a written type gives. A first-party type
         # the file names by it gives what its indexer is declared to return
         # (Greptile review of PR 2814: a project's `List<T>` may index to
@@ -3549,13 +3608,13 @@ class CSharpTypeInferenceEngine:
         # A type parameter's indexers are its constraint's.
         named = self._named_at(written, site.access, site.module_qn)
         if named is None:
-            return None
+            return _IndexChoice()
         name = strip_generic_arguments(named)
         arguments = type_arguments(named)
         owner = self._resolve_in(site.module_qn, name, len(arguments))
         if owner is not None:
             return self._indexer_result(owner, arguments, site)
-        return self._framework_element(name, arguments, site.module_qn)
+        return _IndexChoice(self._framework_element(name, arguments, site.module_qn))
 
     def _framework_element(
         self, name: str, arguments: Sequence[str], module_qn: str
@@ -3591,7 +3650,7 @@ class CSharpTypeInferenceEngine:
 
     def _indexer_result(
         self, owner: str, arguments: Sequence[str], site: _IndexSite
-    ) -> str | None:
+    ) -> _IndexChoice:
         # The type the indexer C# binds an index to returns (§12.8.12.3): of
         # the indexers a first-party type and its bases declare, those the
         # index may bind, ranked as a call's overloads are (Greptile review
@@ -3773,19 +3832,33 @@ class CSharpTypeInferenceEngine:
         picks: list[Scored],
         returns: Mapping[str, str | None],
         framework: str | None,
-    ) -> str | None:
+    ) -> _IndexChoice:
         # The type the best indexer returns, where one is known to take the
         # index; the framework collection's element where no indexer of its
         # own may take it; None otherwise.
         if not picks:
-            return framework
+            return _IndexChoice(framework)
         best = best_candidates(picks, self._better_target)
         if framework is not None or not best:
-            return None
+            return _IndexChoice()
         if not all(certainly_applies(scored) for scored in best):
-            return None
+            return _IndexChoice()
         results = {returns[scored.qn] for scored in best}
-        return results.pop() if len(results) == 1 else None
+        method = self._indexer_method(best[0].qn) if len(best) == 1 else None
+        return _IndexChoice(results.pop() if len(results) == 1 else None, method)
+
+    def _indexer_method(self, key: str) -> str | None:
+        # Keys refer to declaration order. Match the overload's written
+        # parameters before substituting generic arguments at the call.
+        owner, _, position = key.rpartition(cs.CSHARP_STORED_PAIR_SEPARATOR)
+        shape = self.csharp_generic_shapes[owner]
+        _, params = _indexer_shapes(shape.indexers)[int(position)]
+        matches = [
+            qn
+            for qn in self.declared_methods(owner).get(cs.CSHARP_INDEXER_METHOD, ())
+            if tuple(parameter_types(qn)) == params.types
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def _written_bases(self, type_qn: str) -> list[str]:
         # The first-party types a type's base list names, each resolved as
