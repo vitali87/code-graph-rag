@@ -157,3 +157,42 @@ static int new;
     )
     assert ("proj.cb.run", "proj.cb.invoke") in calls
     assert ("proj.cb.invoke", "proj.cb.target") in calls
+
+
+def test_c_shadowed_local_does_not_emit_false_callback_calls(tmp_path: Path) -> None:
+    # Greptile P1, PR #4207: enabling C in is_flow_lang must not resolve a
+    # local variable or enumerator shadowing a same-named function into a CALLS
+    # edge when passed to qsort or a callback-invoking function.
+    calls = _index(
+        tmp_path,
+        {
+            "local.c": """
+static int cmp(const void *a, const void *b) { return 0; }
+static void invoke(int (*cb)(const void *, const void *)) { cb(0, 0); }
+static void invoke_shadowed(int (*cb)(const void *, const void *)) { cb(0, 0); }
+void shadowed(int *xs, int n) {
+    int (*cmp)(const void *, const void *) = 0;
+    qsort(xs, n, sizeof *xs, cmp);
+    invoke_shadowed(cmp);
+}
+void inner(int *xs, int n) {
+    if (n) {
+        int (*cmp)(const void *, const void *) = 0;
+        qsort(xs, n, sizeof *xs, cmp);
+        invoke_shadowed(cmp);
+    }
+}
+void outside(int *xs, int n) {
+    if (n) {
+        int (*cmp)(const void *, const void *) = 0;
+        (void)cmp;
+    }
+    invoke(cmp);
+}
+"""
+        },
+    )
+    assert ("proj.local.shadowed", "proj.local.cmp") not in calls
+    assert ("proj.local.inner", "proj.local.cmp") not in calls
+    assert ("proj.local.invoke_shadowed", "proj.local.cmp") not in calls
+    assert ("proj.local.invoke", "proj.local.cmp") in calls

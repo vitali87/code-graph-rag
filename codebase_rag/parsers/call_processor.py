@@ -13728,6 +13728,8 @@ class CallProcessor:
             return
         if not (arg_text := _callback_arg_name(arg_node, language)):
             return
+        if self._is_c_shadowed_arg(arg_node, module_qn, language):
+            return
         if language == cs.SupportedLanguage.CSHARP:
             # `Callback<int>` passes the method group with explicit type
             # arguments; methods register generic-free, so strip them.
@@ -14148,6 +14150,55 @@ class CallProcessor:
                 for node in nodes
             )
 
+    def _is_c_shadowed_arg(
+        self, arg_node: Node, module_qn: str, language: cs.SupportedLanguage | None
+    ) -> bool:
+        if language != cs.SupportedLanguage.C:
+            return False
+        ident = (
+            arg_node.child_by_field_name(cs.CPP_FIELD_ARGUMENT)
+            if arg_node.type == cs.TS_CPP_POINTER_EXPRESSION
+            else arg_node
+        )
+        if ident is None or ident.type != cs.TS_CPP_IDENTIFIER:
+            return False
+        name = safe_decode_text(ident)
+        if not name:
+            return False
+        if name in cpp_utils.cpp_enclosing_function_value_names(
+            ident
+        ) or name in local_enumerator_names(ident):
+            return True
+        own_qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
+        if self._resolver.function_registry.get(own_qn) == NodeType.FUNCTION:
+            return False
+        return any(
+            name in self._c_file_scope(visible).objects
+            for visible in (module_qn, *self._c_include_closure(module_qn))
+        )
+
+    def _resolve_concrete_flow_arg(
+        self,
+        arg_node: Node,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        class_context: str | None,
+        caller_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> tuple[str, str] | None:
+        arg_text = safe_decode_text(arg_node)
+        if not arg_text or self._is_c_shadowed_arg(arg_node, module_qn, language):
+            return None
+        return self._resolver.resolve_function_call(
+            arg_text,
+            module_qn,
+            local_var_types,
+            class_context,
+            caller_qn,
+            language,
+            call_point=arg_node.start_byte,
+        )
+
     @_preserves_verdict
     def _collect_callable_flow(
         self,
@@ -14202,14 +14253,13 @@ class CallProcessor:
                     )
                 )
                 continue
-            resolved = self._resolver.resolve_function_call(
-                arg_text,
+            resolved = self._resolve_concrete_flow_arg(
+                arg_node,
                 module_qn,
                 local_var_types,
                 class_context,
                 caller_qn,
                 language,
-                call_point=arg_node.start_byte,
             )
             if resolved is not None and resolved[0] in callable_labels:
                 self._flow_bucket.args.append(
