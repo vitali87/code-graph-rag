@@ -103,7 +103,7 @@ def julia_callee_name(node: Node | None) -> str | None:
             named = node.named_children
             type_node = named[-1] if named else None
         return julia_callee_name(type_node)
-    if node_type == cs.TS_JULIA_UNARY_TYPED_EXPRESSION:
+    if node_type == "unary_typed_expression":
         # `(::T)` — an anonymous-type closure head; the type side carries
         # the best available stand-in name.
         return julia_callee_name(_first_named(node))
@@ -139,7 +139,7 @@ def julia_function_head_name(node: Node) -> str | None:
         first = _first_named(signature)
         if first is None or not first.text:
             return None
-        if first.type == cs.TS_JULIA_ARGUMENT_LIST:
+        if first.type == "argument_list":
             # `function (x) ... end` is anonymous: the argument list is not a name.
             return None
         if first.type == cs.TS_JULIA_IDENTIFIER:

@@ -64,12 +64,13 @@ from .import_paths import (
     unique_match,
 )
 from .patcher import PatcherError, _identifier_at, line_col_to_byte
+from .sites import node_text as _text
 
 _WORD = rb"(?<![\w])%s(?![\w])"
 _CALL_OPEN = re.compile(rb"\s*" + re.escape(cs.CHAR_PAREN_OPEN.encode()))
 _SCOPE = cs.SEPARATOR_DOUBLE_COLON.encode()
 _MEMBER = tuple(token.encode() for token in cs.RENAME_MEMBER_ACCESS)
-_ARROW = cs.RENAME_ARROW_ACCESS.encode()
+_ARROW = b"->"
 # The languages with declaration files beside a module: `.pyi`, `.d.ts`.
 _DECLARATION_LANGUAGES = frozenset({cs.SupportedLanguage.PYTHON, *cs.JS_TS_LANGUAGES})
 _TYPE_ARGUMENTS = re.compile(rb"<[^<>]*>|\[[^\[\]]*\]")
@@ -474,12 +475,12 @@ def _js_declaration_span(token: Node, size: int) -> tuple[int, int] | None:
     bare name in a method never sees."""
     child, node = token, token.parent
     while node is not None:
-        if node.type == cs.RENAME_JS_CLASS_BODY:
+        if node.type == "class_body":
             return None
         if node.type in cs.RENAME_JS_BLOCKS:
             return node.start_byte, node.end_byte
         if (
-            node.type == cs.RENAME_JS_FUNCTION_SCOPED
+            node.type == "variable_declaration"
             or cs.RENAME_PARAMETER_MARKER in node.type
             or _field(node, child) == cs.FIELD_PARAMETER
         ):
@@ -492,11 +493,7 @@ def _declares_name(token: Node) -> bool:
     # A declaration, parameter, catch binding or function name binds a name
     # in JS; assigning to one that is not declared (`exports = {}`) does not.
     parent = token.parent
-    return (
-        _binds(token)
-        and parent is not None
-        and cs.RENAME_ASSIGNMENT_MARKER not in parent.type
-    )
+    return _binds(token) and parent is not None and "assignment" not in parent.type
 
 
 def _commonjs_use(token: Node) -> bool:
@@ -673,9 +670,7 @@ class _File:
             if statement is not None:
                 bound = self._read(statement).bindings.get(name)
                 owner: Node = statement
-            elif token.parent is not None and (
-                token.parent.type == cs.RENAME_RUST_MOD_ITEM
-            ):
+            elif token.parent is not None and (token.parent.type == "mod_item"):
                 bound = (self.imports.child(name),)
                 owner = token
             elif _binds(token):
@@ -1558,7 +1553,7 @@ def _binds(token: Node) -> bool:
         return False
     if (
         field in (cs.FIELD_ALIAS, cs.FIELD_PARAMETER)
-        or kind == cs.RENAME_AS_TARGET
+        or kind == "as_pattern_target"
         or cs.RENAME_PARAMETER_MARKER in kind
         or _js_import_binding(parent, child, field)
     ):
@@ -1599,13 +1594,9 @@ def _labels(token: Node) -> bool:
     kind = parent.type
     return (
         kind in cs.RENAME_LABEL_TYPES
-        or (field == cs.FIELD_NAME and cs.RENAME_KEYWORD_ARGUMENT_MARKER in kind)
-        or (
-            field == cs.FIELD_KEY
-            and kind == cs.RENAME_PAIR
-            and token.type != cs.TS_IDENTIFIER
-        )
-        or (field == cs.FIELD_FIELD and cs.RENAME_INITIALIZER_MARKER in kind)
+        or (field == cs.FIELD_NAME and "keyword_argument" in kind)
+        or (field == cs.FIELD_KEY and kind == "pair" and token.type != cs.TS_IDENTIFIER)
+        or (field == cs.FIELD_FIELD and "initializer" in kind)
     )
 
 
@@ -1914,10 +1905,6 @@ def _last_name(node: Node) -> str:
     for separator in (*cs.RENAME_MEMBER_ACCESS, cs.SEPARATOR_DOUBLE_COLON):
         text = text.rpartition(separator)[2]
     return text.strip()
-
-
-def _text(node: Node) -> str:
-    return (node.text or b"").decode(cs.ENCODING_UTF8, errors="replace")
 
 
 def _within(node: Node, marker: str) -> bool:

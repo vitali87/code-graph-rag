@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -1111,16 +1110,8 @@ console.log(userRepo.name); // users
 
     run_updater(typescript_classes_project, mock_ingestor)
 
-    all_relationships = cast(
-        MagicMock, mock_ingestor.ensure_relationship_batch
-    ).call_args_list
-
     calls_relationships = get_relationships(mock_ingestor, "CALLS")
-    [c for c in all_relationships if c.args[1] == "DEFINES"]
     inherits_relationships = get_relationships(mock_ingestor, "INHERITS")
-    implements_relationships = [
-        c for c in all_relationships if c.args[1] == "IMPLEMENTS"
-    ]
 
     comprehensive_calls = [
         call
@@ -1147,12 +1138,6 @@ console.log(userRepo.name); // users
     ts_inheritance = [
         call
         for call in inherits_relationships
-        if "comprehensive_classes" in call.args[0][2]
-    ]
-
-    [
-        call
-        for call in implements_relationships
         if "comprehensive_classes" in call.args[0][2]
     ]
 
