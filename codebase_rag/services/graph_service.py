@@ -723,14 +723,21 @@ class MemgraphIngestor:
         unconditional form keeps returning True for every caller that
         ignores the answer.
         """
+        from ..deployment.linking import active, refresh
+
         logger.info(f"--- Deleting project: {project_name} ---")
         name_params: dict[str, PropertyValue] = {KEY_PROJECT_NAME: project_name}
+        if expected_root is not None and not self._project_has_root(
+            project_name, expected_root
+        ):
+            logger.info(ls.MG_PROJECT_NOT_DELETED.format(project_name=project_name))
+            return False
+        # The last manifest may be the one being deleted. Its host and
+        # database decisions join nodes belonging to other projects.
+        deployed = active(self)
         if expected_root is None:
             self._execute_query(CYPHER_DELETE_PROJECT, name_params)
         else:
-            if not self._project_has_root(project_name, expected_root):
-                logger.info(ls.MG_PROJECT_NOT_DELETED.format(project_name=project_name))
-                return False
             self._execute_query(
                 CYPHER_DELETE_PROJECT_IF_ROOT,
                 {
@@ -762,6 +769,8 @@ class MemgraphIngestor:
         # their edges above; drop the ones this project alone anchored.
         prune_unanchored_resources(self)
         self._execute_query(CYPHER_DELETE_ORPHAN_EXTERNAL_MODULES)
+        if deployed:
+            refresh(self)
         logger.info(f"--- Project {project_name} deleted. ---")
         return True
 

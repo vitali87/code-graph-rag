@@ -4908,8 +4908,9 @@ class GraphUpdater:
         self._carry_trace_edges(self._captured_trace_edges, self._trace_gone_paths)
         self._captured_trace_edges = []
 
-        self._link_endpoint_resources()
+        resolved = self._link_endpoint_resources()
         self._refresh_database_schema(force=force)
+        self._refresh_deployment(resolved, force=force)
 
         self._prune_orphan_nodes()
         self._reanchor_glosses()
@@ -5714,7 +5715,41 @@ class GraphUpdater:
             symbols,
         )
 
-    def _link_endpoint_resources(self) -> None:
+    def _refresh_deployment(self, resolved: int | None, *, force: bool = False) -> None:
+        enabled = self.capture.node_enabled(cs.NodeLabel.SERVICE)
+        reset = self._parser_changed or self._is_full_build or force
+        if not (
+            enabled
+            or reset
+            or self.capture.io_enabled
+            or self.capture.node_enabled(cs.NodeLabel.TABLE)
+        ):
+            return
+        from .deployment.graph import clear, publish
+        from .deployment.linking import active, refresh
+
+        queryable = isinstance(self.ingestor, QueryingIngestorProtocol)
+        was_active = not enabled and queryable and active(self.ingestor)
+        if not (enabled or was_active):
+            if resolved:
+                logger.info(ls.DEPLOYED_CLIENT_URLS, resolved, 0, resolved)
+            return
+        # A one-file run can relink its changed reads, but has no authority
+        # over the other files that make up a deployment.
+        replace = self._single_file is None
+        plan = None
+        if enabled and replace:
+            from .deployment.sources import discover
+
+            plan = discover(self.repo_path, self._walked_files())
+        if replace and (enabled or reset) and isinstance(self.ingestor, QueryProtocol):
+            clear(self.ingestor, self.project_name)
+        if plan:
+            publish(self._sink, plan, self.project_name)
+        if isinstance(self.ingestor, QueryingIngestorProtocol):
+            refresh(self.ingestor, endpoints_ready=resolved is not None)
+
+    def _link_endpoint_resources(self) -> int | None:
         # After flush_all so this run's Resource nodes are queryable; NETWORK
         # resources of previously indexed projects join here too, which is
         # what makes client-URL-to-endpoint edges cross-project (issue #425).
@@ -5725,7 +5760,6 @@ class GraphUpdater:
             return
         created = link_endpoints(self.ingestor)
         if created:
-            logger.info("Resolved {} client request URLs to endpoints", created)
             self.ingestor.flush_all()
         # Contract files name the operations the generated artefacts on both
         # sides implement, so they anchor after the artefacts exist.
@@ -5739,6 +5773,7 @@ class GraphUpdater:
         if anchored:
             logger.info("Anchored {} artefacts to contract operations", anchored)
             self.ingestor.flush_all()
+        return created
 
     def _recorded_module_qn(self, path: str) -> str:
         """The module qualified name the graph records for `path`.
@@ -14695,8 +14730,9 @@ class GraphUpdater:
         # never landed -- and the next run would skip them as unchanged
         # (raised in review of #1852).
         self._reingest_rebuild_findings(reparse)
-        self._link_endpoint_resources()
+        resolved = self._link_endpoint_resources()
         self._refresh_database_schema()
+        self._refresh_deployment(resolved)
         # Unconditionally, because neither post-pass guarantees one:
         # `_reingest_rebuild_findings` only QUEUES its nodes and edges, and
         # `_link_endpoint_resources` returns early when RESOLVES_TO is

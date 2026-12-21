@@ -1598,6 +1598,11 @@ class _StatefulIngestor:
         match query:
             case cq.CYPHER_LIST_PROJECTS:
                 return self._project_rows()
+            case cq.CYPHER_DEPLOYMENT_PRESENT:
+                for label, uid in self.nodes:
+                    if label == cs.NodeLabel.ENVIRONMENT:
+                        return [{cs.KEY_QUALIFIED_NAME: _text(uid)}]
+                return []
             case cq.CYPHER_PROJECT_SYNC_TIMES:
                 return self._project_sync_rows()
             case cs.CYPHER_ALL_FILE_PATHS:

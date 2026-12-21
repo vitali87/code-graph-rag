@@ -20,6 +20,8 @@ class CLICommandName(StrEnum):
     WORKSPACE = "workspace"
     TRACE = "trace"
     EDITS = "edits"
+    CONFIG = "config"
+    TOPOLOGY = "topology"
     SCHEMA = "schema"
     GRAPH = "graph"
     CHECK = "check"
@@ -128,6 +130,19 @@ HELP_EDITS_REPO_PATH = (
     "Repository whose edit history to use (default: current directory)."
 )
 HELP_EDITS_DIFF = "Print each transaction's unified diff."
+CMD_CONFIG = "Find missing or unused configuration and trace keys to readers."
+CMD_TOPOLOGY = "Compare declared service paths with observed requests."
+HELP_CONFIG_JSON = "Print the report as JSON."
+HELP_CONFIG_DOT = "Print the service graph in Graphviz DOT format."
+HELP_CONFIG_ENVIRONMENT = "Only report reads in this environment."
+HELP_CONFIG_UNRESOLVED = (
+    "Find environment reads without a definition for that deployment."
+)
+HELP_CONFIG_STRICT = "Exit with status 1 for unresolved variables."
+HELP_CONFIG_UNUSED = "Find keys with no indexed reads."
+HELP_CONFIG_SECRET = "Only show unused Kubernetes Secret keys."
+HELP_CONFIG_DOCKERFILE = "Only show unused Dockerfile keys."
+HELP_CONFIG_IMPACT = "Find definitions, services, readers and HTTP handlers for KEY."
 CMD_SCHEMA = (
     "Find database columns, their readers and writers, migration risks and ORM drift."
 )
@@ -890,6 +905,8 @@ CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.DAEMON: CMD_DAEMON,
     CLICommandName.TRACE: CMD_TRACE,
     CLICommandName.EDITS: CMD_EDITS,
+    CLICommandName.CONFIG: CMD_CONFIG,
+    CLICommandName.TOPOLOGY: CMD_TOPOLOGY,
     CLICommandName.SCHEMA: CMD_SCHEMA,
     CLICommandName.GRAPH: CMD_GRAPH,
     CLICommandName.CHECK: CMD_CHECK,

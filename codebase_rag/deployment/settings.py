@@ -1,0 +1,155 @@
+"""Build, Helm and CI declarations. Retain key names and source spans only."""
+
+import posixpath
+import re
+import shlex
+from collections.abc import Iterator
+
+from .facts import DYNAMIC, Config, Kind, Plan, Source, name
+from .manifest import (
+    Document,
+    Manifest,
+    documents,
+    line_of,
+    mapping,
+    named_rows,
+)
+
+_TEMPLATE = re.compile(r"\{\{-?\s*([^{}\n]+?)\s*-?\}\}")
+_VALUE = re.compile(
+    r"\.Values\.([a-zA-Z_][\w.-]*)(?:\s*\|\s*(?:quote|squote|toString))?"
+)
+_CONTROL = re.compile(
+    r"^\s*\{\{-?\s*(?:if|else|end|with|range|include|toYaml|/[*])\b.*\}\}\s*$"
+)
+VALUE_PREFIX = "<values:"
+DOCKERFILE = re.compile(
+    r"(?:Dockerfile|Containerfile)(?:[.-].+)?|.+\.Dockerfile", re.IGNORECASE
+)
+
+
+def _instructions(source: str) -> Iterator[tuple[int, list[str]]]:
+    pending: list[str] = []
+    first = 1
+    for number, line in enumerate(source.splitlines(), 1):
+        part = line.strip()
+        if not part or part.startswith("#"):
+            continue
+        if not pending:
+            first = number
+        pending.append(part.removesuffix("\\"))
+        if part.endswith("\\"):
+            continue
+        statement = " ".join(pending)
+        pending.clear()
+        if not statement.strip() or statement.split(maxsplit=1)[0].upper() not in (
+            "FROM",
+            "ARG",
+            "ENV",
+        ):
+            continue
+        try:
+            yield first, shlex.split(statement)
+        except ValueError:
+            continue
+
+
+def dockerfile(plan: Plan, path: str, source: str) -> dict[str, Config]:
+    env = plan.environment(Source.DOCKERFILE, path, path)
+    stages: dict[str, dict[str, Config]] = {}
+    defaults: dict[str, Config] = {}
+    for line, words in _instructions(source):
+        if len(words) < 2:
+            continue
+        command = words[0].upper()
+        if command == "FROM":
+            base = next((w for w in words[1:] if not w.startswith("--")), "")
+            defaults = stages.get(base.lower(), {}).copy()
+            if len(words) > 3 and words[-2].upper() == "AS":
+                stages[words[-1].lower()] = defaults
+            continue
+        assignments = words[1:]
+        if command == "ENV" and "=" not in words[1]:
+            assignments = [words[1] + "=" + " ".join(words[2:])]
+        for entry in assignments:
+            key, _, value = entry.partition("=")
+            key = name(key)
+            declaration = Config(
+                env, key, Kind.DOCKERFILE, path, line, bool(value), command
+            )
+            if command == "ARG":
+                plan.keys.add(declaration)
+            else:
+                defaults[key] = declaration
+    plan.keys.update(defaults.values())
+    return defaults
+
+
+def workflow(plan: Plan, manifest: Manifest) -> None:
+    path, doc, _ = manifest
+    common = mapping(doc.get("env"))
+    workflow = posixpath.basename(path)
+    for key, job in mapping(doc.get("jobs")).items():
+        row = mapping(job)
+        environment = plan.environment(
+            Source.CI, f"{workflow}/{name(key)}", path, line_of(key)
+        )
+        effective = common | mapping(row.get("env"))
+        for variable, value in effective.items():
+            plan.keys.add(
+                Config(
+                    environment,
+                    name(variable),
+                    Kind.CI,
+                    path,
+                    line_of(variable),
+                    bool(value),
+                    "job",
+                )
+            )
+        for i, step in enumerate(named_rows(row.get("steps")), 1):
+            for variable, value in mapping(step.get("env")).items():
+                plan.keys.add(
+                    Config(
+                        environment,
+                        name(variable),
+                        Kind.CI,
+                        path,
+                        line_of(variable),
+                        bool(value),
+                        f"step/{i}",
+                    )
+                )
+
+
+def values(plan: Plan, chart: str, path: str, source: str) -> dict[str, Config]:
+    result: dict[str, Config] = {}
+    env = plan.environment(Source.HELM, chart, path)
+
+    def descend(row: Document, prefix: str) -> None:
+        for field, value in row.items():
+            key = prefix + field
+            if isinstance(value, dict):
+                descend(value, key + ".")
+            elif not isinstance(value, list):
+                result[key] = Config(
+                    env, name(key), Kind.HELM_VALUE, path, line_of(field), bool(value)
+                )
+
+    for manifest in documents(path, source):
+        descend(manifest.data, "")
+    plan.keys.update(result.values())
+    return result
+
+
+def templates(path: str, source: str) -> list[Manifest]:
+    # Replace an expression by its field path, never by the configured value.
+    def placeholder(token: re.Match[str]) -> str:
+        match = _VALUE.fullmatch(token[1])
+        return f"{VALUE_PREFIX}{match[1]}>" if match else DYNAMIC
+
+    rows = [
+        "" if _CONTROL.fullmatch(line) else _TEMPLATE.sub(placeholder, line)
+        for line in source.splitlines()
+    ]
+    return documents(path, "\n".join(rows))

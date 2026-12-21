@@ -577,3 +577,7 @@ PASS_2_FILES = (
 PASS_3_CALLS = "--- Pass 3: Processing Function Calls from AST Cache ---"
 CLASS_PASS_4 = "--- Pass 4: Processing Method Override Relationships ---"
 PASS_5_EMBEDDINGS = "--- Pass 5: Generating semantic embeddings ---"
+
+DEPLOYED_CLIENT_URLS = (
+    "Resolved {} client request URLs to endpoints ({} exact hosts, {} heuristic)"
+)

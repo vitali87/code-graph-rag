@@ -7,7 +7,8 @@ import re
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -30,6 +31,17 @@ from codebase_rag.database_schema.queries import (
     SchemaError,
     Use,
 )
+from codebase_rag.deployment.inventory import Inventory
+from codebase_rag.deployment.reports import (
+    DeploymentError,
+    KeyRow,
+    Missing,
+    Read,
+    Reports,
+    ServiceRow,
+    service_id,
+)
+from codebase_rag.deployment.topology import Topology, topology
 from codebase_rag.editing.crud_types import (
     AddSymbolReport,
     DeleteSymbolReport,
@@ -261,6 +273,7 @@ _READS_THE_GRAPH = frozenset(
         cs.MCPToolName.OVERRIDES,
         cs.MCPToolName.IMPORTERS,
         cs.MCPToolName.TESTS_REACHING,
+        *cs.MCP_DEPLOYMENT_TOOLS,
         *cs.MCP_SCHEMA_TOOLS,
         cs.MCPToolName.ENDPOINTS,
         cs.MCPToolName.ENDPOINT_CALLERS,
@@ -557,6 +570,41 @@ def _str_array(description: str) -> MCPInputSchemaProperty:
     return _prop(description, cs.MCPSchemaType.ARRAY, items=dict(_STR_ITEMS))
 
 
+_SERVICE_SCOPE: ContextVar[str | None] = ContextVar("mcp_service", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class _DeploymentRead[T]:
+    """Keep service selection and its report together until the lock is held."""
+
+    service: str | None
+    read: Callable[[str], T]
+
+    def __call__(self, name: str) -> T:
+        return self.read(name)
+
+
+def _service_handler[T](
+    handler: Callable[..., Awaitable[T]],
+) -> Callable[..., Awaitable[T]]:
+    """Carry the MCP-only alternative to project into the locked graph read.
+
+    Each request has its own context, including while it waits for the
+    ingestor. Resolving before that wait could use a superseded BUILDS edge.
+    """
+
+    async def read(
+        *positional: JsonValue, service: str | None = None, **args: JsonValue
+    ) -> T:
+        token = _SERVICE_SCOPE.set(service)
+        try:
+            return await handler(*positional, **args)
+        finally:
+            _SERVICE_SCOPE.reset(token)
+
+    return read
+
+
 class MCPToolsRegistry:
     # Class-level defaults so registries built via `__new__` in test fixtures stay safe.
     _incomplete_project: str | None = None
@@ -666,6 +714,10 @@ class MCPToolsRegistry:
                 if project_desc is not None
                 else self._project_default_description()
             )
+        if name in cs.MCP_SERVICE_SCOPED_TOOLS:
+            props[cs.MCPParamName.SERVICE] = _prop(td.MCP_PARAM_SERVICE)
+            if name not in cs.MCP_DEPLOYMENT_TOOLS:
+                handler = _service_handler(handler)
         return ToolMetadata(
             name=name,
             description=td.MCP_TOOLS[name],
@@ -896,6 +948,28 @@ class MCPToolsRegistry:
                 [P.QUALIFIED_NAME],
                 with_project=True,
             ),
+            T.SERVICES: self._tool(T.SERVICES, self.services, with_project=True),
+            T.CONFIG_READERS: self._tool(
+                T.CONFIG_READERS,
+                self.config_readers,
+                {P.KEY: _prop(td.MCP_PARAM_KEY)},
+                [P.KEY],
+                with_project=True,
+            ),
+            T.CONFIG_DEFINITIONS: self._tool(
+                T.CONFIG_DEFINITIONS,
+                self.config_definitions,
+                {P.KEY: _prop(td.MCP_PARAM_KEY)},
+                [P.KEY],
+                with_project=True,
+            ),
+            T.UNRESOLVED_CONFIG: self._tool(
+                T.UNRESOLVED_CONFIG,
+                self.unresolved_config,
+                {P.ENVIRONMENT: _prop(td.MCP_PARAM_ENVIRONMENT)},
+                with_project=True,
+            ),
+            T.TOPOLOGY: self._tool(T.TOPOLOGY, self.topology, with_project=True),
             T.TABLES: self._tool(T.TABLES, self.tables, with_project=True),
             T.COLUMNS: self._tool(
                 T.COLUMNS,
@@ -3084,6 +3158,22 @@ class MCPToolsRegistry:
         # not returned as "nothing calls it" (issue #2461).
         try:
             async with self._ingestor_lock:
+                service = (
+                    run.service
+                    if isinstance(run, _DeploymentRead)
+                    else _SERVICE_SCOPE.get()
+                )
+                if tool in cs.MCP_SERVICE_SCOPED_TOOLS and service is not None:
+                    if project is not None:
+                        return {
+                            cs.DICT_KEY_ERROR: "Choose one scope, service or project."
+                        }
+                    try:
+                        project = await _run_in_thread(
+                            self._service_project, service, tool
+                        )
+                    except DeploymentError as exc:
+                        return {cs.DICT_KEY_ERROR: str(exc)}
                 # The workspace allow-list is checked FIRST and narrows only:
                 # a name outside it is refused with the workspace's names,
                 # and a name inside it is still held to the graph's own
@@ -3649,6 +3739,117 @@ class MCPToolsRegistry:
             ),
             # Refused as `callers` refuses an unknown name (issue #3244).
             target=qualified_name,
+        )
+
+    def _service_project(self, service: str, tool: cs.MCPToolName) -> str:
+        inventory = Inventory(self.ingestor.fetch_all)
+        allowed = frozenset(self.workspace.project_names()) if self.workspace else None
+        qn = service_id(inventory, service, allowed)
+        owner = inventory.units[qn].project
+        if refusal := self._incomplete_refusal(owner, tool):
+            raise DeploymentError(refusal)
+        if qn not in inventory.builds and tool not in cs.MCP_DEPLOYMENT_TOOLS:
+            raise DeploymentError("No indexed project matches this service.")
+        return inventory.builds.get(qn, owner)
+
+    def _deployment_read[T](
+        self,
+        tool: cs.MCPToolName,
+        service: str | None,
+        query: Callable[[Reports], T],
+    ) -> _DeploymentRead[T | dict[str, JsonValue]]:
+        def read(name: str) -> T | dict[str, JsonValue]:
+            try:
+                index = Inventory(self.ingestor.fetch_all)
+                allowed = (
+                    frozenset(self.workspace.project_names())
+                    if self.workspace
+                    else None
+                )
+                qn = (
+                    service_id(index, service, allowed) if service is not None else None
+                )
+                view = Reports(index, name, service=qn, allowed=allowed)
+                projects = view.require_capture(
+                    reads=tool
+                    not in (cs.MCPToolName.SERVICES, cs.MCPToolName.CONFIG_DEFINITIONS),
+                    topology=tool == cs.MCPToolName.TOPOLOGY,
+                )
+                for linked in sorted(projects - {name}):
+                    if refusal := self._incomplete_refusal(linked, tool):
+                        return {cs.DICT_KEY_ERROR: refusal}
+                return query(view)
+            except DeploymentError as exc:
+                return {cs.DICT_KEY_ERROR: str(exc)}
+
+        return _DeploymentRead(service, read)
+
+    async def services(
+        self, project: str | None = None, service: str | None = None
+    ) -> list[ServiceRow] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.SERVICES,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.SERVICES,
+                service,
+                Reports.services,
+            ),
+        )
+
+    async def config_readers(
+        self, key: str, project: str | None = None, service: str | None = None
+    ) -> list[Read] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.CONFIG_READERS,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.CONFIG_READERS,
+                service,
+                lambda view: view.readers(key),
+            ),
+        )
+
+    async def config_definitions(
+        self, key: str, project: str | None = None, service: str | None = None
+    ) -> list[KeyRow] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.CONFIG_DEFINITIONS,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.CONFIG_DEFINITIONS,
+                service,
+                lambda view: view.definitions(key),
+            ),
+        )
+
+    async def unresolved_config(
+        self,
+        project: str | None = None,
+        environment: str | None = None,
+        service: str | None = None,
+    ) -> list[Missing] | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.UNRESOLVED_CONFIG,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.UNRESOLVED_CONFIG,
+                service,
+                lambda view: view.unresolved(environment),
+            ),
+        )
+
+    async def topology(
+        self, project: str | None = None, service: str | None = None
+    ) -> Topology | dict[str, JsonValue]:
+        return await self._graph_query(
+            cs.MCPToolName.TOPOLOGY,
+            project,
+            self._deployment_read(
+                cs.MCPToolName.TOPOLOGY,
+                service,
+                topology,
+            ),
         )
 
     def _schema_read[T](

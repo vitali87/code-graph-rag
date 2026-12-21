@@ -54,6 +54,8 @@ from .cli_runtime import app_context, connect_memgraph, dim, style
 from .config import load_ignore_patterns, settings, settings_errors
 from .console_marks import status_mark
 from .database_schema.cli import cli as schema_cli
+from .deployment.cli import config as config_cli
+from .deployment.cli import show_topology
 from .editing.cli import cli as edits_cli
 from .editing.crud_types import (
     AddSymbolReport,
@@ -2288,6 +2290,41 @@ def trace_command(ctx: typer.Context) -> None:
 )
 def edits_command(ctx: typer.Context) -> None:
     _run_delegated_group(edits_cli, ctx)
+
+
+@app.command(
+    name=ch.CLICommandName.CONFIG.value,
+    help=ch.CMD_CONFIG,
+    short_help=ch.CMD_CONFIG,
+    add_help_option=False,
+    context_settings=_DELEGATED_GROUP_CONTEXT,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def config_command(ctx: typer.Context) -> None:
+    _run_delegated_group(config_cli, ctx)
+
+
+@app.command(
+    name=ch.CLICommandName.TOPOLOGY.value,
+    help=ch.CMD_TOPOLOGY,
+    short_help=ch.CMD_TOPOLOGY,
+    rich_help_panel=ch.PANEL_GRAPH,
+)
+def topology_command(
+    project: str | None = typer.Option(
+        None, "--project", "-p", help=ch.HELP_GRAPH_PROJECT
+    ),
+    repo_path: Path = typer.Option(
+        Path(cs.MCP_DEFAULT_DIRECTORY),
+        "--repo-path",
+        exists=True,
+        file_okay=False,
+        help=ch.HELP_GRAPH_REPO_PATH,
+    ),
+    as_json: bool = typer.Option(False, "--json", help=ch.HELP_CONFIG_JSON),
+    as_dot: bool = typer.Option(False, "--dot", help=ch.HELP_CONFIG_DOT),
+) -> None:
+    show_topology(project, repo_path, as_json, as_dot)
 
 
 @app.command(
