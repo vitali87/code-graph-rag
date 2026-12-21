@@ -1696,7 +1696,17 @@ class CSharpTypeInferenceEngine:
             current = current.parent
         return False
 
-    def build_variable_type_map(self, scope_node: Node) -> dict[str, str]:
+    def _has_partial_member(self, class_qn: str | None, name: str) -> bool:
+        if not class_qn:
+            return False
+        return any(
+            name in self.class_field_types.get(part, ())
+            for part in self.csharp_partial_groups.get(class_qn) or (class_qn,)
+        )
+
+    def build_variable_type_map(
+        self, scope_node: Node, class_context: str | None = None
+    ) -> dict[str, str]:
         # Parameters and locals only. Field types are looked up at resolve
         # time against class_field_types (keyed by class qn), which also
         # reaches fields inherited from a base class in another file; the
@@ -1710,7 +1720,11 @@ class CSharpTypeInferenceEngine:
             and (owner := body.parent)
         ):
             for name, typ in primary_parameter_types(owner):
-                if name not in types and name not in bound_locals:
+                if (
+                    name not in types
+                    and name not in bound_locals
+                    and not self._has_partial_member(class_context, name)
+                ):
                     types[name] = typ
         return types
 

@@ -2103,7 +2103,9 @@ class TypeInferenceEngine:
                     caller_node, module_qn
                 )
             case cs.SupportedLanguage.CSHARP:
-                return self.csharp_type_inference.build_variable_type_map(caller_node)
+                return self.csharp_type_inference.build_variable_type_map(
+                    caller_node, class_context
+                )
             case cs.SupportedLanguage.DART:
                 return self.dart_type_inference.build_local_variable_type_map(
                     caller_node

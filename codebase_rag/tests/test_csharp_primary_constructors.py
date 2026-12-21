@@ -91,3 +91,45 @@ def test_primary_parameters_only_become_properties_on_records() -> None:
     assert "sink" not in member_type_map(service)
     assert "x" not in member_type_map(point)
     assert member_type_map(record)["Sink"] == "Logger"
+
+
+def test_partial_declaration_member_shadows_primary_parameter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex P2 & Greptile P1, PR #4137: a field/property declared in another
+    # partial declaration of the same type must shadow a primary constructor
+    # parameter of the same name.
+    monkeypatch.setattr(gu.settings, "CSHARP_FRONTEND", cs.CSharpFrontend.TREESITTER)
+    _write(
+        tmp_path,
+        "Part1.cs",
+        """
+namespace Acme;
+public class Audit { public void Log(string m) {} }
+public class Logger { public void Log(string m) {} }
+public partial class PartialShadow(Logger logger) {
+    public void Run() => logger.Log("audit");
+}
+""",
+    )
+    _write(
+        tmp_path,
+        "Part2.cs",
+        """
+namespace Acme;
+public partial class PartialShadow {
+    private readonly Audit logger = new();
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    calls = {
+        (src.split(".Acme.")[-1], dst.split(".Acme.")[-1], props["resolution"])
+        for src, rel, dst, props in graph.edges
+        if rel == "CALLS"
+    }
+    assert ("PartialShadow.Run", "Audit.Log(string)", "exact") in calls
+    assert not any(
+        src == "PartialShadow.Run" and dst == "Logger.Log(string)"
+        for src, dst, _ in calls
+    )
