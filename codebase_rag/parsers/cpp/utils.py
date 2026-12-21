@@ -647,29 +647,54 @@ def extract_return_type_name(func_node: Node) -> str | None:
     # inner function_definition, then reduces its `type` field to a class path.
     inner = _get_inner_function_node(func_node)
     if inner.has_error and (qualified := _raw_qualified_declarator(inner)) is not None:
-        if recovered := _return_type_before_missing_scope(qualified):
-            return recovered
+        if (split := _split_missing_scope(qualified)) is not None and split[0]:
+            return split[0]
     type_node = inner.child_by_field_name(cs.FIELD_TYPE)
     if type_node is None:
         return None
     return _return_type_path(type_node)
 
 
-def _return_type_before_missing_scope(qualified: Node) -> str | None:
-    # In `API ns::LongResult make()` the grammar can read API as the type
-    # and insert a missing :: between LongResult and make (#3022). Only
-    # inspect separators on the name path, never inside template arguments.
+def _has_missing_scope_separator(node: Node) -> bool:
+    return any(
+        child.type == cs.SEPARATOR_DOUBLE_COLON and child.is_missing
+        for child in node.children
+    )
+
+
+def _has_written_owner(qualified: Node) -> bool:
+    current: Node | None = qualified
+    has_scope = False
+    while current is not None and current.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        if _has_missing_scope_separator(current):
+            return False
+        if current.child_by_field_name(cs.FIELD_SCOPE) is not None:
+            has_scope = True
+        current = current.child_by_field_name(cs.FIELD_NAME)
+    return has_scope
+
+
+def _split_missing_scope(qualified: Node) -> tuple[str, Node | None] | None:
+    # In `API ns::LongResult make()` or `API ns::LongResult Owner::make()`,
+    # the grammar can read API as the type and insert a missing :: between the
+    # return type and the function or owner name (#3022). Only inspect
+    # separators on the name path, never inside template arguments.
     parts: list[str] = []
     current: Node | None = qualified
     while current is not None and current.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
         scope = current.child_by_field_name(cs.FIELD_SCOPE)
         if scope is not None and (name := _scope_segment_name(scope)):
             parts.append(name)
-        if any(
-            child.type == cs.SEPARATOR_DOUBLE_COLON and child.is_missing
-            for child in current.children
-        ):
-            return cs.SEPARATOR_DOT.join(parts)
+        if _has_missing_scope_separator(current):
+            suffix = current.child_by_field_name(cs.FIELD_NAME)
+            owner_qualified = (
+                suffix
+                if suffix is not None
+                and suffix.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
+                and _has_written_owner(suffix)
+                else None
+            )
+            return cs.SEPARATOR_DOT.join(parts), owner_qualified
         current = current.child_by_field_name(cs.FIELD_NAME)
     return None
 
@@ -679,9 +704,9 @@ def _find_qualified_identifier_in_declarator(func_node: Node) -> Node | None:
     if (
         qualified is not None
         and qualified.has_error
-        and _return_type_before_missing_scope(qualified) is not None
+        and (split := _split_missing_scope(qualified)) is not None
     ):
-        return None
+        return split[1]
     return qualified
 
 

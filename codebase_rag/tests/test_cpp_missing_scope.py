@@ -123,3 +123,41 @@ int read() { return fetch().score(); }
         ("p.api.read", "p.api.fetch"),
         ("p.api.read", "p.api.lib.LongResultType.score"),
     }
+
+
+def test_exported_out_of_line_method_keeps_written_owner_and_return_type(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "api.cpp").write_text("""#define API
+namespace lib {
+  class LongResultType { public: int score() { return 42; } };
+}
+class PlainResultType { public: int weight() { return 7; } };
+class LongClassName {
+public:
+  PlainResultType fetch();
+  lib::LongResultType fetchQualified();
+};
+API PlainResultType LongClassName::fetch() { return {}; }
+API lib::LongResultType LongClassName::fetchQualified() { return {}; }
+int read() {
+  LongClassName owner;
+  return owner.fetch().weight() + owner.fetchQualified().score();
+}
+""")
+    create_and_run_updater(
+        root, mock_ingestor, skip_if_missing=cs.SupportedLanguage.CPP
+    )
+    assert {
+        "p.api.LongClassName.fetch",
+        "p.api.LongClassName.fetchQualified",
+    } <= get_node_names(mock_ingestor, "Method")
+    assert get_node_names(mock_ingestor, "Function") == {"p.api.read"}
+    assert {
+        ("p.api.read", "p.api.LongClassName.fetch"),
+        ("p.api.read", "p.api.PlainResultType.weight"),
+        ("p.api.read", "p.api.LongClassName.fetchQualified"),
+        ("p.api.read", "p.api.lib.LongResultType.score"),
+    } <= _calls(mock_ingestor)
