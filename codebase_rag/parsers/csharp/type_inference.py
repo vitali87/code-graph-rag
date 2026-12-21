@@ -1788,24 +1788,25 @@ class CSharpTypeInferenceEngine:
                 return None
             # Any binder of the name in scope hides the field, even one whose
             # type is not read (bot review on PR #2990).
-            binder = value_binder_at(collection, name)
-            if binder is not None:
+            if (binder := value_binder_at(collection, name)) is not None:
                 declared = self._binder_type_text(binder, caller_qn)
                 return self._element_text(declared) if declared else None
-        elif not (
-            collection.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION
-            and (
-                receiver := collection.child_by_field_name(
-                    cs.TS_CSHARP_FIELD_EXPRESSION
-                )
-            )
-            is not None
-            and receiver.type == cs.TS_CSHARP_THIS
-            and (
-                name := safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
-            )
-        ):
+        elif (name := self._foreach_this_field_name(collection)) is None:
             return None
+        return self._foreach_field_element_text(loop, name, caller_qn)
+
+    @staticmethod
+    def _foreach_this_field_name(collection: Node) -> str | None:
+        if collection.type != cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
+            return None
+        receiver = collection.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+        if receiver is None or receiver.type != cs.TS_CSHARP_THIS:
+            return None
+        return safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
+
+    def _foreach_field_element_text(
+        self, loop: Node, name: str, caller_qn: str | None
+    ) -> str | None:
         if class_qn := self._containing_class_qn(caller_qn):
             if not (field := self._declared_field(class_qn, name)):
                 return None
