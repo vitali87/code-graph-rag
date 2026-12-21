@@ -197,7 +197,7 @@ def test_alias_scoping_type_params_and_aliased_arrays(temp_repo: Path) -> None:
         temp_repo / "proj",
     )
     assert calls.get("boxed") == {("Box", cs.EdgeResolution.EXACT)}
-    assert "shadowed" not in calls
+    assert calls.get("shadowed") == {("Bag", cs.EdgeResolution.EXACT)}
     assert calls.get("wrapped") == {("Bag", cs.EdgeResolution.EXACT)}
     assert calls.get("plain") == {("Box", cs.EdgeResolution.EXACT)}
     assert calls.get("generic") == {("Box", cs.EdgeResolution.EXACT)}
@@ -312,7 +312,7 @@ def test_overriding_class_static_only_and_interface_restatement_through_alias(
     calls = _size_calls(
         {"src/shapes.ts": SHAPES, "src/use.ts": use_shapes}, temp_repo / "shapes"
     )
-    assert "overriding" not in calls
+    assert calls.get("overriding") == {("Over", cs.EdgeResolution.EXACT)}
     assert calls.get("inheriting") == {("Base", cs.EdgeResolution.EXACT)}
 
     iface_types = (

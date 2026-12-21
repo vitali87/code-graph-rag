@@ -312,6 +312,100 @@ def test_ambiguous_invisible_and_local_builtin_receivers_stay_unbound(
         },
     )
     assert _calls(mock_ingestor, ".both.untyped") == {}
-    assert _calls(mock_ingestor, ".both.typed") == {}
+    assert _calls(mock_ingestor, ".both.typed") == {"models.A.count": {EXACT}}
     assert _calls(mock_ingestor, ".none.untyped") == {}
     assert "cache.Cache.get" not in _calls(mock_ingestor, ".local_map.local")
+
+
+def test_typed_receivers_choose_between_visible_classes(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "models.ts": MODELS_TS,
+            "cache.ts": CACHE_TS,
+            "use.ts": """import { A, B } from './models'
+import { Cache } from './cache'
+export function plain(a: A) { return a.count(1) }
+export function optional(a?: A) { return a ? a.count(1) : 0 }
+export function nullable(a: A | null) { return a!.count(1) }
+export const arrow = (b: B) => b.count(1)
+export function outer(a: A) {
+    function capture() { return a.count(1) }
+    function shadow(a: B) { return a.count(1) }
+    return { capture, shadow }
+}
+export class Select {
+    private typed: A
+    private fromNew = new B()
+    constructor(private readonly left: A, private readonly right: B) { this.typed = left }
+    param(a: A) { return a.count(1) }
+    viaLeft() { return this.left.count(1) }
+    viaRight() { return this.right.count(1) }
+    assigned() { return this.typed.count(1) }
+    initialized() { return this.fromNew.count(1) }
+}
+export function foreign(m: Map<string,string>) { return m.get('q') }
+export function union(u: A | B) { return u.count(1) }
+export function ambiguous(a) { return a.count(1) }
+""",
+            "models_js.js": MODELS_JS,
+            "use_js.js": """const { A, B } = require('./models_js')
+/** @param {B} b */
+function annotated(b) { return b.count(1) }
+module.exports = { annotated }
+""",
+        },
+    )
+    for caller in (
+        "plain",
+        "optional",
+        "nullable",
+        "outer.capture",
+        "Select.param",
+        "Select.viaLeft",
+        "Select.assigned",
+    ):
+        assert _calls(mock_ingestor, f".use.{caller}") == {"models.A.count": {EXACT}}, (
+            caller
+        )
+    for caller in ("arrow", "outer.shadow", "Select.viaRight", "Select.initialized"):
+        assert _calls(mock_ingestor, f".use.{caller}") == {"models.B.count": {EXACT}}, (
+            caller
+        )
+    assert _calls(mock_ingestor, ".use_js.annotated") == {"models_js.B.count": {EXACT}}
+    for caller in ("foreign", "union", "ambiguous"):
+        assert _calls(mock_ingestor, f".use.{caller}") == {}, caller
+
+
+def test_factory_must_agree_on_the_concrete_receiver(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "models.ts": MODELS_TS,
+            "use.ts": """import { A, B } from './models'
+interface Countable { count(x: number): number }
+const other = new B()
+function mixed(flag: boolean): Countable {
+    if (flag) return other
+    return new A()
+}
+function same(flag: boolean): Countable {
+    if (flag) return new A()
+    return new A()
+}
+export function uncertain(flag: boolean) { const x = mixed(flag); return x.count(1) }
+export function certain(flag: boolean) { const x = same(flag); return x.count(1) }
+""",
+        },
+    )
+    assert _calls(mock_ingestor, ".use.uncertain") == {"use.mixed": {EXACT}}
+    assert _calls(mock_ingestor, ".use.certain") == {
+        "use.same": {EXACT},
+        "models.A.count": {EXACT},
+    }
