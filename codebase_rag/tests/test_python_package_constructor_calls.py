@@ -102,6 +102,7 @@ def rebound(value):
     pkg = value
     return pkg.Request().prepare()
 def unknown(): return pkg.Missing("https://example.org").prepare()
+def grouped(): return ((pkg.Missing("https://example.org"))).prepare()
 def unbound(): return outside.Request("x.y").prepare()
 def factory(): return models.factory().prepare()
 """,

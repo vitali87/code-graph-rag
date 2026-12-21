@@ -11657,6 +11657,10 @@ class CallResolver:
         # of an unknown receiver to a by-name guess (#2698, #2645).
         if language in (cs.SupportedLanguage.RUST, cs.SupportedLanguage.PYTHON):
             parts = _split_receiver_chain(call_name) or parts
+        if language == cs.SupportedLanguage.PYTHON:
+            # Leading parentheses group the receiver. Only a further pair,
+            # as in (pkg.make("a.b")).run, can denote a call in that hop.
+            parts[0] = parts[0].lstrip(cs.CHAR_PAREN_OPEN)
         method_calls = sum(
             cs.CHAR_PAREN_OPEN in part and cs.CHAR_PAREN_CLOSE in part for part in parts
         )
