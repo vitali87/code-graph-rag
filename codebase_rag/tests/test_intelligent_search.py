@@ -397,3 +397,55 @@ def test_clients_can_discover_the_hop_schema(registry: MCPToolsRegistry) -> None
             "plan": [{"step": 1, "type": "bad", "query": "payment"}],
         },
     )
+
+
+async def test_first_semantic_step_skips_child_project_hits_with_small_top_k(
+    store: MemgraphIngestor,
+    registry: MCPToolsRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Greptile P1, PR #4229: with `project="shop"` and `top_k=1`, higher-ranked
+    # `shop.private.*` hits must not starve owned `shop.*` matches, including
+    # when child-project hits exceed the initial semantic window.
+    from codebase_rag.tools import intelligent_retrieval
+
+    rows = store.fetch_all(
+        "MATCH (n:Function) RETURN n.qualified_name AS qn, id(n) AS node_id"
+    )
+    ids = {row["qn"]: row["node_id"] for row in rows}
+    ranked = [
+        {
+            "qualified_name": f"shop.private.card.extra_{i}",
+            "score": 1.0 - i * 0.001,
+            "node_id": 10_000 + i,
+        }
+        for i in range(cs.RETRIEVAL_SEMANTIC_WINDOW + 5)
+    ] + [{"qualified_name": _PAY, "score": 0.5, "node_id": ids[_PAY]}]
+    seen_limits: list[int] = []
+
+    def limited_search(
+        _store: object, _query: str, *, top_k: int = 5, project: str | None = None
+    ) -> list[dict[str, object]]:
+        assert project == "shop"
+        seen_limits.append(top_k)
+        return ranked[:top_k]
+
+    monkeypatch.setattr(
+        intelligent_retrieval, "has_semantic_dependencies", lambda: True
+    )
+    monkeypatch.setattr(intelligent_retrieval, "semantic_code_search", limited_search)
+
+    result = SearchResult.model_validate(
+        await registry.intelligent_code_search(
+            "payment",
+            project="shop",
+            top_k=1,
+            plan=[{"step": 1, "type": "semantic", "query": "charge"}],
+        )
+    )
+    assert result.status == "complete"
+    assert [h.qualified_name for h in result.final] == [_PAY]
+    assert seen_limits == [
+        cs.RETRIEVAL_SEMANTIC_WINDOW,
+        cs.RETRIEVAL_SEMANTIC_WINDOW * 2,
+    ]

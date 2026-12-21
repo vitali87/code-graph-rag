@@ -193,9 +193,10 @@ class _Search:
                 if len(seen) == self.limit:
                     break
 
-    def _semantic(self, query: str, parents: list[HopResult]) -> Iterator[Hit]:
+    def _semantic_hits(self, hop: Hop, parents: list[HopResult]) -> list[Hit]:
         if not has_semantic_dependencies():
             raise _HopFailure(cs.RETRIEVAL_UNAVAILABLE)
+        query = hop.query
         names = [
             str(value)
             for parent in parents
@@ -204,15 +205,32 @@ class _Search:
         ]
         if names:
             query += " " + " ".join(names)[: cs.RETRIEVAL_QUERY_LIMIT]
-        window = cs.RETRIEVAL_SEMANTIC_WINDOW if parents else self.limit
-        for result in semantic_code_search(
-            self.store, query, top_k=window, project=self.project
-        ):
-            yield Hit(
-                qualified_name=result["qualified_name"],
-                node_id=result["node_id"],
-                score=result["score"],
+        constrained = [p for p in parents if p.extract != "symbols"]
+        # `semantic_code_search` filters by `project.` prefix only, so dotted
+        # child projects (`shop.private.*`) or stale vector ids can occupy the
+        # leading ranks; scan a wider window and expand when filtering rejects
+        # the whole batch before `self.limit` owned hits survive.
+        window = max(self.limit, cs.RETRIEVAL_SEMANTIC_WINDOW)
+        max_window = cs.RETRIEVAL_SEMANTIC_WINDOW * 8
+        while True:
+            raw = semantic_code_search(
+                self.store, query, top_k=window, project=self.project
             )
+            hits = _merge(
+                self._hydrate(
+                    Hit(
+                        qualified_name=result["qualified_name"],
+                        node_id=result["node_id"],
+                        score=result["score"],
+                    )
+                    for result in raw
+                )
+            )
+            if constrained:
+                hits = [h for h in hits if any(_matches(h, p) for p in constrained)]
+            if len(hits) >= self.limit or len(raw) < window or window >= max_window:
+                return hits
+            window = min(window * 2, max_window)
 
     def run(self, hop: Hop, parents: list[HopResult]) -> HopResult:
         step = HopResult(
@@ -227,19 +245,13 @@ class _Search:
             step.reason = cs.RETRIEVAL_BLOCKED
             return step
         try:
-            inputs = _merge(h for p in parents for h in p.results)
-            candidates = (
-                self._semantic(hop.query, parents)
-                if hop.type == "semantic"
-                else self._graph(hop.query, inputs)
-            )
-            hits = _merge(self._hydrate(candidates))
-            if parents and (hop.type == "semantic" or not any(h.via for h in hits)):
-                constrained = [
-                    p for p in parents if p.extract != "symbols" or hop.type == "graph"
-                ]
-                if constrained:
-                    hits = [h for h in hits if any(_matches(h, p) for p in constrained)]
+            if hop.type == "semantic":
+                hits = self._semantic_hits(hop, parents)
+            else:
+                inputs = _merge(h for p in parents for h in p.results)
+                hits = _merge(self._hydrate(self._graph(hop.query, inputs)))
+                if parents and not any(h.via for h in hits):
+                    hits = [h for h in hits if any(_matches(h, p) for p in parents)]
             step.results = hits[: self.limit]
             for hit in step.results:
                 hit.steps = [hop.step]
