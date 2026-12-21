@@ -4417,8 +4417,7 @@ class GraphUpdater:
         # a reused updater's previous one.
         self.committed = False
         self._reset_common_run_state()
-        if self.handoff_dir is not None:
-            clear_handoffs(self.handoff_dir)
+        self._clear_run_artifacts()
         # Reset per-run parse tracking so a reused updater does not reprocess
         # a previous run's files in Pass 3.
         self._parsed_files.clear()
@@ -4438,10 +4437,6 @@ class GraphUpdater:
         # still describes it (#2411).
         previous_root = self._previous_project_root(force)
         self._embeddings_interrupted = False
-        # Per-run as well: an in-sync run walks no calls, and must not report
-        # a previous run's failures as its own.
-        if self.factory._call_processor is not None:
-            self.factory._call_processor.failed_call_files.clear()
         self._sink.ensure_node_batch(
             cs.NODE_PROJECT,
             {
@@ -4459,9 +4454,7 @@ class GraphUpdater:
         # Reset BEFORE the discard below, which is what SETS it (issue #1647).
         self._cache_discarded_in_memory = False
         self._parser_changed = False
-        if not force and self._single_file is None:
-            self._drop_cache_if_graph_lost(previous_root)
-            self._reparse_all_if_parser_changed()
+        self._reconcile_cache_before_run(force=force, previous_root=previous_root)
 
         # Discovery must precede the in-sync check: a build that appeared
         # since the cached run changes the eligible set, and the check walks
@@ -4545,7 +4538,15 @@ class GraphUpdater:
             # files are already present and take precedence. A cacheless full build
             # (force=False but _is_full_build) already re-parsed every file, so the
             # project-wide query would be wasted work -- skip it.
-            self._rehydrate_incremental_locations(force=force)
+            if not force and not self._is_full_build:
+                self._rehydrate_csharp_type_locations()
+                # The Rust engine holds every walked Go file's (go_engine.py).
+                if self._go_read_back():
+                    # Same posture for the col-keyed indexes (issue #1240): the
+                    # Go IMPLEMENTS and semantic-call joins below resolve
+                    # against locations Pass 2 filled only for re-parsed files.
+                    self._rehydrate_go_type_locations()
+                self._rehydrate_function_locations()
 
             # Partial groups join AFTER Pass 2: the Roslyn declaration
             # locations resolve against the Class qns Pass 2 just registered.
@@ -4681,17 +4682,20 @@ class GraphUpdater:
             raise ex.EmbeddingsInterrupted
         self._retire_legacy_dotted_project()
 
-    def _rehydrate_incremental_locations(self, *, force: bool) -> None:
-        if force or self._is_full_build:
-            return
-        self._rehydrate_csharp_type_locations()
-        # The Rust engine holds every walked Go file's (go_engine.py).
-        if self._go_read_back():
-            # Same posture for the col-keyed indexes (issue #1240): the
-            # Go IMPLEMENTS and semantic-call joins below resolve
-            # against locations Pass 2 filled only for re-parsed files.
-            self._rehydrate_go_type_locations()
-        self._rehydrate_function_locations()
+    def _clear_run_artifacts(self) -> None:
+        if self.handoff_dir is not None:
+            clear_handoffs(self.handoff_dir)
+        # Per-run as well: an in-sync run walks no calls, and must not report
+        # a previous run's failures as its own.
+        if self.factory._call_processor is not None:
+            self.factory._call_processor.failed_call_files.clear()
+
+    def _reconcile_cache_before_run(
+        self, *, force: bool, previous_root: str | None
+    ) -> None:
+        if not force and self._single_file is None:
+            self._drop_cache_if_graph_lost(previous_root)
+            self._reparse_all_if_parser_changed()
 
     def _flush_analysis_results(self) -> None:
         logger.info("\n--- Analysis complete. Flushing all data to database... ---")
