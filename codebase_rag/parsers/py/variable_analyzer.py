@@ -112,6 +112,18 @@ def _body_statement_for(node: ASTNode, body: ASTNode) -> ASTNode | None:
     return current
 
 
+def _is_constructor_type(assignment: ASTNode, type_name: str) -> bool:
+    if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
+        return False
+    value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    while value is not None and value.type == cs.TS_PY_LIST_COMPREHENSION:
+        value = value.child_by_field_name(cs.TS_FIELD_BODY)
+    if value is None or value.type != cs.TS_PY_CALL:
+        return False
+    func = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    return func is not None and safe_decode_text(func) == type_name
+
+
 def _bound_target_names(node: ASTNode | None) -> Iterator[str]:
     if node is None:
         return
@@ -1129,6 +1141,27 @@ class PythonVariableAnalyzerMixin(_VarBase):
         else:
             ctx.types.setdefault(member, set()).add(assigned)
 
+    def _normalize_dotted_member_type(
+        self,
+        type_name: str,
+        head: str,
+        ctx: _MethodWriteContext,
+        scope: ASTNode | None,
+    ) -> str:
+        rebinds = self.own_class_rebinds_import(ctx.module_qn, head, scope)
+        resolved = resolve_dotted_class(
+            type_name,
+            ctx.module_qn,
+            self.import_processor,
+            self.function_registry,
+            rebinds,
+        )
+        if resolved is not None:
+            return resolved
+        if rebinds:
+            return _UNKNOWN_MEMBER_TYPE
+        return type_name
+
     def _normalize_member_type(
         self,
         type_name: str,
@@ -1137,29 +1170,22 @@ class PythonVariableAnalyzerMixin(_VarBase):
         local: dict[str, str],
     ) -> str:
         # Resolve equivalent spellings (`Store`, `models.Store`, alias imports)
-        # to one canonical class QN so sibling writes agree (Codex P2, #4128),
-        # while honoring method-scoped import shadows (Greptile P1, #4128).
+        # to one canonical class QN so sibling writes agree (Codex P2, #4128).
+        # Constructor names evaluated in the method body honor method-scoped
+        # shadows, whereas declared types (parameter/attribute/return
+        # annotations) resolve in module scope (Greptile P1, #4128).
         if not type_name or type_name in self.function_registry:
             return type_name
         head = type_name.partition(cs.SEPARATOR_DOT)[0]
-        if head in ctx.shadowed:
+        from_ctor = _is_constructor_type(assignment, type_name)
+        if from_ctor and (
+            head in ctx.shadowed or (cs.SEPARATOR_DOT in type_name and head in local)
+        ):
             return _UNKNOWN_MEMBER_TYPE
         if cs.SEPARATOR_DOT in type_name:
-            if head in local:
-                return _UNKNOWN_MEMBER_TYPE
-            rebinds = self.own_class_rebinds_import(ctx.module_qn, head, assignment)
-            resolved = resolve_dotted_class(
-                type_name,
-                ctx.module_qn,
-                self.import_processor,
-                self.function_registry,
-                rebinds,
+            return self._normalize_dotted_member_type(
+                type_name, head, ctx, assignment if from_ctor else None
             )
-            if resolved is not None:
-                return resolved
-            if rebinds:
-                return _UNKNOWN_MEMBER_TYPE
-            return type_name
         return (
             resolve_class_name(
                 type_name,

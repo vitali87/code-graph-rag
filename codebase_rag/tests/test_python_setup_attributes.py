@@ -333,3 +333,44 @@ def use_param_cls(obj: ParamShadowsClass):
         for (src, dst), res in calls.items()
         if dst.endswith(".get") and res == "exact"
     ], calls
+
+
+def test_annotated_param_not_blocked_by_body_shadow_of_type_name(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4128: parameter annotations evaluate outside the method
+    # body, so binding `Store = None` or `models = None` in the body must not
+    # drop the shared attribute type copied from `client: Store` or
+    # `client: models.Store`.
+    calls = _calls(
+        tmp_path,
+        """import models
+from models import Store
+class BareAnnotatedParam:
+    def setup(self, client: Store):
+        self.store = client
+        Store = None
+    def read(self):
+        return self.store.get()
+class DottedAnnotatedParam:
+    def setup(self, client: models.Store):
+        self.store = client
+        models = None
+    def read(self):
+        return self.store.get()
+def use_bare(obj: BareAnnotatedParam):
+    return obj.store.get()
+def use_dotted(obj: DottedAnnotatedParam):
+    return obj.store.get()
+""",
+    )
+    assert {
+        (caller, callee): resolution
+        for (caller, callee), resolution in calls.items()
+        if callee.endswith(".get") and resolution == "exact"
+    } == {
+        ("cases.BareAnnotatedParam.read", "models.Store.get"): "exact",
+        ("cases.DottedAnnotatedParam.read", "models.Store.get"): "exact",
+        ("cases.use_bare", "models.Store.get"): "exact",
+        ("cases.use_dotted", "models.Store.get"): "exact",
+    }
