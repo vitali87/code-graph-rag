@@ -2149,7 +2149,8 @@ class FlowProcessor:
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._js_emit_sink_flows(node, sink, args, jc)
             return
-        if handles and self._emit_handle_write(raw, args, handles, jc):
+        # A tainted write through a bound resource handle (issue #1204).
+        if handles and self._emit_handle_write(node, raw, args, handles, jc):
             return
         callee = self._resolve(raw, jc.flow, call_node=node)
         if callee is None:
@@ -2203,8 +2204,43 @@ class FlowProcessor:
         )
         return resolve_lean_handles(rhs, env)
 
+    def _emit_bound_value(
+        self, node: Node, binding: HandleBinding, taint: Taint, scope: str
+    ) -> None:
+        # Direct origins can be matched to a SQL bind at this exact call.
+        # Pending and parameter summaries still only prove a database sink.
+        if taint.pending or taint.params:
+            self._emit_taint_to_sink(
+                taint._replace(origins=frozenset()),
+                binding.kind,
+                binding.identity,
+                scope,
+            )
+        for origin in taint.origins:
+            self.ingestor.ensure_relationship_batch(
+                (
+                    cs.NodeLabel.RESOURCE,
+                    cs.KEY_QUALIFIED_NAME,
+                    self._ensure_resource(origin.kind, origin.identity),
+                ),
+                cs.RelationshipType.FLOWS_TO,
+                (
+                    cs.NodeLabel.RESOURCE,
+                    cs.KEY_QUALIFIED_NAME,
+                    self._ensure_resource(binding.kind, binding.identity),
+                ),
+                properties={
+                    KEY_KIND: FlowKind.RESOURCE.value,
+                    KEY_SCOPE: scope,
+                    KEY_VIA: cs.SQL_BIND_SITE.format(
+                        line=node.start_point.row + 1, col=node.start_point.column
+                    ),
+                },
+            )
+
     def _emit_handle_write(
         self,
+        node: Node,
         raw: str,
         args: list[tuple[str, Taint | None]],
         handles: _HandleMap,
@@ -2221,6 +2257,15 @@ class FlowProcessor:
             direction = jc.handles.methods.get(binding.kind, {}).get(method)
             if direction is None or direction == IODirection.READ:
                 continue
+            if (
+                binding.kind == ResourceKind.DATABASE
+                and len(bindings) == 1
+                and self._selection.rel_enabled(cs.RelationshipType.WRITES_COLUMN)
+            ):
+                for _, taint in args:
+                    if taint is not None:
+                        self._emit_bound_value(node, binding, taint, jc.flow.caller_qn)
+                return True
             emitted = True
             for _via, taint in args:
                 if taint is not None:
@@ -2558,7 +2603,7 @@ class FlowProcessor:
         if (sink := self._js_match_sink(raw, jc.flow.write_sinks, jc)) is not None:
             self._emit_dart_sink_args(selector, sink, args, jc.flow.caller_qn)
             return
-        if handles and self._emit_handle_write(raw, args, handles, jc):
+        if handles and self._emit_handle_write(selector, raw, args, handles, jc):
             return
         self._dart_walk_read_callbacks(raw, selector, tainted, handles, jc)
         callee = self._resolve(raw, jc.flow)
@@ -3960,6 +4005,14 @@ class FlowProcessor:
             for binding, direction in self._py_handle_accesses(node, tainted, ctx)
             if direction in (IODirection.WRITE, IODirection.READ_WRITE)
         ]
+        if (
+            len(writes) == 1
+            and writes[0].kind == ResourceKind.DATABASE
+            and self._selection.rel_enabled(cs.RelationshipType.WRITES_COLUMN)
+        ):
+            for taint, _ in arg_taints:
+                self._emit_bound_value(node, writes[0], taint, ctx.caller_qn)
+            return True
         for binding in writes:
             for taint, _via in arg_taints:
                 self._emit_taint_to_sink(

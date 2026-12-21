@@ -18,6 +18,11 @@ class WorkspaceRepo(BaseModel):
         return Path(self.path).expanduser().resolve()
 
 
+class SharedDatabase(BaseModel):
+    name: str = Field(min_length=1)
+    projects: list[str] = Field(min_length=2)
+
+
 class WorkspaceConfig(BaseModel):
     # save_workspace writes to the path this name selects, so a hand-edited
     # file must not smuggle a traversing or over-long name back in on the next save.
@@ -26,6 +31,7 @@ class WorkspaceConfig(BaseModel):
     )
     description: str = ""
     repos: list[WorkspaceRepo] = Field(default_factory=list)
+    shared_databases: list[SharedDatabase] = Field(default_factory=list)
 
     def project_names(self) -> list[str]:
         return [r.project_name for r in self.repos]

@@ -3748,6 +3748,372 @@
       ]
     },
     {
+      "command": "cgr schema columns",
+      "hidden": false,
+      "params": [
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "unused",
+          "kind": "option",
+          "flags": [
+            "--unused"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "written_only",
+          "kind": "option",
+          "flags": [
+            "--written-only"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
+      "command": "cgr schema drift",
+      "hidden": false,
+      "params": [
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
+      "command": "cgr schema impact",
+      "hidden": false,
+      "params": [
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "column",
+          "kind": "argument",
+          "flags": [
+            "column"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
+      "command": "cgr schema migration-check",
+      "hidden": false,
+      "params": [
+        {
+          "name": "repo_path",
+          "kind": "option",
+          "flags": [
+            "--repo-path"
+          ],
+          "type": "directory",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": {
+            "exists": true,
+            "file_okay": false,
+            "dir_okay": true,
+            "readable": true,
+            "writable": false,
+            "resolve_path": false,
+            "allow_dash": false
+          },
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": ".",
+          "envvar": []
+        },
+        {
+          "name": "project",
+          "kind": "option",
+          "flags": [
+            "--project",
+            "-p"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "as_json",
+          "kind": "option",
+          "flags": [
+            "--json"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "path",
+          "kind": "argument",
+          "flags": [
+            "path"
+          ],
+          "type": "text",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": true,
+          "multiple": false,
+          "is_flag": false,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        },
+        {
+          "name": "strict",
+          "kind": "option",
+          "flags": [
+            "--strict"
+          ],
+          "type": "boolean",
+          "nargs": 1,
+          "choices": null,
+          "bounds": null,
+          "path": null,
+          "required": false,
+          "multiple": false,
+          "is_flag": true,
+          "hidden": false,
+          "default": null,
+          "envvar": []
+        }
+      ]
+    },
+    {
       "command": "cgr start",
       "hidden": false,
       "params": [
@@ -5526,6 +5892,81 @@
       "needs_extra": null
     },
     {
+      "name": "column_readers",
+      "input_schema": {
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "column"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "column_writers",
+      "input_schema": {
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "column"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "columns",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "context",
       "input_schema": {
         "properties": {
@@ -6260,6 +6701,31 @@
       "needs_extra": null
     },
     {
+      "name": "migration_impact",
+      "input_schema": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
       "name": "move",
       "input_schema": {
         "properties": {
@@ -6792,6 +7258,51 @@
         "open_world_hint": false
       },
       "served_read_only": false,
+      "needs_extra": null
+    },
+    {
+      "name": "table_for_model",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "qualified_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "qualified_name"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
+      "needs_extra": null
+    },
+    {
+      "name": "tables",
+      "input_schema": {
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "read_only_hint": true,
+        "destructive_hint": false,
+        "idempotent_hint": false,
+        "open_world_hint": false
+      },
+      "served_read_only": true,
       "needs_extra": null
     },
     {
@@ -8184,6 +8695,14 @@
       "properties": "{qualified_name: string, name: string, kind: string, project: string?}"
     },
     {
+      "label": "Table",
+      "properties": "{qualified_name: string, name: string, schema: string, project: string, path: string, start_line: int, end_line: int, source_kind: string, database_ids: list[string]?}"
+    },
+    {
+      "label": "Column",
+      "properties": "{qualified_name: string, name: string, project: string, path: string, start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}"
+    },
+    {
       "label": "Section",
       "properties": "{qualified_name: string, name: string, heading_level: int, start_line: int, end_line: int, path: string, absolute_path: string}"
     },
@@ -8566,6 +9085,106 @@
       ],
       "targets": [
         "Resource"
+      ]
+    },
+    {
+      "type": "HAS_TABLE",
+      "sources": [
+        "Project"
+      ],
+      "targets": [
+        "Table"
+      ]
+    },
+    {
+      "type": "DEFINES_TABLE",
+      "sources": [
+        "File"
+      ],
+      "targets": [
+        "Table"
+      ]
+    },
+    {
+      "type": "ALTERS_TABLE",
+      "sources": [
+        "File"
+      ],
+      "targets": [
+        "Table"
+      ]
+    },
+    {
+      "type": "HAS_COLUMN",
+      "sources": [
+        "Table"
+      ],
+      "targets": [
+        "Column"
+      ]
+    },
+    {
+      "type": "MAPS_TO",
+      "sources": [
+        "Class",
+        "Type",
+        "Interface"
+      ],
+      "targets": [
+        "Table"
+      ]
+    },
+    {
+      "type": "READS_TABLE",
+      "sources": [
+        "Module",
+        "Function",
+        "Method"
+      ],
+      "targets": [
+        "Table"
+      ]
+    },
+    {
+      "type": "WRITES_TABLE",
+      "sources": [
+        "Module",
+        "Function",
+        "Method"
+      ],
+      "targets": [
+        "Table"
+      ]
+    },
+    {
+      "type": "READS_COLUMN",
+      "sources": [
+        "Module",
+        "Function",
+        "Method"
+      ],
+      "targets": [
+        "Column"
+      ]
+    },
+    {
+      "type": "WRITES_COLUMN",
+      "sources": [
+        "Module",
+        "Function",
+        "Method"
+      ],
+      "targets": [
+        "Column"
+      ]
+    },
+    {
+      "type": "SAME_TABLE",
+      "sources": [
+        "Table"
+      ],
+      "targets": [
+        "Table"
       ]
     },
     {
@@ -8966,6 +9585,18 @@
           "name": "constant",
           "number": 26,
           "type": "Constant",
+          "repeated": false
+        },
+        {
+          "name": "table",
+          "number": 27,
+          "type": "Table",
+          "repeated": false
+        },
+        {
+          "name": "column",
+          "number": 28,
+          "type": "Column",
           "repeated": false
         }
       ]
@@ -9734,6 +10365,118 @@
           "name": "docstring",
           "number": 9,
           "type": "STRING",
+          "repeated": false
+        }
+      ]
+    },
+    {
+      "name": "Table",
+      "fields": [
+        {
+          "name": "qualified_name",
+          "number": 1,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "name",
+          "number": 2,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "schema",
+          "number": 3,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "project",
+          "number": 4,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "path",
+          "number": 5,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "start_line",
+          "number": 6,
+          "type": "INT32",
+          "repeated": false
+        },
+        {
+          "name": "end_line",
+          "number": 7,
+          "type": "INT32",
+          "repeated": false
+        },
+        {
+          "name": "source_kind",
+          "number": 8,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "database_ids",
+          "number": 9,
+          "type": "STRING",
+          "repeated": true
+        }
+      ]
+    },
+    {
+      "name": "Column",
+      "fields": [
+        {
+          "name": "qualified_name",
+          "number": 1,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "name",
+          "number": 2,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "project",
+          "number": 3,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "path",
+          "number": 4,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "start_line",
+          "number": 5,
+          "type": "INT32",
+          "repeated": false
+        },
+        {
+          "name": "data_type",
+          "number": 6,
+          "type": "STRING",
+          "repeated": false
+        },
+        {
+          "name": "nullable",
+          "number": 7,
+          "type": "BOOL",
+          "repeated": false
+        },
+        {
+          "name": "is_primary_key",
+          "number": 8,
+          "type": "BOOL",
           "repeated": false
         }
       ]
@@ -10634,7 +11377,17 @@
         "OF_TYPE": 33,
         "HAS_FIELD": 34,
         "HAS_VARIANT": 35,
-        "DEFINES_CONSTANT": 36
+        "DEFINES_CONSTANT": 36,
+        "HAS_TABLE": 37,
+        "DEFINES_TABLE": 38,
+        "ALTERS_TABLE": 39,
+        "HAS_COLUMN": 40,
+        "MAPS_TO": 41,
+        "READS_TABLE": 42,
+        "WRITES_TABLE": 43,
+        "READS_COLUMN": 44,
+        "WRITES_COLUMN": 45,
+        "SAME_TABLE": 46
       }
     }
   ],

@@ -20,6 +20,7 @@ class CLICommandName(StrEnum):
     WORKSPACE = "workspace"
     TRACE = "trace"
     EDITS = "edits"
+    SCHEMA = "schema"
     GRAPH = "graph"
     CHECK = "check"
     RENAME = "rename"
@@ -127,6 +128,21 @@ HELP_EDITS_REPO_PATH = (
     "Repository whose edit history to use (default: current directory)."
 )
 HELP_EDITS_DIFF = "Print each transaction's unified diff."
+CMD_SCHEMA = (
+    "Find database columns, their readers and writers, migration risks and ORM drift."
+)
+HELP_SCHEMA_JSON = "Print the full report as JSON."
+HELP_SCHEMA_UNUSED = (
+    "Show only columns with no known reads, including written-only columns."
+)
+HELP_SCHEMA_WRITTEN = "Show only columns with writes and no known reads."
+HELP_SCHEMA_STRICT = "Exit with status 1 if an affected column has readers or writers."
+HELP_SCHEMA_COLUMNS = "Count reads and writes of columns in the current schema."
+HELP_SCHEMA_IMPACT = "List readers, writers and upstream handlers of TABLE.COLUMN."
+HELP_SCHEMA_MIGRATION = (
+    "Check drops, renames and type changes in PATH or an inclusive FIRST..LAST range."
+)
+HELP_SCHEMA_DRIFT = "Compare ORM fields to the head of the migration or DDL schema."
 CMD_GRAPH = "Deterministic graph queries (resolve, definition, callers, callees, implementors, overrides, importers, tests-reaching) as JSON, no LLM."
 CMD_GRAPH_GROUP = CMD_GRAPH
 CMD_GRAPH_RESOLVE = "Resolve a name, dotted suffix, or path:line to qualified names."
@@ -874,6 +890,7 @@ CLI_COMMANDS: dict[CLICommandName, str] = {
     CLICommandName.DAEMON: CMD_DAEMON,
     CLICommandName.TRACE: CMD_TRACE,
     CLICommandName.EDITS: CMD_EDITS,
+    CLICommandName.SCHEMA: CMD_SCHEMA,
     CLICommandName.GRAPH: CMD_GRAPH,
     CLICommandName.CHECK: CMD_CHECK,
     CLICommandName.RENAME: CMD_RENAME,

@@ -30,6 +30,8 @@ A label marked opt-in belongs to a [capture group](#capture-groups) that a defau
 | ExternalPackage | `{name: string}` |
 | ExternalModule | `{qualified_name: string, name: string, path: string}` |
 | Resource (opt-in: [`io`](#capture-groups)) | `{qualified_name: string, name: string, kind: string, project: string?}` |
+| Table (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, schema: string, project: string, path: string, start_line: int, end_line: int, source_kind: string, database_ids: list[string]?}` |
+| Column (opt-in: [`schema`](#capture-groups)) | `{qualified_name: string, name: string, project: string, path: string, start_line: int, data_type: string?, nullable: boolean?, is_primary_key: boolean?}` |
 | Section | `{qualified_name: string, name: string, heading_level: int, start_line: int, end_line: int, path: string, absolute_path: string}` |
 | Pattern (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
 | CodeSmell (opt-in: [`findings`](#capture-groups)) | `{qualified_name: string, name: string, message: string, start_line: int, end_line: int, path: string, snippet: string?}` |
@@ -92,6 +94,16 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 | Module, Function, Method | WRITES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module, Function, Method, Resource | FLOWS_TO (opt-in: [`io`](#capture-groups)) | Module, Function, Method, Resource |
 | Function, Method, File | EXPOSES (opt-in: [`io`](#capture-groups)) | Resource |
+| Project | HAS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| File | DEFINES_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| File | ALTERS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Table | HAS_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Class, Type, Interface | MAPS_TO (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | READS_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | WRITES_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
+| Module, Function, Method | READS_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Module, Function, Method | WRITES_COLUMN (opt-in: [`schema`](#capture-groups)) | Column |
+| Table | SAME_TABLE (opt-in: [`schema`](#capture-groups)) | Table |
 | Resource | RESOLVES_TO (opt-in: [`io`](#capture-groups)) | Resource |
 | Module | IMPLEMENTS_PATTERN (opt-in: [`findings`](#capture-groups)) | Pattern |
 | Module | HAS_SMELL (opt-in: [`findings`](#capture-groups)) | CodeSmell |
@@ -106,6 +118,27 @@ Every relationship type belongs to exactly one [capture group](#capture-groups).
 <!-- /SECTION:relationship_schemas -->
 
 `REFERENCES` records a non-call mention of a callable or class (a function passed as a value, a callback stored in a dict, a Java method reference such as `Acc::add`). A template tag such as `<ArticleMeta />` can also reference an imported component module in [Vue, Svelte or Astro](language-support.md#vue-svelte-and-astro-components). `INSTANTIATES` records a class being constructed; a Java constructor reference (`Acc::new`) instantiates its class and references each declared constructor. Both belong to the default `calls` capture group. The findings relationships (`IMPLEMENTS_PATTERN`, `HAS_SMELL`, `HAS_VULNERABILITY`) are opt-in with the `findings` capture group.
+
+### Tables and columns
+
+The opt-in `schema` group gives every table an identity of the form
+`table::<project>::<schema>.<name>`. The default schema is `public`. A column
+appends its name, for example `table::api::public.users.email`. `HAS_TABLE`
+and `HAS_COLUMN` carry ownership through scoped exports and project deletion.
+`SAME_TABLE` links separate project identities. Follow it in either direction.
+
+`DEFINES_TABLE` and `ALTERS_TABLE` connect source files to a surviving table.
+Both carry a replay `step`. The latter also records `line`, `op`, the
+affected `column` and the new name
+`to_name` where applicable. Only head columns have nodes. The table records
+its `source_kind` as `ddl`, `migration`, `orm` or `inferred`. `MAPS_TO`
+records a model's physical fields and their declared types.
+
+Each read or write records `language`, `via` (`sql` or `orm`), `line` and `col`.
+An access to a missing column keeps its name on a table edge for
+[migration checks](../guide/schema.md#review-a-migration). A single-value
+write may carry a `bind_site` matching a database `FLOWS_TO` edge's `via`
+in the same function. The query uses both to resolve a column sink.
 
 ### JVM build dependencies
 
@@ -235,6 +268,7 @@ Which parts of the schema above an index writes is chosen per capture group. Eve
 | `calls` | ✓ | - | CALLS, REFERENCES, INSTANTIATES | Call sites, functions and classes used as values, and class instantiations. |
 | `types` | ✓ | - | IMPLEMENTS_MODULE, INHERITS, IMPLEMENTS, OVERRIDES, RETURNS, ACCEPTS | Inheritance, interface and module implementation, method overrides, and the project types a signature returns or accepts. |
 | `imports` | ✓ | - | IMPORTS, EXPORTS, EXPORTS_MODULE, DEPENDS_ON_EXTERNAL, LINKS_TO | Imports and exports between modules, the project's external package dependencies, and document links to files. |
+| `schema` | - | Table, Column | HAS_TABLE, DEFINES_TABLE, ALTERS_TABLE, HAS_COLUMN, MAPS_TO, READS_TABLE, WRITES_TABLE, READS_COLUMN, WRITES_COLUMN, SAME_TABLE | Database tables and columns, migrations, ORM mappings and the code that reads and writes them. |
 | `io` | - | Resource | READS_FROM, WRITES_TO, FLOWS_TO, EXPOSES, RESOLVES_TO | External resources code reads, writes or exposes (files, environment variables, network, databases, endpoints), value flow between them, and client calls resolved to the endpoints they reach. |
 | `findings` | - | Pattern, CodeSmell, SecurityIssue | IMPLEMENTS_PATTERN, HAS_SMELL, HAS_VULNERABILITY | ast-grep findings on each module: design patterns, code smells and security issues. |
 | `glosses` | - | Gloss | ANNOTATES, MENTIONS | Notes agents write about definitions with the annotate MCP tool, rather than anything parsed from source. |

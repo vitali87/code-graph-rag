@@ -250,6 +250,42 @@ MCP_IMPORTERS = (
     + _MCP_COLUMNS_NOTE
     + _MCP_DETERMINISTIC_NOTE
 )
+MCP_PARAM_TABLE = "Table name, schema.table, or full table qualified name."
+MCP_PARAM_COLUMN = (
+    "Column as table.column, schema.table.column, or full column qualified name."
+)
+MCP_PARAM_MIGRATION_PATH = (
+    "Indexed migration path, unique filename, or inclusive first..last range."
+)
+_SCHEMA_SCOPE = (
+    " Uses the selected project's schema capture only. Index with --capture +schema."
+)
+MCP_TABLES = (
+    "List current database tables with source files and origins." + _SCHEMA_SCOPE
+)
+MCP_COLUMNS = (
+    "List a table's current columns with types, nullability, keys and read/write counts. "
+    "A qualified name can be a flow_verdict sink. With io and schema enabled a "
+    "matched SQL bind can carry a resource value to a terminating_column."
+    + _SCHEMA_SCOPE
+)
+MCP_COLUMN_READERS = (
+    "Find SQL and ORM readers of a column, including known upstream HTTP handlers."
+    + _SCHEMA_SCOPE
+)
+MCP_COLUMN_WRITERS = (
+    "Find SQL and ORM writers of a column, including known upstream HTTP handlers."
+    + _SCHEMA_SCOPE
+)
+MCP_TABLE_FOR_MODEL = (
+    "Find tables mapped by the given ORM class and its declared field names and types."
+    + _SCHEMA_SCOPE
+)
+MCP_MIGRATION_IMPACT = (
+    "Find code affected by dropped, renamed or retyped columns in a migration or range."
+    + _SCHEMA_SCOPE
+)
+
 MCP_PARAM_ENDPOINT_TARGET = (
     "The handler's qualified name, or the endpoint identity (`GET /users/{id}`) "
     "in any path-parameter syntax (`{id}`, `:id`, `<id>`), or a concrete "
@@ -663,6 +699,12 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.OVERRIDES: MCP_OVERRIDES,
     MCPToolName.IMPORTERS: MCP_IMPORTERS,
     MCPToolName.TESTS_REACHING: MCP_TESTS_REACHING,
+    MCPToolName.TABLES: MCP_TABLES,
+    MCPToolName.COLUMNS: MCP_COLUMNS,
+    MCPToolName.COLUMN_READERS: MCP_COLUMN_READERS,
+    MCPToolName.COLUMN_WRITERS: MCP_COLUMN_WRITERS,
+    MCPToolName.TABLE_FOR_MODEL: MCP_TABLE_FOR_MODEL,
+    MCPToolName.MIGRATION_IMPACT: MCP_MIGRATION_IMPACT,
     MCPToolName.ENDPOINTS: MCP_ENDPOINTS,
     MCPToolName.ENDPOINT_CALLERS: MCP_ENDPOINT_CALLERS,
     MCPToolName.REMOTE_DEPENDENCIES: MCP_REMOTE_DEPENDENCIES,

@@ -143,6 +143,40 @@ class FlowVerdict(NamedTuple):
     remote_hops: tuple[tuple[str, str], ...] = ()
 
 
+_COLUMN_WRITERS = """
+MATCH (f)-[w:WRITES_COLUMN]->(c:Column {qualified_name:$column})
+WHERE c.project = $project_name
+RETURN f.qualified_name AS source,c.qualified_name AS target,w.bind_site AS bind_site
+"""
+_COLUMN_BINDINGS = """
+MATCH (a:Resource)-[r:FLOWS_TO]->(:Resource {kind:'DATABASE'})
+WHERE r.scope IN $writers AND r.via IS NOT NULL
+RETURN a.qualified_name AS source,r.scope AS scope,r.via AS bind_site
+"""
+
+
+def _column_edges(fetch: QueryFn, project: str, column: str) -> list[ResultRow]:
+    """A writer reaches the column. An origin needs a matching single-value bind.
+
+    Matching just the writer's name or database would taint unrelated
+    writes, even two literal INSERTs next to each other in one function.
+    """
+    rows = fetch(_COLUMN_WRITERS, {cs.KEY_PROJECT_NAME: project, "column": column})
+    sites = {
+        (row["source"], row["bind_site"])
+        for row in rows
+        if isinstance(row.get("source"), str) and isinstance(row.get("bind_site"), str)
+    }
+    if sites:
+        writers = sorted({str(writer) for writer, _ in sites})
+        for row in fetch(_COLUMN_BINDINGS, {"writers": writers}):
+            if (row["scope"], row["bind_site"]) in sites:
+                rows.append(
+                    {"source": row["source"], "target": column, "scope": row["scope"]}
+                )
+    return rows
+
+
 def flow_reachability_verdict(
     fetch_all: QueryFn,
     project_name: str,
@@ -177,6 +211,18 @@ def flow_reachability_verdict(
             _load_project(graph, fetch_all, other, projects, every_write)
         loaded |= entered
 
+    # Columns are terminal. Attach them once we know which services the
+    # walk entered, without expanding the scan for non-schema questions.
+    if sink_qn.startswith(cs.TABLE_QN_PREFIX):
+        for project in sorted(loaded):
+            _add_edges(
+                graph,
+                _column_edges(fetch_all, project, sink_qn),
+                project,
+                projects,
+                every_write,
+            )
+
     if path := _bfs_path(graph, source_qn, sink_qn, project_name, projects):
         # A hop is remote when the handler's project differs from the one
         # the walk was in before the resource: an HTTP call a service makes
@@ -205,6 +251,12 @@ def flow_reachability_verdict(
         gaps.update(
             path for row in gap_rows if isinstance(path := row.get(cs.KEY_PATH), str)
         )
+    if sink_qn.startswith(cs.TABLE_QN_PREFIX) or source_qn.startswith(
+        cs.TABLE_QN_PREFIX
+    ):
+        # Unresolved dynamic SQL, bulk binds and ORM summaries preclude
+        # certifying the absence of a column flow.
+        gaps.add(sink_qn if sink_qn.startswith(cs.TABLE_QN_PREFIX) else source_qn)
     gaps |= _unfollowed(graph, reached, remote, source_qn, sink_qn, projects)
     if gaps:
         return FlowVerdict(FLOW_VERDICT_UNKNOWN, (), tuple(sorted(gaps)))
@@ -237,7 +289,7 @@ def _project_of(qn: str, projects: tuple[str, ...]) -> str:
 
 
 def _is_resource(qn: str) -> bool:
-    return qn.startswith(_RESOURCE_QN_PREFIX)
+    return qn.startswith((_RESOURCE_QN_PREFIX, cs.TABLE_QN_PREFIX))
 
 
 def _between_functions(source_qn: str, sink_qn: str) -> bool:

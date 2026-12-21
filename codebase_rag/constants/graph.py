@@ -255,6 +255,8 @@ KEY_PHP_NAMESPACE = "php_namespace"
 # chained consumers without altering rename's `IMPORTS` edge safeguards.
 KEY_PYTHON_RUNTIME_REEXPORTS = "python_runtime_reexports"
 KEY_ABSOLUTE_PATH = "absolute_path"
+TABLE_QN_PREFIX = "table::"
+SQL_BIND_SITE = "sql:{line}:{col}"
 # Whether flow analysis covered a Module: its language is in the source/sink
 # registry AND the FLOWS_TO capture group was enabled at indexing. Read by
 # the three-verdict flow reachability query (issue #1050).
@@ -384,6 +386,8 @@ class NodeLabel(StrEnum):
     MODULE_IMPLEMENTATION = "ModuleImplementation"
     EXTERNAL_PACKAGE = "ExternalPackage"
     EXTERNAL_MODULE = "ExternalModule"
+    TABLE = "Table"
+    COLUMN = "Column"
     RESOURCE = "Resource"
     # A heading and the prose beneath it in a document (issue #1426). Sections
     # nest by heading level, so a Section CONTAINS_SECTION its subsections.
@@ -440,6 +444,8 @@ _NODE_LABEL_UNIQUE_KEYS: dict[NodeLabel, UniqueKeyType] = {
     NodeLabel.MODULE_IMPLEMENTATION: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.EXTERNAL_PACKAGE: UniqueKeyType.NAME,
     NodeLabel.EXTERNAL_MODULE: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.TABLE: UniqueKeyType.QUALIFIED_NAME,
+    NodeLabel.COLUMN: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.RESOURCE: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.SECTION: UniqueKeyType.QUALIFIED_NAME,
     NodeLabel.PATTERN: UniqueKeyType.QUALIFIED_NAME,
@@ -490,6 +496,16 @@ class RelationshipType(StrEnum):
     REFERENCES = "REFERENCES"
     INSTANTIATES = "INSTANTIATES"
     DEPENDS_ON_EXTERNAL = "DEPENDS_ON_EXTERNAL"
+    HAS_TABLE = "HAS_TABLE"
+    DEFINES_TABLE = "DEFINES_TABLE"
+    ALTERS_TABLE = "ALTERS_TABLE"
+    HAS_COLUMN = "HAS_COLUMN"
+    MAPS_TO = "MAPS_TO"
+    READS_TABLE = "READS_TABLE"
+    WRITES_TABLE = "WRITES_TABLE"
+    READS_COLUMN = "READS_COLUMN"
+    WRITES_COLUMN = "WRITES_COLUMN"
+    SAME_TABLE = "SAME_TABLE"
     READS_FROM = "READS_FROM"
     WRITES_TO = "WRITES_TO"
     FLOWS_TO = "FLOWS_TO"
@@ -541,6 +557,7 @@ class CaptureGroup(StrEnum):
     CALLS = "calls"
     TYPES = "types"
     IMPORTS = "imports"
+    SCHEMA = "schema"
     IO = "io"
     FINDINGS = "findings"
     # Not parsed from source like the groups above: glosses are WRITTEN by an
@@ -593,6 +610,20 @@ CAPTURE_GROUP_RELS: dict[CaptureGroup, frozenset[RelationshipType]] = {
             RelationshipType.EXPORTS_MODULE,
             RelationshipType.DEPENDS_ON_EXTERNAL,
             RelationshipType.LINKS_TO,
+        }
+    ),
+    CaptureGroup.SCHEMA: frozenset(
+        {
+            RelationshipType.HAS_TABLE,
+            RelationshipType.DEFINES_TABLE,
+            RelationshipType.ALTERS_TABLE,
+            RelationshipType.HAS_COLUMN,
+            RelationshipType.MAPS_TO,
+            RelationshipType.READS_TABLE,
+            RelationshipType.WRITES_TABLE,
+            RelationshipType.READS_COLUMN,
+            RelationshipType.WRITES_COLUMN,
+            RelationshipType.SAME_TABLE,
         }
     ),
     CaptureGroup.IO: frozenset(
@@ -691,6 +722,7 @@ SNIPPET_NODE_LABELS: frozenset[NodeLabel] = (
 
 
 CAPTURE_GROUP_NODE_LABELS: dict[CaptureGroup, frozenset[NodeLabel]] = {
+    CaptureGroup.SCHEMA: frozenset({NodeLabel.TABLE, NodeLabel.COLUMN}),
     CaptureGroup.IO: frozenset({NodeLabel.RESOURCE}),
     CaptureGroup.FINDINGS: frozenset(
         {NodeLabel.PATTERN, NodeLabel.CODE_SMELL, NodeLabel.SECURITY_ISSUE}
@@ -760,6 +792,10 @@ CAPTURE_GROUP_SUMMARIES: dict[CaptureGroup, str] = {
     CaptureGroup.IMPORTS: (
         "Imports and exports between modules, the project's external package "
         "dependencies, and document links to files."
+    ),
+    CaptureGroup.SCHEMA: (
+        "Database tables and columns, migrations, ORM mappings and the "
+        "code that reads and writes them."
     ),
     CaptureGroup.IO: (
         "External resources code reads, writes or exposes (files, environment "
@@ -2103,6 +2139,11 @@ FAILED_REL_ROWS_SHOWN = 10
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
+    RelationshipType.ALTERS_TABLE.value: ("step",),
+    RelationshipType.READS_TABLE.value: (KEY_LINE, KEY_COL, "column"),
+    RelationshipType.WRITES_TABLE.value: (KEY_LINE, KEY_COL, "column"),
+    RelationshipType.READS_COLUMN.value: (KEY_LINE, KEY_COL),
+    RelationshipType.WRITES_COLUMN.value: (KEY_LINE, KEY_COL),
     RelationshipType.FLOWS_TO.value: ("via", "kind", "scope"),
     # One edge per call/reference/instantiation site (issue #1522); a row
     # without a site lands on the pair's site-less edge (issue #2879).

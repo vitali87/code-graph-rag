@@ -28,6 +28,8 @@ LABEL_TO_ONEOF_FIELD: dict[cs.NodeLabel, str] = {
     cs.NodeLabel.ENUM: "enum_node",
     cs.NodeLabel.TYPE: "type_node",
     cs.NodeLabel.UNION: "union_node",
+    cs.NodeLabel.TABLE: "table",
+    cs.NodeLabel.COLUMN: "column",
     cs.NodeLabel.RESOURCE: cs.ONEOF_RESOURCE,
     cs.NodeLabel.SECTION: "section",
     cs.NodeLabel.PATTERN: "pattern",

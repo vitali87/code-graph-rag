@@ -23,6 +23,12 @@ class MCPToolName(StrEnum):
     # Cross-service edges as questions (issue #1603): the endpoints a project
     # exposes, the call sites in any project that reach one, and the remote
     # dependencies a project has through the network.
+    TABLES = "tables"
+    COLUMNS = "columns"
+    COLUMN_READERS = "column_readers"
+    COLUMN_WRITERS = "column_writers"
+    TABLE_FOR_MODEL = "table_for_model"
+    MIGRATION_IMPACT = "migration_impact"
     ENDPOINTS = "endpoints"
     ENDPOINT_CALLERS = "endpoint_callers"
     REMOTE_DEPENDENCIES = "remote_dependencies"
@@ -75,6 +81,17 @@ class MCPToolName(StrEnum):
 # answer whose writes `ask_agent` always denies. Named this way round so a new
 # tool counts as writing, and `--read-only` withholds it, until someone adds
 # it here; `test_every_tool_is_classified` keeps these sets in step (#3458).
+MCP_SCHEMA_TOOLS = frozenset(
+    {
+        MCPToolName.TABLES,
+        MCPToolName.COLUMNS,
+        MCPToolName.COLUMN_READERS,
+        MCPToolName.COLUMN_WRITERS,
+        MCPToolName.TABLE_FOR_MODEL,
+        MCPToolName.MIGRATION_IMPACT,
+    }
+)
+
 MCP_READ_ONLY_TOOLS = frozenset(
     {
         MCPToolName.LIST_PROJECTS,
@@ -86,6 +103,7 @@ MCP_READ_ONLY_TOOLS = frozenset(
         MCPToolName.OVERRIDES,
         MCPToolName.IMPORTERS,
         MCPToolName.TESTS_REACHING,
+        *MCP_SCHEMA_TOOLS,
         MCPToolName.ENDPOINTS,
         MCPToolName.ENDPOINT_CALLERS,
         MCPToolName.REMOTE_DEPENDENCIES,
@@ -201,6 +219,9 @@ class MCPParamName(StrEnum):
     PROJECT = "project"
     CONFIRM = "confirm"
     NATURAL_LANGUAGE_QUERY = "natural_language_query"
+    TABLE = "table"
+    COLUMN = "column"
+    PATH = "path"
     QUALIFIED_NAME = "qualified_name"
     FILE_PATH = "file_path"
     TARGET_CODE = "target_code"
