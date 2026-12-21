@@ -309,9 +309,13 @@ def test_class_body_reference_to_its_own_method_still_binds(tmp_path: Path) -> N
         "        return 1\n\n"
         "    x = property(_get_x)\n"
     )
-    assert "repo.pkg.model.Box._get_x" in _callees(
-        _index(tmp_path, files), "repo.pkg.model"
-    )
+    edges = _index(tmp_path, files)
+    # property() receives the getter itself. Reading x will invoke it later.
+    assert {
+        rel
+        for src, rel, dst, _ in edges
+        if src == "repo.pkg.model" and dst == "repo.pkg.model.Box._get_x"
+    } == {cs.RelationshipType.REFERENCES}
 
 
 def test_fallback_import_with_a_first_party_branch_still_binds(
