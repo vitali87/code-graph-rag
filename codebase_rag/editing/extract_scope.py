@@ -313,9 +313,9 @@ _LOOPS = frozenset(
     {
         cs.TS_PY_FOR_STATEMENT,
         cs.TS_PY_WHILE_STATEMENT,
-        cs.TS_FOR_STATEMENT,
+        "for_statement",
         cs.TS_FOR_IN_STATEMENT,
-        cs.TS_WHILE_STATEMENT,
+        "while_statement",
         cs.TS_DO_STATEMENT,
     }
 )
@@ -399,10 +399,12 @@ def _split_span(definition: Node, start: int, end: int) -> _Span:
             inside.append(statement)
         else:
             raise ExtractRefused(
-                cs.EXTRACT_SPLITS_STATEMENT.format(line=first, end=last)
+                f"The span cuts through the statement at lines {first}-{last}; extract whole statements"
             )
     if not inside:
-        raise ExtractRefused(cs.EXTRACT_EMPTY_SPAN.format(start=start, end=end))
+        raise ExtractRefused(
+            f"No statement of the function lies within lines {start}-{end}"
+        )
     return _Span(inside, before, after)
 
 
@@ -441,7 +443,9 @@ def _analyse_span_dependencies(
         # That holds for a name first bound in the span too: the helper's
         # `return x` raises where the original only skipped (bot review).
         if name not in surely_before:
-            raise ExtractRefused(cs.EXTRACT_MAYBE_UNBOUND.format(name=name))
+            raise ExtractRefused(
+                f"The span may leave `{name}` unchanged, and `{name}` may be unbound before it; the extracted function could neither take it nor hand it back"
+            )
         inputs.append(name)
     return inputs, outputs
 
@@ -458,7 +462,9 @@ def _read_after(span: _Span) -> list[str]:
         # Moved into the helper, the closure would read the helper's copy and
         # miss the rebinding the original sees when it is called later
         # (Greptile, PR #2932).
-        raise ExtractRefused(cs.EXTRACT_STALE_CLOSURE.format(name=stale))
+        raise ExtractRefused(
+            f"A function defined in the span reads `{stale}`, which later code rebinds; moved out, it would keep reading the old value"
+        )
     read_after: list[str] = []
     for statement in span.after:
         _reads(statement, read_after)

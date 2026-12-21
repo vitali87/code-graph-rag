@@ -264,6 +264,24 @@ def test_python_type_checking_guards_on_reexports_and_definitions(
             f"TYPE_CHECKING: bool = True\nif TYPE_CHECKING:\n    {REEXPORT}",
             False,
         ),
+        (
+            "reset_before_guard",
+            "TYPE_CHECKING = True\nTYPE_CHECKING = False\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "reimport_before_guard",
+            "TYPE_CHECKING = True\nfrom typing import TYPE_CHECKING\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            True,
+        ),
+        (
+            "conditional_reset_before_guard",
+            "TYPE_CHECKING = True\nif False:\n    TYPE_CHECKING = False\n"
+            f"if TYPE_CHECKING:\n    {REEXPORT}",
+            False,
+        ),
     ]
     for tag, util_src, should_dangle in guard_cases:
         r = tmp_path / tag

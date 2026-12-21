@@ -323,7 +323,7 @@ def test_rewrite_match_predicates_spellings_and_lookalikes() -> None:
 
 
 _OWNER = Path("codebase_rag") / "query_predicates.py"
-_SCANNED_DIRS = ("codebase_rag", "fuzz", "evals", "optimize", "scripts")
+_SCANNED_DIRS = ("codebase_rag", "fuzz", "evals", "scripts")
 
 
 def _bypasses(source: str) -> list[int]:

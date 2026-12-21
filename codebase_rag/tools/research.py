@@ -71,10 +71,10 @@ def create_research_tool(
         """
         if read_record is not None and read_record.taints(query):
             logger.warning(
-                ls.RESEARCH_TAINTED_REFUSED.format(digest=_query_digest(query))
+                f"Research refused query {_query_digest(query)}: verbatim repository content"
             )
             return te.WEB_SEARCH_TAINTED_QUERY
-        logger.info(ls.RESEARCH_DELEGATED.format(digest=_query_digest(query)))
+        logger.info(f"Research sub-agent: query {_query_digest(query)}")
         try:
             # Construction is inside the try: a lazily built sub-agent can
             # fail here (misconfigured or unreachable provider), and that must

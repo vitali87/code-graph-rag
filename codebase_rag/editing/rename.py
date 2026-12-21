@@ -28,6 +28,7 @@ rewritten: prose is not a graph edge.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import unicodedata
@@ -35,7 +36,6 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from loguru import logger
 from tree_sitter import Node
 
 from .. import constants as cs
@@ -43,7 +43,6 @@ from .. import cypher_queries as cq
 from .. import graph_query
 from ..config import load_ignore_patterns
 from ..function_registry import TYPE_SPACE_KINDS
-from ..graph_updater import ReingestAborted
 from ..language_spec import (
     LANGUAGE_SPECS,
     csharp_namespaced_from_graph,
@@ -70,16 +69,22 @@ from ..utils.path_utils import (
 )
 from ..utils.source_encoding import python_source_view
 from .contract import (
+    PostconditionContext,
+    PostconditionHooks,
+    PostconditionMessages,
+    PostconditionOutcome,
+    PreparedMeasurement,
     Reingest,
     Verdict,
+    enforce_postcondition,
     has_signature_qn,
     measure,
-    measuring_transaction,
     rename_expectation,
     rewrite_signature_qn,
     rewrite_signature_qn_from_params,
     verify,
 )
+from .import_paths import module_key
 from .imports import (
     _JS_DECLARATIONS,
     ANY_MODULE,
@@ -228,7 +233,7 @@ def _js_words_at(
     holder = token.parent if token is not None else None
     words = _js_function_words(holder, binding=binding)
     if _js_binds_lexically(holder, binding=binding):
-        words.add(cs.JS_LET)
+        words.add("let")
     if _js_is_strict_at(file, holder, is_class=is_class):
         words |= cs.JS_STRICT_RESERVED_WORDS
         if binding:
@@ -268,8 +273,8 @@ def _js_function_words(holder: Node | None, *, binding: bool) -> set[str]:
         keywords = {child.type for child in enclosing.children}
         if cs.TS_JS_ASYNC_KEYWORD in keywords:
             words.add(cs.JS_AWAIT)
-        if enclosing.type in _JS_GENERATOR_TYPES or cs.JS_GENERATOR_STAR in keywords:
-            words.add(cs.JS_YIELD)
+        if enclosing.type in _JS_GENERATOR_TYPES or "*" in keywords:
+            words.add("yield")
     return words
 
 
@@ -353,7 +358,7 @@ def _js_opens_with_use_strict(scope: Node, source: bytes) -> bool:
     statements that open it, holds `'use strict'`."""
     for statement in scope.named_children:
         # A `#!` line opens a script before its prologue, like a comment.
-        if statement.type in (cs.TS_COMMENT, cs.TS_JS_HASH_BANG_LINE):
+        if statement.type in (cs.TS_COMMENT, "hash_bang_line"):
             continue
         values = [c for c in statement.named_children if c.type != cs.TS_COMMENT]
         if (
@@ -376,8 +381,8 @@ def _is_go_identifier(name: str) -> bool:
     # combining mark.
     return bool(name) and all(
         char == cs.CHAR_UNDERSCORE
-        or unicodedata.category(char).startswith(cs.UNICODE_LETTER_CATEGORY_PREFIX)
-        or (index and unicodedata.category(char) == cs.UNICODE_DECIMAL_DIGIT_CATEGORY)
+        or unicodedata.category(char).startswith("L")
+        or (index and unicodedata.category(char) == "Nd")
         for index, char in enumerate(name)
     )
 
@@ -1306,10 +1311,10 @@ def _jsx_closing_token(
     node = parser.parse(source).root_node.descendant_for_point_range(point, point)
     while node is not None and node.type != cs.TS_JSX_OPENING_ELEMENT:
         node = node.parent
-    if node is None or node.parent is None or node.parent.type != cs.TS_JSX_ELEMENT:
+    if node is None or node.parent is None or node.parent.type != "jsx_element":
         return None
     opening = node.child_by_field_name(cs.FIELD_NAME)
-    closing_tag = node.parent.child_by_field_name(cs.FIELD_JSX_CLOSE_TAG)
+    closing_tag = node.parent.child_by_field_name("close_tag")
     closing = (
         closing_tag.child_by_field_name(cs.FIELD_NAME)
         if closing_tag is not None
@@ -1916,7 +1921,7 @@ class Renamer:
                 kept.append(site._replace(resolution=cs.EdgeResolution.HEURISTIC.value))
         if starred:
             raise RenameRefused(
-                cs.RENAME_STAR_REEXPORT.format(
+                "Cannot rename {qn}: {count} site(s) import it through an `export *` in {barrels}, which the rename cannot follow; their imports would keep naming what the barrel no longer exports".format(
                     qn=qn, count=len(starred), barrels=", ".join(sorted(barrels))
                 ),
                 starred,
@@ -2034,7 +2039,7 @@ class Renamer:
             # documented refusal (the site-level read below already does
             # this).
             raise RenameRefused(
-                cs.RENAME_DEFINITION_UNREADABLE.format(qn=qn, path=path, error=error),
+                f"Cannot rename {qn}: its file {path} cannot be read ({error}). The index names a file the tree no longer has; re-index and retry.",
                 [],
                 [],
             ) from error
@@ -2052,9 +2057,7 @@ class Renamer:
             definition.get("start_col"),
         )
         if token is None:
-            raise RenameRefused(
-                cs.RENAME_NO_DEFINITION_TOKEN.format(qn=qn, path=path), [], []
-            )
+            raise RenameRefused(f"Could not locate the name of {qn} in {path}", [], [])
         resolution = (
             cs.EdgeResolution.HEURISTIC
             if qn in self._guessed_members
@@ -2454,7 +2457,7 @@ class Renamer:
         ]
         if bound:
             raise RenameRefused(
-                cs.RENAME_TWIN_BOUND_IMPORT.format(
+                "Cannot rename {qn}: the import of `{name}` in {paths} also binds the same-named type, which that file uses; rewriting the import would leave the type unbound".format(
                     qn=report.qualified_name,
                     name=report.old_name,
                     paths=", ".join(sorted({site.path for site in bound})),
@@ -2558,6 +2561,7 @@ class Renamer:
         ]
         self._stub_preserved: set[tuple[str, int, int]] = set()
         self._stub_reexport_all_paths: set[str] = set()
+        self._decorator_proofs: dict[str, bytes] = {}
         sites.extend(self._pyi_stub_sites(qn, members, old_name, new_name, sites))
         self._refuse_unrewritable_sites(qn, members, old_name, sites, unlocatable)
         ambiguous = [
@@ -2574,13 +2578,7 @@ class Renamer:
         unknown = [s for s in unplanned if s.resolution == _RECEIVER_UNKNOWN]
         if unknown and allow_heuristic:
             raise RenameRefused(
-                cs.RENAME_RECEIVER_UNKNOWN.format(
-                    qn=qn,
-                    count=len(unknown),
-                    name=old_name,
-                    locations=_locations(unknown),
-                    option=self.heuristic_opt_in,
-                ),
+                f"Refusing to rename {qn}: {len(unknown)} use(s) of {old_name} may name another symbol ({_locations(unknown)}), and the graph has no site for them: a call through an object the source does not show to be of its class, or a name an import may bring in from a module it does not resolve. {self.heuristic_opt_in} does not rewrite them: check them by hand",
                 ambiguous,
                 unlocatable,
                 unplanned,
@@ -2604,21 +2602,14 @@ class Renamer:
             sites, new_name
         ) + self._js_imports_reserving(imports, old_name, new_name):
             raise RenameRefused(
-                cs.RENAME_RESERVED_AT_SITES.format(
-                    name=new_name,
-                    language=get_language_for_extension(Path(reserving[0].path).suffix),
-                    count=len(reserving),
-                    locations=_locations(reserving),
-                ),
+                f"Not a valid identifier: {new_name} is a reserved word in {get_language_for_extension(Path(reserving[0].path).suffix)} where {len(reserving)} use(s) sit ({_locations(reserving)})",
                 reserving,
                 unlocatable,
             )
         sites.extend(self._dotted_path_sites(members, old_name))
         if crossing := self._go_sites_losing_visibility(qn, sites, old_name, new_name):
             raise RenameRefused(
-                cs.RENAME_GO_UNEXPORTS.format(
-                    qn=qn, name=new_name, count=len(crossing)
-                ),
+                f"Refusing to rename {qn} to {new_name}: a Go name starting with a lower-case letter is private to its package, and {len(crossing)} site(s) are in another package, where {new_name} would be undefined; keep the first letter upper-case or move those uses into the package first",
                 crossing,
                 unlocatable,
             )
@@ -2651,7 +2642,7 @@ class Renamer:
             doc_mentions=doc_mentions,
             hierarchy=tuple(members),
             diff="",
-            message=cs.RENAME_PLANNED.format(count=len(sites)),
+            message=f"{len(sites)} site(s) would be rewritten",
             unplanned=tuple(unplanned),
             companions=companions,
         )
@@ -2766,12 +2757,12 @@ class Renamer:
             return
         interface, why, name = unknown
         raise RenameRefused(
-            cs.RENAME_GO_IMPLEMENTERS_UNKNOWN.format(
+            "Refusing to rename {qn}: Go interface {interface} declares {name}, and cgr cannot tell which types implement it ({why}). A type that satisfies it through {name}, or the interface itself, could be left under the old name and stop compiling. Rename it by hand and run `go build ./...` and `go vet ./...` for each build".format(
                 qn=qn,
                 interface=interface,
                 name=name,
                 why=cs.RENAME_GO_IMPLEMENTERS_UNKNOWN_WHY.get(
-                    why, cs.RENAME_GO_IMPLEMENTERS_UNKNOWN_WHY_OTHER
+                    why, "its implementers are unknown"
                 ),
             ),
             [],
@@ -2813,10 +2804,7 @@ class Renamer:
             return cs.RENAME_BAD_NAME.format(name=new_name)
         if (
             language == cs.SupportedLanguage.PYTHON
-            and (
-                normal := unicodedata.normalize(cs.PY_IDENTIFIER_NORMAL_FORM, new_name)
-            )
-            != new_name
+            and (normal := unicodedata.normalize("NFKC", new_name)) != new_name
         ):
             # Python binds the normalised name, but `__all__`, a patch target
             # or a keyword argument keep the spelling: `K` (Kelvin) binds
@@ -2887,12 +2875,12 @@ class Renamer:
         module = (
             suffix in _JS_MODULE_SUFFIXES
             or any(child.type in _JS_MODULE_STATEMENTS for child in root.named_children)
-            or package_type == cs.JS_PACKAGE_TYPE_MODULE
+            or package_type == "module"
             # Node detects a module from module-only syntax in a file no
             # extension or package type calls CommonJS.
             or (
                 suffix not in _JS_SCRIPT_SUFFIXES
-                and package_type != cs.JS_PACKAGE_TYPE_COMMONJS
+                and package_type != "commonjs"
                 and _js_has_module_syntax(root)
             )
         )
@@ -3031,7 +3019,7 @@ class Renamer:
         ]
         if reasons:
             raise RenameRefused(
-                cs.RENAME_EXTERNAL_OVERRIDE.format(
+                "Refusing to rename {qn}: {reasons}. The renamed method would no longer override it, and nothing would call it in its place; pass {option} to rename it anyway".format(
                     qn=qn,
                     reasons="; ".join(reasons),
                     option=self.external_override_opt_in,
@@ -3089,12 +3077,7 @@ class Renamer:
                     name, sorted(self._outside_supertypes(subclass, owners, prefix))
                 )
                 if declaring:
-                    return cs.RENAME_INHERITED_IMPLEMENTS_OUTSIDE.format(
-                        qn=qn,
-                        subclass=subclass,
-                        name=name,
-                        supertypes=cs.SEPARATOR_COMMA_SPACE.join(declaring),
-                    )
+                    return f"{qn} is inherited by {subclass}, which implements {name} of {cs.SEPARATOR_COMMA_SPACE.join(declaring)}, outside the project, through it"
                 step.append(subclass)
             frontier = step
         return None
@@ -3309,6 +3292,78 @@ class Renamer:
             rel_path, read_package_clause(self.repo_root / rel_path)
         )
 
+    def _python_decorator_reexports(
+        self, imports: list[ImportSite], definition: str, old_name: str
+    ) -> tuple[tuple[tuple[str, bool], ...], dict[str, bytes]]:
+        packages: dict[str, bool] = {}
+        sources: dict[str, bytes] = {}
+        patcher = Patcher(self.repo_root)
+        for site in imports:
+            if Path(site.path).name != cs.PY_PACKAGE_INIT_FILES[
+                0
+            ] or site.alias not in (None, old_name):
+                continue
+            try:
+                parsed = ast.parse(patcher.source(site.path).decode(cs.ENCODING_UTF8))
+            except (SyntaxError, ValueError):
+                packages[site.path] = False
+                sources.pop(site.path, None)
+                continue
+            proven = _proves_python_reexport(
+                parsed, site, module_key(definition), old_name
+            ) and packages.get(site.path, True)
+            packages[site.path] = proven
+            if proven:
+                sources[site.path] = patcher.raw_source(site.path)
+            else:
+                sources.pop(site.path, None)
+        return tuple(sorted(packages.items())), sources
+
+    def _record_decorator_proofs(
+        self,
+        sites: list[RenameSite],
+        decorator_sources: dict[str, bytes],
+        reexport_sources: dict[str, bytes],
+    ) -> None:
+        promoted = {s.path for s in sites if s.kind == "decorator"}
+        if not promoted:
+            return
+        proofs = {
+            path: decorator_sources[path]
+            for path in promoted
+            if path in decorator_sources
+        }
+        proofs.update(reexport_sources)
+        self._decorator_proofs = proofs
+
+    def _partition_leftover(
+        self,
+        sites: list[RenameSite],
+        leftover: list[Occurrence],
+        foreign: set[str],
+        chosen: set[str],
+        namesakes: _Namesakes,
+    ) -> list[RenameSite]:
+        unplanned: list[RenameSite] = []
+        for occurrence in leftover:
+            if not _is_eligible_occurrence(occurrence, foreign, chosen, namesakes):
+                continue
+            site = RenameSite(
+                "call" if occurrence.called else "reference",
+                occurrence.path,
+                occurrence.line,
+                occurrence.col,
+                base_module_qn(Path(occurrence.path), self.project),
+                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
+            )
+            if occurrence.proven_decorator:
+                sites.append(
+                    site._replace(kind="decorator", resolution=cs.EdgeResolution.EXACT)
+                )
+            else:
+                unplanned.append(site)
+        return unplanned
+
     def _unplanned(
         self,
         sites: list[RenameSite],
@@ -3333,32 +3388,19 @@ class Renamer:
         if language is None:
             return [], ()
         kind = _target_kind(label)
-        owners = (
-            _lua_table_owners(hierarchy, self.project, definition)
-            if language == cs.SupportedLanguage.LUA
-            and kind is cs.RenameTargetKind.FUNCTION
-            else _owners(hierarchy)
-        )
-        owner_paths = frozenset(s.path for s in definitions)
-        target = Target(
-            old_name,
-            language,
-            kind,
-            definition,
-            owners,
-            owner_paths,
-            self._rivals(hierarchy, owner_paths)
-            if kind is cs.RenameTargetKind.METHOD
-            else frozenset(),
-            frozenset((s.path, s.line, s.col) for s in definitions),
+        target, reexport_sources = self._occurrence_target(
+            definitions, definition, language, kind, imports, hierarchy, old_name
         )
         planned = {(s.path, s.line, s.col) for s in sites} | getattr(
             self, "_stub_preserved", set()
         )
         statements = [_statement(site) for site in imports]
+        decorator_sources: dict[str, bytes] = {}
         leftover = [
             occurrence
-            for occurrence in find_occurrences(self.repo_root, target)
+            for occurrence in find_occurrences(
+                self.repo_root, target, proof_sources=decorator_sources
+            )
             if (occurrence.path, occurrence.line, occurrence.col) not in planned
             and not _inside(occurrence, statements)
         ]
@@ -3371,23 +3413,10 @@ class Renamer:
             else set()
         )
         namesakes = self._namesakes(old_name, hierarchy, target)
-        unplanned = [
-            RenameSite(
-                "call" if occurrence.called else "reference",
-                occurrence.path,
-                occurrence.line,
-                occurrence.col,
-                base_module_qn(Path(occurrence.path), self.project),
-                _UNPLANNED if occurrence.certain else _RECEIVER_UNKNOWN,
-            )
-            for occurrence in leftover
-            if occurrence.path not in foreign
-            and (occurrence.path, occurrence.line, occurrence.col)
-            not in namesakes.positions
-            and not _inside(occurrence, namesakes.statements)
-            and not (occurrence.bare and _inside(occurrence, namesakes.bound))
-            and not (occurrence.bare and occurrence.path in chosen)
-        ]
+        unplanned = self._partition_leftover(
+            sites, leftover, foreign, chosen, namesakes
+        )
+        self._record_decorator_proofs(sites, decorator_sources, reexport_sources)
         positions = {(s.path, s.line, s.col) for s in unplanned}
         companions = tuple(
             other
@@ -3395,6 +3424,49 @@ class Renamer:
             if position in positions
         )
         return unplanned, companions
+
+    def _occurrence_target(
+        self,
+        definitions: list[RenameSite],
+        definition: str,
+        language: cs.SupportedLanguage,
+        kind: cs.RenameTargetKind,
+        imports: list[ImportSite],
+        hierarchy: list[str],
+        old_name: str,
+    ) -> tuple[Target, dict[str, bytes]]:
+        owners = (
+            _lua_table_owners(hierarchy, self.project, definition)
+            if language == cs.SupportedLanguage.LUA
+            and kind is cs.RenameTargetKind.FUNCTION
+            else _owners(hierarchy)
+        )
+        owner_paths = frozenset(s.path for s in definitions)
+        rivals = (
+            self._rivals(hierarchy, owner_paths)
+            if kind is cs.RenameTargetKind.METHOD
+            else frozenset()
+        )
+        python_reexports, reexport_sources = (
+            self._python_decorator_reexports(imports, definition, old_name)
+            if language is cs.SupportedLanguage.PYTHON
+            and kind is cs.RenameTargetKind.FUNCTION
+            else ((), {})
+        )
+        return (
+            Target(
+                old_name,
+                language,
+                kind,
+                definition,
+                owners,
+                owner_paths,
+                rivals,
+                frozenset((s.path, s.line, s.col) for s in definitions),
+                python_reexports=python_reexports,
+            ),
+            reexport_sources,
+        )
 
     def _rivals(
         self, hierarchy: list[str], owner_paths: frozenset[str]
@@ -3472,7 +3544,7 @@ class Renamer:
         structural = [s for s in sites if s.resolution == _STRUCTURAL]
         if structural:
             raise RenameRefused(
-                cs.RENAME_STRUCTURAL_UNLOCATABLE.format(qn=qn, count=len(structural)),
+                f"Cannot rename {qn}: {len(structural)} structural edge(s) (inherits, accepts, returns) carry no rewrite site, so the rename would leave them pointing at the old name",
                 structural,
                 unlocatable,
             )
@@ -3482,18 +3554,13 @@ class Renamer:
         siteless = [s for s in sites if s.kind == "unlocatable"]
         if siteless:
             raise RenameRefused(
-                cs.RENAME_SITELESS.format(qn=qn, count=len(siteless)),
+                f"Cannot rename {qn}: {len(siteless)} graph-known site(s) carry no rewrite location, so the rename would leave them under the old name",
                 siteless,
                 unlocatable,
             )
         if shared := self._sites_another_namesake_binds(members, old_name, sites):
             raise RenameRefused(
-                cs.RENAME_SHARED_SITE.format(
-                    qn=qn,
-                    count=len(shared),
-                    name=old_name,
-                    locations=_locations(shared),
-                ),
+                f"Refusing to rename {qn}: {len(shared)} site(s) also name another definition of {old_name} the graph binds there ({_locations(shared)}); rewriting them would leave that definition's users without the name",
                 shared,
                 unlocatable,
             )
@@ -3630,6 +3697,11 @@ class Renamer:
             site.path, site.line, site.col, old_name, new_name
         )
 
+    def _verify_decorator_proofs(self, patcher: Patcher) -> None:
+        for path, expected in getattr(self, "_decorator_proofs", {}).items():
+            if patcher.raw_source(path) != expected:
+                raise RenameRefused(cs.EDIT_CONFLICT.format(path=path), [], [])
+
     def _stage(
         self, report: RenameReport, new_name: str
     ) -> tuple[EditTransaction, dict[str, object], list[str]]:
@@ -3640,6 +3712,7 @@ class Renamer:
         patcher = Patcher(self.repo_root)
         done: set[tuple[str, int, int]] = set()
         try:
+            self._verify_decorator_proofs(patcher)
             for site in report.sites:
                 key = (site.path, site.line, site.col)
                 if key in done or site.kind in ("unlocatable", "import"):
@@ -3682,9 +3755,12 @@ class Renamer:
             raise RenameRefused(str(error), [], []) from error
         tx = EditTransaction(self.repo_root, project=self.project)
         try:
-            results = patcher.stage_into(tx)
-        except PatcherError as error:
-            # A new name the file's declared encoding cannot hold (#2901).
+            results = patcher.stage_into(
+                tx, check_unchanged=bool(getattr(self, "_decorator_proofs", None))
+            )
+        except (PatcherError, TransactionConflict) as error:
+            # A new name the file's declared encoding cannot hold (#2901),
+            # or a proof input modified concurrently before staging.
             tx.rollback()
             raise RenameRefused(str(error), [], []) from error
         broken = [key for key, result in results.items() if result.parses is False]
@@ -3720,10 +3796,7 @@ class Renamer:
                 message=cs.RENAME_PARSE_FAILED.format(files=", ".join(broken)),
             )
 
-        def verify(tree: StagedTree) -> VerificationResult | bool | None:
-            return self.verify(tree) if self.verify is not None else True
-
-        outcome = tx.commit(verify)
+        outcome = tx.commit(self.verify)
         report = report._replace(
             applied=outcome.applied,
             transaction_id=outcome.transaction_id,
@@ -3765,7 +3838,7 @@ class Renamer:
             str(entry.get(cs.EDIT_KEY_ID, "")) == transaction_id for entry in entries
         ):
             return cs.RENAME_UNDO_STACKED
-        return cs.RENAME_UNDO_UNKNOWN
+        return "unknown"
 
     def _old_name_is_back(self, report: RenameReport) -> bool:
         """Whether the old name has returned AT THE SITES this rename edited.
@@ -4191,130 +4264,110 @@ class Renamer:
         pairs += [(old, new) for old, new in reindexed_names(left_behind) if old != new]
         return pairs, sig_pairs, sig_owners, expected_namespaces
 
+    def _rename_rollback_refused(
+        self,
+        report: RenameReport,
+        reasons: str,
+        error: str,
+        is_conflict: bool,
+        verdict: Verdict,
+    ) -> PostconditionOutcome:
+        if (
+            not is_conflict
+            or self._undo_state(report.transaction_id) == cs.RENAME_UNDO_STACKED
+        ):
+            return PostconditionOutcome(
+                applied=False,
+                message=cs.RENAME_ROLLBACK_REFUSED.format(reasons=reasons, error=error),
+                verdict=verdict,
+                undone=False,
+            )
+        # The entry is absent, which proves nothing on its own -- a bounded
+        # history evicts entries whose rename is still on disk. So ask the
+        # TREE, which is the thing `undone` describes, rather than reasoning
+        # about history bookkeeping (Greptile, PR #1547).
+        if self._old_name_is_back(report):
+            return PostconditionOutcome(
+                applied=False,
+                message=(
+                    f"Rename rolled back: its postcondition failed ({reasons}) "
+                    "and its transaction had already been reversed by another actor, "
+                    "so the files were restored without this rollback doing it"
+                ),
+                verdict=verdict,
+                undone=True,
+            )
+        return PostconditionOutcome(
+            applied=False,
+            message=cs.RENAME_ROLLBACK_UNKNOWN.format(reasons=reasons),
+            verdict=verdict,
+            undone=False,
+        )
+
     def _enforce_contract(
         self, report: RenameReport, new_name: str, allow_heuristic: bool
     ) -> RenameReport:
         assert self.reingest is not None
-        try:
+
+        def prepare() -> PreparedMeasurement:
             pairs, sig_pairs, sig_owners, expected_namespaces = self._declared_renames(
                 report, new_name
             )
-            with measuring_transaction(report.transaction_id):
-                delta = measure(
-                    self.fetch_all,
-                    self.project,
-                    self.repo_root,
-                    report.files,
-                    self.reingest,
-                    declared_renames=[*pairs, *sig_pairs],
-                )
-        # The transaction has landed; a graph that cannot be measured is
-        # reported, never raised past the committed edit.
-        except Exception as error:  # noqa: BLE001
-            # The files are renamed and recorded; a graph that cannot be
-            # measured is reported, never raised past the committed edit.
-            logger.warning(cs.RENAME_CONTRACT_UNMEASURED.format(error=error))
-            return report._replace(
-                verdict=None,
-                # Only when the re-ingest may have WRITTEN. The ROLLBACK path
-                # already reported this; the initial path did not, and it is
-                # the one the caller reaches while `applied` is still True --
-                # so `_run_rename` saw a clean report and re-marked nothing,
-                # leaving no record that the graph might be partial.
-                # `verdict=None` says "could not measure", which is not the
-                # same claim as "the graph may be damaged" (found by a peer
-                # review session, PR #1547).
-                #
-                # Classified, not unconditional. `reingest` converts every
-                # prologue failure to `ReingestAborted` and rejects bad paths
-                # with `ValueError` before touching anything, so those two
-                # mean nothing was written -- the same rule `_reingest_sync`
-                # and the guarded callback apply. Setting the flag for them
-                # made the caller re-mark a graph the failure never touched,
-                # and every later scoped re-ingest was refused until a full
-                # update (Greptile, PR #1547). Matching the callback matters:
-                # it CLEARS its marker on that path, so an unconditional flag
-                # here re-created the marker it had just correctly removed.
-                graph_incomplete=not isinstance(error, ValueError | ReingestAborted),
-                message=cs.RENAME_CONTRACT_UNMEASURED.format(error=error),
+            return PreparedMeasurement(
+                expectation=rename_expectation(
+                    pairs,
+                    allow_heuristic,
+                    authorized_sig_owners=sig_owners,
+                    expected_namespaces=expected_namespaces,
+                ),
+                declared_renames=[*pairs, *sig_pairs],
             )
-        verdict = verify(
-            rename_expectation(
-                pairs,
-                allow_heuristic,
-                authorized_sig_owners=sig_owners,
-                expected_namespaces=expected_namespaces,
+
+        outcome = enforce_postcondition(
+            PostconditionContext(
+                files=report.files,
+                transaction_id=report.transaction_id,
+                message=report.message,
+                fetch_all=self.fetch_all,
+                project=self.project,
+                repo_root=self.repo_root,
+                reingest=self.reingest,
+                messages=PostconditionMessages(
+                    contract_failed="Rename rolled back, postcondition failed: {reasons}",
+                    contract_unmeasured=cs.RENAME_CONTRACT_UNMEASURED,
+                    rollback_unmeasured=cs.RENAME_ROLLBACK_UNMEASURED,
+                    rollback_refused=cs.RENAME_ROLLBACK_REFUSED,
+                ),
+                rewritten=[
+                    (f"{site.path}:{site.line}", site.resolution)
+                    for site in report.sites
+                    if site.kind != "unlocatable"
+                ],
             ),
-            delta,
-            rewritten=[
-                (f"{site.path}:{site.line}", site.resolution)
-                for site in report.sites
-                if site.kind != "unlocatable"
-            ],
+            PostconditionHooks(
+                prepare=prepare,
+                on_rollback_refused=lambda reasons, error, is_conflict, verdict: (
+                    self._rename_rollback_refused(
+                        report, reasons, error, is_conflict, verdict
+                    )
+                ),
+                measure_fn=measure,
+                verify_fn=verify,
+                undo_fn=undo_transaction,
+            ),
         )
-        if verdict.ok:
-            return report._replace(verdict=verdict)
-        reasons = "; ".join(verdict.failures)
-        report = report._replace(applied=False, verdict=verdict, undone=False)
-        try:
-            # This rename's own transaction, not whatever is newest: a
-            # later edit stacked on it refuses the rollback instead.
-            outcome = undo_transaction(self.repo_root, report.transaction_id)
-        except TransactionConflict as conflict:
-            logger.warning(str(conflict))
-            # The conflict covers two opposite situations needing opposite
-            # answers: a NEWER edit stacked on top (still applied) versus
-            # another actor having already reversed this one (restored).
-            if self._undo_state(report.transaction_id) == cs.RENAME_UNDO_STACKED:
-                return report._replace(
-                    message=cs.RENAME_ROLLBACK_REFUSED.format(
-                        reasons=reasons, error=conflict
-                    ),
-                )
-            # The entry is absent, which proves nothing on its own -- a
-            # bounded history evicts entries whose rename is still on disk.
-            # So ask the TREE, which is the thing `undone` describes, rather
-            # than reasoning about history bookkeeping (Greptile, PR #1547).
-            if self._old_name_is_back(report):
-                return report._replace(
-                    undone=True,
-                    message=cs.RENAME_ROLLBACK_ALREADY_UNDONE.format(reasons=reasons),
-                )
-            return report._replace(
-                message=cs.RENAME_ROLLBACK_UNKNOWN.format(reasons=reasons),
-            )
-        if not outcome.applied:
-            return report._replace(
-                message=cs.RENAME_ROLLBACK_REFUSED.format(
-                    reasons=reasons, error=outcome.message
-                ),
-            )
-        try:
-            self.reingest(list(report.files))
-        # The files are restored; the graph may have lost the subtree the
-        # re-ingest deleted before failing. Say so, never raise.
-        except Exception as error:  # noqa: BLE001
-            # The tree is back; the graph may have lost the subtree the
-            # re-ingest deleted before failing. Say so, never raise.
-            logger.warning(
-                cs.RENAME_ROLLBACK_UNMEASURED.format(reasons=reasons, error=error)
-            )
-            return report._replace(
-                undone=True,
-                graph_incomplete=True,
-                message=cs.RENAME_ROLLBACK_UNMEASURED.format(
-                    reasons=reasons, error=error
-                ),
-            )
         return report._replace(
-            undone=True,
-            message=cs.RENAME_CONTRACT_FAILED.format(reasons=reasons),
+            applied=outcome.applied,
+            verdict=outcome.verdict,
+            undone=outcome.undone,
+            graph_incomplete=outcome.graph_incomplete,
+            message=outcome.message,
         )
 
 
 def _external_override_reason(qn: str, row: ResultRow) -> str | None:
     if row.get(cs.KEY_OVERRIDES_EXTERNAL) is True:
-        return cs.RENAME_OVERRIDES_EXTERNAL.format(qn=qn)
+        return f"{qn} overrides a method outside the project"
     name = str(row.get(cs.KEY_NAME) or qn.rsplit(cs.SEPARATOR_DOT, 1)[-1])
     path = row.get(cs.KEY_PATH)
     if (
@@ -4329,7 +4382,7 @@ def _external_override_reason(qn: str, row: ResultRow) -> str | None:
             )
         )
     ):
-        return cs.RENAME_PROTOCOL_METHOD.format(qn=qn, name=name)
+        return f"{qn} is the Python protocol method {name}"
     outside = row.get(cs.RENAME_FACT_OUTSIDE_SUPERTYPES)
     supertypes = sorted(str(s) for s in outside) if isinstance(outside, list) else []
     # A project base explains an override marker only when the class has no
@@ -4341,10 +4394,8 @@ def _external_override_reason(qn: str, row: ResultRow) -> str | None:
     if marker is None:
         return _implemented_outside(qn, name, supertypes)
     if row.get(cs.RENAME_FACT_BASES):
-        return cs.RENAME_OVERRIDE_ALSO_OUTSIDE.format(
-            qn=qn, marker=marker, supertypes=cs.SEPARATOR_COMMA_SPACE.join(supertypes)
-        )
-    return cs.RENAME_UNMATCHED_OVERRIDE.format(qn=qn, marker=marker)
+        return f"{qn} is marked {marker} and its class also extends or implements {cs.SEPARATOR_COMMA_SPACE.join(supertypes)}, outside the project, which may declare it"
+    return f"{qn} is marked {marker} but overrides no method in the project"
 
 
 def _implemented_outside(qn: str, name: str, supertypes: list[str]) -> str | None:
@@ -4359,9 +4410,7 @@ def _implemented_outside(qn: str, name: str, supertypes: list[str]) -> str | Non
     declaring = _contract_declarers(name, supertypes)
     if not declaring:
         return None
-    return cs.RENAME_IMPLEMENTS_OUTSIDE.format(
-        qn=qn, name=name, supertypes=cs.SEPARATOR_COMMA_SPACE.join(declaring)
-    )
+    return f"{qn} implements {name} of {cs.SEPARATOR_COMMA_SPACE.join(declaring)}, outside the project"
 
 
 def _contract_declarers(name: str, supertypes: list[str]) -> list[str]:
@@ -4617,6 +4666,53 @@ def _owner_class(member: str) -> str:
     return head[:cut] if cut >= 0 else ""
 
 
+def _binds_python_name(node: ast.AST, name: str) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Store | ast.Del)
+    if isinstance(
+        node,
+        ast.FunctionDef
+        | ast.AsyncFunctionDef
+        | ast.ClassDef
+        | ast.ExceptHandler
+        | ast.MatchAs
+        | ast.MatchStar,
+    ):
+        return node.name == name
+    return isinstance(node, ast.MatchMapping) and node.rest == name
+
+
+def _proves_python_reexport(
+    parsed: ast.Module, site: ImportSite, definition: tuple[str, ...], name: str
+) -> bool:
+    # The graph identified this import, but its current source must still
+    # bind the same definition, once and without a conditional or override.
+    parent = Path(site.path).parent.parts
+    matching = [
+        node
+        for node in parsed.body
+        if isinstance(node, ast.ImportFrom)
+        and node.lineno == site.line
+        and 0 < node.level <= len(parent)
+        and node.module is not None
+        and (*parent[: len(parent) + 1 - node.level], *node.module.split("."))
+        == definition
+        and any(
+            alias.name == name and alias.asname in (None, name) for alias in node.names
+        )
+    ]
+    if len(matching) != 1:
+        return False
+    imported = 0
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.alias):
+            if node.name == "*" or (node.asname or node.name.split(".")[0]) == name:
+                imported += 1
+        elif _binds_python_name(node, name):
+            return False
+    return imported == 1
+
+
 def _statement(site: ImportSite) -> _Span:
     # The statement's own span, not its lines: `import x; helper(1)` puts a
     # call on the import's line that the import does not cover.
@@ -4631,6 +4727,25 @@ def _inside(occurrence: Occurrence, spans: list[_Span]) -> bool:
     )
 
 
+def _is_eligible_occurrence(
+    occurrence: Occurrence,
+    foreign: set[str],
+    chosen: set[str],
+    namesakes: _Namesakes,
+) -> bool:
+    if occurrence.path in foreign:
+        return False
+    if (occurrence.path, occurrence.line, occurrence.col) in namesakes.positions:
+        return False
+    if _inside(occurrence, namesakes.statements):
+        return False
+    if occurrence.bare and (
+        _inside(occurrence, namesakes.bound) or occurrence.path in chosen
+    ):
+        return False
+    return True
+
+
 def _refusal_message(
     qn: str,
     old_name: str,
@@ -4642,20 +4757,12 @@ def _refusal_message(
     # `option` is how the caller spells the opt-in: a CLI flag is not an MCP
     # parameter (issue #2886).
     if not unplanned:
-        return cs.RENAME_AMBIGUOUS.format(qn=qn, count=len(ambiguous), option=option)
-    message = cs.RENAME_UNPLANNED.format(
-        qn=qn,
-        count=len(unplanned),
-        name=old_name,
-        locations=_locations(unplanned),
-        option=option,
-    )
+        return f"Refusing to rename {qn}: {len(ambiguous)} site(s) were resolved heuristically, by overload fan-out, or only by a trace; pass {option} to rewrite through them"
+    message = f"Refusing to rename {qn}: {len(unplanned)} occurrence(s) of {old_name} in code have no site in the graph ({_locations(unplanned)}), so renaming only the sites it knows would leave them under the old name. The index may have missed them, or they may belong to a symbol it does not model; review them and pass {option} to rewrite them as guessed sites"
     if unknown:
-        message += cs.RENAME_UNPLANNED_RECEIVER_UNKNOWN.format(
-            count=unknown, option=option
-        )
+        message += f". {unknown} of them may name another symbol (a call through an object the source does not show to be of its class, or a name an import may bring in from a module it does not resolve), which {option} does not rewrite: check those by hand"
     if ambiguous:
-        message += cs.RENAME_UNPLANNED_ALSO_GUESSED.format(count=len(ambiguous))
+        message += f". {len(ambiguous)} graph site(s) were also resolved heuristically, by overload fan-out, or only by a trace"
     return message
 
 
@@ -4663,9 +4770,7 @@ def _locations(sites: list[RenameSite]) -> str:
     locations = list(dict.fromkeys(f"{s.path}:{s.line}" for s in sites))
     shown = cs.SEPARATOR_COMMA_SPACE.join(locations[: cs.RENAME_UNPLANNED_SHOWN])
     if len(locations) > cs.RENAME_UNPLANNED_SHOWN:
-        shown = cs.RENAME_UNPLANNED_MORE.format(
-            shown=shown, more=len(locations) - cs.RENAME_UNPLANNED_SHOWN
-        )
+        shown = f"{shown}, and {len(locations) - cs.RENAME_UNPLANNED_SHOWN} more"
     return shown
 
 

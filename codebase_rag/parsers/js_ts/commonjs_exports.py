@@ -59,7 +59,7 @@ def _object_call(method: str) -> bytes:
 
 _OBJECT_ASSIGN = _object_call(cs.JS_OBJECT_ASSIGN_METHOD)
 _OBJECT_FREEZE = _object_call(cs.JS_OBJECT_FREEZE_METHOD)
-_OBJECT_DEFINE_PROPERTY = _object_call(cs.JS_OBJECT_DEFINE_PROPERTY_METHOD)
+_OBJECT_DEFINE_PROPERTY = _object_call("defineProperty")
 # Wrappers that pass their operand's value through unchanged.
 _WRAPPERS = cs.TS_CAST_WRAPPER_TYPES | {cs.TS_PARENTHESIZED_EXPRESSION}
 _CAST_WRAPPERS = _WRAPPERS | {cs.TS_TYPE_ASSERTION}
@@ -195,7 +195,7 @@ class _Builtin(NamedTuple):
     export: str
 
 
-_CREATE_REQUIRE = _Builtin(cs.JS_NODE_MODULE_SPECIFIERS, cs.JS_CREATE_REQUIRE)
+_CREATE_REQUIRE = _Builtin(cs.JS_NODE_MODULE_SPECIFIERS, "createRequire")
 # Node's `url` converters keep the location they are given, so a loader made
 # for `fileURLToPath(import.meta.url)` resolves from the module's own file.
 _LOCATION_CONVERTERS = tuple(
@@ -285,12 +285,12 @@ class LocalBindings:
         # `createRequire` reads a path without one as a file, so it resolves
         # from the parent, as Node does.
         if _is_import_meta(node, cs.JS_IMPORT_META_FILE_PROPERTIES) or self._is_global(
-            node, cs.JS_FILENAME_GLOBAL
+            node, "__filename"
         ):
             return cs.PATH_CURRENT_DIR
         if _is_import_meta(
             node, cs.JS_IMPORT_META_DIRECTORY_PROPERTIES
-        ) or self._is_global(node, cs.JS_DIRNAME_GLOBAL):
+        ) or self._is_global(node, "__dirname"):
             return cs.PATH_PARENT_DIR
         return None
 
@@ -299,7 +299,7 @@ class LocalBindings:
         # import.meta.url)`: the directory the URL names.
         if not self._is_global(
             _cast_free(url.child_by_field_name(cs.FIELD_CONSTRUCTOR)),
-            cs.JS_URL_CONSTRUCTOR,
+            "URL",
         ):
             return None
         args = _call_arguments(url)
@@ -487,9 +487,7 @@ class LocalBindings:
 
 
 def _is_export_assignment(statement: Node) -> bool:
-    return any(
-        child.type == cs.TS_EXPORT_ASSIGNMENT_TOKEN for child in statement.children
-    )
+    return any(child.type == "=" for child in statement.children)
 
 
 def _is_type_only_export(statement: Node) -> bool:
@@ -925,7 +923,7 @@ def _hides_write(node: Node) -> bool:
         return callee is not None and callee.text == _EVAL
     if node.type == cs.TS_RETURN_STATEMENT:
         return not _is_deferred(node)
-    if node.type == cs.TS_JS_THIS:
+    if node.type == "this":
         return _this_is_exports(node)
     if node.type == cs.TS_IDENTIFIER and node.text == _ARGUMENTS:
         return _nearest_function(node) is None
@@ -1080,7 +1078,7 @@ def _is_read(alias: Node) -> bool:
         )
     if parent.type == cs.TS_JS_UNARY_EXPRESSION:
         operator = parent.child_by_field_name(cs.FIELD_OPERATOR)
-        return operator is not None and operator.type == cs.JS_TYPEOF_OPERATOR
+        return operator is not None and operator.type == "typeof"
     if parent.type == cs.TS_BINARY_EXPRESSION:
         operator = parent.child_by_field_name(cs.FIELD_OPERATOR)
         return operator is not None and operator.type in cs.JS_EQUALITY_OPERATORS
@@ -1100,7 +1098,7 @@ def _is_written(node: Node) -> bool:
         return True
     if parent.type == cs.TS_JS_UNARY_EXPRESSION:
         operator = parent.child_by_field_name(cs.FIELD_OPERATOR)
-        return operator is not None and operator.type == cs.JS_DELETE_OPERATOR
+        return operator is not None and operator.type == "delete"
     return False
 
 

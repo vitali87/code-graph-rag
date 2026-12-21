@@ -32,6 +32,12 @@ cgr optimize rust \
   --reference-document ./docs/performance_guide.md
 ```
 
+Before reviewing suggestions, check the target repository and **Edit Confirmation**
+in the session settings. Here the guidelines ask the agent to avoid copying an
+entire list to read its first item.
+
+![cgr optimize starts a Python review with guidelines.md and edit confirmation enabled](../assets/demos/code-optimization.gif)
+
 The agent incorporates guidance from your reference documents when suggesting optimisations, ensuring they align with your project's standards and architectural decisions.
 
 ## Using Specific Models
