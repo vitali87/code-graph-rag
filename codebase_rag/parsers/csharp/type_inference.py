@@ -1904,7 +1904,7 @@ class CSharpTypeInferenceEngine:
             for qn in self.simple_name_lookup.get(
                 path.rsplit(cs.SEPARATOR_DOT, 1)[-1], set()
             )
-            if self.function_registry.get(qn) in _TYPE_DECLS
+            if self._is_csharp_type(qn)
         ]
         if not path.startswith(cs.CSHARP_SYSTEM_PREFIX):
             return bool(types)
@@ -2493,8 +2493,7 @@ class CSharpTypeInferenceEngine:
         # Any registered type with this simple name means the receiver may
         # be first-party (even when twin ambiguity kept it untyped).
         if any(
-            self.function_registry.get(qn) in _TYPE_DECLS
-            for qn in self.simple_name_lookup.get(head, set())
+            self._is_csharp_type(qn) for qn in self.simple_name_lookup.get(head, set())
         ):
             return False
         return True
@@ -4349,7 +4348,7 @@ class CSharpTypeInferenceEngine:
         # parts/bases.
         simple = split_type_ref(type_name)[0].rsplit(cs.SEPARATOR_DOT, 1)[-1]
         for qn in self.simple_name_lookup.get(simple, set()):
-            if self.function_registry.get(qn) in _TYPE_DECLS:
+            if self._is_csharp_type(qn):
                 if self._find_name_across_parts(qn, method_name) is not None:
                     return True
         return False
@@ -4744,7 +4743,7 @@ class CSharpTypeInferenceEngine:
         if not is_global and import_map and (mapped := import_map.get(first)):
             expanded = f"{mapped}{separator}{rest}" if separator else mapped
 
-        if self.function_registry.get(expanded) in _TYPE_DECLS:
+        if self._is_csharp_type(expanded):
             return self.arity_twin(expanded, generic_arity)
         # The written path names the DECLARED form (`Zeta.Widget`), which a
         # folded qn no longer ends with, so it is looked up in the
@@ -4767,7 +4766,7 @@ class CSharpTypeInferenceEngine:
             qn
             for spelled in arity_spellings(leaf, generic_arity)
             for qn in self.simple_name_lookup.get(spelled, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
+            if self._is_csharp_type(qn)
             and self._csharp_qualified_qn_matches(qn, expanded, module_qn)
         ]
         return self._disambiguate_type_candidates(candidates, generic_arity, module_qn)
@@ -4804,6 +4803,15 @@ class CSharpTypeInferenceEngine:
         class_qn = base.rsplit(cs.SEPARATOR_DOT, 1)[0]
         return class_qn if self.function_registry.get(class_qn) in _TYPE_DECLS else None
 
+    def _is_csharp_type(self, qn: str) -> bool:
+        # Even a type in the global namespace has a declared C# name,
+        # recorded on both full and incremental indexes. The shared lookup
+        # also holds other languages, even when it has just one hit.
+        return (
+            qn in self.csharp_class_namespaced
+            and self.function_registry.get(qn) in _TYPE_DECLS
+        )
+
     def _type_name_to_qn(
         self,
         type_name: str,
@@ -4819,12 +4827,12 @@ class CSharpTypeInferenceEngine:
             type_name, generic_arity = split_type_ref(type_name)
         # An already-qualified name that IS a registered type resolves directly,
         # skipping the ambiguous simple-name sweep.
-        if self.function_registry.get(type_name) in _TYPE_DECLS:
+        if self._is_csharp_type(type_name):
             return type_name
         simple = type_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         import_map = self.import_processor.csharp_usings(module_qn)
         if import_map and (mapped := import_map.get(simple)):
-            if self.function_registry.get(mapped) in _TYPE_DECLS:
+            if self._is_csharp_type(mapped):
                 return self.arity_twin(mapped, generic_arity)
             # A type alias (`using W = Zeta.Widget;`) maps to a WRITTEN path,
             # not a qn: resolve it as one (issue #2002). An alias takes no
@@ -4839,13 +4847,8 @@ class CSharpTypeInferenceEngine:
             qn
             for spelled in arity_spellings(simple, generic_arity)
             for qn in self.simple_name_lookup.get(spelled, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
+            if self._is_csharp_type(qn)
         ]
-        # The simple-name lookup spans all languages. A Java User next to
-        # the C# User cannot make List<User>'s element ambiguous (#3102).
-        if len(candidates) > 1:
-            declared = [qn for qn in candidates if qn in self.csharp_class_namespaced]
-            candidates = declared or candidates
         return self._disambiguate_type_candidates(candidates, generic_arity, module_qn)
 
     def arity_index(self) -> CSharpArityIndex:
@@ -4922,7 +4925,7 @@ class CSharpTypeInferenceEngine:
         same_name_decls = [
             qn
             for qn in self.simple_name_lookup.get(simple_name, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
+            if self._is_csharp_type(qn)
         ]
         distinct_arities = {
             self.csharp_class_generic_arity.get(qn, 0) for qn in same_name_decls
@@ -6436,7 +6439,7 @@ class CSharpTypeInferenceEngine:
         # an unresolved spelling of it may or may not mean.
         simple = strip_generic_arguments(written).rsplit(cs.SEPARATOR_DOT, 1)[-1]
         return any(
-            self.function_registry.get(qn) in _TYPE_DECLS
+            self._is_csharp_type(qn)
             for spelled in arity_spellings(
                 simple, generic_arity_of_type_text(written) or arity
             )
@@ -7775,14 +7778,14 @@ class CSharpTypeInferenceEngine:
         written = strip_generic_arguments(dotted)
         if not written:
             return None
-        if self.function_registry.get(written) in _TYPE_DECLS:
+        if self._is_csharp_type(written):
             return written
         simple = written.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         suffix = f"{cs.SEPARATOR_DOT}{written}"
         candidates = [
             qn
             for qn in self.simple_name_lookup.get(simple, set())
-            if self.function_registry.get(qn) in _TYPE_DECLS
+            if self._is_csharp_type(qn)
             # A same-file twin carries a duplicate marker (`Helper@12`)
             # after the path; the leaf's arity then picks between them.
             # Matched as `@<digits>`, never a bare `@`: a C# verbatim
