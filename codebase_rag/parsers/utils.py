@@ -971,6 +971,15 @@ class _CallableScanState(NamedTuple):
     sites: dict[str, list[Node]] | None = None
 
 
+def _cpp_declarator_binds(declarator: Node, name: str) -> bool:
+    if declarator.type == "structured_binding_declarator":
+        return any(
+            child.type == cs.TS_IDENTIFIER and safe_decode_text(child) == name
+            for child in declarator.children
+        )
+    return cpp_declarator_name(declarator) == name
+
+
 def _cpp_declaration_declares_before(decl: Node, call_node: Node, name: str) -> bool:
     for declarator in decl.children_by_field_name(cs.FIELD_DECLARATOR):
         lhs = (
@@ -981,20 +990,32 @@ def _cpp_declaration_declares_before(decl: Node, call_node: Node, name: str) -> 
         if (
             lhs is not None
             and lhs.end_byte <= call_node.start_byte
-            and cpp_declarator_name(lhs) == name
+            and _cpp_declarator_binds(lhs, name)
         ):
             return True
     return False
 
 
+def _cpp_for_range_declares(scope: Node, call_node: Node, name: str) -> bool:
+    init = scope.child_by_field_name("initializer")
+    if (
+        init is not None
+        and init.start_byte < call_node.start_byte
+        and _cpp_scope_declares(init, call_node, name)
+    ):
+        return True
+    body = scope.child_by_field_name(cs.KEY_BODY)
+    if body is None or not (
+        body.start_byte <= call_node.start_byte and call_node.end_byte <= body.end_byte
+    ):
+        return False
+    decl = scope.child_by_field_name(cs.FIELD_DECLARATOR)
+    return decl is not None and _cpp_declarator_binds(decl, name)
+
+
 def _cpp_scope_declares(scope: Node, call_node: Node, name: str) -> bool:
     if scope.type == "for_range_loop":
-        decl = scope.child_by_field_name(cs.FIELD_DECLARATOR)
-        return (
-            decl is not None
-            and decl.end_byte <= call_node.start_byte
-            and cpp_declarator_name(decl) == name
-        )
+        return _cpp_for_range_declares(scope, call_node, name)
     if scope.type == "catch_clause":
         params = scope.child_by_field_name(cs.KEY_PARAMETERS)
         return (
@@ -1005,8 +1026,8 @@ def _cpp_scope_declares(scope: Node, call_node: Node, name: str) -> bool:
     for sibling in scope.children:
         if sibling.start_byte >= call_node.start_byte:
             return False
-        if sibling.type == "condition_clause" and _cpp_scope_declares(
-            sibling, call_node, name
+        if sibling.type in ("condition_clause", "init_statement") and (
+            _cpp_scope_declares(sibling, call_node, name)
         ):
             return True
         if sibling.type == cs.CppNodeType.DECLARATION and (

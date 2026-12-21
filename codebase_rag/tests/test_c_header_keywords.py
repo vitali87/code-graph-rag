@@ -299,3 +299,45 @@ def test_c_recovered_header_restores_includes_with_c_language(tmp_path: Path) ->
         {"proj.dep": "dep.h", "proj.api": "api.h"}
     )
     assert detached.import_mapping.get("proj.api")
+
+
+def test_cpp_for_range_loop_callback_shadowing(tmp_path: Path) -> None:
+    # Greptile P1, PR #4207: in `for (auto cb : cb()) {}`, the range expression
+    # calls the outer parameter while the loop variable only shadows `cb` inside
+    # the loop body (and a C++20 init-statement still shadows the range expr).
+    calls = _index(
+        tmp_path,
+        {
+            "range.cpp": """
+struct Seq { int *begin(); int *end(); };
+struct Fn { void operator()() const; };
+struct FnSeq { Fn *begin(); Fn *end(); };
+static Seq make_range() { return {}; }
+static Seq never_range() { return {}; }
+static void never_body() {}
+static void wrapper_range(Seq (*cb)()) {
+    for (auto cb : cb()) {
+        (void)cb;
+    }
+}
+static void wrapper_body_only(void (*cb)(), FnSeq items) {
+    for (auto cb : items) {
+        cb();
+    }
+}
+static void wrapper_init_shadow(Seq (*cb)()) {
+    for (auto cb = make_range; auto x : cb()) {
+        (void)x;
+    }
+}
+void run(FnSeq items) {
+    wrapper_range(make_range);
+    wrapper_body_only(never_body, items);
+    wrapper_init_shadow(never_range);
+}
+"""
+        },
+    )
+    assert ("proj.range.wrapper_range", "proj.range.make_range") in calls
+    assert ("proj.range.wrapper_body_only", "proj.range.never_body") not in calls
+    assert ("proj.range.wrapper_init_shadow", "proj.range.never_range") not in calls
