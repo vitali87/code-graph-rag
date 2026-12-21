@@ -7476,6 +7476,16 @@ class ImportProcessor:
         site = self._import_sites.get(module_qn, {}).get(local_name)
         return site is not None and _js_binds_whole_module(site)
 
+    def js_import_site_start(
+        self, module_qn: str, local_name: str
+    ) -> tuple[int, int] | None:
+        """1-based (line, col) where `local_name`'s import declaration begins."""
+        site = self._import_sites.get(module_qn, {}).get(local_name)
+        if site is None:
+            return None
+        line, col = _site_start(site)
+        return (line, col) if line else None
+
     @staticmethod
     def names_js_aliased_scheme(qn: str) -> bool:
         """Whether a JS/TS import's target qn is a non-standard scheme's.

@@ -558,3 +558,45 @@ export function fromAliasedOnlyRightName() { return new ao.LocalAlias().area(); 
     assert _callees(mock_ingestor, f"{project}.app.fromAliasedOnlyRightName") == {
         f"{project}.aliased_only.Circle.area": cs.EdgeResolution.EXACT
     }
+
+
+def test_block_and_function_require_imports_are_not_treated_as_shadows(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4154: a block- or function-scoped `require()` supplying
+    # the recorded import must not count as a shadow of itself, while an inner
+    # non-import redeclaration still shadows it.
+    project = _index(
+        temp_repo / "block_require",
+        {
+            "shapes.js": "class Circle { area() { return 3 } }\nmodule.exports = { Circle };",
+            "block_app.js": """class Fake { area() { return 0 } }
+{
+  const shapes = require("./shapes");
+  new shapes.Circle().area();
+}
+""",
+            "block_shadow_app.js": """class Fake { area() { return 0 } }
+{
+  const shapes = require("./shapes");
+  {
+    const shapes = { Circle: Fake };
+    new shapes.Circle().area();
+  }
+}
+""",
+            "fn_app.js": """function run() {
+  const shapes = require("./shapes");
+  return new shapes.Circle().area();
+}
+""",
+        },
+        mock_ingestor,
+    )
+    assert _callees(mock_ingestor, f"{project}.block_app") == {
+        f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert not _callees(mock_ingestor, f"{project}.block_shadow_app")
+    assert _callees(mock_ingestor, f"{project}.fn_app.run") == {
+        f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
+    }
