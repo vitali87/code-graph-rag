@@ -125,6 +125,12 @@ What the route extractors recognise, and what the links can and cannot say:
 | TypeScript | NestJS `@Controller('users')` and `@Get(':id')` expose `GET /users/:id`. A pathless `@Post()` exposes `POST /users`. |
 | Go | `http.HandleFunc` / `Handle`, and the `echo`, `gin`, `chi` and `mux` router factories |
 
+Within a module, the indexer follows literal prefixes through gin and echo
+`Group`, chi `Route` and `Mount`, Express `use` and Fastify `register`. For
+example, mounting the same Express router at `/v1` and `/v2` gives its
+`GET /users` handler two templates, `GET /v1/users` and `GET /v2/users`.
+A computed mount prefix contributes no template.
+
 For file-based JavaScript and TypeScript routes, cgr looks for a framework
 config or package dependency in the app directory. With `--capture io`,
 Next.js `app/(shop)/products/[id]/route.ts` exporting `GET` exposes
