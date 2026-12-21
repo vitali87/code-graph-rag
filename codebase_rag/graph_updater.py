@@ -4554,6 +4554,7 @@ class GraphUpdater:
         logger.info(ls.PASS_2_FILES)
         try:
             self._process_files(force=force)
+            self._log_generated_modules()
             self._mark_run_go_types_degraded_for_retry()
             # Before the partial join on an incremental run: rebuild the type
             # locations for unchanged .cs files so a partial part living in one
@@ -7689,10 +7690,12 @@ class GraphUpdater:
             except ValueError:
                 return None
             return self._member_file_on_disk(key)
-        rel = PurePosixPath(
-            *ancestor_qn[len(project_prefix) :].split(cs.SEPARATOR_DOT)
-        ).with_suffix(cs.EXT_JL)
-        return self._member_file_on_disk(rel.as_posix())
+        rel = PurePosixPath(*ancestor_qn[len(project_prefix) :].split(cs.SEPARATOR_DOT))
+        # Removing a root dotfile such as .cgrignore leaves an empty
+        # first segment. It cannot name a Julia module.
+        if not rel.name:
+            return None
+        return self._member_file_on_disk(rel.with_suffix(cs.EXT_JL).as_posix())
 
     def _julia_file_has_nested_module(
         self, path: Path, chains: Collection[tuple[str, ...]]
@@ -10097,13 +10100,24 @@ class GraphUpdater:
         # incidentally, by being an indexed and hashed file itself.
         return not self._exclusions_match_last_run()
 
+    def _log_generated_modules(self) -> None:
+        prefixes = tuple(self.factory.definition_processor.generated_source_prefixes)
+        if not prefixes:
+            return
+        count = sum(
+            language == cs.SupportedLanguage.JAVA
+            and path.relative_to(self.repo_path).as_posix().startswith(prefixes)
+            for path, language in self._parsed_files
+        )
+        logger.info("Indexed {count} generated Java module(s) this run", count=count)
+
     def _register_generated_sources(self) -> None:
         # Annotation-processor output next to a build file (issue #1140):
         # carve those exact subtrees out of the target/build prune, register
         # them as Java import-probe roots, and stamp their modules generated.
         # Recomputed per run so a build that appears between watch runs is
         # picked up; no roots leaves everything exactly as before.
-        roots = discover_generated_source_roots(self.repo_path)
+        roots = discover_generated_source_roots(self.repo_path, self.exclude_paths)
         dp = self.factory.definition_processor
         dp.generated_source_prefixes = generated_prefixes_for(roots)
         self.factory.import_processor.set_java_generated_roots(roots)
@@ -10125,11 +10139,6 @@ class GraphUpdater:
         # slots rather than taking a list from here, because a list here failed
         # open when a third consumer was added (#1720).
         self.factory.propagate_unignore_paths(resolved)
-        if roots:
-            logger.info(
-                "Indexing {count} annotation-processor generated source root(s)",
-                count=len(roots),
-            )
         # Delombok overlay (issue #1140 tier 1): rebuilt per run so a jar or
         # annotation appearing between watch runs is picked up; empty means
         # raw parsing everywhere, exactly as before. The persisted identity

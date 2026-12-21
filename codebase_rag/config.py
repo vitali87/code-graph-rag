@@ -26,9 +26,11 @@ from . import instructions_trust, logs
 from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
 from .types_defs import CgrignorePatterns, ModelConfigKwargs
+from .utils.java_build import GRADLE_GENERATED, MAVEN_GENERATED, build_dirs
 from .utils.path_utils import (
     ignore_line_error,
     is_utf8_name,
+    matches_ignore_patterns,
     ordered_ignore_block,
     should_keep_dir,
     walk_tree,
@@ -1128,6 +1130,49 @@ def _merged_patterns(
     )
 
 
+def index_exclusions(
+    repo: Path, excludes: set[str], explicit: frozenset[str] | None = None
+) -> frozenset[str]:
+    """Let the indexer's generated roots through Git's build-directory rules.
+
+    Keep the built-in prune, which only discovery can lift for an existing
+    source root. Apply the exceptions before .cgrignore and command-line
+    exclusions are added, even when the same line occurs in both.
+    """
+    layouts = (MAVEN_GENERATED, GRADLE_GENERATED)
+    build_rules = {
+        rule for rule in excludes if any(layout[0] in rule for layout in layouts)
+    }
+    # The native reader returns already merged rules. Only recover the
+    # explicit subset when a build rule could be affected.
+    if explicit is None:
+        explicit = load_cgrignore_patterns(repo).exclude if build_rules else frozenset()
+    combined = explicit | excludes
+    patterns = frozenset(build_rules - explicit)
+    if not patterns:
+        return combined
+    exceptions: list[str] = []
+    for folder in build_dirs(repo):
+        for layout in layouts:
+            root = folder.joinpath(*layout).relative_to(repo).as_posix()
+            if not root.isprintable() or cs.TRACKED_PATH_PATTERN_CHARS.search(root):
+                continue
+            if not matches_ignore_patterns(f"{root}/", patterns):
+                continue
+            # Git checks each parent. Reopen just the path to this tree,
+            # leaving sibling outputs (classes, reports, caches) excluded.
+            for depth in range(1, len(layout)):
+                parent = folder.joinpath(*layout[:depth]).relative_to(repo).as_posix()
+                if matches_ignore_patterns(f"{parent}/", patterns):
+                    exceptions.extend((f"!/{parent}/", f"/{parent}/*"))
+            exceptions.extend((f"!/{root}/", f"!/{root}/**"))
+    if not exceptions:
+        return combined
+    return (combined - patterns) | {
+        ordered_ignore_block([*sorted(patterns), *exceptions])
+    }
+
+
 def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> CgrignorePatterns:
     tracked = _tracked_source_dirs(repo_path)
     private: tuple[str, ...] = ()
@@ -1178,10 +1223,14 @@ def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> CgrignorePatterns:
             and cs.IGNORE_BLOCK_SEPARATOR not in name
             and should_keep_dir(name, parent, patterns.exclude, patterns.unignore)
         )
-    return (
+    merged = (
         initial
         if len(combined) == len(base)
         else _merged_patterns(cgr, tuple(combined), tracked)
+    )
+    return CgrignorePatterns(
+        exclude=index_exclusions(repo_path, set(merged.exclude), cgr.exclude),
+        unignore=merged.unignore,
     )
 
 
