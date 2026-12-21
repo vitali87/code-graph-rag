@@ -439,3 +439,93 @@ def build(models):
     } == {
         ("cases.build.Client.read", "models.Store.get"): "exact",
     }
+
+
+def test_local_shadow_of_same_module_class_is_ignored(tmp_path: Path) -> None:
+    # CodeRabbit Major, PR #4128: a parameter or local variable shadowing a
+    # same-module (unimported) class (`def setup(self, LocalStore): self.store =
+    # LocalStore()`) must not resolve to the module's class, while a parameter
+    # annotation still evaluates outside the method body.
+    calls = _calls(
+        tmp_path,
+        """class LocalStore:
+    def get(self):
+        return 1
+class ParamShadow:
+    def setup(self, LocalStore):
+        self.store = LocalStore()
+    def read(self):
+        return self.store.get()
+class BodyShadow:
+    def setup(self):
+        LocalStore = Cache
+        self.store = LocalStore()
+    def read(self):
+        return self.store.get()
+def build(LocalStore):
+    class EnclosingShadow:
+        def setup(self, client: LocalStore):
+            self.store = client
+        def read(self):
+            return self.store.get()
+    return EnclosingShadow
+class AnnotationKept:
+    def setup(self, client: LocalStore):
+        self.store = client
+        LocalStore = None
+    def read(self):
+        return self.store.get()
+""",
+    )
+    assert {
+        (caller, callee): resolution
+        for (caller, callee), resolution in calls.items()
+        if caller.endswith(".read")
+        and callee.endswith(".get")
+        and resolution == "exact"
+    } == {
+        ("cases.AnnotationKept.read", "cases.LocalStore.get"): "exact",
+    }
+
+
+def test_shadowed_factory_callee_is_ignored(tmp_path: Path) -> None:
+    # CodeRabbit Major, PR #4128: a parameter or local variable shadowing a
+    # module-level factory (`def setup(self, make_store): self.store =
+    # make_store()`) or class factory (`LocalStore.create()`) must not infer the
+    # module factory's return type, while an unshadowed factory call still does.
+    calls = _calls(
+        tmp_path,
+        """class LocalStore:
+    @classmethod
+    def create(cls) -> "LocalStore":
+        return cls()
+    def get(self):
+        return 1
+def make_store() -> LocalStore:
+    return LocalStore()
+class ShadowedFactoryParam:
+    def setup(self, make_store):
+        self.store = make_store()
+    def read(self):
+        return self.store.get()
+class ShadowedClassFactoryParam:
+    def setup(self, LocalStore):
+        self.store = LocalStore.create()
+    def read(self):
+        return self.store.get()
+class UnshadowedFactory:
+    def setup(self):
+        self.store = make_store()
+    def read(self):
+        return self.store.get()
+""",
+    )
+    assert {
+        (caller, callee): resolution
+        for (caller, callee), resolution in calls.items()
+        if caller.endswith(".read")
+        and callee.endswith(".get")
+        and resolution == "exact"
+    } == {
+        ("cases.UnshadowedFactory.read", "cases.LocalStore.get"): "exact",
+    }

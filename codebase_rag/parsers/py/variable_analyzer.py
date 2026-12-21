@@ -146,6 +146,28 @@ def _member_type_origin(assignment: ASTNode, type_name: str) -> _TypeOrigin:
     return _TypeOrigin.EXTERNAL
 
 
+def _callee_is_shadowed(assignment: ASTNode, ctx: _MethodWriteContext) -> bool:
+    """Whether an unannotated assignment's call expression invokes a callee
+    bound locally in the method or an enclosing def (CodeRabbit Major, #4128)."""
+    if assignment.child_by_field_name(cs.TS_FIELD_TYPE) is not None:
+        return False
+    value = assignment.child_by_field_name(cs.TS_FIELD_RIGHT)
+    while value is not None and value.type == cs.TS_PY_LIST_COMPREHENSION:
+        value = value.child_by_field_name(cs.TS_FIELD_BODY)
+    if value is None or value.type != cs.TS_PY_CALL:
+        return False
+    func = value.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if func is None:
+        return False
+    if func.type == cs.TS_PY_IDENTIFIER:
+        return (safe_decode_text(func) or "") in ctx.shadowed
+    if func.type == cs.TS_PY_ATTRIBUTE:
+        head = (safe_decode_text(func) or "").partition(cs.SEPARATOR_DOT)[0]
+        receiver = ctx.prefix.rstrip(cs.SEPARATOR_DOT)
+        return bool(head) and head != receiver and head in ctx.shadowed
+    return False
+
+
 def _bound_target_names(node: ASTNode | None) -> Iterator[str]:
     if node is None:
         return
@@ -415,6 +437,10 @@ if TYPE_CHECKING:
         def receiver_is_the_class(cls, caller_node: ASTNode) -> bool: ...
 
         def shadowed_import_names(
+            self, caller: ASTNode, module_qn: str
+        ) -> frozenset[str]: ...
+
+        def shadowed_local_names(
             self, caller: ASTNode, module_qn: str
         ) -> frozenset[str]: ...
 
@@ -1130,9 +1156,9 @@ class PythonVariableAnalyzerMixin(_VarBase):
         ctx = _MethodWriteContext(
             parameters=parameters,
             param_rebinds=_collect_parameter_rebinds(body, parameters),
-            shadowed=self.shadowed_import_names(method, module_qn),
+            shadowed=self.shadowed_local_names(method, module_qn),
             enclosing_shadowed=(
-                self.shadowed_import_names(enclosing, module_qn)
+                self.shadowed_local_names(enclosing, module_qn)
                 if enclosing is not None
                 else frozenset()
             ),
@@ -1244,6 +1270,8 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not attr_name or not attr_name.startswith(ctx.prefix):
             return None
         member = cs.PY_SELF_PREFIX + attr_name[len(ctx.prefix) :]
+        if _callee_is_shadowed(assignment, ctx):
+            return member, _UNKNOWN_MEMBER_TYPE
         local = _live_parameters(assignment, ctx)
         self._process_self_assignment(
             assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix
