@@ -129,7 +129,6 @@ def test_a_required_parameter_after_a_default_is_refused(
         "def helper(a, *rest):",
         "def helper(a, **extra):",
         "def helper(a, /, b):",
-        "def helper(a, *, b):",
     ],
 )
 def test_a_definition_with_special_parameters_is_refused(

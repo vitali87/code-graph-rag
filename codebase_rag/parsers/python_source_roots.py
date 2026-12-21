@@ -7,7 +7,6 @@ from pathlib import Path
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..utils.path_utils import (
     is_enterable_dir,
     is_regular_file,
@@ -29,23 +28,23 @@ def _package_layout(pyproject: Path) -> tuple[dict[str, str], list[str]]:
         return {}, []
     try:
         tools = tomllib.loads(pyproject.read_text(encoding=cs.ENCODING_UTF8_SIG)).get(
-            cs.PYPROJECT_KEY_TOOL
+            "tool"
         )
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}, []
     if not isinstance(tools, dict):
         return {}, []
     remaps: dict[str, str] = {}
-    match tools.get(cs.PYPROJECT_KEY_SETUPTOOLS):
-        case {cs.PYPROJECT_KEY_PACKAGE_DIR: dict(mapping)}:
+    match tools.get("setuptools"):
+        case {"package-dir": dict(mapping)}:
             remaps = {
                 name: rel for name, rel in mapping.items() if isinstance(rel, str)
             }
     dirs: list[str] = []
-    match tools.get(cs.PYPROJECT_KEY_SETUPTOOLS):
+    match tools.get("setuptools"):
         case {"packages": {"find": {"where": list(locations)}}}:
             dirs.extend(place for place in locations if isinstance(place, str))
-    match tools.get(cs.DEP_KEY_POETRY):
+    match tools.get("poetry"):
         case {"packages": list(packages)}:
             for package in packages:
                 match package:
@@ -183,6 +182,36 @@ def _walkable(dirnames: list[str]) -> list[str]:
     )
 
 
+def _collect_pyproject_import_targets(
+    current: Path, repo_path: Path, roots: set[Path], names: set[str]
+) -> None:
+    remaps, dirs = _package_layout(current / cs.PYPROJECT_PATH)
+    for name, rel in [*remaps.items(), *(("", place) for place in dirs)]:
+        if (target := _remap_target(current, rel, repo_path)) is None:
+            continue
+        directory, _ = target
+        if not name:
+            roots.add(directory)
+        else:
+            names.add(name.partition(cs.SEPARATOR_DOT)[0])
+
+
+def _collect_root_module_names(
+    repo_path: Path, roots: set[Path], modules: dict[Path, list[str]]
+) -> set[str]:
+    names: set[str] = set()
+    for directory, files in modules.items():
+        if directory in roots:
+            names.update(Path(f).stem for f in files if f != cs.INIT_PY)
+        # Bare directories (docs, data, ...) are not evidence of a package.
+        for parent in directory.parents:
+            if parent in roots:
+                names.add(directory.relative_to(parent).parts[0])
+            if parent == repo_path:
+                break
+    return names
+
+
 def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
     """Filesystem search paths and import names, even for a caller-only refresh.
 
@@ -198,31 +227,18 @@ def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
         sources = [f for f in filenames if f.endswith(cs.EXT_PY) and is_utf8_name(f)]
         if sources:
             modules[current] = sources
-        if cs.INIT_PY in sources and current != repo_path:
-            if not is_regular_file(current.parent / cs.INIT_PY):
-                roots.add(current.parent)
+        if (
+            cs.INIT_PY in sources
+            and current != repo_path
+            and not is_regular_file(current.parent / cs.INIT_PY)
+        ):
+            roots.add(current.parent)
         if current.name == cs.LANG_SRC_DIR:
             roots.add(current)
         if cs.PYPROJECT_PATH in filenames:
-            remaps, dirs = _package_layout(current / cs.PYPROJECT_PATH)
-            for name, rel in [*remaps.items(), *(("", place) for place in dirs)]:
-                if (target := _remap_target(current, rel, repo_path)) is None:
-                    continue
-                directory, _ = target
-                if not name:
-                    roots.add(directory)
-                else:
-                    names.add(name.partition(cs.SEPARATOR_DOT)[0])
+            _collect_pyproject_import_targets(current, repo_path, roots, names)
     paths = sorted(roots, key=lambda path: (len(path.parts), path))
-    for directory, files in modules.items():
-        if directory in roots:
-            names.update(Path(f).stem for f in files if f != cs.INIT_PY)
-        # Bare directories (docs, data, ...) are not evidence of a package.
-        for parent in directory.parents:
-            if parent in roots:
-                names.add(directory.relative_to(parent).parts[0])
-            if parent == repo_path:
-                break
+    names.update(_collect_root_module_names(repo_path, roots, modules))
     return [str(path) for path in paths], frozenset(names)
 
 
@@ -238,7 +254,7 @@ def _record_root(
     candidates = roots.setdefault(top_level, [])
     if (name, dotted_dir) not in candidates:
         candidates.append((name, dotted_dir))
-        logger.debug(ls.IMP_PY_SOURCE_ROOT, name=name, path=dotted_dir)
+        logger.debug("Python source root: {name} -> {path}", name=name, path=dotted_dir)
 
 
 def discover_python_source_roots(repo_path: Path) -> dict[str, list[tuple[str, str]]]:

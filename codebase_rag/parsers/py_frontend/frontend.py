@@ -30,7 +30,6 @@ from pathlib import Path
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...config import settings
 from ..frontend_mode import resolve_frontend_mode
 from ..frontends.protocol import CallSiteKey, ResolvedCallSite, SemanticFacts
@@ -143,9 +142,8 @@ def _record_site(
         EOFError,
         KeyError,
     ):
-        # EOFError/OSError: another process raced jedi's on-disk parser cache.
-        # KeyError: parso evicted a module jedi still looks up (issue #3290).
-        # A lost site degrades to the heuristics.
+        # EOFError/OSError: concurrent cache race; KeyError: parso evicted a
+        # module jedi still looks up (#3290). Degrade this site to heuristics.
         return
     target = _single_resolvable_target(names)
     if target is None:
@@ -247,5 +245,8 @@ def run_python_frontend(repo_path: Path, files: list[Path]) -> SemanticFacts:
         ):
             degraded += 1
     if degraded:
-        logger.info(ls.PY_FRONTEND_BUDGET_DEGRADED, count=degraded)
+        logger.info(
+            "Jedi budget exceeded in {count} file(s); those fall back to heuristics",
+            count=degraded,
+        )
     return facts
