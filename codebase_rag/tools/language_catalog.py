@@ -30,6 +30,7 @@ from ..parsers import (
     csharp_frontend,
     go_frontend,
     java_frontend,
+    php_frontend,
     py_frontend,
 )
 from ..parsers.ast_grep_tier import (
@@ -212,6 +213,15 @@ def frontend_catalog() -> list[FrontendEntry]:
             cs.JavaFrontend.HEURISTIC,
             java_frontend.resolve_java_frontend,
             java_frontend.java_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.PHP_PARSER,
+            (cs.SupportedLanguage.PHP,),
+            cs.SETTING_PHP_FRONTEND,
+            settings.PHP_FRONTEND,
+            cs.PhpFrontend.TREESITTER,
+            php_frontend.resolve_php_frontend,
+            php_frontend.php_frontend_available,
         ),
         _frontend_entry(
             cs.FrontendName.JEDI,

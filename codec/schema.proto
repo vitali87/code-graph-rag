@@ -528,6 +528,8 @@ message GraphCodeIndex {
     repeated string positional_params = 26;
     bool is_body_scoped_name = 27;
     bool is_macro = 28;
+    // PHP named functions retain their declaring namespace across snapshots.
+    string namespace = 29;
   }
 
   message Method {

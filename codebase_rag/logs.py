@@ -542,6 +542,8 @@ JAVA_FRONTEND_PARSE_FAILED = (
     "javac frontend emitted unreadable output (stdout={stdout}, stderr={stderr})"
 )
 
+PHP_FRONTEND_FAILED = "PHP {mode} returned no usable facts: {error}"
+
 SYNC_LOCK_UNGUARDED = (
     "Cannot create the sync lock {path} ({error}); this sync of {repo} runs "
     "without it, so concurrent syncs of this checkout are not excluded. Point "

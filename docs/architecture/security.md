@@ -104,6 +104,11 @@ and important external-tool paths include:
 - **Java:** `JAVA_FRONTEND=heuristic` is the default; `javac` enables compiler
   analysis. Separately, Lombok preprocessing can run when Java, a Lombok JAR and
   a matching project are found; heuristic mode is not a promise of no subprocesses.
+- **PHP** uses tree-sitter by default. Both opt-in modes execute PHP and load
+  packages from `$CGR_HOME/php/vendor`. Keep that installation outside the
+  project and under your control. PHPStan reads installed dependency sources
+  in the project's `vendor` directory with a temporary configuration. The
+  helper does not load the project's Composer autoloader or PHPStan config.
 
 Toolchain subprocesses are not sandboxed and may use the host environment and
 network. Review installed tools and preprocessing as well as the selected

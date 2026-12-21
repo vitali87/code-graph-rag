@@ -35,10 +35,10 @@ Scoped to: php-diff
 │ CONTAINS_FOLDER     │    15 │
 │ OVERRIDES           │     8 │
 │ IMPLEMENTS          │     8 │
+│ REFERENCES          │     2 │
 │ DEPENDS_ON_EXTERNAL │     2 │
-│ REFERENCES          │     1 │
 ├─────────────────────┼───────┤
-│ Total Relationships │   932 │
+│ Total Relationships │   933 │
 └─────────────────────┴───────┘
 --- stderr
 Fetching graph statistics...

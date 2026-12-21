@@ -89,6 +89,9 @@ class SemanticFacts:
     # leaves the repo, so the name-trie fallback must not fabricate a first-party edge.
     external_sites: set[CallSiteKey] = field(default_factory=set)
     # C#-specific families today (generalization deferred until a second consumer).
+    # Declared names in PHP lookup order, keyed by relative path, line
+    # and byte column. The graph can also join inherited methods by name.
+    php_names: dict[tuple[str, int, int], tuple[str, ...]] = field(default_factory=dict)
     base_kinds: BaseKindMap = field(default_factory=dict)
     partial_groups: list[list[tuple[str, int]]] = field(default_factory=list)
     query_calls: list[QueryCall] = field(default_factory=list)
@@ -134,6 +137,7 @@ class SemanticFacts:
         return not (
             self.resolved_call_sites
             or self.external_sites
+            or self.php_names
             or self.base_kinds
             or self.partial_groups
             or self.query_calls

@@ -131,6 +131,7 @@ codebase_rag = [
     "parsers/go_frontend/gotypes/go.mod",
     "parsers/go_frontend/gotypes/go.sum",
     "parsers/java_frontend/javac/cgr/*.java",
+    "parsers/php_frontend/*.php",
     "parsers/ast_grep_patterns/*.yaml",
     "analyzers/ast_grep_rules/*/*.yaml",
     # Julia's pip grammar ships no HIGHLIGHTS_QUERY, so its highlights come

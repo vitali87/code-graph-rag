@@ -27,6 +27,7 @@ from codebase_rag.parsers import ast_grep_tier
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_frontend
 from codebase_rag.parsers.go_frontend import frontend as go_frontend
 from codebase_rag.parsers.java_frontend import frontend as java_frontend
+from codebase_rag.parsers.php_frontend import frontend as php_frontend
 from codebase_rag.services import provenance
 from codebase_rag.stack import constants as stack_cs
 from codebase_rag.stack import manager as stack_manager
@@ -87,6 +88,7 @@ def _runtime_data_files() -> list[Path]:
         provenance._SCHEMA_FILE,
         compose,
         java_frontend._TOOL_SRC / java_frontend._TOOL_SOURCE,
+        *(php_frontend._TOOL_SRC / name for name in php_frontend._TOOL_SOURCES),
         *(go_frontend._TOOL_SRC / name for name in go_frontend._TOOL_SOURCES),
         *(csharp_frontend._TOOL_SRC / name for name in csharp_frontend._TOOL_SOURCES),
         *ast_grep_tier._PATTERNS_DIR.glob("*.yaml"),
