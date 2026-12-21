@@ -681,3 +681,13 @@ PY_CAPTURE_SHADOW_BINDERS = frozenset({TS_PY_ASSIGNMENT, TS_PY_FOR_STATEMENT})
 PY_DECORATED_DEFINITION_TYPES = frozenset(
     {TS_PY_FUNCTION_DEFINITION, TS_PY_CLASS_DEFINITION}
 )
+
+PYTEST_FIXTURE_NAMES = frozenset(
+    {"fixture", "pytest.fixture", "pytest_asyncio.fixture"}
+)
+PYTEST_CONFTEST = "conftest.py"
+PYTEST_AUTOUSE = "autouse"
+PYTEST_TEST_PREFIX = "test"
+PYTEST_INJECTION = "fixture"
+PYTEST_PARAMETRIZE = "pytest.mark.parametrize"
+PYTEST_INDIRECT = "indirect"
