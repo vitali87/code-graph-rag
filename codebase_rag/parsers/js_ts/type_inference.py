@@ -1371,6 +1371,8 @@ class JsTypeInferenceEngine:
                 class_qn = self._resolve_js_class_name(class_name, module_qn)
                 return class_qn or class_name
 
+            return self._namespace_constructor_type(value_node, module_qn, language)
+
         elif value_node.type == cs.TS_CALL_EXPRESSION and (
             call_type := self._infer_js_call_value_type(value_node, module_qn)
         ):
@@ -1381,6 +1383,44 @@ class JsTypeInferenceEngine:
             node_type=value_node.type,
         )
         return None
+
+    def _namespace_constructor_type(
+        self,
+        value: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage | None,
+    ) -> str | None:
+        constructor = ut.constructor_of(value)
+        if constructor is None or constructor.type != cs.TS_MEMBER_EXPRESSION:
+            return None
+        obj = constructor.child_by_field_name(cs.FIELD_OBJECT)
+        prop = constructor.child_by_field_name(cs.FIELD_PROPERTY)
+        if (
+            obj is None
+            or obj.type != cs.TS_IDENTIFIER
+            or prop is None
+            or prop.type != cs.TS_PROPERTY_IDENTIFIER
+        ):
+            return None
+        namespace, name = safe_decode_text(obj), safe_decode_text(prop)
+        imports = self.import_processor
+        if (
+            not namespace
+            or not name
+            or not imports.binds_js_whole_module(module_qn, namespace)
+        ):
+            return None
+        target = imports.import_mapping.get(module_qn, {}).get(namespace)
+        if not target or self._js_bound_by_enclosing_callable(
+            value, namespace, language
+        ):
+            return None
+        qn = imports.follow_js_reexports(
+            f"{target}{cs.SEPARATOR_DOT}{name}",
+            imports.module_qn_to_file_path,
+            self.function_registry,
+        )
+        return qn if self.function_registry.get(qn) == NodeType.CLASS else None
 
     def _infer_js_call_value_type(
         self, value_node: ASTNode, module_qn: str

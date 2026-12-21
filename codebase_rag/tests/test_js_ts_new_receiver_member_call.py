@@ -392,3 +392,74 @@ def test_binding_scan_is_not_repeated_per_construction(
         f"{project}.m.Box.bump": cs.EdgeResolution.EXACT
     }
     assert scanned.call_count <= 10 * n, scanned.call_count
+
+
+@pytest.mark.parametrize(
+    ("ext", "declaration", "binding", "type_args"),
+    [
+        (
+            "ts",
+            "export class Circle<T> { area() { return 3 } }",
+            'import * as shapes from "./shapes";',
+            "<number>",
+        ),
+        (
+            "js",
+            "class Circle { area() { return 3 } }\nmodule.exports = { Circle };",
+            'const shapes = require("./shapes");',
+            "",
+        ),
+    ],
+    ids=["typescript", "commonjs"],
+)
+def test_namespace_constructions_type_locals_and_chains(
+    temp_repo: Path,
+    mock_ingestor: MagicMock,
+    ext: str,
+    declaration: str,
+    binding: str,
+    type_args: str,
+) -> None:
+    project = _index(
+        temp_repo / "namespace",
+        {
+            f"shapes.{ext}": declaration,
+            f"app.{ext}": f"""{binding}
+class Circle {{ area() {{ return 1 }} }}
+function local() {{ const c = new shapes.Circle{type_args}(); return c.area(); }}
+function chain() {{ return new shapes.Circle{type_args}().area(); }}
+function parens() {{ return (new shapes.Circle{type_args}()).area(); }}
+function shadow(shapes) {{ return new shapes.Circle().area(); }}
+function deep() {{ return new shapes.sub.Circle().area(); }}
+""",
+        },
+        mock_ingestor,
+    )
+    for name in ("local", "chain", "parens"):
+        assert _callees(mock_ingestor, f"{project}.app.{name}") == {
+            f"{project}.shapes.Circle.area": cs.EdgeResolution.EXACT
+        }, name
+    for name in ("shadow", "deep"):
+        assert not _callees(mock_ingestor, f"{project}.app.{name}"), name
+
+
+def test_namespace_class_reexport_and_missing_member(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    project = _index(
+        temp_repo / "barrel",
+        {
+            "shape.ts": "export class Circle { area() { return 3 } }",
+            "index.ts": 'export { Circle as Round } from "./shape";',
+            "app.ts": """import * as ns from "./index";
+class Round { area() { return 0 } }
+export function use() { const value = new ns.Round(); return value.area(); }
+export function unknown() { return new ns.Missing().area(); }
+""",
+        },
+        mock_ingestor,
+    )
+    assert _callees(mock_ingestor, f"{project}.app.use") == {
+        f"{project}.shape.Circle.area": cs.EdgeResolution.EXACT
+    }
+    assert not _callees(mock_ingestor, f"{project}.app.unknown")

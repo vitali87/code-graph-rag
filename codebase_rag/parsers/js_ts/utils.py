@@ -444,7 +444,7 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
     # under any parentheses, is returned: `(new Box() || other)` can
     # evaluate to something else.
     text = text.rstrip()
-    if not text.lstrip("( \t\r\n").startswith("new"):
+    if not text.lstrip("( \t\r\n").startswith(cs.JS_NEW_KEYWORD):
         return None
     end = start + len(text.encode(cs.ENCODING_UTF8))
     node = root.named_descendant_for_byte_range(start, end)
