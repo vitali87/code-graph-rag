@@ -151,3 +151,84 @@ def test_singleton_kind_survives_protobuf_export(tmp_path: Path) -> None:
         for node in index.nodes
         if node.HasField("class_node")
     } == {"shapes.Shapes.Circle": "", "shapes.Shapes.Circle$": "object"}
+
+
+def test_companion_member_renamed_and_wildcard_imports(tmp_path: Path) -> None:
+    # Greptile P1, PR #4075: member, renamed, and wildcard imports from a
+    # companion object must resolve to `C$`, even when `class C` defines an
+    # instance method of the same name.
+    _write(
+        tmp_path,
+        "Items.scala",
+        """package app
+class C {
+  def make(): Int = 0
+}
+object C {
+  def make(): Int = 1
+  def helper(): Int = 2
+}
+""",
+    )
+    _write(
+        tmp_path,
+        "Direct.scala",
+        """package other
+import app.C.make
+object Direct {
+  def run(): Int = make()
+}
+""",
+    )
+    _write(
+        tmp_path,
+        "Renamed.scala",
+        """package other
+import app.C.{make => factory}
+object Renamed {
+  def run(): Int = factory()
+}
+""",
+    )
+    _write(
+        tmp_path,
+        "Wildcard.scala",
+        """package other
+import app.C._
+object Wildcard {
+  def run(): Int = make() + helper()
+}
+""",
+    )
+    _write(
+        tmp_path,
+        "BlockImport.scala",
+        """package other {
+  import app.C.{make => factory}
+  object BlockRenamed {
+    def run(): Int = factory()
+  }
+}
+package other2 {
+  import app.C._
+  object BlockWildcard {
+    def run(): Int = make()
+  }
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    assert _targets(graph, "Direct.Direct.run") == {("CALLS", "Items.C$.make", "exact")}
+    assert _targets(graph, "Renamed.Renamed.run") == {
+        ("CALLS", "Items.C$.make", "exact")
+    }
+    assert _targets(graph, "Wildcard.Wildcard.run") == {
+        ("CALLS", "Items.C$.make", "heuristic"),
+        ("CALLS", "Items.C$.helper", "heuristic"),
+    }
+    assert _targets(graph, "BlockImport.BlockRenamed.run") == {
+        ("CALLS", "Items.C$.make", "exact")
+    }
+    assert _targets(graph, "BlockImport.BlockWildcard.run") == {
+        ("CALLS", "Items.C$.make", "exact")
+    }
