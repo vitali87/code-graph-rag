@@ -1475,7 +1475,9 @@ class TypeInferenceEngine:
         # INSTANTIATES on a call that now reaches a static factory (#2012).
         self.dart_constructor_qns.difference_update(qns)
 
-    def js_callable_return_type(self, callable_qn: str, static: bool) -> str | None:
+    def js_callable_return_type(
+        self, callable_qn: str, static: bool, *, awaited: bool = False
+    ) -> str | None:
         """The class a JS/TS method or function returns, read in its own file.
 
         Unlike the languages that record a hop's return in
@@ -1497,7 +1499,7 @@ class TypeInferenceEngine:
         if (kind == NodeType.FUNCTION) != (len(path) == 1):
             return None
         return self.js_type_inference.callable_return_type(
-            root, path, module_qn, language, static
+            root, path, module_qn, language, static, awaited=awaited
         )
 
     def js_static_member(
