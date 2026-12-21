@@ -49,6 +49,22 @@ class Review(TypedDict, total=False):
     error: str
 
 
+class AuthorOptions(TypedDict, total=False):
+    action: str
+    purpose: str
+    scope: str
+    topic: str
+    target: str
+    content: str
+    previous: str
+    paths: list[str] | None
+    directory: str
+    apply_preview: str
+
+
+_OPTION_FIELDS = frozenset(AuthorOptions.__annotations__)
+
+
 @dataclass(frozen=True)
 class Request:
     action: str
@@ -61,6 +77,24 @@ class Request:
     paths: list[str]
     directory: str
     apply_preview: str
+
+
+def build_request(options: AuthorOptions) -> Request:
+    if unknown := set(options) - _OPTION_FIELDS:
+        names = ", ".join(sorted(unknown))
+        raise TypeError(f"Unexpected keyword argument(s): {names}")
+    return Request(
+        action=options.get("action", "review"),
+        purpose=options.get("purpose", "planning"),
+        scope=options.get("scope", ""),
+        topic=options.get("topic", ""),
+        target=options.get("target", ""),
+        content=options.get("content", ""),
+        previous=options.get("previous", ""),
+        paths=options.get("paths") or [],
+        directory=options.get("directory", "."),
+        apply_preview=options.get("apply_preview", ""),
+    )
 
 
 def _duplicates(docs: list[Document]) -> list[_Duplicate]:
@@ -152,35 +186,65 @@ def _append(doc: Document, more: list[str]) -> str:
     return text + end.join(more) + end
 
 
+def _sync_document(
+    doc: Document, before: Entry, after: Entry, *, required: bool
+) -> str | None:
+    if before.key != after.key and doc.matching_entries(after):
+        raise ValueError(md.CONFLICT.format(text=after.text))
+    found = doc.matching_entries(before)
+    if not found and not required:
+        return None
+    if len(found) != 1:
+        raise ValueError(md.NO_MATCH.format(path=doc.path))
+    item = found[0]
+    if item.done != before.done:
+        raise ValueError(md.CONFLICT.format(text=item.text))
+    if bool(item.marker) != bool(after.marker):
+        raise ValueError(md.INVALID_ENTRY)
+    lines = doc.lines.copy()
+    old = lines[item.line]
+    ending = old[len(old.rstrip("\r\n")) :]
+    lines[item.line] = after.render(item.marker) + ending
+    return "".join(lines)
+
+
 def _sync(
     parser: Parser, target: Document, peers: list[Document], request: Request
 ) -> dict[str, str]:
     before, after = _one(parser, request.previous), _one(parser, request.content)
     changes: dict[str, str] = {}
     for doc in (target, *peers):
-        if before.key != after.key and doc.matches(after):
-            raise ValueError(md.CONFLICT.format(text=after.text))
-        matches = doc.matches(before)
-        if not matches and doc is not target:
-            continue
-        if len(matches) != 1:
-            raise ValueError(md.NO_MATCH.format(path=doc.path))
-        item = matches[0]
-        if item.done != before.done:
-            raise ValueError(md.CONFLICT.format(text=item.text))
-        if bool(item.marker) != bool(after.marker):
-            raise ValueError(md.INVALID_ENTRY)
-        lines = doc.lines.copy()
-        old = lines[item.line]
-        ending = old[len(old.rstrip("\r\n")) :]
-        lines[item.line] = after.render(item.marker) + ending
-        changes[doc.path] = "".join(lines)
+        updated = _sync_document(doc, before, after, required=doc is target)
+        if updated is not None:
+            changes[doc.path] = updated
     return changes
 
 
 def _link(source: Document, destination: Document) -> str:
     relative = os.path.relpath(destination.path, Path(source.path).parent)
     return quote(Path(relative).as_posix())
+
+
+def _consolidate_plan(
+    doc: Document,
+    target: Document,
+    seen: defaultdict[str, set[bool | None]],
+) -> tuple[str, list[str]]:
+    items = [e for e in doc.entries if e.portable]
+    if not items:
+        raise ValueError(md.NO_PORTABLE_ENTRIES.format(path=doc.path))
+    new: list[str] = []
+    lines = doc.lines.copy()
+    for item in items:
+        if states := seen.get(item.key):
+            if states != {item.done}:
+                raise ValueError(md.CONFLICT.format(text=item.text))
+        else:
+            new.append(item.render())
+            seen[item.key].add(item.done)
+        lines[item.line] = ""
+    lines[items[0].line] = md.MOVED.format(link=_link(doc, target)) + doc.newline * 2
+    return "".join(lines), new
 
 
 def _consolidate(
@@ -201,19 +265,7 @@ def _consolidate(
     changes: dict[str, str] = {}
     for path in paths:
         doc = plans[path]
-        items = [e for e in doc.entries if e.portable]
-        if not items:
-            raise ValueError(md.NO_PORTABLE_ENTRIES.format(path=path))
-        new: list[str] = []
-        lines = doc.lines.copy()
-        for item in items:
-            if states := seen.get(item.key):
-                if states != {item.done}:
-                    raise ValueError(md.CONFLICT.format(text=item.text))
-            else:
-                new.append(item.render())
-                seen[item.key].add(item.done)
-            lines[item.line] = ""
+        rewritten, new = _consolidate_plan(doc, target, seen)
         if new:
             if additions:
                 additions.append("")
@@ -224,10 +276,7 @@ def _consolidate(
                     *new,
                 ]
             )
-        lines[items[0].line] = (
-            md.MOVED.format(link=_link(doc, target)) + doc.newline * 2
-        )
-        changes[path] = "".join(lines)
+        changes[path] = rewritten
     if additions:
         changes[target.path] = _append(target, additions)
     return changes
@@ -273,39 +322,35 @@ def _check_changes(
     else:
         entry = _one(parser, request.content)
         for doc in updated.values():
-            if not any(e.done == entry.done for e in doc.matches(entry)):
+            if not any(e.done == entry.done for e in doc.matching_entries(entry)):
                 raise ValueError(md.UNSAFE_EDIT.format(path=doc.path))
 
 
-def _propose(
-    files: ProjectFiles,
+def _plan_changes(
     parser: Parser,
+    target: Document,
+    peers: list[Document],
     request: Request,
-) -> Review:
-    docs = corpus(files, parser, request.directory)
-    review, target, peers = _review(docs, request)
-    if request.action == MarkdownAction.REVIEW:
-        return review
-    if target is None:
-        raise ValueError(md.UNKNOWN_TARGET)
+) -> tuple[dict[str, str], list[str]]:
     if request.action == MarkdownAction.APPEND:
         entry = _one(parser, request.content)
-        existing = [d.path for d in (target, *peers) if d.matches(entry)]
+        existing = [d.path for d in (target, *peers) if d.matching_entries(entry)]
         if existing:
             if request.apply_preview:
                 raise ValueError(md.STALE)
-            review.update(status="duplicate", files=existing)
-            return review
-        changes = {target.path: _append(target, [request.content])}
-    elif request.action == MarkdownAction.SYNC:
-        changes = _sync(parser, target, peers, request)
-    else:
-        changes = _consolidate(target, peers, request.paths)
-    if len(changes) > md.MAX_EDITS:
-        raise ValueError(md.EDIT_LIMIT)
-    by_path = {d.path: d for d in docs}
-    _check_changes(parser, changes, by_path, target, request)
-    files.verify_root_unchanged()
+            return {}, existing
+        return {target.path: _append(target, [request.content])}, []
+    if request.action == MarkdownAction.SYNC:
+        return _sync(parser, target, peers, request), []
+    return _consolidate(target, peers, request.paths), []
+
+
+def _stage_changes(
+    files: ProjectFiles,
+    target: Document,
+    changes: dict[str, str],
+    by_path: dict[str, Document],
+) -> tuple[EditTransaction, str]:
     tx = EditTransaction(files.root)
     digest = hashlib.sha256()
     digest.update(str(files.root).encode())
@@ -321,14 +366,38 @@ def _propose(
             digest.update(hashlib.sha256(value).digest())
     if not tx.staged:
         raise ValueError(md.NO_EDITS)
+    return tx, digest.hexdigest()
+
+
+def _propose(
+    files: ProjectFiles,
+    parser: Parser,
+    request: Request,
+) -> Review:
+    docs = corpus(files, parser, request.directory)
+    review, target, peers = _review(docs, request)
+    if request.action == MarkdownAction.REVIEW:
+        return review
+    if target is None:
+        raise ValueError(md.UNKNOWN_TARGET)
+    changes, duplicates = _plan_changes(parser, target, peers, request)
+    if duplicates:
+        review.update(status="duplicate", files=duplicates)
+        return review
+    if len(changes) > md.MAX_EDITS:
+        raise ValueError(md.EDIT_LIMIT)
+    by_path = {d.path: d for d in docs}
+    _check_changes(parser, changes, by_path, target, request)
+    files.verify_root_unchanged()
+    tx, preview_id = _stage_changes(files, target, changes, by_path)
     diff = tx.diff()
     if len(diff.encode()) > md.MAX_PREVIEW_BYTES:
         raise ValueError(md.EDIT_LIMIT)
     review.update(files=[s.path for s in tx.staged], diff=diff)
     if not request.apply_preview:
-        review.update(status="preview", preview_id=digest.hexdigest())
+        review.update(status="preview", preview_id=preview_id)
         return review
-    if request.apply_preview != digest.hexdigest():
+    if request.apply_preview != preview_id:
         raise ValueError(md.STALE)
     files.verify_root_unchanged()
     outcome = tx.commit()

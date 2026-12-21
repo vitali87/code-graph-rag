@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Unpack
 
 from loguru import logger
 from mcp.types import ToolAnnotations
@@ -5783,30 +5783,9 @@ class MCPToolsRegistry:
             raise
 
     async def author_markdown(
-        self,
-        action: str = "review",
-        purpose: str = "planning",
-        scope: str = "",
-        topic: str = "",
-        target: str = "",
-        content: str = "",
-        previous: str = "",
-        paths: list[str] | None = None,
-        directory: str = ".",
-        apply_preview: str = "",
+        self, **options: Unpack[markdown_authoring.AuthorOptions]
     ) -> markdown_authoring.Review:
-        request = markdown_authoring.Request(
-            action=action,
-            purpose=purpose,
-            scope=scope,
-            topic=topic,
-            target=target,
-            content=content,
-            previous=previous,
-            paths=paths or [],
-            directory=directory,
-            apply_preview=apply_preview,
-        )
+        request = markdown_authoring.build_request(options)
         async with self._ingestor_lock:
             return await _run_in_thread(
                 markdown_authoring.author, self.project_files, request

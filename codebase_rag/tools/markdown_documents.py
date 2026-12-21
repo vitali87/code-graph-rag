@@ -91,7 +91,7 @@ class Document:
         body = _words(" ".join(entry.text for entry in self.entries))
         return 3 * len(terms & focus) + len(terms & body)
 
-    def matches(self, entry: Entry) -> list[Entry]:
+    def matching_entries(self, entry: Entry) -> list[Entry]:
         return [other for other in self.entries if other.key == entry.key]
 
 
