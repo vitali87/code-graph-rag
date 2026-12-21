@@ -51,6 +51,7 @@ from .cpp.function_values import (
     c_function_value_identifiers,
     local_enumerator_names,
 )
+from .cpp.included_tables import TableReader
 from .cpp.pointer_calls import PointerCalls
 from .cpp.type_inference import CppTypeInferenceEngine
 from .csharp import type_inference as csharp_ti
@@ -3649,6 +3650,7 @@ class CallProcessor:
         language: cs.SupportedLanguage,
         queries: Mapping[cs.SupportedLanguage, LanguageQueries],
         func_class_captures_cache: dict[Path, dict] | None = None,
+        table_reader: TableReader | None = None,
     ) -> None:
         # Pre-pass: record which functions are bound to a class's callable
         # fields (FQNSpec(get_name=_python_get_name, ...)). Runs before call
@@ -3667,7 +3669,7 @@ class CallProcessor:
                 file_path, cached_relative_path(file_path, self.repo_path)
             )
             if language in _C_FAMILY_LANGUAGES:
-                self._pointer_calls.collect(module_qn, root_node)
+                self._pointer_calls.collect(module_qn, root_node, table_reader)
                 return
             sites = self._field_sites[file_path] = []
             self._collect_ctor_field_metadata(root_node, module_qn)
@@ -3722,8 +3724,13 @@ class CallProcessor:
             site for sites in self._field_sites.values() for site in sites
         )
 
-    def pointer_modules(self) -> tuple[set[str], set[str]]:
-        return set(self._pointer_calls.units), self._pointer_calls.participants
+    def pointer_modules(self) -> tuple[set[str], set[str], dict[str, str]]:
+        units = self._pointer_calls.units
+        return (
+            set(units),
+            self._pointer_calls.participants,
+            {key: module for module, unit in units.items() for key in unit.fragments},
+        )
 
     def _collect_ctor_field_metadata(self, root_node: Node, module_qn: str) -> None:
         # For every class in this file, record the ordered ctor param names
@@ -4284,6 +4291,8 @@ class CallProcessor:
             )
         if language == cs.SupportedLanguage.GO:
             self._ingest_go_module_references(root_node, module_qn, language, queries)
+        if language in _C_FAMILY_LANGUAGES:
+            self._ingest_table_references(module_qn)
         if language == cs.SupportedLanguage.C:
             # A file-scope ops table or hook struct (`static hooks_t h = {
             # my_alloc, my_free };`) is wired when the program loads, often in
@@ -11097,6 +11106,9 @@ class CallProcessor:
             targets = self._resolver.linkable_variants(
                 callee_qn, targets, ctx.module_qn
             )
+            targets = self._included_variants(
+                ctx.module_qn, call_name, callee_qn, targets
+            )
         if ctx.language in (
             cs.SupportedLanguage.RUST,
             cs.SupportedLanguage.JULIA,
@@ -12399,6 +12411,25 @@ class CallProcessor:
             )
 
     @_site_scoped
+    def _ingest_table_references(self, module: str) -> None:
+        unit = self._pointer_calls.units.get(module)
+        if not unit:
+            return
+        # The source location is the include directive, not a name that
+        # an exact-only editor could rewrite in the including file.
+        self._site_node = None
+        self._resolution = cs.EdgeResolution.HEURISTIC
+        for site, names in unit.references:
+            for name in names:
+                for target in self._c_function_value_targets(name, module)[0]:
+                    self._emit_rel(
+                        (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module),
+                        cs.RelationshipType.REFERENCES,
+                        (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, target),
+                        site,
+                    )
+
+    @_site_scoped
     def _ingest_c_function_value_references(
         self,
         scope_node: Node,
@@ -12446,6 +12477,9 @@ class CallProcessor:
                 if len(variants) > 1
                 else cs.EdgeResolution.EXACT
             )
+        candidates = registry.find_ending_with(name)
+        if not candidates:
+            return [], cs.EdgeResolution.EXACT
         # A variable or enumeration constant this file or a header it
         # includes declares is what the name denotes (#2593 review).
         if any(
@@ -12457,12 +12491,38 @@ class CallProcessor:
         # definition with external linkage, which no file's `static` has.
         targets = [
             variant
-            for qn in registry.find_ending_with(name)
+            for qn in candidates
             if registry.get(qn) == NodeType.FUNCTION
             and self._c_links_externally(qn, name, module_qn)
             for variant in registry.variants(qn)
         ]
         return targets, cs.EdgeResolution.HEURISTIC
+
+    def _included_variants(
+        self, module: str, name: str, callee: str, targets: list[str]
+    ) -> list[str]:
+        # A build can select one of several #included backends, each
+        # defining its own static implementation of the same function.
+        registry = self._resolver.function_registry
+        owner = registry.internal_linkage_module(callee)
+        if not owner or owner == module or not name.isidentifier():
+            return targets
+        path = self.module_qn_to_file_path.get(owner)
+        if not path or not path.name.endswith(cs.C_CPP_SOURCE_EXTENSIONS):
+            return targets
+        included = self._c_include_closure(module)
+        if owner not in included:
+            return targets
+        alternatives = {
+            variant
+            for qn in registry.find_ending_with(name)
+            if (unit := registry.internal_linkage_module(qn)) in included
+            and (file := self.module_qn_to_file_path.get(unit))
+            and file.name.endswith(cs.C_CPP_SOURCE_EXTENSIONS)
+            for variant in registry.variants(qn)
+            if registry.internal_linkage_module(variant) == unit
+        }
+        return [*targets, *sorted(alternatives.difference(targets))]
 
     def _c_links_externally(self, qn: str, name: str, referrer_qn: str) -> bool:
         module_qn = qn[: -len(name) - 1]
@@ -12473,11 +12533,8 @@ class CallProcessor:
         ):
             return False
         internal = name in self._c_file_scope(module_qn).tu_local_functions
-        if file_path.name.endswith(cs.C_CPP_SOURCE_EXTENSIONS):
-            return not internal
-        # A header's `static inline` is compiled into the files including it
-        # and no other (#2593 review); a plain definition there links
-        # externally like a source file's.
+        # A private function in a header or a textually included source
+        # file belongs to the translation units including it (#3112).
         return not internal or module_qn in self._c_include_closure(referrer_qn)
 
     def _c_include_closure(self, module_qn: str) -> frozenset[str]:

@@ -8697,7 +8697,7 @@ class ImportProcessor:
 
     def _parse_cpp_imports(self, captures: dict, module_qn: str) -> None:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type == "preproc_include":
+            if import_node.type == cs.TS_PREPROC_INCLUDE:
                 self._parse_cpp_include(import_node, module_qn)
             elif import_node.type == "template_function":
                 self._parse_cpp_module_import(import_node, module_qn)
