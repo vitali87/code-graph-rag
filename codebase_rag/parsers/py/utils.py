@@ -400,6 +400,43 @@ def _stdlib_class(qualified_name: str) -> type | None:
     return base if isinstance(base, type) else None
 
 
+def _target_binds_name(target: Node, name: str) -> bool:
+    stack = [target]
+    while stack:
+        node = stack.pop()
+        if node.type in (cs.TS_PY_ATTRIBUTE, cs.TS_PY_SUBSCRIPT):
+            continue
+        if node.type == cs.TS_PY_IDENTIFIER and safe_decode_text(node) == name:
+            return True
+        stack.extend(node.named_children)
+    return False
+
+
+def module_assigns_name(root_node: Node, name: str) -> bool:
+    """Whether a module-scope assignment or type alias rebinds `name`."""
+    stack = list(root_node.named_children)
+    while stack:
+        node = stack.pop()
+        node_type = node.type
+        if node_type in (
+            cs.TS_PY_CLASS_DEFINITION,
+            cs.TS_PY_FUNCTION_DEFINITION,
+            cs.TS_PY_LAMBDA,
+        ):
+            continue
+        if node_type in (cs.TS_PY_ASSIGNMENT, "type_alias_statement"):
+            left = node.child_by_field_name(cs.TS_FIELD_LEFT)
+            if left is not None and _target_binds_name(left, name):
+                return True
+            if node_type == cs.TS_PY_ASSIGNMENT and (
+                right := node.child_by_field_name(cs.TS_FIELD_RIGHT)
+            ):
+                stack.append(right)
+            continue
+        stack.extend(node.named_children)
+    return False
+
+
 def class_object_target(
     annotation: str,
     imports: Mapping[str, str],

@@ -59,6 +59,7 @@ from .php.utils import (
 from .py import (
     class_object_target,
     external_class_members,
+    module_assigns_name,
     module_binds_name,
     python_literal_text_type,
     resolve_class_name,
@@ -730,6 +731,26 @@ class CallResolver:
             return self._field_bindings.get((next(iter(classes)), field), set()), True
         return set(), False
 
+    def _is_defined_in_module(self, name: str, module_qn: str) -> bool:
+        if f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry:
+            return True
+        root_node = self._cached_module_root(module_qn)
+        return root_node is not None and module_assigns_name(root_node, name)
+
+    def is_class_object_type(self, var_type: str, module_qn: str) -> bool:
+        stripped = self._strip_optional(var_type)
+        if "[" not in stripped:
+            return False
+        import_map = self.import_processor.import_mapping.get(module_qn, {})
+        return (
+            class_object_target(
+                stripped,
+                import_map,
+                is_defined=lambda name: self._is_defined_in_module(name, module_qn),
+            )
+            is not None
+        )
+
     def _resolve_class_qn_from_type(
         self,
         var_type: str,
@@ -746,9 +767,7 @@ class CallResolver:
                 target := class_object_target(
                     var_type,
                     import_map,
-                    is_defined=lambda name: (
-                        f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry
-                    ),
+                    is_defined=lambda name: self._is_defined_in_module(name, module_qn),
                 )
             )
         ):

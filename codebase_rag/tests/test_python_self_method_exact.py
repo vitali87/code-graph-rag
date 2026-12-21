@@ -427,3 +427,47 @@ def test_shadowed_type_wrapper_does_not_target_inner_class(tmp_path: Path) -> No
     )
     recorded = _index(root, MagicMock())
     assert "mod.A.send" not in _calls(recorded, "mod.run")
+
+
+def test_class_object_property_read_does_not_call_getter(tmp_path: Path) -> None:
+    # Codex P2, PR #4033: reading `cls.value` on `cls: type[A]` returns the
+    # property descriptor object without executing the getter; reading on an
+    # instance still resolves the getter.
+    root = tmp_path / "class_prop"
+    _write(
+        root,
+        "mod.py",
+        "class A:\n"
+        "    @property\n"
+        "    def value(self): return 1\n"
+        "def read_cls(cls: type[A]):\n"
+        "    return cls.value\n"
+        "def read_inst(inst: A):\n"
+        "    return inst.value\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.value" not in _calls(recorded, "mod.read_cls")
+    assert _calls(recorded, "mod.read_inst").get("mod.A.value") == "exact"
+
+
+def test_star_imported_type_rebound_by_assignment_does_not_unwrap(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit Minor, PR #4033: `from typing import *; Type = MyGeneric`
+    # rebinds `Type` at module level, so `x: Type[A]` must not unwrap to `A`.
+    root = tmp_path / "rebound_star"
+    _write(
+        root,
+        "mod.py",
+        "from typing import *\n"
+        "T = TypeVar('T')\n"
+        "class MyGeneric(Generic[T]):\n"
+        "    def send(self): return 1\n"
+        "Type = MyGeneric\n"
+        "class A:\n"
+        "    def send(self): return 2\n"
+        "def run(x: Type[A]):\n"
+        "    return x.send()\n",
+    )
+    recorded = _index(root, MagicMock())
+    assert "mod.A.send" not in _calls(recorded, "mod.run")
