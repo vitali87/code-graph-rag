@@ -18,7 +18,7 @@ isError: false
       "results": [
         {
           "qualified_name": "itsdangerous.src.itsdangerous.encoding.want_bytes",
-          "node_id": 124,
+          "node_id": <node_id>,
           "path": "src/itsdangerous/encoding.py",
           "label": "Function",
           "steps": [
@@ -45,7 +45,7 @@ isError: false
       "results": [
         {
           "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_decode",
-          "node_id": 126,
+          "node_id": <node_id>,
           "path": "src/itsdangerous/encoding.py",
           "label": "Function",
           "steps": [
@@ -57,7 +57,7 @@ isError: false
         },
         {
           "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_encode",
-          "node_id": 125,
+          "node_id": <node_id>,
           "path": "src/itsdangerous/encoding.py",
           "label": "Function",
           "steps": [
@@ -69,7 +69,7 @@ isError: false
         },
         {
           "qualified_name": "itsdangerous.src.itsdangerous.serializer.Serializer.__init__",
-          "node_id": 178,
+          "node_id": <node_id>,
           "path": "src/itsdangerous/serializer.py",
           "label": "Method",
           "steps": [
@@ -85,7 +85,7 @@ isError: false
   "merged": [
     {
       "qualified_name": "itsdangerous.src.itsdangerous.encoding.want_bytes",
-      "node_id": 124,
+      "node_id": <node_id>,
       "path": "src/itsdangerous/encoding.py",
       "label": "Function",
       "steps": [
@@ -95,7 +95,7 @@ isError: false
     },
     {
       "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_decode",
-      "node_id": 126,
+      "node_id": <node_id>,
       "path": "src/itsdangerous/encoding.py",
       "label": "Function",
       "steps": [
@@ -107,7 +107,7 @@ isError: false
     },
     {
       "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_encode",
-      "node_id": 125,
+      "node_id": <node_id>,
       "path": "src/itsdangerous/encoding.py",
       "label": "Function",
       "steps": [
@@ -119,7 +119,7 @@ isError: false
     },
     {
       "qualified_name": "itsdangerous.src.itsdangerous.serializer.Serializer.__init__",
-      "node_id": 178,
+      "node_id": <node_id>,
       "path": "src/itsdangerous/serializer.py",
       "label": "Method",
       "steps": [
@@ -133,7 +133,7 @@ isError: false
   "final": [
     {
       "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_decode",
-      "node_id": 126,
+      "node_id": <node_id>,
       "path": "src/itsdangerous/encoding.py",
       "label": "Function",
       "steps": [
@@ -145,7 +145,7 @@ isError: false
     },
     {
       "qualified_name": "itsdangerous.src.itsdangerous.encoding.base64_encode",
-      "node_id": 125,
+      "node_id": <node_id>,
       "path": "src/itsdangerous/encoding.py",
       "label": "Function",
       "steps": [
@@ -157,7 +157,7 @@ isError: false
     },
     {
       "qualified_name": "itsdangerous.src.itsdangerous.serializer.Serializer.__init__",
-      "node_id": 178,
+      "node_id": <node_id>,
       "path": "src/itsdangerous/serializer.py",
       "label": "Method",
       "steps": [
