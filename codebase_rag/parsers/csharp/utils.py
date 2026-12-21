@@ -1152,6 +1152,8 @@ def synthesize_method_name(method_node: Node) -> str | None:
     # which would collide with the constructor, so prefix `~`. Everything else
     # uses the plain `name` leaf. Kept identical to _csharp_get_name so the FQN
     # scope walk and the node qn agree.
+    if method_node.type == cs.TS_CSHARP_INDEXER_DECLARATION:
+        return cs.CSHARP_INDEXER_METHOD
     if method_node.type in (
         cs.TS_CSHARP_OPERATOR_DECLARATION,
         cs.TS_CSHARP_CONVERSION_OPERATOR_DECLARATION,

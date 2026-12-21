@@ -47,6 +47,30 @@ def _identifier_texts(node: Node) -> list[bytes]:
     ]
 
 
+def _operator_name(signature: Node) -> str | None:
+    # The symbol after `operator` may be an unnamed token (`[]`, `[]=`,
+    # `~`) or a binary_operator. Minus is unary only with no parameters.
+    keyword = next(
+        (c for c in signature.children if c.type == cs.OPERATOR_PREFIX), None
+    )
+    symbol = keyword.next_sibling if keyword is not None else None
+    while symbol and symbol.type == cs.TS_COMMENT:
+        symbol = symbol.next_sibling
+    if symbol is None or not symbol.text:
+        return None
+    written = decode_node_text(symbol.text)
+    if written == cs.DART_MINUS and not any(
+        param.type == cs.TS_DART_FORMAL_PARAMETER
+        for child in signature.named_children
+        if child.type == cs.TS_DART_FORMAL_PARAMETER_LIST
+        for param in child.named_children
+    ):
+        return cs.DART_OPERATOR_NEGATE
+    return cs.DART_OPERATOR_NAMES.get(written) or cs.CPP_OPERATOR_SYMBOL_MAP.get(
+        written
+    )
+
+
 def dart_get_name(node: Node) -> str | None:
     # The single source of truth for Dart declaration names; language_spec's
     # DART_FQN_SPEC delegates here. Most Dart declarations expose a `name`
@@ -57,6 +81,8 @@ def dart_get_name(node: Node) -> str | None:
     # comes FIRST: the grammar's `name` field on constructor_signature is the
     # CLASS identifier, which would collapse every named constructor into a
     # duplicate of the default one.
+    if node.type == cs.TS_DART_OPERATOR_SIGNATURE:
+        return _operator_name(node)
     if node.type in cs.DART_CONSTRUCTOR_SIGNATURE_TYPES:
         texts = _identifier_texts(node)
         if texts:
