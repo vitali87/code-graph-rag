@@ -2297,6 +2297,7 @@ class ImportProcessor:
         "lua_member_aliases",
         "lua_returned_tables",
         "lua_factory_delegates",
+        "lua_table_parents",
         "commonjs_direct_exports",
         "esm_default_exports",
         "conditional_imports",
@@ -2425,6 +2426,7 @@ class ImportProcessor:
         self.lua_member_aliases: dict[str, dict[str, LuaMemberAlias]] = {}
         self.lua_returned_tables: dict[str, str] = {}
         self.lua_factory_delegates: dict[str, tuple[str, str]] = {}
+        self.lua_table_parents: dict[str, dict[str, str]] = {}
         self.import_mapping: dict[str, dict[str, str]] = {}
         # C# `using static N.T;` per module: {(enclosing_ns, type_path)}, "" for file-level (#2005).
         self.csharp_static_imports: dict[str, set[tuple[str, str]]] = {}
@@ -2888,6 +2890,7 @@ class ImportProcessor:
         prefix = f"{module_qn}{cs.SEPARATOR_DOT}"
         for key in [k for k in self.lua_factory_delegates if k.startswith(prefix)]:
             del self.lua_factory_delegates[key]
+        self.lua_table_parents.pop(module_qn, None)
         self.commonjs_direct_exports.pop(module_qn, None)
         self.esm_default_exports.pop(module_qn, None)
         # Reset per-module PHP use-function state too, so a re-index that drops a
@@ -3158,6 +3161,8 @@ class ImportProcessor:
                 case cs.SupportedLanguage.LUA:
                     self._parse_lua_imports(captures, module_qn)
                     self._record_lua_aliases(root_node, module_qn)
+                    if parents := lua_utils.table_parents(root_node):
+                        self.lua_table_parents[module_qn] = parents
                     if table := lua_utils.returned_table_name(root_node):
                         self.lua_returned_tables[module_qn] = table
                 case cs.SupportedLanguage.JULIA:

@@ -8904,7 +8904,7 @@ class CallResolver:
         # `acc:deposit()` is `Account:deposit`, `s.area(s)` and `s:twice()`
         # may name a member defined with the other separator.
         method_qns = (
-            lua_utils.member_spellings(class_qn, method_name, separator)
+            self._lua_member_names(class_qn, method_name, separator)
             if language == cs.SupportedLanguage.LUA
             else (f"{class_qn}{separator}{method_name}",)
         )
@@ -9186,10 +9186,31 @@ class CallResolver:
             f"{module_qn}{cs.SEPARATOR_DOT}{table_path}", member, separator, call_name
         )
 
+    def _lua_member_names(
+        self, owner: str, member: str, separator: str
+    ) -> Iterator[str]:
+        # Lua checks the receiver before consulting its metatable. Both
+        # spellings on this table take precedence over either on its parent.
+        imports = self.import_processor
+        seen: set[str] = set()
+        while owner not in seen:
+            seen.add(owner)
+            yield from lua_utils.member_spellings(owner, member, separator)
+            module, _, table = owner.rpartition(cs.SEPARATOR_DOT)
+            parent = imports.lua_table_parents.get(module, {}).get(table)
+            if not parent:
+                return
+            # A required module can sort later and return a differently
+            # named table. Resolve the alias after all chunks were indexed.
+            if required := imports.import_mapping.get(module, {}).get(parent):
+                module = required
+                parent = imports.lua_returned_tables.get(required, parent)
+            owner = f"{module}{cs.SEPARATOR_DOT}{parent}"
+
     def _lua_table_member(
         self, owner_qn: str, member: str, separator: str, call_name: str
     ) -> tuple[str, str] | None:
-        for qn in lua_utils.member_spellings(owner_qn, member, separator):
+        for qn in self._lua_member_names(owner_qn, member, separator):
             if qn in self.function_registry:
                 logger.debug(
                     "Lua table-member resolution: {call_name} -> {qn}",
