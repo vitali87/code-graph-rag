@@ -1657,11 +1657,34 @@ def _interface_sources(
 
 
 def _project_defaults(
-    ingestor: IngestorProtocol, name: str, root: Path
+    ingestor: IngestorProtocol,
+    name: str,
+    root: Path,
+    *,
+    state_dir: Path | None,
+    single_file: bool,
 ) -> tuple[CaptureSelection | None, cs.PythonFrontend | None]:
     if not isinstance(ingestor, QueryingIngestorProtocol):
         return None, None
-    rows = ingestor.fetch_all(cq.CYPHER_PROJECT_CAPTURE, {cs.KEY_PROJECT_NAME: name})
+    try:
+        rows = ingestor.fetch_all(
+            cq.CYPHER_PROJECT_CAPTURE, {cs.KEY_PROJECT_NAME: name}
+        )
+    except Exception:
+        # Only a cacheless rebuild resolves every file again. A partial run
+        # must not mix saved selections with defaults on unchanged files.
+        cached = (
+            (state_dir / cs.HASH_CACHE_FILENAME).is_file()
+            if state_dir is not None
+            else _hash_cache_marking(root) is not None
+        )
+        if single_file or cached:
+            raise
+        logger.warning(
+            "Could not read saved settings for {}. Rebuilding with configured defaults.",
+            name,
+        )
+        return None, None
     if not rows or rows[0].get(cs.KEY_ROOT_PATH) != str(root.resolve()):
         return None, None
     names = rows[0].get(cs.KEY_CAPTURED_RELATIONSHIPS)
@@ -2191,7 +2214,13 @@ class GraphUpdater:
             self._single_file = resolved
             repo_path = _project_root_for_single_file(resolved)
         self.project_name = normalize_project_name(project_name, repo_path)
-        previous, frontend = _project_defaults(ingestor, self.project_name, repo_path)
+        previous, frontend = _project_defaults(
+            ingestor,
+            self.project_name,
+            repo_path,
+            state_dir=state_dir,
+            single_file=self._single_file is not None,
+        )
         self.capture = capture or previous or default_capture()
         self.python_frontend = python_frontend or frontend or settings.PYTHON_FRONTEND
         # The engine each language is indexed on (docs/reports/PHASE1_SEAMS.md,

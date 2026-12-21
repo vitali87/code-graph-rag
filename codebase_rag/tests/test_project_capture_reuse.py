@@ -49,6 +49,26 @@ def test_explicit_capture_and_legacy_projects(
     assert _updater(tmp_path, None).capture == resolve_capture(["io"])
 
 
+def test_a_failed_settings_read_cannot_change_a_partial_sync(tmp_path: Path) -> None:
+    store = MagicMock(spec=QueryingIngestorProtocol)
+    store.fetch_all.side_effect = RuntimeError("settings unavailable")
+    parsers, queries = load_parsers()
+    source = tmp_path / "app.py"
+    source.write_text("pass")
+    with pytest.raises(RuntimeError, match="settings unavailable"):
+        GraphUpdater(store, source, parsers, queries)
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / cs.HASH_CACHE_FILENAME).write_text("{}")
+    with pytest.raises(RuntimeError, match="settings unavailable"):
+        GraphUpdater(store, tmp_path, parsers, queries, state_dir=state)
+
+    (tmp_path / cs.HASH_CACHE_FILENAME).write_text("{}")
+    with pytest.raises(RuntimeError, match="settings unavailable"):
+        GraphUpdater(store, tmp_path, parsers, queries)
+
+
 def test_recorded_jedi_frontend_runs_with_heuristic_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
