@@ -589,3 +589,69 @@ def test_same_file_parts_and_inherited_generic_collections(tmp_path: Path) -> No
         ("Derived", "ISink", "exact"),
         ("Hides", "Other", "exact"),
     }
+
+
+def test_inherited_field_element_resolves_in_owner_file(tmp_path: Path) -> None:
+    # Greptile P1, PR #4062: A.Base's `Sink[] items` must resolve `Sink` in
+    # A.cs rather than binding to B.cs's same-named `B.Sink`.
+    _write(
+        tmp_path,
+        "A.cs",
+        """namespace A {
+    public class Sink { public void Emit(string m) {} }
+    public class Base { protected Sink[] items; }
+}""",
+    )
+    _write(
+        tmp_path,
+        "B.cs",
+        """namespace B {
+    public class Sink { public void Emit(string m) {} }
+    public class Derived : A.Base {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    emits = {
+        (src.split(".")[-2].split("@")[0], dst, props["resolution"])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS" and dst.endswith(".Emit(string)")
+    }
+    assert emits == {("Derived", f"{tmp_path.name}.A.A.Sink.Emit(string)", "exact")}
+
+
+def test_constrained_type_parameter_field_resolves_while_unconstrained_does_not(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4062: `where T : ISink` preserves exact calls on `T[]`,
+    # while an unconstrained `T[]` must not bind to an unrelated `class T`.
+    _write(
+        tmp_path,
+        "Generic.cs",
+        """namespace Acme {
+    public interface ISink { void Emit(string m); }
+    public class T { public void Emit(string m) {} }
+    public class Constrained<T> where T : ISink {
+        readonly T[] items;
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class Unconstrained<T> {
+        readonly T[] items;
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+    public class BaseGeneric<T> { protected T[] items; }
+    public class DerivedFromGeneric : BaseGeneric<int> {
+        public void Run(string m) { foreach (var x in items) x.Emit(m); }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    exact = {
+        (src.split(".")[-2].split("@")[0], dst.split(".")[-2])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS"
+        and dst.endswith(".Emit(string)")
+        and props["resolution"] == "exact"
+    }
+    assert exact == {("Constrained", "ISink")}

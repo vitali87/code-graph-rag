@@ -99,6 +99,7 @@ from .utils import (
     strip_generic_arguments,
     type_parameter_constraints,
     type_parameter_names,
+    type_ref,
     unique_carrier,
     value_binder_at,
     value_binders_at,
@@ -1812,12 +1813,42 @@ class CSharpTypeInferenceEngine:
                 return None
             owner, written = field
             element = self._element_text(written)
-            if element and self._names_own_parameter(annotate_type_ref(element), owner):
+            if not element:
                 return None
-            return element
+            annotated = annotate_type_ref(element)
+            if self._names_own_parameter(annotated, owner):
+                core = split_type_ref(annotated)[0].removesuffix(cs.CHAR_QUESTION_MARK)
+                return (
+                    element
+                    if owner in self._partial_roots(class_qn)
+                    and core in _type_parameter_bounds_at(loop)
+                    else None
+                )
+            return self._qualify_field_element(element, owner)
         # A local function may have no registered containing class.
         declared = self._field_type_text(loop, name)
         return self._element_text(declared) if declared else None
+
+    def _qualify_field_element(self, element: str, owner: str) -> str | None:
+        # Resolve inherited/partial field element types in the declaring
+        # owner's file so a namesake type in the caller's file cannot hijack
+        # the loop variable (Greptile P1, #4062).
+        owner_module = self.csharp_class_owner_module.get(owner)
+        if owner_module is None:
+            return element
+        if (inner := array_element_text(element)) is not None:
+            qualified = self._qualify_field_element(inner, owner)
+            return f"{qualified}[]" if qualified is not None else None
+        if (inner := collection_element_text(element)) is not None:
+            head = element.partition(cs.CHAR_ANGLE_OPEN)[0].strip()
+            if not self._may_name_project_type(head):
+                qualified = self._qualify_field_element(inner, owner)
+                return f"{head}<{qualified}>" if qualified is not None else None
+        stripped = strip_generic_arguments(element.removesuffix(cs.CHAR_QUESTION_MARK))
+        arity = generic_arity_of_type_text(element)
+        if resolved := self._resolve_in(owner_module, stripped, arity):
+            return type_ref(resolved, arity)
+        return None if self._may_name_project_type(stripped) else element
 
     def _element_text(self, declared: str) -> str | None:
         # An array's element type is the array's own, whatever type it names.
