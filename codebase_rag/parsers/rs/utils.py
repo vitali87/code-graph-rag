@@ -246,6 +246,8 @@ def _impl_type_node_name(type_node: Node) -> tuple[bool, str | None]:
             return ident is not None, safe_decode_text(ident) if ident else None
         case cs.TS_TYPE_IDENTIFIER | cs.TS_RS_PRIMITIVE_TYPE:
             return True, safe_decode_text(type_node)
+        case cs.TS_RS_ARRAY_TYPE | cs.TS_RS_TUPLE_TYPE:
+            return True, _aggregate_impl_name(type_node)
         case cs.TS_RS_SCOPED_TYPE_IDENTIFIER:
             name = next(
                 (
@@ -337,6 +339,16 @@ def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     return _rust_return_type_name(inner, impl_target) if inner else outer_name
 
 
+def _aggregate_impl_name(node: Node) -> str | None:
+    # An impl on [T; N] or (T,) needs its own caller for T::item in its
+    # methods, distinct from T's. A slice has no fixed length.
+    if node.type == cs.TS_RS_ARRAY_TYPE and not node.child_by_field_name("length"):
+        return None
+    if text := safe_decode_text(node):
+        return cs.CHAR_SPACE.join(text.split())
+    return None
+
+
 def extract_impl_target(impl_node: Node) -> str | None:
     if impl_node.type != cs.TS_IMPL_ITEM:
         return None
@@ -350,13 +362,18 @@ def extract_impl_target_path(impl_node: Node) -> str | None:
     is on."""
     if impl_node.type != cs.TS_IMPL_ITEM:
         return None
-    type_node = impl_node.child_by_field_name(cs.FIELD_TYPE)
+    return _written_type(impl_node.child_by_field_name(cs.FIELD_TYPE))
+
+
+def _written_type(type_node: Node | None) -> str | None:
     while type_node is not None and type_node.type in (
         cs.TS_GENERIC_TYPE,
         cs.TS_RS_REFERENCE_TYPE,
         cs.TS_RS_POINTER_TYPE,
     ):
         type_node = type_node.child_by_field_name(cs.FIELD_TYPE)
+    if type_node and type_node.type in (cs.TS_RS_ARRAY_TYPE, cs.TS_RS_TUPLE_TYPE):
+        return _aggregate_impl_name(type_node)
     if type_node is None or type_node.type not in (
         cs.TS_TYPE_IDENTIFIER,
         cs.TS_RS_SCOPED_TYPE_IDENTIFIER,
@@ -364,6 +381,42 @@ def extract_impl_target_path(impl_node: Node) -> str | None:
     ):
         return None
     return safe_decode_text(type_node) or None
+
+
+def associated_call(node: Node, call_name: str) -> tuple[str, str | None, str] | None:
+    """The type, optional trait and item of T::m or <Type as Trait>::m."""
+    if node.type == cs.TS_IDENTIFIER:
+        # Inside a macro the callee comes from the reconstructed token path.
+        head, sep, leaf = call_name.partition(cs.SEPARATOR_DOUBLE_COLON)
+        if (
+            sep
+            and head != cs.RS_SELF_TYPE
+            and head.isidentifier()
+            and leaf.isidentifier()
+        ):
+            return head, None, leaf
+        return None
+    callee = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if callee and callee.type == cs.TS_GENERIC_FUNCTION:
+        callee = callee.child_by_field_name(cs.TS_FIELD_FUNCTION)
+    if callee is None or callee.type != cs.TS_SCOPED_IDENTIFIER:
+        return None
+    path = callee.child_by_field_name(cs.TS_RS_FIELD_PATH)
+    item = safe_decode_text(callee.child_by_field_name(cs.FIELD_NAME))
+    if not path or not item:
+        return None
+    if path.type == "bracketed_type":
+        inner = next(iter(path.named_children), None)
+        if not inner:
+            return None
+        if trait := inner.child_by_field_name(cs.FIELD_ALIAS):
+            owner = _written_type(inner.child_by_field_name(cs.FIELD_TYPE))
+            return owner or "", _written_type(trait) or "", item
+        path = inner
+    if path.type not in (cs.TS_IDENTIFIER, cs.TS_TYPE_IDENTIFIER):
+        return None
+    name = safe_decode_text(path)
+    return (name, None, item) if name and name != cs.RS_SELF_TYPE else None
 
 
 def extract_impl_trait(impl_node: Node) -> str | None:

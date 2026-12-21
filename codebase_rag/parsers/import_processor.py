@@ -2313,6 +2313,7 @@ class ImportProcessor:
         "_rust_member_packages",
         "_rust_inline_scope_keys",
         "rust_impl_self_paths",
+        "rust_impl_trait_paths",
         "_rust_impl_self_path_keys",
         "_rust_pending_fn_scope_uses",
         "rust_fn_scope_imports",
@@ -2463,6 +2464,7 @@ class ImportProcessor:
         # Inline-mod scope keys and impl self-type paths tracked per declaring file for re-parse drops (#2595).
         self._rust_inline_scope_keys: dict[str, set[str]] = {}
         self.rust_impl_self_paths: dict[str, set[str]] = {}
+        self.rust_impl_trait_paths: dict[str, str] = {}
         self._rust_impl_self_path_keys: dict[str, set[str]] = {}
         # Queued Rust fn-body uses (bool=weak mod-level fan-out) until fn qns register.
         self._rust_pending_fn_scope_uses: dict[
@@ -8109,10 +8111,13 @@ class ImportProcessor:
             self.import_mapping.pop(key, None)
         for key in self._rust_impl_self_path_keys.pop(module_qn, ()):
             self.rust_impl_self_paths.pop(key, None)
+            self.rust_impl_trait_paths.pop(key, None)
 
     def record_rust_impl_self_path(
-        self, module_qn: str, impl_qn: str, written_path: str
+        self, module_qn: str, impl_qn: str, written_path: str, trait: str | None = None
     ) -> None:
+        if trait:
+            self.rust_impl_trait_paths[impl_qn] = trait
         self.rust_impl_self_paths.setdefault(impl_qn, set()).add(written_path)
         self._rust_impl_self_path_keys.setdefault(module_qn, set()).add(impl_qn)
 

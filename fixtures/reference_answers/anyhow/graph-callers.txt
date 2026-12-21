@@ -18,6 +18,21 @@ status: 0
     "through": "anyhow.src.error.Error.msg"
   },
   {
+    "arg_count": 1,
+    "callee_path": "src/error.rs",
+    "col": 8,
+    "depth": 1,
+    "end_col": 23,
+    "end_line": 31,
+    "kwarg_names": [],
+    "label": "Method",
+    "line": 31,
+    "path": "src/ensure.rs",
+    "qualified_name": "anyhow.src.ensure.(A, B).__dispatch_ensure@30",
+    "resolution": "heuristic",
+    "through": "anyhow.src.error.Error.msg"
+  },
+  {
     "arg_count": null,
     "callee_path": "src/error.rs",
     "col": 57,
