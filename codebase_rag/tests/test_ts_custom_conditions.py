@@ -163,3 +163,33 @@ def test_custom_condition_scoping_excludes_sibling_packages_files_and_dirs(
         assert "repo.packages.mylib.src.v4.index.object" not in _calls(rels, caller), (
             caller
         )
+
+
+def test_deep_workspace_config_and_nested_reset(tmp_path: Path) -> None:
+    for case, config, expected in (
+        ("deep", {}, {"repo.libs.group.mylib.src.v4.index.object"}),
+        (
+            "reset",
+            {"libs/group/mylib/src/tsconfig.json": _tsconfig(customConditions=[])},
+            set(),
+        ),
+    ):
+        rels = _run(
+            tmp_path,
+            case,
+            {
+                "package.json": '{"private":true,"workspaces":["libs/*/*"]}',
+                "libs/group/mylib/package.json": _SOURCE_FIRST,
+                "libs/group/mylib/tsconfig.json": _tsconfig(
+                    customConditions=[_CONDITION]
+                ),
+                "libs/group/mylib/src/v4/index.ts": _INDEX,
+                "libs/group/mylib/src/v4/tests/object.test.ts": _CALLER,
+                **config,
+            },
+        )
+        assert _calls(rels, "object.test.testObject") == expected
+        assert (
+            ("Module", "repo.libs.group.mylib.src.v4.index")
+            in _imports(rels, "repo.libs.group.mylib.src.v4.tests.object.test")
+        ) == bool(expected)

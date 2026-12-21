@@ -652,13 +652,8 @@ def _is_js_resolution_config(key: str) -> bool:
     *folders, name = PurePosixPath(key).parts
     if name == cs.DEP_FILE_PACKAGE_JSON:
         return not any(folder in cs.IGNORE_PATTERNS for folder in folders)
-    return (
-        name in cs.TSCONFIG_FILENAMES
-        and len(folders) <= cs.TSCONFIG_SEARCH_DEPTH
-        and not any(
-            folder in cs.TS_ALIAS_SKIP_DIRS or folder.startswith(cs.PATH_CURRENT_DIR)
-            for folder in folders
-        )
+    return name in cs.TSCONFIG_FILENAMES and all(
+        tc.is_tsconfig_folder(folder) for folder in folders
     )
 
 

@@ -17,7 +17,7 @@ from loguru import logger
 from .. import constants as cs
 from ..types_defs import JsonValue, TsconfigRules
 from .json_io import loads_json, strip_jsonc
-from .path_utils import is_regular_file, is_utf8_name
+from .path_utils import is_regular_file, is_symlink_entry, is_utf8_name, walk_tree
 
 
 class TsPathRule(NamedTuple):
@@ -74,34 +74,28 @@ def _warn_unparseable_tsconfig(path: Path, _mtime_ns: int) -> None:
     )
 
 
-def _child_dirs(path: Path) -> list[Path]:
-    # Prune dependency/build/VCS, hidden, and non-UTF-8 folders at traversal time (#3722).
-    try:
-        return sorted(
-            child
-            for child in path.iterdir()
-            if child.is_dir()
-            and child.name not in cs.TS_ALIAS_SKIP_DIRS
-            and not child.name.startswith(cs.PATH_CURRENT_DIR)
-            and is_utf8_name(child.name)
-        )
-    except OSError:
-        return []
+def is_tsconfig_folder(name: str) -> bool:
+    """Apply the same pruning to the initial walk and incremental edits."""
+    return (
+        name not in cs.TS_ALIAS_SKIP_DIRS
+        and not name.startswith(cs.PATH_CURRENT_DIR)
+        and is_utf8_name(name)
+    )
 
 
 def find_tsconfig_files(repo_path: Path) -> list[Path]:
-    """Find tsconfig/jsconfig files at the repo root and up to two levels down, root first."""
-    level_one = _child_dirs(repo_path)
-    search_dirs = [repo_path, *level_one]
-    for child in level_one:
-        search_dirs.extend(_child_dirs(child))
-    return [
-        candidate
-        for directory in search_dirs
-        for name in cs.TSCONFIG_FILENAMES
-        # `is_regular_file` never raises PermissionError on unreadable dirs (#3748).
-        if is_regular_file(candidate := directory / name)
-    ]
+    """Collect project configs in a single root-first walk, at any depth."""
+    # Prune before descent and probe only filenames we actually saw.
+    found: list[Path] = []
+    for directory, subdirs, filenames in walk_tree(repo_path):
+        subdirs[:] = sorted(name for name in subdirs if is_tsconfig_folder(name))
+        for name in cs.TSCONFIG_FILENAMES:
+            if name not in filenames:
+                continue
+            candidate = Path(directory, name)
+            if not is_symlink_entry(candidate) and is_regular_file(candidate):
+                found.append(candidate)
+    return found
 
 
 def tsconfig_base_prefix(options: Mapping[str, JsonValue]) -> str:
