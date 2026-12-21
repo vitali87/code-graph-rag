@@ -310,6 +310,7 @@ def parse_capabilities() -> list[str]:
         java_frontend,
         php_frontend,
         py_frontend,
+        ts_frontend,
     )
     from codebase_rag.parsers.ast_grep_tier import (
         ast_grep_importable,
@@ -336,6 +337,7 @@ def parse_capabilities() -> list[str]:
         (cs.SETTING_JAVA_FRONTEND, java_frontend.resolve_java_frontend),
         (cs.SETTING_PHP_FRONTEND, php_frontend.resolve_php_frontend),
         (cs.SETTING_PYTHON_FRONTEND, py_frontend.resolve_python_frontend),
+        (cs.SETTING_TS_FRONTEND, ts_frontend.resolve_ts_frontend),
     )
     tiers.extend(
         (

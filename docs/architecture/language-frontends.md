@@ -34,7 +34,7 @@ class LanguageFrontend(Protocol):
     def run(self, repo_path: Path, files: Sequence[Path]) -> SemanticFacts: ...
 ```
 
-C#, Go, Java and Python are implemented this way.
+C#, Go, Java, JavaScript, PHP, Python and TypeScript are implemented this way.
 
 ### `EmittingFrontend` returns graph facts
 
@@ -99,6 +99,10 @@ Tree-sitter heuristics.
 |---|---|
 | `resolved_call_sites` | The declaration a call binds to |
 | `external_sites` | Sites proven to leave the repository |
+| `ambiguous_sites` | Conflicting exports where a compiler recovery choice would misidentify the callee |
+| `module_resolutions` | JS/TS imports mapped to source files or marked external |
+| `expression_types` | Local type declarations for inferred receivers |
+| `base_targets` | Base declarations, including merged TypeScript interfaces |
 | `php_names` | Declared type names and function candidates in PHP lookup order |
 | `base_kinds` | Base types, distinguishing `INHERITS` from `IMPLEMENTS` |
 | `implements_pairs` | `IMPLEMENTS` for structurally-typed languages with no base list |
@@ -183,6 +187,37 @@ x = plain_var.method()  # both are 14 -- this line proves nothing
 Put it there, then deliberately break the conversion and
 confirm the test fails. If it stays green, the fixture is not positioned to
 catch anything.
+
+## TypeScript and JavaScript
+
+With `TS_FRONTEND=auto`, a TypeScript source file, `tsconfig.json` or
+`jsconfig.json` enables the checker when Node is available. Plain JavaScript
+projects can opt in with `TS_FRONTEND=typescript`. To keep the syntax-only
+path and prevent setup or compiler subprocesses, use `TS_FRONTEND=treesitter`.
+
+The first run needs Node and npm. CGR runs `npm ci --ignore-scripts` with
+its bundled lockfile to cache TypeScript 6.0.3 under
+`$CGR_HOME/typescript/6.0.3`. Later runs only need Node and this cache.
+Keep the cache outside the checkout. CGR never installs the project's
+dependencies. See [toolchain trust](security.md).
+
+```sh
+TS_FRONTEND=typescript cgr start --repo-path /path/to/app --update-graph
+```
+
+CGR reads project references and nested configs, then checks the indexed
+sources with `allowJs`. The nearest project's resolution options also
+apply to examples excluded from the build. Workspace package names and
+exports work without a package installation. Installed declarations can
+supply additional types. Missing tools or an unsuccessful run leave the
+syntax-based graph available.
+
+The checker selects declarations for calls, constructors, tagged templates
+and JSX components. CGR joins these by file, line and UTF-8 byte column.
+A React component becomes a reference. A call into a dependency or a
+missing import cannot bind to a same-named local function. Ambiguous
+receivers keep the existing resolver. Changing the active compiler,
+project settings or package manifests invalidates the index.
 
 ## PHP
 

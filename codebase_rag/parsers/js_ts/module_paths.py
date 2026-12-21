@@ -107,9 +107,9 @@ def _package_config_bases(
     yield tc.ConfigBase(directory / cs.TSCONFIG_FILENAMES[0], directory, exact=True)
 
 
-def workspace_tsconfig_index(
-    repo_path: Path, files: Iterable[Path], packages: Sequence[tuple[str, Path]]
-) -> tc.TsconfigIndex:
+def workspace_config_bases(
+    repo_path: Path, packages: Sequence[tuple[str, Path]]
+) -> tc.PackageBases:
     """Share the workspace walk used by imports with named config bases."""
 
     def package_bases(entry: str) -> Iterator[tc.ConfigBase]:
@@ -118,7 +118,15 @@ def workspace_tsconfig_index(
                 yield from _package_config_bases(directory, subpath, repo_path)
                 return
 
-    return tc.TsconfigIndex(repo_path, files, package_bases, vite_aliases)
+    return package_bases
+
+
+def workspace_tsconfig_index(
+    repo_path: Path, files: Iterable[Path], packages: Sequence[tuple[str, Path]]
+) -> tc.TsconfigIndex:
+    return tc.TsconfigIndex(
+        repo_path, files, workspace_config_bases(repo_path, packages), vite_aliases
+    )
 
 
 def resolve_js_workspace_import(

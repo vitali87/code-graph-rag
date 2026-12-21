@@ -88,10 +88,24 @@ class SemanticFacts:
     # Sites the compiler resolved to a metadata/external declaration: proof the call
     # leaves the repo, so the name-trie fallback must not fabricate a first-party edge.
     external_sites: set[CallSiteKey] = field(default_factory=set)
-    # C#-specific families today (generalization deferred until a second consumer).
+    # Conflicting exports are invalid in TypeScript. Neither a checker
+    # recovery symbol nor the fallback's first matching name proves a call.
+    ambiguous_sites: set[CallSiteKey] = field(default_factory=set)
     # Declared names in PHP lookup order, keyed by relative path, line
     # and byte column. The graph can also join inherited methods by name.
     php_names: dict[tuple[str, int, int], tuple[str, ...]] = field(default_factory=dict)
+    # A missing key is unanalysed. None is a module outside the selected
+    # files. An import and a require can select different package exports.
+    module_resolutions: dict[tuple[str, str, bool], str | None] = field(
+        default_factory=dict
+    )
+    expression_types: dict[tuple[str, int, int], ResolvedCallSite] = field(
+        default_factory=dict
+    )
+    # One symbol can have multiple interface declarations.
+    base_targets: dict[tuple[str, int, int], tuple[ResolvedCallSite, ...]] = field(
+        default_factory=dict
+    )
     base_kinds: BaseKindMap = field(default_factory=dict)
     partial_groups: list[list[tuple[str, int]]] = field(default_factory=list)
     query_calls: list[QueryCall] = field(default_factory=list)
@@ -137,7 +151,11 @@ class SemanticFacts:
         return not (
             self.resolved_call_sites
             or self.external_sites
+            or self.ambiguous_sites
             or self.php_names
+            or self.module_resolutions
+            or self.expression_types
+            or self.base_targets
             or self.base_kinds
             or self.partial_groups
             or self.query_calls

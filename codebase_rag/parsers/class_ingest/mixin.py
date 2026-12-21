@@ -861,6 +861,24 @@ class ClassIngestMixin:
             # Scope first (issue #2534); a base no scope reaches falls to the
             # name search, whose `PB`/`PB<T>` pick the written arity settles
             # (issue #2579).
+            if (
+                entry.language in cs.JS_TS_LANGUAGES
+                and (parents := self.import_processor.ts_bindings.bases(entry))
+                is not None
+            ):
+                if not parents:
+                    # A library base keeps the canonical external name even
+                    # when a project type happens to share its spelling.
+                    raw = entry.parent_qn.removeprefix(
+                        f"{entry.module_qn}{cs.SEPARATOR_DOT}"
+                    )
+                    parents = [self._externalize_written_base(raw, entry.language)]
+                for parent in parents:
+                    self._emit_resolved_inherit(
+                        entry, child_type, parent, False, dart_implements
+                    )
+                    emitted += 1
+                continue
             scoped = self._resolve_csharp_scoped_base(entry)
             resolved = (
                 (scoped, False)
@@ -1760,6 +1778,10 @@ class ClassIngestMixin:
         # classifications (keyed by its rel-path + start line) to the split so
         # INHERITS/IMPLEMENTS is semantic, not the I-prefix guess. Empty/absent
         # for non-C# types or when the frontend is off -> heuristic stands.
+        if language in cs.JS_TS_LANGUAGES:
+            self.import_processor.ts_bindings.register_type(
+                module_qn, class_start_line, class_start_col, str(node_type), class_qn
+            )
         csharp_base_kinds = self._record_type_location(
             class_qn,
             node_type,

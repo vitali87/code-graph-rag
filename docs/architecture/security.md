@@ -104,6 +104,12 @@ and important external-tool paths include:
 - **Java:** `JAVA_FRONTEND=heuristic` is the default; `javac` enables compiler
   analysis. Separately, Lombok preprocessing can run when Java, a Lombok JAR and
   a matching project are found; heuristic mode is not a promise of no subprocesses.
+- **JavaScript and TypeScript** use Node automatically for TypeScript or
+  configured projects. Initial setup downloads the pinned TypeScript package
+  with npm in a temporary cache directory, with lifecycle scripts disabled.
+  The helper reads project sources, configurations and dependency declarations.
+  It does not load project plugins, run project code or write build outputs.
+  Set `TS_FRONTEND=treesitter` to disable both the download and the checker.
 - **PHP** uses tree-sitter by default. Both opt-in modes execute PHP and load
   packages from `$CGR_HOME/php/vendor`. Keep that installation outside the
   project and under your control. PHPStan reads installed dependency sources

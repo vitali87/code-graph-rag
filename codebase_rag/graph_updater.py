@@ -1702,6 +1702,8 @@ def _semantic_frontend_languages() -> frozenset[cs.SupportedLanguage]:
     languages: set[cs.SupportedLanguage] = set()
     if settings.PYTHON_FRONTEND != cs.PythonFrontend.HEURISTIC:
         languages.add(cs.SupportedLanguage.PYTHON)
+    if settings.TS_FRONTEND != cs.TsFrontend.TREESITTER:
+        languages.update(cs.JS_TS_LANGUAGES)
     if settings.PHP_FRONTEND != cs.PhpFrontend.TREESITTER:
         languages.add(cs.SupportedLanguage.PHP)
     if settings.JAVA_FRONTEND != cs.JavaFrontend.HEURISTIC:
@@ -2829,6 +2831,26 @@ class GraphUpdater:
             )
         )
 
+    def _run_ts_frontend(self, files: Sequence[tuple[Path, str]]) -> None:
+        bindings = self.factory.import_processor.ts_bindings
+        bindings.prepare(None)
+        if settings.TS_FRONTEND == cs.TsFrontend.TREESITTER:
+            return
+        selected = [path for path, _ in files if path.suffix in cs.TS_COMPILER_SOURCES]
+        frontend = FRONTENDS.get(cs.SupportedLanguage.TS)
+        if not selected or not frontend or not frontend.applies(self.repo_path):
+            return
+        facts = frontend.run(self.repo_path, selected)
+        if not facts.checked_files:
+            return
+        bindings.prepare(facts)
+        logger.info(
+            "TypeScript analysed {files} files, resolving {calls} calls and {imports} imports",
+            files=len(facts.checked_files),
+            calls=len(facts.resolved_call_sites),
+            imports=len(facts.module_resolutions),
+        )
+
     def _run_php_frontend(self) -> None:
         imports = self.factory.import_processor
         imports.php_names.clear()
@@ -3329,6 +3351,9 @@ class GraphUpdater:
         """
         # First: every module of the run is named now, and everything below
         # (inheritance, Pass 3) resolves through the import map.
+        self.factory.import_processor.ts_bindings.join(
+            self.factory.definition_processor.function_locations
+        )
         self._run_php_frontend()
         self.factory.import_processor.point_imports_at_own_language_siblings(
             self.factory.definition_processor.module_qn_to_file_path
@@ -6169,6 +6194,20 @@ class GraphUpdater:
         # Before the registry claims the qn: the PHP restore can read the
         # graph and fail, and a retry skips a qn already registered, which
         # left its class-index entry missing (PR #3652 review).
+        if (
+            node_type in (NodeType.CLASS, NodeType.INTERFACE)
+            and isinstance(ts_path := row.get(cs.KEY_PATH), str)
+            and ts_path.endswith(cs.TS_COMPILER_SOURCES)
+            and isinstance(ts_line := row.get(cs.KEY_START_LINE), int)
+            and isinstance(ts_col := row.get(cs.KEY_START_COL), int)
+        ):
+            self.factory.import_processor.ts_bindings.register_type(
+                self._recorded_module_qn(ts_path),
+                ts_line,
+                ts_col,
+                label,
+                qn,
+            )
         self._rehydrate_php_class(node_type, qn, row)
         self.function_registry[qn] = node_type
         # Its file's language, as parsing records it: a re-parsed caller fans
@@ -10618,6 +10657,10 @@ class GraphUpdater:
         )
         # Before the first file: a run stopped inside the loop writes the rows
         # of the Go files it registered on its way out, from this plan.
+        if any(
+            path.suffix in cs.TS_COMPILER_SOURCES for path, *_ in scan.changed_entries
+        ):
+            self._run_ts_frontend(eligible_files)
         self._go_engine_files = eligible_files if self._go_on_the_engine() else None
         with (
             self._modules_named_by(plan),
@@ -13923,6 +13966,11 @@ class GraphUpdater:
             spec = get_language_spec(path.suffix)
             if spec is not None and isinstance(spec.language, cs.SupportedLanguage):
                 touched_languages.add(spec.language)
+        if (
+            touched_languages & cs.JS_TS_LANGUAGES
+            and settings.TS_FRONTEND != cs.TsFrontend.TREESITTER
+        ):
+            self._run_ts_frontend(self._walked_files())
         if touched_languages & cs.C_FAMILY_LANGUAGES and (
             settings.CPP_FRONTEND != cs.CppFrontend.HYBRID
         ):

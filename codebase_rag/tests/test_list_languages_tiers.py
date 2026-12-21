@@ -279,6 +279,7 @@ def test_optional_frontends_listing_toolchain_status_and_single_probe(
         "Roslyn",
         "javac",
         "php-parser",
+        "TypeScript",
         "Jedi",
     }
     assert rows["libclang"]["Languages"] == "C, C++"
