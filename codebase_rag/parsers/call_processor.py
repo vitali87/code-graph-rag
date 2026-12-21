@@ -9422,7 +9422,9 @@ class CallProcessor:
         )
         if not companion or not companion.endswith(cs.SCALA_COMPANION_SUFFIX):
             return None
-        return _ScalaCallee(True, self._resolver.scala_member(companion, member))
+        return _ScalaCallee(
+            True, self._resolver.scala_companion_callable(companion, member)
+        )
 
     def _resolve_php_class_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str

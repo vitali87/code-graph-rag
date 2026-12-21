@@ -232,3 +232,40 @@ package other2 {
     assert _targets(graph, "BlockImport.BlockWildcard.run") == {
         ("CALLS", "Items.C$.make", "exact")
     }
+
+
+def test_nested_case_class_construction_through_companion(tmp_path: Path) -> None:
+    # Codex P2, PR #4075: `Outer.Inner(1)` must preserve INSTANTIATES on nested
+    # case classes defined inside a companion object (and invoke Inner$.apply
+    # when Inner also defines its own companion factory), while still rejecting
+    # instance methods on `class Outer`.
+    _write(
+        tmp_path,
+        "NestCase.scala",
+        """package app
+object Outer {
+  case class Inner(n: Int)
+  class Box(n: Int)
+  object Box {
+    def apply(n: Int): Box = new Box(n)
+  }
+}
+class Outer {
+  def instanceOnly(): Int = 0
+}
+object Caller {
+  def build(): Outer.Inner = Outer.Inner(1)
+  def box(): Outer.Box = Outer.Box(2)
+  def invalid(): Int = Outer.instanceOnly()
+}
+""",
+    )
+    graph = _index(tmp_path, MagicMock())
+    assert _targets(graph, "NestCase.Caller.build") == {
+        ("INSTANTIATES", "NestCase.Outer$.Inner", "exact")
+    }
+    assert _targets(graph, "NestCase.Caller.box") == {
+        ("INSTANTIATES", "NestCase.Outer$.Box", "exact"),
+        ("CALLS", "NestCase.Outer$.Box$.apply", "exact"),
+    }
+    assert not _targets(graph, "NestCase.Caller.invalid")

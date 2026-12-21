@@ -9465,6 +9465,14 @@ class CallResolver:
             return None
         return result
 
+    def scala_companion_callable(
+        self, companion_qn: str, member: str
+    ) -> tuple[str, str] | None:
+        result = self._try_resolve_method(companion_qn, member)
+        if result is None or result[0] not in (NodeType.METHOD, NodeType.CLASS):
+            return None
+        return result
+
     def scala_object_qn(
         self, name: str, module_qn: str, position: int, scope: str
     ) -> str | None:
