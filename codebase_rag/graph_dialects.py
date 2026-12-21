@@ -84,6 +84,7 @@ def _ends_with_line_comment(text: str) -> bool:
 
 
 # Engine identifiers, used by settings and by the registry below.
+DIALECT_ARCADEDB = "arcadedb"
 DIALECT_MEMGRAPH = "memgraph"
 DIALECT_NEO4J = "neo4j"
 DIALECT_SQLITE = "sqlite"
@@ -279,6 +280,12 @@ class Neo4jDialect:
         return query
 
 
+class ArcadeDBDialect(Neo4jDialect):
+    """ArcadeDB OpenCypher via Bolt uses Neo4j 5's DDL and catalogue rows."""
+
+    name = DIALECT_ARCADEDB
+
+
 class SqliteDialect(MemgraphDialect):
     """The embedded engine (`codebase_rag.embedded_graph`), a SQLite file.
 
@@ -296,6 +303,7 @@ class SqliteDialect(MemgraphDialect):
 
 
 _DIALECTS: dict[str, type[GraphDialect]] = {
+    DIALECT_ARCADEDB: ArcadeDBDialect,
     DIALECT_MEMGRAPH: MemgraphDialect,
     DIALECT_NEO4J: Neo4jDialect,
     DIALECT_SQLITE: SqliteDialect,
