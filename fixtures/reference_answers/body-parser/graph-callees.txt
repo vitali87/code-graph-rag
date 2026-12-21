@@ -106,21 +106,6 @@ status: 0
     "qualified_name": "body-parser.lib.types.urlencoded.urlencoded.parse",
     "resolution": "exact",
     "through": "body-parser.lib.read.read"
-  },
-  {
-    "arg_count": 4,
-    "callee_path": "test/utils.js",
-    "col": 8,
-    "depth": 1,
-    "end_col": 40,
-    "end_line": 106,
-    "kwarg_names": [],
-    "label": "Function",
-    "line": 106,
-    "path": "lib/read.js",
-    "qualified_name": "body-parser.test.utils.verify",
-    "resolution": "heuristic",
-    "through": "body-parser.lib.read.read"
   }
 ]
 --- stderr

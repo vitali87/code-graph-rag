@@ -3862,6 +3862,11 @@ class CallProcessor:
                 combined_captures, root_node, language, queries
             )
             sorted_func_nodes = combined_captures.get(cs.CAPTURE_FUNCTION)
+            if language in _JS_TS_LANGUAGES:
+                self._resolver.js_bare_bindings = (
+                    module_qn,
+                    self._js_bare_bindings(root_node, module_qn, language),
+                )
 
             self._process_calls_in_functions(
                 root_node,
@@ -4606,6 +4611,85 @@ class CallProcessor:
                 return (owner.label, cs.KEY_QUALIFIED_NAME, owner.qualified_name)
             ancestor = ancestor.parent
         return module_spec
+
+    def _js_bare_bindings(
+        self, root: Node, module_qn: str, language: cs.SupportedLanguage
+    ) -> js_ts_utils.JsBareBindings:
+        # Reuse the .call/.apply index. Two anonymous callbacks can share a
+        # caller and their helpers an @line group. The byte range, not the
+        # caller's qualified name, selects the binding.
+        collected = self._js_collect_file_bindings(root)
+        self._js_file_receiver_bindings[module_qn] = collected
+        aliases = self._js_namespace_aliases(root, module_qn, language)
+        imported = self._resolver.import_processor.import_mapping.get(module_qn, {})
+        bindings: js_ts_utils.JsBareBindings = defaultdict(list)
+        for name, entries in collected.items():
+            if name not in aliases and not (
+                any(scope not in (None, root, fn) for fn, scope in entries)
+                and (
+                    name in imported
+                    or any(fn is not None and fn != scope for fn, scope in entries)
+                )
+            ):
+                continue
+            for fn, scope in entries:
+                if scope is None or fn == scope:
+                    continue
+                target = None
+                if fn is not None:
+                    if not (record := self._recorded_caller(fn, module_qn)):
+                        continue
+                    target = record.qualified_name
+                elif scope == root:
+                    if name in imported:
+                        continue
+                    target = aliases.get(name)
+                bindings[name].append(
+                    js_ts_utils.JsBareBinding(scope.start_byte, scope.end_byte, target)
+                )
+        return bindings
+
+    def _js_namespace_aliases(
+        self, root: Node, module_qn: str, language: cs.SupportedLanguage
+    ) -> dict[str, str]:
+        # A local shorthand such as VS Code's `const $ = dom.$` has a
+        # concrete import path. Resolve it even if another module exports $.
+        imports = self._resolver.import_processor
+        namespaces = {
+            name: qn
+            for name, qn in imports.import_mapping.get(module_qn, {}).items()
+            if imports.binds_js_whole_module(module_qn, name)
+        }
+        if not namespaces:
+            return {}
+        aliases: dict[str, str] = {}
+        for declaration in root.named_children:
+            if (
+                declaration.type != cs.TS_LEXICAL_DECLARATION
+                or safe_decode_text(declaration.child_by_field_name(cs.FIELD_KIND))
+                != cs.JS_CONST_KEYWORD
+            ):
+                continue
+            for node in declaration.named_children:
+                value = node.child_by_field_name(cs.FIELD_VALUE)
+                if value is None or value.type != cs.TS_MEMBER_EXPRESSION:
+                    continue
+                alias = safe_decode_text(node.child_by_field_name(cs.FIELD_NAME))
+                receiver = safe_decode_text(value.child_by_field_name(cs.FIELD_OBJECT))
+                member = safe_decode_text(value.child_by_field_name(cs.FIELD_PROPERTY))
+                if (
+                    alias
+                    and receiver
+                    and member
+                    and receiver in namespaces
+                    and (
+                        result := self._resolver._try_resolve_js_namespace_member(
+                            namespaces[receiver], member, language
+                        )
+                    )
+                ):
+                    aliases[alias] = result[1]
+        return aliases
 
     def _module_level_calls(
         self,
@@ -14734,7 +14818,11 @@ class CallProcessor:
         # chosen (#1543 review). The resolver's single-target verdict would
         # otherwise let an exact floor keep every one of them.
         prev_resolution = self._resolution
-        targets = registry.variants(res_qn)
+        targets = (
+            [res_qn]
+            if self._resolver.last_bound_member == res_qn
+            else registry.variants(res_qn)
+        )
         self._resolution = (
             cs.EdgeResolution.OVERLOAD
             if len(targets) > 1
@@ -16750,9 +16838,9 @@ class CallProcessor:
         if name not in names:
             return False, None
         if (
-            stmt.type != "lexical_declaration"
+            stmt.type != cs.TS_LEXICAL_DECLARATION
             or not stmt.children
-            or safe_decode_text(stmt.children[0]) != "const"
+            or safe_decode_text(stmt.children[0]) != cs.JS_CONST_KEYWORD
         ):
             return True, None
         for decl in stmt.named_children:

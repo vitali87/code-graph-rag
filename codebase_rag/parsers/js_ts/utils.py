@@ -695,6 +695,18 @@ _OBJECT_LITERAL_WRAPPERS = frozenset(
 )
 
 
+class JsBareBinding(NamedTuple):
+    """The source range where a declaration binds a bare name. A parameter
+    shadows a function there without naming a known target."""
+
+    start: int
+    end: int
+    target: str | None
+
+
+JsBareBindings = dict[str, list[JsBareBinding]]
+
+
 class JsLocalIntro(NamedTuple):
     """One introduction of a name by a function: the byte span it governs,
     whether the name binds an object literal there whose members are reached
