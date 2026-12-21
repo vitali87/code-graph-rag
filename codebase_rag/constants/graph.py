@@ -710,6 +710,7 @@ DEFINITION_NODE_LABELS: frozenset[NodeLabel] = frozenset(
 # definition for the graph-query and gloss lookups, which never matched one.
 SPAN_BEARING_NODE_LABELS: frozenset[NodeLabel] = frozenset(
     {
+        NodeLabel.TABLE,
         NodeLabel.SECTION,
         NodeLabel.PATTERN,
         NodeLabel.CODE_SMELL,

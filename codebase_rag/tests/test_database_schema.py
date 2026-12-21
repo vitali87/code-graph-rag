@@ -12,6 +12,7 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
+from codebase_rag.tools.code_retrieval import CodeRetriever
 
 _FILES = {
     "V1__create.sql": """CREATE TABLE users (
@@ -79,6 +80,17 @@ def _db(root: Path) -> MemgraphIngestor:
         dialect=get_dialect("sqlite"),
         sqlite_path=str(root / "graph.sqlite"),
     )
+
+
+@pytest.mark.asyncio
+async def test_table_snippet_reads_the_creating_migration(tmp_path: Path) -> None:
+    root = tmp_path / "api"
+    with _db(tmp_path) as db:
+        _build(root, db)
+        retriever = CodeRetriever(str(root), db)
+        snippet = await retriever.find_code_snippet("table::api::public.users")
+        assert snippet.found
+        assert snippet.source_code.strip() == _FILES["V1__create.sql"].strip()
 
 
 def test_migration_head_and_historical_column_use(tmp_path: Path) -> None:
