@@ -53,6 +53,23 @@ def _follow(
     return follow_js_reexports(qn, imports, exports or {}, paths, registry)
 
 
+def test_star_export_rechecks_aliases_only_for_ordinary_lookups() -> None:
+    registry = FunctionRegistryTrie()
+    registry["p.a.Item"] = NodeType.CLASS
+    registry["p.b.Other"] = NodeType.CLASS
+    paths = {qn: Path(f"{qn}.ts") for qn in ("p.index", "p.a", "p.b")}
+    imports = {"p.index": _stars("p.a")}
+    exports = {
+        "p.a": {
+            "Alias": JsExport("p.a.Item", local=True),
+            "Item": JsExport("p.b.Other", local=False),
+        }
+    }
+    args = ("p.index.Alias", imports, exports, paths, registry)
+    assert follow_js_reexports(*args) == "p.b.Other"
+    assert follow_js_reexports(*args, require_exported=True) == "p.a.Item"
+
+
 class TestCutWalkStorage:
     def test_a_long_cycle_keeps_one_copy_of_its_steps(self) -> None:
         # `m0` re-exports `m1.X`, and so on round to `m0`: every step is cut

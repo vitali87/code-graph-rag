@@ -379,7 +379,7 @@ class _ReexportWalk:
             # the module the namespace names (issue #3249).
             namespace, resolved, walked = self.follow(module_qn)
             if (
-                not resolved
+                (self._require_exported and not resolved)
                 or namespace == module_qn
                 or js_ts_module_qn(namespace, self._modules) is None
             ):
@@ -403,12 +403,12 @@ class _ReexportWalk:
         star, walked = self._star_source(barrel, name)
         if star is None:
             return None, walked
-        # A namespace another module exports, passed on by `export *`.
-        # Any other resolved star target already completed `follow()`, so it is
-        # a terminal local definition (possibly reached through an alias) and
-        # must not be re-checked under its own declaration name.
+        # Strict namespace lookup already checked the local definition behind an
+        # alias. Ordinary lookups still follow a second export of that name.
         is_module = star in self._modules
-        return _Step(star, local=not is_module, module=is_module), walked
+        return _Step(
+            star, local=self._require_exported and not is_module, module=is_module
+        ), walked
 
     def _binding(self, qn: str) -> _Step | None:
         # A binding the module exports but does not define is an import of
@@ -438,7 +438,7 @@ class _ReexportWalk:
             target, resolved, branch = self.follow(exported)
             cut = cut or branch.cut
             met.update(branch.met)
-            if not resolved:
+            if self._require_exported and not resolved:
                 continue
             if (
                 target in self._registry
