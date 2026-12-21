@@ -75,9 +75,10 @@ def stub(calls: _Calls) -> Iterator[MemgraphIngestor]:
             "codebase_rag.services.graph_service.prune_unanchored_resources",
             side_effect=_prune_resources,
         ),
-        patch.object(MemgraphIngestor, "__init__", return_value=None),
     ):
-        yield MemgraphIngestor()
+        # Construction sets up the ingestor's caches. No connection is
+        # opened until the context manager is entered.
+        yield MemgraphIngestor(host="unused", port=0)
 
 
 def test_cypher_templates_and_sweep_label_partition() -> None:

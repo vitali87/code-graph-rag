@@ -276,6 +276,8 @@ KEY_FROM_VAL = "from_val"
 KEY_TO_VAL = "to_val"
 # A relationship row's ordinal in its batch: the flush counts the rows it
 # wrote by it, so two identical rows stay two (issue #2879).
+MG_DENSE_SITE_THRESHOLD = 32
+KEY_EDGE_ID = "edge_id"
 KEY_ROW_INDEX = "row_index"
 # Columns of the endpoint lookup a relationship flush runs when rows were lost:
 # whether each failed row's source/target node was absent (issue #2438).

@@ -124,6 +124,7 @@ class RelBatchRow(TypedDict):
     props: PropertyDict
     # Set by the flush, which counts written rows by it (issue #2879).
     row_index: NotRequired[int]
+    edge_id: NotRequired[int]
 
 
 BatchParams = NodeBatchRow | RelBatchRow | PropertyDict
