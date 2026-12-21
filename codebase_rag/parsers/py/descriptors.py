@@ -13,19 +13,29 @@ if TYPE_CHECKING:
 
 
 def _descriptor_class(
-    qn: str, registry: FunctionRegistryTrieProtocol, parents: dict[str, list[str]]
+    qn: str,
+    imports: ImportProcessor,
+    registry: FunctionRegistryTrieProtocol,
+    parents: dict[str, list[str]],
 ) -> bool:
     pending = [qn]
     seen: set[str] = set()
     has_get = False
     while pending:
         owner = pending.pop()
+        if owner not in registry:
+            owner = follow_reexports(
+                owner, imports.import_mapping, registry, imports.python_star_rules
+            )
         if owner in seen:
             continue
         seen.add(owner)
         if f"{owner}.{cs.PY_DUNDER_CALL}" in registry:
             return False
-        if f"{owner}.{cs.PY_DUNDER_GET}" in registry:
+        if f"{owner}.{cs.PY_DUNDER_GET}" in registry or (
+            owner not in registry
+            and owner.rpartition(cs.SEPARATOR_DOT)[2] in cs.PROPERTY_DECORATORS
+        ):
             has_get = True
         pending.extend(parents.get(owner, ()))
     return has_get
@@ -46,7 +56,7 @@ def property_decorator(
         binding + dot + tail, mapping, registry, imports.python_star_rules
     )
     if registry.get(target) == NodeType.CLASS:
-        return _descriptor_class(target, registry, parents)
+        return _descriptor_class(target, imports, registry, parents)
     if target in registry:
         return False
     return target.rpartition(cs.SEPARATOR_DOT)[2] in cs.PROPERTY_DECORATORS

@@ -439,3 +439,78 @@ class Cart:
         for _, caller, edge, _, target, _ in store.keyed_edges
         if caller == f"{PROJECT}.cart.Cart.total" and edge == cs.RelationshipType.CALLS
     } == {f"{PROJECT}.cart.Cart.item", f"{PROJECT}.cart.Item.cost"}
+
+
+def test_descriptor_subclassing_external_property_base(tmp_path: Path) -> None:
+    # Greptile P1, PR #4087: a project class inheriting from an external
+    # descriptor base (e.g., `functools.cached_property` or `property`, even
+    # through an alias or re-export) must still mark decorated getters as
+    # properties unless it defines `__call__`.
+    source = """from functools import cached_property as Base
+from compat import CompatBase
+
+class cached_property(Base):
+    pass
+
+class CustomProp(property):
+    pass
+
+class DeepProp(CustomProp):
+    pass
+
+class ReexportedProp(CompatBase):
+    pass
+
+class CallableSub(Base):
+    def __call__(self):
+        pass
+
+class Plain:
+    pass
+
+class PlainSub(Plain):
+    pass
+
+class Item:
+    def cost(self): return 1
+
+class Cart:
+    @cached_property
+    def a(self) -> Item: return Item()
+
+    @DeepProp
+    def b(self) -> Item: return Item()
+
+    @ReexportedProp
+    def c(self) -> Item: return Item()
+
+    @CallableSub
+    def not_prop_callable(self): return 1
+
+    @PlainSub
+    def not_prop_plain(self): return 2
+
+    def total(self): return self.a.cost() + self.b.cost() + self.c.cost()
+"""
+    store, updater = _indexed(
+        tmp_path,
+        {
+            "compat.py": "from functools import cached_property as CompatBase\n",
+            "cart.py": source,
+        },
+    )
+    assert {
+        name
+        for name in ("a", "b", "c", "not_prop_callable", "not_prop_plain")
+        if updater.function_registry.is_property(f"{PROJECT}.cart.Cart.{name}")
+    } == {"a", "b", "c"}
+    assert {
+        target
+        for _, caller, edge, _, target, _ in store.keyed_edges
+        if caller == f"{PROJECT}.cart.Cart.total" and edge == cs.RelationshipType.CALLS
+    } == {
+        f"{PROJECT}.cart.Cart.a",
+        f"{PROJECT}.cart.Cart.b",
+        f"{PROJECT}.cart.Cart.c",
+        f"{PROJECT}.cart.Item.cost",
+    }
