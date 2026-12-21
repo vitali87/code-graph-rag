@@ -23,7 +23,8 @@ pub type Locals = Vec<(String, String)>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
     Exact,
-    Heuristic,
+    Heuristic(&'static str),
+    ByName(usize),
     Overload,
 }
 
@@ -35,7 +36,7 @@ impl Resolution {
     pub fn name(self) -> &'static str {
         match self {
             Resolution::Exact => EXACT,
-            Resolution::Heuristic => HEURISTIC,
+            Resolution::Heuristic(_) | Resolution::ByName(_) => HEURISTIC,
             Resolution::Overload => OVERLOAD,
         }
     }
@@ -890,7 +891,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             .collect();
         let member_qn = candidates.iter().min()?.clone();
         if candidates.len() > 1 {
-            self.last_resolution = Resolution::Heuristic;
+            self.last_resolution = Resolution::ByName(candidates.len());
         }
         self.registered(&member_qn)
     }
@@ -1197,7 +1198,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             return None;
         }
         let best = best_trie_candidate(&matches, module_qn);
-        self.last_resolution = Resolution::Heuristic;
+        self.last_resolution = Resolution::ByName(matches.len());
         self.registered(&best)
     }
 

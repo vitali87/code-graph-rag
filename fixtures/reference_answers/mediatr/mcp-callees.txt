@@ -119,7 +119,8 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)",
+    "heuristic_kind": "overload_fallback"
   },
   {
     "label": "Method",
@@ -136,7 +137,8 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 1,
-    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)"
+    "through": "mediatr.src.MediatR.Registration.ServiceRegistrar.ServiceRegistrar.ConnectImplementationsToTypesClosing(Type, IServiceCollection, IEnumerable<Assembly>, bool, MediatRServiceConfiguration, CancellationToken)",
+    "heuristic_kind": "overload_fallback"
   },
   {
     "label": "Method",

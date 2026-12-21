@@ -278,6 +278,10 @@ def _plain_schema_property(prop: MCPInputSchemaProperty) -> MCPInputSchemaProper
         out["type"] = str(prop["type"])
     if "description" in prop:
         out["description"] = str(prop["description"])
+    if "enum" in prop:
+        out["enum"] = [
+            str(item) if isinstance(item, str) else item for item in prop["enum"]
+        ]
     if "default" in prop:
         default = prop["default"]
         out["default"] = str(default) if isinstance(default, str) else default

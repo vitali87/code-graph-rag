@@ -212,6 +212,8 @@ class RecordedGraph:
                                 cs.KEY_ARG_COUNT,
                                 cs.KEY_KWARG_NAMES,
                                 cs.KEY_RESOLUTION,
+                                cs.KEY_CANDIDATES,
+                                cs.KEY_HEURISTIC_KIND,
                             )
                         },
                     }

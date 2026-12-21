@@ -43,6 +43,13 @@ pub const KEY_ARG_COUNT: &str = "arg_count";
 pub const KEY_KWARG_NAMES: &str = "kwarg_names";
 pub const KEY_SPREAD_ARGS: &str = "spread_args";
 pub const KEY_RESOLUTION: &str = "resolution";
+pub const KEY_CANDIDATES: &str = "candidates";
+pub const KEY_HEURISTIC_KIND: &str = "heuristic_kind";
+pub const UNIQUE_NAME: &str = "unique_name";
+pub const RANKED: &str = "ranked";
+pub const BUILD_VARIANT: &str = "build_variant";
+pub const DISPATCH: &str = "dispatch";
+pub const REDIRECTED: &str = "redirected";
 pub const KEY_VIA_PARAM: &str = "via_param";
 const BUILTIN_PREFIX: &str = "builtin.";
 /// `cs.MAX_RECEIVER_CHAIN_HOPS` and `_CHAIN_SPINE_WALK_LIMIT`.
@@ -431,10 +438,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             .as_ref()
             .map(|site| site.0.clone())
             .unwrap_or_default();
-        properties.push((
-            KEY_RESOLUTION,
-            Property::Text(self.resolution.name().to_owned()),
-        ));
+        add_resolution(&mut properties, self.resolution);
         self.out.rows.push(Row {
             start: (caller.0, caller.1.to_owned()),
             rel_type,
@@ -2086,7 +2090,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             self.resolution = if exact_everywhere.get(&target).copied().unwrap_or(true) {
                 call_resolution
             } else {
-                Resolution::Heuristic
+                Resolution::Heuristic(BUILD_VARIANT)
             };
             let target_label = match self.view().label(&target) {
                 Some(found @ (Label::Function | Label::Method)) => found,
@@ -2140,9 +2144,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     .resolver
                     .reaches_everywhere(&self.module_qn, &[&variant])
                 {
-                    call_resolution
+                    // The count belongs to the original target, not its siblings.
+                    match call_resolution {
+                        Resolution::ByName(_) => Resolution::Heuristic(REDIRECTED),
+                        other => other,
+                    }
                 } else {
-                    Resolution::Heuristic
+                    Resolution::Heuristic(BUILD_VARIANT)
                 };
                 let spec = self.spec(caller, label);
                 self.emit((spec.0, spec.1), CALLS, (sibling_label, &variant));
@@ -2160,7 +2168,10 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         guessed: bool,
         indexed: bool,
     ) {
-        if self.resolution == Resolution::Heuristic {
+        if matches!(
+            self.resolution,
+            Resolution::Heuristic(_) | Resolution::ByName(_)
+        ) {
             return;
         }
         let mut edges: Vec<(Label, String, bool)> = Vec::new();
@@ -2186,7 +2197,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 continue;
             }
             self.resolution = if guessed || target_guessed {
-                Resolution::Heuristic
+                Resolution::Heuristic(DISPATCH)
             } else {
                 proven
             };
@@ -2564,4 +2575,25 @@ fn unused(_: &[&str]) -> (&'static str, &'static str) {
 fn written_type_text_marker() -> &'static str {
     let _ = written_type_text;
     ""
+}
+
+/// Keep callable-parameter and direct sites on the same property schema.
+pub(super) fn add_resolution(
+    properties: &mut Vec<(&'static str, Property)>,
+    resolution: Resolution,
+) {
+    properties.push((KEY_RESOLUTION, Property::Text(resolution.name().to_owned())));
+    let kind = match resolution {
+        Resolution::ByName(count) => {
+            properties.push((KEY_CANDIDATES, Property::Number(count)));
+            if count == 1 {
+                UNIQUE_NAME
+            } else {
+                RANKED
+            }
+        }
+        Resolution::Heuristic(kind) => kind,
+        Resolution::Exact | Resolution::Overload => return,
+    };
+    properties.push((KEY_HEURISTIC_KIND, Property::Text(kind.to_owned())));
 }

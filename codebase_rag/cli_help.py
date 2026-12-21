@@ -246,10 +246,15 @@ CMD_RENAME = (
 )
 EXAMPLES_RENAME = (
     "Examples:\n  cgr rename myproj.pkg.util.helper assist --dry-run\n"
+    "  cgr rename myproj.pkg.Invoice.release publish --allow-unique-heuristic --dry-run\n"
     "  cgr rename myproj.pkg.Store.get fetch --allow-heuristic"
 )
 HELP_RENAME_QN = "Qualified name of the definition to rename."
 HELP_RENAME_NEW_NAME = "The new identifier."
+HELP_RENAME_ALLOW_UNIQUE_HEURISTIC = (
+    "Also rewrite heuristic sites where the resolver found just one eligible "
+    "name match. Ranked guesses and unplanned occurrences still refuse."
+)
 HELP_RENAME_ALLOW_HEURISTIC = (
     "Rewrite through heuristic, overload and trace-only sites, and through "
     "occurrences of the old name the graph has no site for, as well."
@@ -835,10 +840,12 @@ HELP_DEADCODE_ENDPOINT_ROOTS = (
     "through that call. Endpoints are recorded only by the io capture group: "
     "index the project with --capture io first, or the command refuses."
 )
-HELP_DEADCODE_MIN_RESOLUTION = (
-    "Ignore call edges below this confidence when deciding liveness: "
-    "heuristic < overload < exact < trace_confirmed (dynamic counts as confirmed)."
+HELP_GRAPH_MIN_RESOLUTION = (
+    "Ignore weaker edges at every hop. In order of confidence, heuristic < "
+    "unique_name < overload < exact < trace_confirmed (dynamic counts as confirmed). "
+    "unique_name requires one recorded name match for a heuristic to pass."
 )
+HELP_DEADCODE_MIN_RESOLUTION = HELP_GRAPH_MIN_RESOLUTION
 HELP_DEADCODE_FAIL_ON_FOUND = (
     "Exit with status 1 when any candidate is found. Useful in CI."
 )

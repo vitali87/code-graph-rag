@@ -85,7 +85,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 2,
-    "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
+    "through": "itsdangerous.src.itsdangerous.signer.Signer.sign",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -102,7 +104,9 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 2,
-    "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
+    "through": "itsdangerous.src.itsdangerous.signer.Signer.sign",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   },
   {
     "label": "Method",
@@ -119,6 +123,8 @@ isError: false
     "kwarg_names": [],
     "resolution": "heuristic",
     "depth": 2,
-    "through": "itsdangerous.src.itsdangerous.signer.Signer.sign"
+    "through": "itsdangerous.src.itsdangerous.signer.Signer.sign",
+    "candidates": 2,
+    "heuristic_kind": "ranked"
   }
 ]

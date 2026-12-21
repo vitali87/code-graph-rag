@@ -1029,10 +1029,105 @@ _inner_scope_only_names = _TreeBoundedCache(
 )
 
 
+def _single_module_bindings(root: Node) -> dict[str, Node]:
+    """The sole unconditional binding of a name, excluding later writes and deletes."""
+    bindings: dict[str, Node] = {}
+    seen: set[str] = set()
+    for binder, identifier in _bindings_in(root, include_deletions=True):
+        if not (name := safe_decode_text(identifier)):
+            continue
+        if name in seen:
+            bindings.pop(name, None)
+            continue
+        seen.add(name)
+        parent = binder.parent
+        if parent and parent.type in (
+            cs.TS_PY_EXPRESSION_STATEMENT,
+            cs.TS_PY_DECORATED_DEFINITION,
+        ):
+            parent = parent.parent
+        if parent == root:
+            bindings[name] = binder
+    if b"global" in (root.text or b""):
+        for name in _declared_anywhere_in(root):
+            bindings.pop(name, None)
+    return bindings
+
+
+_module_bindings = _TreeBoundedCache(_single_module_bindings, cs.PY_SCOPE_CACHE_TREES)
+
+
+def _module_call(bindings: dict[str, Node], name: str) -> Node | None:
+    binder = bindings.get(name)
+    return _call_bound_by(binder) if binder is not None else None
+
+
+def _typevar_bound(node: Node, name: str) -> str | None:
+    scope = _own_scope(node)
+    if (
+        scope is None
+        or scope.type != cs.TS_PY_MODULE
+        or any(c.type == cs.TS_PY_TYPE_PARAMETER for c in node.named_children)
+    ):
+        return None
+    bindings = _module_bindings(scope)
+    if not (call := _module_call(bindings, name)):
+        return None
+    function = safe_decode_text(call.child_by_field_name(cs.FIELD_FUNCTION)) or ""
+    head, dot, tail = function.partition(cs.SEPARATOR_DOT)
+    imported = bindings.get(head)
+    if imported is None or imported.type not in cs.PY_IMPORT_TYPES:
+        return None
+    module = imported.child_by_field_name(cs.FIELD_MODULE_NAME)
+    if module and (safe_decode_text(module) or "").startswith(cs.SEPARATOR_DOT):
+        return None
+    path = _import_binding_path(imported, head)
+    if not path or (path + dot + tail) not in cs.PY_TYPEVAR_FUNCTIONS:
+        return None
+    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+    for arg in args.named_children if args else []:
+        if (
+            arg.type == cs.TS_PY_KEYWORD_ARGUMENT
+            and safe_decode_text(arg.child_by_field_name(cs.FIELD_NAME))
+            == cs.PY_TYPEVAR_BOUND
+        ):
+            value = (
+                safe_decode_text(arg.child_by_field_name(cs.FIELD_VALUE)) or ""
+            ).strip("\"'")
+            declared = bindings.get(value)
+            if declared and declared.type == cs.TS_PY_CLASS_DEFINITION:
+                return value
+    return None
+
+
+def module_instance_class(
+    node: Node, name: str, module: str, imports: dict[str, str]
+) -> str | None:
+    """Constructor of an unshadowed module instance passed as `instance.method`."""
+    scope = _own_scope(node)
+    if (
+        not scope
+        or scope.type != cs.TS_PY_FUNCTION_DEFINITION
+        or name in local_names(scope, imports)
+    ):
+        return None
+    bindings = _module_bindings(_root_of(node))
+    if not (call := _module_call(bindings, name)):
+        return None
+    constructor = safe_decode_text(call.child_by_field_name(cs.FIELD_FUNCTION)) or ""
+    source = bindings.get(constructor)
+    if source is None or source.start_byte >= call.start_byte:
+        return None
+    if source.type == cs.TS_PY_CLASS_DEFINITION:
+        return f"{module}{cs.SEPARATOR_DOT}{constructor}"
+    return imports.get(constructor) if source.type in cs.PY_IMPORT_TYPES else None
+
+
 def clear_scope_facts() -> None:
     """Drop the cached scope walks, and with them the trees their keys hold."""
     scope_facts.clear()
     _inner_scope_only_names.clear()
+    _module_bindings.clear()
 
 
 def local_names(caller: Node, import_map: dict[str, str]) -> frozenset[str]:
@@ -2892,9 +2987,11 @@ class PythonAstAnalyzerMixin(_AstBase):
         type_node = method_node.child_by_field_name(cs.FIELD_RETURN_TYPE)
         if type_node is None or type_node.text is None:
             return None
-        return self._annotation_type_from_text(
-            annotation_text(type_node) or "", method_qn, module_qn
-        )
+        text = annotation_text(type_node) or ""
+        if text.isidentifier() and method_node.type == cs.TS_PY_FUNCTION_DEFINITION:
+            if bound := _typevar_bound(method_node, text):
+                return f"{module_qn}{cs.SEPARATOR_DOT}{bound}"
+        return self._annotation_type_from_text(text, method_qn, module_qn)
 
     def _annotation_type_from_text(
         self, text: str, owner_qn: str, module_qn: str

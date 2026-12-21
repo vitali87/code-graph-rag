@@ -109,6 +109,8 @@ class CallSite(NamedTuple):
     star_args: bool
     # `**opts` at the site: it may supply any keyword, required ones too.
     star_kwargs: bool = False
+    candidates: int | None = None
+    heuristic_kind: str | None = None
 
 
 class ImportBinding(NamedTuple):
@@ -209,6 +211,8 @@ class ArityAtSite(TypedDict):
     # (issue #2639): a finding against a guess can be told from a real one.
     callee: str
     resolution: str
+    candidates: NotRequired[int]
+    heuristic_kind: NotRequired[str]
 
 
 class RemoteCaller(TypedDict):
@@ -403,6 +407,8 @@ def _site(row: ResultRow) -> CallSite:
         caller_path=_text(row.get(cs.KEY_FROM_PATH)),
         rel=_text(row.get(cs.KEY_REL_TYPE)),
         resolution=_text(row.get(cs.KEY_RESOLUTION)),
+        candidates=_opt_int(row.get(cs.KEY_CANDIDATES)),
+        heuristic_kind=_text(row.get(cs.KEY_HEURISTIC_KIND)) or None,
         spread_args=row.get(cs.KEY_SPREAD_ARGS) is True,
         call_qualifier=qualifier if isinstance(qualifier, str) else None,
         callee=_text(row.get(cs.KEY_TO_QN)),
@@ -3424,7 +3430,7 @@ def _site_finding(
         # failure against it says nothing certain (issue #2639). A count
         # that fits stays `ok`, as the declared-arity path answers it.
         verdict = cs.DELTA_ARITY_UNKNOWN
-    return ArityAtSite(
+    finding = ArityAtSite(
         caller=site.caller,
         path=site.caller_path,
         line=site.line,
@@ -3436,6 +3442,12 @@ def _site_finding(
         callee=site.callee,
         resolution=site.resolution or cs.EdgeResolution.EXACT.value,
     )
+    if site.resolution == cs.EdgeResolution.HEURISTIC:
+        if site.candidates is not None:
+            finding["candidates"] = site.candidates
+        if site.heuristic_kind:
+            finding["heuristic_kind"] = site.heuristic_kind
+    return finding
 
 
 def _site_order(finding: ArityAtSite) -> tuple[str, int, int]:

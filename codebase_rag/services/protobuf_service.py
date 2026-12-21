@@ -260,7 +260,15 @@ class ProtobufFileIngestor:
         )
         if unique_key in self._relationships:
             if properties:
-                self._relationships[unique_key].properties.update(properties)
+                previous = self._relationships[unique_key].properties
+                if (
+                    cs.KEY_RESOLUTION in properties
+                    and rel_type in cs.RESOLUTION_RELATIONSHIPS
+                ):
+                    for key in cs.RESOLUTION_EVIDENCE:
+                        if key in previous and key not in properties:
+                            del previous[key]
+                previous.update(properties)
             return
 
         if not from_val.strip() or not to_val.strip():

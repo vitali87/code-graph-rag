@@ -2620,6 +2620,11 @@ def rename_command(
     allow_heuristic: bool = typer.Option(
         False, cs.RENAME_CLI_ALLOW_HEURISTIC, help=ch.HELP_RENAME_ALLOW_HEURISTIC
     ),
+    allow_unique_heuristic: bool = typer.Option(
+        False,
+        cs.RENAME_CLI_ALLOW_UNIQUE_HEURISTIC,
+        help=ch.HELP_RENAME_ALLOW_UNIQUE_HEURISTIC,
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help=ch.HELP_RENAME_DRY_RUN),
     allow_external_override: bool = typer.Option(
         False,
@@ -2646,6 +2651,7 @@ def rename_command(
                 allow_heuristic=allow_heuristic,
                 dry_run=dry_run,
                 reingest=reingest,
+                allow_unique_heuristic=allow_unique_heuristic,
                 heuristic_opt_in=cs.RENAME_CLI_ALLOW_HEURISTIC,
                 allow_external_override=allow_external_override,
                 external_override_opt_in=cs.RENAME_CLI_ALLOW_EXTERNAL_OVERRIDE,
@@ -3670,7 +3676,7 @@ def _dead_code_config(
     include_classes: bool,
     entry_points: list[str],
     decorator_roots: list[str],
-    min_resolution: cs.EdgeResolution | None = None,
+    min_resolution: cs.ResolutionFloor | None = None,
     endpoint_roots: bool = True,
     public_roots: bool = True,
 ) -> DeadCodeConfig:
@@ -3934,7 +3940,7 @@ def dead_code(
     fail_on_found: bool = typer.Option(
         False, "--fail-on-found", help=ch.HELP_DEADCODE_FAIL_ON_FOUND
     ),
-    min_resolution: cs.EdgeResolution | None = typer.Option(
+    min_resolution: cs.ResolutionFloor | None = typer.Option(
         None, "--min-resolution", help=ch.HELP_DEADCODE_MIN_RESOLUTION
     ),
     endpoint_roots: bool = typer.Option(

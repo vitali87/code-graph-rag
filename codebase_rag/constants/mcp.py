@@ -287,6 +287,7 @@ class MCPParamName(StrEnum):
     DELETED = "deleted"
     TARGET = "target"
     DEPTH = "depth"
+    MIN_RESOLUTION = "min_resolution"
     MAX_DEPTH = "max_depth"
     BODY = "body"
     KIND = "kind"
@@ -385,6 +386,7 @@ MCP_REINGEST_ERROR = "Error re-ingesting files: {error}"
 # Structural delta appended to write tools (issue #1525).
 MCP_DELTA_HEADER = "Structural delta:"
 CONTEXT_DEFAULT_BUDGET = 4000
+MCP_RESOLUTION_INVALID = "min_resolution must be one of {choices}"
 MCP_CONTEXT_BUDGET_INVALID = "budget_tokens must be at least 1, got {budget}"
 MCP_DELTA_ERROR = "Structural delta unavailable: {error}"
 # Leads a write's result when the write left a file unparsable (issue #3232).
