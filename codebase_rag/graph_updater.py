@@ -5725,6 +5725,11 @@ class GraphUpdater:
             or self.capture.node_enabled(cs.NodeLabel.TABLE)
         ):
             return
+        # An unreadable graph leaves the reconciliation stamp pending. A
+        # full rebuild without deployment capture must still finish, and
+        # cannot decide which earlier services to clear until the retry.
+        if not enabled and self._is_full_build and self._graph_state_unknown:
+            return
         from .deployment.graph import clear, publish
         from .deployment.linking import active, refresh
 
