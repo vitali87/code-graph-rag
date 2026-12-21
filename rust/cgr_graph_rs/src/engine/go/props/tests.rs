@@ -281,11 +281,16 @@ fn a_type_carries_its_embeds_and_fields() {
 
     let s = props_of(source, "S");
     assert_eq!(value(&s, EMBEDS), None);
-    // Sorted by name, a later field of one name winning, an embedded one
-    // naming none, each typed by the first type name in its type.
+    assert_eq!(value(&s, BASE_TYPES), Some(&list(&["io.PipeReader"])));
+    // An embedded field keeps its package qualifier as part of its type.
     assert_eq!(
         value(&s, FIELD_TYPES),
-        Some(&list(&["A\tstring", "B\tint", "C\tstring"]))
+        Some(&list(&[
+            "A\tstring",
+            "B\tint",
+            "C\tstring",
+            "PipeReader\tio.PipeReader"
+        ]))
     );
     assert_eq!(value(&s, NAME_START_LINE), None);
     assert_eq!(value(&s, AST_FINGERPRINT), None);

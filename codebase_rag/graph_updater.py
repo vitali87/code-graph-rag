@@ -1859,6 +1859,7 @@ def _drop_class_keyed_entry(
     """Drop one removed class's rows from the class-keyed maps."""
     processor.class_inheritance.pop(qn, None)
     processor.class_field_types.pop(qn, None)
+    processor.go_struct_embeds.pop(qn, None)
     processor.csharp_generic_shapes.pop(qn, None)
     processor.csharp_implicit_conversions.pop(qn, None)
     # Parsed classes leave the arity map through #1769's sweep; a class an
@@ -3535,6 +3536,7 @@ class GraphUpdater:
                     locations=dp.function_locations,
                     return_types=dp.method_return_types,
                     field_types=dp.class_field_types,
+                    struct_embeds=dp.go_struct_embeds,
                     registry=self.function_registry,
                 ),
             )
@@ -6356,6 +6358,10 @@ class GraphUpdater:
                     package,
                     path,
                 )
+            elif label == cs.NodeLabel.CLASS and isinstance(
+                struct_embeds := row.get(cs.KEY_BASE_TYPES), list
+            ):
+                dp.go_struct_embeds[qn] = tuple(_stored_strings(struct_embeds))
             elif label == cs.NodeLabel.INTERFACE and isinstance(
                 embeds := row.get(cs.KEY_EMBEDS), list
             ):

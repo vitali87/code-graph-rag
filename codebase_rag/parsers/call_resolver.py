@@ -5067,8 +5067,8 @@ class CallResolver:
         # that resolves to no indexed class stays out: unknown, not absent.
         #
         # Python only. Elsewhere a type's method set is not readable from its
-        # class qn: Go promotes methods from an embedded struct the inheritance
-        # walk does not model, and Rust registers `impl` methods under the
+        # class qn: Go selects promoted methods by embedding depth,
+        # and Rust registers `impl` methods under the
         # impl's module and trait defaults under the trait. There the fallback
         # stays as it was (found by the local review and CI on this change).
         if language != cs.SupportedLanguage.PYTHON:
@@ -8709,6 +8709,36 @@ class CallResolver:
     ) -> tuple[str, str] | None:
         search_name = _trie_search_name(call_name)
         possible_matches = self._trie_candidates(call_name, module_qn, call_point)
+        if language == cs.SupportedLanguage.GO and cs.SEPARATOR_DOT in call_name:
+            # A known receiver's method set has already answered, including
+            # ambiguous promotion. Do not bypass it by guessing a namesake.
+            parts = call_name.split(cs.SEPARATOR_DOT)
+            imports = self.import_processor.import_mapping.get(module_qn, {})
+            if (
+                local_var_types
+                and (
+                    owner := self._field_receiver_qn(
+                        parts, imports, module_qn, local_var_types
+                    )
+                )
+                and self.function_registry.get(owner) == NodeType.CLASS
+            ):
+                return None
+            # Heuristic guesses still need a method visible from this
+            # file. A package outside its imports cannot supply one.
+            package = self.type_inference._go_file_package
+            visible = {package(module_qn), *imports.values()}
+            possible_matches = [
+                qn
+                for qn in possible_matches
+                if self.function_registry.get(qn) == NodeType.METHOD
+                and (
+                    declaring := module_qn_for_entity(
+                        qn, self.type_inference.module_qn_to_file_path
+                    )
+                )
+                and package(declaring) in visible
+            ]
         if search_name == call_name:
             # A bare name never reaches an object literal's function value;
             # a member call (`opts.retry.delay()`) still does (issue #2435).
@@ -9064,6 +9094,13 @@ class CallResolver:
         language: cs.SupportedLanguage | None = None,
     ) -> tuple[str, str] | None:
         object_name, method_name = parts
+        if language == cs.SupportedLanguage.GO and object_name in (
+            local_var_types or {}
+        ):
+            # A local receiver hides a package imported under its name.
+            import_map = {
+                key: value for key, value in import_map.items() if key != object_name
+            }
         # `Type::f()` with `Type` imported from an external crate calls that
         # crate's function; the import probe below would resolve the raw
         # path by its last segment to a same-named first-party type, and the
@@ -9123,10 +9160,12 @@ class CallResolver:
             and object_name not in cs.JS_MODULE_RECEIVERS
         ):
             return None
+        # A Go selector calls a method or a function in the package
+        # checked above, never a free function of the caller's file.
         # Rust has no such receiver: `Type::f()` names an associated item of
         # Type and `recv.f()` a method, never the caller module's free `f`
         # (`String::new()` bound the file's own `fn new`, issue #2543).
-        if language == cs.SupportedLanguage.RUST:
+        if language in (cs.SupportedLanguage.RUST, cs.SupportedLanguage.GO):
             return None
         # Neither has C++: `obj.f()` / `p->f()` calls a member, never the
         # file's namespace-level `f` (`h->swap(x)` bound `swap`, #3176),
@@ -11145,6 +11184,8 @@ class CallResolver:
     def _field_type_class_qn(
         self, field_type: str, owner_qn: str, caller_module_qn: str
     ) -> str:
+        if field_type in self.type_inference.go_struct_embeds.get(owner_qn, ()):
+            return self.type_inference.go_embedded_type(owner_qn, field_type) or ""
         # A field's type is written in the file declaring its class, so it
         # names what THAT file imports: `car.rs`'s `use crate::motor::Engine`
         # types `Car.engine` whatever the caller imports (issue #3286). The
@@ -11840,6 +11881,9 @@ class CallResolver:
                 return None
         if found := self._go_variant_method(class_qn, method_name):
             return found
+        if class_qn in self.type_inference.go_struct_embeds:
+            method = self.type_inference.go_promoted_method(class_qn, method_name)
+            return (NodeType.METHOD, method) if method else None
         if class_qn not in self.class_inheritance:
             return None
         # Which class binds the name first decides whether a value hides

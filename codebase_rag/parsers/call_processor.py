@@ -3066,6 +3066,7 @@ class CallProcessor:
         "_package_index",
         "_package_index_size",
         "_go_package_names",
+        "_go_file_vars",
         "_sql_sources",
         "cpp_out_of_class_methods",
         "function_locations",
@@ -3162,6 +3163,7 @@ class CallProcessor:
         # rebuilt lazily whenever the underlying map grows.
         self._package_index: dict[Path, list[str]] = {}
         self._package_index_size = -1
+        self._go_file_vars: dict[str, str] = {}
         self._go_package_names: Mapping[str, str] = (
             go_package_names if go_package_names is not None else {}
         )
@@ -3819,6 +3821,19 @@ class CallProcessor:
             module_qn = self._module_qn(file_path, relative_path)
 
             self._dispatch_registry.process_file(root_node, module_qn, language)
+            if language == cs.SupportedLanguage.GO:
+                inference = self._resolver.type_inference
+                self._go_file_vars = {
+                    name: result
+                    for name, segments in inference.go_type_inference.package_call_bindings(
+                        root_node
+                    )
+                    if (
+                        result := inference._infer_go_call_return_type(
+                            segments, module_qn, {}
+                        )
+                    )
+                }
 
             if language == cs.SupportedLanguage.LEAN:
                 # Lean has no call syntax to capture: a use is a name
@@ -9998,6 +10013,17 @@ class CallProcessor:
         ):
             callee_info = chained.callee
         elif callee_info is None:
+            head, dot, _ = call_name.partition(cs.SEPARATOR_DOT)
+            if (
+                dot
+                and (file_type := self._go_file_vars.get(head))
+                and not go_utils.bound_at(
+                    self._resolver.go_local_scopes.get(ctx.caller_qn, {}),
+                    head,
+                    call_node.start_byte,
+                )
+            ):
+                call_var_types = {**(call_var_types or {}), head: file_type}
             callee_info = ctx.resolve_func(
                 call_name,
                 ctx.module_qn,
@@ -10062,9 +10088,6 @@ class CallProcessor:
             class_qn = self._go_result_class(
                 self._resolver._try_resolve_method(class_qn, hop)
             )
-        # A struct lacking the method may still promote it from an embedded
-        # field, which this walk does not model; that stays the resolver's
-        # call, as it does for a typed variable (`_typed_receiver_lacks_method`).
         callee = (
             self._resolver._try_resolve_method(class_qn, method) if class_qn else None
         )

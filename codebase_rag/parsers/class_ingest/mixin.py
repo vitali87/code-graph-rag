@@ -406,6 +406,7 @@ class ClassIngestMixin:
     rehydrated_interface_implementers: dict[str, set[str]]
     rust_impl_owner_module: dict[str, str]
     rehydrated_definition_paths: dict[str, str]
+    go_struct_embeds: dict[str, tuple[str, ...]]
     go_interfaces: dict[str, go_ifaces.GoInterfaceDecl]
     function_locations: FunctionLocations
     cpp_definition_spans: dict[str, list[CppDefinitionSpan]]
@@ -1619,6 +1620,12 @@ class ClassIngestMixin:
             file_path,
         )
         self._add_class_field_types_prop(class_qn, class_props)
+        if language == cs.SupportedLanguage.GO and (
+            embedded := self.go_struct_embeds.get(class_qn)
+        ):
+            # Go's base type of an embedded field is T for both T and
+            # *T. Preserve the spelling that identifies its package.
+            class_props[cs.KEY_BASE_TYPES] = list(embedded)
         self.ingestor.ensure_node_batch(node_type, class_props)
         self.function_registry[class_qn] = node_type
         if language == cs.SupportedLanguage.LEAN:
@@ -1990,8 +1997,13 @@ class ClassIngestMixin:
             # Record Go struct field types so a field-hop receiver
             # (`engine.trees.get()`) resolves, and a local bound from such a call
             # (`root := engine.trees.get(m)`) picks up the return type.
-            if field_types := GoTypeInferenceEngine().build_field_type_map(class_node):
+            embedded: list[str] = []
+            if field_types := GoTypeInferenceEngine().build_field_type_map(
+                class_node, embedded
+            ):
                 self.class_field_types[class_qn] = field_types
+            if embedded:
+                self.go_struct_embeds[class_qn] = tuple(embedded)
         elif language == cs.SupportedLanguage.RUST:
             self._record_rust_class_field_types(class_node, class_qn)
         elif language == cs.SupportedLanguage.DART:

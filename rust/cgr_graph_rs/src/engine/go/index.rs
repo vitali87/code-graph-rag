@@ -97,6 +97,7 @@ pub struct GoIndex {
     pub chain_returns: BTreeMap<String, String>,
     /// Each struct's fields and their types (`class_field_types`).
     pub field_types: BTreeMap<String, BTreeMap<String, String>>,
+    pub struct_embeds: BTreeMap<String, Vec<String>>,
     /// Each function's and method's parameters its body calls, with their
     /// places (`callable_params`).
     pub callable_params: BTreeMap<String, Vec<(String, usize)>>,
@@ -252,6 +253,11 @@ impl GoIndex {
         for (at, invoked) in go.callable_params {
             if let Some(qn) = names.get(at) {
                 self.callable_params.insert(qn.clone(), invoked);
+            }
+        }
+        for (at, embeds) in go.struct_embeds {
+            if let Some(qn) = names.get(at) {
+                self.struct_embeds.insert(qn.clone(), embeds);
             }
         }
         for (at, fields) in go.fields {

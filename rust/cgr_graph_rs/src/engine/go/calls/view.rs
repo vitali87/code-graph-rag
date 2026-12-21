@@ -331,6 +331,10 @@ impl<'a> View<'a> {
         self.index.go.field_types.get(class_qn)
     }
 
+    pub fn struct_embeds(&self, qn: &str) -> Option<&Vec<String>> {
+        self.index.go.struct_embeds.get(qn)
+    }
+
     /// The modules in a module's folder, the module's own included
     /// (`_package_modules`).
     pub fn folder_modules(&self, module_qn: &str) -> &[String] {

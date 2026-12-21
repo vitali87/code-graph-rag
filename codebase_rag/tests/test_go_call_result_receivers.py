@@ -244,8 +244,8 @@ def test_a_constructor_in_a_sibling_file_types_the_chain(tmp_path: Path) -> None
 
 
 def test_a_method_the_result_struct_lacks_binds_no_namesake(tmp_path: Path) -> None:
-    # Missing/promoted method, multi-result, slice container, and interface
-    # result must never bind namesake methods.
+    # A promoted method binds to its embedded owner. Multi-result, slice
+    # container and interface results must never bind namesake methods.
     store = _project(
         tmp_path / "negatives",
         {
@@ -269,7 +269,10 @@ def test_a_method_the_result_struct_lacks_binds_no_namesake(tmp_path: Path) -> N
             ),
         },
     )
-    assert set(_calls(store, "proj.m.use.promoted")) == {"proj.m.box.NewCrate"}
+    assert set(_calls(store, "proj.m.use.promoted")) == {
+        "proj.m.box.NewCrate",
+        "proj.m.box.Box.Bump",
+    }
     for caller in ("proj.m.box.pairChain", "proj.m.box.sliceChain"):
         calls = _calls(store, caller)
         assert "proj.m.box.Box.Bump" not in calls, (caller, calls)

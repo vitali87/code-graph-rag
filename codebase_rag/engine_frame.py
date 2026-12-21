@@ -405,12 +405,14 @@ type RawGoSlotDefinition = tuple[str, list[str], str, int, int, int | None, bool
 # What `GoIndexHandle.go_records` hands back: each location `((module, line,
 # column), (label, qn, container or None))`, each single result's type
 # `(natural name, type)`, each struct's fields `(qn, [(field, type), ...])`
-# and each callable's invoked parameters `(qn, [(parameter, place), ...])`.
+# each callable's invoked parameters `(qn, [(parameter, place), ...])`, and
+# the types embedded in each struct, in declaration order.
 type RawGoRecords = tuple[
     list[tuple[tuple[str, int, int], tuple[str, str, str | None]]],
     list[tuple[str, str]],
     list[tuple[str, list[tuple[str, str]]]],
     list[tuple[str, list[tuple[str, int]]]],
+    list[tuple[str, list[str]]],
 ]
 # `Engine.go_link`: `GoLinkParts` but each pair's builds as a raw constraint.
 type RawGoLink = tuple[
