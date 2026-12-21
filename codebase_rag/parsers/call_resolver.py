@@ -10625,6 +10625,8 @@ class CallResolver:
             owner_qn, self.type_inference.module_qn_to_file_path
         )
         language = self._module_language(owner_module) if owner_module else None
+        if language == cs.SupportedLanguage.CPP:
+            field_type = field_type.rstrip(cs.CPP_FIELD_INDIRECTION)
         if owner_module and language == cs.SupportedLanguage.DART:
             # What the declaring library sees is the whole answer: a name it
             # cannot see uniquely (a package's, or two libraries') is no
