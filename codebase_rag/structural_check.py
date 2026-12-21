@@ -440,6 +440,7 @@ def run_check(  # NOSONAR
     isolated: bool = False,
     capture: CaptureSelection | None = None,
     before_write: Callable[[], None] | None = None,
+    include_generated: bool = False,
 ) -> StructuralDelta:
     """Re-ingest what changed since `base` and return the structural delta.
 
@@ -493,6 +494,7 @@ def run_check(  # NOSONAR
             apply,
             repo_root=repo_root,
             base_source=lambda path: base_content(repo_root, base, path),
+            include_generated=include_generated,
         )
 
     if not isolated:

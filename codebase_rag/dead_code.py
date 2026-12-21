@@ -80,6 +80,7 @@ def default_dead_code_config(
     include_tests: bool,
     include_classes: bool,
     exclude_patterns: tuple[str, ...] = (),
+    include_generated: bool = False,
 ) -> DeadCodeConfig:
     return DeadCodeConfig(
         include_tests=include_tests,
@@ -87,6 +88,7 @@ def default_dead_code_config(
         root_decorators=frozenset(d.lower() for d in cs.DEFAULT_ROOT_DECORATORS),
         entry_points=(),
         exclude_patterns=exclude_patterns,
+        include_generated=include_generated,
     )
 
 
@@ -1360,6 +1362,7 @@ def dead_code_from_graph(
     project_prefix: str,
     config: DeadCodeConfig,
     endpoint_links: dict[str, int] | None = None,
+    generated_skips: set[str] | None = None,
 ) -> set[str]:
     """`endpoint_links` maps each exposing handler to the number of call
     sites reaching its endpoint; consulted only with `endpoint_roots` off."""
@@ -1476,6 +1479,21 @@ def dead_code_from_graph(
     # newly flagged; excluding earlier would drop those live edges.
     if config.exclude_patterns:
         dead = _drop_excluded_paths(dead, scan.props_by_qn, config.exclude_patterns)
+    if not config.include_generated:
+        paths = {
+            str(props[cs.KEY_PATH])
+            for (label, _), props in nodes.items()
+            if label == _MODULE
+            and props.get(cs.KEY_GENERATED)
+            and props.get(cs.KEY_PATH)
+        }
+        if paths:
+            skipped = {
+                qn for qn in dead if str(scan.props_by_qn[qn].get(cs.KEY_PATH)) in paths
+            }
+            if generated_skips is not None:
+                generated_skips.update(skipped)
+            dead -= skipped
     return dead
 
 
@@ -1491,6 +1509,7 @@ def _node_props(row: ResultRow) -> PropertyDict:
     # reads are kept; the report is built from the raw rows.
     return {
         cs.KEY_PATH: str(row.get(cs.KEY_PATH) or ""),
+        cs.KEY_GENERATED: bool(row.get(cs.KEY_GENERATED)),
         # The registered member NAME survives here because a computed
         # well-known-symbol name (`[Symbol.toStringTag]`) contains a dot and
         # cannot be recovered from the qn's last dotted segment.
@@ -1604,6 +1623,7 @@ def collect_dead_code_with_coverage(
     config: DeadCodeConfig,
     *,
     nested_projects: tuple[str, ...] = (),
+    generated_skips: set[str] | None = None,
 ) -> tuple[list[ResultRow], int]:
     """Dead-code rows plus the count of symbols no analysis could cover.
 
@@ -1655,7 +1675,9 @@ def collect_dead_code_with_coverage(
     # switch were on (issue #2896).
     if endpoint_links == {} and (handlers := _route_handler_count(nodes)):
         raise ex.EndpointDataMissingError(project_name, handlers)
-    dead = dead_code_from_graph(nodes, rels, prefix, config, endpoint_links)
+    dead = dead_code_from_graph(
+        nodes, rels, prefix, config, endpoint_links, generated_skips
+    )
     rows = [row for row in node_rows if _row_qn(row) in dead]
     rows.sort(key=_row_qn)
     return rows, count_structural_tier_symbols(node_rows)

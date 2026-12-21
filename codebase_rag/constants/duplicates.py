@@ -231,6 +231,8 @@ KEY_SKIPPED = "skipped"
 # went unanalyzed or similar-group enumeration hit its cap.
 KEY_DUPLICATE_GROUPS = "groups"
 KEY_SKIPPED_SYMBOLS = "skipped_symbols"
+KEY_GENERATED_SYMBOLS = "generated_symbols"
+MSG_GENERATED_SYMBOLS = "{count} symbols in generated files skipped."
 KEY_TRUNCATED = "truncated"
 
 MSG_DUPLICATES_GROUP = "{number}. {kind} ({similarity:.0%} similar):"

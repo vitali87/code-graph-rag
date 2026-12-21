@@ -43,6 +43,7 @@ console_target = Path(ec.DUPLICATES_DEFAULT_TARGET)
 _EMPTY_LOCATION = LocationStats(0, 0, 0, 0.0, 0)
 _DUPLICATE_LABELS = frozenset({cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value})
 _ROW_KEYS = (
+    cs.KEY_GENERATED,
     cs.KEY_QUALIFIED_NAME,
     cs.KEY_NAME,
     cs.KEY_PATH,
@@ -75,8 +76,15 @@ class _GraphRows:
             return [
                 _row(label, props)
                 for (label, _uid), props in self._nodes.items()
-                if _in_scope(label, props, prefix)
-                and props.get(cs.KEY_AST_FINGERPRINT) is not None
+                if (
+                    _in_scope(label, props, prefix)
+                    and props.get(cs.KEY_AST_FINGERPRINT) is not None
+                )
+                or (
+                    label == cs.NodeLabel.MODULE
+                    and props.get(cs.KEY_GENERATED)
+                    and str(props.get(cs.KEY_QUALIFIED_NAME) or "").startswith(prefix)
+                )
             ]
         if query == cq.CYPHER_DUPLICATE_SKIPPED_COUNT:
             skipped = sum(

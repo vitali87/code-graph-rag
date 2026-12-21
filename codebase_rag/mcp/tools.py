@@ -785,6 +785,9 @@ class MCPToolsRegistry:
                 T.DEAD_CODE,
                 self.dead_code,
                 {
+                    P.INCLUDE_GENERATED: _prop(
+                        td.MCP_PARAM_INCLUDE_GENERATED, S.BOOLEAN
+                    ),
                     P.INCLUDE_TESTS: _prop(td.MCP_PARAM_INCLUDE_TESTS, S.BOOLEAN),
                     P.INCLUDE_CLASSES: _prop(td.MCP_PARAM_INCLUDE_CLASSES, S.BOOLEAN),
                     P.PUBLIC_ROOTS: _prop(td.MCP_PARAM_PUBLIC_ROOTS, S.BOOLEAN),
@@ -797,6 +800,9 @@ class MCPToolsRegistry:
                 T.CHECK,
                 self.check,
                 {
+                    P.INCLUDE_GENERATED: _prop(
+                        td.MCP_PARAM_INCLUDE_GENERATED, S.BOOLEAN
+                    ),
                     P.BASE: _prop(td.MCP_PARAM_CHECK_BASE),
                     P.ISOLATED: _prop(td.MCP_PARAM_CHECK_ISOLATED, S.BOOLEAN),
                 },
@@ -1171,6 +1177,9 @@ class MCPToolsRegistry:
             self.find_duplicate_code,
             {
                 P.PROJECT: _prop(proj_default),
+                P.INCLUDE_GENERATED: _prop(
+                    td.MCP_PARAM_INCLUDE_GENERATED, S.BOOLEAN, default=False
+                ),
                 P.THRESHOLD: _prop(
                     td.MCP_PARAM_THRESHOLD,
                     S.NUMBER,
@@ -2687,6 +2696,7 @@ class MCPToolsRegistry:
         threshold: float = cs.DUPLICATES_DEFAULT_THRESHOLD,
         min_size: int = cs.DUPLICATES_DEFAULT_MIN_NODES,
         limit: int = cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
+        include_generated: bool = False,
     ) -> str:
         """Report structurally duplicated functions (issue #1342).
 
@@ -2715,6 +2725,7 @@ class MCPToolsRegistry:
                 threshold=threshold,
                 min_size=min_size,
                 limit=limit,
+                include_generated=include_generated,
             )
         if isinstance(result, te.ToolFailure):
             return result
@@ -3865,6 +3876,7 @@ class MCPToolsRegistry:
         public_roots: bool,
         exclude: list[str],
         limit: int,
+        include_generated: bool = False,
     ) -> object:
         from fnmatch import fnmatch
 
@@ -3881,14 +3893,20 @@ class MCPToolsRegistry:
             root_decorators=frozenset(d.lower() for d in cs.DEFAULT_ROOT_DECORATORS),
             entry_points=(),
             public_roots=public_roots,
+            include_generated=include_generated,
         )
         nested = tuple(
             p
             for p in self.ingestor.list_projects()
             if p.startswith(f"{project_name}{cs.SEPARATOR_DOT}")
         )
+        generated_skips: set[str] = set()
         rows, skipped = collect_dead_code_with_coverage(
-            self.ingestor, project_name, config, nested_projects=nested
+            self.ingestor,
+            project_name,
+            config,
+            nested_projects=nested,
+            generated_skips=generated_skips,
         )
         if exclude:
             rows = [
@@ -3915,6 +3933,7 @@ class MCPToolsRegistry:
             "total": len(formatted),
             "truncated": len(formatted) > limit,
             "structural_tier_skipped": skipped,
+            cs.KEY_GENERATED_SYMBOLS: len(generated_skips),
         }
 
     async def dead_code(
@@ -3925,12 +3944,19 @@ class MCPToolsRegistry:
         exclude: list[str] | None = None,
         limit: int = cs.MCP_GRAPH_ROW_LIMIT,
         project: str | None = None,
+        include_generated: bool = False,
     ) -> object:
         return await self._graph_query(
             cs.MCPToolName.DEAD_CODE,
             project,
             lambda name: self._run_dead_code(
-                name, include_tests, include_classes, public_roots, exclude or [], limit
+                name,
+                include_tests,
+                include_classes,
+                public_roots,
+                exclude or [],
+                limit,
+                include_generated,
             ),
         )
 
@@ -3950,7 +3976,13 @@ class MCPToolsRegistry:
             return {cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=name)}
         return verified_root, name
 
-    def _run_check_sync(self, base: str, isolated: bool, project: str | None) -> object:
+    def _run_check_sync(
+        self,
+        base: str,
+        isolated: bool,
+        project: str | None,
+        include_generated: bool = False,
+    ) -> object:
         from codebase_rag.structural_check import CheckError, indexed_scope, run_check
 
         resolved = self._resolve_check_target(project)
@@ -3982,6 +4014,7 @@ class MCPToolsRegistry:
                 unignore_paths=unignore_paths,
                 project_named=project is not None,
                 isolated=isolated,
+                include_generated=include_generated,
                 before_write=None if isolated else _mark_before_write,
             )
         except CheckError as error:
@@ -4003,9 +4036,12 @@ class MCPToolsRegistry:
         base: str = "HEAD",
         isolated: bool = True,
         project: str | None = None,
+        include_generated: bool = False,
     ) -> object:
         async with self._ingestor_lock:
-            return await _run_in_thread(self._run_check_sync, base, isolated, project)
+            return await _run_in_thread(
+                self._run_check_sync, base, isolated, project, include_generated
+            )
 
     @staticmethod
     def _empty_stats_payload() -> dict[str, object]:
