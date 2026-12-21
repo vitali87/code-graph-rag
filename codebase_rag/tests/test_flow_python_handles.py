@@ -819,3 +819,90 @@ def two_sided(flag):
         caller.endswith(".two_sided") and target == "resource::FILE::/tmp/stale"
         for caller, target in writes
     ), writes
+
+
+def test_try_finally_replaces_handle_without_restoring_pre_try_binding(
+    temp_repo: Path,
+) -> None:
+    # Greptile P1, PR #4045: `finally` always runs after the possible exits of
+    # `try`/`except`/`else`, so a handle replaced in `finally` must not keep
+    # the pre-`try` binding alive after the `try` statement.
+    source = """\
+import os
+from pathlib import Path
+
+m = open("/tmp/old_m", "w")
+try:
+    work()
+finally:
+    m = open("/tmp/new_m", "w")
+
+
+def emit_m():
+    m.write(os.getenv("FINALLY_TOKEN"))
+
+
+def replaced_in_finally():
+    p = Path("/tmp/old")
+    try:
+        work()
+    finally:
+        p = Path("/tmp/new")
+    p.read_text()
+
+
+def partial_try_with_except():
+    p = Path("/tmp/before")
+    try:
+        work()
+        p = Path("/tmp/in_try")
+    except ValueError:
+        pass
+    p.read_text()
+"""
+    (temp_repo / "app.py").write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        capture=_CAPTURE_IO,
+    ).run()
+    reads = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.READS_FROM.value
+    }
+    writes = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.WRITES_TO.value
+    }
+    assert any(
+        caller.endswith(".replaced_in_finally") and target == "resource::FILE::/tmp/new"
+        for caller, target in reads
+    ), reads
+    assert not any(
+        caller.endswith(".replaced_in_finally") and target == "resource::FILE::/tmp/old"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".partial_try_with_except")
+        and target == "resource::FILE::/tmp/before"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".partial_try_with_except")
+        and target == "resource::FILE::/tmp/in_try"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".emit_m") and target == "resource::FILE::/tmp/new_m"
+        for caller, target in writes
+    ), writes
+    assert not any(
+        caller.endswith(".emit_m") and target == "resource::FILE::/tmp/old_m"
+        for caller, target in writes
+    ), writes

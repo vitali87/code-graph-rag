@@ -532,6 +532,35 @@ class IOAccessProcessor:
             arms.append(fallthrough)
         self._merge_py_handles(handles, arms)
 
+    def _walk_py_try(
+        self,
+        try_node: Node,
+        ctx: _PyScopeCtx,
+        handles: dict[str, frozenset[HandleBinding]],
+        locally_assigned: set[str],
+    ) -> None:
+        before = dict(handles)
+        try_end = dict(before)
+        if (body := try_node.child_by_field_name(cs.FIELD_BODY)) is not None:
+            self._walk_py_nodes([body], ctx, try_end, locally_assigned)
+        except_entry: dict[str, frozenset[HandleBinding]] = {}
+        self._merge_py_handles(except_entry, [before, try_end])
+        normal_exit = dict(try_end)
+        except_arms: list[dict[str, frozenset[HandleBinding]]] = []
+        finally_clause: Node | None = None
+        for child in try_node.named_children:
+            if child.type == cs.TS_PY_ELSE_CLAUSE:
+                self._walk_py_nodes([child], ctx, normal_exit, locally_assigned)
+            elif child.type == cs.TS_PY_EXCEPT_CLAUSE:
+                arm = dict(except_entry)
+                self._walk_py_nodes([child], ctx, arm, locally_assigned)
+                except_arms.append(arm)
+            elif child.type == cs.TS_PY_FINALLY_CLAUSE:
+                finally_clause = child
+        self._merge_py_handles(handles, [normal_exit, *except_arms])
+        if finally_clause is not None:
+            self._walk_py_nodes([finally_clause], ctx, handles, locally_assigned)
+
     def _walk_py_branch(
         self,
         node: Node,
@@ -541,6 +570,9 @@ class IOAccessProcessor:
     ) -> None:
         if node.type == cs.TS_PY_IF_STATEMENT:
             self._walk_py_if(node, ctx, handles, locally_assigned)
+            return
+        if node.type == cs.TS_PY_TRY_STATEMENT:
+            self._walk_py_try(node, ctx, handles, locally_assigned)
             return
         header_field = _PY_BRANCH_HEADER_FIELDS.get(node.type)
         header = (

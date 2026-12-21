@@ -355,6 +355,12 @@ def python_binding_is_conditional(node: Node, scope_node: Node) -> bool:
     child, parent = node, node.parent
     while parent is not None and parent != scope_node:
         if parent.type in _PY_BRANCHING:
+            if (
+                parent.type == cs.TS_PY_TRY_STATEMENT
+                and child.type == cs.TS_PY_FINALLY_CLAUSE
+            ):
+                child, parent = parent, parent.parent
+                continue
             header_field = _PY_BRANCH_HEADERS.get(parent.type)
             header = (
                 parent.child_by_field_name(header_field)
