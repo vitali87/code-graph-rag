@@ -7935,6 +7935,7 @@ class CallResolver:
         the modules below it alone, and shadows the base's own globs for
         that name, so a glob written anywhere else gets nothing under it.
         """
+        branch_seen = set(seen)
         while True:
             if (target_type := self.function_registry.get(target)) is not None:
                 if any(
@@ -7952,16 +7953,16 @@ class CallResolver:
                 if item in hidden:
                     return None, False
                 resolved = self._rust_local_qn(hop, owner)
-                if resolved is None or resolved in seen:
+                if resolved is None or resolved in branch_seen:
                     return None, False
-                seen.add(resolved)
+                branch_seen.add(resolved)
                 target = resolved
                 # A named `use` is a path the source spells out, which rustc
                 # already checked is visible where it is written.
                 via_glob_from = None
                 continue
             return self._expand_rust_glob_hops(
-                owner_map, owner, item, seen, hidden, glob_viewers
+                owner_map, owner, item, branch_seen, hidden, glob_viewers
             )
 
     def _rust_names_hidden_from_glob(
@@ -8018,9 +8019,11 @@ class CallResolver:
             candidate = f"{resolved}{cs.SEPARATOR_DOT}{item}"
             if candidate in seen:
                 continue
-            seen.add(candidate)
             result, sub_unknown = self._follow_rust_scope_item(
-                candidate, seen, via_glob_from=owner, glob_viewers=next_viewers
+                candidate,
+                seen | {candidate},
+                via_glob_from=owner,
+                glob_viewers=next_viewers,
             )
             if result is not None:
                 return result, False

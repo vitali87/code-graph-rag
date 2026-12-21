@@ -327,3 +327,32 @@ def test_named_import_through_globs_skips_private_functions(tmp_path: Path) -> N
     assert _callees(calls, "src.user.run") == {
         "src.visible.helper": cs.EdgeResolution.EXACT
     }
+
+
+def test_glob_rejection_does_not_poison_sibling_visible_branch(tmp_path: Path) -> None:
+    # Greptile P1, PR #4095: an inaccessible glob branch reaching `hidden::helper`
+    # via `bad` must not poison cycle tracking for the sibling `super::*` branch
+    # inside `hidden` that can legally see `hidden::helper`.
+    files = {
+        "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/lib.rs": "pub mod bad;\npub mod hidden;\n",
+        "src/bad.rs": "pub use crate::hidden::*;\n",
+        "src/hidden.rs": """fn helper() {}
+pub mod good {
+    use super::*;
+    pub mod facade {
+        use crate::bad::*;
+        use super::*;
+        pub mod child {
+            pub fn run() {
+                super::helper();
+            }
+        }
+    }
+}
+""",
+    }
+    calls = _calls(tmp_path / "rsbranchvis", files, "rust")
+    assert _callees(calls, "src.hidden.good.facade.child.run") == {
+        "src.hidden.helper": cs.EdgeResolution.EXACT
+    }
