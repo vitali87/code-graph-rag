@@ -131,11 +131,14 @@ class JsTsModuleSystemMixin:
 
         try:
             try:
-                query = get_cached_query(language_obj, cs.JS_COMMONJS_DESTRUCTURE_QUERY)
+                query = get_cached_query(
+                    language_obj,
+                    '\n(lexical_declaration\n  (variable_declarator\n    name: (object_pattern)\n    value: (call_expression\n      function: (identifier) @func (#eq? @func "require")\n    )\n  ) @variable_declarator\n)\n',
+                )
                 cursor = QueryCursor(query)
                 captures = sorted_captures(cursor, root_node)
 
-                variable_declarators = captures.get(cs.CAPTURE_VARIABLE_DECLARATOR, [])
+                variable_declarators = captures.get("variable_declarator", [])
 
                 for declarator in variable_declarators:
                     self._process_variable_declarator_for_commonjs(
@@ -143,10 +146,12 @@ class JsTsModuleSystemMixin:
                     )
 
             except Exception as e:
-                logger.debug(ls.JS_COMMONJS_DESTRUCTURE_FAILED, error=e)
+                logger.debug(
+                    "Failed to process CommonJS destructuring pattern: {error}", error=e
+                )
 
         except Exception as e:
-            logger.debug(ls.JS_MISSING_IMPORT_PATTERNS_FAILED, error=e)
+            logger.debug("Failed to detect missing import patterns: {error}", error=e)
 
     def _extract_require_module_name(self, declarator: ASTNode) -> str | None:
         name_node = declarator.child_by_field_name(cs.FIELD_NAME)
@@ -226,7 +231,9 @@ class JsTsModuleSystemMixin:
                 )
 
         except Exception as e:
-            logger.debug(ls.JS_COMMONJS_VAR_DECLARATOR_FAILED, error=e)
+            logger.debug(
+                "Failed to process variable declarator for CommonJS: {error}", error=e
+            )
 
     def _bound_by_parse_imports(
         self, local_name: str, module_qn: str, source_module: str
@@ -273,7 +280,7 @@ class JsTsModuleSystemMixin:
                 )
 
                 logger.debug(
-                    ls.JS_MISSING_IMPORT_PATTERN,
+                    "Missing pattern: {module_qn} IMPORTS {imported_name} from {resolved_source_module}",
                     module_qn=module_qn,
                     imported_name=imported_name,
                     resolved_source_module=resolved_source_module,
@@ -283,7 +290,9 @@ class JsTsModuleSystemMixin:
 
         except Exception as e:
             logger.debug(
-                ls.JS_COMMONJS_IMPORT_FAILED, imported_name=imported_name, error=e
+                "Failed to process CommonJS import {imported_name}: {error}",
+                imported_name=imported_name,
+                error=e,
             )
 
     def _ingest_export_function(
@@ -342,7 +351,7 @@ class JsTsModuleSystemMixin:
                     export_function,
                     function_name,
                     module_qn,
-                    cs.JS_EXPORT_TYPE_COMMONJS,
+                    "CommonJS Export",
                     language,
                 )
 
@@ -402,11 +411,13 @@ class JsTsModuleSystemMixin:
     def _direct_module_export_values(
         self, root_node: ASTNode, language_obj: Language
     ) -> list[ASTNode]:
-        # The values `module.exports = ...` assigns at module load, in
-        # source order.
+        # The values `module.exports = ...` assigns at module load, in source order.
         try:
             cursor = QueryCursor(
-                get_cached_query(language_obj, cs.JS_COMMONJS_DIRECT_EXPORT_QUERY)
+                get_cached_query(
+                    language_obj,
+                    "\n(assignment_expression\n  left: (member_expression\n    object: (identifier) @module_obj\n    property: (property_identifier) @exports_prop)\n  right: [(function_expression) (arrow_function) (call_expression)] @export_function)\n",
+                )
             )
             captures = sorted_captures(cursor, root_node)
         except Exception as e:
@@ -423,8 +434,6 @@ class JsTsModuleSystemMixin:
             if safe_decode_text(exports_prop) != cs.JS_EXPORTS_KEYWORD:
                 continue
             if self._is_export_inside_function(export_function):
-                # Assigned when the enclosing function runs, not at module
-                # load: neither a load-time call nor the module's export.
                 continue
             values.append(export_function)
         return values
@@ -466,6 +475,14 @@ class JsTsModuleSystemMixin:
         )
         return export_function, False
 
+    def _registered_span(
+        self, module_qn: str, node: ASTNode
+    ) -> FunctionLocation | None:
+        loc = self.function_locations.get(function_span_key(module_qn, node))
+        if loc is None or loc.qualified_name not in self.function_registry:
+            return None
+        return loc
+
     def _finalise_direct_module_exports(
         self, module_qn: str, pending: list[tuple[ASTNode, bool]]
     ) -> None:
@@ -483,10 +500,6 @@ class JsTsModuleSystemMixin:
                     (loc.label, cs.KEY_QUALIFIED_NAME, loc.qualified_name),
                 )
             else:
-                # The module's one export: aliases calling the whole-module
-                # require resolve to it, and it is exported by definition
-                # (the named form's earlier registration may have recorded
-                # is_exported False; the merge fixes it up).
                 self.ingestor.ensure_node_batch(
                     loc.label,
                     {
@@ -498,17 +511,6 @@ class JsTsModuleSystemMixin:
                     loc.qualified_name
                 )
 
-    def _registered_span(
-        self, module_qn: str, node: ASTNode
-    ) -> FunctionLocation | None:
-        loc = self.function_locations.get(function_span_key(module_qn, node))
-        if loc is None or loc.qualified_name not in self.function_registry:
-            # No claim, or a STALE claim from before a watch-mode removal
-            # purged the registry: writing anything would resurrect a sparse
-            # node for a function that no longer exists.
-            return None
-        return loc
-
     def record_commonjs_direct_export(
         self,
         root_node: ASTNode,
@@ -516,21 +518,12 @@ class JsTsModuleSystemMixin:
         language: cs.SupportedLanguage,
         queries: Mapping[cs.SupportedLanguage, LanguageQueries],
     ) -> None:
-        """Remember the function `module.exports = function ...` makes an
-        unchanged module, without registering it or writing it again.
-
-        Pass 2 records it as it ingests the module. An incremental run parses
-        only the changed files and reads the others' definitions back from
-        the graph, so it calls this for each unchanged module a re-parsed file
-        imports from: `const f = require("./m"); f()` resolves through it.
-        """
+        """Remember an unchanged module's `module.exports = function ...` on sync."""
         language_obj = get_js_ts_language_obj(language, queries)
         if not language_obj:
             return
         for value in self._direct_module_export_values(root_node, language_obj):
             if value.type == cs.TS_CALL_EXPRESSION:
-                # The call's result is the export, not a function of the
-                # module (`_pending_direct_export_entry`).
                 continue
             loc = self._registered_span(module_qn, value)
             if loc is not None:
@@ -609,8 +602,8 @@ class JsTsModuleSystemMixin:
         # pending list into the next file's finalisation.
         self._pending_direct_module_exports = []
         query_texts = [
-            cs.JS_COMMONJS_EXPORTS_FUNCTION_QUERY,
-            cs.JS_COMMONJS_MODULE_EXPORTS_QUERY,
+            "\n(assignment_expression\n  left: (member_expression\n    object: (identifier) @exports_obj\n    property: (property_identifier) @export_name)\n  right: [(function_expression) (arrow_function)] @export_function)\n",
+            "\n(assignment_expression\n  left: (member_expression\n    object: (member_expression\n      object: (identifier) @module_obj\n      property: (property_identifier) @exports_prop)\n    property: (property_identifier) @export_name)\n  right: [(function_expression) (arrow_function)] @export_function)\n",
         ]
         self._pending_direct_module_exports = self._ingest_direct_module_export(
             root_node, module_qn, language_obj, language
@@ -622,7 +615,7 @@ class JsTsModuleSystemMixin:
                 captures = sorted_captures(cursor, root_node)
 
                 self._process_exports_pattern(
-                    captures.get(cs.CAPTURE_EXPORTS_OBJ, []),
+                    captures.get("exports_obj", []),
                     captures.get(cs.CAPTURE_EXPORT_NAME, []),
                     captures.get(cs.CAPTURE_EXPORT_FUNCTION, []),
                     module_qn,
@@ -664,7 +657,7 @@ class JsTsModuleSystemMixin:
                         export_function,
                         function_name,
                         module_qn,
-                        cs.JS_EXPORT_TYPE_ES6_FUNCTION,
+                        "ES6 Export Function",
                         language,
                     )
 
@@ -676,11 +669,11 @@ class JsTsModuleSystemMixin:
                         export_function,
                         function_name,
                         module_qn,
-                        cs.JS_EXPORT_TYPE_ES6_FUNCTION_DECL,
+                        "ES6 Export Function Declaration",
                         language,
                     )
         except Exception as e:
-            logger.debug(ls.JS_ES6_EXPORTS_QUERY_FAILED, error=e)
+            logger.debug("Failed to process ES6 exports query: {error}", error=e)
 
     def _ingest_es6_exports(
         self,
@@ -693,12 +686,12 @@ class JsTsModuleSystemMixin:
             lang_query = queries[language][cs.QUERY_LANGUAGE]
 
             for query_text in [
-                cs.JS_ES6_EXPORT_CONST_QUERY,
-                cs.JS_ES6_EXPORT_FUNCTION_QUERY,
+                "\n(export_statement\n  (lexical_declaration\n    (variable_declarator\n      name: (identifier) @export_name\n      value: [(function_expression) (arrow_function)] @export_function)))\n",
+                "\n(export_statement\n  [(function_declaration) (generator_function_declaration)] @export_function)\n",
             ]:
                 self._ingest_es6_export_query(
                     root_node, lang_query, query_text, module_qn, language
                 )
 
         except Exception as e:
-            logger.debug(ls.JS_ES6_EXPORTS_DETECT_FAILED, error=e)
+            logger.debug("Failed to detect ES6 exports: {error}", error=e)

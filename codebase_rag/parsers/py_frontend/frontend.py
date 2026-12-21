@@ -30,7 +30,6 @@ from pathlib import Path
 from loguru import logger
 
 from ... import constants as cs
-from ... import logs as ls
 from ...config import settings
 from ..frontend_mode import resolve_frontend_mode
 from ..frontends.protocol import CallSiteKey, ResolvedCallSite, SemanticFacts
@@ -146,7 +145,7 @@ def _record_site(
         # KeyError: parso evicted a module jedi still looks up (issue #3290).
         # Jedi can ask a typeshed pseudo-class for a missing list_type_vars (#4029).
         logger.debug(
-            ls.PY_FRONTEND_SITE_FAILED,
+            "Jedi inference failed at {path}:{line}:{column} ({error}), using heuristics for this call",
             path=rel_file,
             line=line,
             column=char_col,
@@ -242,5 +241,8 @@ def run_python_frontend(repo_path: Path, files: list[Path]) -> SemanticFacts:
         ):
             degraded += 1
     if degraded:
-        logger.info(ls.PY_FRONTEND_BUDGET_DEGRADED, count=degraded)
+        logger.info(
+            "Jedi budget exceeded in {count} file(s); those fall back to heuristics",
+            count=degraded,
+        )
     return facts
