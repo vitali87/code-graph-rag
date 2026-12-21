@@ -173,11 +173,7 @@ class PackageJsonParser(DependencyParser):
 
         dependencies.extend(
             Dependency(dep_name, _version(dep_spec))
-            for key in (
-                cs.DEP_KEY_DEPENDENCIES,
-                "devDependencies",
-                "peerDependencies",
-            )
+            for key in cs.PACKAGE_JSON_DEP_KEYS
             for dep_name, dep_spec in _table(data.get(key)).items()
         )
 
