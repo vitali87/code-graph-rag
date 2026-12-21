@@ -816,3 +816,79 @@ def test_split_namespace_package_local_dotted_import_keeps_class_type(
         == expected_client
     )
     assert _app_calls(ingestor)["use"].get(f"{expected_client}.send") == EXACT
+
+
+def test_package_root_beats_child_for_constructor_and_unpacked_calls(
+    tmp_path: Path,
+) -> None:
+    # CodeRabbit QUIET Minors, PR #4032: after `import pkg; import pkg.child`,
+    # Python binds `pkg` to the package root, so both `pkg.Client()` and
+    # `a, b = pkg.make_pair()` must resolve through `pkg` (and its exports)
+    # rather than `pkg.child`, while `pkg.child.Client()` still reaches child.
+    repo = tmp_path / PROJECT
+    files = {
+        "pkg/__init__.py": (
+            "from .api import Client, make_pair\n__all__ = ['Client', 'make_pair']\n"
+        ),
+        "pkg/api.py": (
+            "class Client:\n"
+            "    def send(self) -> str:\n"
+            "        return 'api'\n\n"
+            "class First:\n"
+            "    def ping(self) -> None: pass\n\n"
+            "class Second:\n"
+            "    def pong(self) -> None: pass\n\n"
+            "def make_pair() -> tuple[First, Second]:\n"
+            "    return First(), Second()\n"
+        ),
+        "pkg/child.py": (
+            "class Client:\n"
+            "    def send(self) -> str:\n"
+            "        return 'child'\n\n"
+            "class Wrong:\n"
+            "    def ping(self) -> None: pass\n\n"
+            "def make_pair() -> tuple[Wrong, Wrong]:\n"
+            "    return Wrong(), Wrong()\n"
+        ),
+        "app.py": (
+            "def use():\n"
+            "    import pkg\n"
+            "    import pkg.child\n"
+            "    client = pkg.Client()\n"
+            "    child_client = pkg.child.Client()\n"
+            "    a, b = pkg.make_pair()\n"
+            "    client.send()\n"
+            "    child_client.send()\n"
+            "    a.ping()\n"
+            "    b.pong()\n"
+        ),
+    }
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    parsers, queries = load_parsers()
+    ingestor = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=ingestor, repo_path=repo, parsers=parsers, queries=queries
+    )
+    updater.run(force=True)
+    source = files["app.py"]
+    tree = parsers[cs.SupportedLanguage.PYTHON].parse(source.encode())
+    engine = updater.factory.type_inference.python_type_inference
+    use_node = next(
+        n
+        for n in _functions(tree.root_node)
+        if (n.child_by_field_name("name").text or b"").decode() == "use"
+    )
+    types = engine.build_local_variable_type_map(use_node, f"{PROJECT}.app")
+    assert types["client"] == f"{PROJECT}.pkg.api.Client"
+    assert types["child_client"] == f"{PROJECT}.pkg.child.Client"
+    assert types["a"] == "First"
+    assert types["b"] == "Second"
+    calls = _app_calls(ingestor)["use"]
+    assert calls.get(f"{PROJECT}.pkg.api.Client.send") == EXACT
+    assert calls.get(f"{PROJECT}.pkg.child.Client.send") == EXACT
+    assert calls.get(f"{PROJECT}.pkg.api.First.ping") == EXACT
+    assert calls.get(f"{PROJECT}.pkg.api.Second.pong") == EXACT
+    assert f"{PROJECT}.pkg.child.Wrong.ping" not in calls

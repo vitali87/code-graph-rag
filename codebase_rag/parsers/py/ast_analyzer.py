@@ -20,7 +20,12 @@ from ...types_defs import (
 )
 from .. import native_trees
 from ..js_ts.utils import find_method_in_ast as find_js_method_in_ast
-from ..utils import get_cached_query, safe_decode_text, sorted_captures
+from ..utils import (
+    follow_reexports,
+    get_cached_query,
+    safe_decode_text,
+    sorted_captures,
+)
 from .definition_index import PythonDefinitionIndexes
 from .utils import (
     annotation_text,
@@ -2691,16 +2696,19 @@ class PythonAstAnalyzerMixin(_AstBase):
         text = self._extract_full_method_call(func)
         if not text:
             return None
-        # `helpers.make_pair()`: the receiver is an imported MODULE, which the
-        # method resolver (built for typed receivers) cannot name; the import
-        # map can, and the qn it gives is a function's.
-        receiver, _, leaf = text.rpartition(cs.SEPARATOR_DOT)
-        if (
-            cs.SEPARATOR_DOT not in receiver
-            and receiver not in bound
-            and (module := import_map.get(receiver))
-        ):
-            qn = f"{module}{cs.SEPARATOR_DOT}{leaf}"
+        # `helpers.make_pair()` / `pkg.make_pair()` / `pkg.child.make_pair()`:
+        # resolve the head through the package root (for unaliased dotted
+        # imports) and follow package re-exports (CodeRabbit, PR #4032).
+        head, _, rest = text.partition(cs.SEPARATOR_DOT)
+        if rest and head not in bound and (module := import_map.get(head)):
+            pkg_roots = self.import_processor.python_dotted_package_roots.get(module_qn)
+            base = (pkg_roots.get(head) if pkg_roots else None) or module
+            qn = follow_reexports(
+                f"{base}{cs.SEPARATOR_DOT}{rest}",
+                self.import_processor.import_mapping,
+                self.function_registry,
+                self.import_processor.python_star_rules,
+            )
             if (node := self._find_function_ast_node(qn)) is not None:
                 return node, qn
         qn = self._resolve_method_qualified_name(text, module_qn, local_var_types)

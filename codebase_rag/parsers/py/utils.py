@@ -196,10 +196,13 @@ def resolve_dotted_class(
         return None
     import_mapping = import_processor.import_mapping
     own_class = f"{module_qn}{SEPARATOR_DOT}{head}"
+    pkg_roots = import_processor.python_dotted_package_roots.get(module_qn)
     bases = (
         [own_class]
         if own_class_rebinds
-        else dotted_head_bases(head, module_qn, import_mapping.get(module_qn, {}))
+        else dotted_head_bases(
+            head, module_qn, import_mapping.get(module_qn, {}), pkg_roots
+        )
     )
     for base in bases:
         qn = follow_reexports(
@@ -214,20 +217,27 @@ def resolve_dotted_class(
 
 
 def dotted_head_bases(
-    head: str, module_qn: str, import_map: dict[str, str]
+    head: str,
+    module_qn: str,
+    import_map: dict[str, str],
+    pkg_roots: Mapping[str, str] | None = None,
 ) -> Iterator[str]:
     """What the first name of a dotted path can refer to, most specific first.
 
-    `import pkg._client` binds `pkg` but is recorded as `pkg ->
-    <project>.pkg._client`, so besides the recorded target the package
-    itself is tried: the target cut after its `pkg` segment.
+    `import pkg._client` binds `pkg` to the package root even though the
+    import map records `pkg -> <project>.pkg._client`, so when `pkg_roots`
+    knows the package root for an unaliased dotted import it is used directly
+    rather than the child submodule (CodeRabbit, PR #4032).
     """
     if target := import_map.get(head):
-        yield target
-        parts = target.split(SEPARATOR_DOT)
-        for end in range(len(parts) - 1, 0, -1):
-            if parts[end - 1] == head:
-                yield SEPARATOR_DOT.join(parts[:end])
+        if pkg_roots and (root := pkg_roots.get(head)):
+            yield root
+        else:
+            yield target
+            parts = target.split(SEPARATOR_DOT)
+            for end in range(len(parts) - 1, 0, -1):
+                if parts[end - 1] == head:
+                    yield SEPARATOR_DOT.join(parts[:end])
     yield f"{module_qn}{SEPARATOR_DOT}{head}"
 
 
