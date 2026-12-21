@@ -120,13 +120,14 @@ class _Binding(NamedTuple):
 
 
 class _Wiring(NamedTuple):
-    """One `New<Stem>Handler(arg)` call found in a function body."""
+    """One `New<Stem>Handler(arg)` or `Register<Stem>Server(s, arg)` call."""
 
     qualifier: str
     stem: str
     arg: Node
     position: int
     grpc: bool
+    package_dir: str
 
 
 class RpcProcessor:
@@ -163,7 +164,7 @@ class RpcProcessor:
         self._import_processor = import_processor
         self._selection = selection
         self._grpc = GrpcBindings(
-            import_processor, function_registry, self._imported_package_members
+            import_processor, function_registry, self._imported_go_package
         )
         self._function_registry = function_registry
         self._simple_name_lookup = simple_name_lookup
@@ -180,6 +181,18 @@ class RpcProcessor:
         self._grpc.reset()
         self._dir_members_cache.clear()
         self._embedded_cache.clear()
+
+    def may_expose_subclass(
+        self, root_node: Node, module_qn: str, language: cs.SupportedLanguage
+    ) -> bool:
+        if not self._selection.rel_enabled(cs.RelationshipType.EXPOSES):
+            return False
+        if language == cs.SupportedLanguage.PYTHON:
+            imports = self._import_processor.import_mapping.get(module_qn, {})
+            return any("_pb2_grpc" in target for target in imports.values())
+        if language == cs.SupportedLanguage.JAVA:
+            return b"Grpc" in (root_node.text or b"")
+        return False
 
     def process_caller(
         self,
@@ -201,7 +214,6 @@ class RpcProcessor:
         wirings = self._wiring_calls(caller_node, module_qn)
         if not wirings:
             return
-        import_map = self._import_processor.import_mapping.get(module_qn, {})
         param_types = self._param_types(caller_node)
         bindings = self._body_bindings(caller_node)
         for wiring in wirings:
@@ -212,27 +224,25 @@ class RpcProcessor:
                 bindings, wiring.qualifier, wiring.position
             ):
                 continue
-            self._process_wiring(wiring, module_qn, import_map, param_types, bindings)
+            self._process_wiring(wiring, module_qn, param_types, bindings)
 
     def _process_wiring(
         self,
         wiring: _Wiring,
         module_qn: str,
-        import_map: dict[str, str],
         param_types: Mapping[str, str],
         bindings: list[_Binding],
     ) -> None:
         impl_qn = self._resolve_impl_qn(
             module_qn, wiring.arg, wiring.position, param_types, bindings
         )
-        connect_dir = import_map.get(wiring.qualifier)
-        if impl_qn is None or connect_dir is None:
+        if impl_qn is None:
             return
         if wiring.grpc and not self._grpc.go_service(
             module_qn, wiring.qualifier, wiring.stem
         ):
             return
-        methods = self._contract_methods(connect_dir, wiring.stem, wiring.grpc)
+        methods = self._contract_methods(wiring.package_dir, wiring.stem, wiring.grpc)
         if wiring.grpc and not methods:
             methods = sorted(self._grpc.methods(wiring.stem))
         for method in methods:
@@ -257,13 +267,29 @@ class RpcProcessor:
             node = stack.pop()
             stack.extend(node.named_children)
             if node.type == cs.TS_GO_CALL_EXPRESSION and (
-                wiring := self._wiring_candidate(node, import_map)
+                wiring := self._wiring_candidate(node, module_qn, import_map)
             ):
                 found.append(wiring)
         return found
 
+    def _wiring_target(
+        self, name: str, qualifier: str, module_qn: str, import_map: dict[str, str]
+    ) -> tuple[str, int, bool, str] | None:
+        if registration := _REGISTER_RE.fullmatch(name):
+            package_dir = self._imported_package_dir(module_qn, qualifier)
+            if package_dir is None or package_dir.endswith(_RPC_PACKAGE_SUFFIX):
+                return None
+            return registration[1], 1, True, package_dir
+        if (
+            (match := _RPC_HANDLER_RE.fullmatch(name))
+            and _rpc_qualifier_resolves(qualifier, import_map)
+            and (package_dir := import_map.get(qualifier)) is not None
+        ):
+            return match[1], 0, False, package_dir
+        return None
+
     def _wiring_candidate(
-        self, node: Node, import_map: dict[str, str]
+        self, node: Node, module_qn: str, import_map: dict[str, str]
     ) -> _Wiring | None:
         func = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         if func is None or func.type != cs.TS_GO_SELECTOR_EXPRESSION:
@@ -274,19 +300,10 @@ class RpcProcessor:
             return None
         name = safe_decode_text(field) or ""
         qualifier = safe_decode_text(operand) or ""
-        registration = _REGISTER_RE.fullmatch(name)
-        if registration:
-            if qualifier not in import_map:
-                return None
-            stem = registration[1]
-            index = 1
-        elif (match := _RPC_HANDLER_RE.fullmatch(name)) and _rpc_qualifier_resolves(
-            qualifier, import_map
-        ):
-            stem = match[1]
-            index = 0
-        else:
+        target = self._wiring_target(name, qualifier, module_qn, import_map)
+        if target is None:
             return None
+        stem, index, grpc, package_dir = target
         arguments = node.child_by_field_name(cs.FIELD_ARGUMENTS)
         if arguments is None or arguments.named_child_count <= index:
             return None
@@ -295,7 +312,8 @@ class RpcProcessor:
             stem,
             arguments.named_children[index],
             node.start_byte,
-            registration is not None,
+            grpc,
+            package_dir,
         )
 
     def _param_types(self, caller_node: Node) -> dict[str, str]:
@@ -479,22 +497,33 @@ class RpcProcessor:
                 return self._resolve_type_in_package(type_name, members)
         return None
 
-    def _imported_package_members(self, module_qn: str, qualifier: str) -> list[str]:
+    def _imported_package_dir(self, module_qn: str, qualifier: str) -> str | None:
         # An unaliased import's source qualifier is the target's `package`
         # clause, which may differ from the path segment the import map is
         # keyed by; fall back to matching the clause across imported packages.
         import_map = self._import_processor.import_mapping.get(module_qn, {})
         if package_dir := import_map.get(qualifier):
-            return self._package_dir_members(package_dir)
+            return package_dir
         matches = [
-            members
-            for package_dir in import_map.values()
+            package_dir
+            for package_dir in dict.fromkeys(import_map.values())
             if (members := self._package_dir_members(package_dir))
             and all(self._go_package_names.get(m) == qualifier for m in members)
         ]
         # Two imports with the same clause cannot be told apart from the
         # qualifier alone: stay silent rather than guess.
-        return matches[0] if len(matches) == 1 else []
+        return matches[0] if len(matches) == 1 else None
+
+    def _imported_go_package(
+        self, module_qn: str, qualifier: str
+    ) -> tuple[str | None, list[str]]:
+        package_dir = self._imported_package_dir(module_qn, qualifier)
+        if package_dir is None:
+            return None, []
+        return package_dir, self._package_dir_members(package_dir)
+
+    def _imported_package_members(self, module_qn: str, qualifier: str) -> list[str]:
+        return self._imported_go_package(module_qn, qualifier)[1]
 
     def _package_dir_members(self, package_dir: str) -> list[str]:
         # Modules of ONE Go package: qn under the dotted dir, all sharing the

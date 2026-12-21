@@ -3958,6 +3958,9 @@ class CallProcessor:
                 language == cs.SupportedLanguage.PYTHON
                 and bool(self._resolver.function_registry.property_names())
             )
+            has_grpc_subclass = self._rpc_exposure.may_expose_subclass(
+                root_node, module_qn, language
+            )
             if (
                 not all_call_nodes
                 and language
@@ -3969,6 +3972,7 @@ class CallProcessor:
                 )
                 and language not in _JS_TS_LANGUAGES
                 and not has_python_property_reads
+                and not has_grpc_subclass
             ):
                 # A file with no call expressions has nothing further to
                 # process, except in C#, where a class can still READ

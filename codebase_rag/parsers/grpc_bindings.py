@@ -200,6 +200,14 @@ def _bind_param_identifiers(
                 return
 
 
+def _is_block_declaration(node: Node, lang: cs.SupportedLanguage) -> bool:
+    if lang == _L.PYTHON:
+        return False
+    if node.type == cs.TS_VARIABLE_DECLARATOR:
+        return node.parent is None or node.parent.type != cs.TS_VARIABLE_DECLARATION
+    return node.type in (cs.TS_GO_VAR_SPEC, cs.TS_GO_SHORT_VAR_DECLARATION)
+
+
 def _record_binding(
     node: Node,
     end: int,
@@ -215,7 +223,7 @@ def _record_binding(
         value = _one(node.child_by_field_name(cs.FIELD_RIGHT))
     if not key:
         return
-    if lang != _L.PYTHON:
+    if _is_block_declaration(node, lang):
         expires.append((end, key, bindings.get(key)))
     if value and value.type == cs.TS_IDENTIFIER:
         value = bindings.get(safe_decode_text(value) or "")
@@ -235,11 +243,11 @@ class GrpcBindings:
         self,
         imports: ImportProcessor,
         registry: FunctionRegistryTrieProtocol,
-        go_members: Callable[[str, str], list[str]],
+        go_package: Callable[[str, str], tuple[str | None, list[str]]],
     ) -> None:
         self._imports = imports
         self._registry = registry
-        self._go_members = go_members
+        self._go_package = go_package
         self._methods: dict[str, set[str]] | None = None
 
     def reset(self) -> None:
@@ -260,8 +268,7 @@ class GrpcBindings:
                 self._methods.setdefault(service, set()).add(op.operation)
         return self._methods.get(stem, set())
 
-    def go_service(self, module: str, qualifier: str, stem: str) -> bool:
-        members = self._go_members(module, qualifier)
+    def _go_service_members(self, members: list[str], stem: str) -> bool:
         for member in members:
             path = self._imports.module_qn_to_file_path.get(member)
             if path is None or not path.name.endswith(_GO_FILE):
@@ -273,6 +280,10 @@ class GrpcBindings:
                 return True
         return not members and bool(self.methods(stem))
 
+    def go_service(self, module: str, qualifier: str, stem: str) -> bool:
+        _, members = self._go_package(module, qualifier)
+        return self._go_service_members(members, stem)
+
     def _js_client(self, node: Node, imports: Mapping[str, str]) -> str | None:
         match = _JS_CLIENT.fullmatch(_field(node, cs.FIELD_CONSTRUCTOR))
         if not match:
@@ -283,15 +294,15 @@ class GrpcBindings:
         # qualified constructor by itself could instantiate any class.
         return match[1] if _has_js_credentials(node, imports) else None
 
-    def _go_client(
-        self, name: str, module: str, imports: Mapping[str, str]
-    ) -> str | None:
+    def _go_client(self, name: str, module: str) -> str | None:
         match = _GO_STUB.fullmatch(name)
+        if not match:
+            return None
+        package_dir, members = self._go_package(module, match[1])
         if (
-            match
-            and match[1] in imports
-            and not imports[match[1]].endswith(_RPC_PACKAGE_SUFFIX)
-            and self.go_service(module, match[1], match[2])
+            package_dir is not None
+            and not package_dir.endswith(_RPC_PACKAGE_SUFFIX)
+            and self._go_service_members(members, match[2])
         ):
             return match[2]
         return None
@@ -307,7 +318,7 @@ class GrpcBindings:
         if name.partition(cs.SEPARATOR_DOT)[0] in ctx.bindings:
             return None
         if ctx.lang == _L.GO:
-            return self._go_client(name, ctx.module, ctx.imports)
+            return self._go_client(name, ctx.module)
         if ctx.lang == _L.PYTHON and (
             match := _PY_STUB.search(_expand(name, ctx.imports))
         ):
@@ -369,6 +380,8 @@ class GrpcBindings:
         self, caller: Node, source: Source, imports: Mapping[str, str]
     ) -> Iterator[RpcEdge]:
         body = caller.parent
+        if body is not None and body.type == cs.TS_PY_DECORATED_DEFINITION:
+            body = body.parent
         owner = body.parent if body else None
         if owner is None:
             return

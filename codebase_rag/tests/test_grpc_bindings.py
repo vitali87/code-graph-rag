@@ -199,3 +199,127 @@ def fake(Client):
 def test_grpc_js_credentials_without_a_local_schema(tmp_path: Path) -> None:
     edges = _edges(tmp_path / "proj", {"client.js": _FILES["js/greeter.js"]})
     assert ("proj.client.bye", "READS_FROM", "resource::RPC::Greeter.SayBye") in edges
+
+
+def test_block_assignment_keeps_new_client_and_clears_overwritten_client(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4109: ordinary assignments inside a block must persist
+    # past the block and never falsely restore an overwritten client, while
+    # inner block-local declarations still restore the outer binding.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "client.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+function assignedInBlock(addr) {
+  let c;
+  { c = new pkg.Greeter(addr, grpc.credentials.createInsecure()); }
+  c.sayHello({});
+}
+function overwrittenInBlock(addr, other) {
+  let c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+  { c = other; }
+  c.sayBye({});
+}
+function shadowedInBlock(addr, other) {
+  const c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+  { const c = other; c.sayBye({}); }
+  c.sayHello({});
+}
+""",
+        },
+    )
+    assert (
+        "proj.client.assignedInBlock",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.client.assignedInBlock",
+        "WRITES_TO",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert not any(src.endswith(".overwrittenInBlock") for src, _, _ in edges)
+    assert (
+        "proj.client.shadowedInBlock",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.client.shadowedInBlock",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) not in edges
+
+
+def test_decorated_python_servicer_method_exposes_rpc(tmp_path: Path) -> None:
+    # Greptile P1, PR #4109: decorated Python servicer methods have a
+    # `decorated_definition` wrapper between `function_definition` and the
+    # class body, and must still emit EXPOSES edges.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "svc.py": """import greeter_pb2_grpc as pb
+def trace(fn):
+    return fn
+class DecoratedServicer(pb.GreeterServicer):
+    @trace
+    def SayHello(self, request, context):
+        return request
+""",
+        },
+    )
+    assert (
+        "proj.svc.DecoratedServicer.SayHello",
+        "EXPOSES",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+
+
+def test_go_unaliased_import_with_distinct_package_clause_links_both_ends(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4109: an unaliased Go import whose declared `package`
+    # clause (`genpb`) differs from its directory (`gen`) must resolve both
+    # `genpb.NewGreeterClient` and `genpb.RegisterGreeterServer`.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "go.mod": _FILES["go.mod"],
+            "gen/greeter_grpc.pb.go": """package genpb
+type GreeterServer interface { SayHello(); SayBye(); mustEmbedUnimplementedGreeterServer() }
+type GreeterClient interface { SayHello(); SayBye() }
+func RegisterGreeterServer(s any, impl GreeterServer) {}
+func NewGreeterClient(c any) GreeterClient {return nil}
+""",
+            "server/server.go": """package server
+import "example.com/app/gen"
+type server struct{}
+func (s *server) SayHello(){}
+func serve(s any) { genpb.RegisterGreeterServer(s, &server{}) }
+""",
+            "client/client.go": """package client
+import "example.com/app/gen"
+func hello(conn any) { c := genpb.NewGreeterClient(conn); c.SayHello() }
+""",
+        },
+    )
+    assert (
+        "proj.server.server.server.SayHello",
+        "EXPOSES",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.client.client.hello",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.client.client.hello",
+        "WRITES_TO",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
