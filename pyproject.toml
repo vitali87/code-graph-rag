@@ -218,6 +218,7 @@ treesitter-full = [
     # Exact pin: PyPI's tree-sitter-dart is a single-maintainer repackaging of
     # a fork, so a new release is a new publisher decision, not a grammar fix.
     "tree-sitter-dart==0.1.0",
+    "tree-sitter-systemverilog==0.5.0",
     "tree-sitter-sql>=0.3.11",
     "tree-sitter-markdown>=0.5.1",
 ]

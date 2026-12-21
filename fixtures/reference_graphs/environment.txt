@@ -32,5 +32,6 @@ tree-sitter	python
 tree-sitter	rust
 tree-sitter	scala
 tree-sitter	sql
+tree-sitter	systemverilog
 tree-sitter	tsx
 tree-sitter	typescript

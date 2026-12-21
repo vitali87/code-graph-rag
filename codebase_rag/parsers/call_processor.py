@@ -3934,6 +3934,17 @@ class CallProcessor:
             all_call_nodes, call_starts, func_node_starts = self._file_call_nodes(
                 combined_captures, root_node, language, queries
             )
+            if language == cs.SupportedLanguage.SYSTEMVERILOG:
+                from .systemverilog.calls import emit_calls
+
+                emit_calls(
+                    all_call_nodes,
+                    module_qn,
+                    self._resolver.import_processor.systemverilog,
+                    self._resolver.function_registry,
+                    self.ingestor,
+                )
+                return
             sorted_func_nodes = combined_captures.get(cs.CAPTURE_FUNCTION)
             if language in _JS_TS_LANGUAGES:
                 self._resolver.js_bare_bindings = (

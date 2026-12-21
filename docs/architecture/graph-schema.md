@@ -487,4 +487,5 @@ The function- and class-defining AST node types captured per language (auto-gene
 - **TypeScript**: `abstract_class_declaration`, `arrow_function`, `class`, `class_declaration`, `enum_declaration`, `function_declaration`, `function_expression`, `function_signature`, `generator_function`, `generator_function_declaration`, `interface_declaration`, `internal_module`, `method_definition`, `type_alias_declaration`
 - **Scala**: `class_definition`, `function_declaration`, `function_definition`, `given_definition`, `object_definition`, `trait_definition`
 - **SQL (PostgreSQL)**: `create_function`
+- **SystemVerilog**: `class_constructor_declaration`, `class_declaration`, `function_declaration`, `interface_ansi_header`, `interface_declaration`, `interface_nonansi_header`, `module_ansi_header`, `module_declaration`, `module_nonansi_header`, `package_declaration`, `program_ansi_header`, `program_declaration`, `program_nonansi_header`, `task_declaration`
 <!-- /SECTION:language_mappings -->

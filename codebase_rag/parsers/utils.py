@@ -1706,6 +1706,10 @@ def _method_end_line(node: ASTNode, language: cs.SupportedLanguage | None) -> in
 def _resolve_method_name(
     method_node: ASTNode, language: cs.SupportedLanguage, skip_cpp_artifact_check: bool
 ) -> str | None:
+    if language == cs.SupportedLanguage.SYSTEMVERILOG:
+        from ..language_spec import systemverilog_name
+
+        return systemverilog_name(method_node)
     if language == cs.SupportedLanguage.CPP:
         from .cpp import utils as cpp_utils
 

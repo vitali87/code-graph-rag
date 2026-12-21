@@ -1,0 +1,30 @@
+$ cgr -q graph callees apb.src.apb_cdc.apb_cdc_intf.apb_cdc_intf --project apb
+status: 0
+--- stdout
+[
+  {
+    "arg_count": 8,
+    "callee_path": "src/apb_cdc.sv",
+    "col": 3,
+    "depth": 1,
+    "end_col": 3,
+    "end_line": 284,
+    "kwarg_names": [
+      "src_pclk_i",
+      "src_preset_ni",
+      "src_req_i",
+      "src_resp_o",
+      "dst_pclk_i",
+      "dst_preset_ni",
+      "dst_req_o",
+      "dst_resp_i"
+    ],
+    "label": "Method",
+    "line": 275,
+    "path": "src/apb_cdc.sv",
+    "qualified_name": "apb.src.apb_cdc.apb_cdc.apb_cdc",
+    "resolution": "exact",
+    "through": "apb.src.apb_cdc.apb_cdc_intf.apb_cdc_intf"
+  }
+]
+--- stderr

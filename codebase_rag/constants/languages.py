@@ -60,6 +60,10 @@ EXT_DART = ".dart"
 EXT_SQL = ".sql"
 EXT_JL = ".jl"
 EXT_LEAN = ".lean"
+EXT_SV = ".sv"
+EXT_SVH = ".svh"
+EXT_V = ".v"
+EXT_VH = ".vh"
 # Data file extensions
 EXT_JSON = ".json"
 
@@ -113,6 +117,7 @@ DART_EXTENSIONS = (EXT_DART,)
 SQL_EXTENSIONS = (EXT_SQL,)
 JULIA_EXTENSIONS = (EXT_JL,)
 LEAN_EXTENSIONS = (EXT_LEAN,)
+SYSTEMVERILOG_EXTENSIONS = (EXT_SV, EXT_SVH, EXT_V, EXT_VH)
 
 # Package indicator files
 PKG_INIT_PY = "__init__.py"
@@ -362,6 +367,7 @@ class SupportedLanguage(StrEnum):
     SQL = "sql"
     JULIA = "julia"
     LEAN = "lean"
+    SYSTEMVERILOG = "systemverilog"
 
 
 # The languages the C/C++ frontends cover (issue #1524 re-runs them per file).
@@ -541,6 +547,11 @@ LANGUAGE_METADATA: dict[SupportedLanguage, LanguageMetadata] = {
         "Modules, struct/abstract/primitive types with single-supertype <: inheritance (the grammar error-recovers a comma supertype list), concise methods, inner constructors, macros (separate @ namespace), arrow functions, using/import, broadcast calls",
         "Julia",
     ),
+    SupportedLanguage.SYSTEMVERILOG: LanguageMetadata(
+        LanguageStatus.DEV,
+        "Design units, packages, classes, functions, tasks, instances, static calls, package imports and includes",
+        "SystemVerilog",
+    ),
     SupportedLanguage.LEAN: LanguageMetadata(
         LanguageStatus.FULL,
         "def/theorem/lemma/abbrev/instance/opaque/axiom declarations, structures, type classes and inductive types with their fields and constructors, extends inheritance, instances as implementations, namespaces, sections and open, attributes, modifiers and doc comments, imports resolved to modules, Lake packages, every use of a declaration as a call (applications, proof terms, tactic arguments, dot notation on typed locals). The grammar reads a subset of Lean's extensible syntax: a command it cannot parse keeps its declaration and loses only what could not be read",
@@ -593,6 +604,7 @@ class TreeSitterModule(StrEnum):
     DART = "tree_sitter_dart"
     SQL = "tree_sitter_sql"
     JULIA = "tree_sitter_julia"
+    SYSTEMVERILOG = "tree_sitter_systemverilog"
 
 
 # Directory names with a context-dependent ignore: `bin` is build output
