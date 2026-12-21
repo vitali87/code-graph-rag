@@ -8571,24 +8571,6 @@ class CallProcessor:
                     (target_type, cs.KEY_QUALIFIED_NAME, variant),
                 )
 
-    def _cpp_local_lambda(
-        self, ctx: _CallScanContext, call: Node, name: str
-    ) -> tuple[str, str] | None:
-        if not _has_no_receiver(call, ctx.language):
-            return None
-        if ctx.cpp_local_lambdas is None:
-            ctx.cpp_local_lambdas = CppTypeInferenceEngine().local_lambda_bindings(
-                ctx.caller_node
-            )
-        latest = -1
-        target: Node | None = None
-        for start, end, node in ctx.cpp_local_lambdas.get(name, ()):
-            if latest < start <= call.start_byte < end:
-                latest, target = start, node
-        if target is not None and (loc := self._recorded_caller(target, ctx.module_qn)):
-            return loc.label, loc.qualified_name
-        return None
-
     def _resolve_call_callee(
         self,
         ctx: _CallScanContext,
@@ -10043,6 +10025,24 @@ class CallProcessor:
         if not callee_info and cs.SEPARATOR_DOT not in call_name:
             callee_info = self._bare_name_callee(ctx, call_node, call_name, callee_info)
         return callee_info
+
+    def _cpp_local_lambda(
+        self, ctx: _CallScanContext, call: Node, name: str
+    ) -> tuple[str, str] | None:
+        if not _has_no_receiver(call, ctx.language):
+            return None
+        if ctx.cpp_local_lambdas is None:
+            ctx.cpp_local_lambdas = CppTypeInferenceEngine().local_lambda_bindings(
+                ctx.caller_node
+            )
+        latest = -1
+        target: Node | None = None
+        for start, end, node in ctx.cpp_local_lambdas.get(name, ()):
+            if latest < start <= call.start_byte < end:
+                latest, target = start, node
+        if target is not None and (loc := self._recorded_caller(target, ctx.module_qn)):
+            return loc.label, loc.qualified_name
+        return None
 
     def _cpp_local_alias_callee(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
