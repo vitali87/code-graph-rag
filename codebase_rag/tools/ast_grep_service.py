@@ -69,7 +69,7 @@ def _deepest_cause(error: str) -> str:
     the problem (`No AST root is detected`, a standalone `$$$`) sits at the
     end of the chain, above a backtrace no agent can act on (issue #3244).
     """
-    chain = error.split(cs.AST_GREP_BACKTRACE_MARKER, 1)[0]
+    chain = error.split("Stack backtrace:", 1)[0]
     causes = [
         match.group("cause")
         for line in chain.splitlines()
@@ -83,7 +83,7 @@ def format_skipped_files(output: str, skipped: list[str]) -> str:
     if not skipped:
         return output
     notes = "\n".join(f"- {note}" for note in skipped)
-    return f"{output}\n\n{cs.AST_GREP_SKIPPED_HEADER}\n{notes}"
+    return f"{output}\n\n{'Skipped undecodable file(s):'}\n{notes}"
 
 
 def _atomic_write_bytes(path: Path, content: bytes) -> None:
@@ -174,10 +174,7 @@ def _commit_planned_writes(
             conflicts = _rollback_applied_writes(applied)
             if conflicts:
                 raise TransactionConflict(
-                    cs.EDIT_ROLLBACK_CONFLICT.format(
-                        paths=cs.SEPARATOR_COMMA_SPACE.join(conflicts),
-                        error=write_exc,
-                    )
+                    f"Write failed ({write_exc}); rollback skipped concurrently modified file(s): {cs.SEPARATOR_COMMA_SPACE.join(conflicts)}"
                 ) from write_exc
             raise
 
@@ -207,7 +204,7 @@ class AstGrepService:
         if language in _ast_grep_lang_ids():
             return language
         raise ValueError(
-            cs.AST_GREP_UNKNOWN_LANGUAGE.format(
+            "Unknown or unsupported language '{language}'. Supported: {supported}".format(
                 language=language,
                 supported=", ".join(sorted(_ast_grep_lang_ids())),
             )
@@ -287,7 +284,7 @@ class AstGrepService:
             )
             return text, codec, raw
         except SourceEncodingError as exc:
-            logger.warning(ls.AST_GREP_SKIPPED_UNDECODABLE.format(path=rel, error=exc))
+            logger.warning(f"ast-grep skipped undecodable file {rel}: {exc}")
             if skipped is not None:
                 skipped.append(str(exc))
             return None
@@ -312,9 +309,7 @@ class AstGrepService:
             return root.find_all(pattern=pattern)
         except RuntimeError as exc:
             raise ValueError(
-                cs.AST_GREP_INVALID_PATTERN.format(
-                    pattern=pattern, error=_deepest_cause(str(exc))
-                )
+                f"Invalid ast-grep pattern '{pattern}': {_deepest_cause(str(exc))}"
             ) from exc
 
     def search(

@@ -146,24 +146,16 @@ def _java_literal_type(expr_node: ASTNode) -> str | None:
     # its suffix: `1L` is a long, `1.5f` a float.
     node_type = expr_node.type
     if node_type == cs.TS_STRING_LITERAL:
-        return cs.JAVA_TYPE_STRING
-    if node_type == cs.TS_JAVA_CHARACTER_LITERAL:
-        return cs.JAVA_TYPE_CHAR
+        return "String"
+    if node_type == "character_literal":
+        return "char"
     if node_type in (cs.TS_TRUE, cs.TS_FALSE):
         return cs.JAVA_TYPE_BOOLEAN
     text = safe_decode_text(expr_node) or ""
     if node_type in cs.TS_JAVA_FLOATING_POINT_LITERALS:
-        return (
-            cs.JAVA_TYPE_FLOAT
-            if text.endswith(cs.JAVA_FLOAT_SUFFIXES)
-            else cs.JAVA_TYPE_DOUBLE
-        )
+        return "float" if text.endswith(cs.JAVA_FLOAT_SUFFIXES) else "double"
     if node_type in cs.TS_JAVA_INTEGER_LITERALS:
-        return (
-            cs.JAVA_TYPE_LONG_PRIMITIVE
-            if text.endswith(cs.JAVA_LONG_SUFFIXES)
-            else cs.JAVA_TYPE_INT
-        )
+        return "long" if text.endswith(cs.JAVA_LONG_SUFFIXES) else cs.JAVA_TYPE_INT
     return None
 
 
@@ -285,14 +277,23 @@ class JavaVariableAnalyzerMixin:
         self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
         self._analyze_java_parameters(scope_node, local_var_types, module_qn)
-        self._analyze_java_local_variables(scope_node, local_var_types, module_qn)
-        self._analyze_java_class_fields(scope_node, local_var_types, module_qn)
-        self._analyze_java_constructor_assignments(
-            scope_node, local_var_types, module_qn
+        self._traverse_for(
+            scope_node,
+            cs.TS_LOCAL_VARIABLE_DECLARATION,
+            self._process_java_variable_declaration,
+            local_var_types,
+            module_qn,
         )
-        self._analyze_java_enhanced_for_loops(scope_node, local_var_types, module_qn)
-        self._analyze_java_try_resources(scope_node, local_var_types, module_qn)
-        self._analyze_java_catch_parameters(scope_node, local_var_types, module_qn)
+        self._analyze_java_class_fields(scope_node, local_var_types, module_qn)
+        for node_type, process in (
+            (cs.TS_ASSIGNMENT_EXPRESSION, self._process_java_assignment),
+            (cs.TS_ENHANCED_FOR_STATEMENT, self._process_enhanced_for_statement),
+            (cs.TS_JAVA_RESOURCE, self._process_java_resource),
+            (cs.TS_CATCH_FORMAL_PARAMETER, self._process_catch_formal_parameter),
+        ):
+            self._traverse_for(
+                scope_node, node_type, process, local_var_types, module_qn
+            )
 
     def collect_scoped_declarations(
         self, scope_node: ASTNode, module_qn: str, local_var_types: Mapping[str, str]
@@ -335,7 +336,7 @@ class JavaVariableAnalyzerMixin:
             ):
                 assigned.setdefault(name, []).append((current, limit))
             if current.id != scope_node.id and current.type in (
-                cs.TS_JAVA_CLASS_BODY,
+                "class_body",
                 cs.TS_JAVA_LAMBDA_EXPRESSION,
             ):
                 limit = current.end_byte
@@ -638,7 +639,9 @@ class JavaVariableAnalyzerMixin:
                 param_type, module_qn, param_node
             )
             local_var_types[param_name] = resolved_type
-            logger.debug(ls.JAVA_PARAM, name=param_name, type=resolved_type)
+            logger.debug(
+                "Parameter: {name} -> {type}", name=param_name, type=resolved_type
+            )
 
     def _process_spread_parameter(
         self, param_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -662,7 +665,11 @@ class JavaVariableAnalyzerMixin:
                 param_type, module_qn, param_node
             )
             local_var_types[param_name] = resolved_type
-            logger.debug(ls.JAVA_VARARGS_PARAM, name=param_name, type=resolved_type)
+            logger.debug(
+                "Varargs parameter: {name} -> {type}",
+                name=param_name,
+                type=resolved_type,
+            )
 
     def _traverse_for(
         self,
@@ -680,17 +687,6 @@ class JavaVariableAnalyzerMixin:
             if current.type == node_type:
                 process(current, local_var_types, module_qn)
             pending.extend(reversed(current.children))
-
-    def _analyze_java_local_variables(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_LOCAL_VARIABLE_DECLARATION,
-            self._process_java_variable_declaration,
-            local_var_types,
-            module_qn,
-        )
 
     def _process_java_variable_declaration(
         self, decl_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -745,7 +741,9 @@ class JavaVariableAnalyzerMixin:
                 )
                 local_var_types[var_name] = resolved_type
                 logger.debug(
-                    ls.JAVA_LOCAL_VAR_INFERRED, name=var_name, type=resolved_type
+                    "Local variable (inferred): {name} -> {type}",
+                    name=var_name,
+                    type=resolved_type,
                 )
                 return
 
@@ -753,7 +751,11 @@ class JavaVariableAnalyzerMixin:
             declared_type, module_qn, declarator_node
         )
         local_var_types[var_name] = resolved_type
-        logger.debug(ls.JAVA_LOCAL_VAR_DECLARED, name=var_name, type=resolved_type)
+        logger.debug(
+            "Local variable (declared): {name} -> {type}",
+            name=var_name,
+            type=resolved_type,
+        )
 
     def _analyze_java_class_fields(
         self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -768,18 +770,9 @@ class JavaVariableAnalyzerMixin:
 
             if field_name not in local_var_types:
                 local_var_types[field_name] = resolved_type
-            logger.debug(ls.JAVA_CLASS_FIELD, name=field_name, type=resolved_type)
-
-    def _analyze_java_constructor_assignments(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_ASSIGNMENT_EXPRESSION,
-            self._process_java_assignment,
-            local_var_types,
-            module_qn,
-        )
+            logger.debug(
+                "Class field: {name} -> {type}", name=field_name, type=resolved_type
+            )
 
     def _process_java_assignment(
         self, assignment_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -798,7 +791,9 @@ class JavaVariableAnalyzerMixin:
         ):
             resolved_type = self._resolve_java_type_name(inferred_type, module_qn)
             local_var_types[var_name] = resolved_type
-            logger.debug(ls.JAVA_ASSIGNMENT, name=var_name, type=resolved_type)
+            logger.debug(
+                "Assignment: {name} -> {type}", name=var_name, type=resolved_type
+            )
 
     def _extract_java_variable_reference(self, node: ASTNode) -> str | None:
         match node.type:
@@ -816,17 +811,6 @@ class JavaVariableAnalyzerMixin:
                         return f"{object_name}{cs.SEPARATOR_DOT}{field_name}"
 
         return None
-
-    def _analyze_java_enhanced_for_loops(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_ENHANCED_FOR_STATEMENT,
-            self._process_enhanced_for_statement,
-            local_var_types,
-            module_qn,
-        )
 
     def _process_enhanced_for_statement(
         self, for_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -855,7 +839,11 @@ class JavaVariableAnalyzerMixin:
         ):
             resolved_type = self._resolve_java_type_name(var_type, module_qn)
             local_var_types[var_name] = resolved_type
-            logger.debug(ls.JAVA_ENHANCED_FOR_VAR, name=var_name, type=resolved_type)
+            logger.debug(
+                "Enhanced for loop variable: {name} -> {type}",
+                name=var_name,
+                type=resolved_type,
+            )
 
     def _extract_for_loop_variable_from_children(
         self, for_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -877,21 +865,10 @@ class JavaVariableAnalyzerMixin:
                 resolved_type = self._resolve_java_type_name(var_type, module_qn)
                 local_var_types[var_name] = resolved_type
                 logger.debug(
-                    ls.JAVA_ENHANCED_FOR_VAR_ALT,
+                    "Enhanced for loop variable (alt): {name} -> {type}",
                     name=var_name,
                     type=resolved_type,
                 )
-
-    def _analyze_java_try_resources(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_JAVA_RESOURCE,
-            self._process_java_resource,
-            local_var_types,
-            module_qn,
-        )
 
     def _process_java_resource(
         self, resource_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -908,17 +885,6 @@ class JavaVariableAnalyzerMixin:
             return
         self._process_variable_declarator(
             resource_node, declared_type, local_var_types, module_qn
-        )
-
-    def _analyze_java_catch_parameters(
-        self, scope_node: ASTNode, local_var_types: dict[str, str], module_qn: str
-    ) -> None:
-        self._traverse_for(
-            scope_node,
-            cs.TS_CATCH_FORMAL_PARAMETER,
-            self._process_catch_formal_parameter,
-            local_var_types,
-            module_qn,
         )
 
     def _process_catch_formal_parameter(
@@ -953,7 +919,7 @@ class JavaVariableAnalyzerMixin:
         # union alternative, which this grammar rejects): bind nothing
         # rather than read a fragment of it as a type.
         for child in param_node.children:
-            if child.type != cs.TS_JAVA_CATCH_TYPE:
+            if child.type != "catch_type":
                 continue
             alternatives: list[str] = []
             for type_child in child.named_children:
@@ -1282,7 +1248,7 @@ class JavaVariableAnalyzerMixin:
 
     @recursion_guard(
         key_func=lambda self, call_node, *_, **__: call_node.id,
-        guard_name=cs.GUARD_NESTED_JAVA_CALL,
+        guard_name="_nested_java_call_guard",
     )
     def _resolve_nested_java_call(
         self,
@@ -1471,13 +1437,6 @@ class JavaVariableAnalyzerMixin:
                 root_node, _ = entry
                 return root_node, parts[split:], module_candidate
         return None
-
-    def _find_field_type_in_class(
-        self, root_node: ASTNode, class_name: str, field_name: str, module_qn: str
-    ) -> str | None:
-        return self._find_field_type_in_nested_class(
-            root_node, [class_name], field_name, module_qn
-        )
 
     @staticmethod
     def _nested_class_body(root_node: ASTNode, class_path: list[str]) -> ASTNode | None:

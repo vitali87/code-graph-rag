@@ -7,7 +7,7 @@ import re
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -30,6 +30,8 @@ from codebase_rag.editing.crud_types import (
     ReplaceSymbolReport,
 )
 from codebase_rag.editing.extract_types import ExtractReport, InlineReport
+from codebase_rag.editing.move import MoveReport
+from codebase_rag.editing.signature_spec import SignatureReport
 from codebase_rag.gloss_anchor import ParsedSource, SourceReader, parse_source
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.mcp.rename_receipt import rename_receipt
@@ -518,54 +520,39 @@ def _apply_prefix_map(raw_path: str, path_prefix_map: dict[str, str] | None) -> 
     return raw_path
 
 
+_STR_ITEMS: dict[str, str] = {cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING}
+
+
+def _prop(
+    description: str,
+    kind: cs.MCPSchemaType = cs.MCPSchemaType.STRING,
+    *,
+    default: str | int | float | bool | None = None,
+    minimum: int | None = None,
+    items: dict[str, str] | None = None,
+    additional_properties: dict[str, str] | None = None,
+) -> MCPInputSchemaProperty:
+    spec = MCPInputSchemaProperty(type=kind, description=description)
+    if default is not None:
+        spec["default"] = default
+    if minimum is not None:
+        spec["minimum"] = minimum
+    if items is not None:
+        spec["items"] = items
+    if additional_properties is not None:
+        spec["additionalProperties"] = additional_properties
+    return spec
+
+
+def _str_array(description: str) -> MCPInputSchemaProperty:
+    return _prop(description, cs.MCPSchemaType.ARRAY, items=dict(_STR_ITEMS))
+
+
 class MCPToolsRegistry:
-    # Class-level default so the read guard cannot raise AttributeError on a
-    # registry built through `__new__`. Tests construct it that way in a
-    # dozen places, and a guard that explodes on a half-built fixture reports
-    # a graph problem that is really a fixture problem -- which is exactly
-    # what happened when this field was added (PR #1547). `__init__` sets the
-    # real value; this only makes omission harmless.
+    # Class-level defaults so registries built via `__new__` in test fixtures stay safe.
     _incomplete_project: str | None = None
-
-    # True when the unattributed flag covers MORE THAN ONE project: two named
-    # projects were damaged and the pair cannot fit in one field, or a wipe
-    # died part way and spans them all. As opposed to a flag that was simply
-    # never attributed to anyone.
-    #
-    # Both states leave `_incomplete_project` None and they mean opposite
-    # things to a clear. An unattributed flag in the single-project case is
-    # settled by the run that earned it; a flag spanning projects is the only
-    # record that another project is partial, and no single project's
-    # successful clear may retire it (4-55, PR #1547).
-    #
-    # Named for the PROPERTY rather than for the widening that first exposed
-    # it: three different sites reach this state, and a name describing one of
-    # them invites the next reader to think the other two are a different
-    # thing (they are not -- a failed wipe was missed exactly that way while
-    # this field was called `_incomplete_widened`).
-    #
-    # A separate field rather than a sentinel in `_incomplete_project`: every
-    # reader that treats None as "blocks every project" is already correct for
-    # both states, so redefining the field would have meant auditing all of
-    # them to preserve behaviour they already have. This adds a fact instead
-    # of changing the meaning of an existing one.
-    #
-    # It is a SET of the projects still outstanding, not a boolean. A boolean
-    # records that the damage spans projects and nothing ever retires it: no
-    # sequence of successful repairs can lower a flag that counts nothing, so
-    # every project -- including ones never damaged -- stays refused for the
-    # life of the process, with `wipe_database` the only escape. That is the
-    # mirror-image of the bug this field fixes, and the review caught it in
-    # the same commit (greptile-local, PR #1547). Repairing a project
-    # discards it; the flag settles when the set empties.
     _incomplete_projects: Collection[str] = frozenset()
-
-    # A wipe damages every project at once, including ones this process has
-    # never named, so the outstanding set cannot enumerate it. This says "the
-    # damage is unbounded", and only a completed wipe retires it.
     _incomplete_unbounded: bool = False
-    # The workspace served, if any (issue #1494). A class default so a
-    # registry built without __init__ (the test doubles do) still has it.
     workspace: WorkspaceConfig | None = None
 
     def __init__(
@@ -578,58 +565,14 @@ class MCPToolsRegistry:
         self.project_root = project_root
         self.ingestor = ingestor
         self.cypher_gen = cypher_gen
-        # The workspace this server serves, if one was loaded (issue #1494):
-        # an allow-list on top of the graph's own project check, never a
-        # substitute for it, and the source root for each of its repos.
         self.workspace = workspace
         self._ingestor_lock = asyncio.Lock()
-        # The updater that last indexed this root, kept warm so reingest()
-        # resolves cross-file calls without re-reading the registry from the
-        # graph on every call (issue #1524).
         self._live_updater: GraphUpdater | None = None
-        # True from the moment an index or update starts mutating the graph
-        # until it completes: a run that failed part way leaves a graph a
-        # scoped reingest must not hydrate from, because it would treat the
-        # missing and stale definitions as authoritative.
         self._graph_incomplete = False
-        # The project whose FAILED MARKER CLEAR set `_graph_incomplete`, or
-        # None when the flag came from somewhere else (a failed wipe, delete
-        # or update, which set it while writing no marker for this project).
-        # Only a flag with this provenance may be healed by a marker
-        # recovery: a bare "a marker was recovered" boolean discards a flag
-        # an unrelated marker-less failure earned, whenever some recoverable
-        # marker happens to be pending at guard time (#1705 review).
+        # Provenance of a failed marker clear so only its own recovery may heal it.
         self._flag_from_failed_clear: str | None = None
-        # This registry's identity in the durable marker. The ingestor lock is
-        # per INSTANCE, so two registries can index the same project at once;
-        # a marker keyed only by project meant the second run's clear deleted
-        # the first run's marker, and a partial graph then looked complete to
-        # a fresh process (issue #1709). Per registry rather than per call
-        # because the instance lock already serialises this registry's own
-        # runs, so its own marker can never overlap itself.
+        # Per-instance run identity in durable :IncompleteRun markers.
         self._run_id: str = uuid.uuid4().hex
-        # WHICH project's damage `_graph_incomplete` records, when a marker
-        # does not say. The flag is registry-wide but every writer of it is
-        # project-scoped, so a successful clear for project B discarded a
-        # flag project A earned (issue #1774): `_require_marker_cleared` set
-        # it from one project's result with `self._graph_incomplete = not
-        # cleared`. The durable marker cannot cover that case, being per
-        # project -- a wipe that dies before the graph is gone writes no
-        # marker for A at all, leaving this flag the only record that A is
-        # partial, and an unrelated delete erased it.
-        #
-        # `None` means "spans every project, or owner unknown", which is what
-        # a WIPE leaves: no single project's clear may settle it. A named
-        # project means an operation on THAT project raised it and its own
-        # clear is entitled to settle it -- which is what keeps
-        # delete/index/update working, since each clears the flag it raised.
-        # The project `_graph_incomplete` is ABOUT, or None when the damage is
-        # not attributable to one (a wipe spans every project, and a failure
-        # before the name is known could have touched anything). A READ
-        # refuses only for the named project, or for everything when it is
-        # None: one project's failed recovery must not make every other
-        # project unreadable, and a healthy project's success must not clear
-        # the warning the damaged one earned (Greptile, PR #1547).
         self._incomplete_project: str | None = None
         self._incomplete_projects: set[str] = set()
         self._incomplete_unbounded: bool = False
@@ -645,8 +588,6 @@ class MCPToolsRegistry:
         self.shell_commander = ShellCommander(project_root=project_root)
         self.ast_grep_service = AstGrepService(project_root=project_root)
 
-        # Kept on self: a scoped request builds its own query tool per call,
-        # and that tool must print to the same console as the pre-built one.
         self._stderr_console = terminal_aware_console(file=sys.stderr)
         self._query_tool = create_query_tool(
             ingestor=ingestor, cypher_gen=cypher_gen, console=self._stderr_console
@@ -665,27 +606,15 @@ class MCPToolsRegistry:
         self._structural_search_tool = create_structural_search_tool(
             service=self.ast_grep_service
         )
-        # Files the last structural_replace wrote, for the structural delta.
         self._structural_written: list[str] = []
         self._structural_editor_tool = create_structural_editor_tool(
             service=self.ast_grep_service, on_changes=self._note_structural_changes
         )
         self._structural_available = has_ast_grep()
 
-        # Both read-only, and both were CLI-only until issue #1342.
-        # `find_duplicate_code` was absent from MCP entirely;
-        # `get_function_source` existed here only inside the `ask_agent`
-        # toolset, so a client could not call it directly, only ask an LLM to
-        # decide to call it. Neither takes a ReadContentRecord: that gate
-        # exists to keep repository content out of `web_search`, and MCP
-        # exposes no web-reaching tool for it to guard.
         self._find_duplicates_tool = create_find_duplicates_tool(self.ingestor)
         self._function_source_tool = create_get_function_source_tool(self.ingestor)
-        # Held to the workspace ONCE, here, so the direct MCP handlers and
-        # the agent's tool list share the guard: wrapping only the agent's
-        # copies left the MCP client itself served source from outside the
-        # allow-list (local review P1 on PR #1972). No-ops without a
-        # workspace.
+        # Apply workspace allow-list once so both direct MCP handlers and ask_agent share it.
         self._code_tool = self._workspace_scoped_by_name(self._code_tool)
         self._function_source_tool = self._workspace_scoped_by_node(
             self._function_source_tool
@@ -706,581 +635,608 @@ class MCPToolsRegistry:
         else:
             logger.info(lg.MCP_SEMANTIC_NOT_AVAILABLE)
 
-        self._tools: dict[str, ToolMetadata] = {
-            cs.MCPToolName.LIST_PROJECTS: ToolMetadata(
-                name=cs.MCPToolName.LIST_PROJECTS,
-                description=td.MCP_TOOLS[cs.MCPToolName.LIST_PROJECTS],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={},
-                    required=[],
-                ),
-                handler=self.list_projects,
-                returns_json=True,
+        self._tools: dict[str, ToolMetadata] = self._build_tools()
+
+    def _tool(
+        self,
+        name: cs.MCPToolName,
+        handler: MCPHandlerType,
+        properties: Mapping[cs.MCPParamName, MCPInputSchemaProperty] | None = None,
+        required: Sequence[str] | None = None,
+        *,
+        returns_json: bool = True,
+        with_project: bool = False,
+        project_desc: str | None = None,
+    ) -> ToolMetadata:
+        props: dict[str, MCPInputSchemaProperty] = {
+            str(k): v for k, v in (properties or {}).items()
+        }
+        if with_project:
+            props[cs.MCPParamName.PROJECT] = _prop(
+                project_desc
+                if project_desc is not None
+                else self._project_default_description()
+            )
+        return ToolMetadata(
+            name=name,
+            description=td.MCP_TOOLS[name],
+            input_schema=MCPInputSchema(
+                type=cs.MCPSchemaType.OBJECT,
+                properties=props,
+                required=list(required or ()),
             ),
-            cs.MCPToolName.DELETE_PROJECT: ToolMetadata(
-                name=cs.MCPToolName.DELETE_PROJECT,
-                description=td.MCP_TOOLS[cs.MCPToolName.DELETE_PROJECT],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.PROJECT_NAME: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_PROJECT_NAME,
-                        )
-                    },
-                    required=[cs.MCPParamName.PROJECT_NAME],
-                ),
-                handler=self.delete_project,
-                returns_json=True,
+            handler=handler,
+            returns_json=returns_json,
+        )
+
+    def _build_tools(self) -> dict[str, ToolMetadata]:
+        P = cs.MCPParamName
+        T = cs.MCPToolName
+        S = cs.MCPSchemaType
+        proj_default = self._project_default_description()
+        depth_limit_props = {
+            P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+            P.DEPTH: _prop(td.MCP_PARAM_DEPTH, S.INTEGER),
+            P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER),
+        }
+        tools: dict[str, ToolMetadata] = {
+            T.LIST_PROJECTS: self._tool(T.LIST_PROJECTS, self.list_projects),
+            T.DELETE_PROJECT: self._tool(
+                T.DELETE_PROJECT,
+                self.delete_project,
+                {P.PROJECT_NAME: _prop(td.MCP_PARAM_PROJECT_NAME)},
+                [P.PROJECT_NAME],
             ),
-            cs.MCPToolName.WIPE_DATABASE: ToolMetadata(
-                name=cs.MCPToolName.WIPE_DATABASE,
-                description=td.MCP_TOOLS[cs.MCPToolName.WIPE_DATABASE],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.CONFIRM: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.BOOLEAN,
-                            description=td.MCP_PARAM_CONFIRM,
-                        )
-                    },
-                    required=[cs.MCPParamName.CONFIRM],
-                ),
-                handler=self.wipe_database,
+            T.WIPE_DATABASE: self._tool(
+                T.WIPE_DATABASE,
+                self.wipe_database,
+                {P.CONFIRM: _prop(td.MCP_PARAM_CONFIRM, S.BOOLEAN)},
+                [P.CONFIRM],
                 returns_json=False,
             ),
-            cs.MCPToolName.INDEX_REPOSITORY: ToolMetadata(
-                name=cs.MCPToolName.INDEX_REPOSITORY,
-                description=td.MCP_TOOLS[cs.MCPToolName.INDEX_REPOSITORY],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={},
-                    required=[],
-                ),
-                handler=self.index_repository,
-                returns_json=False,
+            T.INDEX_REPOSITORY: self._tool(
+                T.INDEX_REPOSITORY, self.index_repository, returns_json=False
             ),
-            cs.MCPToolName.UPDATE_REPOSITORY: ToolMetadata(
-                name=cs.MCPToolName.UPDATE_REPOSITORY,
-                description=td.MCP_TOOLS[cs.MCPToolName.UPDATE_REPOSITORY],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={},
-                    required=[],
-                ),
-                handler=self.update_repository,
-                returns_json=False,
+            T.UPDATE_REPOSITORY: self._tool(
+                T.UPDATE_REPOSITORY, self.update_repository, returns_json=False
             ),
-            cs.MCPToolName.REINGEST: ToolMetadata(
-                name=cs.MCPToolName.REINGEST,
-                description=td.MCP_TOOLS[cs.MCPToolName.REINGEST],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.PATHS: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.ARRAY,
-                            description=td.MCP_PARAM_REINGEST_PATHS,
-                            items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
-                        ),
-                        cs.MCPParamName.DELETED: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.ARRAY,
-                            description=td.MCP_PARAM_REINGEST_DELETED,
-                            items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
-                        ),
-                    },
-                    required=[cs.MCPParamName.PATHS],
-                ),
-                handler=self.reingest,
-                returns_json=True,
+            T.REINGEST: self._tool(
+                T.REINGEST,
+                self.reingest,
+                {
+                    P.PATHS: _str_array(td.MCP_PARAM_REINGEST_PATHS),
+                    P.DELETED: _str_array(td.MCP_PARAM_REINGEST_DELETED),
+                },
+                [P.PATHS],
             ),
-            cs.MCPToolName.RESOLVE: self._graph_tool(
-                cs.MCPToolName.RESOLVE,
-                {cs.MCPParamName.TARGET: td.MCP_PARAM_TARGET},
-                [cs.MCPParamName.TARGET],
+            T.RESOLVE: self._tool(
+                T.RESOLVE,
                 self.resolve,
+                {P.TARGET: _prop(td.MCP_PARAM_TARGET)},
+                [P.TARGET],
+                with_project=True,
             ),
-            cs.MCPToolName.DEFINITION: self._graph_tool(
-                cs.MCPToolName.DEFINITION,
-                {cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_QUALIFIED_NAME},
-                [cs.MCPParamName.QUALIFIED_NAME],
+            T.DEFINITION: self._tool(
+                T.DEFINITION,
                 self.definition,
+                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME)},
+                [P.QUALIFIED_NAME],
+                with_project=True,
             ),
-            cs.MCPToolName.CALLERS: self._graph_tool(
-                cs.MCPToolName.CALLERS,
-                {
-                    cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_QUALIFIED_NAME,
-                    cs.MCPParamName.DEPTH: td.MCP_PARAM_DEPTH,
-                    cs.MCPParamName.LIMIT: td.MCP_PARAM_GRAPH_LIMIT,
-                },
-                [cs.MCPParamName.QUALIFIED_NAME],
+            T.CALLERS: self._tool(
+                T.CALLERS,
                 self.callers,
-                integer_params={cs.MCPParamName.DEPTH, cs.MCPParamName.LIMIT},
+                depth_limit_props,
+                [P.QUALIFIED_NAME],
+                with_project=True,
             ),
-            cs.MCPToolName.CALLEES: self._graph_tool(
-                cs.MCPToolName.CALLEES,
-                {
-                    cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_QUALIFIED_NAME,
-                    cs.MCPParamName.DEPTH: td.MCP_PARAM_DEPTH,
-                    cs.MCPParamName.LIMIT: td.MCP_PARAM_GRAPH_LIMIT,
-                },
-                [cs.MCPParamName.QUALIFIED_NAME],
+            T.CALLEES: self._tool(
+                T.CALLEES,
                 self.callees,
-                integer_params={cs.MCPParamName.DEPTH, cs.MCPParamName.LIMIT},
+                depth_limit_props,
+                [P.QUALIFIED_NAME],
+                with_project=True,
             ),
-            cs.MCPToolName.IMPLEMENTORS: self._graph_tool(
-                cs.MCPToolName.IMPLEMENTORS,
-                {
-                    cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_QUALIFIED_NAME,
-                    cs.MCPParamName.DEPTH: td.MCP_PARAM_DEPTH,
-                    cs.MCPParamName.LIMIT: td.MCP_PARAM_GRAPH_LIMIT,
-                },
-                [cs.MCPParamName.QUALIFIED_NAME],
+            T.IMPLEMENTORS: self._tool(
+                T.IMPLEMENTORS,
                 self.implementors,
-                integer_params={cs.MCPParamName.DEPTH, cs.MCPParamName.LIMIT},
+                depth_limit_props,
+                [P.QUALIFIED_NAME],
+                with_project=True,
             ),
-            cs.MCPToolName.OVERRIDES: self._graph_tool(
-                cs.MCPToolName.OVERRIDES,
-                {
-                    cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_QUALIFIED_NAME,
-                    cs.MCPParamName.DEPTH: td.MCP_PARAM_DEPTH,
-                },
-                [cs.MCPParamName.QUALIFIED_NAME],
+            T.OVERRIDES: self._tool(
+                T.OVERRIDES,
                 self.overrides,
-                integer_params={cs.MCPParamName.DEPTH},
-            ),
-            cs.MCPToolName.ANNOTATE: self._graph_tool(
-                cs.MCPToolName.ANNOTATE,
                 {
-                    cs.MCPParamName.TARGET: td.MCP_PARAM_TARGET,
-                    cs.MCPParamName.BODY: td.MCP_PARAM_GLOSS_BODY,
-                    cs.MCPParamName.KIND: td.MCP_PARAM_GLOSS_KIND,
-                    cs.MCPParamName.MENTIONS: td.MCP_PARAM_GLOSS_MENTIONS,
-                    cs.MCPParamName.AUTHOR: td.MCP_PARAM_GLOSS_AUTHOR,
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.DEPTH: _prop(td.MCP_PARAM_DEPTH, S.INTEGER),
                 },
-                [cs.MCPParamName.TARGET, cs.MCPParamName.BODY, cs.MCPParamName.KIND],
+                [P.QUALIFIED_NAME],
+                with_project=True,
+            ),
+            T.ANNOTATE: self._tool(
+                T.ANNOTATE,
                 self.annotate,
+                {
+                    P.TARGET: _prop(td.MCP_PARAM_TARGET),
+                    P.BODY: _prop(td.MCP_PARAM_GLOSS_BODY),
+                    P.KIND: _prop(td.MCP_PARAM_GLOSS_KIND),
+                    P.MENTIONS: _prop(td.MCP_PARAM_GLOSS_MENTIONS),
+                    P.AUTHOR: _prop(td.MCP_PARAM_GLOSS_AUTHOR),
+                },
+                [P.TARGET, P.BODY, P.KIND],
+                with_project=True,
             ),
-            cs.MCPToolName.GLOSSES: self._graph_tool(
-                cs.MCPToolName.GLOSSES,
-                {cs.MCPParamName.TARGET: td.MCP_PARAM_TARGET},
-                [cs.MCPParamName.TARGET],
+            T.GLOSSES: self._tool(
+                T.GLOSSES,
                 self.glosses,
+                {P.TARGET: _prop(td.MCP_PARAM_TARGET)},
+                [P.TARGET],
+                with_project=True,
             ),
-            cs.MCPToolName.DELETE_GLOSS: self._graph_tool(
-                cs.MCPToolName.DELETE_GLOSS,
-                {cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_GLOSS_QN},
-                [cs.MCPParamName.QUALIFIED_NAME],
+            T.DELETE_GLOSS: self._tool(
+                T.DELETE_GLOSS,
                 self.delete_gloss,
+                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_GLOSS_QN)},
+                [P.QUALIFIED_NAME],
+                with_project=True,
             ),
-            cs.MCPToolName.DEAD_CODE: self._dead_code_tool(),
-            cs.MCPToolName.CHECK: self._check_tool(),
-            cs.MCPToolName.GRAPH_STATS: self._graph_stats_tool(),
-            cs.MCPToolName.FIND_PATH: self._find_path_tool(),
-            cs.MCPToolName.RUN_CYPHER: self._run_cypher_tool(),
-            cs.MCPToolName.FIND_FILES: self._find_files_tool(),
-            cs.MCPToolName.SEARCH_TEXT: self._search_text_tool(),
-            cs.MCPToolName.IMPORTERS: self._graph_tool(
-                cs.MCPToolName.IMPORTERS,
+            T.DEAD_CODE: self._tool(
+                T.DEAD_CODE,
+                self.dead_code,
                 {
-                    cs.MCPParamName.MODULE_QN: td.MCP_PARAM_MODULE_QN,
-                    cs.MCPParamName.THROUGH_REEXPORTS: td.MCP_PARAM_THROUGH_REEXPORTS,
-                    cs.MCPParamName.LIMIT: td.MCP_PARAM_GRAPH_LIMIT,
+                    P.INCLUDE_TESTS: _prop(td.MCP_PARAM_INCLUDE_TESTS, S.BOOLEAN),
+                    P.INCLUDE_CLASSES: _prop(td.MCP_PARAM_INCLUDE_CLASSES, S.BOOLEAN),
+                    P.PUBLIC_ROOTS: _prop(td.MCP_PARAM_PUBLIC_ROOTS, S.BOOLEAN),
+                    P.EXCLUDE: _str_array(td.MCP_PARAM_EXCLUDE_GLOBS),
+                    P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER, minimum=1),
                 },
-                [cs.MCPParamName.MODULE_QN],
+                with_project=True,
+            ),
+            T.CHECK: self._tool(
+                T.CHECK,
+                self.check,
+                {
+                    P.BASE: _prop(td.MCP_PARAM_CHECK_BASE),
+                    P.ISOLATED: _prop(td.MCP_PARAM_CHECK_ISOLATED, S.BOOLEAN),
+                },
+                with_project=True,
+            ),
+            T.GRAPH_STATS: self._tool(
+                T.GRAPH_STATS,
+                self.graph_stats,
+                with_project=True,
+                project_desc=(
+                    proj_default if self.workspace is None else td.MCP_PARAM_PROJECT
+                ),
+            ),
+            T.FIND_PATH: self._tool(
+                T.FIND_PATH,
+                self.find_path,
+                {
+                    P.SOURCE: _prop(td.MCP_PARAM_PATH_SOURCE),
+                    P.SINK: _prop(td.MCP_PARAM_PATH_SINK),
+                    P.MAX_DEPTH: _prop(
+                        td.MCP_PARAM_PATH_MAX_DEPTH, S.INTEGER, minimum=1
+                    ),
+                    P.REL_TYPES: _str_array(td.MCP_PARAM_REL_TYPES),
+                },
+                [P.SOURCE, P.SINK],
+                with_project=True,
+            ),
+            T.RUN_CYPHER: self._tool(
+                T.RUN_CYPHER,
+                self.run_cypher,
+                {
+                    P.CYPHER: _prop(td.MCP_PARAM_CYPHER),
+                    P.LIMIT: _prop(td.MCP_PARAM_CYPHER_LIMIT, S.INTEGER, minimum=1),
+                },
+                [P.CYPHER],
+                with_project=True,
+            ),
+            T.FIND_FILES: self._tool(
+                T.FIND_FILES,
+                self.find_files,
+                {
+                    P.PATTERN: _prop(td.MCP_PARAM_FILE_PATTERN),
+                    P.DIRECTORY: _prop(td.MCP_PARAM_SEARCH_DIR),
+                    P.MAX_RESULTS: _prop(
+                        td.MCP_PARAM_MAX_RESULTS, S.INTEGER, minimum=1
+                    ),
+                    P.INCLUDE_IGNORED: _prop(td.MCP_PARAM_INCLUDE_IGNORED, S.BOOLEAN),
+                },
+                with_project=True,
+            ),
+            T.SEARCH_TEXT: self._tool(
+                T.SEARCH_TEXT,
+                self.search_text,
+                {
+                    P.PATTERN: _prop(td.MCP_PARAM_SEARCH_PATTERN),
+                    P.DIRECTORY: _prop(td.MCP_PARAM_SEARCH_DIR),
+                    P.FILE_GLOB: _prop(td.MCP_PARAM_FILE_GLOB),
+                    P.REGEX: _prop(td.MCP_PARAM_REGEX, S.BOOLEAN),
+                    P.CASE_SENSITIVE: _prop(td.MCP_PARAM_CASE_SENSITIVE, S.BOOLEAN),
+                    P.MAX_RESULTS: _prop(
+                        td.MCP_PARAM_MAX_RESULTS, S.INTEGER, minimum=1
+                    ),
+                },
+                [P.PATTERN],
+                with_project=True,
+            ),
+            T.IMPORTERS: self._tool(
+                T.IMPORTERS,
                 self.importers,
-                integer_params={cs.MCPParamName.LIMIT},
-                boolean_params={cs.MCPParamName.THROUGH_REEXPORTS},
-            ),
-            cs.MCPToolName.TESTS_REACHING: self._graph_tool(
-                cs.MCPToolName.TESTS_REACHING,
                 {
-                    cs.MCPParamName.QUALIFIED_NAME: td.MCP_PARAM_QUALIFIED_NAME,
-                    cs.MCPParamName.MAX_DEPTH: td.MCP_PARAM_MAX_DEPTH,
-                    cs.MCPParamName.LIMIT: td.MCP_PARAM_GRAPH_LIMIT,
+                    P.MODULE_QN: _prop(td.MCP_PARAM_MODULE_QN),
+                    P.THROUGH_REEXPORTS: _prop(
+                        td.MCP_PARAM_THROUGH_REEXPORTS, S.BOOLEAN
+                    ),
+                    P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER),
                 },
-                [cs.MCPParamName.QUALIFIED_NAME],
+                [P.MODULE_QN],
+                with_project=True,
+            ),
+            T.TESTS_REACHING: self._tool(
+                T.TESTS_REACHING,
                 self.tests_reaching,
-                integer_params={cs.MCPParamName.MAX_DEPTH, cs.MCPParamName.LIMIT},
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.MAX_DEPTH: _prop(td.MCP_PARAM_MAX_DEPTH, S.INTEGER),
+                    P.LIMIT: _prop(td.MCP_PARAM_GRAPH_LIMIT, S.INTEGER),
+                },
+                [P.QUALIFIED_NAME],
+                with_project=True,
             ),
-            cs.MCPToolName.ENDPOINTS: self._graph_tool(
-                cs.MCPToolName.ENDPOINTS, {}, [], self.endpoints
-            ),
-            cs.MCPToolName.ENDPOINT_CALLERS: self._graph_tool(
-                cs.MCPToolName.ENDPOINT_CALLERS,
-                {cs.MCPParamName.TARGET: td.MCP_PARAM_ENDPOINT_TARGET},
-                [cs.MCPParamName.TARGET],
+            T.ENDPOINTS: self._tool(T.ENDPOINTS, self.endpoints, with_project=True),
+            T.ENDPOINT_CALLERS: self._tool(
+                T.ENDPOINT_CALLERS,
                 self.endpoint_callers,
+                {P.TARGET: _prop(td.MCP_PARAM_ENDPOINT_TARGET)},
+                [P.TARGET],
+                with_project=True,
             ),
-            cs.MCPToolName.REMOTE_DEPENDENCIES: self._graph_tool(
-                cs.MCPToolName.REMOTE_DEPENDENCIES, {}, [], self.remote_dependencies
+            T.REMOTE_DEPENDENCIES: self._tool(
+                T.REMOTE_DEPENDENCIES, self.remote_dependencies, with_project=True
             ),
-            cs.MCPToolName.RENAME: self._rename_tool(),
-            cs.MCPToolName.CHANGE_SIGNATURE: self._change_signature_tool(),
-            cs.MCPToolName.MOVE: self._move_tool(),
-            cs.MCPToolName.EXTRACT: self._extract_tool(),
-            cs.MCPToolName.INLINE: self._inline_tool(),
-            cs.MCPToolName.ADD_SYMBOL: self._add_symbol_tool(),
-            cs.MCPToolName.REPLACE_SYMBOL: self._replace_symbol_tool(),
-            cs.MCPToolName.DELETE_SYMBOL: self._delete_symbol_tool(),
-            cs.MCPToolName.CONTEXT: self._context_tool(),
-            cs.MCPToolName.QUERY_CODE_GRAPH: ToolMetadata(
-                name=cs.MCPToolName.QUERY_CODE_GRAPH,
-                description=td.MCP_TOOLS[cs.MCPToolName.QUERY_CODE_GRAPH],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.NATURAL_LANGUAGE_QUERY: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_NATURAL_LANGUAGE_QUERY,
-                        ),
-                        # Declared as well as accepted: a client reads this
-                        # schema to learn what it may send, so omitting it
-                        # made per-request scoping undiscoverable (#1494).
-                        cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_PROJECT,
-                        ),
-                    },
-                    required=[cs.MCPParamName.NATURAL_LANGUAGE_QUERY],
-                ),
-                handler=self.query_code_graph,
-                returns_json=True,
+            T.RENAME: self._tool(
+                T.RENAME,
+                self.rename,
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.NEW_NAME: _prop(td.MCP_PARAM_NEW_NAME),
+                    P.ALLOW_HEURISTIC: _prop(td.MCP_PARAM_ALLOW_HEURISTIC, S.BOOLEAN),
+                    P.ALLOW_EXTERNAL_OVERRIDE: _prop(
+                        td.MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE, S.BOOLEAN
+                    ),
+                    P.INCLUDE_DETAILS: _prop(
+                        td.MCP_PARAM_RENAME_INCLUDE_DETAILS, S.BOOLEAN
+                    ),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.QUALIFIED_NAME, P.NEW_NAME],
+                with_project=True,
             ),
-            cs.MCPToolName.GET_CODE_SNIPPET: ToolMetadata(
-                name=cs.MCPToolName.GET_CODE_SNIPPET,
-                description=td.MCP_TOOLS[cs.MCPToolName.GET_CODE_SNIPPET],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.QUALIFIED_NAME: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_QUALIFIED_NAME,
-                        )
-                    },
-                    required=[cs.MCPParamName.QUALIFIED_NAME],
-                ),
-                handler=self.get_code_snippet,
-                returns_json=True,
+            T.CHANGE_SIGNATURE: self._tool(
+                T.CHANGE_SIGNATURE,
+                self.change_signature,
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.NEW_PARAMS: _str_array(td.MCP_PARAM_NEW_PARAMS),
+                    P.MAPPING: _prop(td.MCP_PARAM_MAPPING, S.OBJECT),
+                    P.BODY_REPLACEMENTS: _prop(
+                        (
+                            "Optional exact text replacements within one Python function "
+                            "body, committed together with signature and caller changes."
+                        ),
+                        S.OBJECT,
+                        additional_properties={cs.MCPSchemaField.TYPE: S.STRING},
+                    ),
+                    P.INCLUDE_DETAILS: _prop(
+                        "Include the complete diff and sites; false returns a short receipt.",
+                        S.BOOLEAN,
+                    ),
+                    P.ALLOW_HEURISTIC: _prop(td.MCP_PARAM_ALLOW_HEURISTIC, S.BOOLEAN),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.QUALIFIED_NAME, P.NEW_PARAMS],
+                with_project=True,
             ),
-            cs.MCPToolName.SURGICAL_REPLACE_CODE: ToolMetadata(
-                name=cs.MCPToolName.SURGICAL_REPLACE_CODE,
-                description=td.MCP_TOOLS[cs.MCPToolName.SURGICAL_REPLACE_CODE],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.FILE_PATH: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_FILE_PATH,
-                        ),
-                        cs.MCPParamName.TARGET_CODE: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_TARGET_CODE,
-                        ),
-                        cs.MCPParamName.REPLACEMENT_CODE: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_REPLACEMENT_CODE,
-                        ),
-                    },
-                    required=[
-                        cs.MCPParamName.FILE_PATH,
-                        cs.MCPParamName.TARGET_CODE,
-                        cs.MCPParamName.REPLACEMENT_CODE,
-                    ],
-                ),
-                handler=self.surgical_replace_code,
+            T.MOVE: self._tool(
+                T.MOVE,
+                self.move,
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.TARGET_MODULE: _prop(td.MCP_PARAM_TARGET_MODULE),
+                    P.KEEP_ALIAS: _prop(td.MCP_PARAM_KEEP_ALIAS, S.BOOLEAN),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_MOVE_DRY_RUN, S.BOOLEAN),
+                },
+                [P.QUALIFIED_NAME, P.TARGET_MODULE],
+                with_project=True,
+            ),
+            T.EXTRACT: self._tool(
+                T.EXTRACT,
+                self.extract,
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.START_LINE: _prop(td.MCP_PARAM_START_LINE, S.INTEGER),
+                    P.END_LINE: _prop(td.MCP_PARAM_END_LINE, S.INTEGER),
+                    P.NEW_NAME: _prop(td.MCP_PARAM_NEW_NAME),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.QUALIFIED_NAME, P.START_LINE, P.END_LINE, P.NEW_NAME],
+                with_project=True,
+                project_desc=td.MCP_PARAM_PROJECT,
+            ),
+            T.INLINE: self._tool(
+                T.INLINE,
+                self.inline,
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.QUALIFIED_NAME],
+                with_project=True,
+                project_desc=td.MCP_PARAM_PROJECT,
+            ),
+            T.ADD_SYMBOL: self._tool(
+                T.ADD_SYMBOL,
+                self.add_symbol,
+                {
+                    P.TARGET: _prop(td.MCP_PARAM_ADD_TARGET),
+                    P.SOURCE: _prop(td.MCP_PARAM_CRUD_SOURCE),
+                    P.IMPORTS: _str_array(td.MCP_PARAM_CRUD_IMPORTS),
+                    P.ALLOW_DUPLICATES: _prop(td.MCP_PARAM_ALLOW_DUPLICATES, S.BOOLEAN),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.TARGET, P.SOURCE],
+                with_project=True,
+            ),
+            T.REPLACE_SYMBOL: self._tool(
+                T.REPLACE_SYMBOL,
+                self.replace_symbol,
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.SOURCE: _prop(td.MCP_PARAM_CRUD_SOURCE),
+                    P.IMPORTS: _str_array(td.MCP_PARAM_CRUD_IMPORTS),
+                    P.STRICT: _prop(td.MCP_PARAM_STRICT, S.BOOLEAN),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.QUALIFIED_NAME, P.SOURCE],
+                with_project=True,
+            ),
+            T.DELETE_SYMBOL: self._tool(
+                T.DELETE_SYMBOL,
+                self.delete_symbol,
+                {
+                    P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+                    P.FORCE: _prop(td.MCP_PARAM_FORCE, S.BOOLEAN),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.QUALIFIED_NAME],
+                with_project=True,
+            ),
+            T.CONTEXT: self._tool(
+                T.CONTEXT,
+                self.context,
+                {
+                    P.TARGET: _prop(td.MCP_PARAM_CONTEXT_TARGET),
+                    P.BUDGET_TOKENS: _prop(td.MCP_PARAM_BUDGET_TOKENS, S.INTEGER),
+                },
+                [P.TARGET],
+                with_project=True,
+            ),
+            T.QUERY_CODE_GRAPH: self._tool(
+                T.QUERY_CODE_GRAPH,
+                self.query_code_graph,
+                {P.NATURAL_LANGUAGE_QUERY: _prop(td.MCP_PARAM_NATURAL_LANGUAGE_QUERY)},
+                [P.NATURAL_LANGUAGE_QUERY],
+                with_project=True,
+                project_desc=td.MCP_PARAM_PROJECT,
+            ),
+            T.GET_CODE_SNIPPET: self._tool(
+                T.GET_CODE_SNIPPET,
+                self.get_code_snippet,
+                {P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME)},
+                [P.QUALIFIED_NAME],
+            ),
+            T.SURGICAL_REPLACE_CODE: self._tool(
+                T.SURGICAL_REPLACE_CODE,
+                self.surgical_replace_code,
+                {
+                    P.FILE_PATH: _prop(td.MCP_PARAM_FILE_PATH),
+                    P.TARGET_CODE: _prop(td.MCP_PARAM_TARGET_CODE),
+                    P.REPLACEMENT_CODE: _prop(td.MCP_PARAM_REPLACEMENT_CODE),
+                },
+                [P.FILE_PATH, P.TARGET_CODE, P.REPLACEMENT_CODE],
                 returns_json=False,
             ),
-            cs.MCPToolName.READ_FILE: ToolMetadata(
-                name=cs.MCPToolName.READ_FILE,
-                description=td.MCP_TOOLS[cs.MCPToolName.READ_FILE],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.FILE_PATH: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_FILE_PATH,
-                        ),
-                        cs.MCPParamName.OFFSET: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.INTEGER,
-                            description=td.MCP_PARAM_OFFSET,
-                            minimum=cs.MCP_READ_OFFSET_MINIMUM,
-                        ),
-                        cs.MCPParamName.LIMIT: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.INTEGER,
-                            description=td.MCP_PARAM_LIMIT,
-                            minimum=cs.MCP_READ_LIMIT_MINIMUM,
-                        ),
-                        cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=self._project_default_description(),
-                        ),
-                    },
-                    required=[cs.MCPParamName.FILE_PATH],
-                ),
-                handler=self.read_file,
+            T.READ_FILE: self._tool(
+                T.READ_FILE,
+                self.read_file,
+                {
+                    P.FILE_PATH: _prop(td.MCP_PARAM_FILE_PATH),
+                    P.OFFSET: _prop(
+                        td.MCP_PARAM_OFFSET,
+                        S.INTEGER,
+                        minimum=cs.MCP_READ_OFFSET_MINIMUM,
+                    ),
+                    P.LIMIT: _prop(
+                        td.MCP_PARAM_LIMIT, S.INTEGER, minimum=cs.MCP_READ_LIMIT_MINIMUM
+                    ),
+                },
+                [P.FILE_PATH],
+                returns_json=False,
+                with_project=True,
+            ),
+            T.WRITE_FILE: self._tool(
+                T.WRITE_FILE,
+                self.write_file,
+                {
+                    P.FILE_PATH: _prop(td.MCP_PARAM_FILE_PATH),
+                    P.CONTENT: _prop(td.MCP_PARAM_CONTENT),
+                },
+                [P.FILE_PATH, P.CONTENT],
                 returns_json=False,
             ),
-            cs.MCPToolName.WRITE_FILE: ToolMetadata(
-                name=cs.MCPToolName.WRITE_FILE,
-                description=td.MCP_TOOLS[cs.MCPToolName.WRITE_FILE],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.FILE_PATH: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_FILE_PATH,
-                        ),
-                        cs.MCPParamName.CONTENT: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_CONTENT,
-                        ),
-                    },
-                    required=[
-                        cs.MCPParamName.FILE_PATH,
-                        cs.MCPParamName.CONTENT,
-                    ],
-                ),
-                handler=self.write_file,
-                returns_json=False,
+            T.DELETE_FILE: self._tool(
+                T.DELETE_FILE,
+                self.delete_file,
+                {
+                    P.FILE_PATH: _prop(td.MCP_PARAM_FILE_PATH),
+                    P.FORCE: _prop(td.MCP_PARAM_FORCE_FILE, S.BOOLEAN),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.FILE_PATH],
+                with_project=True,
             ),
-            cs.MCPToolName.DELETE_FILE: self._delete_file_tool(),
-            cs.MCPToolName.MOVE_FILE: self._move_file_tool(),
-            cs.MCPToolName.EDITS_SHOW: self._edits_show_tool(),
-            cs.MCPToolName.EDITS_UNDO: self._edits_undo_tool(),
-            cs.MCPToolName.LIST_DIRECTORY: ToolMetadata(
-                name=cs.MCPToolName.LIST_DIRECTORY,
-                description=td.MCP_TOOLS[cs.MCPToolName.LIST_DIRECTORY],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.DIRECTORY_PATH: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_DIRECTORY_PATH,
-                            default=cs.MCP_DEFAULT_DIRECTORY,
-                        ),
-                        cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=self._project_default_description(),
-                        ),
-                    },
-                    required=[],
-                ),
-                handler=self.list_directory,
+            T.MOVE_FILE: self._tool(
+                T.MOVE_FILE,
+                self.move_file,
+                {
+                    P.SOURCE_PATH: _prop(td.MCP_PARAM_SOURCE_PATH),
+                    P.DEST_PATH: _prop(td.MCP_PARAM_DEST_PATH),
+                    P.OVERWRITE: _prop(td.MCP_PARAM_OVERWRITE, S.BOOLEAN),
+                    P.REWRITE_IMPORTS: _prop(td.MCP_PARAM_REWRITE_IMPORTS, S.BOOLEAN),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_RENAME_DRY_RUN, S.BOOLEAN),
+                },
+                [P.SOURCE_PATH, P.DEST_PATH],
+                with_project=True,
+            ),
+            T.EDITS_SHOW: self._tool(
+                T.EDITS_SHOW,
+                self.edits_show,
+                {
+                    P.COUNT: _prop(td.MCP_PARAM_EDITS_COUNT, S.INTEGER, minimum=1),
+                    P.INCLUDE_DIFF: _prop(td.MCP_PARAM_INCLUDE_DIFF, S.BOOLEAN),
+                },
+            ),
+            T.EDITS_UNDO: self._tool(
+                T.EDITS_UNDO,
+                self.edits_undo,
+                {P.COUNT: _prop(td.MCP_PARAM_EDITS_COUNT, S.INTEGER, minimum=1)},
+                with_project=True,
+            ),
+            T.LIST_DIRECTORY: self._tool(
+                T.LIST_DIRECTORY,
+                self.list_directory,
+                {
+                    P.DIRECTORY_PATH: _prop(
+                        td.MCP_PARAM_DIRECTORY_PATH, default=cs.MCP_DEFAULT_DIRECTORY
+                    )
+                },
                 returns_json=False,
+                with_project=True,
             ),
         }
         if self._semantic_search_available:
-            self._tools[cs.MCPToolName.SEMANTIC_SEARCH] = ToolMetadata(
-                name=cs.MCPToolName.SEMANTIC_SEARCH,
-                description=td.MCP_TOOLS[cs.MCPToolName.SEMANTIC_SEARCH],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.NATURAL_LANGUAGE_QUERY: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_NATURAL_LANGUAGE_QUERY,
-                        ),
-                        cs.MCPParamName.TOP_K: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.INTEGER,
-                            description=td.MCP_PARAM_TOP_K,
-                            default=5,
-                        ),
-                        cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_PROJECT,
-                        ),
-                    },
-                    required=[cs.MCPParamName.NATURAL_LANGUAGE_QUERY],
-                ),
-                handler=self.semantic_search,
+            tools[T.SEMANTIC_SEARCH] = self._tool(
+                T.SEMANTIC_SEARCH,
+                self.semantic_search,
+                {
+                    P.NATURAL_LANGUAGE_QUERY: _prop(
+                        td.MCP_PARAM_NATURAL_LANGUAGE_QUERY
+                    ),
+                    P.TOP_K: _prop(td.MCP_PARAM_TOP_K, S.INTEGER, default=5),
+                },
+                [P.NATURAL_LANGUAGE_QUERY],
                 returns_json=False,
+                with_project=True,
+                project_desc=td.MCP_PARAM_PROJECT,
             )
-
         if self._structural_available:
-            self._tools[cs.MCPToolName.STRUCTURAL_SEARCH] = ToolMetadata(
-                name=cs.MCPToolName.STRUCTURAL_SEARCH,
-                description=td.MCP_TOOLS[cs.MCPToolName.STRUCTURAL_SEARCH],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.PATTERN: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_PATTERN,
-                        ),
-                        cs.MCPParamName.LANGUAGE: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_LANGUAGE,
-                        ),
-                    },
-                    required=[cs.MCPParamName.PATTERN],
-                ),
-                handler=self.structural_search,
+            tools[T.STRUCTURAL_SEARCH] = self._tool(
+                T.STRUCTURAL_SEARCH,
+                self.structural_search,
+                {
+                    P.PATTERN: _prop(td.MCP_PARAM_PATTERN),
+                    P.LANGUAGE: _prop(td.MCP_PARAM_LANGUAGE),
+                },
+                [P.PATTERN],
                 returns_json=False,
             )
-            self._tools[cs.MCPToolName.STRUCTURAL_REPLACE] = ToolMetadata(
-                name=cs.MCPToolName.STRUCTURAL_REPLACE,
-                description=td.MCP_TOOLS[cs.MCPToolName.STRUCTURAL_REPLACE],
-                input_schema=MCPInputSchema(
-                    type=cs.MCPSchemaType.OBJECT,
-                    properties={
-                        cs.MCPParamName.PATTERN: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_PATTERN,
-                        ),
-                        cs.MCPParamName.REWRITE: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_REWRITE,
-                        ),
-                        cs.MCPParamName.LANGUAGE: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.STRING,
-                            description=td.MCP_PARAM_LANGUAGE,
-                        ),
-                        cs.MCPParamName.DRY_RUN: MCPInputSchemaProperty(
-                            type=cs.MCPSchemaType.BOOLEAN,
-                            description=td.MCP_PARAM_DRY_RUN,
-                            default=True,
-                        ),
-                    },
-                    required=[cs.MCPParamName.PATTERN, cs.MCPParamName.REWRITE],
-                ),
-                handler=self.structural_replace,
+            tools[T.STRUCTURAL_REPLACE] = self._tool(
+                T.STRUCTURAL_REPLACE,
+                self.structural_replace,
+                {
+                    P.PATTERN: _prop(td.MCP_PARAM_PATTERN),
+                    P.REWRITE: _prop(td.MCP_PARAM_REWRITE),
+                    P.LANGUAGE: _prop(td.MCP_PARAM_LANGUAGE),
+                    P.DRY_RUN: _prop(td.MCP_PARAM_DRY_RUN, S.BOOLEAN, default=True),
+                },
+                [P.PATTERN, P.REWRITE],
                 returns_json=False,
             )
-
-        # Unconditional: reads the graph only without embedding dependencies.
-        self._tools[cs.MCPToolName.FIND_DUPLICATE_CODE] = ToolMetadata(
-            name=cs.MCPToolName.FIND_DUPLICATE_CODE,
-            description=td.MCP_TOOLS[cs.MCPToolName.FIND_DUPLICATE_CODE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=self._project_default_description(),
-                    ),
-                    cs.MCPParamName.THRESHOLD: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.NUMBER,
-                        description=td.MCP_PARAM_THRESHOLD,
-                        default=cs.DUPLICATES_DEFAULT_THRESHOLD,
-                    ),
-                    cs.MCPParamName.MIN_SIZE: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_MIN_SIZE,
-                        default=cs.DUPLICATES_DEFAULT_MIN_NODES,
-                    ),
-                    cs.MCPParamName.LIMIT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_DUPLICATES_LIMIT,
-                        default=cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.find_duplicate_code,
-            returns_json=False,
-        )
-        # Unconditional: reads the graph only, accepting either a graph node_id
-        # (from run_cypher or semantic_search) or a qualified_name (from
-        # resolve, callers, definition, find_duplicate_code, etc.; #2758).
-        self._tools[cs.MCPToolName.GET_FUNCTION_SOURCE] = ToolMetadata(
-            name=cs.MCPToolName.GET_FUNCTION_SOURCE,
-            description=td.MCP_TOOLS[cs.MCPToolName.GET_FUNCTION_SOURCE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.NODE_ID: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_NODE_ID,
-                    ),
-                    cs.MCPParamName.QUALIFIED_NAME: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=td.MCP_PARAM_QUALIFIED_NAME,
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.get_function_source,
-            returns_json=False,
-        )
-
-        self._tools[cs.MCPToolName.ASK_AGENT] = ToolMetadata(
-            name=cs.MCPToolName.ASK_AGENT,
-            description=td.MCP_TOOLS[cs.MCPToolName.ASK_AGENT],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUESTION: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=td.MCP_PARAM_QUESTION,
-                    )
-                },
-                required=[cs.MCPParamName.QUESTION],
-            ),
-            handler=self.ask_agent,
-            returns_json=True,
-        )
-
-        self._tools[cs.MCPToolName.FLOW_VERDICT] = ToolMetadata(
-            name=cs.MCPToolName.FLOW_VERDICT,
-            description=td.MCP_TOOLS[cs.MCPToolName.FLOW_VERDICT],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.SOURCE_QN: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=td.MCP_PARAM_SOURCE_QN,
-                    ),
-                    cs.MCPParamName.SINK_QN: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=td.MCP_PARAM_SINK_QN,
-                    ),
-                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.SOURCE_QN, cs.MCPParamName.SINK_QN],
-            ),
-            handler=self.flow_verdict,
-            returns_json=True,
-        )
-
-        traceback_schema = MCPInputSchema(
-            type=cs.MCPSchemaType.OBJECT,
-            properties={
-                cs.MCPParamName.TRACEBACK_TEXT: MCPInputSchemaProperty(
-                    type=cs.MCPSchemaType.STRING,
-                    description=td.MCP_PARAM_TRACEBACK_TEXT,
+        tools[T.FIND_DUPLICATE_CODE] = self._tool(
+            T.FIND_DUPLICATE_CODE,
+            self.find_duplicate_code,
+            {
+                P.PROJECT: _prop(proj_default),
+                P.THRESHOLD: _prop(
+                    td.MCP_PARAM_THRESHOLD,
+                    S.NUMBER,
+                    default=cs.DUPLICATES_DEFAULT_THRESHOLD,
                 ),
-                cs.MCPParamName.PATH_PREFIX_MAP: MCPInputSchemaProperty(
-                    type=cs.MCPSchemaType.OBJECT,
-                    description=td.MCP_PARAM_PATH_PREFIX_MAP,
-                    additionalProperties={
-                        cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING
-                    },
+                P.MIN_SIZE: _prop(
+                    td.MCP_PARAM_MIN_SIZE,
+                    S.INTEGER,
+                    default=cs.DUPLICATES_DEFAULT_MIN_NODES,
                 ),
-                cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                    type=cs.MCPSchemaType.STRING,
-                    description=self._project_default_description(),
+                P.LIMIT: _prop(
+                    td.MCP_PARAM_DUPLICATES_LIMIT,
+                    S.INTEGER,
+                    default=cs.DUPLICATES_DEFAULT_GROUP_LIMIT,
                 ),
             },
-            required=[cs.MCPParamName.TRACEBACK_TEXT],
+            returns_json=False,
         )
-        self._tools[cs.MCPToolName.EXPLAIN_TRACEBACK] = ToolMetadata(
-            name=cs.MCPToolName.EXPLAIN_TRACEBACK,
-            description=td.MCP_TOOLS[cs.MCPToolName.EXPLAIN_TRACEBACK],
-            input_schema=traceback_schema,
-            handler=self.explain_traceback,
-            returns_json=True,
+        tools[T.GET_FUNCTION_SOURCE] = self._tool(
+            T.GET_FUNCTION_SOURCE,
+            self.get_function_source,
+            {
+                P.NODE_ID: _prop(td.MCP_PARAM_NODE_ID, S.INTEGER),
+                P.QUALIFIED_NAME: _prop(td.MCP_PARAM_QUALIFIED_NAME),
+            },
+            returns_json=False,
         )
-        self._tools[cs.MCPToolName.RANK_ROOT_CAUSES] = ToolMetadata(
-            name=cs.MCPToolName.RANK_ROOT_CAUSES,
-            description=td.MCP_TOOLS[cs.MCPToolName.RANK_ROOT_CAUSES],
-            input_schema=traceback_schema,
-            handler=self.rank_root_causes,
-            returns_json=True,
+        tools[T.ASK_AGENT] = self._tool(
+            T.ASK_AGENT,
+            self.ask_agent,
+            {P.QUESTION: _prop(td.MCP_PARAM_QUESTION)},
+            [P.QUESTION],
         )
+        tools[T.FLOW_VERDICT] = self._tool(
+            T.FLOW_VERDICT,
+            self.flow_verdict,
+            {
+                P.SOURCE_QN: _prop(td.MCP_PARAM_SOURCE_QN),
+                P.SINK_QN: _prop(td.MCP_PARAM_SINK_QN),
+            },
+            [P.SOURCE_QN, P.SINK_QN],
+            with_project=True,
+        )
+        traceback_props = {
+            P.TRACEBACK_TEXT: _prop(td.MCP_PARAM_TRACEBACK_TEXT),
+            P.PATH_PREFIX_MAP: _prop(
+                td.MCP_PARAM_PATH_PREFIX_MAP,
+                S.OBJECT,
+                additional_properties=dict(_STR_ITEMS),
+            ),
+        }
+        tools[T.EXPLAIN_TRACEBACK] = self._tool(
+            T.EXPLAIN_TRACEBACK,
+            self.explain_traceback,
+            traceback_props,
+            [P.TRACEBACK_TEXT],
+            with_project=True,
+        )
+        tools[T.RANK_ROOT_CAUSES] = self._tool(
+            T.RANK_ROOT_CAUSES,
+            self.rank_root_causes,
+            traceback_props,
+            [P.TRACEBACK_TEXT],
+            with_project=True,
+        )
+        return tools
 
     def _agent_query_tool(self) -> Tool:
         """The graph-query tool the agent gets: the workspace's, if any.
@@ -1796,46 +1752,21 @@ class MCPToolsRegistry:
         patterns = load_ignore_patterns(Path(self.project_root))
         return patterns.exclude or None, patterns.unignore or None
 
-    def _index_repository_sync(self) -> str:
-        # Same collision-resistant derivation as the CLI: a bare directory
-        # name would let two repos named alike delete each other's graphs.
+    def _sync_repository(self, *, clean_rebuild: bool) -> str:
         project_name = derive_project_name(Path(self.project_root))
-        logger.info(lg.MCP_CLEARING_PROJECT.format(project_name=project_name))
-        # Before the first write, not after: the delete and the flushes are
-        # autocommit writes that can fail part way. From here until the
-        # rebuild completes, a later reingest must refuse rather than
-        # resolve against the retained updater's definitions or against
-        # whatever partial graph a failure left behind.
+        if clean_rebuild:
+            logger.info(lg.MCP_CLEARING_PROJECT.format(project_name=project_name))
+        # Invalidate live updater and mark project incomplete before any write.
         self._live_updater = None
         self._invalidate_graph_for(project_name)
-        # Persisted BEFORE the delete, and on a node the delete cannot reach:
-        # this path removes the Project and rebuilds it, so a marker stored on
-        # the Project would be destroyed by the very operation whose failure it
-        # records. A crash between here and the final flush must still refuse
-        # the next process's reingest (#1705 review).
-        # A failed MARK aborts before anything destructive happens. The marker
-        # is the ONLY protection that survives a restart, so continuing into
-        # the delete and rebuild without it means a crash leaves a partial
-        # graph that a fresh registry cannot tell from a complete one, and it
-        # will happily hydrate a scoped reingest from it. Nothing is lost by
-        # stopping here: no graph state has changed yet. That is the opposite
-        # of a failed CLEAR, which must not fail a run that already succeeded
-        # (#1705 review).
-        #
-        # `writing=False`: the embedding purge that follows is not a graph
-        # write, so a failure or a crash in it leaves the graph as it was, and
-        # a marker saying so lets a fresh process clear it and carry on rather
-        # than refuse until a full update (#1705 review). The phase advances
-        # to writing immediately before `delete_project`.
-        #
-        # The runs whose markers this re-index supersedes are read first
-        # (review of PR #3493). It deletes the project before rebuilding it,
-        # so it is already the full rebuild they need.
         stranded = stranded_runs(self.ingestor, project_name, self._run_id)
-        if (refusal := self._require_marker(project_name, writing=False)) is not None:
+        if (
+            refusal := self._require_marker(project_name, writing=not clean_rebuild)
+        ) is not None:
             raise RuntimeError(refusal)
-        self._cleanup_embeddings_then_begin_writing(project_name)
-        self.ingestor.delete_project(project_name)
+        if clean_rebuild:
+            self._cleanup_embeddings_then_begin_writing(project_name)
+            self.ingestor.delete_project(project_name)
 
         self.ingestor.ensure_constraints()
         self.ingestor.flush_all()
@@ -1850,25 +1781,29 @@ class MCPToolsRegistry:
             exclude_paths=exclude_paths,
             project_name=project_name,
         )
-        updater.run()
+        if clean_rebuild:
+            updater.run()
+        else:
+            if stranded:
+                logger.warning(
+                    lg.REBUILD_OVER_STRANDED_RUNS.format(
+                        project=project_name, count=len(stranded)
+                    )
+                )
+            updater.run(force=bool(stranded))
         self.ingestor.flush_all()
-        # Cleared only after the flush: the marker must outlive any failure
-        # that leaves batches uncommitted.
-        #
-        # The in-process flag follows the DURABLE state, not the intention. If
-        # the clear failed, the graph still says incomplete, and reporting this
-        # run complete would leave a fresh registry refusing reingest forever
-        # while this one believed all was well. Staying incomplete locally
-        # keeps the two in agreement and makes the next update retry the clear
-        # (#1705 review).
         if (stuck := self._require_marker_cleared(project_name)) is not None:
             raise RuntimeError(stuck)
         retire_stranded_runs(self.ingestor, project_name, stranded)
         self._live_updater = updater
+        if clean_rebuild:
+            return cs.MCP_INDEX_SUCCESS_PROJECT.format(
+                path=self.project_root, project_name=project_name
+            )
+        return cs.MCP_UPDATE_SUCCESS.format(path=self.project_root)
 
-        return cs.MCP_INDEX_SUCCESS_PROJECT.format(
-            path=self.project_root, project_name=project_name
-        )
+    def _index_repository_sync(self) -> str:
+        return self._sync_repository(clean_rebuild=True)
 
     async def _run_ingest(
         self,
@@ -1877,8 +1812,6 @@ class MCPToolsRegistry:
         error_log: str,
         error_message: str,
     ) -> str:
-        # Indexing and updating differ only in their sync body and their three
-        # messages; the lock/thread/error protocol is one implementation.
         logger.info(start_log.format(path=self.project_root))
         try:
             async with self._ingestor_lock:
@@ -1888,10 +1821,6 @@ class MCPToolsRegistry:
             return error_message.format(error=e)
 
     def _under_sync_lock(self, sync_fn: Callable[[], str]) -> str:
-        # Taken before the `:IncompleteRun` marker and the project delete, so
-        # a sync refused because another writer holds the checkout changes
-        # nothing, not even the marker (issue #2441). `GraphUpdater.run`
-        # re-enters it on this thread.
         root = Path(self.project_root)
         with repo_sync_lock(root, derive_project_name(root)):
             return sync_fn()
@@ -1905,74 +1834,7 @@ class MCPToolsRegistry:
         )
 
     def _update_repository_sync(self) -> str:
-        project_name = derive_project_name(Path(self.project_root))
-
-        # Dropped and marked before the first write: the initial flush
-        # commits batches left by earlier calls and can fail part way, and
-        # the run itself mutates the graph before it can fail. Either way
-        # the retained updater would describe the graph as it was, and a
-        # later reingest would resolve against definitions the partial
-        # update has already replaced. The incomplete flag makes that
-        # reingest refuse until an update completes, since hydrating from
-        # the partial graph would be no better.
-        self._live_updater = None
-        self._invalidate_graph_for(project_name)
-        # The marker goes down BEFORE ensure_constraints, not after.
-        # `ensure_constraints` runs `_migrate_legacy_path_keys`, which drops
-        # constraints and can run purge queries -- autocommitted, destructive
-        # work. Writing the marker after it left a window where a crash
-        # during migration produced a damaged graph with nothing recording
-        # that a run had started (#1705 review, round 2).
-        #
-        # It MERGEs its own node, so it works before any Project exists: an
-        # earlier version set a property on the Project with MATCH, which
-        # updated zero rows on a first index and left a failed first run
-        # unmarked.
-        #
-        # Aborts on failure because the marker is the only protection that
-        # survives a restart; nothing has been touched yet, so stopping costs
-        # nothing.
-        #
-        # The runs whose markers this update supersedes are read first, and
-        # force a full re-index (review of PR #3493).
-        stranded = stranded_runs(self.ingestor, project_name, self._run_id)
-        if (refusal := self._require_marker(project_name)) is not None:
-            raise RuntimeError(refusal)
-        self.ingestor.ensure_constraints()
-        self.ingestor.flush_all()
-
-        exclude_paths, unignore_paths = self._ignore_sets()
-        updater = GraphUpdater(
-            ingestor=self.ingestor,
-            repo_path=Path(self.project_root),
-            parsers=self.parsers,
-            queries=self.queries,
-            unignore_paths=unignore_paths,
-            exclude_paths=exclude_paths,
-            project_name=project_name,
-        )
-        if stranded:
-            logger.warning(
-                lg.REBUILD_OVER_STRANDED_RUNS.format(
-                    project=project_name, count=len(stranded)
-                )
-            )
-        updater.run(force=bool(stranded))
-        self.ingestor.flush_all()
-        # Cleared only after the flush: the marker must outlive any failure
-        # that leaves batches uncommitted.
-        #
-        # The in-process flag follows the DURABLE state, not the intention. If
-        # the clear failed, the graph still says incomplete, and reporting this
-        # run complete would leave a fresh registry refusing reingest forever
-        # while this one believed all was well. Staying incomplete locally
-        # keeps the two in agreement and makes the next update retry the clear
-        # (#1705 review).
-        if (stuck := self._require_marker_cleared(project_name)) is not None:
-            raise RuntimeError(stuck)
-        retire_stranded_runs(self.ingestor, project_name, stranded)
-        self._live_updater = updater
-        return cs.MCP_UPDATE_SUCCESS.format(path=self.project_root)
+        return self._sync_repository(clean_rebuild=False)
 
     # The incomplete-run invariant, stated once and applied by every mutating
     # path (#1705 review, round 4). Three rounds of review each found the same
@@ -3156,37 +3018,6 @@ class MCPToolsRegistry:
 
     # --- deterministic graph queries (issue #1523) -------------------------------
 
-    def _graph_tool(
-        self,
-        name: cs.MCPToolName,
-        params: dict[str, str],
-        required: list[str],
-        handler: MCPHandlerType,
-        integer_params: set[str] | None = None,
-        boolean_params: set[str] | None = None,
-    ) -> ToolMetadata:
-        kinds = dict.fromkeys(integer_params or (), cs.MCPSchemaType.INTEGER)
-        kinds |= dict.fromkeys(boolean_params or (), cs.MCPSchemaType.BOOLEAN)
-        properties = {
-            key: MCPInputSchemaProperty(
-                type=kinds.get(key, cs.MCPSchemaType.STRING), description=description
-            )
-            for key, description in params.items()
-        }
-        properties[cs.MCPParamName.PROJECT] = MCPInputSchemaProperty(
-            type=cs.MCPSchemaType.STRING,
-            description=self._project_default_description(),
-        )
-        return ToolMetadata(
-            name=name,
-            description=td.MCP_TOOLS[name],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT, properties=properties, required=required
-            ),
-            handler=handler,
-            returns_json=True,
-        )
-
     async def _graph_query(
         self,
         tool: cs.MCPToolName,
@@ -4026,46 +3857,6 @@ class MCPToolsRegistry:
             ),
         )
 
-    def _dead_code_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.DEAD_CODE,
-            description=td.MCP_TOOLS[cs.MCPToolName.DEAD_CODE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.INCLUDE_TESTS: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_INCLUDE_TESTS
-                    ),
-                    cs.MCPParamName.INCLUDE_CLASSES: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_INCLUDE_CLASSES
-                    ),
-                    cs.MCPParamName.PUBLIC_ROOTS: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_PUBLIC_ROOTS
-                    ),
-                    cs.MCPParamName.EXCLUDE: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.ARRAY,
-                        description=td.MCP_PARAM_EXCLUDE_GLOBS,
-                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
-                    ),
-                    cs.MCPParamName.LIMIT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_GRAPH_LIMIT,
-                        minimum=1,
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.dead_code,
-            returns_json=True,
-        )
-
     def _run_dead_code(
         self,
         project_name: str,
@@ -4143,33 +3934,6 @@ class MCPToolsRegistry:
             ),
         )
 
-    def _check_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.CHECK,
-            description=td.MCP_TOOLS[cs.MCPToolName.CHECK],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.BASE: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CHECK_BASE
-                    ),
-                    cs.MCPParamName.ISOLATED: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_CHECK_ISOLATED
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.check,
-            returns_json=True,
-        )
-
     def _resolve_check_target(
         self, project: str | None
     ) -> tuple[Path, str] | dict[str, str]:
@@ -4242,28 +4006,6 @@ class MCPToolsRegistry:
     ) -> object:
         async with self._ingestor_lock:
             return await _run_in_thread(self._run_check_sync, base, isolated, project)
-
-    def _graph_stats_tool(self) -> ToolMetadata:
-        return ToolMetadata(
-            name=cs.MCPToolName.GRAPH_STATS,
-            description=td.MCP_TOOLS[cs.MCPToolName.GRAPH_STATS],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=(
-                            self._project_default_description()
-                            if self.workspace is None
-                            else td.MCP_PARAM_PROJECT
-                        ),
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.graph_stats,
-            returns_json=True,
-        )
 
     @staticmethod
     def _empty_stats_payload() -> dict[str, object]:
@@ -4373,43 +4115,6 @@ class MCPToolsRegistry:
         async with self._ingestor_lock:
             return await _run_in_thread(self._graph_stats_sync, project)
 
-    def _find_path_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.FIND_PATH,
-            description=td.MCP_TOOLS[cs.MCPToolName.FIND_PATH],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.SOURCE: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PATH_SOURCE
-                    ),
-                    cs.MCPParamName.SINK: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PATH_SINK
-                    ),
-                    cs.MCPParamName.MAX_DEPTH: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_PATH_MAX_DEPTH,
-                        minimum=1,
-                    ),
-                    cs.MCPParamName.REL_TYPES: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.ARRAY,
-                        description=td.MCP_PARAM_REL_TYPES,
-                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.SOURCE, cs.MCPParamName.SINK],
-            ),
-            handler=self.find_path,
-            returns_json=True,
-        )
-
     async def find_path(
         self,
         source: str,
@@ -4429,33 +4134,6 @@ class MCPToolsRegistry:
                 max_depth=max_depth,
                 rel_types=rel_types,
             ),
-        )
-
-    def _run_cypher_tool(self) -> ToolMetadata:
-        return ToolMetadata(
-            name=cs.MCPToolName.RUN_CYPHER,
-            description=td.MCP_TOOLS[cs.MCPToolName.RUN_CYPHER],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.CYPHER: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=td.MCP_PARAM_CYPHER,
-                    ),
-                    cs.MCPParamName.LIMIT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_CYPHER_LIMIT,
-                        minimum=1,
-                    ),
-                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.CYPHER],
-            ),
-            handler=self.run_cypher,
-            returns_json=True,
         )
 
     @staticmethod
@@ -4599,41 +4277,6 @@ class MCPToolsRegistry:
             return root, None
         return None, cs.RENAME_WRONG_ROOT.format(project=project)
 
-    def _find_files_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.FIND_FILES,
-            description=td.MCP_TOOLS[cs.MCPToolName.FIND_FILES],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.PATTERN: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_FILE_PATTERN
-                    ),
-                    cs.MCPParamName.DIRECTORY: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SEARCH_DIR
-                    ),
-                    cs.MCPParamName.MAX_RESULTS: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_MAX_RESULTS,
-                        minimum=1,
-                    ),
-                    cs.MCPParamName.INCLUDE_IGNORED: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_INCLUDE_IGNORED
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.find_files,
-            returns_json=True,
-        )
-
     async def find_files(
         self,
         pattern: str = "**/*",
@@ -4659,47 +4302,6 @@ class MCPToolsRegistry:
             )
         except RepoSearchError as error:
             return {cs.DICT_KEY_ERROR: str(error)}
-
-    def _search_text_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.SEARCH_TEXT,
-            description=td.MCP_TOOLS[cs.MCPToolName.SEARCH_TEXT],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.PATTERN: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SEARCH_PATTERN
-                    ),
-                    cs.MCPParamName.DIRECTORY: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SEARCH_DIR
-                    ),
-                    cs.MCPParamName.FILE_GLOB: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_FILE_GLOB
-                    ),
-                    cs.MCPParamName.REGEX: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_REGEX
-                    ),
-                    cs.MCPParamName.CASE_SENSITIVE: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_CASE_SENSITIVE
-                    ),
-                    cs.MCPParamName.MAX_RESULTS: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_MAX_RESULTS,
-                        minimum=1,
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.PATTERN],
-            ),
-            handler=self.search_text,
-            returns_json=True,
-        )
 
     async def search_text(
         self,
@@ -4732,33 +4334,6 @@ class MCPToolsRegistry:
             return await _run_in_thread(search_text, target_root, pattern, opts)
         except RepoSearchError as error:
             return {cs.DICT_KEY_ERROR: str(error)}
-
-    def _context_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.CONTEXT,
-            description=td.MCP_TOOLS[cs.MCPToolName.CONTEXT],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.TARGET: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CONTEXT_TARGET
-                    ),
-                    cs.MCPParamName.BUDGET_TOKENS: prop(
-                        cs.MCPSchemaType.INTEGER, td.MCP_PARAM_BUDGET_TOKENS
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.TARGET],
-            ),
-            handler=self.context,
-            returns_json=True,
-        )
 
     async def context(
         self,
@@ -4818,81 +4393,6 @@ class MCPToolsRegistry:
             source_warning=source_warning,
         )
 
-    def _rename_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.RENAME,
-            description=td.MCP_TOOLS[cs.MCPToolName.RENAME],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUALIFIED_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
-                    ),
-                    cs.MCPParamName.NEW_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_NEW_NAME
-                    ),
-                    cs.MCPParamName.ALLOW_HEURISTIC: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_HEURISTIC
-                    ),
-                    cs.MCPParamName.ALLOW_EXTERNAL_OVERRIDE: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_EXTERNAL_OVERRIDE
-                    ),
-                    cs.MCPParamName.INCLUDE_DETAILS: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_INCLUDE_DETAILS
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.QUALIFIED_NAME, cs.MCPParamName.NEW_NAME],
-            ),
-            handler=self.rename,
-            returns_json=True,
-        )
-
-    def _move_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.MOVE,
-            description=td.MCP_TOOLS[cs.MCPToolName.MOVE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUALIFIED_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
-                    ),
-                    cs.MCPParamName.TARGET_MODULE: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_TARGET_MODULE
-                    ),
-                    cs.MCPParamName.KEEP_ALIAS: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_KEEP_ALIAS
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_MOVE_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[
-                    cs.MCPParamName.QUALIFIED_NAME,
-                    cs.MCPParamName.TARGET_MODULE,
-                ],
-            ),
-            handler=self.move,
-            returns_json=True,
-        )
-
     async def move(
         self,
         qualified_name: str,
@@ -4909,6 +4409,37 @@ class MCPToolsRegistry:
             ),
         )
 
+    def _run_guarded_edit[ReportT](
+        self,
+        project_name: str,
+        dry_run: bool,
+        run_fn: Callable[[Path, Callable[[list[str]], ReingestReport] | None], ReportT],
+        *,
+        wrong_root_payload: dict[str, object] | None = None,
+        before_reingest: Callable[[], object | None] | None = None,
+    ) -> tuple[ReportT | None, object | None]:
+        root = graph_query.source_root_for(
+            self.ingestor.fetch_all, project_name, Path(self.project_root)
+        )
+        if root is None:
+            return None, (
+                wrong_root_payload
+                if wrong_root_payload is not None
+                else {
+                    cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
+                }
+            )
+        if before_reingest is not None and (early := before_reingest()) is not None:
+            return None, early
+        reingest, release = (
+            (None, None) if dry_run else self._signature_reingest(project_name)
+        )
+        try:
+            return run_fn(root, reingest), None
+        finally:
+            if release is not None:
+                release()
+
     def _run_move(
         self,
         project_name: str,
@@ -4919,117 +4450,30 @@ class MCPToolsRegistry:
     ) -> object:
         from codebase_rag.editing.move import MoveRefused, move
 
-        # The selected project's repo-relative paths name files only under the
-        # root it was indexed from; resolving them beneath this server's
-        # checkout would cut and rewrite another tree's files (issue #1542).
-        root = graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, Path(self.project_root)
-        )
-        if root is None:
-            return {
-                cs.DICT_KEY_ERROR: cs.MOVE_WRONG_ROOT.format(project=project_name),
-                cs.KEY_CYCLE: [],
-            }
-        # As for `change_signature`: a preview never re-ingests, and an
-        # applied move that is refused before it re-ingests releases the
-        # mid-update mark its hydrated updater set.
-        reingest, release = (
-            (None, None) if dry_run else self._signature_reingest(project_name)
-        )
         try:
-            report = move(
-                root,
-                self.ingestor.fetch_all,
+            report, err = self._run_guarded_edit(
                 project_name,
-                qualified_name,
-                target_module,
-                keep_alias=keep_alias,
-                dry_run=dry_run,
-                reingest=reingest,
+                dry_run,
+                lambda root, reingest: move(
+                    root,
+                    self.ingestor.fetch_all,
+                    project_name,
+                    qualified_name,
+                    target_module,
+                    keep_alias=keep_alias,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                ),
+                wrong_root_payload={
+                    cs.DICT_KEY_ERROR: cs.MOVE_WRONG_ROOT.format(project=project_name),
+                    cs.KEY_CYCLE: [],
+                },
             )
         except MoveRefused as refused:
             return {cs.DICT_KEY_ERROR: str(refused), cs.KEY_CYCLE: list(refused.cycle)}
-        finally:
-            if release is not None:
-                release()
-        payload_marker_error: str | None = None
-        if report.graph_incomplete:
-            # The same invalidation, in memory and durably, that
-            # `_run_rename` applies after a failed re-ingest.
-            self._live_updater = None
-            self._invalidate_graph_for(project_name)
-            payload_marker_error = self._require_marker(project_name, writing=True)
-        payload = dict(report._asdict())
-        payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
-        if payload_marker_error is not None:
-            payload[cs.DICT_KEY_ERROR] = payload_marker_error
-        return payload
-
-    def _extract_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.EXTRACT,
-            description=td.MCP_TOOLS[cs.MCPToolName.EXTRACT],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUALIFIED_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
-                    ),
-                    cs.MCPParamName.START_LINE: prop(
-                        cs.MCPSchemaType.INTEGER, td.MCP_PARAM_START_LINE
-                    ),
-                    cs.MCPParamName.END_LINE: prop(
-                        cs.MCPSchemaType.INTEGER, td.MCP_PARAM_END_LINE
-                    ),
-                    cs.MCPParamName.NEW_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_NEW_NAME
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PROJECT
-                    ),
-                },
-                required=[
-                    cs.MCPParamName.QUALIFIED_NAME,
-                    cs.MCPParamName.START_LINE,
-                    cs.MCPParamName.END_LINE,
-                    cs.MCPParamName.NEW_NAME,
-                ],
-            ),
-            handler=self.extract,
-            returns_json=True,
-        )
-
-    def _inline_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.INLINE,
-            description=td.MCP_TOOLS[cs.MCPToolName.INLINE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUALIFIED_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_PROJECT
-                    ),
-                },
-                required=[cs.MCPParamName.QUALIFIED_NAME],
-            ),
-            handler=self.inline,
-            returns_json=True,
-        )
+        if err is not None or report is None:
+            return err
+        return self._edit_payload(project_name, report)
 
     async def extract(
         self,
@@ -5059,34 +4503,25 @@ class MCPToolsRegistry:
     ) -> object:
         from codebase_rag.editing.extract import ExtractRefused, extract
 
-        # Paths are meaningful only under the root the project was indexed
-        # from (issue #1542), exactly as for `rename`.
-        root = graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, Path(self.project_root)
-        )
-        if root is None:
-            return {
-                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
-            }
-        reingest, release = (
-            (None, None) if dry_run else self._signature_reingest(project_name)
-        )
         try:
-            report = extract(
-                root,
-                self.ingestor.fetch_all,
+            report, err = self._run_guarded_edit(
                 project_name,
-                qualified_name,
-                (start_line, end_line),
-                new_name,
-                dry_run=dry_run,
-                reingest=reingest,
+                dry_run,
+                lambda root, reingest: extract(
+                    root,
+                    self.ingestor.fetch_all,
+                    project_name,
+                    qualified_name,
+                    (start_line, end_line),
+                    new_name,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                ),
             )
         except ExtractRefused as refused:
             return {cs.DICT_KEY_ERROR: str(refused)}
-        finally:
-            if release is not None:
-                release()
+        if err is not None or report is None:
+            return err
         return self._edit_payload(project_name, report)
 
     async def inline(
@@ -5103,137 +4538,24 @@ class MCPToolsRegistry:
     ) -> object:
         from codebase_rag.editing.extract import InlineRefused, inline
 
-        root = graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, Path(self.project_root)
-        )
-        if root is None:
-            return {
-                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
-            }
-        reingest, release = (
-            (None, None) if dry_run else self._signature_reingest(project_name)
-        )
         try:
-            report = inline(
-                root,
-                self.ingestor.fetch_all,
+            report, err = self._run_guarded_edit(
                 project_name,
-                qualified_name,
-                dry_run=dry_run,
-                reingest=reingest,
+                dry_run,
+                lambda root, reingest: inline(
+                    root,
+                    self.ingestor.fetch_all,
+                    project_name,
+                    qualified_name,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                ),
             )
         except InlineRefused as refused:
             return {cs.DICT_KEY_ERROR: str(refused), cs.KEY_SITES: list(refused.sites)}
-        finally:
-            if release is not None:
-                release()
+        if err is not None or report is None:
+            return err
         return self._edit_payload(project_name, report)
-
-    def _add_symbol_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.ADD_SYMBOL,
-            description=td.MCP_TOOLS[cs.MCPToolName.ADD_SYMBOL],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.TARGET: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_ADD_TARGET
-                    ),
-                    cs.MCPParamName.SOURCE: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CRUD_SOURCE
-                    ),
-                    cs.MCPParamName.IMPORTS: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.ARRAY,
-                        description=td.MCP_PARAM_CRUD_IMPORTS,
-                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
-                    ),
-                    cs.MCPParamName.ALLOW_DUPLICATES: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_DUPLICATES
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.TARGET, cs.MCPParamName.SOURCE],
-            ),
-            handler=self.add_symbol,
-            returns_json=True,
-        )
-
-    def _replace_symbol_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.REPLACE_SYMBOL,
-            description=td.MCP_TOOLS[cs.MCPToolName.REPLACE_SYMBOL],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUALIFIED_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
-                    ),
-                    cs.MCPParamName.SOURCE: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_CRUD_SOURCE
-                    ),
-                    cs.MCPParamName.IMPORTS: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.ARRAY,
-                        description=td.MCP_PARAM_CRUD_IMPORTS,
-                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
-                    ),
-                    cs.MCPParamName.STRICT: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_STRICT
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.QUALIFIED_NAME, cs.MCPParamName.SOURCE],
-            ),
-            handler=self.replace_symbol,
-            returns_json=True,
-        )
-
-    def _delete_symbol_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.DELETE_SYMBOL,
-            description=td.MCP_TOOLS[cs.MCPToolName.DELETE_SYMBOL],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUALIFIED_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
-                    ),
-                    cs.MCPParamName.FORCE: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_FORCE
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.QUALIFIED_NAME],
-            ),
-            handler=self.delete_symbol,
-            returns_json=True,
-        )
 
     async def add_symbol(
         self,
@@ -5494,16 +4816,17 @@ class MCPToolsRegistry:
             | AddSymbolReport
             | ReplaceSymbolReport
             | DeleteSymbolReport
+            | MoveReport
+            | SignatureReport
         ),
         *,
         marker_error: str | None = None,
-    ) -> object:
-        """An extract or inline report as JSON, recording a partial graph.
-
-        A failed re-ingest gets the same invalidation, in memory and durably,
-        that `_run_rename` applies.
-        """
+        extra: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        """Convert an edit report to JSON and record a partial graph on incomplete rollback."""
         payload = dict(report._asdict())
+        if extra:
+            payload.update(extra)
         payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
         payload_error = marker_error
         if report.graph_incomplete:
@@ -5818,47 +5141,6 @@ class MCPToolsRegistry:
             payload[cs.DICT_KEY_ERROR] = payload_marker_error
         return payload
 
-    def _change_signature_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.CHANGE_SIGNATURE,
-            description=td.MCP_TOOLS[cs.MCPToolName.CHANGE_SIGNATURE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.QUALIFIED_NAME: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_QUALIFIED_NAME
-                    ),
-                    cs.MCPParamName.NEW_PARAMS: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.ARRAY,
-                        description=td.MCP_PARAM_NEW_PARAMS,
-                        items={cs.MCPSchemaField.TYPE: cs.MCPSchemaType.STRING},
-                    ),
-                    cs.MCPParamName.MAPPING: prop(
-                        cs.MCPSchemaType.OBJECT, td.MCP_PARAM_MAPPING
-                    ),
-                    cs.MCPParamName.ALLOW_HEURISTIC: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_ALLOW_HEURISTIC
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[
-                    cs.MCPParamName.QUALIFIED_NAME,
-                    cs.MCPParamName.NEW_PARAMS,
-                ],
-            ),
-            handler=self.change_signature,
-            returns_json=True,
-        )
-
     async def change_signature(
         self,
         qualified_name: str,
@@ -5867,6 +5149,8 @@ class MCPToolsRegistry:
         allow_heuristic: bool = False,
         dry_run: bool = False,
         project: str | None = None,
+        body_replacements: dict[str, str] | None = None,
+        include_details: bool | None = None,
     ) -> object:
         # Under the ingestor lock for the same reason as `rename`: a rebuild
         # landing between planning and writing would rewrite stale sites.
@@ -5874,7 +5158,14 @@ class MCPToolsRegistry:
             cs.MCPToolName.CHANGE_SIGNATURE,
             project,
             lambda name: self._run_change_signature(
-                name, qualified_name, new_params, mapping, allow_heuristic, dry_run
+                name,
+                qualified_name,
+                new_params,
+                mapping,
+                allow_heuristic,
+                dry_run,
+                body_replacements,
+                include_details,
             ),
         )
 
@@ -6013,6 +5304,25 @@ class MCPToolsRegistry:
 
         return reingest, release
 
+    def _resolve_signature_target(
+        self, project_name: str, qualified_name: str
+    ) -> tuple[str | None, object | None]:
+        if qualified_name.startswith(project_name + cs.SEPARATOR_DOT):
+            return qualified_name, None
+        matches = graph_query.resolve_one(
+            self.ingestor.fetch_all, project_name, qualified_name
+        )
+        if not isinstance(matches, list):
+            return None, matches
+        if len(matches) > 1:
+            return None, {
+                cs.DICT_KEY_ERROR: (
+                    f"Signature target {qualified_name!r} is ambiguous: "
+                    + ", ".join(matches[:8])
+                )
+            }
+        return (matches[0] if matches else qualified_name), None
+
     def _run_change_signature(
         self,
         project_name: str,
@@ -6021,6 +5331,8 @@ class MCPToolsRegistry:
         mapping: dict[str, str] | None,
         allow_heuristic: bool,
         dry_run: bool,
+        body_replacements: dict[str, str] | None = None,
+        include_details: bool | None = None,
     ) -> object:
         from codebase_rag.editing.signature import change_signature
         from codebase_rag.editing.signature_spec import (
@@ -6028,53 +5340,58 @@ class MCPToolsRegistry:
             sites_for,
             unmapped_for,
         )
+        from codebase_rag.mcp.signature_receipt import signature_receipt
 
-        # Paths are meaningful only under the root the project was indexed
-        # from (issue #1542), exactly as for `rename`.
-        root = graph_query.source_root_for(
-            self.ingestor.fetch_all, project_name, Path(self.project_root)
-        )
-        if root is None:
-            return {
-                cs.DICT_KEY_ERROR: cs.RENAME_WRONG_ROOT.format(project=project_name)
-            }
-        # A preview never re-ingests, so it gets no callback: building one
-        # hydrates an updater and marks the project mid-update, and only the
-        # callback itself clears that mark.
-        reingest, release = (
-            (None, None) if dry_run else self._signature_reingest(project_name)
+        resolved_qn = qualified_name
+
+        def resolve_target() -> object | None:
+            nonlocal resolved_qn
+            resolved, target_err = self._resolve_signature_target(
+                project_name, qualified_name
+            )
+            if target_err is not None or resolved is None:
+                return target_err
+            resolved_qn = resolved
+            return None
+
+        extra_kwargs = (
+            {"body_replacements": body_replacements} if body_replacements else {}
         )
         try:
-            report = change_signature(
-                root,
-                self.ingestor.fetch_all,
+            report, err = self._run_guarded_edit(
                 project_name,
-                qualified_name,
-                new_params,
-                mapping,
-                allow_heuristic=allow_heuristic,
-                dry_run=dry_run,
-                reingest=reingest,
+                dry_run,
+                lambda root, reingest: change_signature(
+                    root,
+                    self.ingestor.fetch_all,
+                    project_name,
+                    resolved_qn,
+                    new_params,
+                    mapping,
+                    allow_heuristic=allow_heuristic,
+                    dry_run=dry_run,
+                    reingest=reingest,
+                    allow_sensitive=settings.ALLOW_SENSITIVE_WRITES,
+                    allow_sensitive_reads=settings.ALLOW_SENSITIVE_READS,
+                    **extra_kwargs,
+                ),
+                before_reingest=resolve_target,
             )
         except SignatureRefused as refused:
             return {cs.DICT_KEY_ERROR: str(refused)}
-        finally:
-            if release is not None:
-                release()
-        payload_marker_error: str | None = None
-        if report.graph_incomplete:
-            # The rollback's re-ingest failed: the same invalidation, in
-            # memory and durably, that `_run_rename` applies.
-            self._live_updater = None
-            self._invalidate_graph_for(project_name)
-            payload_marker_error = self._require_marker(project_name, writing=True)
-        payload = dict(report._asdict())
-        payload[cs.KEY_SITES] = sites_for(report.sites)
-        payload[cs.KEY_UNMAPPED] = unmapped_for(report.unmapped)
-        payload[cs.KEY_VERDICT] = report.verdict._asdict() if report.verdict else None
-        if payload_marker_error is not None:
-            payload[cs.DICT_KEY_ERROR] = payload_marker_error
-        return payload
+        if err is not None or report is None:
+            return err
+        payload = self._edit_payload(
+            project_name,
+            report,
+            extra={
+                cs.KEY_SITES: sites_for(report.sites),
+                cs.KEY_UNMAPPED: unmapped_for(report.unmapped),
+            },
+        )
+        return signature_receipt(
+            payload, dry_run=dry_run, include_details=include_details
+        )
 
     async def query_code_graph(
         self, natural_language_query: str, project: str | None = None
@@ -6451,118 +5768,6 @@ class MCPToolsRegistry:
                     canonical, before, create=True, resolve=False
                 )
             raise
-
-    def _delete_file_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.DELETE_FILE,
-            description=td.MCP_TOOLS[cs.MCPToolName.DELETE_FILE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.FILE_PATH: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_FILE_PATH
-                    ),
-                    cs.MCPParamName.FORCE: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_FORCE_FILE
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.FILE_PATH],
-            ),
-            handler=self.delete_file,
-            returns_json=True,
-        )
-
-    def _move_file_tool(self) -> ToolMetadata:
-        def prop(kind: cs.MCPSchemaType, description: str) -> MCPInputSchemaProperty:
-            return MCPInputSchemaProperty(type=kind, description=description)
-
-        return ToolMetadata(
-            name=cs.MCPToolName.MOVE_FILE,
-            description=td.MCP_TOOLS[cs.MCPToolName.MOVE_FILE],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.SOURCE_PATH: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_SOURCE_PATH
-                    ),
-                    cs.MCPParamName.DEST_PATH: prop(
-                        cs.MCPSchemaType.STRING, td.MCP_PARAM_DEST_PATH
-                    ),
-                    cs.MCPParamName.OVERWRITE: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_OVERWRITE
-                    ),
-                    cs.MCPParamName.REWRITE_IMPORTS: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_REWRITE_IMPORTS
-                    ),
-                    cs.MCPParamName.DRY_RUN: prop(
-                        cs.MCPSchemaType.BOOLEAN, td.MCP_PARAM_RENAME_DRY_RUN
-                    ),
-                    cs.MCPParamName.PROJECT: prop(
-                        cs.MCPSchemaType.STRING,
-                        self._project_default_description(),
-                    ),
-                },
-                required=[cs.MCPParamName.SOURCE_PATH, cs.MCPParamName.DEST_PATH],
-            ),
-            handler=self.move_file,
-            returns_json=True,
-        )
-
-    def _edits_show_tool(self) -> ToolMetadata:
-        return ToolMetadata(
-            name=cs.MCPToolName.EDITS_SHOW,
-            description=td.MCP_TOOLS[cs.MCPToolName.EDITS_SHOW],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.COUNT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_EDITS_COUNT,
-                        minimum=1,
-                    ),
-                    cs.MCPParamName.INCLUDE_DIFF: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.BOOLEAN,
-                        description=td.MCP_PARAM_INCLUDE_DIFF,
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.edits_show,
-            returns_json=True,
-        )
-
-    def _edits_undo_tool(self) -> ToolMetadata:
-        return ToolMetadata(
-            name=cs.MCPToolName.EDITS_UNDO,
-            description=td.MCP_TOOLS[cs.MCPToolName.EDITS_UNDO],
-            input_schema=MCPInputSchema(
-                type=cs.MCPSchemaType.OBJECT,
-                properties={
-                    cs.MCPParamName.COUNT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.INTEGER,
-                        description=td.MCP_PARAM_EDITS_COUNT,
-                        minimum=1,
-                    ),
-                    cs.MCPParamName.PROJECT: MCPInputSchemaProperty(
-                        type=cs.MCPSchemaType.STRING,
-                        description=self._project_default_description(),
-                    ),
-                },
-                required=[],
-            ),
-            handler=self.edits_undo,
-            returns_json=True,
-        )
 
     def _rooted_indexed_projects(self, projects: list[str], root: Path) -> list[str]:
         return [

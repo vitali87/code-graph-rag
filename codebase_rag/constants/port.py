@@ -50,19 +50,12 @@ PORT_UNCERTAIN_RESOLUTIONS = frozenset(
     {EdgeResolution.HEURISTIC.value, EdgeResolution.OVERLOAD.value}
 )
 
-# Folded before names are compared, so `_read_number`, `readNumber` and
-# `ReadNumber` agree. The boundary pattern splits camelCase and the end of an
-# acronym (`HTTPServer` -> `HTTP_Server`).
-PORT_NAME_STRIP_CHARS = "_"
-PORT_CAMEL_BOUNDARY_PATTERN = r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"
-PORT_NAME_JOIN = "_"
 
 # File stems that name a package rather than its contents (`__init__.py`,
 # Rust `mod.rs` and `lib.rs`, `index.ts`): a function's container is then the
 # directory holding the file.
 PORT_PACKAGE_ENTRY_STEMS = frozenset({"__init__", "mod", "lib", "main", "index"})
 
-PORT_PAIR_SEPARATOR = "="
 PORT_SCOPE_ROOTS = frozenset({"", "."})
 
 # Overlapping scopes and a malformed or repeated `--pair` are usage errors,
@@ -70,19 +63,3 @@ PORT_SCOPE_ROOTS = frozenset({"", "."})
 # in the graph exits with GRAPH_EXIT_UNKNOWN_TARGET like `cgr graph`.
 PORT_EXIT_USAGE = 2
 PORT_EXIT_DIFFERS = 1
-
-PORT_ERR_EMPTY_SCOPE = (
-    "No function or method of project '{project}' lies under '{scope}'. "
-    "A scope is a path relative to the repository root, as `cgr graph "
-    "definition` prints it."
-)
-PORT_ERR_OVERLAPPING_SCOPES = (
-    "The scopes '{old}' and '{new}' overlap in project '{project}': each "
-    "definition must belong to one side."
-)
-PORT_ERR_PAIR_FORMAT = "--pair takes OLD=NEW, got '{value}'."
-PORT_ERR_PAIR_TARGET = (
-    "--pair: '{target}' names {count} definitions under '{scope}'; give a "
-    "qualified name, or a dotted suffix of one, that names exactly one."
-)
-PORT_ERR_PAIR_TWICE = "--pair: '{qualified_name}' is paired more than once."
