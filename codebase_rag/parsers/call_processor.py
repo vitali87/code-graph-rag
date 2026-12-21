@@ -17565,14 +17565,28 @@ class CallProcessor:
             return self._js_destructured_return_class(value, name, module_qn, depth + 1)
         return None
 
+    def _js_factory_is_shadowed(self, site: Node, name: str) -> bool:
+        js = self._resolver.type_inference.js_type_inference
+        if js._js_bound_by_enclosing_callable(site, name, None):
+            return True
+        if js_ts_utils.enclosing_value_declaration(site, name) is not None:
+            return True
+        root = site
+        while root.parent is not None:
+            root = root.parent
+        pos = site.start_byte
+        return any(
+            start <= pos < end and (start, end) != (root.start_byte, root.end_byte)
+            for start, end, _kind, _value in _js_scope_introductions(root).get(name, ())
+        )
+
     def _js_call_result_class_qn(self, call: Node, module_qn: str) -> str | None:
         func = call.child_by_field_name(cs.FIELD_FUNCTION)
         if func is None:
             return None
         if func.type == cs.TS_IDENTIFIER:
             fn_name = safe_decode_text(func)
-            js = self._resolver.type_inference.js_type_inference
-            if not fn_name or js._js_bound_by_enclosing_callable(call, fn_name, None):
+            if not fn_name or self._js_factory_is_shadowed(func, fn_name):
                 return None
             return self._js_factory_return_class(
                 self._js_symbol_name_qn(fn_name, module_qn)
@@ -17697,8 +17711,7 @@ class CallProcessor:
         if func is None or func.type != cs.TS_IDENTIFIER:
             return None
         fn_name = safe_decode_text(func)
-        js = self._resolver.type_inference.js_type_inference
-        if not fn_name or js._js_bound_by_enclosing_callable(call_value, fn_name, None):
+        if not fn_name or self._js_factory_is_shadowed(func, fn_name):
             return None
         fn_qn = self._js_symbol_name_qn(fn_name, module_qn)
         registry = self._resolver.function_registry

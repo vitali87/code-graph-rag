@@ -743,3 +743,66 @@ export function shadowLocal() {
     assert set(_calls(store, "proj.app.shadowLocal").values()) == {
         ("proj.app.shadowLocal.make", EXACT)
     }
+
+
+def test_module_block_shadow_blocks_barrel_factory_and_destructured_return(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4172: a module-level block binding shadowing a barrel-
+    # imported factory must suppress resolution of both direct and destructured
+    # factory returns inside functions nested in that block, while leaving
+    # functions outside the block intact.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """export class Worker {
+    run() { return 2 }
+}
+export function makeWorker() { return new Worker() }
+export function makePair() { return { job: new Worker() } }
+""",
+            "lib/index.js": (
+                "export { makeWorker as make, makePair as pair } from './worker'"
+            ),
+            "app.js": """import { make, pair } from './lib'
+{
+    const make = () => ({ run() {} })
+    const pair = () => ({ job: { run() {} } })
+    function shadowedDirect() {
+        const job = make()
+        return job.run()
+    }
+    function shadowedDestructured() {
+        const { job } = pair()
+        return job.run()
+    }
+    shadowedDirect()
+    shadowedDestructured()
+}
+export function unshadowedDirect() {
+    const job = make()
+    return job.run()
+}
+export function unshadowedDestructured() {
+    const { job } = pair()
+    return job.run()
+}
+""",
+        },
+    )
+    assert not any(
+        target == "proj.lib.worker.Worker.run" and res == EXACT
+        for target, res in _calls(store, "proj.app.shadowedDirect").values()
+    )
+    assert not any(
+        target == "proj.lib.worker.Worker.run" and res == EXACT
+        for target, res in _calls(store, "proj.app.shadowedDestructured").values()
+    )
+    assert set(_calls(store, "proj.app.unshadowedDirect").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+    assert set(_calls(store, "proj.app.unshadowedDestructured").values()) == {
+        ("proj.lib.worker.makePair", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
