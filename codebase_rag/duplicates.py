@@ -23,6 +23,7 @@ from loguru import logger
 
 from . import constants as cs
 from . import cypher_queries as cq
+from .graph_query import _longer_project_prefixes
 from .types_defs import (
     DuplicateGroup,
     DuplicateLink,
@@ -98,6 +99,7 @@ def collect_duplicates_with_coverage(
     skipped_rows = ingestor.fetch_all(cq.CYPHER_DUPLICATE_SKIPPED_COUNT, params)
     skipped = int(str(skipped_rows[0].get(cs.KEY_SKIPPED) or 0)) if skipped_rows else 0
 
+    rows = _exclude_nested_project_rows(ingestor, project_name, rows)
     rows, generated = duplicate_sources(rows, config.include_generated)
     order = list(_entries_from_rows(rows, config).values())
     clusters: list[_Cluster] = []
@@ -121,6 +123,28 @@ def collect_duplicates_with_coverage(
         analyzed_symbols=len(rows),
         generated_symbols=generated,
     )
+
+
+def _exclude_nested_project_rows(
+    ingestor: GraphQueryClient, project_name: str, rows: list[ResultRow]
+) -> list[ResultRow]:
+    if not any(
+        row.get(cs.KEY_LABEL) == cs.NodeLabel.MODULE and row.get(cs.KEY_GENERATED)
+        for row in rows
+    ):
+        return rows
+    longer = _longer_project_prefixes(ingestor.fetch_all, project_name)
+    if not longer:
+        return rows
+    return [
+        row
+        for row in rows
+        if not any(
+            (qn := str(row.get(cs.KEY_QUALIFIED_NAME) or "")) == owner
+            or qn.startswith(owner + cs.SEPARATOR_DOT)
+            for owner in longer
+        )
+    ]
 
 
 def duplicate_sources(

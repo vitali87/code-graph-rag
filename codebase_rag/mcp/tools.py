@@ -2949,6 +2949,7 @@ class MCPToolsRegistry:
                 ),
                 repo_root=root,
                 base_source=bases.get if bases is not None else None,
+                include_generated=True,
             )
         except (ValueError, ReingestAborted) as e:
             logger.warning(lg.MCP_DELTA_FAILED.format(error=e))

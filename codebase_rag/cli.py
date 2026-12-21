@@ -3901,6 +3901,11 @@ def dead_code(
             if (resolved := choice.name) is not None:
                 logger.info(f"Scanning project '{resolved}' for dead code")
                 try:
+                    nested_projects = tuple(
+                        p
+                        for p in projects
+                        if p.startswith(f"{resolved}{cs.SEPARATOR_DOT}")
+                    )
                     rows, structural_tier_symbols = collect_dead_code_with_coverage(
                         ingestor,
                         resolved,
@@ -3914,6 +3919,7 @@ def dead_code(
                             public_roots,
                             include_generated,
                         ),
+                        nested_projects=nested_projects,
                         generated_skips=generated_skips,
                     )
                 except ex.EndpointDataMissingError as e:
