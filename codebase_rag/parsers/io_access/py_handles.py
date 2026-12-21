@@ -7,7 +7,7 @@ so a handle the one sees is the handle the other sees (issue #2751).
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Mapping
 
 from tree_sitter import Node
 
@@ -214,7 +214,7 @@ def python_bindings_from_node(
     node: Node,
     import_map: dict[str, str],
     ctor_by_name: dict[str, HandleConstructor],
-    handles: dict[str, frozenset[HandleBinding]],
+    handles: Mapping[str, Collection[HandleBinding]],
 ) -> tuple[str, frozenset[HandleBinding]] | None:
     pair = _py_binding_pair(node)
     if pair is None:
@@ -230,7 +230,7 @@ def python_bindings_from_node(
             return None
         derived = frozenset(
             parent
-            for parent in handles.get(receiver, frozenset())
+            for parent in handles.get(receiver, ())
             if method in IO_HANDLE_DERIVES.get(parent.kind, frozenset())
         )
         return None if not derived else (target_name, derived)
@@ -321,12 +321,7 @@ def _collect_scope_var_handles(
         name = target.text.decode(cs.ENCODING_UTF8)
         if name in decided or name in shadowed:
             continue
-        bound = python_bindings_from_node(
-            node,
-            import_map,
-            ctor_by_name,
-            {k: frozenset(v) for k, v in handles.items()},
-        )
+        bound = python_bindings_from_node(node, import_map, ctor_by_name, handles)
         if bound is not None:
             handles.setdefault(name, {}).update(dict.fromkeys(bound[1]))
         if not python_binding_is_conditional(node, scope_node):
@@ -387,12 +382,7 @@ def _collect_self_attr_handles(
         node = stack.pop()
         if node.type == cs.TS_PY_CLASS_DEFINITION:
             continue
-        bound = python_bindings_from_node(
-            node,
-            import_map,
-            ctor_by_name,
-            {k: frozenset(v) for k, v in handles.items()},
-        )
+        bound = python_bindings_from_node(node, import_map, ctor_by_name, handles)
         if bound is not None and bound[0].startswith(cs.PY_SELF_PREFIX):
             handles.setdefault(bound[0], dict.fromkeys(bound[1]))
         stack.extend(node.children)

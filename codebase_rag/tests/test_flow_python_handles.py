@@ -906,3 +906,57 @@ def partial_try_with_except():
         caller.endswith(".emit_m") and target == "resource::FILE::/tmp/old_m"
         for caller, target in writes
     ), writes
+
+
+def test_except_group_preserves_accesses_and_sequential_handler_bindings(
+    temp_repo: Path,
+) -> None:
+    # Greptile P1, PR #4045: `except*` handlers must still emit their I/O
+    # accesses and allow bindings from an earlier `except*` clause to reach
+    # a subsequent `except*` clause on the same `try`.
+    source = """\
+from pathlib import Path
+
+
+def handle_group():
+    p = Path("/tmp/old")
+    try:
+        work()
+    except* ValueError:
+        Path("/tmp/error").write_text("failed")
+        p = Path("/tmp/after_val")
+    except* TypeError:
+        p.read_text()
+"""
+    (temp_repo / "app.py").write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        capture=_CAPTURE_IO,
+    ).run()
+    reads = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.READS_FROM.value
+    }
+    writes = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.WRITES_TO.value
+    }
+    assert any(
+        caller.endswith(".handle_group") and target == "resource::FILE::/tmp/error"
+        for caller, target in writes
+    ), writes
+    assert any(
+        caller.endswith(".handle_group") and target == "resource::FILE::/tmp/old"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".handle_group") and target == "resource::FILE::/tmp/after_val"
+        for caller, target in reads
+    ), reads

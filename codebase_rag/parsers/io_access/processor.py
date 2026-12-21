@@ -131,6 +131,8 @@ _PY_BRANCH_HEADER_FIELDS: dict[str, str] = {
     cs.TS_PY_FOR_STATEMENT: cs.TS_FIELD_RIGHT,
     cs.TS_PY_MATCH_STATEMENT: cs.FIELD_SUBJECT,
 }
+_TS_PY_EXCEPT_GROUP_CLAUSE = "except_group_clause"
+_PY_EXCEPT_CLAUSES = frozenset({cs.TS_PY_EXCEPT_CLAUSE, _TS_PY_EXCEPT_GROUP_CLAUSE})
 _PY_BRANCHING_STMTS = frozenset(
     {
         cs.TS_PY_IF_STATEMENT,
@@ -140,6 +142,13 @@ _PY_BRANCHING_STMTS = frozenset(
         cs.TS_PY_MATCH_STATEMENT,
     }
 )
+
+
+def _is_py_except_group(node: Node) -> bool:
+    return node.type == _TS_PY_EXCEPT_GROUP_CLAUSE or any(
+        child.type == "*" for child in node.children
+    )
+
 
 # The call hop `dart_call_name` keeps in a receiver (`File().read`).
 _DART_CALL_HOP = "()"
@@ -489,13 +498,17 @@ class IOAccessProcessor:
         branches: list[dict[str, frozenset[HandleBinding]]],
     ) -> None:
         keys = {name for branch in branches for name in branch}
-        target.clear()
-        for name in keys:
-            merged = frozenset[HandleBinding]().union(
-                *(branch.get(name, frozenset()) for branch in branches)
+        merged_map = {
+            name: merged
+            for name in keys
+            if (
+                merged := frozenset[HandleBinding]().union(
+                    *(branch.get(name, frozenset()) for branch in branches)
+                )
             )
-            if merged:
-                target[name] = merged
+        }
+        target.clear()
+        target.update(merged_map)
 
     def _walk_py_if(
         self,
@@ -551,10 +564,12 @@ class IOAccessProcessor:
         for child in try_node.named_children:
             if child.type == cs.TS_PY_ELSE_CLAUSE:
                 self._walk_py_nodes([child], ctx, normal_exit, locally_assigned)
-            elif child.type == cs.TS_PY_EXCEPT_CLAUSE:
+            elif child.type in _PY_EXCEPT_CLAUSES:
                 arm = dict(except_entry)
                 self._walk_py_nodes([child], ctx, arm, locally_assigned)
                 except_arms.append(arm)
+                if _is_py_except_group(child):
+                    self._merge_py_handles(except_entry, [except_entry, arm])
             elif child.type == cs.TS_PY_FINALLY_CLAUSE:
                 finally_clause = child
         self._merge_py_handles(handles, [normal_exit, *except_arms])
