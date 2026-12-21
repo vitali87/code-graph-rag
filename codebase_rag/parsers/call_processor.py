@@ -101,7 +101,9 @@ from .py.receiver_rebinding import (
     receiver_hidden_spans,
     receiver_rebinding,
 )
+from .py.receiver_types import ReceiverTypes
 from .py.type_inference import PythonTypeInferenceEngine
+from .py.utils import resolve_dotted_class as resolve_python_dotted_class
 from .py.variable_analyzer import python_union_members
 from .rpc_exposure import GoRpcExposureProcessor
 from .rs import utils as rs_utils
@@ -294,6 +296,7 @@ class _CallScanContext:
     generics: generic_receivers.CallerGenerics | None = None
     py_flow: FlowBindings | None = None
     py_comprehensions: dict[int, tuple[Node, ...]] | None = None
+    py_receiver_types: ReceiverTypes | None = None
     py_param_types: dict[str, str] | None = None
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
 
@@ -8367,10 +8370,73 @@ class CallProcessor:
             call_node, ctx.language, call_name, call_var_types
         )
 
+    def _ingest_python_typed_receiver(
+        self, ctx: _CallScanContext, node: Node, name: str, types: dict[str, str] | None
+    ) -> bool:
+        function = node.child_by_field_name(cs.FIELD_FUNCTION)
+        if function is None or function.type != cs.TS_PY_ATTRIBUTE:
+            return False
+        receiver = function.child_by_field_name(cs.FIELD_OBJECT)
+        if receiver is None or receiver.type not in (
+            cs.TS_PY_IDENTIFIER,
+            cs.TS_PY_SUBSCRIPT,
+            cs.TS_PY_CALL,
+        ):
+            return False
+        imports = self._resolver.import_processor
+        registry = self._resolver.function_registry
+        if ctx.py_receiver_types is None:
+            shadowed = ctx.caller_params | self._resolver.python_local_names.get(
+                ctx.caller_qn, frozenset()
+            )
+            shadowed |= frozenset(
+                builtin
+                for builtin in cs.PY_RECEIVER_BUILTINS
+                if f"{ctx.module_qn}.{builtin}" in registry
+            )
+            ctx.py_receiver_types = ReceiverTypes.for_caller(
+                ctx.caller_node, imports.import_mapping.get(ctx.module_qn, {}), shadowed
+            )
+        if (
+            receiver.type == cs.TS_PY_IDENTIFIER
+            and ctx.py_receiver_types.needs_flow
+            and ctx.py_flow is None
+        ):
+            ctx.py_flow = self._python_flow(ctx.caller_node)
+        inferred = ctx.py_receiver_types.at(node, receiver, types or {}, ctx.py_flow)
+        if not inferred or self._has_compiler_target(ctx, node):
+            return False
+        if registry.get(inferred) == NodeType.CLASS:
+            # A field's element type can already be fully qualified.
+            owner = inferred
+        elif cs.SEPARATOR_DOT in inferred:
+            owner = resolve_python_dotted_class(
+                inferred, ctx.module_qn, imports, registry
+            )
+        else:
+            # A foreign or unbound type cannot justify an exact call to a
+            # class in another file that happens to share its short name.
+            qualified = ctx.py_receiver_types.imports.get(
+                inferred, f"{ctx.module_qn}.{inferred}"
+            )
+            resolved = self._resolver._follow_reexports(qualified)
+            owner = resolved if registry.get(resolved) == NodeType.CLASS else None
+        method = name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        if owner and (target := self._resolver._method_by_mro(owner, method)):
+            self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            self._ingest_resolved_call(ctx, node, name, target)
+        else:
+            self._ingest_unresolved_call(ctx, node, name)
+        return True
+
     def _ingest_named_call(
         self, ctx: _CallScanContext, call_node: Node, call_name: str
     ) -> None:
         call_var_types = self._call_var_types_for_node(ctx, call_node, call_name)
+        if ctx.is_python and self._ingest_python_typed_receiver(
+            ctx, call_node, call_name, call_var_types
+        ):
+            return
         if (
             ctx.language in generic_receivers.LANGUAGES
             and cs.SEPARATOR_DOT in call_name
@@ -8623,7 +8689,7 @@ class CallProcessor:
                     self._resolver.last_resolution = cs.EdgeResolution.EXACT
             elif (
                 callee_info
-                and callee_info[1] == ctx.caller_qn
+                and (ctx.is_python or callee_info[1] == ctx.caller_qn)
                 and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
             ):
                 callee_info = None

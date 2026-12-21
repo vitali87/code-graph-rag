@@ -103,6 +103,7 @@ PY_ANNOTATED_ASSIGNMENT_QUERY = f"(assignment type: (type) @{CAPTURE_PY_ANNOTATI
 # signature change keeps it in place and never remaps it.
 PY_RECEIVER_NAMES = frozenset({"self", "cls"})
 TS_PY_SUBSCRIPT = "subscript"
+TS_PY_SLICE = "slice"
 # The `subscript` node's index field (`os.environ["K"]` -> the `"K"` string).
 TS_PY_FIELD_SUBSCRIPT = "subscript"
 TS_PY_AUGMENTED_ASSIGNMENT = "augmented_assignment"
@@ -439,6 +440,7 @@ PY_TUPLE_CONTAINERS = frozenset({"tuple", "Tuple"})
 PY_GENERATOR_ARG_LIMITS = {"Generator": 3, "AsyncGenerator": 2}
 PY_ELLIPSIS = "..."
 PY_OPTIONAL_PATTERN = r"^(?:typing\.)?Optional\[(?P<inner>.+)\]$"
+PY_ANNOTATION_ARGS_OPEN = "["
 # A forward reference is the annotation as a string literal (`"Repo"`).
 PY_ANNOTATION_QUOTES = "\"'"
 # `type[A]` and `typing.Type[A]` annotate the class `A` itself.
@@ -597,6 +599,30 @@ PY_LIST_APPEND = "append"
 # they list is exported (issue #2855).
 PY_DUNDER_ALL_MUTATORS = frozenset({PY_LIST_APPEND, PY_LIST_EXTEND})
 PY_PRIVATE_PREFIX = "_"
+
+PY_BUILTIN_ISINSTANCE = "isinstance"
+PY_BUILTIN_ENUMERATE = "enumerate"
+PY_BUILTIN_ZIP = "zip"
+PY_BUILTIN_NEXT = "next"
+PY_BUILTIN_ITER = "iter"
+PY_MAPPING_ITEMS = "items"
+PY_MAPPING_VALUES = "values"
+PY_MAPPING_ANNOTATIONS = frozenset({"dict", "Dict", "Mapping", "MutableMapping"})
+PY_INDEXABLE_ANNOTATIONS = frozenset(
+    {"list", "List", "Sequence", "MutableSequence", "tuple", "Tuple", "deque", "Deque"}
+)
+PY_RECEIVER_BUILTINS = frozenset(
+    {
+        PY_BUILTIN_ISINSTANCE,
+        PY_BUILTIN_ENUMERATE,
+        PY_BUILTIN_ZIP,
+        PY_BUILTIN_NEXT,
+        PY_BUILTIN_ITER,
+    }
+)
+PY_CAST_MODULES = frozenset({"typing", "typing_extensions"})
+PY_CAST_NAME = "cast"
+PY_CAST_FUNCTIONS = frozenset(f"{module}.{PY_CAST_NAME}" for module in PY_CAST_MODULES)
 
 PY_AST_EVAL_MODE = "eval"
 
