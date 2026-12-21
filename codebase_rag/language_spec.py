@@ -426,13 +426,22 @@ def _php_get_name(node: Node) -> str | None:
     return _generic_get_name(node)
 
 
+def scala_node_name(node: Node) -> str | None:
+    if node.type == cs.TS_SCALA_GIVEN_DEFINITION and not node.child_by_field_name(
+        cs.FIELD_NAME
+    ):
+        row, col = node.start_point
+        return f"{cs.PREFIX_ANONYMOUS}{row}_{col}"
+    return _generic_get_name(node)
+
+
 def scala_scope_name(node: Node) -> str | None:
     """Use the JVM singleton suffix only for an object with a sibling type.
 
     A companion can precede its class or trait, so consult the source scope
     before the registry assigns duplicate names (#3330).
     """
-    name = _generic_get_name(node)
+    name = scala_node_name(node)
     if (
         name
         and node.type == cs.TS_SCALA_OBJECT_DEFINITION
@@ -605,7 +614,7 @@ SCALA_FQN_SPEC = FQNSpec(
     scope_node_types=frozenset(cs.FQN_SCALA_SCOPE_TYPES),
     function_node_types=frozenset(cs.FQN_SCALA_FUNCTION_TYPES),
     get_scope_name=scala_scope_name,
-    get_name=_generic_get_name,
+    get_name=scala_node_name,
     file_to_module_parts=_generic_file_to_module,
 )
 

@@ -416,11 +416,14 @@ def compute_parser_fingerprint(
         hasher.update(entry.encode())
     from .parsers.dart_frontend import dart_fingerprint
     from .parsers.rust_frontend import rust_fingerprint
+    from .parsers.scala_frontend.frontend import scala_fingerprint
     from .parsers.ts_frontend import ts_fingerprint
 
     for entry in dart_fingerprint(repo_path):
         hasher.update(entry.encode())
     for entry in rust_fingerprint(repo_path):
+        hasher.update(entry.encode())
+    for entry in scala_fingerprint(repo_path):
         hasher.update(entry.encode())
     for entry in ts_fingerprint(repo_path):
         hasher.update(entry.encode())

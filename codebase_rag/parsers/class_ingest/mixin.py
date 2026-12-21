@@ -162,7 +162,12 @@ def _skip_method(
         method_node
     ):
         return True
-    if settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS:
+    # A Scala given can itself own methods. Disabling local defs must
+    # not also attach those methods to the enclosing object.
+    if (
+        settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS
+        or lang_config.language == cs.SupportedLanguage.SCALA
+    ):
         return not _method_belongs_directly(method_node, class_node, lang_config)
     return _is_nested_inside_function(method_node, class_body, lang_config)
 
@@ -1171,11 +1176,12 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
-        if (
-            entry.language == cs.SupportedLanguage.DART
-            and (parents := self.import_processor.dart_analyzer.bases(entry))
-            is not None
-        ):
+        bindings = None
+        if entry.language == cs.SupportedLanguage.DART:
+            bindings = self.import_processor.dart_analyzer
+        elif entry.language == cs.SupportedLanguage.SCALA:
+            bindings = self.import_processor.scala_semanticdb
+        if bindings and (parents := bindings.bases(entry)) is not None:
             if parents:
                 return parents[0]
             raw = entry.parent_qn.removeprefix(f"{entry.module_qn}{cs.SEPARATOR_DOT}")
@@ -1717,6 +1723,13 @@ class ClassIngestMixin:
             # Go's base type of an embedded field is T for both T and
             # *T. Preserve the spelling that identifies its package.
             class_props[cs.KEY_BASE_TYPES] = list(embedded)
+        if (
+            language == cs.SupportedLanguage.SCALA
+            and self.import_processor.scala_semanticdb.facts
+        ):
+            self.import_processor.scala_semanticdb.register_type(
+                module_qn, class_start_line, class_start_col, str(node_type), class_qn
+            )
         if language == cs.SupportedLanguage.DART:
             bindings = self.import_processor.dart_analyzer
             bindings.register_type(
@@ -1927,11 +1940,11 @@ class ClassIngestMixin:
         class_props: PropertyDict,
         module_qn: str,
     ) -> None:
-        if (
-            language == cs.SupportedLanguage.SCALA
-            and class_node.type == cs.TS_SCALA_OBJECT_DEFINITION
-        ):
-            class_props[cs.KEY_KIND] = cs.SCALA_OBJECT_KIND
+        if language == cs.SupportedLanguage.SCALA:
+            if class_node.type == cs.TS_SCALA_OBJECT_DEFINITION:
+                class_props[cs.KEY_KIND] = cs.SCALA_OBJECT_KIND
+            elif class_node.type == cs.TS_SCALA_GIVEN_DEFINITION:
+                class_props[cs.KEY_KIND] = cs.SCALA_GIVEN_KIND
         elif language == cs.SupportedLanguage.PHP:
             self._record_php_namespace(
                 class_node, class_props, class_name, class_qn, module_qn

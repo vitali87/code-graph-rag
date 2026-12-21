@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package cgr.semanticdb;
+
+// Read projection of https://scalameta.org/docs/semanticdb/specification.html.
+// Keep the upstream field numbers, with a private package so the complete
+// Scala schema and this reader can share a protobuf descriptor pool.
+message TextDocuments {
+  repeated TextDocument documents = 1;
+}
+
+message TextDocument {
+  int32 schema = 1;
+  string uri = 2;
+  string text = 3;
+  repeated SymbolInformation symbols = 5;
+  repeated SymbolOccurrence occurrences = 6;
+  int32 language = 10;
+  string md5 = 11;
+  repeated Synthetic synthetics = 12;
+}
+
+message Range {
+  int32 start_line = 1;
+  int32 start_character = 2;
+  int32 end_line = 3;
+  int32 end_character = 4;
+}
+
+message SymbolOccurrence {
+  enum Role {
+    UNKNOWN_ROLE = 0;
+    REFERENCE = 1;
+    DEFINITION = 2;
+  }
+  Range range = 1;
+  string symbol = 2;
+  Role role = 3;
+}
+
+message SymbolInformation {
+  enum Kind {
+    UNKNOWN_KIND = 0;
+    METHOD = 3;
+    MACRO = 6;
+    OBJECT = 10;
+    CLASS = 13;
+    TRAIT = 14;
+    INTERFACE = 18;
+  }
+  string symbol = 1;
+  Kind kind = 3;
+  string display_name = 5;
+  Signature signature = 17;
+}
+
+message Signature {
+  ClassSignature class_signature = 1;
+  MethodSignature method_signature = 2;
+  ValueSignature value_signature = 4;
+  ExtendedMethodSignature extended_method_signature = 5;
+}
+
+message ClassSignature {
+  Scope declarations = 4;
+}
+
+message Scope {
+  repeated string symlinks = 1;
+}
+
+message MethodSignature {
+  Type return_type = 3;
+}
+
+message ExtendedMethodSignature {
+  Type return_type = 2;
+}
+
+message ValueSignature {
+  Type tpe = 1;
+}
+
+message Type {
+  TypeRef type_ref = 2;
+  TypeRef single_type = 20;
+  IdTree this_type = 21;
+}
+
+message TypeRef {
+  string symbol = 2;
+}
+
+message Synthetic {
+  Range range = 1;
+  Tree tree = 2;
+}
+
+message Tree {
+  ApplyTree apply_tree = 1;
+  FunctionTree function_tree = 2;
+  IdTree id_tree = 3;
+  SelectTree select_tree = 7;
+  TypeApplyTree type_apply_tree = 8;
+}
+
+message ApplyTree {
+  Tree function = 1;
+  repeated Tree arguments = 2;
+}
+
+message FunctionTree {
+  Tree body = 2;
+}
+
+message IdTree {
+  string symbol = 1;
+}
+
+message SelectTree {
+  Tree qualifier = 1;
+  IdTree id = 2;
+}
+
+message TypeApplyTree {
+  Tree function = 1;
+}

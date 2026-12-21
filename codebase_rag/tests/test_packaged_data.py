@@ -169,6 +169,10 @@ def wheel_names(built_wheel: Path) -> frozenset[str]:
         return frozenset(archive.namelist())
 
 
+def test_semanticdb_reader_ships_in_the_wheel(wheel_names: frozenset[str]) -> None:
+    assert "codec/semanticdb_pb2.py" in wheel_names
+
+
 def test_scip_reader_ships_in_the_wheel(wheel_names: frozenset[str]) -> None:
     assert "codec/scip_pb2.py" in wheel_names
 

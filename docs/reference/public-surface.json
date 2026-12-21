@@ -7900,6 +7900,16 @@
       "default": "treesitter"
     },
     {
+      "name": "SCALA_SEMANTICDB_ROOT",
+      "env": [
+        "SCALA_SEMANTICDB_ROOT"
+      ],
+      "env_only": false,
+      "type": "Path | None",
+      "constraints": {},
+      "default": null
+    },
+    {
       "name": "SHELL_COMMAND_ALLOWLIST",
       "env": [
         "SHELL_COMMAND_ALLOWLIST"

@@ -179,6 +179,20 @@ def _frontend_entry[Mode: StrEnum](
     return FrontendEntry(name, names, shown_setting, active, active)
 
 
+def _semanticdb_entry() -> FrontendEntry:
+    # This frontend reads existing files. No compiler is needed on PATH.
+    root = settings.SCALA_SEMANTICDB_ROOT
+    configured = root is not None
+    status = "set" if configured else "unset"
+    return FrontendEntry(
+        cs.FrontendName.SEMANTICDB,
+        (_display_name(cs.SupportedLanguage.SCALA),),
+        f"{cs.SETTING_SCALA_SEMANTICDB_ROOT}={status}",
+        True,
+        configured,
+    )
+
+
 def frontend_catalog() -> list[FrontendEntry]:
     return [
         _frontend_entry(
@@ -244,6 +258,7 @@ def frontend_catalog() -> list[FrontendEntry]:
             dart_frontend.resolve_dart_frontend,
             dart_frontend.dart_frontend_available,
         ),
+        _semanticdb_entry(),
         _frontend_entry(
             cs.FrontendName.SCIP,
             (cs.SupportedLanguage.RUST,),
