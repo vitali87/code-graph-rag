@@ -68,7 +68,10 @@ class LuaTypeInferenceEngine:
                 self._process_variable_declaration(current, module_qn, local_var_types)
             stack.extend(reversed(current.children))
 
-        logger.debug(ls.LUA_VAR_TYPE_MAP_BUILT, count=len(local_var_types))
+        logger.debug(
+            "Built Lua variable type map with {count} variables",
+            count=len(local_var_types),
+        )
         return local_var_types
 
     def _process_variable_declaration(
@@ -94,7 +97,11 @@ class LuaTypeInferenceEngine:
                 func_calls[i], module_qn, local_var_types
             ):
                 local_var_types[var_name] = var_type
-                logger.debug(ls.LUA_VAR_INFERRED, var_name=var_name, var_type=var_type)
+                logger.debug(
+                    "Inferred Lua variable: {var_name} -> {var_type}",
+                    var_name=var_name,
+                    var_type=var_type,
+                )
 
     def _extract_var_names(self, assignment: TreeSitterNodeProtocol) -> list[str]:
         names: list[str] = []
@@ -135,7 +142,7 @@ class LuaTypeInferenceEngine:
                     class_qn = self._infer_from_constructor_call(child, module_qn)
                 case cs.TS_LUA_IDENTIFIER if safe_decode_text(
                     child
-                ) == cs.LUA_SETMETATABLE and isinstance(value_node, Node):
+                ) == "setmetatable" and isinstance(value_node, Node):
                     class_qn = self._infer_from_setmetatable(
                         value_node, module_qn, local_var_types or {}
                     )

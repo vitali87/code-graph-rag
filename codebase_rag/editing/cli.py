@@ -91,7 +91,7 @@ def _sanitise_terminal_block(text: str) -> str:
 def show_cmd(count: int, show_diff: bool, repo_path: Path) -> None:
     entries = load_history(repo_path.resolve())
     if not entries:
-        click.echo(cs.EDIT_SHOW_NONE)
+        click.echo("No recorded edit transactions")
         return
     for entry in reversed(entries[-count:]):
         files = entry.get(cs.EDIT_KEY_FILES, [])
@@ -101,16 +101,14 @@ def show_cmd(count: int, show_diff: bool, repo_path: Path) -> None:
             if isinstance(verification, dict)
             else True
         )
-        header = cs.EDIT_SHOW_HEADER.format(
+        header = "{tx}  {at}  {count} file(s)  verification={ok}".format(
             tx=_sanitise_terminal_line(entry.get(cs.EDIT_KEY_ID, "")),
             at=_sanitise_terminal_line(entry.get(cs.EDIT_KEY_AT, "")),
             count=len(files),
             ok=_sanitise_terminal_line(ok_value),
         )
         if recorded_project := entry_project(entry):
-            header += cs.EDIT_SHOW_PROJECT.format(
-                project=_sanitise_terminal_line(recorded_project)
-            )
+            header += f"  project={_sanitise_terminal_line(recorded_project)}"
         click.echo(_sanitise_terminal_line(header))
         for staged in files:
             click.echo(f"  {_sanitise_terminal_line(staged.get(cs.KEY_PATH, ''))}")
@@ -148,20 +146,14 @@ def undo_cmd(count: int, repo_path: Path, project: str | None) -> None:
                 target = project or outcome.project or default_project
                 restored_by_project.setdefault(target, set()).update(outcome.files)
                 click.echo(
-                    cs.EDIT_UNDO_DONE.format(
-                        tx=_sanitise_terminal_line(outcome.transaction_id),
-                        count=len(outcome.files),
-                    )
+                    f"Undid transaction {_sanitise_terminal_line(outcome.transaction_id)} ({len(outcome.files)} file(s))"
                 )
                 for restored_path in outcome.files:
                     click.echo(f"  {_sanitise_terminal_line(restored_path)}")
             else:
                 failed = True
                 click.secho(
-                    cs.EDIT_UNDO_STOPPED.format(
-                        tx=_sanitise_terminal_line(outcome.transaction_id),
-                        reason=_sanitise_terminal_line(outcome.message),
-                    ),
+                    f"Stopped at transaction {_sanitise_terminal_line(outcome.transaction_id)}: {_sanitise_terminal_line(outcome.message)}",
                     fg="red",
                     err=True,
                 )
@@ -182,9 +174,9 @@ def undo_cmd(count: int, repo_path: Path, project: str | None) -> None:
 def _resync_command(
     root: Path, name: str, explicit_project: str | None, default_project: str
 ) -> str:
-    command = cs.EDIT_UNDO_RESYNC_COMMAND.format(repo=root)
+    command = f"cgr start --repo-path {root} --update-graph"
     if explicit_project is not None or name != default_project:
-        command += cs.EDIT_UNDO_RESYNC_PROJECT.format(project=name)
+        command += f" --project-name {name}"
     return command
 
 
@@ -199,16 +191,13 @@ def _report_resync(
     safe_name = _sanitise_terminal_line(name)
     if isinstance(result, Exception):
         command = _resync_command(root, safe_name, explicit_project, default_project)
-        message = cs.EDIT_UNDO_GRAPH_STALE.format(
-            error=_sanitise_terminal_line(result),
-            command=_sanitise_terminal_line(command),
-        )
+        message = f"The files are restored but the graph was not updated ({_sanitise_terminal_line(result)}); it still describes the undone edit. Run '{_sanitise_terminal_line(command)}' to bring it in line."
         click.secho(_sanitise_terminal_line(message), fg="yellow", err=True)
     elif result:
-        message = cs.EDIT_UNDO_GRAPH_SYNCED.format(count=count, project=safe_name)
+        message = f"Re-ingested {count} restored file(s) into the graph ({safe_name})"
         click.echo(_sanitise_terminal_line(message))
     else:
-        message = cs.EDIT_UNDO_GRAPH_NOT_INDEXED.format(project=safe_name)
+        message = f"No graph to update: project {safe_name} is not indexed (pass --project if the edit was made under another name)"
         click.echo(_sanitise_terminal_line(message), err=True)
 
 

@@ -21,7 +21,7 @@ class FileWriter:
     def __init__(self, project_root: str = ".", *, files: ProjectFiles | None = None):
         self.files = files if files is not None else ProjectFiles(Path(project_root))
         self.project_root = self.files.root
-        logger.info(ls.FILE_WRITER_INIT.format(root=self.project_root))
+        logger.info(f"FileWriter initialized with root: {self.project_root}")
 
     def _write_validated(self, file_path: Path, content: str) -> FileCreationResult:
         if is_git_internal(file_path, self.project_root):
@@ -31,7 +31,7 @@ class FileWriter:
         try:
             self.files.write_text(file_path, content, create=True, resolve=False)
             logger.info(
-                ls.FILE_WRITER_SUCCESS.format(chars=len(content), path=file_path)
+                f"[FileWriter] Successfully wrote {len(content)} characters to {file_path}"
             )
             return FileCreationResult(file_path=str(file_path))
         except Exception as e:

@@ -50,14 +50,16 @@ _REGISTRATIONS = (
 )
 
 
+_PHP_ATTRIBUTE_LIST = "attribute_list"
+_PHP_ATTRIBUTE = "attribute"
+
+
 def _class_name(name: Node | None) -> str:
     return ascii_fold(_compile_class_name(name) or "") if name is not None else ""
 
 
 def _arguments(call: Node) -> list[Node]:
-    field = (
-        cs.FIELD_PARAMETERS if call.type == cs.TS_PHP_ATTRIBUTE else cs.FIELD_ARGUMENTS
-    )
+    field = cs.FIELD_PARAMETERS if call.type == _PHP_ATTRIBUTE else cs.FIELD_ARGUMENTS
     args = call.child_by_field_name(field)
     return (
         [c for c in args.named_children if c.type == cs.TS_PHP_ARGUMENT] if args else []
@@ -180,10 +182,10 @@ def _attributes(node: Node) -> list[Node]:
     return [
         attr
         for group in node.named_children
-        if group.type == cs.TS_PHP_ATTRIBUTE_LIST
+        if group.type == _PHP_ATTRIBUTE_LIST
         for attrs in group.named_children
         for attr in attrs.named_children
-        if attr.type == cs.TS_PHP_ATTRIBUTE
+        if attr.type == _PHP_ATTRIBUTE
         if _class_name(next(iter(attr.named_children), None)) in _SYMFONY
     ]
 
@@ -200,36 +202,57 @@ def _attribute(attr: Node) -> tuple[str | None, list[str]]:
     return path, methods
 
 
+def _expand_symfony_prefixes(
+    qn: str,
+    path: str,
+    methods: list[str],
+    prefixes: list[tuple[str | None, list[str]]],
+) -> list[RouteRegistration]:
+    routes: list[RouteRegistration] = []
+    for prefix, defaults in prefixes:
+        if prefix is None or not (prefix or path):
+            continue
+        verbs = defaults if methods == [METHOD_ANY] else methods
+        routes.extend(
+            RouteRegistration(verb, _path(prefix, path), None, "", handler_qn=qn)
+            for verb in verbs
+        )
+    return routes
+
+
+def _symfony_member_routes(
+    resolver: CallResolver,
+    owner_name: str,
+    member: Node,
+    prefixes: list[tuple[str | None, list[str]]],
+) -> list[RouteRegistration]:
+    method = _decode(member.child_by_field_name(cs.FIELD_NAME))
+    if not method:
+        return []
+    routes: list[RouteRegistration] = []
+    for attr in _attributes(member):
+        path, methods = _attribute(attr)
+        if path is None or not (qn := _method(resolver, owner_name, method)):
+            continue
+        routes.extend(_expand_symfony_prefixes(qn, path, methods, prefixes))
+    return routes
+
+
 def _symfony(resolver: CallResolver, declaration: Node) -> list[RouteRegistration]:
     body = declaration.child_by_field_name(cs.FIELD_BODY)
     owner = declaration.child_by_field_name(cs.FIELD_NAME)
     if body is None or owner is None:
         return []
+    owner_name = _class_name(owner)
     prefixes = [_attribute(attr) for attr in _attributes(declaration)] or [
         ("", [METHOD_ANY])
     ]
     routes: list[RouteRegistration] = []
     for member in body.named_children:
-        if member.type != cs.TS_PHP_METHOD_DECLARATION:
-            continue
-        for attr in _attributes(member):
-            method = _decode(member.child_by_field_name(cs.FIELD_NAME))
-            path, methods = _attribute(attr)
-            if (
-                not method
-                or path is None
-                or not (qn := _method(resolver, _class_name(owner), method))
-            ):
-                continue
-            for prefix, defaults in prefixes:
-                if prefix is None or not (prefix or path):
-                    continue
-                for verb in defaults if methods == [METHOD_ANY] else methods:
-                    routes.append(
-                        RouteRegistration(
-                            verb, _path(prefix, path), None, "", handler_qn=qn
-                        )
-                    )
+        if member.type == cs.TS_PHP_METHOD_DECLARATION:
+            routes.extend(
+                _symfony_member_routes(resolver, owner_name, member, prefixes)
+            )
     return routes
 
 
@@ -286,6 +309,19 @@ class _Router:
     prefix: str | None
 
 
+def _prepend_group_prefix(obj: Node, prefix: str | None) -> str | None:
+    args = _arguments(obj)
+    part = php_literal_text(_value(args[0])) if args else None
+    if part is None or prefix is None:
+        return None
+    return _path(part, prefix)
+
+
+def _is_laravel_route_facade(call: Node, in_routes: bool) -> bool:
+    scope = _class_name(call.child_by_field_name(cs.FIELD_SCOPE))
+    return scope == _FACADE or (scope == "route" and in_routes)
+
+
 def _router(call: Node, apps: set[str], in_routes: bool) -> _Router | None:
     # Follow only the Laravel group builder, never an arbitrary fluent call.
     prefix: str | None = ""
@@ -301,16 +337,9 @@ def _router(call: Node, apps: set[str], in_routes: bool) -> _Router | None:
         if name not in _GROUP_MODIFIERS:
             return None
         if name == "prefix":
-            args = _arguments(obj)
-            part = php_literal_text(_value(args[0])) if args else None
-            prefix = (
-                _path(part, prefix) if part is not None and prefix is not None else None
-            )
+            prefix = _prepend_group_prefix(obj, prefix)
         call = obj
-    scope = _class_name(call.child_by_field_name(cs.FIELD_SCOPE))
-    if scope == _FACADE or (scope == "route" and in_routes):
-        return _Router(True, prefix)
-    return None
+    return _Router(True, prefix) if _is_laravel_route_facade(call, in_routes) else None
 
 
 def _group(
@@ -326,6 +355,30 @@ def _group(
         return None
     param = _group_param(closure)
     return body, _path(_path(prefix, router.prefix), part), {param} if param else set()
+
+
+def _handle_php_route_call(
+    resolver: CallResolver,
+    node: Node,
+    prefix: str,
+    apps: set[str],
+    in_routes: bool,
+) -> tuple[list[RouteRegistration], tuple[Node, str, set[str]] | None, bool]:
+    name = ascii_fold(_decode(node.child_by_field_name(cs.FIELD_NAME)) or "")
+    if name not in _REGISTRATIONS or not (router := _router(node, apps, in_routes)):
+        return [], None, False
+    if name == "group":
+        return [], _group(node, router, prefix), True
+    if router.prefix is None:
+        return [], None, False
+    found = _registration(
+        resolver,
+        node,
+        name,
+        _path(prefix, router.prefix),
+        router.laravel,
+    )
+    return found, None, False
 
 
 def collect_php_routes(
@@ -346,21 +399,13 @@ def collect_php_routes(
         elif node.type == cs.TS_PHP_ASSIGNMENT_EXPRESSION:
             _binding(node, apps)
         elif node.type in _CALLS:
-            name = ascii_fold(_decode(node.child_by_field_name(cs.FIELD_NAME)) or "")
-            if name in _REGISTRATIONS and (router := _router(node, apps, in_routes)):
-                if name == "group":
-                    if group := _group(node, router, prefix):
-                        stack.append(group)
-                    continue
-                if router.prefix is not None:
-                    routes.extend(
-                        _registration(
-                            resolver,
-                            node,
-                            name,
-                            _path(prefix, router.prefix),
-                            router.laravel,
-                        )
-                    )
+            found, group, is_group = _handle_php_route_call(
+                resolver, node, prefix, apps, in_routes
+            )
+            routes.extend(found)
+            if is_group:
+                if group is not None:
+                    stack.append(group)
+                continue
         stack.extend((child, prefix, apps) for child in reversed(node.named_children))
     return routes
