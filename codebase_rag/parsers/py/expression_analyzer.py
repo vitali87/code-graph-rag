@@ -13,7 +13,7 @@ from ...types_defs import FunctionRegistryTrieProtocol, NodeType, SimpleNameLook
 from ...utils import qn_markers
 from ..enum_variants import declared_variants, is_python_enum
 from ..import_processor import ImportProcessor
-from ..utils import follow_reexports, safe_decode_text
+from ..utils import follow_reexports, module_qn_for_entity, safe_decode_text
 from .utils import resolve_class_name, resolve_dotted_class
 
 # An inline receiver is handed to the expression rules only when its text can
@@ -80,6 +80,10 @@ if TYPE_CHECKING:
             self, caller: Node, module_qn: str
         ) -> frozenset[str]: ...
 
+        def is_name_shadowed_at(
+            self, node: Node, name: str, module_qn: str
+        ) -> bool: ...
+
         def _get_mro(self, class_qn: str) -> list[str]: ...
 
         def _find_class_node(self, class_qn: str) -> Node | None: ...
@@ -125,11 +129,8 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             qn = self._resolve_class_name(name, module_qn)
         if not qn or not is_python_enum(self._get_mro(qn)):
             return None
-        scope = owner.parent
-        while scope is not None and scope.type not in _OWN_SCOPE_BOUNDARIES:
-            scope = scope.parent
         head = name.partition(cs.SEPARATOR_DOT)[0]
-        if scope is not None and head in self.locally_bound_names(scope, module_qn):
+        if self.is_name_shadowed_at(owner, head, module_qn):
             return None
         return qn
 
@@ -154,7 +155,10 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         if definition is None or member is None:
             return qn, False
         if definition not in self._enum_members:
-            origin = qn.rpartition(cs.SEPARATOR_DOT)[0]
+            origin = (
+                module_qn_for_entity(qn, self.module_qn_to_file_path)
+                or qn.rpartition(cs.SEPARATOR_DOT)[0]
+            )
             self._enum_members[definition] = frozenset(
                 v.name
                 for v in declared_variants(

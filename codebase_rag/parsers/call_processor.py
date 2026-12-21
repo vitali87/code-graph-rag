@@ -9636,6 +9636,21 @@ class CallProcessor:
                 method = func.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE)
                 if enum[1] and method and (name := safe_decode_text(method)):
                     return self._resolver._method_by_mro(enum[0], name)
+                if (
+                    not enum[1]
+                    and receiver.type == cs.TS_PY_ATTRIBUTE
+                    and method is not None
+                    and (name := safe_decode_text(method))
+                    and (attr := receiver.child_by_field_name(cs.TS_PY_FIELD_ATTRIBUTE))
+                    and (attr_name := safe_decode_text(attr))
+                ):
+                    for owner in self._resolver._c3_mro(enum[0]):
+                        nested_qn = f"{owner}{cs.SEPARATOR_DOT}{attr_name}"
+                        if (
+                            self._resolver.function_registry.get(nested_qn)
+                            == NodeType.CLASS
+                        ):
+                            return self._resolver._method_by_mro(nested_qn, name)
                 return None
             callee_info = ctx.resolve_func(
                 call_name,

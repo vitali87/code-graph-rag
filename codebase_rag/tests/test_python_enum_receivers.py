@@ -137,3 +137,100 @@ def shadowed(Color): return Color.RED.describe()
     )
     assert calls.get("each") == ("app.Color.describe", "exact"), calls
     assert calls.get("shadowed") != ("app.Color.describe", "exact")
+
+
+def test_nested_enum_and_nested_class_on_enum(tmp_path: Path) -> None:
+    calls = _calls(
+        tmp_path,
+        """from django.db import models
+from enum import Enum, nonmember
+
+class Order:
+    class Status(models.TextChoices):
+        OK = "ok"
+        def describe(self): return self.label
+
+class Color(Enum):
+    RED = 1
+    @nonmember
+    class Helper:
+        @staticmethod
+        def describe(): return "helper"
+    def describe(self): return self.name
+""",
+        """from colors import Color, Order
+def nested_enum(): return Order.Status.OK.describe()
+def nested_missing(): return Order.Status.MISSING.describe()
+def nested_helper(): return Color.Helper.describe()
+""",
+    )
+    assert calls == {
+        "nested_enum": ("colors.Order.Status.describe", "exact"),
+        "nested_helper": ("colors.Color.Helper.describe", "exact"),
+    }
+
+
+def test_comprehension_target_shadows_enum_only_inside_comprehension(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    _write(
+        root,
+        "colors.py",
+        """from enum import Enum
+class Color(Enum):
+    RED = 1
+    def describe(self): return self.name
+""",
+    )
+    _write(
+        root,
+        "app.py",
+        """from colors import Color
+def render_shadowed(items):
+    Color.RED.describe()
+    return [Color.RED.describe() for Color in items]
+def outer_only(items):
+    _ = [Color for Color in items]
+    return Color.RED.describe()
+def inner_only(items):
+    _ = Color
+    return [Color.RED.describe() for Color in items]
+""",
+    )
+    graph = _index(root, MagicMock())
+    edges = [
+        (a.split(".")[-1], b.removeprefix(graph.project + "."), p["resolution"])
+        for a, rel, b, p in graph.edges
+        if rel == "CALLS" and b.endswith(".describe")
+    ]
+    assert ("outer_only", "colors.Color.describe", "exact") in edges
+    assert ("inner_only", "colors.Color.describe", "exact") not in edges
+    assert edges.count(("render_shadowed", "colors.Color.describe", "exact")) == 1
+
+
+def test_clear_python_inference_caches_clears_enum_members(tmp_path: Path) -> None:
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parser_loader import load_parsers
+
+    root = tmp_path / "project"
+    _write(
+        root,
+        "app.py",
+        """from enum import Enum
+class Color(Enum):
+    RED = 1
+    def describe(self): return self.name
+def use(): return Color.RED.describe()
+""",
+    )
+    parsers, queries = load_parsers()
+    updater = GraphUpdater(
+        ingestor=MagicMock(), repo_path=root, parsers=parsers, queries=queries
+    )
+    updater.run(force=True)
+    py_engine = updater.factory.type_inference._python_type_inference
+    assert py_engine is not None
+    assert py_engine._enum_members
+    updater._clear_python_inference_caches()
+    assert not py_engine._enum_members
