@@ -39,6 +39,7 @@ from . import param_slots as ps
 from .cpp import utils as cpp_utils
 from .csharp import arity as csharp_arity
 from .csharp import utils as csharp_utils
+from .dart.utils import dart_return_type_name
 from .utils import safe_decode_with_fallback
 
 # Identifiers, dotted paths and Rust `::` paths inside an annotation. Generic
@@ -507,7 +508,14 @@ def _extract_c_type_facts(node: Node) -> TypeFacts:
     return _extract_c_cpp_type_facts(node if split is None else split)
 
 
+def _extract_dart_type_facts(node: Node) -> TypeFacts:
+    # A Dart constructor produces its owning class, including a factory
+    # whose implementation returns a subtype.
+    return TypeFacts(dart_return_type_name(node), None)
+
+
 _EXTRACTORS = {
+    cs.SupportedLanguage.DART: _extract_dart_type_facts,
     cs.SupportedLanguage.PYTHON: _extract_python_type_facts,
     cs.SupportedLanguage.JS: _extract_js_ts_type_facts,
     cs.SupportedLanguage.TS: _extract_js_ts_type_facts,
