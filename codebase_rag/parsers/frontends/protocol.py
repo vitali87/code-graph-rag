@@ -12,6 +12,7 @@ from typing import Protocol, runtime_checkable
 from ...constants.languages import SupportedLanguage
 from ...services import IngestorProtocol
 from ...types_defs import FunctionRegistryTrieProtocol, SimpleNameLookup
+from ..csharp_frontend.schemas import MemberFacts
 from ..emissions import FrontendEmitResult
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
@@ -35,6 +36,11 @@ class ResolvedCallSite:
     target_file: str
     target_line: int
     target_col: int
+    # Generated members join on their owning declaration and signature.
+    generated_target: tuple[str, str] | None = None
+    # For a call writing through arguments, indexed by the call-site
+    # argument position. A negative slot denotes a non-output argument.
+    output_ordinals: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +128,8 @@ class SemanticFacts:
     # filled by the call carries what the call produced.
     out_writes: dict[CallSiteKey, dict[int, str]] = field(default_factory=dict)
 
+    members: MemberFacts | None = None
+
     def is_empty(self) -> bool:
         return not (
             self.resolved_call_sites
@@ -133,6 +141,7 @@ class SemanticFacts:
             or self.arg_flows
             or self.bind_flows
             or self.out_writes
+            or self.members
         )
 
 

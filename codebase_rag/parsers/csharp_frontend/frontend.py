@@ -27,6 +27,7 @@ from ...utils import safe_xml
 from ...utils.path_utils import is_regular_file, rglob_files
 from ..build_lock import artifact_fresh, build_cached_artifact, newest_source_mtime
 from ..frontend_mode import resolve_frontend_mode
+from .schemas import MemberFacts, parse_members
 
 # Base-classification join key: (rel_file, type_start_line) -> {base_simple_name: kind}.
 BaseKindMap = dict[tuple[str, int], dict[str, str]]
@@ -46,6 +47,7 @@ class CSharpCallSite(NamedTuple):
     target_file: str
     target_line: int
     target_col: int
+    output_ordinals: tuple[int, ...] = ()
 
 
 class CSharpQueryCall(NamedTuple):
@@ -84,6 +86,7 @@ class CSharpSemanticFacts(NamedTuple):
     # variable filled by `TryParse(s, out var n)` looks untouched, so a sink fed
     # from it has no edge.
     out_writes: dict[CallSiteKey, dict[int, str]]
+    members: MemberFacts | None = None
 
 
 def _empty_facts() -> CSharpSemanticFacts:
@@ -94,7 +97,13 @@ def _empty_facts() -> CSharpSemanticFacts:
 
 _DOTNET = "dotnet"
 _TOOL_SRC = Path(__file__).parent / "roslyn"
-_TOOL_SOURCES = ("Frontend.csproj", "Program.cs", "Frontend.cs")
+_TOOL_SOURCES = (
+    "Frontend.csproj",
+    "Program.cs",
+    "Frontend.cs",
+    "ValueFlow.cs",
+    "SemanticMembers.cs",
+)
 _DLL_NAME = "Frontend.dll"
 _BUILD_LOCK = ".build-lock"
 # Same mkdir-lock discipline as the eval oracle: build the assembly ONCE, then
@@ -319,7 +328,11 @@ def _parse_payload(stdout: str, stderr: str = "") -> CSharpSemanticFacts:
                 int(site["col"]),
                 site["name"],
             ): CSharpCallSite(
-                site["name"], site["tfile"], int(site["tline"]), int(site["tcol"])
+                site["name"],
+                site["tfile"],
+                int(site["tline"]),
+                int(site["tcol"]),
+                tuple(site.get("outputs", ())),
             )
             for site in payload.get("calls", [])
         },
@@ -345,6 +358,7 @@ def _parse_payload(stdout: str, stderr: str = "") -> CSharpSemanticFacts:
         arg_flows=_arg_flows(payload.get("arg_flows", [])),
         bind_flows=_bind_flows(payload.get("bind_flows", [])),
         out_writes=_out_writes(payload.get("out_writes", [])),
+        members=parse_members(payload),
     )
     if not any(facts) and stderr.strip():
         # A well-formed but entirely empty payload means the workspace load
