@@ -165,10 +165,23 @@ def python_binding_from_node(
     pair = _py_binding_pair(node)
     if pair is None:
         return None
+    return _python_call_binding(
+        pair, call_name(pair[1]), import_map, ctor_by_name, handles
+    )
+
+
+def _python_call_binding(
+    pair: tuple[str, Node],
+    raw: str | None,
+    import_map: dict[str, str],
+    ctor_by_name: dict[str, HandleConstructor],
+    handles: dict[str, HandleBinding] | None = None,
+) -> tuple[str, HandleBinding] | None:
     target_name, call = pair
-    raw = call_name(call)
     ctor = registry_match(ctor_by_name, raw, import_map)
     if ctor is None:
+        if not handles:
+            return None
         derived = _derived_python_binding(raw, handles)
         return None if derived is None else (target_name, derived)
     identity = literal_target(call, ctor.target_arg, ctor.target_kw)
@@ -221,21 +234,22 @@ def python_bindings_from_node(
         return None
     target_name, call = pair
     raw = call_name(call)
-    ctor = registry_match(ctor_by_name, raw, import_map)
-    if ctor is None:
-        if raw is None:
-            return None
-        receiver, sep, method = raw.rpartition(cs.SEPARATOR_DOT)
-        if not sep:
-            return None
-        derived = frozenset(
-            parent
-            for parent in handles.get(receiver, ())
-            if method in IO_HANDLE_DERIVES.get(parent.kind, frozenset())
-        )
-        return None if not derived else (target_name, derived)
-    identity = literal_target(call, ctor.target_arg, ctor.target_kw)
-    return target_name, frozenset({HandleBinding(kind=ctor.kind, identity=identity)})
+    # Reuse constructor bindings, including client-specific metadata. Only
+    # a derived handle can have multiple parents after two branches meet.
+    if direct := _python_call_binding(pair, raw, import_map, ctor_by_name):
+        name, binding = direct
+        return name, frozenset({binding})
+    if raw is None:
+        return None
+    receiver, sep, method = raw.rpartition(cs.SEPARATOR_DOT)
+    if not sep:
+        return None
+    derived = frozenset(
+        parent
+        for parent in handles.get(receiver, ())
+        if method in IO_HANDLE_DERIVES.get(parent.kind, frozenset())
+    )
+    return None if not derived else (target_name, derived)
 
 
 def _collect_inherited_python_handles(
