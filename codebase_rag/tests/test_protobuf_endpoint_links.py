@@ -159,3 +159,61 @@ def test_protobuf_ingestor_without_repo_path_links_contracts(tmp_path: Path) -> 
     assert {
         n.resource.qualified_name for n in index.nodes if n.resource.kind == "CONTRACT"
     } == {_OP, _UNUSED}
+
+
+def test_malformed_network_url_is_skipped_while_valid_urls_link(
+    tmp_path: Path,
+) -> None:
+    root, out = tmp_path / "billing", tmp_path / "out"
+    _write(root)
+    (root / "bad_client.py").write_text(
+        'import requests\ndef broken(): return requests.get("http://[bad")\n',
+        encoding="utf-8",
+    )
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ProtobufFileIngestor(str(out), repo_path=str(root)),
+        root,
+        parsers,
+        queries,
+        capture=resolve_capture(["io"]),
+    ).run(force=True)
+    index = pb.GraphCodeIndex.FromString((out / cs.PROTOBUF_INDEX_FILE).read_bytes())
+    assert _edges(index, "RESOLVES_TO") == {(_URL, _ROUTE), (_ROUTE, _OP)}
+
+
+def test_deeply_nested_yaml_contract_is_skipped_without_aborting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, out = tmp_path / "billing", tmp_path / "out"
+    _write(root)
+    (root / "nested.yaml").write_text(
+        "openapi: 3.0.0\npaths: " + "[" * 2000 + "]" * 2000,
+        encoding="utf-8",
+    )
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        real_safe_load = yaml.safe_load
+
+        def _raising_safe_load(stream: str) -> object:
+            if "[[[[" in stream:
+                raise RecursionError("maximum recursion depth exceeded")
+            return real_safe_load(stream)
+
+        monkeypatch.setattr(yaml, "safe_load", _raising_safe_load)
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ProtobufFileIngestor(str(out), repo_path=str(root)),
+        root,
+        parsers,
+        queries,
+        capture=resolve_capture(["io"]),
+    ).run(force=True)
+    index = pb.GraphCodeIndex.FromString((out / cs.PROTOBUF_INDEX_FILE).read_bytes())
+    assert _edges(index, "RESOLVES_TO") == {(_URL, _ROUTE), (_ROUTE, _OP)}
+    assert {
+        n.resource.qualified_name for n in index.nodes if n.resource.kind == "CONTRACT"
+    } == {_OP, _UNUSED}

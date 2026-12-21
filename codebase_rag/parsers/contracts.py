@@ -206,7 +206,10 @@ def _base_path(document: dict[str, JsonValue]) -> str:
         url = server.get("url")
         if not isinstance(url, str):
             return ""
-        prefixes.add(urlparse(url).path.rstrip(cs.SEPARATOR_SLASH))
+        try:
+            prefixes.add(urlparse(url).path.rstrip(cs.SEPARATOR_SLASH))
+        except ValueError:
+            return ""
     if len(prefixes) != 1:
         return ""
     only = prefixes.pop()
@@ -217,7 +220,7 @@ def _parse_document(path: Path, text: str) -> JsonValue:
     if path.suffix.lower() == cs.CONTRACT_JSON_EXTENSION:
         try:
             return loads_json(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
     try:
         import yaml
@@ -229,7 +232,7 @@ def _parse_document(path: Path, text: str) -> JsonValue:
         return None
     try:
         return yaml.safe_load(text)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         return None
 
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 from .. import constants as cs
 from .endpoint_prefixes import UNKNOWN_LEAD_SEGMENT
@@ -127,6 +127,16 @@ def _direction_compatible(directions: frozenset[str], method: str) -> bool:
 _TEMPLATE_PARAM_RE = re.compile(r"^(\{[^/]+\}|<[^/]+>|:[^/]+)$")
 
 
+def _parse_url(url: str) -> ParseResult | None:
+    """Parse a client URL literal, returning None for malformed netlocs/IPv6."""
+    try:
+        parsed = urlparse(url)
+        _ = parsed.hostname
+    except ValueError:
+        return None
+    return parsed
+
+
 def url_matches_template(url: str, template: str) -> bool:
     """Match a literal request URL's path against a route template.
 
@@ -140,7 +150,9 @@ def url_matches_template(url: str, template: str) -> bool:
     a leading slash could be anything, and a protocol-relative
     ``//cdn.example.com/x`` is an external reference; both stay rejected.
     """
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
+    if parsed is None:
+        return False
     is_absolute = bool(parsed.scheme and parsed.netloc)
     is_rooted = not parsed.netloc and url.startswith("/")
     if not (is_absolute or is_rooted):
@@ -176,7 +188,9 @@ def url_suffix_match_lead(url: str, template: str) -> str | None:
     a template carrying the unknown-lead marker already tail-matches in
     :func:`url_matches_template`, so it stays out of this mode.
     """
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
+    if parsed is None:
+        return None
     is_absolute = bool(parsed.scheme and parsed.netloc)
     is_rooted = not parsed.netloc and url.startswith("/")
     if not (is_absolute or is_rooted):
@@ -201,7 +215,9 @@ KEY_MOUNT_PREFIX = "mount_prefix"
 def _anchored_url_segments(url: str) -> list[str]:
     # Path segments of an absolute or root-relative URL; a bare relative
     # URL has no anchor to match a mount against, so it yields none.
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
+    if parsed is None:
+        return []
     is_absolute = bool(parsed.scheme and parsed.netloc)
     is_rooted = not parsed.netloc and url.startswith("/")
     if not (is_absolute or is_rooted):
@@ -424,7 +440,8 @@ def _str_frozenset(value: ResultValue) -> frozenset[str]:
 
 
 def _host_stem(url: str) -> str | None:
-    host = urlparse(url).hostname
+    parsed = _parse_url(url)
+    host = parsed.hostname if parsed is not None else None
     return host.lower().replace("_", "-") if host else None
 
 
@@ -464,7 +481,10 @@ def link_endpoint_resources(
     """Match client URLs using the same rules for live and exported graphs."""
     created = 0
     for network_qn, (url, directions, caller_projects) in networks.items():
-        rootful = not urlparse(url).netloc and url.startswith("/")
+        parsed = _parse_url(url)
+        if parsed is None:
+            continue
+        rootful = not parsed.netloc and url.startswith("/")
         candidates = _candidate_endpoints(url, rootful, caller_projects, endpoints)
         exact, suffix, mounts = _match_candidates(
             url, directions, candidates, endpoints
