@@ -5267,7 +5267,7 @@ def structural_delta(
         arity_findings=_arity_findings(after, repo_root),
         new_duplicates=_new_duplicates(fetch_all, project_name, fresh, longer_prefixes),
         new_import_cycles=_new_import_cycles(before, after),
-        stale_importers=_stale_importers(after, symbols),
+        stale_importers=_stale_importers(after, symbols, repo_root),
         tests_reaching=_tests_reaching(
             fetch_all, project_name, touched, longer_prefixes, gone_callers
         )
@@ -5297,7 +5297,9 @@ def _module_of(qualified_name: str) -> str:
     return head if sep else ""
 
 
-def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporter]:
+def _stale_importers(
+    after: Snapshot, symbols: SymbolDelta, repo_root: Path | None = None
+) -> list[StaleImporter]:
     """Importers still naming a module every moved symbol has left.
 
     A MOVE is a rename whose module segment changed; a plain rename keeps the
@@ -5312,12 +5314,14 @@ def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporte
     """
     vacated: set[str] = set()
     moved_names: dict[str, set[str]] = {}
+    destinations: dict[str, set[str]] = {}
     for renamed in symbols["renamed"]:
         old_qn = str(renamed["old"])
         old_module = _module_of(old_qn)
         new_module = _module_of(str(renamed["new"]))
         if old_module and old_module != new_module:
             vacated.add(old_module)
+            destinations.setdefault(old_module, set()).add(renamed["new"])
             moved_names.setdefault(old_module, set()).add(
                 old_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
             )
@@ -5331,13 +5335,21 @@ def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporte
     vacated -= still_defined
     if not vacated:
         return []
+    sources = _SourceTrees(repo_root)
     stale: list[StaleImporter] = []
     for importer, targets in after.imports.items():
         # One entry per IMPORTER, not per stale target: the finding is that
         # this module still points at somewhere the move emptied, and naming
         # the same importer once per vacated target would repeat it.
         if not any(
-            _imports_what_left(after, importer, target, moved_names[target])
+            _imports_what_left(
+                after,
+                importer,
+                target,
+                moved_names[target],
+                destinations[target],
+                sources,
+            )
             for target in targets & vacated
         ):
             continue
@@ -5351,17 +5363,80 @@ def _stale_importers(after: Snapshot, symbols: SymbolDelta) -> list[StaleImporte
     return sorted(stale, key=lambda entry: (entry["path"], entry["importer"]))
 
 
+def _followed_dotted_move(
+    after: Snapshot,
+    importer: str,
+    target: str,
+    destinations: set[str],
+    sources: _SourceTrees,
+) -> bool:
+    """Prove a retained `import pkg.old` no longer reaches a moved symbol.
+
+    The move keeps the import for its side effects and adds `import pkg.new`.
+    Both edges now survive (#2653). Clear the old one only in a rewritten
+    Python file where every use of the package goes to a new location.
+    """
+    path = after.module_paths.get(importer, "")
+    if path not in after.paths or not path.endswith(".py"):
+        return False
+    parsed = sources.python_ast(path)
+    if parsed is None:
+        return False
+    imports = [
+        alias
+        for stmt in ast.walk(parsed)
+        if isinstance(stmt, ast.Import)
+        for alias in stmt.names
+        if target.endswith(cs.SEPARATOR_DOT + alias.name)
+    ]
+    if (
+        len(imports) != 1
+        or imports[0].asname
+        or cs.SEPARATOR_DOT not in imports[0].name
+    ):
+        return False
+    root = imports[0].name.partition(cs.SEPARATOR_DOT)[0]
+    prefix = target.removesuffix(imports[0].name)
+    relocated = {
+        name for name in destinations if _module_of(name) in after.imports[importer]
+    }
+    # Follow each package reference outwards. A bare package passed on to
+    # another function, or any access through the old path, stays suspect.
+    parents = {n.value: n for n in ast.walk(parsed) if isinstance(n, ast.Attribute)}
+    seen = False
+    for node in ast.walk(parsed):
+        if not isinstance(node, ast.Name) or node.id != root:
+            continue
+        seen = True
+        expr: ast.expr = node
+        name = prefix + root
+        while expr in parents:
+            attr = parents[expr]
+            name += cs.SEPARATOR_DOT + attr.attr
+            if name in relocated:
+                break
+            expr = attr
+        else:
+            return False
+    return seen
+
+
 def _imports_what_left(
-    after: Snapshot, importer: str, target: str, moved: set[str]
+    after: Snapshot,
+    importer: str,
+    target: str,
+    moved: set[str],
+    destinations: set[str],
+    sources: _SourceTrees,
 ) -> bool:
     """Whether `importer`'s import of the vacated `target` can reach a moved name.
 
     The graph has no node for a module constant, so a module left holding
     only `TAX_RATE = 0.2` reads as vacated; the moved function's own
     `from old import TAX_RATE` then failed the move it was carried for.
-    Only a named import of something that did NOT move is cleared; a
-    whole-module import, or one the graph recorded without names, may still
-    reach the moved symbol and stays stale. So does a wildcard (`from old
+    An import of a name that stayed is safe. A whole-module import stays
+    suspect unless the caller demonstrably followed the move through its
+    package. So does a wildcard (`from old
     import *`, recorded as `*`), unless the vacated module imports every
     moved name back for the star to carry. A `from pkg import util` binds
     the module itself under its last segment, so `util.helper()` still
@@ -5371,6 +5446,8 @@ def _imports_what_left(
     names = {
         name for (src, dst, name) in after.imported if src == importer and dst == target
     }
+    if names == {""}:
+        return not _followed_dotted_move(after, importer, target, destinations, sources)
     if cs.IMPORTED_NAME_WILDCARD in names:
         kept = {name for (src, _dst, name) in after.imported if src == target}
         if not moved <= kept:

@@ -90,6 +90,19 @@ def test_a_call_through_the_module_follows_the_move(
     assert run.stdout.strip() == "12.0"
 
 
+@pytest.mark.parametrize("remaining", ["shop.util", "shop", "getattr(shop, 'util')"])
+def test_a_remaining_use_of_the_old_package_keeps_the_rollback_guard(
+    temp_repo: Path, remaining: str
+) -> None:
+    b = "import shop.util\n" + CALL.format(receiver="shop.util")
+    b += f"\n\ndef old_module():\n    return {remaining}\n"
+    root, store, updater = _shop(temp_repo, b)
+    report = _move(root, store, updater)
+    assert not report.applied
+    assert cs.CONTRACT_STALE_IMPORTER.format(sites="shop/b.py:0") in report.message
+    assert (root / "shop/b.py").read_text() == b
+
+
 def test_a_module_name_still_used_keeps_its_import(temp_repo: Path) -> None:
     """`util.TAX_RATE` still needs `util`: only the call is rewritten."""
     b = (
