@@ -23,6 +23,7 @@ from ..types_defs import (
 )
 from ..utils import qn_markers
 from ..utils.source_encoding import grammar_bytes
+from .class_ingest.utils import bfs_mro, c3_linearize
 from .cpp import utils as cpp_utils
 from .csharp import utils as csharp_utils
 from .csharp.overloads import (
@@ -69,8 +70,10 @@ from .utils import (
     PythonStarRules,
     _latest_first,
     _star_binds,
+    follow_reexports,
     module_qn_for_entity,
     safe_decode_text,
+    strip_angle_type_arguments,
 )
 
 if TYPE_CHECKING:
@@ -230,27 +233,12 @@ def _rust_assoc_path(call: _CallSite) -> tuple[list[str], str] | None:
         return None
     segments = [
         segment
-        for segment in _drop_angle_groups(name).split(cs.SEPARATOR_DOUBLE_COLON)
+        for segment in strip_angle_type_arguments(name).split(cs.SEPARATOR_DOUBLE_COLON)
         if segment
     ]
     if len(segments) < 2:
         return None
     return segments[:-1], segments[-1]
-
-
-def _drop_angle_groups(text: str) -> str:
-    if cs.CHAR_ANGLE_OPEN not in text:
-        return text
-    kept: list[str] = []
-    depth = 0
-    for char in text:
-        if char == cs.CHAR_ANGLE_OPEN:
-            depth += 1
-        elif char == cs.CHAR_ANGLE_CLOSE:
-            depth = max(0, depth - 1)
-        elif depth == 0:
-            kept.append(char)
-    return "".join(kept)
 
 
 def _trie_search_name(call_name: str) -> str:
@@ -702,18 +690,7 @@ class CallResolver:
         return class_qn
 
     def _mro(self, class_qn: str) -> list[str]:
-        # BFS over the inheritance graph, self first; guards cycles.
-        seen: set[str] = set()
-        order: list[str] = []
-        queue: deque[str] = deque([class_qn])
-        while queue:
-            cur = queue.popleft()
-            if cur in seen:
-                continue
-            seen.add(cur)
-            order.append(cur)
-            queue.extend(self.class_inheritance.get(cur, []))
-        return order
+        return bfs_mro(class_qn, self.class_inheritance)
 
     def record_callable_field_binding(
         self, class_qn: str, field: str, func_qn: str
@@ -751,11 +728,6 @@ class CallResolver:
         if len(classes) == 1:
             return self._field_bindings.get((next(iter(classes)), field), set()), True
         return set(), False
-
-    def callable_field_targets(
-        self, field: str, recv_type: str | None = None
-    ) -> set[str]:
-        return self.callable_field_targets_with_provenance(field, recv_type)[0]
 
     def _resolve_class_qn_from_type(
         self, var_type: str, import_map: dict[str, str], module_qn: str
@@ -960,7 +932,11 @@ class CallResolver:
             and language == cs.SupportedLanguage.RUST
             and not self._rust_crate_reaches(module_qn, result[1])
         ):
-            logger.debug(ls.CALL_RUST_OUTSIDE_CRATE, call_name=call_name, qn=result[1])
+            logger.debug(
+                "Dropped Rust call into a crate outside the caller's dependencies: {call_name} -> {qn}",
+                call_name=call_name,
+                qn=result[1],
+            )
             return None
         if result is not None and self._receiver_typed_by_name(call_name, caller_qn):
             # The receiver's class is only what its parameter's name spells
@@ -2041,7 +2017,11 @@ class CallResolver:
         if not candidates:
             return None
         qn = candidates[0]
-        logger.debug(ls.CALL_GO_SAME_PACKAGE, call_name=call_name, qn=qn)
+        logger.debug(
+            "Go same-package resolution: {call_name} -> {qn}",
+            call_name=call_name,
+            qn=qn,
+        )
         return self.function_registry[qn], qn
 
     def _go_build_variant_candidates(
@@ -2611,7 +2591,10 @@ class CallResolver:
         if handled:
             return result
         if self._untyped_receiver_guess_is_ambiguous(call):
-            logger.debug(ls.CALL_AMBIGUOUS_UNTYPED_RECEIVER, call_name=call_name)
+            logger.debug(
+                "Untyped receiver with several same-named candidates, not guessed: {call_name}",
+                call_name=call_name,
+            )
             self._remember_cacheable(cache_key, None)
             return None
 
@@ -4067,7 +4050,10 @@ class CallResolver:
             and self._rust_method_owner_matches(qn, owners, names, self_type)
         ]
         if not candidates:
-            logger.debug(ls.CALL_RUST_OWNER_UNRESOLVED, call_name=call.call_name)
+            logger.debug(
+                "No method of the type a Rust call names matches: {call_name}",
+                call_name=call.call_name,
+            )
             return None
         best = self._best_trie_candidate(candidates, call.module_qn)
         owner = best.rpartition(cs.SEPARATOR_DOT)[0]
@@ -4746,7 +4732,9 @@ class CallResolver:
         ):
             return False
         logger.debug(
-            ls.CALL_EXTERNAL_MODULE_RECEIVER, call_name=call_name, target=target
+            "Call on external module receiver, no first-party target: {call_name} (module {target})",
+            call_name=call_name,
+            target=target,
         )
         return True
 
@@ -5218,7 +5206,7 @@ class CallResolver:
     def php_constructor(self, class_qn: str) -> tuple[str, str] | None:
         """The `__construct` a `new` of `class_qn` runs: the class's own, else
         the nearest one it inherits, which PHP runs in its place."""
-        return self._php_method(class_qn, cs.PHP_METHOD_CONSTRUCT)
+        return self._php_method(class_qn, "__construct")
 
     def _php_method(self, class_qn: str, method_name: str) -> tuple[str, str] | None:
         # PHP method names are ASCII case-insensitive, so a child's
@@ -7275,20 +7263,6 @@ class CallResolver:
                 return True
         return False
 
-    def _has_separator(self, call_name: str) -> bool:
-        return (
-            cs.SEPARATOR_DOT in call_name
-            or cs.SEPARATOR_DOUBLE_COLON in call_name
-            or cs.CHAR_COLON in call_name
-        )
-
-    def _get_separator(self, call_name: str) -> str:
-        if cs.SEPARATOR_DOUBLE_COLON in call_name:
-            return cs.SEPARATOR_DOUBLE_COLON
-        if cs.CHAR_COLON in call_name:
-            return cs.CHAR_COLON
-        return cs.SEPARATOR_DOT
-
     def _try_python_wildcard_import(
         self,
         call_name: str,
@@ -7442,7 +7416,11 @@ class CallResolver:
 
         for wildcard_qn in potential_qns:
             if wildcard_qn in self.function_registry:
-                logger.debug(ls.CALL_WILDCARD, call_name=call_name, qn=wildcard_qn)
+                logger.debug(
+                    "Wildcard-resolved call: {call_name} -> {qn}",
+                    call_name=call_name,
+                    qn=wildcard_qn,
+                )
                 return self.function_registry[wildcard_qn], wildcard_qn
         return None
 
@@ -8054,7 +8032,9 @@ class CallResolver:
                 # module's qn; the module never binds its key (issue #2435).
                 return None
             logger.debug(
-                ls.CALL_SAME_MODULE, call_name=call_name, qn=same_module_func_qn
+                "Same-module resolution: {call_name} -> {qn}",
+                call_name=call_name,
+                qn=same_module_func_qn,
             )
             return self.function_registry[same_module_func_qn], same_module_func_qn
         return None
@@ -8275,7 +8255,11 @@ class CallResolver:
             )
 
         best_candidate_qn = self._best_trie_candidate(possible_matches, module_qn)
-        logger.debug(ls.CALL_TRIE_FALLBACK, call_name=call_name, qn=best_candidate_qn)
+        logger.debug(
+            "Trie-based fallback resolution: {call_name} -> {qn}",
+            call_name=call_name,
+            qn=best_candidate_qn,
+        )
         self.last_resolution = cs.EdgeResolution.HEURISTIC
         return self.function_registry[best_candidate_qn], best_candidate_qn
 
@@ -8822,7 +8806,7 @@ class CallResolver:
 
         if inherited := self._resolve_inherited_method(class_qn, method_name):
             logger.debug(
-                ls.CALL_TYPE_INFERRED_INHERITED,
+                "Type-inferred inherited object method resolved: {call_name} -> {method_qn} (via {obj}:{var_type})",
                 call_name=call_name,
                 method_qn=inherited[1],
                 obj=object_name,
@@ -8914,13 +8898,30 @@ class CallResolver:
 
         if method_qn in self.function_registry:
             logger.debug(
-                ls.CALL_IMPORT_STATIC, call_name=call_name, method_qn=method_qn
+                "Import-resolved static call: {call_name} -> {method_qn}",
+                call_name=call_name,
+                method_qn=method_qn,
             )
             return self.function_registry[method_qn], method_qn
         if result := self._try_resolve_js_namespace_member(
             target, method_name, language
         ):
             return result
+        if language == cs.SupportedLanguage.PYTHON:
+            followed = follow_reexports(
+                method_qn,
+                self.import_processor.python_runtime_exports,
+                self.function_registry,
+                python_stars=self.import_processor.python_runtime_star_rules,
+            )
+            if followed != method_qn and followed in self.function_registry:
+                logger.debug(
+                    "Import-resolved static call: {call_name} -> {method_qn}",
+                    call_name=call_name,
+                    method_qn=followed,
+                )
+                return self.function_registry[followed], followed
+            return None
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _try_resolve_js_namespace_member(
@@ -8977,7 +8978,11 @@ class CallResolver:
     ) -> tuple[str, str] | None:
         for qn in lua_utils.member_spellings(owner_qn, member, separator):
             if qn in self.function_registry:
-                logger.debug(ls.CALL_LUA_TABLE_MEMBER, call_name=call_name, qn=qn)
+                logger.debug(
+                    "Lua table-member resolution: {call_name} -> {qn}",
+                    call_name=call_name,
+                    qn=qn,
+                )
                 return self.function_registry[qn], qn
         return None
 
@@ -9034,7 +9039,11 @@ class CallResolver:
         member_qn = min(candidates)
         if len(candidates) > 1:
             self.last_resolution = cs.EdgeResolution.HEURISTIC
-        logger.debug(ls.CALL_PACKAGE_MEMBER, member=member_name, qn=member_qn)
+        logger.debug(
+            "Package-member resolved call: {member} -> {qn}",
+            member=member_name,
+            qn=member_qn,
+        )
         return self.function_registry[member_qn], member_qn
 
     def _resolve_imported_class_qn(
@@ -9119,7 +9128,9 @@ class CallResolver:
         method_qn = f"{module_qn}.{method_name}"
         if method_qn in self.function_registry:
             logger.debug(
-                ls.CALL_OBJECT_METHOD, call_name=call_name, method_qn=method_qn
+                "Object method resolved: {call_name} -> {method_qn}",
+                call_name=call_name,
+                method_qn=method_qn,
             )
             return self.function_registry[method_qn], method_qn
         return None
@@ -9143,7 +9154,7 @@ class CallResolver:
                 method_qn = f"{class_qn}.{method_name}"
                 if method_qn in self.function_registry:
                     logger.debug(
-                        ls.CALL_INSTANCE_ATTR,
+                        "Instance-resolved self-attribute call: {call_name} -> {method_qn} (via {attr_ref}:{var_type})",
                         call_name=call_name,
                         method_qn=method_qn,
                         attr_ref=attribute_ref,
@@ -9242,7 +9253,7 @@ class CallResolver:
 
         if inherited_method := self._resolve_inherited_method(class_qn, method_name):
             logger.debug(
-                ls.CALL_INSTANCE_INHERITED,
+                "Instance-resolved inherited call: {call_name} -> {method_qn} (via {class_name}:{var_type})",
                 call_name=call_name,
                 method_qn=inherited_method[1],
                 class_name=class_name,
@@ -10282,7 +10293,7 @@ class CallResolver:
             return False
         prefix = call_name.split(cs.SEPARATOR_DOT, 1)[0]
         typed = local_var_types.get(prefix) if local_var_types else None
-        if typed and typed != cs.DART_DYNAMIC_TYPE:
+        if typed and typed != "dynamic":
             return False
         return bool(
             self._dart_prefix_targets(prefix, module_qn)
@@ -10767,7 +10778,7 @@ class CallResolver:
 
             if method_qn in self.function_registry:
                 logger.debug(
-                    ls.CALL_CHAINED,
+                    "Resolved chained call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
                     call_name=call_name,
                     method_qn=method_qn,
                     obj_expr=object_expr,
@@ -10779,7 +10790,7 @@ class CallResolver:
                 full_object_type, final_method
             ):
                 logger.debug(
-                    ls.CALL_CHAINED_INHERITED,
+                    "Resolved chained inherited call: {call_name} -> {method_qn} (via {obj_expr}:{obj_type})",
                     call_name=call_name,
                     method_qn=inherited_method[1],
                     obj_expr=object_expr,
@@ -10830,16 +10841,23 @@ class CallResolver:
 
         current_class_qn = class_context
         if not current_class_qn:
-            logger.debug(ls.CALL_SUPER_NO_CONTEXT, call_name=call_name)
+            logger.debug(
+                "No class context provided for super() call: {call_name}",
+                call_name=call_name,
+            )
             return None
 
         if current_class_qn not in self.class_inheritance:
-            logger.debug(ls.CALL_SUPER_NO_INHERITANCE, class_qn=current_class_qn)
+            logger.debug(
+                "No inheritance info for class {class_qn}", class_qn=current_class_qn
+            )
             return None
 
         parent_classes = self.class_inheritance[current_class_qn]
         if not parent_classes:
-            logger.debug(ls.CALL_SUPER_NO_PARENTS, class_qn=current_class_qn)
+            logger.debug(
+                "No parent classes found for {class_qn}", class_qn=current_class_qn
+            )
             return None
 
         if result := self._resolve_inherited_method(
@@ -10847,14 +10865,14 @@ class CallResolver:
         ):
             callee_type, parent_method_qn = result
             logger.debug(
-                ls.CALL_SUPER_RESOLVED,
+                "Resolved super() call: {call_name} -> {method_qn}",
                 call_name=call_name,
                 method_qn=parent_method_qn,
             )
             return callee_type, parent_method_qn
 
         logger.debug(
-            ls.CALL_SUPER_UNRESOLVED,
+            "Could not resolve super() call: {call_name} in parents of {class_qn}",
             call_name=call_name,
             class_qn=current_class_qn,
         )
@@ -11081,51 +11099,15 @@ class CallResolver:
         return None if holders.isdisjoint(order) else order
 
     def _c3_mro(self, class_qn: str) -> list[str]:
-        # Python's linearisation (C3). A hierarchy it rejects (a cycle, or
-        # bases in an order no class could have) cannot have been defined,
-        # so the breadth-first order stands in for it.
-        memo: dict[str, list[str] | None] = {}
-
-        def linearise(cls: str, active: frozenset[str]) -> list[str] | None:
-            if cls in memo:
-                return memo[cls]
-            if cls in active:
-                return None
-            bases = [
+        # Python's linearisation (C3), falling back to breadth-first on cycles
+        # or inconsistent base hierarchies.
+        return c3_linearize(
+            class_qn,
+            lambda cls: [
                 self._follow_reexports(base)
                 for base in self.class_inheritance.get(cls, [])
-            ]
-            sequences: list[list[str]] = []
-            for base in bases:
-                if (base_order := linearise(base, active | {cls})) is None:
-                    return None
-                sequences.append(list(base_order))
-            sequences.append(bases)
-            if (order := self._c3_merge(cls, sequences)) is not None:
-                memo[cls] = order
-            return order
-
-        return linearise(class_qn, frozenset()) or [
-            self._follow_reexports(qn) for qn in self._mro(class_qn)
-        ]
-
-    @staticmethod
-    def _c3_merge(class_qn: str, sequences: list[list[str]]) -> list[str] | None:
-        order = [class_qn]
-        while sequences := [seq for seq in sequences if seq]:
-            head = next(
-                (
-                    seq[0]
-                    for seq in sequences
-                    if not any(seq[0] in other[1:] for other in sequences)
-                ),
-                None,
-            )
-            if head is None:
-                return None
-            order.append(head)
-            sequences = [seq[1:] if seq[0] == head else seq for seq in sequences]
-        return order
+            ],
+        ) or [self._follow_reexports(qn) for qn in self._mro(class_qn)]
 
     def _resolve_inherited_method(
         self, class_qn: str, method_name: str, own_members: bool = True
@@ -11282,28 +11264,6 @@ class CallResolver:
 
         return None
 
-    def _calculate_import_distance(
-        self, candidate_qn: str, caller_module_qn: str
-    ) -> int:
-        caller_parts = caller_module_qn.split(cs.SEPARATOR_DOT)
-        candidate_parts = candidate_qn.split(cs.SEPARATOR_DOT)
-
-        common_prefix = 0
-        for i in range(min(len(caller_parts), len(candidate_parts))):
-            if caller_parts[i] == candidate_parts[i]:
-                common_prefix += 1
-            else:
-                break
-
-        base_distance = max(len(caller_parts), len(candidate_parts)) - common_prefix
-
-        if candidate_qn.startswith(
-            cs.SEPARATOR_DOT.join(caller_parts[:-1]) + cs.SEPARATOR_DOT
-        ):
-            base_distance -= 1
-
-        return base_distance
-
     def _import_distance_fast(
         self,
         candidate_qn: str,
@@ -11410,7 +11370,9 @@ class CallResolver:
                 else cs.TEXT_UNKNOWN
             )
             logger.debug(
-                ls.CALL_JAVA_RESOLVED, call_text=call_text, method_qn=result[1]
+                "Java method call resolved: {call_text} -> {method_qn}",
+                call_text=call_text,
+                method_qn=result[1],
             )
 
         return result

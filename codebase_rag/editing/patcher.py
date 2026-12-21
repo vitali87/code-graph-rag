@@ -91,7 +91,7 @@ def line_col_to_byte(source: bytes, line: int, col: int) -> int:
 def byte_to_line_col(source: bytes, offset: int) -> tuple[int, int]:
     """(1-based line, 0-based byte column) of a byte offset."""
     if offset < 0 or offset > len(source):
-        raise PatcherError(cs.PATCH_BAD_OFFSET.format(offset=offset))
+        raise PatcherError(f"Byte offset {offset} is outside the file")
     line = source.count(b"\n", 0, offset) + 1
     line_start = source.rfind(b"\n", 0, offset) + 1
     return line, offset - line_start
@@ -112,7 +112,9 @@ def apply_span_edits(source: bytes, edits: Iterable[SpanEdit]) -> bytes:
         if edit.start < 0 or edit.end > len(source) or edit.start > edit.end:
             raise PatcherError(cs.PATCH_BAD_SPAN.format(start=edit.start, end=edit.end))
         if edit.start < previous_end:
-            raise PatcherError(cs.PATCH_OVERLAP.format(start=edit.start, end=edit.end))
+            raise PatcherError(
+                f"Edit ({edit.start}, {edit.end}) overlaps an earlier edit in the same file"
+            )
         previous_end = max(previous_end, edit.end)
     out = bytearray(source)
     for edit in reversed(ordered):
@@ -131,11 +133,10 @@ _IDENTIFIER_TYPES = frozenset(
         cs.TS_PRIVATE_PROPERTY_IDENTIFIER,
         cs.TS_GO_FIELD_IDENTIFIER,
         cs.TS_GO_PACKAGE_IDENTIFIER,
-        cs.TS_RS_FIELD_IDENTIFIER,
+        "field_identifier",
         cs.TS_PY_IDENTIFIER,
-        cs.PATCH_TS_FIELD_IDENTIFIER,
-        cs.PATCH_TS_NAMESPACE_IDENTIFIER,
-        cs.PATCH_TS_STATEMENT_IDENTIFIER,
+        "namespace_identifier",
+        "statement_identifier",
         # tree-sitter-php spells every function, method, class and call name
         # as a `name` node (issue #2768). No other loaded grammar has that
         # node type; the `name` inside a `$var` stays out (`_identifier_at`).
@@ -151,15 +152,15 @@ _FORMATTERS: dict[cs.SupportedLanguage, tuple[str, tuple[str, ...], str]] = {
     # gofmt -l prints the file name when it would reformat it.
     cs.SupportedLanguage.GO: (
         cs.PATCH_GOFMT,
-        (cs.PATCH_GOFMT_LIST_FLAG,),
+        ("-l",),
         cs.PATCH_GOFMT_PROBE_FLAG,
     ),
     cs.SupportedLanguage.RUST: (
         cs.PATCH_RUSTFMT,
         (
-            cs.PATCH_RUSTFMT_CHECK_FLAG,
-            cs.PATCH_RUSTFMT_EDITION_FLAG,
-            cs.PATCH_RUSTFMT_EDITION,
+            "--check",
+            "--edition",
+            "2021",
         ),
         cs.PATCH_VERSION_FLAG,
     ),
@@ -425,7 +426,7 @@ class Patcher:
         try:
             return path.resolve().relative_to(self.repo_root).as_posix()
         except (OSError, ValueError) as error:
-            raise PatcherError(cs.PATCH_OUTSIDE_ROOT.format(path=file)) from error
+            raise PatcherError(f"Path is outside the repository: {file}") from error
 
     def source(self, file: str | Path) -> bytes:
         key = self._relative(file)
@@ -531,9 +532,7 @@ class Patcher:
             root = parser.parse(source).root_node
             node = _identifier_at(root, start, end)
             if node is None or (node.start_byte, node.end_byte) != (start, end):
-                raise PatcherError(
-                    cs.PATCH_NOT_AN_IDENTIFIER.format(path=key, line=line, col=col)
-                )
+                raise PatcherError(f"{key}:{line}:{col} is not a whole identifier")
             if _keeps_its_key(node):
                 replacement = old + cs.PATCH_SHORTHAND_KEY_SEPARATOR + new
         self._edits.setdefault(key, []).append(

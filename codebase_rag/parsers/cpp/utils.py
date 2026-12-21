@@ -140,12 +140,10 @@ def _token_text(token: Node) -> str:
         if token.type == cs.TS_CPP_RAW_STRING_LITERAL:
             # A CRLF checkout's line break is the same one new-line as an LF
             # checkout's (translation phase 1), so both give one name.
-            raw = raw.replace(cs.CPP_SOURCE_CRLF, cs.CPP_SOURCE_NEWLINE).replace(
-                cs.CPP_LITERAL_BACKSLASH, cs.CPP_LITERAL_ESCAPED_BACKSLASH
-            )
+            raw = raw.replace("\r\n", "\n").replace("\\", "\\\\")
         # A dot leader the literal already holds is written as its escape, so
         # it never reads as a `.` that CPP_TEMPLATE_ARG_DOT stands in for.
-        raw = raw.replace(cs.CPP_TEMPLATE_ARG_DOT, cs.CPP_TEMPLATE_ARG_DOT_ESCAPE)
+        raw = raw.replace(cs.CPP_TEMPLATE_ARG_DOT, "\\u2024")
         return raw.translate(_LITERAL_LINE_ESCAPES)
     return cs.CHAR_SPACE.join(raw.split())
 
@@ -280,7 +278,7 @@ def extract_destructor_name(destructor_node: Node) -> str:
         if child.type == cs.CppNodeType.IDENTIFIER and child.text:
             class_name = safe_decode_text(child)
             return f"{cs.CPP_DESTRUCTOR_PREFIX}{class_name}"
-    return cs.CPP_FALLBACK_DESTRUCTOR
+    return "~destructor"
 
 
 def _extract_name_from_function_definition(func_node: Node) -> str | None:
@@ -929,7 +927,7 @@ def _collect_preceding_declaration_names(
     for sibling in scope.children:
         if sibling.start_byte >= node.start_byte:
             return
-        if sibling.type == cs.TS_CPP_CONDITION_CLAUSE:
+        if sibling.type == "condition_clause":
             _collect_preceding_declaration_names(sibling, node, names, functions)
             continue
         if sibling.type != cs.CppNodeType.DECLARATION:
@@ -943,10 +941,10 @@ def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
     # (`[=]` / `[&]`) is present, meaning every enclosing local is visible.
     has_default = False
     for child in lambda_node.children:
-        if child.type != cs.TS_CPP_LAMBDA_CAPTURE_SPECIFIER:
+        if child.type != "lambda_capture_specifier":
             continue
         for cap in child.children:
-            if cap.type == cs.TS_CPP_LAMBDA_DEFAULT_CAPTURE:
+            if cap.type == "lambda_default_capture":
                 has_default = True
             elif name := _lambda_capture_name(cap):
                 names.add(name)
@@ -956,7 +954,7 @@ def _lambda_captures_by_default(lambda_node: Node, names: set[str]) -> bool:
 def _lambda_capture_name(cap: Node) -> str | None:
     if cap.type == cs.CppNodeType.IDENTIFIER:
         return safe_decode_text(cap) or None
-    if cap.type == cs.TS_CPP_LAMBDA_CAPTURE_INITIALIZER:
+    if cap.type == "lambda_capture_initializer":
         # `[project = expr]` binds its LEADING identifier.
         return next(
             (

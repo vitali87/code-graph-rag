@@ -157,19 +157,7 @@ STRUCTURAL_EDITOR = (
 )
 
 # MCP tool descriptions
-MCP_LIST_PROJECTS = (
-    "List all indexed projects in the knowledge graph database. "
-    "Returns a list of project names that have been indexed. A server scoped "
-    "to a workspace lists the workspace's indexed projects, and names the ones "
-    "the graph does not hold in `not_indexed`, with a `hint` saying how to "
-    "index them."
-)
 
-MCP_DELETE_PROJECT = (
-    "Delete a specific project from the knowledge graph database. "
-    "This removes all nodes associated with the project while preserving other projects. "
-    "Use list_projects first to see available projects."
-)
 
 MCP_WIPE_DATABASE = (
     "WARNING: Completely wipe the entire database, removing ALL indexed projects. "
@@ -182,28 +170,7 @@ MCP_INDEX_REPOSITORY = (
     "Use update_repository for incremental updates. Only use when explicitly requested."
 )
 
-MCP_UPDATE_REPOSITORY = (
-    "Update the repository in the knowledge graph without clearing existing data. "
-    "Use this for incremental updates."
-)
 
-MCP_REINGEST = (
-    "Re-ingest specific files into the knowledge graph after editing them. "
-    "Re-parses only the given files and the files that depend on them, and "
-    "re-resolves calls in that set only; an edit that leaves a file's "
-    "interface unchanged (a comment, or a function body no other file's "
-    "resolution reads) re-parses no dependents at all. An edit lands in the "
-    "graph in the time it takes to parse the affected dependents (hundreds "
-    "of milliseconds for a typical file, seconds for a hub imported by "
-    "dozens) instead of a full update_repository pass. "
-    "Paths are relative to the project root; files that no longer exist are "
-    "removed from the graph; paths the project's ignore rules exclude are "
-    "skipped and reported rather than indexed. Repository-wide passes are "
-    "not re-run: code-quality findings (smells, vulnerabilities, patterns) "
-    "and URL-to-endpoint links are rebuilt only by update_repository. "
-    "Returns the files re-parsed, the dependents re-parsed with them, the "
-    "files removed, the paths skipped, and the elapsed milliseconds."
-)
 MCP_PARAM_REINGEST_PATHS = (
     "Files to re-ingest, relative to the project root (created, modified, or deleted)."
 )
@@ -333,20 +300,6 @@ MCP_PARAM_MAX_DEPTH = (
     "Farthest test to report, in hops from the qualified name (optional; "
     "default: no bound)."
 )
-MCP_ANNOTATE = (
-    "Attach a durable note (a Gloss) to one definition in the graph, never to "
-    "the source file. `target` names the definition the way `resolve` does, "
-    "optionally with `#getter`, `#setter` or `#deleter` after it to name one "
-    "member of a property (a `#` opening a name, as in a JS private member, "
-    "is part of the name); "
-    "a name matching several definitions is refused with the candidates, so "
-    "pass a qualified name to disambiguate. `kind` types the claim "
-    "(invariant, mirrors, platform-conditional, safety-precondition); "
-    "`mentions` lists other definitions the note refers to, each becoming a "
-    'MENTIONS edge. Write the WHY that is not in the code ("safe because '
-    'validate() runs first"), not a restatement of what the code does. '
-    "Returns the stored gloss, or an error and nothing written."
-)
 MCP_GLOSSES = (
     "Notes (Glosses) about one definition: `annotating` are filed on it, "
     "`mentioning` are filed on other definitions and refer to it. `target` "
@@ -389,26 +342,12 @@ MCP_PARAM_GLOSS_MENTIONS = (
 MCP_PARAM_GLOSS_AUTHOR = (
     "Optional. Who is writing the note (an agent or session name); default `agent`."
 )
-MCP_DELETE_GLOSS = (
-    "Delete one agent-authored Gloss note from the graph by its "
-    "`qualified_name` (as returned by `annotate` or `glosses`), scoped to "
-    "the selected project. Never modifies source files."
-)
 MCP_DEAD_CODE = (
     "Report functions, methods, and optionally classes that appear unreachable "
     "from entry points, tests, decorated handlers, runtime hooks, and (when "
     "`public_roots` is true) public/exported symbols. Set `public_roots` to "
     "false in an application or service to surface unused public code. "
     + _MCP_DETERMINISTIC_NOTE
-)
-MCP_CHECK = (
-    "Report the structural delta of the working tree against a git ref "
-    "(`base`, default `HEAD`): symbols added/removed/renamed, dangling callers "
-    "and importers, call-site arity findings, new duplicates, new import "
-    "cycles, and tests reaching the edited symbols. With `isolated=true` "
-    "(default), restores the graph and hash cache after measuring so repeated "
-    "checks compare against the same baseline; classified as a writer because "
-    "measuring re-ingests changed files against the shared store."
 )
 MCP_GRAPH_STATS = (
     "Return node label counts, relationship type counts, and (when unscoped "
@@ -422,27 +361,6 @@ MCP_FIND_PATH = (
     "`rel_types`), up to `max_depth` hops (1 to 10; default 6). Each endpoint "
     "accepts a qualified name, bare name, dotted suffix, or `path:line`. "
     + _MCP_DETERMINISTIC_NOTE
-)
-MCP_RUN_CYPHER = (
-    "Execute a read-only, project-scoped Cypher query directly against the graph "
-    "with no LLM required. Enforces read-only keyword/procedure validation, "
-    "rejects unbounded variable-length paths (`[*]`), checks the engine EXPLAIN "
-    "plan before executing, requires project-attributable projections (or "
-    "project-restricted aggregates) and filters returned rows to the active "
-    "`project`, runs read-only on SQLite, and caps returned rows at `limit` "
-    "(1 to 1000; default 200). Disabled under `--workspace`."
-)
-MCP_FIND_FILES = (
-    "Recursively find files matching a glob pattern inside the repository, "
-    "sorted deterministically. Respects `.gitignore` and `.cgrignore` unless "
-    "`include_ignored` is true, always skips `.git`, never follows symlinks, "
-    "and hides sensitive paths unless `ALLOW_SENSITIVE_READS` is enabled."
-)
-MCP_SEARCH_TEXT = (
-    "Search repository text files deterministically for a literal substring "
-    "or regular expression (`regex=true`). Respects `.gitignore` and "
-    "`.cgrignore`, skips `.git`, symlinks, binary files, huge files, and "
-    "sensitive paths, and returns sorted `{path, line, col, text}` matches."
 )
 MCP_PARAM_GLOSS_QN = (
     "The Gloss node's `qualified_name` (for example `gloss:0123456789abcdef`), "
@@ -501,29 +419,6 @@ MCP_PARAM_MODULE_QN = "The module's qualified name (for example `myproj.pkg.util
 MCP_PARAM_THROUGH_REEXPORTS = (
     "Also list the modules that reach it through re-exports (default false)."
 )
-MCP_RENAME = (
-    "Rename a function, method, class or other definition everywhere the graph "
-    "knows it is referenced: the definition, every call, reference and "
-    "instantiation site, import statements (aliases kept), overrides in both "
-    "directions, and Python `__all__` entries. Refuses when any site was "
-    "resolved heuristically, by overload fan-out, or only by a trace, unless "
-    "`allow_heuristic` is true. It also refuses when the source names the "
-    "symbol where the graph has no site (a call the index missed), listing "
-    "those occurrences as `unplanned`; `allow_heuristic` rewrites them as "
-    "guessed sites. A class referenced by an inheritance or type "
-    "annotation edge that carries no rewrite location refuses regardless of "
-    "`allow_heuristic`. A method that overrides or implements something "
-    "outside the project (a library base, an `@Override`/`override` no "
-    "project base alone accounts for, a Python `__dunder__` method) refuses "
-    "unless "
-    "`allow_external_override` is true. Every rewritten file must still parse; "
-    "otherwise nothing is written. Set `dry_run` to see the plan and diff "
-    "without touching the tree. Applied edits are recorded for `cgr edits "
-    "undo`, and Markdown mentions of the old name are listed for a human to "
-    "review. Large apply replies return counts, a verification verdict, and "
-    "short samples instead of the diff and graph delta. See `edits_show` "
-    "with `include_diff=true` for a recorded edit's diff."
-)
 MCP_PARAM_RENAME_INCLUDE_DETAILS = (
     "True: return the full report (may be large). False: only the compact "
     "receipt. Omit to keep full previews and compact oversized apply replies."
@@ -567,73 +462,6 @@ MCP_CHANGE_SIGNATURE = (
     "is undone when its postcondition fails. Set `dry_run` to see the plan and "
     "diff without touching the tree. Applied edits are recorded for `cgr edits "
     "undo`."
-)
-MCP_MOVE = (
-    "Move a module-level function or class to another module. The definition "
-    "(decorators, docstring, adjacent comments) is cut and pasted into "
-    "`target_module` (a dotted module name or a repo-relative path; created "
-    "when missing) with the imports it needs, every importer is rewritten, "
-    "uses through a module import (`pkg.util.helper`) follow, and the old "
-    "module keeps an import of the name when it still uses it. `keep_alias` "
-    "leaves a re-export at the old location so the old import path keeps "
-    "working. Refused before any file is touched when the move would create "
-    "an import cycle, naming the cycle. One transaction, held to the "
-    "postcondition contract; set `dry_run` to see the plan."
-)
-MCP_EXTRACT = (
-    "Extract a run of whole statements (lines `start_line` to `end_line`, "
-    "inclusive) inside a function or method into a new function named "
-    "`new_name`, placed right after it. Names the span reads from the "
-    "enclosing scope become parameters; names it binds that the rest of the "
-    "function still reads are returned; the span becomes a call. A span that "
-    "leaves the function early (return, break, continue, yield), cuts "
-    "through a statement, awaits, or (in JS/TS) uses `arguments` or a `this` "
-    "a standalone helper would lose is refused. One transaction, held to the "
-    "postcondition contract; set `dry_run` to see the plan."
-)
-MCP_INLINE = (
-    "Inline a single-return function or method at the call sites the graph "
-    "knows, binding arguments to parameters. A site whose rewrite would "
-    "change evaluation (an argument evaluated other than once or out of "
-    "order, a non-literal default, a splat, a free name the caller could "
-    "shadow) keeps its call. The definition and the imports that bound its "
-    "name are deleted only when every site was rewritten and no value "
-    "reference or live import remains. Refused for async functions, "
-    "generators, and when any caller was resolved by guesswork or only by a "
-    "trace. One transaction, held to the postcondition contract; set "
-    "`dry_run` to see the plan."
-)
-MCP_ADD_SYMBOL = (
-    "Create a new function, method, or class inside an existing class, "
-    "interface, enum, module, or file (creating the file when absent). "
-    "`target` is a module or class qualified name (or unique short name) or a "
-    "repo-relative source file path. Checks for name collisions in the target "
-    "scope, matches container indentation automatically, inserts any missing "
-    "`imports` at the top of the file, validates that the result parses, "
-    "commits in one undoable transaction, and verifies the postcondition "
-    "contract (no unexpected renames, dangling callers, new import cycles, or "
-    "new duplicates unless `allow_duplicates` is true). Set `dry_run` to "
-    "preview the diff without writing."
-)
-MCP_REPLACE_SYMBOL = (
-    "Replace an existing function, method, class, interface, enum, type, or "
-    "union definition by `qualified_name` in one undoable transaction. "
-    "Automatically preserves surrounding indentation, inserts any missing "
-    "`imports`, enforces the parse gate before writing, and re-ingests to "
-    "attach the structural delta and verdict. By default the verdict is "
-    "advisory; set `strict` to true to roll back automatically if the "
-    "replacement breaks callers or introduces import cycles or duplicates. "
-    "Set `dry_run` to preview the diff without writing."
-)
-MCP_DELETE_SYMBOL = (
-    "Safely delete a function, method, class, interface, enum, type, or union "
-    "definition by `qualified_name` in one undoable transaction. Inspects "
-    "live CALLS, REFERENCES, INSTANTIATES, INHERITS, IMPLEMENTS, ACCEPTS, "
-    "RETURNS, and OVERRIDES usages across the symbol and its descendants and "
-    "refuses with the full usage list unless `force` is true. Cleans unused "
-    "imports across importers, updates Python `__all__`, leaves `pass` when "
-    "removing the sole member of a Python class, enforces the parse gate, "
-    "and verifies the postcondition contract. Set `dry_run` to preview."
 )
 MCP_PARAM_ADD_TARGET = (
     "Destination container: a module or class qualified name (or unique short "
@@ -679,25 +507,6 @@ MCP_PARAM_MAPPING = (
     "0-based old index, or `=literal`."
 )
 
-MCP_QUERY_CODE_GRAPH = (
-    "Prefer the deterministic tools (resolve, definition, callers, callees, "
-    "implementors, overrides, importers, tests_reaching) when you know the "
-    "exact name or location: they run fixed queries with no LLM. Use this for "
-    "open-ended questions. "
-    "Query the codebase knowledge graph using natural language. "
-    "Ask questions like 'What functions call UserService.create_user?' or "
-    "'Show me all classes that implement the Repository interface'. "
-    "Pass `project` to restrict results to one indexed project; use "
-    "list_projects for the available names. Omit it to search them all. "
-    "The scope is enforced on the results before they are capped, so it "
-    "holds regardless of the query generated and the result limit is spent "
-    "on rows from the requested project."
-)
-
-MCP_GET_CODE_SNIPPET = (
-    "Retrieve source code for a function, class, or method by its qualified name. "
-    "Returns the source code, file path, line numbers, and docstring."
-)
 
 _MCP_DELTA_NOTE = (
     " After a successful write on an indexed project, the touched files are "
@@ -721,9 +530,6 @@ MCP_SURGICAL_REPLACE_CODE = (
     + _MCP_PARSE_NOTE
 )
 
-MCP_READ_FILE = (
-    "Read the contents of a file from the project. Supports pagination for large files."
-)
 
 MCP_WRITE_FILE = (
     "Write content to a file, creating it if it doesn't exist. "
@@ -732,39 +538,6 @@ MCP_WRITE_FILE = (
     + _MCP_PARSE_NOTE
 )
 
-MCP_DELETE_FILE = (
-    "Safely delete a file in the repository inside one undoable transaction. "
-    "When the project is indexed, inspects live IMPORTS and CALLS edges into "
-    "the file and refuses with the structured `usages` list unless `force` is "
-    "true. Refuses paths outside the repository root, under `.git`, or "
-    "matching sensitive-path rules. Re-ingests the deletion into the graph and "
-    "returns the structural delta alongside `transaction_id`. Set `dry_run` to "
-    "preview without deleting."
-)
-
-MCP_MOVE_FILE = (
-    "Atomically move or rename a file inside the repository in one undoable "
-    "transaction. Creates destination parent directories as needed, refuses "
-    "to overwrite an existing destination unless `overwrite` is true, "
-    "optionally retargets Python and JS/TS imports referencing the moved "
-    "module (default `rewrite_imports=true`) behind a parse gate, re-ingests "
-    "the moved and rewritten files into the graph, and returns the structural "
-    "delta alongside `transaction_id`. Set `dry_run` to preview."
-)
-
-MCP_EDITS_SHOW = (
-    "List the most recent recorded edit transactions for this repository, "
-    "newest first, with transaction IDs, timestamps, touched files, and "
-    "verification status. Set `include_diff` to true to include each "
-    "transaction's unified diff."
-)
-
-MCP_EDITS_UNDO = (
-    "Reverse the last `count` recorded edit transactions for this repository, "
-    "newest first, stopping at the first file that changed on disk since it "
-    "was edited. Re-ingests every restored or removed file into the graph so "
-    "subsequent graph queries immediately see the reverted state."
-)
 
 MCP_PARAM_FORCE_FILE = (
     "Delete even when live importers or callers reference this file (default false)."
@@ -783,15 +556,6 @@ MCP_PARAM_INCLUDE_DIFF = (
     "Include each transaction's unified diff in the output (default false)."
 )
 
-MCP_LIST_DIRECTORY = "List contents of a directory in the project."
-
-MCP_SEMANTIC_SEARCH = (
-    "Performs a semantic search for functions based on a natural language query "
-    "describing their purpose, returning a list of potential matches with similarity scores. "
-    "Requires the 'semantic' extra to be installed. "
-    "Pass `project` to restrict results to one indexed project; use "
-    "list_projects for the available names. Omit it to search them all."
-)
 
 MCP_FIND_DUPLICATE_CODE = FIND_DUPLICATE_CODE
 
@@ -838,11 +602,6 @@ MCP_PARAM_LANGUAGE = (
 )
 MCP_PARAM_DRY_RUN = "If true (default), return a diff without writing any files"
 
-MCP_STRUCTURAL_SEARCH = (
-    "Search code structurally by AST pattern using ast-grep syntax (not text/regex). "
-    "Returns file paths, line and column numbers, and the matched code. "
-    "Requires the 'ast-grep' extra to be installed."
-)
 
 MCP_STRUCTURAL_REPLACE = (
     "Rewrite code structurally by AST pattern using ast-grep syntax. Metavariables "
@@ -851,42 +610,6 @@ MCP_STRUCTURAL_REPLACE = (
     "Requires the 'ast-grep' extra to be installed." + _MCP_DELTA_NOTE
 )
 
-MCP_ASK_AGENT = (
-    "Ask the Code Graph RAG agent a question about the codebase. "
-    "Uses the full RAG pipeline to analyse the code graph and provide a detailed answer. "
-    "Use this for general questions about architecture, functionality, and code relationships."
-)
-
-
-MCP_FLOW_VERDICT = (
-    "Answer a source-to-sink data-flow reachability question with one of "
-    "three verdicts: FOUND (a FLOWS_TO path exists, returned as qualified "
-    "names), NO_FLOW (no path and no gaps: every module of the project was "
-    "inside flow-analysis coverage, and the walk followed the value "
-    "throughout), or UNKNOWN (no path found, but one cannot be ruled out; "
-    "`gaps` names the files outside coverage and the functions past which "
-    "the walk cannot follow the value). An absent path must never be read "
-    "as a verified absence when gaps exist. Either end may be a resource "
-    "(`resource::ENV::K`, `resource::STDOUT::<dynamic>`). A resource "
-    "reaches the resources its value was written to and the handler of an "
-    "endpoint it was sent to, and stops there: a resource source is "
-    "answered for resource sinks and those handlers only, and any other "
-    "function sink is UNKNOWN. A function reaches the resources its own "
-    "body wrote. No edge records which value a write carries, so a walk to "
-    "a resource sink takes no other function's writes: a handler it "
-    "entered, or a function it reached whose writes can go on to the sink, "
-    "is named in `gaps`. A walk between two functions does go on through "
-    "what every function it reaches writes. The path may cross a service "
-    "boundary: a NETWORK resource "
-    "that resolves to another project's endpoint continues into that "
-    "handler, `remote_hops` lists the (from, to) pairs where it does, and "
-    "the coverage of every project entered counts towards the verdict. A "
-    "source or sink that is not in the graph, or a source of another "
-    "project, is refused with an error rather than answered. FLOWS_TO "
-    "coverage requires indexing with the `io` capture group. For an MCP "
-    "server, set `CGR_CAPTURE=io` in the server environment before running "
-    "index_repository or update_repository, then reindex after changing it."
-)
 
 MCP_PARAM_PROJECT = (
     "Optional. Restrict results to one indexed project; use list_projects for "
@@ -905,61 +628,7 @@ MCP_PROJECT_DEFAULT_WORKSPACE = "the workspace's default project"
 MCP_PARAM_SOURCE_QN = "Qualified name of the flow source (function/method)"
 MCP_PARAM_SINK_QN = "Qualified name of the flow sink (function/method)"
 
-MCP_EXPLAIN_TRACEBACK = (
-    "Correlate a Python traceback with the code graph: each frame is "
-    "resolved to its Function/Method/Module node and returned with its "
-    "graph neighbourhood (callers, callees, and FLOWS_TO sources feeding "
-    "it). FLOWS_TO sources require indexing with the `io` capture group. "
-    "For an MCP server, set `CGR_CAPTURE=io` in the server environment "
-    "before running index_repository or update_repository, then reindex "
-    "after changing it. Frames outside the repository or unknown to the "
-    "graph carry an "
-    "unresolved reason instead. A traceback from another checkout (a CI "
-    "runner, a container, a teammate's machine, Windows) is matched by the "
-    "checkout root its frames share, reported as inferred_checkout_root; "
-    "pass path_prefix_map when that root cannot be inferred. When nothing "
-    "resolves, note says why. For an ExceptionGroup, frames is the stack "
-    "that raised the group, and members holds each sub-exception (nested "
-    "groups included) with its own frames; omitted_members counts those "
-    "the traceback itself left out. Use this to ground a failure report in "
-    "the indexed code before deciding where to look."
-)
 
-MCP_RANK_ROOT_CAUSES = (
-    "Rank the sites that can explain a Python traceback's failure, best "
-    "first. The anchor (failing) is the innermost frame the graph "
-    "resolves; anchor_is_crash_site is false when the actual crash line "
-    "sits deeper (a library frame, or a frame the graph cannot match), so "
-    "the ranking reads as relative to the deepest resolvable frame. "
-    "Candidates score by three additive signals: being a FLOWS_TO source "
-    "into the failing frame (a possible producer of the failing value), "
-    "sitting on the crashing stack itself, and reaching the failing frame "
-    "through CALLS edges (closer callers score higher). Each candidate "
-    "carries its file, definition line, reasons, and the call path to the "
-    "failure. When the project has no FLOWS_TO edges the ranking degrades "
-    "to a CALLS-only walk and flow_used is false; flow_gaps always names "
-    "the files outside flow-analysis coverage. FLOWS_TO coverage requires "
-    "indexing with the `io` capture group. For an MCP server, set "
-    "`CGR_CAPTURE=io` in the server environment before running "
-    "index_repository or update_repository, then reindex after changing it. "
-    "Frames from another checkout "
-    "resolve as in explain_traceback, and resolution plus note say why a "
-    "ranking is empty. For an ExceptionGroup, the ranking anchors where the "
-    "group was raised, and members ranks each sub-exception against its own "
-    "failing frame."
-)
-
-MCP_CONTEXT = (
-    "A graph-ranked minimal context slice for a task, within a token budget. "
-    "`target` is a qualified name, a bare name, `path:line`, or free text "
-    "(matched by embedding similarity when the semantic extra is installed). "
-    "Returns the target's source, its direct callers' call lines, its direct "
-    "callees' signatures, the types it accepts and returns, the tests that "
-    "reach it, and the documentation sections whose file links to it, ranked "
-    "by graph distance (trace hotness and similarity break ties) and trimmed "
-    "to `budget_tokens`. Every piece says why it is included. Use this before "
-    "reading whole files."
-)
 MCP_PARAM_CONTEXT_TARGET = (
     "A qualified name, a bare name (`helper`, `Store.get`), `path:line`, or a "
     "free-text description of the task."
@@ -980,12 +649,12 @@ MCP_PARAM_PATH_PREFIX_MAP = (
 )
 
 MCP_TOOLS: dict[MCPToolName, str] = {
-    MCPToolName.LIST_PROJECTS: MCP_LIST_PROJECTS,
-    MCPToolName.DELETE_PROJECT: MCP_DELETE_PROJECT,
+    MCPToolName.LIST_PROJECTS: "List all indexed projects in the knowledge graph database. Returns a list of project names that have been indexed. A server scoped to a workspace lists the workspace's indexed projects, and names the ones the graph does not hold in `not_indexed`, with a `hint` saying how to index them.",
+    MCPToolName.DELETE_PROJECT: "Delete a specific project from the knowledge graph database. This removes all nodes associated with the project while preserving other projects. Use list_projects first to see available projects.",
     MCPToolName.WIPE_DATABASE: MCP_WIPE_DATABASE,
     MCPToolName.INDEX_REPOSITORY: MCP_INDEX_REPOSITORY,
-    MCPToolName.UPDATE_REPOSITORY: MCP_UPDATE_REPOSITORY,
-    MCPToolName.REINGEST: MCP_REINGEST,
+    MCPToolName.UPDATE_REPOSITORY: "Update the repository in the knowledge graph without clearing existing data. Use this for incremental updates.",
+    MCPToolName.REINGEST: "Re-ingest specific files into the knowledge graph after editing them. Re-parses only the given files and the files that depend on them, and re-resolves calls in that set only; an edit that leaves a file's interface unchanged (a comment, or a function body no other file's resolution reads) re-parses no dependents at all. An edit lands in the graph in the time it takes to parse the affected dependents (hundreds of milliseconds for a typical file, seconds for a hub imported by dozens) instead of a full update_repository pass. Paths are relative to the project root; files that no longer exist are removed from the graph; paths the project's ignore rules exclude are skipped and reported rather than indexed. Repository-wide passes are not re-run: code-quality findings (smells, vulnerabilities, patterns) and URL-to-endpoint links are rebuilt only by update_repository. Returns the files re-parsed, the dependents re-parsed with them, the files removed, the paths skipped, and the elapsed milliseconds.",
     MCPToolName.RESOLVE: MCP_RESOLVE,
     MCPToolName.DEFINITION: MCP_DEFINITION,
     MCPToolName.CALLERS: MCP_CALLERS,
@@ -997,44 +666,44 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.ENDPOINTS: MCP_ENDPOINTS,
     MCPToolName.ENDPOINT_CALLERS: MCP_ENDPOINT_CALLERS,
     MCPToolName.REMOTE_DEPENDENCIES: MCP_REMOTE_DEPENDENCIES,
-    MCPToolName.ANNOTATE: MCP_ANNOTATE,
+    MCPToolName.ANNOTATE: 'Attach a durable note (a Gloss) to one definition in the graph, never to the source file. `target` names the definition the way `resolve` does, optionally with `#getter`, `#setter` or `#deleter` after it to name one member of a property (a `#` opening a name, as in a JS private member, is part of the name); a name matching several definitions is refused with the candidates, so pass a qualified name to disambiguate. `kind` types the claim (invariant, mirrors, platform-conditional, safety-precondition); `mentions` lists other definitions the note refers to, each becoming a MENTIONS edge. Write the WHY that is not in the code ("safe because validate() runs first"), not a restatement of what the code does. Returns the stored gloss, or an error and nothing written.',
     MCPToolName.GLOSSES: MCP_GLOSSES,
-    MCPToolName.DELETE_GLOSS: MCP_DELETE_GLOSS,
+    MCPToolName.DELETE_GLOSS: "Delete one agent-authored Gloss note from the graph by its `qualified_name` (as returned by `annotate` or `glosses`), scoped to the selected project. Never modifies source files.",
     MCPToolName.DEAD_CODE: MCP_DEAD_CODE,
-    MCPToolName.CHECK: MCP_CHECK,
+    MCPToolName.CHECK: "Report the structural delta of the working tree against a git ref (`base`, default `HEAD`): symbols added/removed/renamed, dangling callers and importers, call-site arity findings, new duplicates, new import cycles, and tests reaching the edited symbols. With `isolated=true` (default), restores the graph and hash cache after measuring so repeated checks compare against the same baseline; classified as a writer because measuring re-ingests changed files against the shared store.",
     MCPToolName.GRAPH_STATS: MCP_GRAPH_STATS,
     MCPToolName.FIND_PATH: MCP_FIND_PATH,
-    MCPToolName.RUN_CYPHER: MCP_RUN_CYPHER,
-    MCPToolName.FIND_FILES: MCP_FIND_FILES,
-    MCPToolName.SEARCH_TEXT: MCP_SEARCH_TEXT,
-    MCPToolName.RENAME: MCP_RENAME,
+    MCPToolName.RUN_CYPHER: "Execute a read-only, project-scoped Cypher query directly against the graph with no LLM required. Enforces read-only keyword/procedure validation, rejects unbounded variable-length paths (`[*]`), checks the engine EXPLAIN plan before executing, requires project-attributable projections (or project-restricted aggregates) and filters returned rows to the active `project`, runs read-only on SQLite, and caps returned rows at `limit` (1 to 1000; default 200). Disabled under `--workspace`.",
+    MCPToolName.FIND_FILES: "Recursively find files matching a glob pattern inside the repository, sorted deterministically. Respects `.gitignore` and `.cgrignore` unless `include_ignored` is true, always skips `.git`, never follows symlinks, and hides sensitive paths unless `ALLOW_SENSITIVE_READS` is enabled.",
+    MCPToolName.SEARCH_TEXT: "Search repository text files deterministically for a literal substring or regular expression (`regex=true`). Respects `.gitignore` and `.cgrignore`, skips `.git`, symlinks, binary files, huge files, and sensitive paths, and returns sorted `{path, line, col, text}` matches.",
+    MCPToolName.RENAME: "Rename a function, method, class or other definition everywhere the graph knows it is referenced: the definition, every call, reference and instantiation site, import statements (aliases kept), overrides in both directions, and Python `__all__` entries. Refuses when any site was resolved heuristically, by overload fan-out, or only by a trace, unless `allow_heuristic` is true. It also refuses when the source names the symbol where the graph has no site (a call the index missed), listing those occurrences as `unplanned`; `allow_heuristic` rewrites them as guessed sites. A class referenced by an inheritance or type annotation edge that carries no rewrite location refuses regardless of `allow_heuristic`. A method that overrides or implements something outside the project (a library base, an `@Override`/`override` no project base alone accounts for, a Python `__dunder__` method) refuses unless `allow_external_override` is true. Every rewritten file must still parse; otherwise nothing is written. Set `dry_run` to see the plan and diff without touching the tree. Applied edits are recorded for `cgr edits undo`, and Markdown mentions of the old name are listed for a human to review. Large apply replies return counts, a verification verdict, and short samples instead of the diff and graph delta. See `edits_show` with `include_diff=true` for a recorded edit's diff.",
     MCPToolName.CHANGE_SIGNATURE: MCP_CHANGE_SIGNATURE,
-    MCPToolName.MOVE: MCP_MOVE,
-    MCPToolName.EXTRACT: MCP_EXTRACT,
-    MCPToolName.INLINE: MCP_INLINE,
-    MCPToolName.ADD_SYMBOL: MCP_ADD_SYMBOL,
-    MCPToolName.REPLACE_SYMBOL: MCP_REPLACE_SYMBOL,
-    MCPToolName.DELETE_SYMBOL: MCP_DELETE_SYMBOL,
-    MCPToolName.CONTEXT: MCP_CONTEXT,
-    MCPToolName.QUERY_CODE_GRAPH: MCP_QUERY_CODE_GRAPH,
-    MCPToolName.GET_CODE_SNIPPET: MCP_GET_CODE_SNIPPET,
+    MCPToolName.MOVE: "Move a module-level function or class to another module. The definition (decorators, docstring, adjacent comments) is cut and pasted into `target_module` (a dotted module name or a repo-relative path; created when missing) with the imports it needs, every importer is rewritten, uses through a module import (`pkg.util.helper`) follow, and the old module keeps an import of the name when it still uses it. `keep_alias` leaves a re-export at the old location so the old import path keeps working. Refused before any file is touched when the move would create an import cycle, naming the cycle. One transaction, held to the postcondition contract; set `dry_run` to see the plan.",
+    MCPToolName.EXTRACT: "Extract a run of whole statements (lines `start_line` to `end_line`, inclusive) inside a function or method into a new function named `new_name`, placed right after it. Names the span reads from the enclosing scope become parameters; names it binds that the rest of the function still reads are returned; the span becomes a call. A span that leaves the function early (return, break, continue, yield), cuts through a statement, awaits, or (in JS/TS) uses `arguments` or a `this` a standalone helper would lose is refused. One transaction, held to the postcondition contract; set `dry_run` to see the plan.",
+    MCPToolName.INLINE: "Inline a single-return function or method at the call sites the graph knows, binding arguments to parameters. A site whose rewrite would change evaluation (an argument evaluated other than once or out of order, a non-literal default, a splat, a free name the caller could shadow) keeps its call. The definition and the imports that bound its name are deleted only when every site was rewritten and no value reference or live import remains. Refused for async functions, generators, and when any caller was resolved by guesswork or only by a trace. One transaction, held to the postcondition contract; set `dry_run` to see the plan.",
+    MCPToolName.ADD_SYMBOL: "Create a new function, method, or class inside an existing class, interface, enum, module, or file (creating the file when absent). `target` is a module or class qualified name (or unique short name) or a repo-relative source file path. Checks for name collisions in the target scope, matches container indentation automatically, inserts any missing `imports` at the top of the file, validates that the result parses, commits in one undoable transaction, and verifies the postcondition contract (no unexpected renames, dangling callers, new import cycles, or new duplicates unless `allow_duplicates` is true). Set `dry_run` to preview the diff without writing.",
+    MCPToolName.REPLACE_SYMBOL: "Replace an existing function, method, class, interface, enum, type, or union definition by `qualified_name` in one undoable transaction. Automatically preserves surrounding indentation, inserts any missing `imports`, enforces the parse gate before writing, and re-ingests to attach the structural delta and verdict. By default the verdict is advisory; set `strict` to true to roll back automatically if the replacement breaks callers or introduces import cycles or duplicates. Set `dry_run` to preview the diff without writing.",
+    MCPToolName.DELETE_SYMBOL: "Safely delete a function, method, class, interface, enum, type, or union definition by `qualified_name` in one undoable transaction. Inspects live CALLS, REFERENCES, INSTANTIATES, INHERITS, IMPLEMENTS, ACCEPTS, RETURNS, and OVERRIDES usages across the symbol and its descendants and refuses with the full usage list unless `force` is true. Cleans unused imports across importers, updates Python `__all__`, leaves `pass` when removing the sole member of a Python class, enforces the parse gate, and verifies the postcondition contract. Set `dry_run` to preview.",
+    MCPToolName.CONTEXT: "A graph-ranked minimal context slice for a task, within a token budget. `target` is a qualified name, a bare name, `path:line`, or free text (matched by embedding similarity when the semantic extra is installed). Returns the target's source, its direct callers' call lines, its direct callees' signatures, the types it accepts and returns, the tests that reach it, and the documentation sections whose file links to it, ranked by graph distance (trace hotness and similarity break ties) and trimmed to `budget_tokens`. Every piece says why it is included. Use this before reading whole files.",
+    MCPToolName.QUERY_CODE_GRAPH: "Prefer the deterministic tools (resolve, definition, callers, callees, implementors, overrides, importers, tests_reaching) when you know the exact name or location: they run fixed queries with no LLM. Use this for open-ended questions. Query the codebase knowledge graph using natural language. Ask questions like 'What functions call UserService.create_user?' or 'Show me all classes that implement the Repository interface'. Pass `project` to restrict results to one indexed project; use list_projects for the available names. Omit it to search them all. The scope is enforced on the results before they are capped, so it holds regardless of the query generated and the result limit is spent on rows from the requested project.",
+    MCPToolName.GET_CODE_SNIPPET: "Retrieve source code for a function, class, or method by its qualified name. Returns the source code, file path, line numbers, and docstring.",
     MCPToolName.SURGICAL_REPLACE_CODE: MCP_SURGICAL_REPLACE_CODE,
-    MCPToolName.READ_FILE: MCP_READ_FILE,
+    MCPToolName.READ_FILE: "Read the contents of a file from the project. Supports pagination for large files.",
     MCPToolName.WRITE_FILE: MCP_WRITE_FILE,
-    MCPToolName.DELETE_FILE: MCP_DELETE_FILE,
-    MCPToolName.MOVE_FILE: MCP_MOVE_FILE,
-    MCPToolName.EDITS_SHOW: MCP_EDITS_SHOW,
-    MCPToolName.EDITS_UNDO: MCP_EDITS_UNDO,
-    MCPToolName.LIST_DIRECTORY: MCP_LIST_DIRECTORY,
-    MCPToolName.SEMANTIC_SEARCH: MCP_SEMANTIC_SEARCH,
-    MCPToolName.STRUCTURAL_SEARCH: MCP_STRUCTURAL_SEARCH,
+    MCPToolName.DELETE_FILE: "Safely delete a file in the repository inside one undoable transaction. When the project is indexed, inspects live IMPORTS and CALLS edges into the file and refuses with the structured `usages` list unless `force` is true. Refuses paths outside the repository root, under `.git`, or matching sensitive-path rules. Re-ingests the deletion into the graph and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview without deleting.",
+    MCPToolName.MOVE_FILE: "Atomically move or rename a file inside the repository in one undoable transaction. Creates destination parent directories as needed, refuses to overwrite an existing destination unless `overwrite` is true, optionally retargets Python and JS/TS imports referencing the moved module (default `rewrite_imports=true`) behind a parse gate, re-ingests the moved and rewritten files into the graph, and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview.",
+    MCPToolName.EDITS_SHOW: "List the most recent recorded edit transactions for this repository, newest first, with transaction IDs, timestamps, touched files, and verification status. Set `include_diff` to true to include each transaction's unified diff.",
+    MCPToolName.EDITS_UNDO: "Reverse the last `count` recorded edit transactions for this repository, newest first, stopping at the first file that changed on disk since it was edited. Re-ingests every restored or removed file into the graph so subsequent graph queries immediately see the reverted state.",
+    MCPToolName.LIST_DIRECTORY: "List contents of a directory in the project.",
+    MCPToolName.SEMANTIC_SEARCH: "Performs a semantic search for functions based on a natural language query describing their purpose, returning a list of potential matches with similarity scores. Requires the 'semantic' extra to be installed. Pass `project` to restrict results to one indexed project; use list_projects for the available names. Omit it to search them all.",
+    MCPToolName.STRUCTURAL_SEARCH: "Search code structurally by AST pattern using ast-grep syntax (not text/regex). Returns file paths, line and column numbers, and the matched code. Requires the 'ast-grep' extra to be installed.",
     MCPToolName.STRUCTURAL_REPLACE: MCP_STRUCTURAL_REPLACE,
     MCPToolName.FIND_DUPLICATE_CODE: MCP_FIND_DUPLICATE_CODE,
     MCPToolName.GET_FUNCTION_SOURCE: MCP_GET_FUNCTION_SOURCE,
-    MCPToolName.ASK_AGENT: MCP_ASK_AGENT,
-    MCPToolName.FLOW_VERDICT: MCP_FLOW_VERDICT,
-    MCPToolName.EXPLAIN_TRACEBACK: MCP_EXPLAIN_TRACEBACK,
-    MCPToolName.RANK_ROOT_CAUSES: MCP_RANK_ROOT_CAUSES,
+    MCPToolName.ASK_AGENT: "Ask the Code Graph RAG agent a question about the codebase. Uses the full RAG pipeline to analyse the code graph and provide a detailed answer. Use this for general questions about architecture, functionality, and code relationships.",
+    MCPToolName.FLOW_VERDICT: "Answer a source-to-sink data-flow reachability question with one of three verdicts: FOUND (a FLOWS_TO path exists, returned as qualified names), NO_FLOW (no path and no gaps: every module of the project was inside flow-analysis coverage, and the walk followed the value throughout), or UNKNOWN (no path found, but one cannot be ruled out; `gaps` names the files outside coverage and the functions past which the walk cannot follow the value). An absent path must never be read as a verified absence when gaps exist. Either end may be a resource (`resource::ENV::K`, `resource::STDOUT::<dynamic>`). A resource reaches the resources its value was written to and the handler of an endpoint it was sent to, and stops there: a resource source is answered for resource sinks and those handlers only, and any other function sink is UNKNOWN. A function reaches the resources its own body wrote. No edge records which value a write carries, so a walk to a resource sink takes no other function's writes: a handler it entered, or a function it reached whose writes can go on to the sink, is named in `gaps`. A walk between two functions does go on through what every function it reaches writes. The path may cross a service boundary: a NETWORK resource that resolves to another project's endpoint continues into that handler, `remote_hops` lists the (from, to) pairs where it does, and the coverage of every project entered counts towards the verdict. A source or sink that is not in the graph, or a source of another project, is refused with an error rather than answered. FLOWS_TO coverage requires indexing with the `io` capture group. For an MCP server, set `CGR_CAPTURE=io` in the server environment before running index_repository or update_repository, then reindex after changing it.",
+    MCPToolName.EXPLAIN_TRACEBACK: "Correlate a Python traceback with the code graph: each frame is resolved to its Function/Method/Module node and returned with its graph neighbourhood (callers, callees, and FLOWS_TO sources feeding it). FLOWS_TO sources require indexing with the `io` capture group. For an MCP server, set `CGR_CAPTURE=io` in the server environment before running index_repository or update_repository, then reindex after changing it. Frames outside the repository or unknown to the graph carry an unresolved reason instead. A traceback from another checkout (a CI runner, a container, a teammate's machine, Windows) is matched by the checkout root its frames share, reported as inferred_checkout_root; pass path_prefix_map when that root cannot be inferred. When nothing resolves, note says why. For an ExceptionGroup, frames is the stack that raised the group, and members holds each sub-exception (nested groups included) with its own frames; omitted_members counts those the traceback itself left out. Use this to ground a failure report in the indexed code before deciding where to look.",
+    MCPToolName.RANK_ROOT_CAUSES: "Rank the sites that can explain a Python traceback's failure, best first. The anchor (failing) is the innermost frame the graph resolves; anchor_is_crash_site is false when the actual crash line sits deeper (a library frame, or a frame the graph cannot match), so the ranking reads as relative to the deepest resolvable frame. Candidates score by three additive signals: being a FLOWS_TO source into the failing frame (a possible producer of the failing value), sitting on the crashing stack itself, and reaching the failing frame through CALLS edges (closer callers score higher). Each candidate carries its file, definition line, reasons, and the call path to the failure. When the project has no FLOWS_TO edges the ranking degrades to a CALLS-only walk and flow_used is false; flow_gaps always names the files outside flow-analysis coverage. FLOWS_TO coverage requires indexing with the `io` capture group. For an MCP server, set `CGR_CAPTURE=io` in the server environment before running index_repository or update_repository, then reindex after changing it. Frames from another checkout resolve as in explain_traceback, and resolution plus note say why a ranking is empty. For an ExceptionGroup, the ranking anchors where the group was raised, and members ranks each sub-exception against its own failing frame.",
 }
 
 AGENTIC_TOOLS: dict[AgenticToolName, str] = {
