@@ -76,6 +76,32 @@ function use(x) { x.run() }
         ]
 
 
+def test_one_constructor_imported_from_a_scala_companion_is_still_a_wildcard(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "Event.scala": """package app
+sealed trait Event
+object Event {
+  case class Message(text: String) extends Event
+}
+""",
+        "Runner.scala": """package app
+import Event._
+object Runner {
+  def emit(): Event = Message("ready")
+}
+""",
+    }
+    with _db(tmp_path) as db:
+        _build(tmp_path / "app", db, "app", "", files)
+        (row,) = db.fetch_all(_QUERY.replace(":CALLS", ":INSTANTIATES"))
+        assert row["target"] == "app.Event.Event$.Message"
+        assert row["resolution"] == "heuristic"
+        assert row["heuristic_kind"] == "wildcard_import"
+        assert row["candidates"] is None
+
+
 def test_sql_fan_out_counts_all_targets_without_naming_a_winner(tmp_path: Path) -> None:
     from codebase_rag.tests.test_sql_routine_calls import _caller, _routine
 
