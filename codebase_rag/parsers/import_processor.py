@@ -1,6 +1,7 @@
 import os
 import posixpath
 import re
+import stat
 import threading
 import tomllib
 from bisect import bisect_left
@@ -810,6 +811,18 @@ def _with_tsconfig_extension(path: Path) -> Path:
     return path.with_name(f"{path.name}{cs.TSCONFIG_EXTENSION}")
 
 
+def _probe_regular_file(path: Path) -> tuple[bool, bool]:
+    # Distinguish a missing file (`False, False`) from one whose directory or
+    # metadata temporarily denied access (`False, True`) so unreadable extends
+    # bases still schedule a retry on their extending config (Greptile P1, #3983).
+    try:
+        return stat.S_ISREG(path.stat().st_mode), False
+    except OSError as exc:
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            return False, False
+        return False, True
+
+
 def _tsconfig_extends(data: dict, cfg: Path, repo_path: Path) -> list[Path]:
     # The in-repo configs `cfg` extends, last (most overriding) first.
     found: list[Path] = []
@@ -868,19 +881,20 @@ class _ExtendsWalk:
     looped: bool = False
     climbed: bool = False
 
-    def ends_at(self, place: _ConfigPlace, above: Sequence[_ConfigPlace]) -> bool:
+    def ends_at(
+        self, place: _ConfigPlace, same_id_above: Sequence[tuple[str, ...]]
+    ) -> bool:
         upper = next(
             (
-                config
-                for config in above
-                if place.identity == config.identity
-                and place.folders[: len(config.folders)] == config.folders
+                folders
+                for folders in same_id_above
+                if place.folders[: len(folders)] == folders
             ),
             None,
         )
         if upper is None:
             return False
-        self.looped = self.looped or len(place.folders) > len(upper.folders)
+        self.looped = self.looped or len(place.folders) > len(upper)
         return True
 
 
@@ -908,13 +922,57 @@ class _ConfigReader:
     repo_path: Path
     unread: set[Path] = field(default_factory=set)
     cut: bool = False
+    _reads: dict[Path, _JsoncRead] = field(default_factory=dict)
+    _probes: dict[Path, tuple[bool, bool]] = field(default_factory=dict)
+    _places: dict[Path, _ConfigPlace] = field(default_factory=dict)
+    _chains: dict[Path, tuple[tuple[Path, dict], ...]] = field(default_factory=dict)
+    _total_visits: int = 0
+
+    def _probe(self, path: Path) -> tuple[bool, bool]:
+        result = self._probes.get(path)
+        if result is None:
+            result = _probe_regular_file(path)
+            self._probes[path] = result
+        return result
+
+    def _place(self, path: Path) -> _ConfigPlace:
+        place = self._places.get(path)
+        if place is None:
+            place = _config_place(path, self.repo_path)
+            self._places[path] = place
+        return place
+
+    def _extends(self, data: dict, cfg: Path, found: Path) -> list[Path]:
+        # Resolve in-repo `extends` targets, recording unreadable targets
+        # (e.g. a directory with denied permissions) against both the target
+        # and `found` so a later sync retries once access returns (Greptile P1).
+        resolved: list[Path] = []
+        for target in _tsconfig_extends_entries(data, cfg, self.repo_path):
+            is_reg, unreadable = self._probe(target)
+            if unreadable:
+                self.unread.update((target, found))
+                continue
+            if not is_reg:
+                with_ext = _with_tsconfig_extension(target)
+                is_reg, unreadable = self._probe(with_ext)
+                if unreadable:
+                    self.unread.update((with_ext, found))
+                    continue
+                if is_reg:
+                    resolved.append(with_ext)
+                continue
+            resolved.append(target)
+        return resolved
 
     def load(self, path: Path, found: Path | None = None) -> dict | None:
         # A config there but unreadable this moment is remembered: the rules
         # read without it are not the ones it sets. So is the found config
         # whose chain reached it, `found`, which a sync walks: a base it never
         # walks (under `node_modules`, say) has no hash to mark for retry.
-        read = _read_jsonc(path)
+        read = self._reads.get(path)
+        if read is None:
+            read = _read_jsonc(path)
+            self._reads[path] = read
         if read.unreadable:
             self.unread.update((path, found or path))
         return read.data
@@ -922,42 +980,52 @@ class _ConfigReader:
     def chain(self, cfg: Path) -> Iterator[tuple[Path, dict]]:
         # `cfg` and every config its `extends` chain reaches, with what each
         # holds, in the order TypeScript lets them set an option: `cfg`, then
-        # its bases depth first, the last-listed first. TypeScript resolves a
-        # relative `extends` against the path as written, so each written
-        # path is a place of its own, read once per walk, whatever file it
-        # resolves to, and a branch ends early only where the rest of it is
-        # known to be one already on the way down (`_ExtendsWalk`). Links can
-        # still multiply the spellings with no cycle, doubling the walk at
-        # each level, so it stops at a budget and says so (#3983 review). The
-        # path is yielded as written, since prefixes are derived from it.
+        # its bases depth first, the last-listed first. Results are cached per
+        # `cfg` and total visits across all configs are bounded by
+        # `TSCONFIG_EXTENDS_VISIT_BUDGET` with O(1) ancestor lookup by resolved
+        # identity so crafted chains cannot stall indexing (Greptile P2, #3983).
+        cached = self._chains.get(cfg)
+        if cached is not None:
+            yield from cached
+            return
         walk = _ExtendsWalk()
-        pending: list[tuple[Path, tuple[_ConfigPlace, ...]]] = [(cfg, ())]
-        while pending:
-            current, above = pending.pop()
+        result: list[tuple[Path, dict]] = []
+        above_by_id: dict[str, list[tuple[str, ...]]] = {}
+        stack: list[tuple[Path, _ConfigPlace | None]] = [(cfg, None)]
+        while stack:
+            current, leaving = stack.pop()
+            if leaving is not None:
+                entries = above_by_id[leaving.identity]
+                entries.pop()
+                if not entries:
+                    del above_by_id[leaving.identity]
+                continue
             if current in walk.visited:
                 continue
-            place = _config_place(current, self.repo_path)
-            if walk.ends_at(place, above):
+            place = self._place(current)
+            if walk.ends_at(place, above_by_id.get(place.identity, ())):
                 self._note_unproven(walk, cfg)
                 continue
-            if len(walk.visited) >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
+            if self._total_visits >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
                 self.cut = True
                 _warn_extends_cut(cfg)
-                return
+                break
+            self._total_visits += 1
             walk.visited.add(current)
             if data := self.load(current, cfg):
                 walk.climbed = walk.climbed or _climbs_above_root(
                     data, current, self.repo_path
                 )
                 self._note_unproven(walk, cfg)
-                yield current, data
-                below = (*above, place)
-                pending.extend(
-                    (base, below)
-                    for base in reversed(
-                        _tsconfig_extends(data, current, self.repo_path)
-                    )
-                )
+                result.append((current, data))
+                bases = self._extends(data, current, cfg)
+                if bases:
+                    above_by_id.setdefault(place.identity, []).append(place.folders)
+                    stack.append((current, place))
+                    stack.extend((base, None) for base in reversed(bases))
+        frozen = tuple(result)
+        self._chains[cfg] = frozen
+        yield from frozen
 
     def _note_unproven(self, walk: _ExtendsWalk, cfg: Path) -> None:
         # The configs a walk left unread are unknown once it has both ended
@@ -1000,7 +1068,9 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
         # passes it by, yet creating that file sets the rules it governs by,
         # as deleting it does to one read through the link, so the file is
         # named whether or not a config can be read there now (#3983 review).
-        found = is_regular_file(candidate)
+        found, unreadable = reader._probe(candidate)
+        if unreadable:
+            reader.unread.add(candidate)
         if found or os.path.islink(candidate):
             keys.update(
                 key

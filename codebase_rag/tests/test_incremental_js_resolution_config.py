@@ -857,3 +857,74 @@ def test_a_package_json_read_for_its_name_is_not_read_again_for_its_exports(
     updater.run(force=False)
     fresh = _fresh_snapshot(temp_repo, {**files, "packages/b/package.json": renamed})
     assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
+
+
+def test_unreadable_extends_directory_marks_extending_config_for_retry(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1, PR #3983: if probing an `extends` target fails with EACCES
+    # (e.g. a temporarily unreadable folder under `node_modules`), `_ConfigReader`
+    # must mark the extending config unread so the next sync retries once
+    # access returns.
+    root = temp_repo / "proj"
+    base_rel = "node_modules/shared/base.json"
+    _materialise(
+        root,
+        {
+            base_rel: _json({"compilerOptions": {"baseUrl": "src"}}),
+            "tsconfig.json": _json({"extends": f"./{base_rel}"}),
+        },
+    )
+    blocked = root / base_rel
+    real_stat = Path.stat
+
+    def deny_base(self: Path, *args: object, **kwargs: object) -> os.stat_result:
+        if self == blocked:
+            raise PermissionError(13, "denied", str(self))
+        return real_stat(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", deny_base)
+        index = ip._load_tsconfig_index(root)
+
+    assert "tsconfig.json" in index.unread
+    assert dict(index.base_urls)[""] is None
+
+    recovered = ip._load_tsconfig_index(root)
+    assert "tsconfig.json" not in recovered.unread
+    assert dict(recovered.base_urls)[""] == "node_modules/shared/src/"
+
+
+def test_shared_extends_chain_caches_reads_and_bounds_total_visits(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P2, PR #3983: many sibling configs sharing one deep `extends`
+    # chain must read each file at most once per `_load_tsconfig_index` and
+    # enforce `TSCONFIG_EXTENDS_VISIT_BUDGET` across all walks combined.
+    root = temp_repo / "proj"
+    depth = 10
+    files: dict[str, str] = {
+        f"shared/c{i}.json": _json({"extends": f"./c{i + 1}.json"})
+        for i in range(depth - 1)
+    }
+    files[f"shared/c{depth - 1}.json"] = _json({"compilerOptions": {"baseUrl": "src"}})
+    siblings = 12
+    for idx in range(siblings):
+        files[f"pkg{idx}/tsconfig.json"] = _json({"extends": "../shared/c0.json"})
+    _materialise(root, files)
+
+    reads: list[Path] = []
+    real_read = ip._read_jsonc
+
+    def counted(path: Path) -> ip._JsoncRead:
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(ip, "_read_jsonc", counted)
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", 40)
+
+    index = ip._load_tsconfig_index(root)
+
+    assert index.extends_cut
+    assert len(reads) == len(set(reads))
+    assert len(reads) <= len(files)
