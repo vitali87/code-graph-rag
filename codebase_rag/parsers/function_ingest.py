@@ -43,6 +43,7 @@ from .cpp import out_of_line
 from .cpp import utils as cpp_utils
 from .cpp.function_values import c_definition_has_internal_linkage
 from .cpp.overloads import cpp_overload_signature
+from .cpp.visibility import include_closure, visible_candidates
 from .dart import (
     dart_definition_end_point,
     dart_is_top_level_main,
@@ -858,10 +859,14 @@ class FunctionIngestMixin:
         class_name_normalized = class_name.replace(
             cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
         )
-        if candidate_qn := next(
-            self._cpp_classes_ending_with(class_name_normalized, exclude_qn), None
-        ):
-            return candidate_qn, True
+        candidates = visible_candidates(
+            list(self._cpp_classes_ending_with(class_name_normalized, exclude_qn)),
+            module_qn,
+            self.import_processor,
+            self.module_qn_to_file_path,
+        )
+        if len(candidates) == 1:
+            return candidates[0], True
         return f"{module_qn}.{class_name_normalized}", False
 
     def _cpp_classes_ending_with(
@@ -896,7 +901,9 @@ class FunctionIngestMixin:
         wins; after that, the leaf match below.
         """
         candidates = out_of_line.scope_candidates(class_lookup)
-        if class_qn := self._find_namespace_scoped_cpp_class(candidates, module_qn):
+        if class_qn := self._find_namespace_scoped_cpp_class(
+            candidates, module_qn, all_headers=True
+        ):
             return class_qn
         # Nothing at a looked-up path. A using-directive, an alias in a header,
         # or a namespace the parse lost can still put the class elsewhere, so
@@ -907,7 +914,13 @@ class FunctionIngestMixin:
         # misattached (#3137).
         nested: list[str] = []
         for candidate in dict.fromkeys((candidates[0], candidates[-1])):
-            for class_qn in self._cpp_classes_ending_with(candidate):
+            matches = visible_candidates(
+                list(self._cpp_classes_ending_with(candidate)),
+                module_qn,
+                self.import_processor,
+                self.module_qn_to_file_path,
+            )
+            for class_qn in matches:
                 if not self._is_cpp_class_visible_from(class_qn, module_qn):
                     continue
                 if not self._nests_beyond(class_qn, class_lookup.name):
@@ -946,10 +959,12 @@ class FunctionIngestMixin:
         return None
 
     def _find_namespace_scoped_cpp_class(
-        self, paths: list[str], module_qn: str
+        self, paths: list[str], module_qn: str, *, all_headers: bool = False
     ) -> str | None:
         """The class declared at the first of *paths* that holds one, or None.
 
+        A header registered so far may be another application's copy. Only
+        the deferred pass sees every header and its transitive includes.
         A path is dotted and counted from the class's module: `ns.log.Writer`
         is `proj.db.log_writer.h.ns.log.Writer` and never
         `proj.db.impl.h.ns.Impl.Writer`. Sorted, so the same registry answers
@@ -959,19 +974,33 @@ class FunctionIngestMixin:
         if leaf not in self.simple_name_lookup:
             return None
         wanted = set(paths)
-        found: dict[str, str] = {}
+        found: dict[str, list[str]] = {}
         for candidate_qn in sorted(self.simple_name_lookup[leaf]):
             if self.function_registry.get(candidate_qn) not in _CPP_CLASS_NODE_TYPES:
                 continue
             path = self._cpp_class_scoped_path(candidate_qn)
             if (
-                path in wanted
-                and path not in found
+                path is not None
+                and path in wanted
+                and (
+                    all_headers
+                    or self._cpp_class_module_qn(candidate_qn)
+                    in include_closure(self.import_processor, module_qn)
+                )
                 and self._is_cpp_defined(candidate_qn)
                 and self._is_cpp_class_visible_from(candidate_qn, module_qn)
             ):
-                found[path] = candidate_qn
-        return next((found[path] for path in paths if path in found), None)
+                found.setdefault(path, []).append(candidate_qn)
+        for path in paths:
+            if path in found:
+                matches = visible_candidates(
+                    found[path],
+                    module_qn,
+                    self.import_processor,
+                    self.module_qn_to_file_path,
+                )
+                return matches[0] if len(matches) == 1 else None
+        return None
 
     def _cpp_class_module_qn(self, class_qn: str) -> str | None:
         # The module recorded at class ingest. A class rehydrated on an
