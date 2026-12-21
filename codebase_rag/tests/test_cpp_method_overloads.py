@@ -625,9 +625,15 @@ def test_hybrid_libclang_setup_gives_each_overload_its_node(
         by_caller.setdefault(src.rsplit(".", 1)[-1], set()).add((dst, res))
     natural = f"{PROJECT}.sep.h.Sep.g"
     assert by_caller["use_sep"] == {
-        (natural, cs.EdgeResolution.OVERLOAD),
-        (f"{natural}@4", cs.EdgeResolution.OVERLOAD),
+        (natural, cs.EdgeResolution.EXACT),
+        (f"{natural}@4", cs.EdgeResolution.EXACT),
     }
+    assert sorted(
+        (edge.kwargs["properties"][cs.KEY_COL], edge.args[2][2])
+        for edge in ingestor.ensure_relationship_batch.call_args_list
+        if edge.args[1] == cs.RelationshipType.CALLS
+        and edge.args[0][2] == f"{PROJECT}.sep.use_sep"
+    ) == [(32, natural), (41, f"{natural}@4")]
     # libclang resolved the overload inside each expansion: one edge each,
     # to the overload the argument selects.
     assert {dst for dst, _ in by_caller["use_macro_int"]} - {
@@ -761,3 +767,33 @@ def test_pure_libclang_frontend_binds_each_call_to_its_overload(
     box_targets = {dst for src, dst in calls if src == f"{PROJECT}.box.use_box"}
     assert box_targets == {f"{PROJECT}.box.Box.put", f"{PROJECT}.box.Box.put@4"}
     assert box_targets <= nodes
+
+
+@libclang
+def test_editing_just_the_caller_of_same_line_overloads(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "CPP_FRONTEND", cs.CppFrontend.HYBRID)
+    root = _write(
+        temp_repo / PROJECT,
+        {
+            "api.h": "int f(int); int f(double);\n",
+            "impl.cpp": '#include "api.h"\nint f(int x) {return x;} int f(double x) {return (int)x;}\n',
+            "user.cpp": '#include "api.h"\nint use() { return f(1); }\n',
+        },
+    )
+    _write_compdb(root, ("impl.cpp", "user.cpp"))
+    store = _StatefulIngestor()
+    _updater(store, root).run(force=True)
+
+    def targets() -> list[str]:
+        return [
+            str(dst)
+            for _, src, rel, _, dst in store.edges
+            if rel == cs.RelationshipType.CALLS and src == f"{PROJECT}.user.use"
+        ]
+
+    assert targets() == [f"{PROJECT}.impl.f"]
+    (root / "user.cpp").write_text('#include "api.h"\nint use() { return f(1.0); }\n')
+    _updater(store, root).run()
+    assert targets() == [f"{PROJECT}.impl.f@2"]

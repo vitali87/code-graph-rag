@@ -111,6 +111,8 @@ KEY_LINE = "line"
 KEY_QN = "qn"
 # How a CALLS/REFERENCES/INSTANTIATES edge was resolved (issue #1526).
 KEY_RESOLUTION = "resolution"
+KEY_IMPLICIT = "implicit"
+KEY_SPECIALIZATION = "specialization"
 KEY_UNLOCATABLE = "unlocatable"
 # Rename report fields (issue #1532).
 KEY_SITES = "sites"

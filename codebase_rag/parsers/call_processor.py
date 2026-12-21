@@ -42,7 +42,7 @@ from ..types_defs import (
 from ..utils import qn_markers
 from ..utils.fqn_resolver import scoped_name_parts
 from ..utils.path_utils import cached_relative_path
-from . import generic_receivers, indexed_receivers
+from . import cpp_calls, generic_receivers, indexed_receivers
 from .call_resolver import PY_EXTERNAL_TARGET, CallResolver
 from .class_ingest.identity import build_nested_qualified_name_for_class
 from .cpp import local_types as cpp_local_types
@@ -3100,6 +3100,8 @@ class CallProcessor:
         "_go_package_names",
         "_go_file_vars",
         "_sql_sources",
+        "cpp_calls",
+        "_cpp_sites",
         "cpp_out_of_class_methods",
         "function_locations",
         "macro_qns",
@@ -3162,6 +3164,8 @@ class CallProcessor:
         # as its site (issue #1522); each pass sets it per visited node and
         # `_site_scoped` restores it on exit. The cache keeps the variant
         # fan-out of one site from re-deriving the same property dict.
+        self.cpp_calls: cpp_calls.Bindings = {}
+        self._cpp_sites = cpp_calls.FileCalls()
         self._site_node: Node | None = None
         # Confidence of the edges emitted next (issue #1526); the main call
         # loop sets it from the resolver, fan-outs mark overloads.
@@ -3315,6 +3319,23 @@ class CallProcessor:
             function_locations=self.function_locations,
             project_name=project_name,
         )
+
+    @_site_scoped
+    def _emit_implicit_cpp_calls(self) -> None:
+        self._resolution = cs.EdgeResolution.EXACT
+        for call in self._cpp_sites.implicit:
+            if target := call.binding.target:
+                self._site_node = call.site
+                self._emit_rel(
+                    (
+                        call.caller.label,
+                        cs.KEY_QUALIFIED_NAME,
+                        call.caller.qualified_name,
+                    ),
+                    cs.RelationshipType.CALLS,
+                    (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
+                    {**call.binding.properties(), cs.KEY_IMPLICIT: True},
+                )
 
     def _emit_rel(
         self,
@@ -3871,6 +3892,12 @@ class CallProcessor:
         try:
             module_qn = self._module_qn(file_path, relative_path)
 
+            if language == cs.SupportedLanguage.CPP:
+                sites = self.cpp_calls.pop(relative_path.as_posix(), {})
+                self._cpp_sites = cpp_calls.for_tree(
+                    sites, root_node, module_qn, self.function_locations
+                )
+                self._emit_implicit_cpp_calls()
             self._dispatch_registry.process_file(root_node, module_qn, language)
             if language == cs.SupportedLanguage.GO:
                 inference = self._resolver.type_inference
@@ -4004,6 +4031,8 @@ class CallProcessor:
             logger.error(ls.CALL_PROCESSING_FAILED, path=file_path, error=e)
         finally:
             self._call_file = None
+            if language == cs.SupportedLanguage.CPP:
+                self._cpp_sites = cpp_calls.FileCalls()
             # The receiver binding index is only ever consulted by sites in
             # the SAME file; evicting here (errors and early returns
             # included) keeps the map from retaining one parse tree per
@@ -7833,6 +7862,16 @@ class CallProcessor:
         # label the previous call node left behind (issue #1526).
         self._resolver.last_resolution = cs.EdgeResolution.EXACT
         self._resolver.last_bound_member = None
+        if ctx.is_cpp and (
+            binding := self._cpp_sites.direct.get(cpp_calls.extent(call_node))
+        ):
+            if target := binding.target:
+                name = (
+                    self._scan_call_name(ctx, call_node)
+                    or target[1].rsplit(cs.SEPARATOR_DOT, 1)[-1]
+                )
+                self._ingest_resolved_call(ctx, call_node, name, target)
+            return
         if (
             ctx.language in _C_FAMILY_LANGUAGES
             and call_node.type == cs.TS_CPP_CALL_EXPRESSION
@@ -12020,6 +12059,20 @@ class CallProcessor:
         callee_type: str,
         callee_qn: str,
     ) -> bool:
+        # A compiler-selected overload must not fan back out through variants.
+        if ctx.is_cpp and (
+            binding := self._cpp_sites.direct.get(cpp_calls.extent(call_node))
+        ):
+            if target := binding.target:
+                self._resolution = cs.EdgeResolution.EXACT
+                self._emit_rel(
+                    ctx.caller_spec,
+                    cs.RelationshipType.CALLS,
+                    (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
+                    binding.properties(),
+                )
+                return True
+            return False
         callees = (
             self._resolver.member_alias_fanout(
                 callee_qn, call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
@@ -13879,7 +13932,13 @@ class CallProcessor:
                 )
                 for site in sites:
                     self._site_node = site
-                    self._emit_cpp_construction_edges(caller_spec, class_qn)
+                    self._emit_cpp_construction_edges(
+                        caller_spec,
+                        class_qn,
+                        selected=self._cpp_sites.constructions.get(
+                            cpp_calls.extent(site)
+                        ),
+                    )
 
     @staticmethod
     def _cpp_stack_constructions(node: Node) -> list[Node]:
@@ -13916,6 +13975,7 @@ class CallProcessor:
         class_qn: str,
         *,
         include_destructor: bool = True,
+        selected: cpp_calls.Binding | None = None,
     ) -> None:
         registry = self._resolver.function_registry
         for class_variant in registry.variants(class_qn):
@@ -13928,7 +13988,10 @@ class CallProcessor:
                 (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_variant),
             )
         self._emit_cpp_ctor_calls(
-            caller_spec, class_qn, include_destructor=include_destructor
+            caller_spec,
+            class_qn,
+            include_destructor=include_destructor,
+            selected=selected,
         )
 
     @staticmethod
@@ -13948,17 +14011,30 @@ class CallProcessor:
         class_qn: str,
         *,
         include_destructor: bool = True,
+        selected: cpp_calls.Binding | None = None,
     ) -> None:
         # Construction runs a ctor now and the dtor at end of lifetime;
         # neither has a call node, so both get the redirect. sorted(): the
         # target label is a hash-randomized StrEnum, so sort for determinism.
         registry = self._resolver.function_registry
         emitted_target_qns: set[tuple[str, str]] = set()
+        if selected and (target := selected.target):
+            self._resolution = cs.EdgeResolution.EXACT
+            self._emit_rel(
+                caller_spec,
+                cs.RelationshipType.CALLS,
+                (target[0], cs.KEY_QUALIFIED_NAME, target[1]),
+                selected.properties(),
+            )
         for class_variant in registry.variants(class_qn):
             variant_type = registry.get(class_variant)
             if variant_type is not None and variant_type != NodeType.CLASS:
                 continue
-            targets = self._resolver.java_constructor_targets(class_variant)
+            targets = (
+                set()
+                if selected
+                else self._resolver.java_constructor_targets(class_variant)
+            )
             if include_destructor:
                 targets = targets | self._resolver.cpp_destructor_targets(class_variant)
             for target_type, target_qn in sorted(targets):

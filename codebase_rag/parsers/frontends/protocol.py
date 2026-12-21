@@ -192,6 +192,8 @@ class FrontendEmitContext:
     structural_elements: dict[Path, str | None] | None = None
     exclude_paths: frozenset[str] | None = None
     unignore_paths: frozenset[str] | None = None
+    state_dir: Path | None = None
+    parser_fingerprint: str | None = None
 
 
 @runtime_checkable

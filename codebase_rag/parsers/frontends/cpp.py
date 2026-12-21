@@ -74,6 +74,8 @@ class CppLibclangFrontend:
             ctx.structural_elements,
             ctx.module_names,
             function_registry=ctx.function_registry,
+            state_dir=ctx.state_dir,
+            fingerprint=ctx.parser_fingerprint,
             hybrid=settings.CPP_FRONTEND == cs.CppFrontend.HYBRID,
         )
 
