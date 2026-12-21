@@ -467,6 +467,66 @@ def extract_use_imports(use_node: Node) -> dict[str, str]:
     return imports
 
 
+def assigned_function_path(node: Node) -> Node | None:
+    if node.type in (cs.TS_RS_LET_DECLARATION, cs.TS_RS_FIELD_INITIALIZER):
+        value = node.child_by_field_name(cs.FIELD_VALUE)
+    elif node.type == cs.TS_ASSIGNMENT_EXPRESSION:
+        value = node.child_by_field_name(cs.FIELD_RIGHT)
+    else:
+        return None
+    if value is not None and value.type == cs.TS_GENERIC_FUNCTION:
+        value = value.child_by_field_name(cs.FIELD_FUNCTION)
+    return (
+        value
+        if value is not None
+        and value.type in (cs.TS_IDENTIFIER, cs.TS_SCOPED_IDENTIFIER)
+        else None
+    )
+
+
+def _pattern_binds(pattern: Node | None, name: str) -> bool:
+    pending = [pattern] if pattern is not None else []
+    while pending:
+        node = pending.pop()
+        if node.type in (cs.TS_IDENTIFIER, cs.TS_RS_SHORTHAND_FIELD_IDENTIFIER):
+            if safe_decode_text(node) == name:
+                return True
+        else:
+            pending.extend(node.named_children)
+    return False
+
+
+def path_is_local(site: Node, name: str) -> bool:
+    """A local can hide a bare fn item, but only after its initializer."""
+    if site.type != cs.TS_IDENTIFIER:
+        return False
+    child = site
+    while (parent := child.parent) is not None:
+        if parent.type == cs.TS_RS_BLOCK:
+            sibling = child.prev_named_sibling
+            while sibling is not None:
+                if sibling.type == cs.TS_RS_LET_DECLARATION and _pattern_binds(
+                    sibling.child_by_field_name(cs.TS_FIELD_PATTERN), name
+                ):
+                    return True
+                sibling = sibling.prev_named_sibling
+        if parent.type == cs.TS_RS_MATCH_ARM and _pattern_binds(
+            parent.child_by_field_name(cs.TS_FIELD_PATTERN), name
+        ):
+            return True
+        if parent.type in (cs.TS_RS_FUNCTION_ITEM, cs.TS_RS_CLOSURE_EXPRESSION):
+            params = parent.child_by_field_name(cs.KEY_PARAMETERS)
+            if params and any(
+                _pattern_binds(p.child_by_field_name(cs.TS_FIELD_PATTERN) or p, name)
+                for p in params.named_children
+            ):
+                return True
+            if parent.type == cs.TS_RS_FUNCTION_ITEM:
+                break
+        child = parent
+    return False
+
+
 def rust_use_scope(node: Node) -> tuple[Node | None, list[str] | None, bool]:
     """Classify a `use` declaration's storage scope.
 

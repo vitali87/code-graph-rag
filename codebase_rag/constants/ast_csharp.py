@@ -357,6 +357,7 @@ TS_CSHARP_EQUALS_VALUE_CLAUSE = "equals_value_clause"
 
 # Field names used with child_by_field_name.
 TS_CSHARP_FIELD_NAME = "name"
+CSHARP_DELEGATE_ASSIGNMENTS = frozenset({"=", "+=", "-="})
 TS_CSHARP_FIELD_TYPE = "type"
 TS_CSHARP_TYPE_ARGUMENT_LIST = "type_argument_list"
 # method_declaration/local_function_statement expose the return type via

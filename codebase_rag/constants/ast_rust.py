@@ -70,6 +70,8 @@ TS_RS_MUT_PATTERN = "mut_pattern"
 TS_RS_MUTABLE_SPECIFIER = "mutable_specifier"
 TS_RS_STRUCT_EXPRESSION = "struct_expression"
 TS_RS_FIELD_DECLARATION_LIST = "field_declaration_list"
+TS_RS_FIELD_INITIALIZER = "field_initializer"
+TS_RS_SHORTHAND_FIELD_IDENTIFIER = "shorthand_field_identifier"
 TS_RS_FIELD_DECLARATION = "field_declaration"
 TS_RS_VISIBILITY_MODIFIER = "visibility_modifier"
 # The syntax around a `pub(...)` restriction; what is left names its scope:
