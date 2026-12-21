@@ -63,6 +63,7 @@ class Declaration(NamedTuple):
     binding_path: tuple[str, ...] = ()
     arity: int | None = None
     implementation: tuple[str, str] | None = None
+    absolute: bool = False
 
     @property
     def local_name(self) -> str:
@@ -120,8 +121,13 @@ def _contains(outer: Declaration, inner: Declaration) -> bool:
 def _owner(
     decl: Declaration, open_scopes: list[tuple[Declaration, _Scope]], module_qn: str
 ) -> _Scope | None:
-    if open_scopes:
-        return open_scopes[-1][1]
+    if open_scopes and not decl.absolute:
+        enclosing, scope = open_scopes[-1]
+        # Ruby can open a named singleton inside a namespace. The
+        # receiver belongs to that namespace, e.g. Jobs.Worker.self.run.
+        if decl.receiver and decl.binding_path and decl.receiver != enclosing.name:
+            return _Scope(_join(scope.qualified_name, decl.receiver), None)
+        return scope
     # Only a top-level receiver counts: a Kotlin member extension is callable
     # only inside its class, so it stays that class's member.
     if decl.kind == DeclKind.FUNCTION and decl.receiver:

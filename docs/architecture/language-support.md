@@ -188,6 +188,11 @@ and same-named methods of different types stay distinct nodes. A Swift
 `extension T` and a Kotlin extension function `fun T.f()` add their members to
 `T` without declaring a second `T`.
 
+Ruby methods belong to their enclosing class or module. The instance
+method `Worker.build` and the singleton method `Worker.self.build` stay
+distinct. Both `def self.build` and `def build` in `class << self` use the
+singleton form. A leading `::` starts a constant path at the file root.
+
 Nix qualifies functions by their enclosing bindings. For example,
 `str = { check = x: true; };` defines `<module>.str.check`. Ordinary
 attribute sets supply names without adding class nodes. Functions nested

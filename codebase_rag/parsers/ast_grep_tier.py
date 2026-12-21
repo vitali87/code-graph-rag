@@ -21,6 +21,7 @@ from .. import constants as cs
 from .. import logs as ls
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
 from . import ast_grep_instances as instances
+from . import ast_grep_ruby
 from .ast_grep_elixir import definition_head
 from .ast_grep_scope import (
     Declaration,
@@ -511,8 +512,8 @@ class AstGrepTier:
             (DeclKind.TYPE, config.classes),
         )
         return [
-            *self._collect_group(root, functions, file_path),
-            *self._collect_group(root, types, file_path),
+            *self._collect_group(root, functions, file_path, config.ast_grep_id),
+            *self._collect_group(root, types, file_path, config.ast_grep_id),
         ]
 
     def _collect_group(
@@ -520,6 +521,7 @@ class AstGrepTier:
         root: SgNode,
         group: tuple[tuple[DeclKind, tuple[_Rule, ...]], ...],
         file_path: Path,
+        language: str,
     ) -> list[Declaration]:
         declarations: list[Declaration] = []
         clauses: dict[tuple[int, int, str], int] = {}
@@ -530,6 +532,8 @@ class AstGrepTier:
                     declaration = self._claim(kind, rule, node, claimed)
                     if declaration is None:
                         continue
+                    if language == ast_grep_ruby.LANGUAGE:
+                        declaration = ast_grep_ruby.scoped(declaration, node)
                     if rule.group_clauses and (parent := node.parent()) is not None:
                         # A where/let has its own group even inside a single
                         # equation. Using only the function name would join
