@@ -9,7 +9,8 @@ those templates so cross-project request edges can resolve to handlers.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import ParseResult, urlparse
 
 from .. import constants as cs
@@ -17,7 +18,7 @@ from .endpoint_prefixes import UNKNOWN_LEAD_SEGMENT
 from .endpoint_routes import METHOD_ANY
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Iterator
 
     from ..services import IngestorProtocol, QueryingIngestorProtocol, QueryProtocol
     from ..types_defs import ResultRow, ResultValue
@@ -439,12 +440,6 @@ def _str_frozenset(value: ResultValue) -> frozenset[str]:
     return frozenset(item for item in value if isinstance(item, str))
 
 
-def _host_stem(url: str) -> str | None:
-    parsed = _parse_url(url)
-    host = parsed.hostname if parsed is not None else None
-    return host.lower().replace("_", "-") if host else None
-
-
 def _project_stem(project: str) -> str:
     # `user-service__2adc9027` deploys as host `user-service` (compose and
     # cluster DNS use the service name); underscores and dashes are
@@ -479,34 +474,21 @@ def link_endpoint_resources(
     endpoints: dict[str, tuple[str, str | None]],
 ) -> int:
     """Match client URLs using the same rules for live and exported graphs."""
+    index = _EndpointIndex(endpoints)
     created = 0
     for network_qn, (url, directions, caller_projects) in networks.items():
-        parsed = _parse_url(url)
-        if parsed is None:
-            continue
-        rootful = not parsed.netloc and url.startswith("/")
-        candidates = _candidate_endpoints(url, rootful, caller_projects, endpoints)
-        exact, suffix, mounts = _match_candidates(
-            url, directions, candidates, endpoints
-        )
-        for endpoint_qn in exact:
+        matches = index.match(url, directions, caller_projects)
+        for endpoint_qn in matches.exact:
             writer.ensure_relationship_batch(
                 (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, network_qn),
                 cs.RelationshipType.RESOLVES_TO,
                 (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, endpoint_qn),
             )
             created += 1
-        if exact:
+        if matches.exact:
             continue
-        if rootful and not (suffix or mounts):
-            # An ingress-prefixed rootful call (`/y/<service>/review`)
-            # crosses projects by design, so the suffix search widens
-            # beyond the same-origin scope; the tie gate still applies.
-            _exact, suffix, mounts = _match_candidates(
-                url, directions, set(endpoints), endpoints
-            )
         for endpoint_qn, key, lead in _resolve_inferred_matches(
-            suffix, mounts, endpoints
+            matches.suffix, matches.mounts, endpoints
         ):
             writer.ensure_relationship_batch(
                 (cs.NodeLabel.RESOURCE, cs.KEY_QUALIFIED_NAME, network_qn),
@@ -518,67 +500,125 @@ def link_endpoint_resources(
     return created
 
 
-def _candidate_endpoints(
-    url: str,
-    rootful: bool,
-    caller_projects: frozenset[str],
-    endpoints: dict[str, tuple[str, str | None]],
-) -> set[str]:
-    # Host-scoped for absolute URLs (#879); caller-project-scoped for
-    # rootful same-origin requests (#908); full fan-out only for an
-    # absolute URL whose host names no indexed project.
-    host = _host_stem(url)
-    if rootful:
-        owned = {
-            qn
-            for qn, (_identity, project) in endpoints.items()
-            if project is not None and project in caller_projects
-        }
-    else:
-        owned = {
-            qn
-            for qn, (_identity, project) in endpoints.items()
-            if project is not None and _project_stem(project) == host
-        }
-    # Legacy rows carry no project and stay linkable even when the
-    # host pins a scoped project (partially migrated graphs).
-    legacy = {qn for qn, (_identity, project) in endpoints.items() if project is None}
-    if owned or rootful:
-        return owned | legacy
-    return set(endpoints)
+class _Endpoint(NamedTuple):
+    qn: str
+    method: str
+    project: str | None
 
 
-def _match_candidates(
-    url: str,
-    directions: frozenset[str],
-    candidates: set[str],
-    endpoints: dict[str, tuple[str, str | None]],
-) -> tuple[list[str], dict[str, str], dict[str, str]]:
-    # Exact template matches, suffix matches keyed by stripped URL lead,
-    # and mount matches keyed by stripped template lead (#923).
-    exact: list[str] = []
-    suffix: dict[str, str] = {}
-    mounts: dict[str, str] = {}
-    for endpoint_qn in candidates:
-        identity, _project = endpoints[endpoint_qn]
-        method, _, template = identity.partition(" ")
-        if not (
-            template
-            and _direction_compatible(directions, method)
-            and _has_literal_segment(template)
-        ):
-            continue
-        if url_matches_template(url, template):
-            exact.append(endpoint_qn)
-            continue
-        lead = url_suffix_match_lead(url, template)
-        if lead is not None:
-            suffix[endpoint_qn] = lead
-            continue
-        mount = template_mount_lead(url, template)
-        if mount is not None:
-            mounts[endpoint_qn] = mount
-    return exact, suffix, mounts
+@dataclass(slots=True)
+class _Routes:
+    # Stored from the end of the template. A parameter consumes exactly
+    # one segment, so its branch and the literal branch can both match.
+    children: dict[str, _Routes] = field(default_factory=dict)
+    direct: list[_Endpoint] = field(default_factory=list)
+    unknown_lead: list[_Endpoint] = field(default_factory=list)
+    mounts: list[tuple[_Endpoint, str]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Matches:
+    exact: list[str] = field(default_factory=list)
+    suffix: dict[str, str] = field(default_factory=dict)
+    mounts: dict[str, str] = field(default_factory=dict)
+
+
+class _EndpointIndex:
+    def __init__(self, endpoints: dict[str, tuple[str, str | None]]) -> None:
+        self._root = _Routes()
+        self._hosts: dict[str, str] = {}
+        for qn, (identity, project) in endpoints.items():
+            # Even a project with no usable templates pins its hostname.
+            if project is not None and project not in self._hosts:
+                self._hosts[project] = _project_stem(project)
+            method, _, template = identity.partition(" ")
+            if template and _has_literal_segment(template):
+                self._add(_Endpoint(qn, method, project), template)
+        self._stems = set(self._hosts.values())
+
+    def _add(self, endpoint: _Endpoint, template: str) -> None:
+        parts = [part for part in template.split(cs.SEPARATOR_SLASH) if part]
+        unknown = parts[0] == UNKNOWN_LEAD_SEGMENT
+        if unknown:
+            parts = parts[1:]
+        node = self._root
+        literal = False
+        for remaining in reversed(range(len(parts))):
+            part = parts[remaining]
+            # Empty segments are discarded, leaving "" for parameters.
+            key = "" if _TEMPLATE_PARAM_RE.match(part) else part
+            if key not in node.children:
+                node.children[key] = _Routes()
+            node = node.children[key]
+            literal = literal or bool(key)
+            # Register only proper tails with a literal witness of their
+            # own. A parameter in the omitted mount is never evidence.
+            if not unknown and literal and 1 <= remaining <= _MAX_SUFFIX_LEAD_SEGMENTS:
+                prefix = parts[:remaining]
+                if not any(_TEMPLATE_PARAM_RE.match(segment) for segment in prefix):
+                    node.mounts.append((endpoint, "/" + "/".join(prefix)))
+        if unknown:
+            node.unknown_lead.append(endpoint)
+        else:
+            node.direct.append(endpoint)
+
+    def _tails(self, parts: list[str]) -> Iterator[tuple[int, _Routes]]:
+        nodes = [self._root]
+        for remaining in reversed(range(len(parts))):
+            nodes = [
+                match
+                for node in nodes
+                for key in (parts[remaining], "")
+                if (match := node.children.get(key)) is not None
+            ]
+            if not nodes:
+                break
+            for node in nodes:
+                yield remaining, node
+
+    def match(
+        self, url: str, directions: frozenset[str], callers: frozenset[str]
+    ) -> _Matches:
+        parsed = _parse_url(url)
+        local = _Matches()
+        if parsed is None:
+            return local
+        rootful = not parsed.netloc and url.startswith("/")
+        if not rootful and not (parsed.scheme and parsed.netloc):
+            return local
+        host = parsed.hostname.lower().replace("_", "-") if parsed.hostname else None
+        pinned = host in self._stems
+        other = _Matches()
+
+        def scope(route: _Endpoint) -> _Matches | None:
+            if not _direction_compatible(directions, route.method):
+                return None
+            if route.project is None:
+                return local
+            if rootful:
+                return local if route.project in callers else other
+            return local if not pinned or self._hosts[route.project] == host else None
+
+        parts = [part for part in parsed.path.split(cs.SEPARATOR_SLASH) if part]
+        for remaining, node in self._tails(parts):
+            for route in node.unknown_lead:
+                if scope(route) is local:
+                    local.exact.append(route.qn)
+            if not remaining:
+                for route in node.direct:
+                    if scope(route) is local:
+                        local.exact.append(route.qn)
+                for route, mount in node.mounts:
+                    if (matches := scope(route)) is not None:
+                        matches.mounts[route.qn] = mount
+            elif remaining <= _MAX_SUFFIX_LEAD_SEGMENTS:
+                lead = "/" + "/".join(parts[:remaining])
+                for route in node.direct:
+                    if (matches := scope(route)) is not None:
+                        matches.suffix[route.qn] = lead
+        # A rootful URL widens to cross-project inference only when the
+        # same-origin search has no candidates, even before tie breaking.
+        return local if local.exact or local.suffix or local.mounts else other
 
 
 def inferred_route_identities(
