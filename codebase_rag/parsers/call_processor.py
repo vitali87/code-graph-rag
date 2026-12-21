@@ -59,6 +59,7 @@ from .cpp.type_inference import CppTypeInferenceEngine
 from .csharp import type_inference as csharp_ti
 from .csharp import utils as csharp_utils
 from .dart import utils as dart_utils
+from .dart.factory_results import factory_bindings as dart_factory_bindings
 from .dart.loop_elements import loop_bindings as dart_loop_bindings
 from .definition_docstring import extract_definition_docstring
 from .dispatch_registry import DispatchRegistryProcessor
@@ -5769,7 +5770,7 @@ class CallProcessor:
         if language == cs.SupportedLanguage.DART:
             return dart_loop_bindings(
                 caller_node, module_qn, local_var_types, self._resolver
-            )
+            ) + dart_factory_bindings(caller_node, module_qn, self._resolver)
         if language == cs.SupportedLanguage.RUST:
             return type_inference.collect_rust_span_bindings(
                 caller_node, module_qn, class_context, caller_qn
@@ -18177,12 +18178,37 @@ class CallProcessor:
             fn_name = safe_decode_text(func)
             if not fn_name:
                 return None
+            imports = self._resolver.import_processor
+            if imported := imports.import_mapping.get(module_qn, {}).get(fn_name):
+                paths = self._resolver.type_inference.module_qn_to_file_path
+                factory = imports.follow_js_reexports(
+                    imported, paths, self._resolver.function_registry
+                )
+                if (
+                    self._resolver.function_registry.get(factory)
+                    == cs.NodeLabel.FUNCTION
+                ):
+                    return self._js_imported_factory_class(
+                        func, fn_name, factory, module_qn
+                    )
             return self._js_factory_return_class(
                 self._js_symbol_name_qn(fn_name, module_qn)
             )
         if func.type == cs.TS_MEMBER_EXPRESSION:
             return self._js_member_call_result_class(func, module_qn)
         return None
+
+    def _js_imported_factory_class(
+        self, site: Node, name: str, factory: str, module_qn: str
+    ) -> str | None:
+        js = self._resolver.type_inference.js_type_inference
+        if js._js_bound_by_enclosing_callable(
+            site, name, self._resolver._module_language(module_qn)
+        ):
+            return None
+        return self._resolver._js_return_class(
+            factory, False
+        ) or self._js_factory_return_class(factory)
 
     def _js_member_call_result_class(self, func: Node, module_qn: str) -> str | None:
         obj = func.child_by_field_name(cs.FIELD_OBJECT)
@@ -18196,6 +18222,16 @@ class CallProcessor:
         ):
             return None
         js = self._resolver.type_inference.js_type_inference
+        imports = self._resolver.import_processor
+        target = imports.import_mapping.get(module_qn, {}).get(owner)
+        paths = self._resolver.type_inference.module_qn_to_file_path
+        if target and target in paths:
+            registry = self._resolver.function_registry
+            factory = imports.follow_js_reexports(
+                f"{target}{cs.SEPARATOR_DOT}{method}", paths, registry
+            )
+            if registry.get(factory) == cs.NodeLabel.FUNCTION:
+                return self._js_imported_factory_class(obj, owner, factory, module_qn)
         hint = js._infer_js_method_return_type(
             f"{owner}{cs.SEPARATOR_DOT}{method}", module_qn
         )
