@@ -35,6 +35,7 @@ from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
 from ..types_defs import GoFlowScan, ResultRow
 from .handlers import get_handler
+from .py.constructor_fields import invoked_constructor_slots
 from .utils import (
     callable_parameter_indices,
     cpp_parameter_names,
@@ -246,13 +247,22 @@ class FileFlowFunctions:
                     called,
                 )
             )
+        classes: set[str] = set()
+        for node in class_nodes:
+            name_node = node.child_by_field_name(cs.FIELD_NAME)
+            if name_node is None or not (name := safe_decode_text(name_node)):
+                continue
+            classes.add(name)
+            if language != cs.SupportedLanguage.PYTHON:
+                continue
+            if body := node.child_by_field_name(cs.FIELD_BODY):
+                params, invoked = invoked_constructor_slots(body)
+                if invoked:
+                    functions.append(
+                        _Function(name, params, invoked, (), frozenset(), frozenset())
+                    )
         self.functions = tuple(functions)
-        self.classes = frozenset(
-            name
-            for class_node in class_nodes
-            if (name_node := class_node.child_by_field_name(cs.FIELD_NAME)) is not None
-            and (name := safe_decode_text(name_node))
-        )
+        self.classes = frozenset(classes)
         self._root: Node | None = root
         self._language = language
         self._aliases = aliases

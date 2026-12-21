@@ -1565,11 +1565,11 @@ CYPHER_FLOW_REFERENCES = (
     "WHERE caller.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT id(caller) AS from_id, id(target) AS to_id"
 )
-# The file and name of every function or method: a call names its receiver
+# The file and name of every function, method or class: a call names its receiver
 # or factory by text, which the closure reads before any file is parsed, so
 # the file is found by the name (issue #3781).
 CYPHER_FLOW_DEFINITIONS = (
-    "MATCH (d) WHERE (d:Function OR d:Method) "
+    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.path AS path, d.name AS name"

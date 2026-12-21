@@ -82,6 +82,7 @@ from .php import references as php_references
 from .php import utils as php_utils
 from .py import utils as py_utils
 from .py.class_aliases import scan_class_body_aliases
+from .py.constructor_fields import constructor_fields
 from .py.flow_bindings import Binding, BindingKind, FlowBindings, call_base
 from .py.receiver_rebinding import (
     ReceiverRebinding,
@@ -128,6 +129,7 @@ class _CallableFlowArg(NamedTuple):
     source_concrete: str
     source_caller: str
     source_param: str
+    source_resolution: str = cs.EdgeResolution.EXACT
 
 
 class _FactoryCall(NamedTuple):
@@ -155,12 +157,21 @@ class _PassedCallback(NamedTuple):
     resolution: str
 
 
+class _FieldInvocation(NamedTuple):
+    caller: tuple[str, str, str]
+    field: str
+    receivers: tuple[str | None, ...]
+    incomplete: bool
+    site: PropertyDict
+
+
 class _FileCallableFlow:
     # One file's callable-flow records. Kept per file because the processor
     # outlives a pass: a re-walk must replace only that file's records, while
     # a file the pass leaves alone still seeds slots finalize resolves.
     __slots__ = (
         "args",
+        "field_calls",
         "returned_callables",
         "returned_calls",
         "factory_calls",
@@ -171,6 +182,7 @@ class _FileCallableFlow:
 
     def __init__(self) -> None:
         self.args: list[_CallableFlowArg] = []
+        self.field_calls: list[_FieldInvocation] = []
         self.returned_callables: dict[str, set[str]] = {}
         # Functions whose call result a function returns (`return make()`):
         # it returns whatever they do, known only once every file is walked.
@@ -1344,25 +1356,6 @@ def _conditional_result_operands(node: Node, is_dart: bool) -> list[Node]:
     # alternative]. Pick the two result operands, never the truthiness-tested one.
     condition_first = is_dart or node.type == cs.TS_JS_TERNARY_EXPRESSION
     return [operands[1], operands[2]] if condition_first else [operands[0], operands[2]]
-
-
-def _py_param_name(child: Node) -> str | None:
-    match child.type:
-        case cs.TS_PY_IDENTIFIER:
-            return safe_decode_text(child)
-        case cs.TS_PY_DEFAULT_PARAMETER | cs.TS_PY_TYPED_DEFAULT_PARAMETER:
-            name_node = child.child_by_field_name(cs.FIELD_NAME)
-            return safe_decode_text(name_node) if name_node else None
-        case cs.TS_PY_TYPED_PARAMETER:
-            inner = child.named_children[0] if child.named_children else None
-            return (
-                safe_decode_text(inner)
-                if inner is not None and inner.type == cs.TS_PY_IDENTIFIER
-                else None
-            )
-        case _:
-            # *args/**kwargs/keyword_separator never bind fields.
-            return None
 
 
 def _js_symbol_member_call_parts(call_node: Node) -> tuple[str, str] | None:
@@ -3069,7 +3062,7 @@ class CallProcessor:
         "_go_type_declarations",
         "_callable_flow",
         "_flow_bucket",
-        "_field_sites",
+        "_constructor_fields",
         "failed_call_files",
         "_call_file",
         "_io_processor",
@@ -3227,10 +3220,7 @@ class CallProcessor:
         # file being walked writes into `_flow_bucket`.
         self._callable_flow: dict[Path, _FileCallableFlow] = {}
         self._flow_bucket = _FileCallableFlow()
-        # The construction sites binding a function to a callable field
-        # (`Spec(handler=h)`), as (class, keyword or position, function), by
-        # the file holding them, for the same reason (issue #3781).
-        self._field_sites: dict[Path, list[tuple[str, int | str, str]]] = {}
+        self._constructor_fields: set[str] = set()
         # Files whose call pass failed this run, whole or in one caller, for
         # the sync summary (issue #3173); `_call_file` is the file being walked.
         self.failed_call_files: set[Path] = set()
@@ -3656,17 +3646,11 @@ class CallProcessor:
         file_path: Path,
         root_node: Node,
         language: cs.SupportedLanguage,
-        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
-        func_class_captures_cache: dict[Path, dict] | None = None,
         table_reader: TableReader | None = None,
     ) -> None:
-        # Pre-pass: record which functions are bound to a class's callable
-        # fields (FQNSpec(get_name=_python_get_name, ...)). Runs before call
-        # resolution so a field invocation resolves regardless of which file
-        # the construction site lives in. Bindings are recorded by keyword
-        # name or positional index and resolved by
-        # finalize_callable_field_bindings after every file's ctor metadata
-        # (param order + param->attribute renames) is collected.
+        # Python needs just the field names before the walk. The ordinary
+        # argument pass sees the caller's bindings, unlike a module-wide
+        # second resolution of every constructor argument (#3054).
         if (
             language != cs.SupportedLanguage.PYTHON
             and language not in _C_FAMILY_LANGUAGES
@@ -3679,58 +3663,14 @@ class CallProcessor:
             if language in _C_FAMILY_LANGUAGES:
                 self._pointer_calls.collect(module_qn, root_node, table_reader)
                 return
-            sites = self._field_sites[file_path] = []
             self._collect_ctor_field_metadata(root_node, module_qn)
-            call_nodes = (
-                func_class_captures_cache[file_path].get(cs.CAPTURE_CALL)
-                if func_class_captures_cache is not None
-                and file_path in func_class_captures_cache
-                else None
-            )
-            if call_nodes is None:
-                call_nodes, _ = self._collect_all_call_nodes(
-                    root_node, language, queries
-                )
-            for call_node in call_nodes:
-                self._record_call_field_bindings(call_node, module_qn, sites)
         except Exception as e:
             self.failed_call_files.add(file_path)
             logger.error(ls.CALL_PROCESSING_FAILED, path=file_path, error=e)
 
-    def _record_call_field_bindings(
-        self,
-        call_node: Node,
-        module_qn: str,
-        sites: list[tuple[str, int | str, str]],
-    ) -> None:
-        # A class construction whose arguments name functions binds each
-        # to the matching (keyword or positional) ctor field.
-        resolver = self._resolver
-        positional, keyword = self._parse_call_arguments(call_node)
-        if not positional and not keyword:
-            return
-        name = self._get_call_target_name(call_node)
-        if not name:
-            return
-        callee = resolver.resolve_function_call(name, module_qn)
-        if not callee or callee[0] != cs.NodeLabel.CLASS:
-            return
-        registry = resolver.function_registry
-        callable_labels = (cs.NodeLabel.FUNCTION, cs.NodeLabel.METHOD)
-        arg_entries: list[tuple[int | str, Node]] = list(enumerate(positional))
-        arg_entries.extend(keyword.items())
-        for key, value_node in arg_entries:
-            if not (value_text := safe_decode_text(value_node)):
-                continue
-            bound = resolver.resolve_function_call(value_text, module_qn)
-            if bound and bound[0] in callable_labels and bound[1] in registry:
-                sites.append((callee[1], key, bound[1]))
-
     def finalize_callable_field_bindings(self) -> None:
         self._pointer_calls.bind(self._c_function_value_targets)
-        self._resolver.rebuild_field_bindings(
-            site for sites in self._field_sites.values() for site in sites
-        )
+        self._constructor_fields = self._resolver.constructor_field_names()
 
     def pointer_modules(self) -> tuple[set[str], set[str], dict[str, str]]:
         units = self._pointer_calls.units
@@ -3794,99 +3734,10 @@ class CallProcessor:
         return resolved[1] if resolved and resolved[0] == cs.NodeLabel.CLASS else None
 
     def _record_class_ctor_metadata(self, body: Node, class_qn: str) -> None:
-        resolver = self._resolver
-        if init_node := self._find_init_method(body):
-            params = self._ordered_param_names(init_node)
-            resolver.record_ctor_params(class_qn, params)
-            self._record_param_attr_renames(init_node, class_qn, set(params))
-        else:
-            resolver.record_ctor_params(class_qn, self._annotated_field_names(body))
-
-    @staticmethod
-    def _find_init_method(class_body: Node) -> Node | None:
-        for child in class_body.children:
-            candidate = child
-            if candidate.type == cs.TS_PY_DECORATED_DEFINITION:
-                candidate = (
-                    candidate.child_by_field_name(cs.FIELD_DEFINITION) or candidate
-                )
-            if candidate.type != cs.TS_PY_FUNCTION_DEFINITION:
-                continue
-            name_node = candidate.child_by_field_name(cs.FIELD_NAME)
-            if name_node is not None and safe_decode_text(name_node) == (
-                cs.PY_METHOD_INIT
-            ):
-                return candidate
-        return None
-
-    @staticmethod
-    def _ordered_param_names(init_node: Node) -> tuple[str, ...]:
-        params_node = init_node.child_by_field_name(cs.FIELD_PARAMETERS)
-        if params_node is None:
-            return ()
-        names: list[str] = []
-        for child in params_node.named_children:
-            name = _py_param_name(child)
-            if name and name != cs.PY_KEYWORD_SELF:
-                names.append(name)
-        return tuple(names)
-
-    def _record_param_attr_renames(
-        self, init_node: Node, class_qn: str, params: set[str]
-    ) -> None:
-        # `self.ctx_factory = create_context` stores the param under a
-        # DIFFERENT name; the field invocation goes through the attribute.
-        body = init_node.child_by_field_name(cs.FIELD_BODY)
-        if body is None:
-            return
-        self_prefix = f"{cs.PY_KEYWORD_SELF}{cs.SEPARATOR_DOT}"
-        stack: list[Node] = list(body.children)
-        while stack:
-            node = stack.pop()
-            # A `self.x = param` inside a nested helper (def later():
-            # self.cb = handler) is that helper's store, not a constructor
-            # rename; descending would let it override the real __init__
-            # store, so stop at nested scopes.
-            if node.type in _PY_SCOPE_BOUNDARY_TYPES:
-                continue
-            if node.type == cs.TS_PY_ASSIGNMENT:
-                left = node.child_by_field_name(cs.TS_FIELD_LEFT)
-                right = node.child_by_field_name(cs.TS_FIELD_RIGHT)
-                if (
-                    left is not None
-                    and right is not None
-                    and left.type == cs.TS_PY_ATTRIBUTE
-                    and right.type == cs.TS_PY_IDENTIFIER
-                    and (left_text := safe_decode_text(left))
-                    and left_text.startswith(self_prefix)
-                    and (param := safe_decode_text(right)) in params
-                ):
-                    attr = left_text[len(self_prefix) :]
-                    if attr != param:
-                        self._resolver.record_ctor_param_attr(class_qn, param, attr)
-            stack.extend(node.children)
-
-    @staticmethod
-    def _annotated_field_names(class_body: Node) -> tuple[str, ...]:
-        # NamedTuple/dataclass field order = annotated class-body assignments
-        # (`fetch_name: Callable`, `other: int = 3`) in declaration order.
-        names: list[str] = []
-        for child in class_body.children:
-            if child.type != cs.TS_PY_EXPRESSION_STATEMENT or not child.named_children:
-                continue
-            stmt = child.named_children[0]
-            if stmt.type != cs.TS_PY_ASSIGNMENT:
-                continue
-            left = stmt.child_by_field_name(cs.TS_FIELD_LEFT)
-            has_type = stmt.child_by_field_name(cs.FIELD_TYPE) is not None
-            if (
-                left is not None
-                and left.type == cs.TS_PY_IDENTIFIER
-                and has_type
-                and (name := safe_decode_text(left))
-            ):
-                names.append(name)
-        return tuple(names)
+        params, attrs = constructor_fields(body)
+        self._resolver.record_ctor_params(class_qn, params)
+        for param, attr in attrs.items():
+            self._resolver.record_ctor_param_attr(class_qn, param, attr)
 
     @property
     def declares_string_calls(self) -> bool:
@@ -8362,70 +8213,6 @@ class CallProcessor:
             return ({**call_var_types, key: members[0]},)
         return None
 
-    def _emit_multi_view_targets(
-        self,
-        ctx: _CallScanContext,
-        call_node: Node,
-        call_name: str,
-        resolved: dict[tuple[str, str], str],
-        callable_fields: dict[tuple[str, str], str],
-        ambiguous: bool,
-    ) -> None:
-        for callee, verdict in resolved.items():
-            self._resolver.last_resolution = (
-                cs.EdgeResolution.OVERLOAD
-                if ambiguous and verdict == cs.EdgeResolution.EXACT
-                else verdict
-            )
-            self._ingest_resolved_call(ctx, call_node, call_name, callee)
-        if not callable_fields:
-            return
-        prev_resolution = self._resolution
-        try:
-            for (target_type, target_qn), verdict in callable_fields.items():
-                self._resolution = (
-                    cs.EdgeResolution.OVERLOAD
-                    if ambiguous and verdict == cs.EdgeResolution.EXACT
-                    else verdict
-                )
-                ctx.ensure_rel(
-                    ctx.caller_spec,
-                    cs.RelationshipType.CALLS,
-                    (target_type, cs.KEY_QUALIFIED_NAME, target_qn),
-                )
-        finally:
-            self._resolution = prev_resolution
-        if not resolved:
-            self._ingest_unresolved_call(ctx, call_node, call_name)
-
-    def _record_multi_view_candidate(
-        self,
-        ctx: _CallScanContext,
-        call_node: Node,
-        call_name: str,
-        var_types: dict[str, str],
-        targets: tuple[dict[tuple[str, str], str], dict[tuple[str, str], str]],
-    ) -> bool:
-        """Record one receiver-type view's targets; True when the view stayed unresolved."""
-        resolved, callable_fields = targets
-        callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
-        if callee is not None:
-            verdict = self._resolver.last_resolution
-            prev = resolved.get(callee)
-            if prev is None or prev == cs.EdgeResolution.EXACT:
-                resolved[callee] = verdict
-            return False
-        field_targets, used_fallback = self._resolve_callable_field_targets(
-            call_name, var_types
-        )
-        verdict = (
-            cs.EdgeResolution.HEURISTIC if used_fallback else cs.EdgeResolution.EXACT
-        )
-        for target in field_targets:
-            if target not in callable_fields or verdict == cs.EdgeResolution.EXACT:
-                callable_fields[target] = verdict
-        return used_fallback or not field_targets
-
     def _ingest_python_multi_view_call(
         self,
         ctx: _CallScanContext,
@@ -8435,26 +8222,33 @@ class CallProcessor:
         *,
         incomplete: bool,
     ) -> None:
-        """Resolve a Python call across candidate receiver types, marking
-        multi-target or incomplete dispatch as `overload` rather than `exact`."""
+        """Resolve each receiver type, deferring field invocations until
+        every constructor's arguments are known."""
         resolved: dict[tuple[str, str], str] = {}
-        callable_fields: dict[tuple[str, str], str] = {}
-        unresolved = sum(
-            self._record_multi_view_candidate(
-                ctx, call_node, call_name, var_types, (resolved, callable_fields)
+        missing: list[dict[str, str]] = []
+        for var_types in views:
+            callee = self._resolve_call_callee(ctx, call_node, call_name, var_types)
+            if callee is None:
+                missing.append(var_types)
+                continue
+            verdict = self._resolver.last_resolution
+            if callee not in resolved or verdict == cs.EdgeResolution.EXACT:
+                resolved[callee] = verdict
+        if missing:
+            self._record_field_call(
+                ctx, call_node, call_name, missing, incomplete or bool(resolved)
             )
-            for var_types in views
-        )
-        total_targets = len(resolved) + len(callable_fields)
-        if total_targets == 0:
+        if not resolved:
             self._ingest_unresolved_call(ctx, call_node, call_name)
             return
-        ambiguous = (
-            incomplete or total_targets > 1 or (len(views) > 1 and unresolved > 0)
-        )
-        self._emit_multi_view_targets(
-            ctx, call_node, call_name, resolved, callable_fields, ambiguous
-        )
+        ambiguous = incomplete or len(resolved) > 1 or bool(missing)
+        for callee, verdict in resolved.items():
+            self._resolver.last_resolution = (
+                cs.EdgeResolution.OVERLOAD
+                if ambiguous and verdict == cs.EdgeResolution.EXACT
+                else verdict
+            )
+            self._ingest_resolved_call(ctx, call_node, call_name, callee)
 
     def _ingest_call_with_types(
         self,
@@ -8469,11 +8263,7 @@ class CallProcessor:
         callee_info = self._fallback_callee(ctx, call_node, call_name, callee_info)
 
         if not callee_info and ctx.is_python and cs.SEPARATOR_DOT in call_name:
-            # recv.field(...) where field is a callable struct field:
-            # resolve to the functions bound to it at construction sites.
-            self._ingest_callable_field_calls(
-                call_name, ctx.caller_spec, call_var_types, ctx.ensure_rel
-            )
+            self._record_field_call(ctx, call_node, call_name, (call_var_types,))
 
         if ctx.is_python and call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1] in (
             cs.HIGHER_ORDER_BUILTINS
@@ -14809,6 +14599,14 @@ class CallProcessor:
                 )
                 continue
             if arg_node.type == cs.TS_PY_IDENTIFIER and arg_text in caller_params:
+                if scan_ctx is not None and scan_ctx.is_python:
+                    if scan_ctx.py_flow is None:
+                        scan_ctx.py_flow = self._python_flow(scan_ctx.caller_node)
+                    if any(
+                        b.kind != BindingKind.ENTRY
+                        for b in scan_ctx.py_flow.name_at(arg_node) or ()
+                    ):
+                        continue
                 self._flow_bucket.args.append(
                     _CallableFlowArg(
                         callee_qn, position, keyword_name, "", caller_qn, arg_text
@@ -14827,7 +14625,13 @@ class CallProcessor:
             if resolved is not None and resolved[0] in callable_labels:
                 self._flow_bucket.args.append(
                     _CallableFlowArg(
-                        callee_qn, position, keyword_name, resolved[1], "", ""
+                        callee_qn,
+                        position,
+                        keyword_name,
+                        resolved[1],
+                        "",
+                        "",
+                        self._resolver.last_resolution,
                     )
                 )
 
@@ -14865,6 +14669,8 @@ class CallProcessor:
         invocations = self._merged_param_invocations()
         self._emit_callable_param_calls(bindings, invocations)
         self._emit_passed_callbacks(invocations)
+        with self._resolver.function_registry.in_language(cs.SupportedLanguage.PYTHON):
+            self._emit_callable_field_calls(bindings)
 
     def _merged_param_invocations(
         self,
@@ -14934,6 +14740,26 @@ class CallProcessor:
                     changed = True
         return returned_callables
 
+    def _callable_arguments(self) -> Iterator[_CallableFlowArg]:
+        # Bindings are emitted as actual targets after propagation. A
+        # Python name guess or property cannot seed a constructor field,
+        # even indirectly through another function's parameter.
+        registry = self._resolver.function_registry
+        for flow in self._callable_flow.values():
+            for arg in flow.args:
+                if (
+                    arg.source_concrete
+                    and (
+                        arg.source_resolution != cs.EdgeResolution.EXACT
+                        or registry.is_property(arg.source_concrete)
+                        or registry.is_setter(arg.source_concrete)
+                    )
+                    and self._resolver._module_language(arg.callee_qn)
+                    == cs.SupportedLanguage.PYTHON
+                ):
+                    continue
+                yield arg
+
     def _callable_flow_slots(
         self,
     ) -> tuple[
@@ -14944,8 +14770,7 @@ class CallProcessor:
         # function seeds the slot, a pass-through param links it to the caller's.
         seeds: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
         edges: defaultdict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
-        file_flows = self._callable_flow.values()
-        for arg in (arg for flow in file_flows for arg in flow.args):
+        for arg in self._callable_arguments():
             if arg.keyword:
                 param_name = arg.keyword
             else:
@@ -15072,37 +14897,77 @@ class CallProcessor:
                         site,
                     )
 
-    def _resolve_callable_field_targets(
-        self, call_name: str, local_var_types: dict[str, str] | None
-    ) -> tuple[list[tuple[str, str]], bool]:
-        recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
-        if not sep:
-            return [], False
-        recv_type = local_var_types.get(recv) if local_var_types else None
-        targets, used_fallback = self._resolver.callable_field_targets_with_provenance(
-            field, recv_type
-        )
-        if not targets:
-            return [], False
-        registry = self._resolver.function_registry
-        return [(registry[qn], qn) for qn in targets if qn in registry], used_fallback
-
-    def _ingest_callable_field_calls(
+    def _record_field_call(
         self,
+        ctx: _CallScanContext,
+        call_node: Node,
         call_name: str,
-        caller_spec: tuple[str, str, str],
-        local_var_types: dict[str, str] | None,
-        ensure_rel,
+        views: Sequence[dict[str, str] | None],
+        incomplete: bool = False,
     ) -> None:
-        targets, _used_fallback = self._resolve_callable_field_targets(
-            call_name, local_var_types
-        )
-        for target_type, target_qn in targets:
-            ensure_rel(
-                caller_spec,
-                cs.RelationshipType.CALLS,
-                (target_type, cs.KEY_QUALIFIED_NAME, target_qn),
+        recv, sep, field = call_name.rpartition(cs.SEPARATOR_DOT)
+        if not sep or field not in self._constructor_fields:
+            return
+        owner = None
+        if self._resolver.python_bound_receivers.get(ctx.caller_qn) == recv:
+            owner = self._python_self_dispatch_class(ctx, call_node, call_name)
+        receivers = tuple((view or {}).get(recv) or owner for view in views)
+        self._flow_bucket.field_calls.append(
+            _FieldInvocation(
+                ctx.caller_spec,
+                field,
+                receivers,
+                incomplete,
+                call_site_properties(call_node),
             )
+        )
+
+    def _field_sites(
+        self, bindings: dict[tuple[str, str], set[str]]
+    ) -> Iterator[tuple[str, int | str, str]]:
+        registry = self._resolver.function_registry
+        for arg in self._callable_arguments():
+            if registry.get(arg.callee_qn) != cs.NodeLabel.CLASS:
+                continue
+            targets = (
+                (arg.source_concrete,)
+                if arg.source_concrete
+                else bindings.get((arg.source_caller, arg.source_param), ())
+            )
+            for target in targets:
+                if not registry.is_property(target) and not registry.is_setter(target):
+                    yield arg.callee_qn, arg.keyword or arg.position, target
+
+    def _emit_callable_field_calls(
+        self, bindings: dict[tuple[str, str], set[str]]
+    ) -> None:
+        # An argument may come through several wrappers. Reuse the same
+        # concrete targets as parameter calls, after propagation and with
+        # the invocation's own site, independent of file order.
+        self._resolver.rebuild_field_bindings(self._field_sites(bindings))
+        for flow in self._callable_flow.values():
+            for call in flow.field_calls:
+                self._emit_field_call(call)
+
+    def _emit_field_call(self, call: _FieldInvocation) -> None:
+        exact: set[str] = set()
+        guesses: set[str] = set()
+        incomplete = call.incomplete
+        for receiver in call.receivers:
+            targets, fallback = self._resolver.callable_field_targets_with_provenance(
+                call.field, receiver
+            )
+            (guesses if fallback else exact).update(targets)
+            incomplete |= fallback or not targets
+        ambiguous = call.incomplete or (
+            len(call.receivers) > 1 and (incomplete or len(exact | guesses) > 1)
+        )
+        self._resolution = (
+            cs.EdgeResolution.OVERLOAD if ambiguous else cs.EdgeResolution.EXACT
+        )
+        self._emit_bound_target_calls(call.caller, exact, (call.site,))
+        self._resolution = cs.EdgeResolution.HEURISTIC
+        self._emit_bound_target_calls(call.caller, guesses - exact, (call.site,))
 
     @_preserves_verdict
     def _ingest_higher_order_builtin_calls(
@@ -17887,7 +17752,6 @@ class CallProcessor:
         # updater's life, read for any record still naming its callers
         # (issue #3787).
         flow = self._callable_flow.pop(file_path, None)
-        self._field_sites.pop(file_path, None)
         for qn in flow.param_callers if flow is not None else ():
             self._flow_param_names.pop(qn, None)
 
@@ -17895,7 +17759,6 @@ class CallProcessor:
         # For a pass that re-walks every file: records of a file deleted
         # since the last pass would otherwise outlive it.
         self._callable_flow.clear()
-        self._field_sites.clear()
 
     def reset_js_receiver_bindings(self) -> None:
         # Despite the historical name this clears ALL per-run JS call-pass

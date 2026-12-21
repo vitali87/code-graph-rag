@@ -9,7 +9,7 @@ eval double the incremental tests run on.
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -25,6 +25,8 @@ from codebase_rag.services import QueryProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.types_defs import PropertyDict, ResultRow
 from evals.cgr_graph import _StatefulIngestor
+
+type _Store = QueryProtocol | _StatefulIngestor
 
 _PROJECT = "proj"
 _FILES = {
@@ -45,7 +47,7 @@ _FILES = {
 
 
 @contextmanager
-def _graph(kind: str, root: Path) -> Iterator[QueryProtocol]:
+def _graph(kind: str, root: Path) -> Generator[_Store, None, None]:
     for rel, text in _FILES.items():
         (root / rel).write_text(text, encoding="utf-8")
     parsers, queries = load_parsers()
@@ -78,19 +80,19 @@ def _graph(kind: str, root: Path) -> Iterator[QueryProtocol]:
 @pytest.fixture(params=["double", "embedded"])
 def graph(
     request: pytest.FixtureRequest, temp_repo: Path
-) -> Generator[QueryProtocol, None, None]:
+) -> Generator[_Store, None, None]:
     root = temp_repo / _PROJECT
     root.mkdir()
     with _graph(request.param, root) as store:
         yield store
 
 
-def _reads(store: QueryProtocol) -> FlowReads:
+def _reads(store: _Store) -> FlowReads:
     return FlowReads(store.fetch_all, f"{_PROJECT}.")
 
 
 def test_the_callers_of_a_flow_function_are_the_files_calling_it(
-    graph: QueryProtocol,
+    graph: _Store,
 ) -> None:
     rows = _reads(graph).caller_rows(["registry.py"])
 
@@ -100,14 +102,14 @@ def test_the_callers_of_a_flow_function_are_the_files_calling_it(
 
 
 def test_a_caller_among_the_holders_is_not_one_of_their_callers(
-    graph: QueryProtocol,
+    graph: _Store,
 ) -> None:
     rows = _reads(graph).caller_rows(["registry.py", "plugins.py"])
 
     assert {row[cs.KEY_CALLER_PATH] for row in rows} == {"reader.py"}
 
 
-def test_what_a_file_reaches_is_named_outside_it(graph: QueryProtocol) -> None:
+def test_what_a_file_reaches_is_named_outside_it(graph: _Store) -> None:
     reads = _reads(graph)
 
     assert "run_callback" in reads.callee_names(["plugins.py"])
@@ -116,11 +118,12 @@ def test_what_a_file_reaches_is_named_outside_it(graph: QueryProtocol) -> None:
 
 
 def test_a_name_is_defined_by_the_files_holding_a_function_by_it(
-    graph: QueryProtocol,
+    graph: _Store,
 ) -> None:
     reads = _reads(graph)
 
     assert reads.definitions(["run_callback", "describe", "Handler", "nope"]) == [
+        ("handlers.py", "Handler"),
         ("registry.py", "describe"),
         ("registry.py", "run_callback"),
     ]
@@ -131,7 +134,7 @@ def test_a_name_is_defined_by_the_files_holding_a_function_by_it(
 
 
 def test_each_table_is_read_once_however_many_lookups_it_answers(
-    graph: QueryProtocol,
+    graph: _Store,
 ) -> None:
     asked: list[str] = []
 
@@ -158,7 +161,7 @@ def test_each_table_is_read_once_however_many_lookups_it_answers(
 
 
 def test_a_failed_read_keeps_nothing_and_the_next_lookup_reads_again(
-    graph: QueryProtocol,
+    graph: _Store,
 ) -> None:
     failures = [RuntimeError("graph down")]
 

@@ -647,6 +647,13 @@ class CallResolver:
     def record_ctor_param_attr(self, class_qn: str, param: str, attr: str) -> None:
         self._ctor_param_attrs[(class_qn, param)] = attr
 
+    def constructor_field_names(self) -> set[str]:
+        return {
+            self._ctor_param_attrs.get((owner, param), param)
+            for owner, params in self._ctor_params.items()
+            for param in params
+        }
+
     def rebuild_field_bindings(
         self, sites: Iterable[tuple[str, int | str, str]]
     ) -> None:
@@ -666,6 +673,8 @@ class CallResolver:
         # binding is recorded under THAT owner (where the field lives) so an
         # inherited self.handler(), typed to the base, still matches.
         for class_qn, key, func_qn in sites:
+            if class_qn not in self._ctor_params:
+                continue
             if isinstance(key, int):
                 owner_qn, params = self._ctor_params_owner(class_qn)
                 if key >= len(params):
@@ -680,7 +689,7 @@ class CallResolver:
     def _ctor_params_owner(self, class_qn: str) -> tuple[str, tuple[str, ...]]:
         # Nearest self-or-ancestor with a non-empty recorded ctor param list
         # (a subclass with no __init__ has an empty list, so keep walking).
-        for ancestor in self._mro(class_qn):
+        for ancestor in self.python_class_mro(class_qn):
             if params := self._ctor_params.get(ancestor):
                 return ancestor, params
         return class_qn, self._ctor_params.get(class_qn, ())
@@ -688,7 +697,7 @@ class CallResolver:
     def _ctor_param_owner(self, class_qn: str, param: str) -> str:
         # Nearest self-or-ancestor whose ctor declares `param`, so an
         # inherited keyword binding attaches to the class that owns the field.
-        for ancestor in self._mro(class_qn):
+        for ancestor in self.python_class_mro(class_qn):
             if param in self._ctor_params.get(ancestor, ()):
                 return ancestor
         return class_qn
@@ -719,6 +728,11 @@ class CallResolver:
         if not classes:
             return set(), False
         if recv_type:
+            if recv_type in self._ctor_params:
+                for owner in self.python_class_mro(recv_type):
+                    if owner in classes:
+                        return self._field_bindings[(owner, field)], False
+                return set(), False
             simple = recv_type.rsplit(cs.SEPARATOR_DOT, 1)[-1]
             matched = [
                 qn

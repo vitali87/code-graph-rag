@@ -83,7 +83,7 @@ class FlowReads:
         return set(self._callables.intersection(names))
 
     def definitions(self, names: Collection[str]) -> list[tuple[str, str]]:
-        """(path, name) of each function or method named one of `names`."""
+        """(path, name) of each function, method or class named one of `names`."""
         if self._definitions is None:
             found: dict[str, set[str]] = {}
             for row in self._fetch(cs.CYPHER_FLOW_DEFINITIONS, self._params):

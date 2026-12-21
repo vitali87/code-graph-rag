@@ -239,12 +239,10 @@ _AFFECTED_CALLER_RELS = frozenset(
         cs.RelationshipType.IMPLEMENTS.value,
     }
 )
-# Labels CYPHER_FLOW_DEFINITIONS selects on.
-_FLOW_DEFINITION_LABELS = frozenset(
-    {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
+# Labels CYPHER_FLOW_DEFINITIONS and CYPHER_FLOW_CALLABLES select on.
+_FLOW_CALLABLE_LABELS = frozenset(
+    {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value, cs.NodeLabel.CLASS.value}
 )
-# Labels CYPHER_FLOW_CALLABLES selects on (functions, methods, classes).
-_FLOW_CALLABLE_LABELS = _FLOW_DEFINITION_LABELS | frozenset({cs.NodeLabel.CLASS.value})
 # Labels CYPHER_PROJECT_ROUTE_HANDLERS selects on.
 _ROUTE_HANDLER_LABELS = frozenset(
     {cs.NodeLabel.FUNCTION.value, cs.NodeLabel.METHOD.value}
@@ -3275,14 +3273,14 @@ class _StatefulIngestor:
         ]
 
     def _flow_definition_rows(self, prefix: str) -> list[ResultRow]:
-        """CYPHER_FLOW_DEFINITIONS: the path and name of each function or
-        method."""
+        """CYPHER_FLOW_DEFINITIONS: the path and name of each function,
+        method or class."""
         rows: set[tuple[str, str]] = set()
         for (label, uid), props in self.nodes.items():
             path = props.get(cs.KEY_PATH)
             name = props.get(cs.KEY_NAME)
             if (
-                label in _FLOW_DEFINITION_LABELS
+                label in _FLOW_CALLABLE_LABELS
                 and isinstance(path, str)
                 and isinstance(name, str)
                 and str(_text(uid)).startswith(prefix)
