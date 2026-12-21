@@ -342,23 +342,26 @@ class FrameResolver(_PathIndexedResolver):
         )
 
     def _class_body_owner(self, node: CallableNode) -> CallableNode | None:
-        # Follow exact indexed parents, including duplicate markers. Each
-        # intervening class executes in the same enclosing callable/module.
+        # Follow enclosing definitions across intervening classes. A class
+        # inside a duplicate function `factory@7` is indexed under `factory.C`,
+        # so match the stripped parent name and pick the owner whose source
+        # span contains `node` (Greptile P1, #4067).
         module = self._modules_by_path.get(node.path)
         while node.label == cs.NodeLabel.CLASS:
-            parent = node.qualified_name.rpartition(cs.SEPARATOR_DOT)[0]
+            raw_parent = node.qualified_name.rpartition(cs.SEPARATOR_DOT)[0]
+            parent = qn_markers.strip_all_markers(node.qualified_name).rpartition(
+                cs.SEPARATOR_DOT
+            )[0]
             if not parent:
                 return None
             if module is not None and parent == module.qualified_name:
                 return module
-            owner = next(
-                (
-                    n
-                    for n in self._callables_by_path[node.path]
-                    if n.qualified_name == parent
-                ),
-                None,
-            )
+            owners = [
+                n
+                for n in self._callables_by_path[node.path]
+                if qn_markers.strip_all_markers(n.qualified_name) == parent
+            ]
+            owner = _select_enclosing_owner(owners, node, raw_parent)
             if owner is None:
                 return None
             node = owner
@@ -489,6 +492,34 @@ def _innermost_span_containing_line(
     # The innermost span wins: a nested function's span sits inside
     # its parent's, and the runtime line points at the inner def.
     return max(containing, key=lambda n: n.start_line or 0)
+
+
+def _select_enclosing_owner(
+    owners: list[CallableNode], child: CallableNode, raw_parent: str
+) -> CallableNode | None:
+    if not owners:
+        return None
+    if child.start_line is not None:
+        containing = [
+            n
+            for n in owners
+            if n.start_line is not None
+            and n.end_line is not None
+            and n.start_line <= child.start_line
+            and (child.end_line is None or child.end_line <= n.end_line)
+        ]
+        if containing:
+            return min(
+                containing,
+                key=lambda n: (
+                    (n.end_line or 0) - (n.start_line or 0),
+                    n.qualified_name,
+                ),
+            )
+    unspanned = [n for n in owners if n.start_line is None or n.end_line is None]
+    if exact := next((n for n in unspanned if n.qualified_name == raw_parent), None):
+        return exact
+    return unspanned[0] if len(unspanned) == 1 else None
 
 
 def _signatureless(qualified_name: str) -> str:

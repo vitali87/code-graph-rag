@@ -116,3 +116,67 @@ def test_class_owners_require_the_complete_indexed_name_and_never_become_callees
     pair = (f"{_MODULE}.factory", f"{_MODULE}.helper")
     assert set(graph.observed()) == {pair}
     assert graph.observed()[pair][cs.TRACE_PROP_CALL_COUNT] == 3
+
+
+def test_class_body_inside_redefined_function_attributes_by_span(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4067: when `factory` is defined twice, a class body
+    # inside the second `factory@7` is indexed as `factory.C` (or `factory.C@8`)
+    # and must attribute its calls to `factory@7`, not the first `factory`.
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "m.py"
+    source.write_text(
+        """def helper():
+    return 1
+
+def factory():
+    return None
+
+def factory():
+    class C:
+        x = helper()
+    return C
+""",
+        encoding="utf-8",
+    )
+    trace = tmp_path / "trace.jsonl"
+    tracer = CallGraphTracer(root)
+    _start_or_skip(tracer)
+    try:
+        namespace = runpy.run_path(str(source))
+        namespace["factory"]()
+    finally:
+        tracer.stop()
+    tracer.write(trace)
+
+    parsers, queries = load_parsers()
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+        GraphUpdater(
+            ingestor=graph,
+            repo_path=root,
+            parsers=parsers,
+            queries=queries,
+            project_name=_PROJECT,
+        ).run(force=True)
+        summary = ingest_trace(trace, graph, root, _PROJECT)
+        assert summary.confirmed_static == summary.edges == 1
+        assert summary.static_missed == 0
+        rows = graph.fetch_all(
+            "MATCH (a)-[r:CALLS]->(b) RETURN a.qualified_name AS caller, "
+            "b.qualified_name AS callee, r.resolution AS resolution"
+        )
+        assert {(row["caller"], row["callee"], row["resolution"]) for row in rows} == {
+            (
+                f"{_MODULE}.factory@7",
+                f"{_MODULE}.helper",
+                cs.EdgeResolution.TRACE_CONFIRMED,
+            )
+        }
