@@ -866,6 +866,48 @@
   {
     "inputSchema": {
       "properties": {
+        "action": {
+          "type": "string"
+        },
+        "apply_preview": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "previous": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "author_markdown"
+  },
+  {
+    "inputSchema": {
+      "properties": {
         "content": {
           "type": "string"
         },

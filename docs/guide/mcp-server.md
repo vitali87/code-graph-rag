@@ -116,6 +116,7 @@ cgr daemon up
 | `get_code_snippet` | Retrieve source code for a function, class, or method by its qualified name. Returns the source code, file path, line numbers, and docstring. |
 | `surgical_replace_code` | Surgically replace an exact code block in a file using diff-match-patch. Only modifies the exact target block, leaving the rest unchanged. After a successful write on an indexed project, the touched files are re-ingested and a structural delta is appended to the result as JSON: symbols added, removed and renamed, callers left dangling, call sites passing too many arguments, signature changes with a verdict per call site, new duplicates of existing functions, new import cycles, and the tests reaching the edited symbols. A project that is not indexed appends nothing, and a failed analysis appends an error note instead of a delta. Read it before the next edit. A write that leaves the file unparsable leads its result with the parse error, and the delta lists it in parse_errors. |
 | `read_file` | Read the contents of a file from the project. Supports pagination for large files. |
+| `author_markdown` | Review live Markdown in the server root, select an existing document, and find repeated goals across files. Requires treesitter-full. Preview an append, sync or consolidation. Show the diff and get explicit approval before repeating the same call with apply_preview set to its preview_id. One transaction covers all affected files. |
 | `write_file` | Write content to a file, creating it if it doesn't exist. Recorded in edit history so it can be reversed with `edits_undo`. After a successful write on an indexed project, the touched files are re-ingested and a structural delta is appended to the result as JSON: symbols added, removed and renamed, callers left dangling, call sites passing too many arguments, signature changes with a verdict per call site, new duplicates of existing functions, new import cycles, and the tests reaching the edited symbols. A project that is not indexed appends nothing, and a failed analysis appends an error note instead of a delta. Read it before the next edit. A write that leaves the file unparsable leads its result with the parse error, and the delta lists it in parse_errors. |
 | `delete_file` | Safely delete a file in the repository inside one undoable transaction. When the project is indexed, inspects live IMPORTS and CALLS edges into the file and refuses with the structured `usages` list unless `force` is true. Refuses paths outside the repository root, under `.git`, or matching sensitive-path rules. Re-ingests the deletion into the graph and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview without deleting. |
 | `move_file` | Atomically move or rename a file inside the repository in one undoable transaction. Creates destination parent directories as needed, refuses to overwrite an existing destination unless `overwrite` is true, optionally retargets Python and JS/TS imports referencing the moved module (default `rewrite_imports=true`) behind a parse gate, re-ingests the moved and rewritten files into the graph, and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview. |
@@ -147,7 +148,7 @@ answers `found: false` for a qualified name it does not find.
 Each tool tells the client whether it writes: `readOnlyHint` on the tools that
 only read, and `destructiveHint` on `wipe_database`, `delete_project`,
 `index_repository`, `rename`, `change_signature`, `move`, `extract`,
-`inline`, `surgical_replace_code`, `write_file` and `structural_replace`. All of them carry `openWorldHint: false`: none reaches
+`inline`, `surgical_replace_code`, `write_file`, `author_markdown` and `structural_replace`. All of them carry `openWorldHint: false`: none reaches
 past this server's graph and files. A client with its own approval rules can
 key them on these.
 
@@ -169,6 +170,57 @@ like credentials (`.env`, private keys, `.git/config`, ...); export
 ![A Python MCP client over stdio listing the server's tools and calling list_projects, resolve, callers, get_code_snippet and find_duplicate_code on pallets/itsdangerous](../assets/demos/mcp-server-tools.gif)
 
 *`call_tools.py` is a small client built on the `mcp` Python SDK; none of these tools calls an LLM.*
+
+## Authoring Markdown
+
+Call `author_markdown` before creating a new plan. It scans live `.md` and
+`.markdown` files under the server root, respects repository ignores and
+skips sensitive paths and symlinks. It requires the `treesitter-full` extra.
+The read-only server omits this tool because it can also apply edits.
+
+```json
+{"action": "review", "purpose": "planning", "scope": "service-api", "topic": "payments"}
+```
+
+The response recommends an existing `target`, lists `related_plans` and
+shows shared goals with file and line numbers. Review the suggestions
+before editing. Declared `purpose` and `scope` come from YAML front matter.
+Without a declared purpose, the tool checks the filename, first heading and
+task markers for evidence of a plan, summary, TODO or specification. Topic
+matches in paths and titles rank above matches in entries. Files are related
+when their declared scopes match, or when neither has a scope and they share
+a directory. The tool never creates a new file.
+
+To check off the same task in a plan and a TODO, preview a sync.
+
+```json
+{
+  "action": "sync",
+  "target": "docs/plan.md",
+  "previous": "- [ ] Ship cards",
+  "content": "- [x] Ship cards"
+}
+```
+
+- `append` takes a single goal or unordered list item in `content`. It reports
+  existing copies instead of proposing a duplicate. Matching ignores case,
+  spacing, bullet style and checkbox state.
+- `sync` matches `previous` in the target and related files. It refuses
+  ambiguous copies, conflicting checkbox states and duplicate replacement goals.
+- `consolidate` takes an explicit list of other plan `paths`. It moves plain
+  list items into the target, folds shared tasks together and leaves a link
+  behind. Prose, nested tasks, examples and items with Markdown links stay
+  in the original file.
+
+**Show the full diff and get approval.** To apply, repeat the same request
+with `apply_preview` set to the returned `preview_id`. A changed edit requires
+a fresh preview. One `edits_undo` reverses the whole transaction. As with
+`write_file`, update the index separately to refresh the graph.
+
+Use `directory` to narrow the search. Reviews cover up to 1,000 UTF-8 files
+(1 MiB each, 16 MiB total) and list up to 20 suggestions per category.
+Edits cover up to 24 files and a 128 KiB diff. Use the regular editor for
+multi-line content or entries over 2,048 characters.
 
 ## Example Usage
 

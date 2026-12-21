@@ -41,6 +41,7 @@ class MCPToolName(StrEnum):
     GET_CODE_SNIPPET = "get_code_snippet"
     SURGICAL_REPLACE_CODE = "surgical_replace_code"
     READ_FILE = "read_file"
+    AUTHOR_MARKDOWN = "author_markdown"
     WRITE_FILE = "write_file"
     DELETE_FILE = "delete_file"
     MOVE_FILE = "move_file"
@@ -130,6 +131,7 @@ MCP_DESTRUCTIVE_TOOLS = frozenset(
         MCPToolName.REPLACE_SYMBOL,
         MCPToolName.DELETE_SYMBOL,
         MCPToolName.SURGICAL_REPLACE_CODE,
+        MCPToolName.AUTHOR_MARKDOWN,
         MCPToolName.WRITE_FILE,
         MCPToolName.DELETE_FILE,
         MCPToolName.MOVE_FILE,
@@ -214,6 +216,12 @@ class MCPParamName(StrEnum):
     PATTERN = "pattern"
     REWRITE = "rewrite"
     LANGUAGE = "language"
+    ACTION = "action"
+    PURPOSE = "purpose"
+    TOPIC = "topic"
+    SCOPE = "scope"
+    PREVIOUS = "previous"
+    APPLY_PREVIEW = "apply_preview"
     SOURCE_QN = "source_qualified_name"
     SINK_QN = "sink_qualified_name"
     DRY_RUN = "dry_run"

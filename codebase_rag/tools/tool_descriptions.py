@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from codebase_rag.constants import MCPToolName
+from codebase_rag.constants import MCPParamName, MCPToolName
 
 
 class AgenticToolName(StrEnum):
@@ -531,6 +531,20 @@ MCP_SURGICAL_REPLACE_CODE = (
 )
 
 
+MCP_MARKDOWN_FIELDS = {
+    MCPParamName.ACTION: "review (default), append, sync or consolidate.",
+    MCPParamName.PURPOSE: "Purpose to select, e.g. planning (default), todo, summary or spec.",
+    MCPParamName.SCOPE: "Filter by the declared scope in front matter.",
+    MCPParamName.TOPIC: "Keywords to rank existing documents by title, path and entries.",
+    MCPParamName.DIRECTORY: "Review only this repository-relative directory (default .).",
+    MCPParamName.TARGET: "Existing repository-relative Markdown file. Defaults to the top match.",
+    MCPParamName.CONTENT: "One goal or list line to append, or the new line for sync.",
+    MCPParamName.PREVIOUS: "For sync, the old goal or task to replace across matching documents of the same scope.",
+    MCPParamName.APPLY_PREVIEW: "Only after approval, repeat with the returned preview_id to apply the exact diff.",
+}
+MCP_MARKDOWN_PATHS = (
+    "For consolidate, the other plans whose plain list items should move to the target."
+)
 MCP_WRITE_FILE = (
     "Write content to a file, creating it if it doesn't exist. "
     "Recorded in edit history so it can be reversed with `edits_undo`."
@@ -689,6 +703,13 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.GET_CODE_SNIPPET: "Retrieve source code for a function, class, or method by its qualified name. Returns the source code, file path, line numbers, and docstring.",
     MCPToolName.SURGICAL_REPLACE_CODE: MCP_SURGICAL_REPLACE_CODE,
     MCPToolName.READ_FILE: "Read the contents of a file from the project. Supports pagination for large files.",
+    MCPToolName.AUTHOR_MARKDOWN: (
+        "Review live Markdown in the server root, select an existing document, and "
+        "find repeated goals across files. Requires treesitter-full. Preview an "
+        "append, sync or consolidation. Show the diff and get explicit approval "
+        "before repeating the same call with apply_preview set to its preview_id. "
+        "One transaction covers all affected files."
+    ),
     MCPToolName.WRITE_FILE: MCP_WRITE_FILE,
     MCPToolName.DELETE_FILE: "Safely delete a file in the repository inside one undoable transaction. When the project is indexed, inspects live IMPORTS and CALLS edges into the file and refuses with the structured `usages` list unless `force` is true. Refuses paths outside the repository root, under `.git`, or matching sensitive-path rules. Re-ingests the deletion into the graph and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview without deleting.",
     MCPToolName.MOVE_FILE: "Atomically move or rename a file inside the repository in one undoable transaction. Creates destination parent directories as needed, refuses to overwrite an existing destination unless `overwrite` is true, optionally retargets Python and JS/TS imports referencing the moved module (default `rewrite_imports=true`) behind a parse gate, re-ingests the moved and rewritten files into the graph, and returns the structural delta alongside `transaction_id`. Set `dry_run` to preview.",

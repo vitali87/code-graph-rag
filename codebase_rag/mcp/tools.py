@@ -49,6 +49,7 @@ from codebase_rag.services.llm import (
 from codebase_rag.services.provenance import head_commit
 from codebase_rag.sync_guard import retire_stranded_runs, run_owner, stranded_runs
 from codebase_rag.sync_lock import repo_sync_lock
+from codebase_rag.tools import markdown_authoring
 from codebase_rag.tools import tool_descriptions as td
 from codebase_rag.tools.ast_grep_service import AstGrepService
 from codebase_rag.tools.code_retrieval import (
@@ -226,6 +227,7 @@ _NOT_GRAPH_READERS = frozenset(
         cs.MCPToolName.DELETE_SYMBOL,
         cs.MCPToolName.SURGICAL_REPLACE_CODE,
         cs.MCPToolName.READ_FILE,
+        cs.MCPToolName.AUTHOR_MARKDOWN,
         cs.MCPToolName.WRITE_FILE,
         cs.MCPToolName.DELETE_FILE,
         cs.MCPToolName.MOVE_FILE,
@@ -1067,6 +1069,17 @@ class MCPToolsRegistry:
                 [P.FILE_PATH],
                 returns_json=False,
                 with_project=True,
+            ),
+            T.AUTHOR_MARKDOWN: self._tool(
+                T.AUTHOR_MARKDOWN,
+                self.author_markdown,
+                {
+                    **{
+                        key: _prop(description)
+                        for key, description in td.MCP_MARKDOWN_FIELDS.items()
+                    },
+                    P.PATHS: _str_array(td.MCP_MARKDOWN_PATHS),
+                },
             ),
             T.WRITE_FILE: self._tool(
                 T.WRITE_FILE,
@@ -5768,6 +5781,36 @@ class MCPToolsRegistry:
                     canonical, before, create=True, resolve=False
                 )
             raise
+
+    async def author_markdown(
+        self,
+        action: str = "review",
+        purpose: str = "planning",
+        scope: str = "",
+        topic: str = "",
+        target: str = "",
+        content: str = "",
+        previous: str = "",
+        paths: list[str] | None = None,
+        directory: str = ".",
+        apply_preview: str = "",
+    ) -> markdown_authoring.Review:
+        request = markdown_authoring.Request(
+            action=action,
+            purpose=purpose,
+            scope=scope,
+            topic=topic,
+            target=target,
+            content=content,
+            previous=previous,
+            paths=paths or [],
+            directory=directory,
+            apply_preview=apply_preview,
+        )
+        async with self._ingestor_lock:
+            return await _run_in_thread(
+                markdown_authoring.author, self.project_files, request
+            )
 
     def _rooted_indexed_projects(self, projects: list[str], root: Path) -> list[str]:
         return [
