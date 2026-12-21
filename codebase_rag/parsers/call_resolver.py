@@ -8254,6 +8254,25 @@ class CallResolver:
                 possible_matches, module_qn, call_name
             )
 
+        if language == cs.SupportedLanguage.RUST and len(possible_matches) > 1:
+            # A newly visible path impl may share a method name with the
+            # caller's imported type (alacritty, #3170). For an untyped
+            # window_context, prefer the imported WindowContext over a
+            # method in an unrelated module. Still a heuristic.
+            receiver, _, _ = call_name.rpartition(cs.SEPARATOR_DOT)
+            if receiver.isidentifier() and receiver not in (local_var_types or {}):
+                spelling = "".join(
+                    part.capitalize() for part in receiver.split(cs.CHAR_UNDERSCORE)
+                )
+                if owner := self.import_processor.import_mapping.get(module_qn, {}).get(
+                    spelling
+                ):
+                    possible_matches = [
+                        qn
+                        for qn in possible_matches
+                        if qn.rpartition(cs.SEPARATOR_DOT)[0] == owner
+                    ] or possible_matches
+
         best_candidate_qn = self._best_trie_candidate(possible_matches, module_qn)
         logger.debug(
             "Trie-based fallback resolution: {call_name} -> {qn}",
