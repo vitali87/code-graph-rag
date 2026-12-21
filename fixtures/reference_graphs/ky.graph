@@ -110,7 +110,6 @@ E	CALLS	Module	"ky.source.core.constants"	Function	"ky.source.core.constants.iif
 E	CALLS	Module	"ky.source.core.constants"	Function	"ky.source.core.constants.validate"	{"arg_count":0,"col":0,"end_col":4,"end_line":44,"kwarg_names":[],"line":42,"resolution":"exact"}
 E	CALLS	Module	"ky.source.index"	Function	"ky.source.index.createInstance"	{"arg_count":0,"col":11,"end_col":27,"end_line":33,"kwarg_names":[],"line":33,"resolution":"exact"}
 E	CALLS	Module	"ky.test.browser"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":60,"end_col":64,"end_line":113,"line":113,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.browser"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":8,"end_col":12,"end_line":133,"line":133,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.browser"	Function	"ky.test.browser.addKyScriptToPage"	{"arg_count":1,"col":7,"end_col":30,"end_line":117,"kwarg_names":[],"line":117,"resolution":"exact"}
 E	CALLS	Module	"ky.test.browser"	Function	"ky.test.browser.addKyScriptToPage"	{"arg_count":1,"col":7,"end_col":30,"end_line":151,"kwarg_names":[],"line":151,"resolution":"exact"}
 E	CALLS	Module	"ky.test.browser"	Function	"ky.test.browser.addKyScriptToPage"	{"arg_count":1,"col":7,"end_col":30,"end_line":203,"kwarg_names":[],"line":203,"resolution":"exact"}
@@ -422,7 +421,6 @@ E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.j
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":27,"end_col":31,"end_line":107,"line":107,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":27,"end_col":31,"end_line":172,"line":172,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":27,"end_col":31,"end_line":216,"line":216,"resolution":"heuristic"}
-E	CALLS	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":35,"end_col":39,"end_line":899,"line":899,"resolution":"heuristic"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":12,"end_col":26,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":12,"end_col":28,"end_line":761,"kwarg_names":[],"line":761,"resolution":"exact"}
 E	CALLS	Module	"ky.test.main"	Function	"ky.source.index.createInstance.ky"	{"arg_count":1,"col":18,"end_col":29,"end_line":727,"kwarg_names":[],"line":727,"resolution":"exact"}
@@ -1733,10 +1731,6 @@ E	REFERENCES	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_48_49"	{"c
 E	REFERENCES	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_5_51"	{"col":51,"end_col":1,"end_line":47,"line":6,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_61_49"	{"col":49,"end_col":1,"end_line":66,"line":62,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.fetch"	Function	"ky.test.fetch.anonymous_67_44"	{"col":44,"end_col":1,"end_line":79,"line":68,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.headers"	Function	"ky.source.utils.timeout.timeout"	{"col":58,"end_col":65,"end_line":327,"line":327,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.headers"	Function	"ky.source.utils.timeout.timeout"	{"col":59,"end_col":66,"end_line":332,"line":332,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.headers"	Function	"ky.source.utils.timeout.timeout"	{"col":61,"end_col":68,"end_line":317,"line":317,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.headers"	Function	"ky.source.utils.timeout.timeout"	{"col":63,"end_col":70,"end_line":322,"line":322,"resolution":"heuristic"}
 E	REFERENCES	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_107_22"	{"col":22,"end_col":1,"end_line":114,"line":108,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_115_38"	{"col":38,"end_col":1,"end_line":126,"line":116,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_127_38"	{"col":38,"end_col":1,"end_line":144,"line":128,"resolution":"exact"}
@@ -1765,11 +1759,6 @@ E	REFERENCES	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_48_26"
 E	REFERENCES	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_57_53"	{"col":53,"end_col":1,"end_line":70,"line":58,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_71_64"	{"col":64,"end_col":1,"end_line":88,"line":72,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.headers"	Function	"ky.test.headers.anonymous_89_43"	{"col":43,"end_col":1,"end_line":106,"line":90,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":3,"end_col":7,"end_line":19,"line":19,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":3,"end_col":7,"end_line":65,"line":65,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":4,"end_col":8,"end_line":125,"line":125,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":4,"end_col":8,"end_line":271,"line":271,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":4,"end_col":8,"end_line":96,"line":96,"resolution":"heuristic"}
 E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.anonymous_111_48"	{"col":48,"end_col":1,"end_line":139,"line":112,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.anonymous_113_18"	{"col":18,"end_col":2,"end_line":116,"line":114,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.hooks"	Function	"ky.test.hooks.anonymous_127_6"	{"col":6,"end_col":7,"end_line":131,"line":128,"resolution":"exact"}
@@ -1843,11 +1832,6 @@ E	REFERENCES	Module	"ky.test.http-error"	Function	"ky.test.http-error.anonymous_
 E	REFERENCES	Module	"ky.test.http-error"	Function	"ky.test.http-error.anonymous_29_52"	{"col":52,"end_col":1,"end_line":40,"line":30,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.http-error"	Function	"ky.test.http-error.anonymous_41_49"	{"col":49,"end_col":1,"end_line":51,"line":42,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.http-error"	Function	"ky.test.http-error.anonymous_52_43"	{"col":43,"end_col":1,"end_line":66,"line":53,"resolution":"exact"}
-E	REFERENCES	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":2,"end_col":6,"end_line":905,"line":905,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":3,"end_col":7,"end_line":168,"line":168,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":3,"end_col":7,"end_line":212,"line":212,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":49,"end_col":53,"end_line":105,"line":105,"resolution":"heuristic"}
-E	REFERENCES	Module	"ky.test.main"	Function	"ky.source.core.Ky.Ky._decorateResponse.json"	{"col":49,"end_col":53,"end_line":832,"line":832,"resolution":"heuristic"}
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.anonymous_10_13"	{"col":13,"end_col":1,"end_line":21,"line":11,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.anonymous_111_57"	{"col":57,"end_col":1,"end_line":130,"line":112,"resolution":"exact"}
 E	REFERENCES	Module	"ky.test.main"	Function	"ky.test.main.anonymous_113_2"	{"col":2,"end_col":3,"end_line":116,"line":114,"resolution":"exact"}

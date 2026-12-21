@@ -3,17 +3,17 @@ status: 0
 --- stdout
 [
   {
-    "depth": 1,
-    "label": "Module",
-    "path": "test/headers.ts",
-    "qualified_name": "ky.test.headers",
-    "through": "ky.source.utils.timeout.timeout"
-  },
-  {
     "depth": 5,
     "label": "Module",
     "path": "test/fetch.ts",
     "qualified_name": "ky.test.fetch",
+    "through": "ky.source.index.createInstance.ky"
+  },
+  {
+    "depth": 5,
+    "label": "Module",
+    "path": "test/headers.ts",
+    "qualified_name": "ky.test.headers",
     "through": "ky.source.index.createInstance.ky"
   },
   {
