@@ -71,42 +71,78 @@ _FILE_LINES = [
 ]
 
 
-@pytest.mark.parametrize(("text", "goflags"), _FILE_LINES)
 def test_a_line_of_the_file_reads_as_go_reads_it(
-    tmp_path: Path, clean_env: pytest.MonkeyPatch, text: str, goflags: str
+    tmp_path: Path, clean_env: pytest.MonkeyPatch
 ) -> None:
-    clean_env.setenv("GOENV", str(_write(tmp_path / "env", text)))
+    for index, (text, goflags) in enumerate(_FILE_LINES):
+        clean_env.setenv("GOENV", str(_write(tmp_path / f"env_{index}", text)))
+        assert go_env.go_setting(_SETTING, str(tmp_path)) == goflags, text
 
-    assert go_env.go_setting(_SETTING, str(tmp_path)) == goflags
+    clean_env.setenv("GOENV", str(_write(tmp_path / "env_ovr", "GOFLAGS=-mod=mod\n")))
+    for environment, goflags in _ENVIRONMENT:
+        if environment is None:
+            clean_env.delenv(_SETTING, raising=False)
+        else:
+            clean_env.setenv(_SETTING, environment)
+        assert go_env.go_setting(_SETTING, str(tmp_path)) == goflags, environment
+
+    env_file = _write(
+        tmp_path / "env_merge",
+        "GOPROXY=off\nGOSUMDB=off\nGOPRIVATE=corp.internal\nCC=clang\nEMPTY=\n",
+    )
+    env = {
+        "GOENV": str(env_file),
+        "GOPROXY": "https://proxy.golang.org",
+        "GOSUMDB": "",
+        "GOMODCACHE": "/cache",
+        "UNRELATED": "1",
+    }
+    effective = go_env.go_settings(str(tmp_path), env, prefix="GO")
+    assert effective == {
+        "GOENV": str(env_file),
+        "GOMODCACHE": "/cache",
+        "GOPRIVATE": "corp.internal",
+        "GOPROXY": "https://proxy.golang.org",
+        "GOSUMDB": "off",
+    }
+    for name in (
+        "GOENV",
+        "GOMODCACHE",
+        "GOPRIVATE",
+        "GOPROXY",
+        "GOSUMDB",
+        "EMPTY",
+        "GOABSENT",
+    ):
+        assert effective.get(name, "") == go_env.go_setting(name, str(tmp_path), env)
 
 
-@pytest.mark.parametrize(("text", "goflags"), _FILE_LINES)
 def test_go_reads_each_line_so_too(
-    tmp_path: Path, clean_env: pytest.MonkeyPatch, text: str, goflags: str
+    tmp_path: Path, clean_env: pytest.MonkeyPatch
 ) -> None:
-    clean_env.setenv("GOENV", str(_write(tmp_path / "env", text)))
+    for index, (text, goflags) in enumerate(_FILE_LINES):
+        clean_env.setenv("GOENV", str(_write(tmp_path / f"go_env_{index}", text)))
+        assert _go_prints(tmp_path) == goflags, text
 
-    assert _go_prints(tmp_path) == goflags
+    clean_env.setenv("GOENV", str(_write(tmp_path / "go_ovr", "GOFLAGS=-mod=mod\n")))
+    for environment, goflags in _ENVIRONMENT:
+        if environment is None:
+            clean_env.delenv(_SETTING, raising=False)
+        else:
+            clean_env.setenv(_SETTING, environment)
+        assert _go_prints(tmp_path) == goflags, environment
+
+    clean_env.delenv(_SETTING, raising=False)
+    for index, (raw, expected_goflags, _expected_other) in enumerate(_NON_UTF8_FILES):
+        env_file = tmp_path / f"go_raw_{index}"
+        env_file.write_bytes(raw)
+        clean_env.setenv("GOENV", str(env_file))
+        assert _go_prints(tmp_path) == expected_goflags, raw
 
 
 # GOFLAGS in the environment, or None for unset, and what Go takes: an empty
 # one falls back to the file, which holds -mod=mod.
 _ENVIRONMENT = [(None, "-mod=mod"), ("", "-mod=mod"), ("-tags=x", "-tags=x")]
-
-
-@pytest.mark.parametrize(("environment", "goflags"), _ENVIRONMENT)
-def test_the_environment_wins_unless_it_leaves_the_setting_empty(
-    tmp_path: Path,
-    clean_env: pytest.MonkeyPatch,
-    environment: str | None,
-    goflags: str,
-) -> None:
-    clean_env.setenv("GOENV", str(_write(tmp_path / "env", "GOFLAGS=-mod=mod\n")))
-    if environment is not None:
-        clean_env.setenv(_SETTING, environment)
-
-    assert go_env.go_setting(_SETTING, str(tmp_path)) == goflags
-    assert _go_prints(tmp_path) == goflags
 
 
 # Where the file is on Linux and the other Unix systems, given the variables
@@ -146,24 +182,23 @@ def _place_every_candidate(root: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the Unix rules")
-@pytest.mark.parametrize(("variables", "found"), _UNIX_LOCATIONS)
 def test_the_file_is_where_go_looks_for_it(
-    tmp_path: Path,
-    clean_env: pytest.MonkeyPatch,
-    variables: dict[str, str],
-    found: str | None,
+    tmp_path: Path, clean_env: pytest.MonkeyPatch
 ) -> None:
     _place_every_candidate(tmp_path)
-    for name, value in variables.items():
-        clean_env.setenv(name, value.format(root=tmp_path))
     run = tmp_path / "run"
-    with pytest.MonkeyPatch.context() as on_linux:
-        on_linux.setattr(go_env.sys, "platform", "linux")
-        read = go_env.go_setting(_SETTING, str(run))
-
-    assert read == (found or "")
-    if sys.platform not in cs.GO_ENV_APPLE_PLATFORMS:
-        assert _go_prints(run) == (found or "")
+    for variables, found in _UNIX_LOCATIONS:
+        with pytest.MonkeyPatch.context() as case_env:
+            for name in _LOCATION_VARIABLES:
+                case_env.delenv(name, raising=False)
+            for name, value in variables.items():
+                case_env.setenv(name, value.format(root=tmp_path))
+            with pytest.MonkeyPatch.context() as on_linux:
+                on_linux.setattr(go_env.sys, "platform", "linux")
+                read = go_env.go_setting(_SETTING, str(run))
+            assert read == (found or ""), variables
+            if sys.platform not in cs.GO_ENV_APPLE_PLATFORMS:
+                assert _go_prints(run) == (found or ""), variables
 
 
 # The same on macOS and iOS, which look in $HOME/Library/Application Support
@@ -181,13 +216,8 @@ _OTHER_LOCATIONS = [
 ]
 
 
-@pytest.mark.parametrize(("platform", "variables", "found"), _OTHER_LOCATIONS)
 def test_the_file_is_where_go_looks_for_it_elsewhere(
-    tmp_path: Path,
-    clean_env: pytest.MonkeyPatch,
-    platform: str,
-    variables: dict[str, str],
-    found: str | None,
+    tmp_path: Path, clean_env: pytest.MonkeyPatch
 ) -> None:
     for rel in [
         "home/Library/Application Support/go/env",
@@ -196,11 +226,17 @@ def test_the_file_is_where_go_looks_for_it_elsewhere(
         "xdg/go/env",
     ]:
         _write(tmp_path / rel, f"GOFLAGS={rel}\n")
-    for name, value in variables.items():
-        clean_env.setenv(name, value.format(root=tmp_path))
-    clean_env.setattr(go_env.sys, "platform", platform)
-
-    assert go_env.go_setting(_SETTING, str(tmp_path)) == (found or "")
+    for platform, variables, found in _OTHER_LOCATIONS:
+        with pytest.MonkeyPatch.context() as case_env:
+            for name in _LOCATION_VARIABLES:
+                case_env.delenv(name, raising=False)
+            for name, value in variables.items():
+                case_env.setenv(name, value.format(root=tmp_path))
+            case_env.setattr(go_env.sys, "platform", platform)
+            assert go_env.go_setting(_SETTING, str(tmp_path)) == (found or ""), (
+                platform,
+                variables,
+            )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="named pipes are POSIX")
@@ -233,83 +269,21 @@ _NON_UTF8_FILES = [
 ]
 
 
-@pytest.mark.parametrize(("raw", "expected_goflags", "expected_other"), _NON_UTF8_FILES)
 def test_non_utf8_bytes_decode_with_replacement_and_keep_other_settings(
-    tmp_path: Path,
-    clean_env: pytest.MonkeyPatch,
-    raw: bytes,
-    expected_goflags: str,
-    expected_other: str,
-) -> None:
-    env_file = tmp_path / "env"
-    env_file.write_bytes(raw)
-    clean_env.setenv("GOENV", str(env_file))
-
-    assert go_env.go_setting(_SETTING, str(tmp_path)) == expected_goflags
-    assert go_env.go_setting("OTHER", str(tmp_path)) == expected_other
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected_goflags", "_expected_other"), _NON_UTF8_FILES
-)
-def test_go_env_matches_lossy_decode_on_non_utf8_bytes(
-    tmp_path: Path,
-    clean_env: pytest.MonkeyPatch,
-    raw: bytes,
-    expected_goflags: str,
-    _expected_other: str,
-) -> None:
-    env_file = tmp_path / "env"
-    env_file.write_bytes(raw)
-    clean_env.setenv("GOENV", str(env_file))
-
-    assert _go_prints(tmp_path) == expected_goflags
-
-
-def test_go_frontend_reads_settings_file_with_non_utf8_bytes_without_crashing(
     tmp_path: Path, clean_env: pytest.MonkeyPatch
 ) -> None:
-    env_file = tmp_path / "env"
-    env_file.write_bytes(
+    for index, (raw, expected_goflags, expected_other) in enumerate(_NON_UTF8_FILES):
+        env_file = tmp_path / f"raw_{index}"
+        env_file.write_bytes(raw)
+        clean_env.setenv("GOENV", str(env_file))
+        assert go_env.go_setting(_SETTING, str(tmp_path)) == expected_goflags, raw
+        assert go_env.go_setting("OTHER", str(tmp_path)) == expected_other, raw
+
+    # Frontend reads settings file with non-UTF-8 bytes without crashing.
+    fe_file = tmp_path / "fe_env"
+    fe_file.write_bytes(
         b"OTHER=\x80\xff\nGOFLAGS=-tags=\xff -modfile=alt.mod -modcacherw\n"
     )
-    clean_env.setenv("GOENV", str(env_file))
-
+    clean_env.setenv("GOENV", str(fe_file))
     assert frontend._modfile_flag(str(tmp_path)) == "alt.mod"
     assert frontend._host_build_env()[cs.GO_ENV_GOFLAGS] == "-modcacherw"
-
-
-def test_go_settings_merges_env_over_settings_file_matching_go_setting(
-    tmp_path: Path, clean_env: pytest.MonkeyPatch
-) -> None:
-    env_file = _write(
-        tmp_path / "env",
-        "GOPROXY=off\nGOSUMDB=off\nGOPRIVATE=corp.internal\nCC=clang\nEMPTY=\n",
-    )
-    env = {
-        "GOENV": str(env_file),
-        "GOPROXY": "https://proxy.golang.org",
-        "GOSUMDB": "",
-        "GOMODCACHE": "/cache",
-        "UNRELATED": "1",
-    }
-
-    effective = go_env.go_settings(str(tmp_path), env, prefix="GO")
-
-    assert effective == {
-        "GOENV": str(env_file),
-        "GOMODCACHE": "/cache",
-        "GOPRIVATE": "corp.internal",
-        "GOPROXY": "https://proxy.golang.org",
-        "GOSUMDB": "off",
-    }
-    for name in (
-        "GOENV",
-        "GOMODCACHE",
-        "GOPRIVATE",
-        "GOPROXY",
-        "GOSUMDB",
-        "EMPTY",
-        "GOABSENT",
-    ):
-        assert effective.get(name, "") == go_env.go_setting(name, str(tmp_path), env)

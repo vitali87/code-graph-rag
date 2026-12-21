@@ -39,11 +39,6 @@ SERVER_DEFAULT_TOOLS = (
 EVERY_PROJECT_TOOLS = (cs.MCPToolName.QUERY_CODE_GRAPH,)
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 @pytest.fixture
 def registry(tmp_path: Path) -> MCPToolsRegistry:
     root = tmp_path / "client"

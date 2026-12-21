@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from .. import constants as cs
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 
 class TraceFormatError(ValueError):
@@ -61,7 +61,7 @@ def _frame_to_json(point: FramePoint) -> dict[str, str | int]:
     }
 
 
-def _frame_from_json(raw: dict[str, object]) -> FramePoint:
+def _frame_from_json(raw: Mapping[str, object]) -> FramePoint:
     path = raw.get(cs.TRACE_KEY_PATH)
     qualname = raw.get(cs.TRACE_KEY_QUALNAME)
     line = raw.get(cs.TRACE_KEY_LINE)
@@ -101,21 +101,77 @@ def write_trace_file(
             fh.write(json.dumps(row) + "\n")
 
 
+def write_trace_records(
+    output: Path,
+    records: Sequence[CallRecord],
+    *,
+    language: str,
+    repo_root: str | Path,
+    tracer: str,
+    sampled: bool,
+) -> int:
+    """Write a versioned header and call records to ``output``; return count."""
+    header = TraceHeader(
+        version=cs.TRACE_FORMAT_VERSION,
+        language=language,
+        repo_root=str(repo_root),
+        tracer=tracer,
+        sampled=sampled,
+    )
+    write_trace_file(output, header, records)
+    return len(records)
+
+
+def write_edge_trace(
+    output: Path,
+    edges: Mapping[tuple[FramePoint, FramePoint], int],
+    *,
+    language: str,
+    repo_root: str | Path,
+    tracer: str,
+    sampled: bool,
+    workload: str | None = None,
+    receiver_types_fn: Callable[[FramePoint], tuple[str, ...]] | None = None,
+) -> int:
+    """Build CallRecords from ``(caller, callee) -> count`` edges and write them."""
+    workloads = (workload,) if workload else ()
+    records = [
+        CallRecord(
+            caller=caller,
+            callee=callee,
+            count=count,
+            workloads=workloads,
+            receiver_types=receiver_types_fn(callee) if receiver_types_fn else (),
+        )
+        for (caller, callee), count in edges.items()
+    ]
+    return write_trace_records(
+        output,
+        records,
+        language=language,
+        repo_root=repo_root,
+        tracer=tracer,
+        sampled=sampled,
+    )
+
+
 def _parse_header(trace_path: Path, line: str) -> TraceHeader:
+    from ..utils.json_io import loads_json
+
     try:
-        raw = json.loads(line)
+        raw = loads_json(line)
     except json.JSONDecodeError as e:
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
     if not isinstance(raw, dict) or raw.get(cs.TRACE_KEY_KIND) != cs.TRACE_KIND_HEADER:
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path))
     version = raw.get(cs.TRACE_KEY_VERSION)
-    if version != cs.TRACE_FORMAT_VERSION:
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != cs.TRACE_FORMAT_VERSION
+    ):
         raise TraceFormatError(
-            cs.TRACE_ERR_VERSION.format(
-                path=trace_path,
-                found=version,
-                expected=cs.TRACE_FORMAT_VERSION,
-            )
+            f"Trace file {trace_path} has format version {version}; this build reads version {cs.TRACE_FORMAT_VERSION}."
         )
     language = raw.get(cs.TRACE_KEY_LANGUAGE)
     repo_root = raw.get(cs.TRACE_KEY_REPO_ROOT)
@@ -140,8 +196,10 @@ def _parse_header(trace_path: Path, line: str) -> TraceHeader:
 
 
 def _parse_record(trace_path: Path, line_no: int, line: str) -> CallRecord:
+    from ..utils.json_io import loads_json
+
     try:
-        raw = json.loads(line)
+        raw = loads_json(line)
     except json.JSONDecodeError as e:
         raise TraceFormatError(
             cs.TRACE_ERR_BAD_RECORD.format(path=trace_path, line=line_no)
@@ -225,16 +283,28 @@ def read_bounded_trace_text(trace_path: Path, max_bytes: int | None = None) -> s
 
 def read_trace_file(trace_path: Path) -> tuple[TraceHeader, Iterator[CallRecord]]:
     """Parse a trace file, returning its header and a lazy record iterator."""
-    with trace_path.open("r", encoding="utf-8") as fh:
+    # Lines are read as bytes and decoded one at a time so bad bytes later in
+    # the file never fail the header and decode errors become TraceFormatError.
+    with trace_path.open("rb") as fh:
         first = fh.readline()
-    if not first.strip():
+    try:
+        first_text = first.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path)) from e
+    if not first_text.strip():
         raise TraceFormatError(cs.TRACE_ERR_BAD_HEADER.format(path=trace_path))
-    header = _parse_header(trace_path, first)
+    header = _parse_header(trace_path, first_text)
 
     def _records() -> Iterator[CallRecord]:
-        with trace_path.open("r", encoding="utf-8") as fh:
+        with trace_path.open("rb") as fh:
             fh.readline()
-            for line_no, line in enumerate(fh, start=2):
+            for line_no, raw_line in enumerate(fh, start=2):
+                try:
+                    line = raw_line.decode("utf-8")
+                except UnicodeDecodeError as e:
+                    raise TraceFormatError(
+                        cs.TRACE_ERR_BAD_RECORD.format(path=trace_path, line=line_no)
+                    ) from e
                 if line.strip():
                     yield _parse_record(trace_path, line_no, line)
 

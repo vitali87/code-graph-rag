@@ -175,6 +175,9 @@ a `for` iterates (`for x in fetch():`) raises `TypeError`, and an `await`
 of a now-sync function awaits a plain value it cannot await. A boolean
 operator that gives the coroutine as its own value (`fetch() or x`) is
 judged where that value goes, so `await (fetch() or x)` is fine.
+A condition such as `if fetch():`, `elif fetch():`, `while fetch():`,
+`assert fetch()`, a comprehension filter, a match guard or the test in
+`x if fetch() else y` always sees a truthy coroutine.
 Those sites read `async_changed`, which trips `--fail-on-found`, unless
 their arity verdict already does. A caller already migrated (`await
 fetch()` once the function is async, a plain `fetch()` once it no longer

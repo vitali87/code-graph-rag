@@ -66,9 +66,11 @@ def _unknown_target(
     if graph_query.node_exists(fetch_all, qualified_name):
         return None
     close = graph_query.similar_targets(fetch_all, name, qualified_name)
-    message = cs.CLI_ERR_GRAPH_UNKNOWN_TARGET.format(qualified_name=qualified_name)
+    message = f"'{qualified_name}' is not in the graph."
     message += (
-        graph_query.did_you_mean(close) if close else cs.CLI_ERR_GRAPH_RESOLVE_HINT
+        graph_query.did_you_mean(close)
+        if close
+        else " 'cgr graph resolve NAME' lists the qualified names a name matches."
     )
     return _Refusal(message, cs.GRAPH_EXIT_UNKNOWN_TARGET)
 
@@ -76,11 +78,11 @@ def _unknown_target(
 def _ambiguous_target(target: str, names: list[str]) -> _Refusal:
     shown = names[: cs.GRAPH_AMBIGUOUS_LIST_LIMIT]
     more = len(names) - len(shown)
-    message = cs.CLI_ERR_GRAPH_AMBIGUOUS_TARGET.format(
+    message = "'{target}' names {count} definitions: {names}{more}. Pass one of their qualified names.".format(
         target=target,
         count=len(names),
         names=cs.SEPARATOR_COMMA_SPACE.join(shown),
-        more=cs.CLI_ERR_GRAPH_AMBIGUOUS_MORE.format(more=more) if more else "",
+        more=f" and {more} more ('cgr graph resolve' lists them all)" if more else "",
     )
     return _Refusal(message, cs.GRAPH_EXIT_AMBIGUOUS_TARGET)
 

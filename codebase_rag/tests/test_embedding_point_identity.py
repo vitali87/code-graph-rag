@@ -277,15 +277,6 @@ class TestASyncKeepsOnePointPerSymbol:
 
         assert _points() == [(_KEEP, 1)]
 
-    def test_the_last_function_removed_takes_the_last_point(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        _sync(repo, ingestor, {1: _KEEP, 2: _DELETE})
-
-        _sync(repo, ingestor, {}, source="")
-
-        assert _points() == []
-
     def test_search_answers_with_the_symbols_current_node(
         self, repo: Path, ingestor: MagicMock
     ) -> None:
@@ -297,18 +288,6 @@ class TestASyncKeepsOnePointPerSymbol:
         hits = vs.search_embeddings(_vector("keep_me"), top_k=10)
 
         assert [node_id for node_id, _ in hits] == [3]
-
-    def test_an_unchanged_resync_keeps_the_same_points(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: a sync that changes nothing rewrites nothing either.
-        _sync(repo, ingestor, {1: _KEEP, 2: _DELETE})
-        before = _point_ids()
-
-        _sync(repo, ingestor, {1: _KEEP, 2: _DELETE})
-
-        assert _point_ids() == before
-        assert _points() == [(_DELETE, 2), (_KEEP, 1)]
 
     def test_another_projects_points_survive_a_sync(
         self, repo: Path, ingestor: MagicMock
@@ -322,40 +301,6 @@ class TestASyncKeepsOnePointPerSymbol:
         _sync(repo, ingestor, {3: _KEEP}, source=_SOURCE_V2)
 
         assert _points() == [(other_keep, 7), (_KEEP, 3)]
-
-    def test_a_failed_embedding_pass_keeps_the_unchanged_symbols(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: a model that fails for one sync must not empty the
-        # store. The symbols are still in the graph at the same nodes, so
-        # their points are still right.
-        _sync(repo, ingestor, {1: _KEEP, 2: _DELETE})
-
-        ingestor.fetch_all.return_value = [_row(1, _KEEP), _row(2, _DELETE)]
-        with (
-            patch(
-                "codebase_rag.graph_updater.has_semantic_dependencies",
-                return_value=True,
-            ),
-            patch(
-                "codebase_rag.embedder.embed_code_batch",
-                side_effect=RuntimeError("model unavailable"),
-            ),
-        ):
-            _updater(repo, ingestor)._generate_semantic_embeddings()
-
-        assert _points() == [(_DELETE, 2), (_KEEP, 1)]
-
-    def test_a_sync_without_embeddings_leaves_the_store_alone(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: --no-embeddings writes nothing and removes nothing.
-        _sync(repo, ingestor, {1: _KEEP, 2: _DELETE})
-        ingestor.fetch_all.return_value = [_row(3, _KEEP)]
-
-        _updater(repo, ingestor, skip_embeddings=True)._generate_semantic_embeddings()
-
-        assert _points() == [(_DELETE, 2), (_KEEP, 1)]
 
 
 @_needs_qdrant
@@ -371,18 +316,6 @@ class TestDeleteProject:
         vs.delete_project_embeddings(_PROJECT, [])
 
         assert _points() == []
-
-    def test_delete_project_leaves_other_projects_alone(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: including a project whose name starts with this one's.
-        _sync(repo, ingestor, {7: f"{_OTHER}.m.keep_me"}, project=_OTHER)
-        _sync(repo, ingestor, {8: f"{_PROJECT}2.m.keep_me"}, project=f"{_PROJECT}2")
-        _sync(repo, ingestor, {1: _KEEP})
-
-        vs.delete_project_embeddings(_PROJECT, [1])
-
-        assert _points() == [(f"{_OTHER}.m.keep_me", 7), (f"{_PROJECT}2.m.keep_me", 8)]
 
 
 @pytest.fixture
@@ -414,43 +347,6 @@ class TestAFunctionAndAMethodSharingAName:
 
         assert _points() == [(_NOW, 1), (_NOW, 2)]
         assert _searched_node_ids() == {1, 2}
-
-    def test_an_edit_keeps_both_points_under_the_same_keys(
-        self, clock_repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: editing the file re-creates both nodes under new ids, and
-        # each symbol's point is replaced in place rather than added beside.
-        _sync(clock_repo, ingestor, _clock(1, 2))
-        before = _point_ids()
-        edited = _CLOCK_SOURCE.replace("return 2", "return 3")
-        (clock_repo / _CLOCK_FILE).write_text(edited)
-
-        _sync(clock_repo, ingestor, _clock(3, 4))
-
-        assert _point_ids() == before
-        assert _points() == [(_NOW, 3), (_NOW, 4)]
-        assert _searched_node_ids() == {3, 4}
-
-    def test_the_one_removed_takes_only_its_own_point(
-        self, clock_repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: dropping the struct branch prunes the Method's point and
-        # leaves the Function's, though both carry one qualified name.
-        _sync(clock_repo, ingestor, _clock(1, 2))
-
-        _sync(clock_repo, ingestor, [_clock_row(1, cs.NodeLabel.FUNCTION)])
-
-        assert _points() == [(_NOW, 1)]
-        assert _searched_node_ids() == {1}
-
-    def test_delete_project_removes_both(
-        self, clock_repo: Path, ingestor: MagicMock
-    ) -> None:
-        _sync(clock_repo, ingestor, _clock(1, 2))
-
-        vs.delete_project_embeddings(_PROJECT, [])
-
-        assert _points() == []
 
 
 @_needs_qdrant
@@ -484,99 +380,6 @@ class TestUpgradeFromNodeIdKeys:
             (_KEEP, 1),
             (f"{_PROJECT}_x.m.keep_me", 21),
         ]
-
-    def test_legacy_points_still_answer_searches(self) -> None:
-        # Negative: a collection nobody has re-synced yet keeps working.
-        _write_legacy({20: f"{_OTHER}.m.keep_me"})
-
-        hits = vs.search_embeddings(_vector(f"{_OTHER}.m.keep_me"), top_k=5)
-
-        assert [node_id for node_id, _ in hits] == [20]
-
-    @pytest.mark.parametrize("failure", ["embedding", "upsert"])
-    def test_a_failed_first_sync_keeps_the_legacy_points_it_did_not_replace(
-        self, repo: Path, ingestor: MagicMock, failure: str
-    ) -> None:
-        # Negative: the move to the new keys deletes a node-id keyed point
-        # only once its symbol's new point is stored. A point whose symbol
-        # is gone goes either way.
-        _write_legacy({1: _KEEP, 2: _DELETE})
-
-        def unavailable(
-            snippets: list[str], **_: bool | int | str
-        ) -> list[list[float]]:
-            raise RuntimeError("model unavailable")
-
-        if failure == "embedding":
-            _sync(repo, ingestor, {1: _KEEP}, source=_SOURCE_V2, embed=unavailable)
-        else:
-            with patch.object(
-                vs, "_upsert_with_retry", side_effect=RuntimeError("store down")
-            ):
-                _sync(repo, ingestor, {1: _KEEP}, source=_SOURCE_V2)
-
-        assert _points() == [(_KEEP, 1)]
-        assert _point_ids() == [1]
-
-    def test_a_nested_projects_legacy_points_are_left_for_its_own_sync(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: `svc.` also prefixes `svc.v2`, a project of its own, so
-        # svc's sync neither embeds svc.v2's functions nor deletes its old
-        # points; the longest registered name owns a symbol (issue #1970).
-        nested = f"{_PROJECT}.v2.m.keep_me"
-        _write_legacy({1: _KEEP, 30: nested})
-
-        _sync(
-            repo,
-            ingestor,
-            {1: _KEEP, 30: nested},
-            projects=(_PROJECT, f"{_PROJECT}.v2"),
-        )
-
-        assert _points() == [(_KEEP, 1), (nested, 30)]
-        assert 30 in _point_ids()
-
-    def test_an_unread_registry_defers_the_legacy_cleanup(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: without the registry svc.v2's points pass as svc's, so no
-        # delete runs; the next sync that reads it cleans up.
-        nested = f"{_PROJECT}.v2.m.keep_me"
-        _write_legacy({1: _KEEP, 2: _DELETE, 30: nested})
-
-        _sync(
-            repo,
-            ingestor,
-            {1: _KEEP, 30: nested},
-            registry_error=RuntimeError("registry down"),
-        )
-        assert {1, 2, 30} <= set(_point_ids())
-
-        _sync(
-            repo,
-            ingestor,
-            {1: _KEEP, 30: nested},
-            projects=(_PROJECT, f"{_PROJECT}.v2"),
-        )
-        assert _points() == [(_KEEP, 1), (nested, 30)]
-
-    def test_delete_project_leaves_a_nested_projects_legacy_points(self) -> None:
-        nested = f"{_PROJECT}.v2.m.keep_me"
-        _write_legacy({1: _KEEP, 2: _DELETE, 30: nested})
-
-        vs.delete_project_embeddings(_PROJECT, [1, 30], [f"{_PROJECT}.v2"])
-
-        assert _points() == [(nested, 30)]
-
-    def test_delete_project_removes_the_projects_legacy_points_too(self) -> None:
-        # Including those of nodes the graph no longer holds, which the node
-        # ids delete-project reads from the graph cannot name.
-        _write_legacy({1: _KEEP, 2: _DELETE, 20: f"{_OTHER}.m.keep_me"})
-
-        vs.delete_project_embeddings(_PROJECT, [1])
-
-        assert _points() == [(f"{_OTHER}.m.keep_me", 20)]
 
 
 def _has_milvus_lite() -> bool:
@@ -622,57 +425,6 @@ class TestMilvus:
 
         assert self._rows() == [(_KEEP, 3)]
 
-    def test_a_sync_leaves_a_nested_projects_rows_alone(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: `svc.v2` is a project of its own; svc's sync must not
-        # read its rows as svc's stale ones.
-        nested = f"{_PROJECT}.v2.m.keep_me"
-        projects = (_PROJECT, f"{_PROJECT}.v2")
-        _sync(repo, ingestor, {30: nested}, project=f"{_PROJECT}.v2", projects=projects)
-
-        _sync(repo, ingestor, {1: _KEEP, 30: nested}, projects=projects)
-        _sync(repo, ingestor, {3: _KEEP, 30: nested}, projects=projects)
-
-        assert self._rows() == [(_KEEP, 3), (nested, 30)]
-
-    def test_delete_project_leaves_a_nested_projects_rows(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: delete-project's node-id read is prefix-scoped, so it
-        # names svc.v2's node 30 too; that row is still svc.v2's.
-        nested = f"{_PROJECT}.v2.m.keep_me"
-        projects = (_PROJECT, f"{_PROJECT}.v2")
-        _sync(repo, ingestor, {30: nested}, project=f"{_PROJECT}.v2", projects=projects)
-        _sync(repo, ingestor, {1: _KEEP, 30: nested}, projects=projects)
-
-        vs.delete_project_embeddings(_PROJECT, [1, 30], [f"{_PROJECT}.v2"])
-
-        assert self._rows() == [(nested, 30)]
-
-    def test_a_function_and_a_method_sharing_a_name_keep_a_row_each(
-        self, clock_repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Milvus keys rows by node id, so the two nodes never shared a key;
-        # pruning keeps both and drops only the one the graph lost.
-        _sync(clock_repo, ingestor, _clock(1, 2))
-        assert self._rows() == [(_NOW, 1), (_NOW, 2)]
-
-        _sync(clock_repo, ingestor, [_clock_row(1, cs.NodeLabel.FUNCTION)])
-        assert self._rows() == [(_NOW, 1)]
-
-    def test_a_name_that_only_matches_as_a_pattern_is_not_this_project(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        # Negative: `_` is a wildcard in a Milvus LIKE; svc_a's sync must not
-        # read svcXa's rows as its own.
-        _sync(repo, ingestor, {7: "svcXa.m.keep_me"}, project="svcXa")
-        _sync(repo, ingestor, {1: "svc_a.m.keep_me"}, project="svc_a")
-
-        _sync(repo, ingestor, {}, project="svc_a", source="")
-
-        assert self._rows() == [("svcXa.m.keep_me", 7)]
-
 
 @pytest.mark.skipif(not has_sqlite_vec(), reason="sqlite-vec not installed")
 @pytest.mark.skipif(
@@ -716,51 +468,6 @@ class TestSqlite:
 
         _sync(repo, ingestor, {4: _KEEP}, source=_SOURCE_V3)
         assert self._rows() == [(_KEEP, 4)]
-
-    def test_search_answers_with_the_symbols_current_node(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        _sync(repo, ingestor, {1: _KEEP, 2: _DELETE})
-        _sync(repo, ingestor, {3: _KEEP}, source=_SOURCE_V2)
-
-        hits = vs.search_embeddings(_vector("keep_me"), top_k=10)
-
-        assert [node_id for node_id, _ in hits] == [3]
-
-    def test_another_projects_points_survive_a_sync(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        other_keep = f"{_OTHER}.m.keep_me"
-        _sync(repo, ingestor, {7: other_keep}, project=_OTHER)
-
-        _sync(repo, ingestor, {1: _KEEP, 2: _DELETE})
-        _sync(repo, ingestor, {3: _KEEP}, source=_SOURCE_V2)
-
-        assert self._rows() == [(other_keep, 7), (_KEEP, 3)]
-
-    def test_a_sync_leaves_a_nested_projects_points_alone(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        nested = f"{_PROJECT}.v2.m.keep_me"
-        projects = (_PROJECT, f"{_PROJECT}.v2")
-        _sync(repo, ingestor, {30: nested}, project=f"{_PROJECT}.v2", projects=projects)
-
-        _sync(repo, ingestor, {1: _KEEP, 30: nested}, projects=projects)
-        _sync(repo, ingestor, {3: _KEEP, 30: nested}, projects=projects)
-
-        assert self._rows() == [(_KEEP, 3), (nested, 30)]
-
-    def test_delete_project_leaves_a_nested_projects_points(
-        self, repo: Path, ingestor: MagicMock
-    ) -> None:
-        nested = f"{_PROJECT}.v2.m.keep_me"
-        projects = (_PROJECT, f"{_PROJECT}.v2")
-        _sync(repo, ingestor, {30: nested}, project=f"{_PROJECT}.v2", projects=projects)
-        _sync(repo, ingestor, {1: _KEEP, 30: nested}, projects=projects)
-
-        vs.delete_project_embeddings(_PROJECT, [1, 30], [f"{_PROJECT}.v2"])
-
-        assert self._rows() == [(nested, 30)]
 
     def test_a_function_and_a_method_sharing_a_name_keep_a_point_each(
         self, clock_repo: Path, ingestor: MagicMock

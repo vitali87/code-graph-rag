@@ -25,7 +25,6 @@ from loguru import logger
 
 from . import constants as cs
 from . import engine_frame
-from . import exceptions as ex
 from . import logs as ls
 from .config import settings
 from .engine_frame import RawGoTypeEvent, RawGoTypeFacts
@@ -68,7 +67,9 @@ def go_facts_from_engine(raw: RawGoTypeFacts) -> GoSemanticFacts:
 def _driver(engine: engine_frame.Engine | None) -> engine_frame.Engine:
     driver = engine if engine is not None else engine_frame.engine()
     if driver is None:
-        raise RuntimeError(ex.GO_TYPES_NO_ENGINE)
+        raise RuntimeError(
+            "The Rust extension has no engine to drive the Go type checker; rebuild cgr-graph-rs."
+        )
     return driver
 
 

@@ -555,7 +555,19 @@ pub fn file_constraint(root: &Path, rel_path: &str) -> Expr {
         return Expr::always();
     }
     let head = read_head(&joined(root, rel_path), HEADER_SCAN_BYTES).unwrap_or_default();
-    all_of([name_constraint(rel_path), head_constraint(&head)])
+    constraint_of(rel_path, &head)
+}
+
+/// `file_constraint` of a file at `rel_path` whose bytes `source` holds, so
+/// a reader that has the file's bytes judges the build those bytes declare:
+/// its name's constraint and its head's, the first `HEADER_SCAN_BYTES` of
+/// `source`.
+pub fn constraint_of(rel_path: &str, source: &[u8]) -> Expr {
+    if rel_path.is_empty() {
+        return Expr::always();
+    }
+    let head = &source[..source.len().min(HEADER_SCAN_BYTES)];
+    all_of([name_constraint(rel_path), head_constraint(head)])
 }
 
 /// `go/build`'s parseFileHeader (#3360 review): a `//go:build` line counts

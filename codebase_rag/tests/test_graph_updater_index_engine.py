@@ -27,7 +27,6 @@ from codebase_rag import graph_updater as gu
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.index_engine import parse_index_engine
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.ast_grep_tier import AstGrepTier, ast_grep_importable
 from codebase_rag.parsers.cpp_frontend import cpp_frontend_available
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
@@ -271,11 +270,6 @@ def _call_counts(calls: list) -> Counter:
 
 
 @pytest.fixture
-def parsers_and_queries() -> tuple:
-    return load_parsers()
-
-
-@pytest.fixture
 def make_updater(
     parsers_and_queries: tuple, tmp_path: Path
 ) -> Callable[..., GraphUpdater]:
@@ -506,6 +500,9 @@ class _TierSpy:
         self.took: dict[str, list[cs.FileTier]] = {}
         dp = updater.factory.definition_processor
         self._spy(monkeypatch, dp, "process_file", T.TREE_SITTER)
+        # A Go file the engine read ahead of pass 2 is registered at its place
+        # without a parse (go_engine.py).
+        self._spy(monkeypatch, updater, "_register_go_slot", T.TREE_SITTER)
         self._spy(monkeypatch, dp, "process_dependencies", T.MANIFEST)
         self._spy(monkeypatch, updater, "_process_notebook", T.NOTEBOOK)
         self._spy(monkeypatch, updater.ast_grep_tier, "process_file", T.AST_GREP)

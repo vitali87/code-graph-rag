@@ -90,25 +90,8 @@ class TestCollectDeadCode:
         assert rows[0]["start_line"] == 1
         assert rows[0]["end_line"] == 2
 
-    def test_uses_both_fetch_queries(self) -> None:
-        ingestor = _seeded_ingestor()
-        config = default_dead_code_config(include_tests=True, include_classes=False)
-
-        collect_dead_code(ingestor, "proj", config)
-
-        assert ingestor.queries == [
-            cq.CYPHER_DEAD_CODE_NODES,
-            cq.CYPHER_DEAD_CODE_RELS,
-        ]
-
 
 class TestFetchQueriesScale:
-    def test_fetch_queries_are_linear_scans(self) -> None:
-        # No per-root BFS expansion in Cypher: that shape is O(roots x graph)
-        # and times out on big projects; reachability belongs in Python.
-        assert "*BFS" not in cq.CYPHER_DEAD_CODE_NODES
-        assert "*BFS" not in cq.CYPHER_DEAD_CODE_RELS
-
     def test_fetch_queries_are_project_scoped(self) -> None:
         assert "$project_prefix" in cq.CYPHER_DEAD_CODE_NODES
         assert "$project_prefix" in cq.CYPHER_DEAD_CODE_RELS

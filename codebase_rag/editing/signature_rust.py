@@ -3,29 +3,25 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
-from tree_sitter import Node, Parser
+from tree_sitter import Node
 
 from .. import constants as cs
-from ..parser_loader import load_parsers
 from .signature_bind import _text
 from .signature_positional import (
-    bind_positional_arguments,
-    find_named_definition,
-    format_header_params,
+    PositionalDialectSpec,
+    build_positional_dialect,
+    collect_param_specs,
     has_identifier,
-    refuse_positional_body_conflicts,
-    render_positional_arguments,
+    parser_for,
+    pop_leading_receiver,
+    probe_params,
 )
 from .signature_spec import (
     ParamSpec,
-    SignatureDialect,
     SignatureRefused,
-    _Binding,
-    _Edit,
     _Header,
-    _Source,
     _Unmapped,
 )
 
@@ -50,13 +46,11 @@ _SELF = "self"
 _EXPECTED_PARAM = "`name: Type`"
 
 
-def _parser() -> Parser:
-    parsers, _queries = load_parsers()
-    return parsers[cs.SupportedLanguage.RUST]
-
-
-def _find_definition(root: Node, name: str, start: int, end: int) -> Node | None:
-    return find_named_definition(root, name, start, end, _DEFINITIONS)
+def _is_self_param(node: Node) -> bool:
+    if node.type == "self_parameter":
+        return True
+    pattern = node.child_by_field_name(_FIELD_PATTERN)
+    return pattern is not None and pattern.type == _SELF
 
 
 def _param_spec(node: Node, source: bytes) -> ParamSpec | None:
@@ -75,119 +69,43 @@ def _param_spec(node: Node, source: bytes) -> ParamSpec | None:
 
 
 def _params_of(params: Node, source: bytes, qn: str) -> list[ParamSpec]:
-    specs: list[ParamSpec] = []
-    for index, child in enumerate(params.named_children):
-        if index == 0 and _is_self_param(child):
-            specs.append(ParamSpec(_SELF, _text(child, source), None, False))
-            continue
-        spec = _param_spec(child, source)
-        if spec is None:
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_UNSUPPORTED_PARAMS.format(
-                    qn=qn, text=_text(child, source)
-                )
-            )
-        if any(seen.name == spec.name for seen in specs):
-            raise SignatureRefused(
-                cs.SIGNATURE_JS_DUPLICATE_PARAM.format(qn=qn, name=spec.name)
-            )
-        specs.append(spec)
-    return specs
+    return collect_param_specs(
+        params,
+        source,
+        qn,
+        extract_spec=_param_spec,
+        receiver_predicate=_is_self_param,
+        receiver_name=_SELF,
+    )
 
 
 def _take_receiver(
-    qn: str, label: object, specs: list[ParamSpec], node: Node, source: bytes
+    qn: str, label: str, specs: list[ParamSpec], node: Node, source: bytes
 ) -> str | None:
-    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if (
-        specs
-        and params is not None
-        and params.named_children
-        and _is_self_param(params.named_children[0])
-    ):
-        return specs.pop(0).text
-    return None
+    _ = qn, label, source
+    return pop_leading_receiver(specs, node, _is_self_param)
 
 
-def _probe_params(params: str, *, in_impl: bool = False) -> tuple[Node, bytes] | None:
-    code = f"impl _ {{ fn _{params} {{}} }}\n" if in_impl else f"fn _{params} {{}}\n"
-    probe = code.encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
-    if root.has_error or root.named_child_count != 1:
-        return None
-    func = _first_function_item(root)
-    if func is None:
-        return None
-    node = func.child_by_field_name(cs.FIELD_PARAMETERS)
-    return (node, probe) if node is not None else None
+def _extract_new_param(child: Node, source: bytes) -> ParamSpec | None:
+    if _is_self_param(child):
+        raise SignatureRefused(
+            cs.SIGNATURE_RUST_SELF_CONFLICT.format(qn=_text(child, source))
+        )
+    return _param_spec(child, source)
 
 
-def _first_function_item(root: Node) -> Node | None:
-    stack: list[Node] = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "function_item":
-            return node
-        stack.extend(reversed(node.children))
-    return None
-
-
-def _is_self_param(node: Node) -> bool:
-    if node.type == "self_parameter":
-        return True
-    pattern = node.child_by_field_name(_FIELD_PATTERN)
-    return pattern is not None and pattern.type == _SELF
-
-
-def _parse_new_param(text: str, old: Mapping[str, ParamSpec]) -> ParamSpec:
-    stripped = text.strip()
-    if stripped in old:
-        return old[stripped]
-    probed = _probe_params(f"({stripped})")
-    children = probed[0].named_children if probed is not None else []
-    if len(children) == 1 and _is_self_param(children[0]):
-        raise SignatureRefused(cs.SIGNATURE_RUST_SELF_CONFLICT.format(qn=stripped))
-    spec = (
-        _param_spec(children[0], probed[1])
-        if probed is not None and len(children) == 1
-        else None
+def _probe_header(header: _Header, params: str) -> tuple[Node, bytes] | None:
+    code = (
+        f"impl _ {{ fn _{params} {{}} }}\n"
+        if header.receiver is not None
+        else f"fn _{params} {{}}\n"
     )
-    if spec is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_PARAM.format(
-                language="Rust", text=stripped, expected=_EXPECTED_PARAM
-            )
-        )
-    return spec
-
-
-def _check_literal(spec: ParamSpec, literal: str) -> None:
-    probe = f"fn _() {{ _({literal}); }}\n".encode(cs.ENCODING_UTF8)
-    root = _parser().parse(probe).root_node
-    call = _first_call(root)
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS) if call is not None else None
-    values = args.named_children if args is not None else []
-    if (
-        root.has_error
-        or len(values) != 1
-        or values[0].type in _FORBIDDEN_ARGS
-        or _text(values[0], probe) != literal.strip()
-    ):
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_BAD_LITERAL.format(
-                literal=literal, name=spec.name, language="Rust"
-            )
-        )
-
-
-def _first_call(root: Node) -> Node | None:
-    stack: list[Node] = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "call_expression":
-            return node
-        stack.extend(reversed(node.children))
-    return None
+    return probe_params(
+        parser_for(cs.SupportedLanguage.RUST),
+        code,
+        node_type="function_item",
+        single_root_child=True,
+    )
 
 
 _FORMAT_SPEC_PARAM = re.compile(r"([A-Za-z_]\w*)\$")
@@ -278,42 +196,17 @@ def _uses_for_added(header: _Header, name: str) -> bool:
     )
 
 
-def _refuse_body_conflicts(
+def _refuse_self_name(
     headers: Sequence[_Header],
     old_names: Sequence[str],
     new: Sequence[ParamSpec],
-    renamed: Sequence[tuple[str, str]],
 ) -> None:
+    _ = old_names
     for spec in new:
         if spec.name == _SELF:
             raise SignatureRefused(
                 cs.SIGNATURE_RUST_SELF_CONFLICT.format(qn=headers[0].qn)
             )
-    refuse_positional_body_conflicts(
-        headers,
-        old_names,
-        new,
-        renamed,
-        language_label="Rust",
-        uses_fn=_uses,
-        added_uses_fn=_uses_for_added,
-    )
-
-
-def _definition_edits(
-    header: _Header,
-    new: Sequence[ParamSpec],
-    carried: set[str],
-    renamed: Sequence[tuple[str, str]],
-) -> list[_Edit]:
-    params = format_header_params(header, new, carried)
-    if _probe_params(params, in_impl=header.receiver is not None) is None:
-        raise SignatureRefused(
-            cs.SIGNATURE_DIALECT_INVALID_HEADER.format(
-                qn=header.qn, language="Rust", text=params
-            )
-        )
-    return [_Edit(header.path, header.span, params)]
 
 
 def _site_arguments(header: _Header, call: Node, source: bytes) -> Node:
@@ -334,32 +227,27 @@ def _site_arguments(header: _Header, call: Node, source: bytes) -> Node:
     return args
 
 
-def _bind_arguments(
-    args: Node, source: bytes, old: Sequence[ParamSpec]
-) -> dict[int, _Binding]:
-    return bind_positional_arguments(
-        args, source, old, forbidden_types=_FORBIDDEN_ARGS, inert_types=_INERT
+RUST = build_positional_dialect(
+    PositionalDialectSpec(
+        language=cs.SupportedLanguage.RUST,
+        language_label="Rust",
+        params_of=_params_of,
+        extract_new_param=_extract_new_param,
+        expected_param=_EXPECTED_PARAM,
+        param_probe_template="fn _{params} {{}}\n",
+        probe_node_type="function_item",
+        probe_single_root_child=True,
+        probe_header_fn=_probe_header,
+        call_probe_template="fn _() {{ _({args}); }}\n",
+        call_node_type="call_expression",
+        forbidden_args=_FORBIDDEN_ARGS,
+        inert_args=_INERT,
+        definitions=_DEFINITIONS,
+        uses_fn=_uses,
+        added_uses_fn=_uses_for_added,
+        pre_body_check=_refuse_self_name,
+        take_receiver=_take_receiver,
+        site_arguments=_site_arguments,
+        defaults_last=True,
     )
-
-
-def _render_arguments(
-    new: Sequence[ParamSpec],
-    sources: Sequence[_Source | None],
-    bound: Mapping[int, _Binding],
-) -> str:
-    return render_positional_arguments(new, sources, bound, skipped_token=None)
-
-
-RUST = SignatureDialect(
-    find_definition=_find_definition,
-    params_of=_params_of,
-    take_receiver=_take_receiver,
-    parse_new_param=_parse_new_param,
-    check_literal=_check_literal,
-    refuse_body_conflicts=_refuse_body_conflicts,
-    definition_edits=_definition_edits,
-    site_arguments=_site_arguments,
-    bind_arguments=_bind_arguments,
-    render_arguments=_render_arguments,
-    defaults_last=True,
 )

@@ -178,8 +178,16 @@ pub fn finalize(view: &View<'_>, flows: &[&FileFlow]) -> Vec<Row> {
             }
         }
     }
-    // `_emit_passed_callbacks`.
+    // `_emit_passed_callbacks`. Only into a receiver this pass walked: the
+    // index knows every Go function's callable parameters, but where one
+    // invokes them only its file's walk tells. A receiver whose file the run
+    // left alone keeps the edges its own last walk wrote, at their sites, as
+    // with Go on Python, whose registry holds the callable parameters of the
+    // files it parsed alone; a siteless edge would stand beside them.
     for passed in flows.iter().flat_map(|flow| &flow.passed) {
+        if !param_at.contains_key(passed.source.1.as_str()) {
+            continue;
+        }
         let Some(invoked) = view.index.go.callable_params.get(&passed.source.1) else {
             continue;
         };

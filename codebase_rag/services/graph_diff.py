@@ -59,13 +59,17 @@ def _schema_hash(index_dir: Path) -> str:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise DiffError(cs.DIFF_ERR_NO_MANIFEST.format(path=index_dir)) from error
+        raise DiffError(
+            f"schema metadata missing: no readable manifest in {index_dir}; re-export with a manifest before diffing"
+        ) from error
     value = manifest.get("codec_schema_sha256") if isinstance(manifest, dict) else None
     if not isinstance(value, str):
         # The manifest is there, so "write one" is the wrong advice: the cgr
         # that wrote it had no codec/schema.proto to hash, and re-exporting
         # from that same install writes the same null again (#2399).
-        raise DiffError(cs.DIFF_ERR_NO_SCHEMA_HASH.format(manifest=manifest_path))
+        raise DiffError(
+            f"schema metadata missing: {manifest_path} records no codec_schema_sha256 because the cgr that wrote it could not find codec/schema.proto; upgrade code-graph-rag and re-index before diffing"
+        )
     return value
 
 
