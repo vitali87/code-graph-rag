@@ -914,28 +914,61 @@ def _climb(entry: str) -> int:
     )
 
 
-_MAX_CACHED_SUBCHAIN = 256
+class _ResolvedChain(NamedTuple):
+    """O(1)-size effective settings resolved from a config and its `extends`
+    graph, cached per pure base so shared bases never copy subchain lists or
+    bypass `TSCONFIG_EXTENDS_VISIT_BUDGET` (Greptile P1/P2, #3983)."""
 
-
-class _Subchain(NamedTuple):
-    """A cycle-free, budget-complete `extends` subchain cached for reuse across
-    sibling configs without re-charging the global visit budget."""
-
-    items: tuple[tuple[Path, dict], ...]
-    identities: frozenset[str]
+    base_url: str | None
+    custom_conditions: frozenset[str] | None
     has_unread: bool
     climbed: bool
 
 
-class _LeaveFrame(NamedTuple):
-    """Bookkeeping pushed when entering a node so its pure subchain can be
-    cached upon leaving."""
-
+@dataclass
+class _ActiveFrame:
+    path: Path
     place: _ConfigPlace
-    start: int
+    base_url: str | None
+    custom_conditions: frozenset[str] | None
     unread_hits: int
     climbed_hits: int
     impure_events: int
+    has_unread: bool = False
+    climbed: bool = False
+
+
+def _own_base_url(config: Path, data: dict, repo_path: Path) -> str | None:
+    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
+    if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
+        return _tsconfig_dir_prefix(config, repo_path) + _tsconfig_base_prefix(options)
+    return None
+
+
+def _own_custom_conditions(data: dict) -> frozenset[str] | None:
+    options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
+    if isinstance(options, dict) and isinstance(
+        declared := options.get("customConditions"), list
+    ):
+        return frozenset(c for c in declared if isinstance(c, str))
+    return None
+
+
+def _merge_frame(
+    parent: _ActiveFrame,
+    base_url: str | None,
+    custom_conditions: frozenset[str] | None,
+    has_unread: bool,
+    climbed: bool,
+) -> None:
+    if parent.base_url is None and base_url is not None:
+        parent.base_url = base_url
+    if parent.custom_conditions is None and custom_conditions is not None:
+        parent.custom_conditions = custom_conditions
+    if has_unread:
+        parent.has_unread = True
+    if climbed:
+        parent.climbed = True
 
 
 @dataclass
@@ -946,13 +979,19 @@ class _ConfigReader:
     repo_path: Path
     unread: set[Path] = field(default_factory=set)
     cut: bool = False
+    extended_keys: set[str] = field(default_factory=set)
+    _real_root: Path = field(init=False)
     _reads: dict[Path, _JsoncRead] = field(default_factory=dict)
     _probes: dict[Path, tuple[bool, bool]] = field(default_factory=dict)
     _places: dict[Path, _ConfigPlace] = field(default_factory=dict)
-    _chains: dict[Path, tuple[tuple[Path, dict], ...]] = field(default_factory=dict)
-    _subchains: dict[Path, _Subchain] = field(default_factory=dict)
+    _resolved: dict[Path, _ResolvedChain] = field(default_factory=dict)
+    _summaries: dict[Path, _ResolvedChain] = field(default_factory=dict)
+    _keys_recorded: set[Path] = field(default_factory=set)
     _total_visits: int = 0
     _unread_hits: int = 0
+
+    def __post_init__(self) -> None:
+        self._real_root = Path(os.path.realpath(self.repo_path))
 
     def _probe(self, path: Path) -> tuple[bool, bool]:
         result = self._probes.get(path)
@@ -967,6 +1006,16 @@ class _ConfigReader:
             place = _config_place(path, self.repo_path)
             self._places[path] = place
         return place
+
+    def _record_keys(self, path: Path, data: dict) -> None:
+        if self.cut or path in self._keys_recorded:
+            return
+        self._keys_recorded.add(path)
+        for written in _tsconfig_extends_entries(data, path, self.repo_path):
+            for candidate in (written, _with_tsconfig_extension(written)):
+                self.extended_keys.update(
+                    _tsconfig_keys(candidate, self.repo_path, self._real_root)
+                )
 
     def _extends(self, data: dict, cfg: Path, found: Path) -> list[Path]:
         # Resolve in-repo `extends` targets, recording unreadable targets
@@ -1006,146 +1055,164 @@ class _ConfigReader:
             self._unread_hits += 1
         return read.data
 
-    def _cache_subchain(
+    def _finish_frame(
         self,
-        current: Path,
-        items: tuple[tuple[Path, dict], ...],
-        *,
-        has_unread: bool,
-        climbed: bool,
+        frames: list[_ActiveFrame],
+        above_by_id: dict[str, list[tuple[str, ...]]],
+        impure_events: int,
+        climbed_hits: int,
     ) -> None:
-        if len(items) <= _MAX_CACHED_SUBCHAIN:
-            self._subchains[current] = _Subchain(
-                items=items,
-                identities=frozenset(self._place(p).identity for p, _ in items),
-                has_unread=has_unread,
-                climbed=climbed,
+        frame = frames.pop()
+        entries = above_by_id[frame.place.identity]
+        entries.pop()
+        if not entries:
+            del above_by_id[frame.place.identity]
+        has_unread = frame.has_unread or (self._unread_hits > frame.unread_hits)
+        climbed = frame.climbed or (climbed_hits > frame.climbed_hits)
+        if impure_events == frame.impure_events:
+            self._summaries[frame.path] = _ResolvedChain(
+                frame.base_url, frame.custom_conditions, has_unread, climbed
             )
+        _merge_frame(
+            frames[-1], frame.base_url, frame.custom_conditions, has_unread, climbed
+        )
 
-    def _reuse_subchain(
-        self,
-        sub: _Subchain,
-        cfg: Path,
-        walk: _ExtendsWalk,
-        result: list[tuple[Path, dict]],
-    ) -> tuple[int, int]:
-        climbed_delta = 0
-        impure_delta = 0
-        if sub.has_unread:
-            self.unread.add(cfg)
-            self._unread_hits += 1
-        if sub.climbed:
-            walk.climbed = True
-            climbed_delta = 1
-            self._note_unproven(walk, cfg)
-        for path, sub_data in sub.items:
-            if path in walk.visited:
-                impure_delta += 1
-            else:
-                walk.visited.add(path)
-                result.append((path, sub_data))
-        return climbed_delta, impure_delta
-
-    def chain(self, cfg: Path) -> Iterator[tuple[Path, dict]]:
-        # `cfg` and every config its `extends` chain reaches, with what each
-        # holds, in the order TypeScript lets them set an option: `cfg`, then
-        # its bases depth first, the last-listed first. `cfg` itself is always
-        # read so an exhausted `extends` budget never drops settings written
-        # directly in later configs, and pure shared base subchains are cached
-        # so monorepos sharing common bases do not re-charge the budget
-        # (Greptile P1/P2, #3983).
-        if (cached := self._chains.get(cfg)) is not None:
-            yield from cached
-            return
+    def resolve(self, cfg: Path) -> _ResolvedChain:
+        # Effective `baseUrl` and `customConditions` of `cfg`, resolved depth
+        # first across `extends` (last-listed entry first). `cfg` itself is
+        # always read before checking `TSCONFIG_EXTENDS_VISIT_BUDGET` so later
+        # configs retain their own direct settings even after an exhausted
+        # budget. Pure base subchains cache O(1) summaries, and every `extends`
+        # step (cached or uncached) charges 1 unit against `_total_visits` so
+        # total `extends` work stays strictly O(budget) (Greptile P1/P2, #3983).
+        if (cached := self._resolved.get(cfg)) is not None:
+            return cached
         data = self.load(cfg, cfg)
         if data is None:
-            self._chains[cfg] = ()
-            return
+            empty = _ResolvedChain(None, None, False, False)
+            self._resolved[cfg] = empty
+            return empty
+        own_base_url = _own_base_url(cfg, data, self.repo_path)
+        own_conditions = _own_custom_conditions(data)
+        if self._total_visits >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
+            if _relative_extends(data):
+                self.cut = True
+                _warn_extends_cut(cfg)
+            direct = _ResolvedChain(own_base_url, own_conditions, False, False)
+            self._resolved[cfg] = direct
+            return direct
+        self._record_keys(cfg, data)
         walk = _ExtendsWalk(visited={cfg})
         climbed_hits = int(_climbs_above_root(data, cfg, self.repo_path))
         walk.climbed = bool(climbed_hits)
-        result: list[tuple[Path, dict]] = [(cfg, data)]
         root_place = self._place(cfg)
+        root_frame = _ActiveFrame(
+            path=cfg,
+            place=root_place,
+            base_url=own_base_url,
+            custom_conditions=own_conditions,
+            unread_hits=self._unread_hits,
+            climbed_hits=climbed_hits,
+            impure_events=0,
+        )
+        frames: list[_ActiveFrame] = [root_frame]
         above_by_id: dict[str, list[tuple[str, ...]]] = {
             root_place.identity: [root_place.folders]
         }
         impure_events = 0
-        stack: list[tuple[Path, _LeaveFrame | None]] = [
-            (base, None) for base in reversed(self._extends(data, cfg, cfg))
+        stack: list[tuple[Path, bool]] = [
+            (base, False) for base in reversed(self._extends(data, cfg, cfg))
         ]
         while stack:
-            current, leaving = stack.pop()
-            if leaving is not None:
-                entries = above_by_id[leaving.place.identity]
-                entries.pop()
-                if not entries:
-                    del above_by_id[leaving.place.identity]
-                if impure_events == leaving.impure_events:
-                    self._cache_subchain(
-                        current,
-                        tuple(result[leaving.start :]),
-                        has_unread=self._unread_hits > leaving.unread_hits,
-                        climbed=climbed_hits > leaving.climbed_hits,
-                    )
+            current, is_leaving = stack.pop()
+            if is_leaving:
+                self._finish_frame(frames, above_by_id, impure_events, climbed_hits)
                 continue
             if current in walk.visited:
                 impure_events += 1
-                continue
-            if (sub := self._subchains.get(current)) is not None and (
-                sub.identities.isdisjoint(above_by_id)
-            ):
-                d_climbed, d_impure = self._reuse_subchain(sub, cfg, walk, result)
-                climbed_hits += d_climbed
-                impure_events += d_impure
-                continue
-            place = self._place(current)
-            if walk.ends_at(place, above_by_id.get(place.identity, ())):
-                impure_events += 1
-                self._note_unproven(walk, cfg)
                 continue
             if self._total_visits >= cs.TSCONFIG_EXTENDS_VISIT_BUDGET:
                 self.cut = True
                 _warn_extends_cut(cfg)
                 break
             self._total_visits += 1
+            if (summary := self._summaries.get(current)) is not None:
+                walk.visited.add(current)
+                if summary.has_unread:
+                    self.unread.add(cfg)
+                    self._unread_hits += 1
+                if summary.climbed:
+                    walk.climbed = True
+                    climbed_hits += 1
+                    self._note_unproven(walk, cfg)
+                _merge_frame(
+                    frames[-1],
+                    summary.base_url,
+                    summary.custom_conditions,
+                    summary.has_unread,
+                    summary.climbed,
+                )
+                continue
+            place = self._place(current)
+            if walk.ends_at(place, above_by_id.get(place.identity, ())):
+                impure_events += 1
+                self._note_unproven(walk, cfg)
+                continue
             walk.visited.add(current)
-            node_start = len(result)
-            node_unread_hits = self._unread_hits
-            node_climbed_hits = climbed_hits
+            node_unread = self._unread_hits
+            node_climbed = climbed_hits
             node_impure = impure_events
             if not (cur_data := self.load(current, cfg)):
                 continue
+            self._record_keys(current, cur_data)
             if _climbs_above_root(cur_data, current, self.repo_path):
                 walk.climbed = True
                 climbed_hits += 1
             self._note_unproven(walk, cfg)
-            result.append((current, cur_data))
+            cur_base_url = _own_base_url(current, cur_data, self.repo_path)
+            cur_conditions = _own_custom_conditions(cur_data)
             bases = self._extends(cur_data, current, cfg)
             if bases:
                 above_by_id.setdefault(place.identity, []).append(place.folders)
-                stack.append(
-                    (
-                        current,
-                        _LeaveFrame(
-                            place=place,
-                            start=node_start,
-                            unread_hits=node_unread_hits,
-                            climbed_hits=node_climbed_hits,
-                            impure_events=node_impure,
-                        ),
+                frames.append(
+                    _ActiveFrame(
+                        path=current,
+                        place=place,
+                        base_url=cur_base_url,
+                        custom_conditions=cur_conditions,
+                        unread_hits=node_unread,
+                        climbed_hits=node_climbed,
+                        impure_events=node_impure,
                     )
                 )
-                stack.extend((base, None) for base in reversed(bases))
+                stack.append((current, True))
+                stack.extend((base, False) for base in reversed(bases))
             else:
-                self._cache_subchain(
-                    current,
-                    ((current, cur_data),),
-                    has_unread=self._unread_hits > node_unread_hits,
-                    climbed=climbed_hits > node_climbed_hits,
+                leaf_unread = self._unread_hits > node_unread
+                leaf_climbed = climbed_hits > node_climbed
+                self._summaries[current] = _ResolvedChain(
+                    cur_base_url, cur_conditions, leaf_unread, leaf_climbed
                 )
-        frozen = tuple(result)
-        self._chains[cfg] = frozen
-        yield from frozen
+                _merge_frame(
+                    frames[-1], cur_base_url, cur_conditions, leaf_unread, leaf_climbed
+                )
+        while len(frames) > 1:
+            child = frames.pop()
+            _merge_frame(
+                frames[-1],
+                child.base_url,
+                child.custom_conditions,
+                child.has_unread,
+                child.climbed,
+            )
+        resolved = _ResolvedChain(
+            root_frame.base_url,
+            root_frame.custom_conditions,
+            root_frame.has_unread,
+            root_frame.climbed,
+        )
+        self._resolved[cfg] = resolved
+        return resolved
 
     def _note_unproven(self, walk: _ExtendsWalk, cfg: Path) -> None:
         # The configs a walk left unread are unknown once it has both ended
@@ -1180,7 +1247,7 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
     # is walked on its own, as its rules are read: one file linked into two
     # folders extends a different base from each.
     repo_path = reader.repo_path
-    real_root = Path(os.path.realpath(repo_path))
+    real_root = reader._real_root
     keys: set[str] = set()
     for candidate in _tsconfig_candidates(repo_path):
         # A config that is a link is edited where it resolves to, a file no
@@ -1198,19 +1265,8 @@ def _tsconfig_extended_keys(reader: _ConfigReader) -> frozenset[str]:
                 if not _is_js_resolution_config(key)
             )
         if found:
-            keys.update(_tsconfig_chain_keys(reader, candidate, real_root))
-    return frozenset(keys)
-
-
-def _tsconfig_chain_keys(
-    reader: _ConfigReader, found: Path, real_root: Path
-) -> Iterator[str]:
-    # The keys of every base the `extends` chain of `found` names.
-    repo_path = reader.repo_path
-    for cfg, data in reader.chain(found):
-        for written in _tsconfig_extends_entries(data, cfg, repo_path):
-            for candidate in (written, _with_tsconfig_extension(written)):
-                yield from _tsconfig_keys(candidate, repo_path, real_root)
+            reader.resolve(candidate)
+    return frozenset(keys | reader.extended_keys)
 
 
 def _tsconfig_keys(path: Path, repo_path: Path, real_root: Path) -> set[str]:
@@ -1231,13 +1287,7 @@ def _tsconfig_base_url(cfg: Path, reader: _ConfigReader) -> str | None:
     # The repo-relative prefix `cfg`'s effective `baseUrl` names: its own, or
     # one inherited through `extends`, which TypeScript resolves against the
     # config that declares it (an app extending the root `tsconfig.base.json`).
-    for config, data in reader.chain(cfg):
-        options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-        if isinstance(options, dict) and options.get(cs.TS_BASE_URL_KEY):
-            return _tsconfig_dir_prefix(
-                config, reader.repo_path
-            ) + _tsconfig_base_prefix(options)
-    return None
+    return reader.resolve(cfg).base_url
 
 
 def _ts_base_urls(
@@ -1269,13 +1319,7 @@ def _tsconfig_custom_conditions(
     # `cfg`'s effective `customConditions`: its own list, or one inherited
     # through `extends`. An array option is replaced, not merged, by the
     # config that sets it. None when no config in the chain declares one.
-    for _config, data in reader.chain(cfg):
-        options = data.get(cs.TS_COMPILER_OPTIONS_KEY)
-        if isinstance(options, dict) and isinstance(
-            declared := options.get("customConditions"), list
-        ):
-            return frozenset(c for c in declared if isinstance(c, str))
-    return None
+    return reader.resolve(cfg).custom_conditions
 
 
 def _ts_custom_conditions(

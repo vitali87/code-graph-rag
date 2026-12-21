@@ -974,3 +974,50 @@ def test_exhausted_extends_budget_keeps_later_configs_own_settings(
     assert conditions["zzz/"] == frozenset({"local"})
     assert base_urls["zzy."] == "zzy/own/"
     assert conditions["zzy/"] == frozenset({"own-cond"})
+
+
+def test_cached_extends_summaries_respect_visit_budget(
+    temp_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P2 Security, PR #3983: many siblings listing many cached chain
+    # heads must not bypass `TSCONFIG_EXTENDS_VISIT_BUDGET` via cached summary
+    # hits, while later configs still retain settings declared directly in
+    # their own files.
+    root = temp_repo / "proj"
+    chains = 4
+    chain_len = 5
+    files: dict[str, str] = {}
+    heads: list[str] = []
+    for c in range(chains):
+        heads.append(f"../chains/c{c}_0.json")
+        for step in range(chain_len - 1):
+            files[f"chains/c{c}_{step}.json"] = _json(
+                {"extends": f"./c{c}_{step + 1}.json"}
+            )
+        files[f"chains/c{c}_{chain_len - 1}.json"] = _json(
+            {"compilerOptions": {"baseUrl": f"src{c}"}}
+        )
+    for idx in range(20):
+        files[f"pkg{idx:02d}/tsconfig.json"] = _json({"extends": heads})
+    files["zzz/tsconfig.json"] = _json(
+        {
+            "extends": heads,
+            "compilerOptions": {"baseUrl": "own", "customConditions": ["direct"]},
+        }
+    )
+    _materialise(root, files)
+
+    budget = 30
+    monkeypatch.setattr(cs, "TSCONFIG_EXTENDS_VISIT_BUDGET", budget)
+
+    reader = ip._ConfigReader(root)
+    rules = ip._load_tsconfig_rules(reader)
+    _ = ip._tsconfig_extended_keys(reader)
+
+    assert reader.cut
+    assert reader._total_visits <= budget
+    base_urls = dict(ip._ts_base_urls(rules))
+    conditions = dict(ip._ts_custom_conditions(rules))
+    assert base_urls["pkg00."] == f"chains/src{chains - 1}/"
+    assert base_urls["zzz."] == "zzz/own/"
+    assert conditions["zzz/"] == frozenset({"direct"})
