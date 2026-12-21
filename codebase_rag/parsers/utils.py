@@ -2026,6 +2026,11 @@ def _mark_registered_method(
 ) -> None:
     if is_property:
         function_registry.mark_property(method_qn)
+    if (
+        language == cs.SupportedLanguage.DART
+        and method_node.type == cs.TS_DART_SETTER_SIGNATURE
+    ):
+        function_registry.mark_setter(method_qn)
     if language in cs.JS_TS_LANGUAGES:
         if cs.TS_SET_ACCESSOR_KEYWORD in modifiers:
             function_registry.mark_setter(method_qn)
