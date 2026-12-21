@@ -316,3 +316,101 @@ def match_all_cases_replace(mode):
         "resource::ENV::MATCH_SECRET",
         "resource::FILE::/tmp/match_old",
     ) not in flows
+
+
+def test_print_preserves_mid_try_except_group_and_loop_break_paths(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1s, PR #4045:
+    # 1) Intermediate assignments before a raising call inside `try` must reach
+    #    both an `except` handler and code after a completed `try`/`except`.
+    # 2) A later `except*` handler must see bindings from earlier `except*` arms.
+    # 3) A loop `break` skips `else`, so its handle bindings must not be
+    #    overwritten by the loop's `else` clause.
+    source = """\
+import os
+
+
+def mid_try_in_handler():
+    f = open("/tmp/pre", "w")
+    try:
+        f = open("/tmp/middle", "w")
+        work()
+        f = open("/tmp/last", "w")
+    except Exception:
+        print(os.getenv("MID_IN_HANDLER"), file=f)
+
+
+def mid_try_after_stmt():
+    f = open("/tmp/pre2", "w")
+    try:
+        f = open("/tmp/middle2", "w")
+        work()
+        f = open("/tmp/last2", "w")
+    except Exception:
+        pass
+    print(os.getenv("MID_AFTER"), file=f)
+
+
+def later_except_star():
+    f = open("/tmp/star_old", "w")
+    try:
+        work()
+    except* ValueError:
+        f = open("/tmp/star_new", "w")
+    except* TypeError:
+        print(os.getenv("STAR_SECRET"), file=f)
+
+
+def loop_break_skips_else(items):
+    f = open("/tmp/loop_old", "w")
+    for _ in items:
+        f = open("/tmp/loop_body", "w")
+        break
+    else:
+        f = open("/tmp/loop_else", "w")
+    print(os.getenv("LOOP_BREAK"), file=f)
+
+
+def conditional_break_before_rebind(items, cond):
+    f = open("/tmp/cbreak_old", "w")
+    for _ in items:
+        if cond:
+            f = open("/tmp/cbreak_hit", "w")
+            break
+        f = open("/tmp/cbreak_cont", "w")
+    else:
+        f = open("/tmp/cbreak_else", "w")
+    print(os.getenv("CBREAK_SECRET"), file=f)
+"""
+    edges = _edges(tmp_path, source)
+    flows = {(src, dst) for src, rel, dst in edges if rel == "FLOWS_TO"}
+
+    assert ("resource::ENV::MID_IN_HANDLER", "resource::FILE::/tmp/pre") in flows
+    assert ("resource::ENV::MID_IN_HANDLER", "resource::FILE::/tmp/middle") in flows
+    assert ("resource::ENV::MID_IN_HANDLER", "resource::FILE::/tmp/last") in flows
+
+    assert ("resource::ENV::MID_AFTER", "resource::FILE::/tmp/pre2") in flows
+    assert ("resource::ENV::MID_AFTER", "resource::FILE::/tmp/middle2") in flows
+    assert ("resource::ENV::MID_AFTER", "resource::FILE::/tmp/last2") in flows
+
+    assert ("resource::ENV::STAR_SECRET", "resource::FILE::/tmp/star_old") in flows
+    assert ("resource::ENV::STAR_SECRET", "resource::FILE::/tmp/star_new") in flows
+
+    assert ("resource::ENV::LOOP_BREAK", "resource::FILE::/tmp/loop_body") in flows
+    assert ("resource::ENV::LOOP_BREAK", "resource::FILE::/tmp/loop_else") in flows
+    assert (
+        "resource::ENV::LOOP_BREAK",
+        "resource::FILE::/tmp/loop_old",
+    ) not in flows
+
+    assert ("resource::ENV::CBREAK_SECRET", "resource::FILE::/tmp/cbreak_hit") in flows
+    assert ("resource::ENV::CBREAK_SECRET", "resource::FILE::/tmp/cbreak_else") in flows
+    assert (
+        "resource::ENV::CBREAK_SECRET",
+        "resource::FILE::/tmp/cbreak_old",
+    ) not in flows
+    assert (
+        "resource::ENV::CBREAK_SECRET",
+        "resource::FILE::/tmp/cbreak_cont",
+    ) not in flows
