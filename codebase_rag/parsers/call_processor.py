@@ -10933,39 +10933,59 @@ class CallProcessor:
         member = call_node.child_by_field_name(cs.FIELD_FUNCTION)
         if member is None or member.type != cs.TS_MEMBER_EXPRESSION:
             return targets
+        static = self._js_method_static_side(ctx, member, targets)
+        if static is None:
+            return targets
+        return [t for t in targets if registry.is_static(t) == static]
+
+    def _js_method_static_side(
+        self, ctx: _CallScanContext, member: Node, targets: list[str]
+    ) -> bool | None:
         _, static = self._js_ts_owned_arg_static_side(
             member, ctx.module_qn, ctx.local_var_types
         )
-        if static is None:
-            receiver, _ = _peel_ts_getter_receiver(
-                member.child_by_field_name(cs.FIELD_OBJECT)
+        if static is not None:
+            return static
+        receiver, _ = _peel_ts_getter_receiver(
+            member.child_by_field_name(cs.FIELD_OBJECT)
+        )
+        if _ts_cast_target(member) is not None or (
+            receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
+        ):
+            return False
+        if receiver is None:
+            return None
+        if receiver.type == cs.TS_CALL_EXPRESSION:
+            # The chain resolver knows if the previous call returned
+            # the class itself or an instance.
+            return self._resolver.function_registry.is_static(targets[0])
+        if receiver.type == cs.TS_MEMBER_EXPRESSION:
+            name = safe_decode_text(receiver) or ""
+            root, _, path = name.partition(cs.SEPARATOR_DOT)
+            imports = self._resolver.import_processor.import_mapping.get(
+                ctx.module_qn, {}
             )
-            if _ts_cast_target(member) is not None or (
-                receiver is not None and receiver.type == cs.TS_NEW_EXPRESSION
-            ):
-                static = False
-            elif receiver is not None and receiver.type == cs.TS_CALL_EXPRESSION:
-                # The chain resolver knows if the previous call returned
-                # the class itself or an instance.
-                static = registry.is_static(targets[0])
-            elif receiver is not None and receiver.type == cs.TS_MEMBER_EXPRESSION:
-                name = safe_decode_text(receiver) or ""
-                root, _, path = name.partition(cs.SEPARATOR_DOT)
-                imports = self._resolver.import_processor.import_mapping.get(
-                    ctx.module_qn, {}
+            if (
+                root in imports
+                and self._resolver.function_registry.get(
+                    f"{imports[root]}{cs.SEPARATOR_DOT}{path}"
                 )
-                if (
-                    root not in imports
-                    or registry.get(f"{imports[root]}{cs.SEPARATOR_DOT}{path}")
-                    != NodeType.CLASS
-                ):
-                    return targets
-                static = True
-            elif receiver is not None and receiver.type == cs.TS_SUPER:
-                static = self._js_ts_is_static_context(member)
-            else:
-                return targets
-        return [t for t in targets if registry.is_static(t) == static]
+                == NodeType.CLASS
+            ):
+                return True
+            return None
+        if receiver.type == cs.TS_SUPER:
+            return self._js_ts_is_static_context(member)
+        return None
+
+    def _filter_macro_targets(self, call_node: Node, targets: list[str]) -> list[str]:
+        # Filter the fan-out by the macro registry: an invocation
+        # binds only macros, a plain call only non-macros.
+        is_macro_invocation = call_node.type in (
+            cs.TS_RS_MACRO_INVOCATION,
+            cs.TS_JULIA_MACROCALL_EXPRESSION,
+        )
+        return [t for t in targets if (t in self.macro_qns) == is_macro_invocation]
 
     def _emit_resolved_callee_targets(
         self,
@@ -11002,15 +11022,7 @@ class CallProcessor:
             cs.SupportedLanguage.RUST,
             cs.SupportedLanguage.JULIA,
         ):
-            # Filter the fan-out by the macro registry: an invocation
-            # binds only macros, a plain call only non-macros.
-            is_macro_invocation = call_node.type in (
-                cs.TS_RS_MACRO_INVOCATION,
-                cs.TS_JULIA_MACROCALL_EXPRESSION,
-            )
-            targets = [
-                t for t in targets if (t in self.macro_qns) == is_macro_invocation
-            ]
+            targets = self._filter_macro_targets(call_node, targets)
             if not targets:
                 return False
         if len(
