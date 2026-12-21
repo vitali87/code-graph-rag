@@ -102,6 +102,13 @@ SOURCES: dict[str, str] = {
         'def main : IO Unit := do\n  IO.println (Greeter.greet { name := "x" })\n\n'
         "end Greeting\n"
     ),
+    "systemverilog": (
+        "package greeting;\n"
+        "  function automatic int greet(input int n);\n"
+        "    return n + 1;\n  endfunction\nendpackage\n\n"
+        "module top;\n  import greeting::*;\n  initial $display(greet(1));\n"
+        "endmodule\n"
+    ),
 }
 
 # Degenerate inputs worth keeping as seeds in their own right: each has
