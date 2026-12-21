@@ -304,6 +304,72 @@ def _is_enclosing_scope(node: Node, lang: cs.SupportedLanguage) -> bool:
     return lang == _L.JAVA and node.type == cs.TS_CLASS_DECLARATION
 
 
+def _lookup_frame_binding(
+    ident: str,
+    chain: list[int],
+    frames: dict[int, dict[str, Node | None]],
+    outer: Mapping[str, Node | None],
+) -> tuple[bool, Node | None]:
+    for blk in reversed(chain):
+        if ident in frames[blk]:
+            return True, frames[blk][ident]
+    if ident in outer:
+        return True, outer[ident]
+    return False, None
+
+
+def _binding_pairs(
+    node: Node,
+    lang: cs.SupportedLanguage,
+    chain: list[int],
+    frames: dict[int, dict[str, Node | None]],
+    outer: Mapping[str, Node | None],
+) -> list[tuple[str, Node | None]]:
+    targets, rhs = _assignment_targets(node)
+    if not targets:
+        return []
+    if len(targets) == 1 and targets[0].type in _SIMPLE_TARGETS:
+        key = safe_decode_text(targets[0]) or ""
+        if not key:
+            return []
+        value = _one(rhs)
+        if value is not None and value.type == cs.TS_IDENTIFIER:
+            found, resolved = _lookup_frame_binding(
+                safe_decode_text(value) or "", chain, frames, outer
+            )
+            if found:
+                value = resolved
+        return [(key, value)]
+    bound_value = (
+        rhs
+        if lang in _JS
+        and node.type == cs.TS_VARIABLE_DECLARATOR
+        and _js_require_target(rhs) is not None
+        else None
+    )
+    return [(key, bound_value) for target in targets for key in _target_keys(target)]
+
+
+def _apply_scope_binding(
+    node: Node,
+    lang: cs.SupportedLanguage,
+    chain: list[int],
+    frames: dict[int, dict[str, Node | None]],
+    outer: Mapping[str, Node | None],
+) -> None:
+    pairs = _binding_pairs(node, lang, chain, frames, outer)
+    if not pairs:
+        return
+    is_block = _is_block_declaration(node, lang)
+    for key, val in pairs:
+        blk = (
+            chain[-1]
+            if is_block
+            else next((b for b in reversed(chain) if key in frames[b]), chain[0])
+        )
+        frames[blk][key] = None if key in frames[blk] else val
+
+
 def _scan_scope_bindings(
     scope: Node,
     lang: cs.SupportedLanguage,
@@ -311,24 +377,30 @@ def _scan_scope_bindings(
     target_span: tuple[int, int] | None = None,
 ) -> None:
     body = scope.child_by_field_name(cs.FIELD_BODY) or scope
-    pending = [body]
-    local: dict[str, Node | None] = (
+    root_frame: dict[str, Node | None] = (
         _init_param_bindings(scope, lang) if scope.parent is not None else {}
     )
+    frames: dict[int, dict[str, Node | None]] = {body.id: root_frame}
+    ancestors: dict[int, list[int]] = {body.id: [body.id]}
+    block_order = [body.id]
+    pending: list[tuple[Node, int]] = [(body, body.id)]
     while pending:
-        node = pending.pop()
+        node, block_id = pending.pop()
         if node != body and node.type in _SCOPES:
             continue
         if _is_excluded_block(node, body, target_span):
             continue
+        if node != body and node.type in (cs.TS_GO_BLOCK, cs.TS_STATEMENT_BLOCK):
+            ancestors[node.id] = [*ancestors[block_id], node.id]
+            frames[node.id] = {}
+            block_order.append(node.id)
+            block_id = node.id
         if node.type in _ASSIGNMENTS or node.type in _DECLARATIONS:
-            step: dict[str, Node | None] = {}
-            _record_binding(node, scope.end_byte, lang, step, [])
-            for key, val in step.items():
-                local[key] = None if key in local else val
+            _apply_scope_binding(node, lang, ancestors[block_id], frames, bindings)
             continue
-        pending.extend(reversed(node.named_children))
-    bindings.update(local)
+        pending.extend((child, block_id) for child in reversed(node.named_children))
+    for blk in block_order:
+        bindings.update(frames[blk])
 
 
 def _init_param_bindings(

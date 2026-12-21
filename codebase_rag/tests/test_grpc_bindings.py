@@ -744,3 +744,52 @@ stub = pb.GreeterStub(channel)
     )
     assert not any("inner" in src for src, _, _ in edges), edges
     assert not any("reassigned.call" in src for src, _, _ in edges), edges
+
+
+def test_enclosing_client_alias_and_block_shadowing(tmp_path: Path) -> None:
+    # Greptile P1s, PR #4109: module-level client aliases (`alias = stub`) and
+    # block-local declarations shadowing an outer parameter must both resolve.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "aliased.py": """import greeter_pb2_grpc as pb
+stub = pb.GreeterStub(channel)
+alias = stub
+def invoke(req):
+    return alias.SayHello(req)
+""",
+            "shadowed_block.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+function outer(c, addr) {
+    {
+        const c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+        function inner(req) {
+            c.sayHello(req);
+        }
+        inner({});
+    }
+}
+""",
+        },
+    )
+    assert (
+        "proj.aliased.invoke",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.aliased.invoke",
+        "WRITES_TO",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.shadowed_block.outer.inner",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.shadowed_block.outer.inner",
+        "WRITES_TO",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
