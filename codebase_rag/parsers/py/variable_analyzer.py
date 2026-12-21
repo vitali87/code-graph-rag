@@ -18,6 +18,7 @@ from ...types_defs import (
     NodeType,
 )
 from .. import native_trees
+from .. import utils as parser_utils
 from ..class_ingest.utils import bfs_mro, c3_linearize
 from ..import_processor import ImportProcessor
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
@@ -1658,7 +1659,14 @@ class PythonVariableAnalyzerMixin(_VarBase):
     ) -> None:
         class_node = self._find_class_node(class_qn)
         if class_node is not None:
-            class_module_qn = class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            # A nested class's enclosing function contributes to its name,
+            # but has no import map of its own.
+            class_module_qn = (
+                parser_utils.module_qn_for_entity(
+                    class_qn, self.import_processor.module_qn_to_file_path
+                )
+                or class_qn.rpartition(cs.SEPARATOR_DOT)[0]
+            )
             raw: dict[str, str] = {}
             self._collect_property_return_types(class_node, raw)
             self._collect_class_annotation_types(class_node, raw)
