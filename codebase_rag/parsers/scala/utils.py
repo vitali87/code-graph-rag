@@ -19,9 +19,7 @@ from ..utils import safe_decode_text
 # Subtrees whose identifiers name packages or import paths rather than use
 # anything, so they are no evidence that a file uses an imported member. The
 # package NAME only: a `package a { ... }` clause holds its whole body.
-_NOT_MENTIONS = frozenset(
-    {cs.TS_SCALA_IMPORT_DECLARATION, cs.TS_SCALA_PACKAGE_IDENTIFIER}
-)
+_NOT_MENTIONS = frozenset({cs.TS_SCALA_IMPORT_DECLARATION, "package_identifier"})
 _MENTION_TYPES = frozenset({cs.TS_SCALA_IDENTIFIER, cs.TS_SCALA_TYPE_IDENTIFIER})
 
 
@@ -65,7 +63,7 @@ def _collect_packages(
     for child in container.named_children:
         if child.type == cs.TS_SCALA_PACKAGE_CLAUSE:
             package = _collect_package_clause(child, package, found)
-        elif child.type == cs.TS_SCALA_PACKAGE_OBJECT:
+        elif child.type == "package_object":
             _collect_package_object(child, package, found)
         elif member := _member_name(child):
             found.setdefault(package, set()).add(member)
@@ -283,7 +281,7 @@ def scala_import_candidates(path: str, enclosing: tuple[str, ...]) -> list[str]:
     Scala resolves an import's first segment against the enclosing packages
     before the root, which is why `_root_` exists to force the root.
     """
-    root_prefix = f"{cs.SCALA_ROOT_PACKAGE}{cs.SEPARATOR_DOT}"
+    root_prefix = f"{'_root_'}{cs.SEPARATOR_DOT}"
     if path.startswith(root_prefix):
         return [path[len(root_prefix) :]]
     return [*(_joined(package, path) for package in enclosing), path]
@@ -298,12 +296,12 @@ def _type_name(type_node: Node | None) -> str | None:
         case cs.TS_SCALA_GENERIC_TYPE:
             # `Box[Int]` is a Box; the argument is not the type.
             return _type_name(type_node.child_by_field_name(cs.FIELD_TYPE))
-        case cs.TS_SCALA_LAZY_PARAMETER_TYPE:
+        case "lazy_parameter_type":
             # A by-name `=> Cart` parameter evaluates to a Cart.
             return _type_name(type_node.child_by_field_name(cs.FIELD_TYPE))
-        case cs.TS_SCALA_COMPOUND_TYPE:
+        case "compound_type":
             # `new A with B` builds an A first; its mixins come after.
-            return _type_name(type_node.child_by_field_name(cs.TS_SCALA_FIELD_BASE))
+            return _type_name(type_node.child_by_field_name("base"))
     return None
 
 
@@ -391,24 +389,22 @@ def _enumerator_binding(node: Node) -> ScalaBinding | None:
     first = node.named_children[0] if node.named_children else None
     if first is None or first.type != cs.TS_SCALA_IDENTIFIER:
         return None
-    return _scoped(
-        safe_decode_text(first), None, _ancestor(node, cs.TS_SCALA_FOR_EXPRESSION)
-    )
+    return _scoped(safe_decode_text(first), None, _ancestor(node, "for_expression"))
 
 
 def _binding(node: Node) -> ScalaBinding | None:
     match node.type:
-        case cs.TS_SCALA_PARAMETER | cs.TS_SCALA_BINDING:
+        case cs.TS_SCALA_PARAMETER | "binding":
             return _parameter_binding(node)
         case cs.TS_SCALA_LAMBDA_EXPRESSION:
             return _lambda_binding(node)
         case cs.TS_SCALA_VAL_DEFINITION | cs.TS_SCALA_VAR_DEFINITION:
             return _value_binding(node)
-        case cs.TS_SCALA_TYPED_PATTERN:
+        case "typed_pattern":
             return _typed_pattern_binding(node)
         case cs.TS_SCALA_CASE_CLAUSE:
             return _scoped(_identifier_pattern(node), None, node)
-        case cs.TS_SCALA_ENUMERATOR:
+        case "enumerator":
             return _enumerator_binding(node)
     return None
 
@@ -464,7 +460,7 @@ def _is_callee_or_assigned(node: Node) -> bool:
         return False
     if parent.type in (cs.TS_SCALA_CALL_EXPRESSION, cs.TS_SCALA_GENERIC_FUNCTION):
         slot = parent.child_by_field_name(cs.TS_FIELD_FUNCTION)
-    elif parent.type == cs.TS_SCALA_ASSIGNMENT_EXPRESSION:
+    elif parent.type == "assignment_expression":
         slot = parent.child_by_field_name(cs.FIELD_LEFT)
     else:
         return False

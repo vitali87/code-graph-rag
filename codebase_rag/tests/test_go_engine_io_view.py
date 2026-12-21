@@ -281,11 +281,6 @@ def _every_group_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
 
 
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
-
-
 class Calls:
     """The call passes the engine's runs handed back, by the run's
     unresolved-references map: a run that never asked would compare Python

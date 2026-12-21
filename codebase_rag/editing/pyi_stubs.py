@@ -27,6 +27,7 @@ from ..utils.path_utils import (
 )
 from ..utils.source_encoding import python_source_view
 from .patcher import byte_to_line_col
+from .sites import node_text as _node_text
 
 _CONTROL_CONTAINERS = frozenset(
     {
@@ -64,12 +65,6 @@ class StubReexportScan(NamedTuple):
     sites: list[StubSite]
     reexporting_paths: set[str]
     issues: list[str]
-
-
-def _node_text(node: Node | None) -> str:
-    if node is None or node.text is None:
-        return ""
-    return node.text.decode(cs.ENCODING_UTF8, errors="replace")
 
 
 class _ParsedStub(NamedTuple):
