@@ -636,6 +636,7 @@ class DefinitionProcessor(
         self,
         restore_imports: Callable[[str], None] | None = None,
         recover_facts: Callable[[PendingTypeFact], TypeFacts | None] | None = None,
+        resolve_java_type: Callable[[str, str], str | None] | None = None,
     ) -> int:
         """Resolve queued return/parameter annotations into RETURNS/ACCEPTS.
 
@@ -671,6 +672,7 @@ class DefinitionProcessor(
             self.import_processor.import_mapping,
             self.project_name,
             self.csharp_class_generic_arity,
+            resolve_java_type=resolve_java_type,
         )
         resolver.join_partial_groups(self.csharp_partial_groups)
         resolver.join_csharp_namespaces(

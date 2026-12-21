@@ -523,6 +523,15 @@ class TypeInferenceEngine:
             self._cpp_type_inference = CppTypeInferenceEngine()
         return self._cpp_type_inference
 
+    def resolve_java_qualified_type(self, name: str, module_qn: str) -> str | None:
+        # In Java the file module repeats the top-level type's name:
+        # p.Box.Item lives at <root>.p.Box.Box.Item. Use the declared
+        # package check shared with static imports, never a suffix match.
+        path = self.module_qn_to_file_path.get(module_qn)
+        if path is None or path.suffix != cs.EXT_JAVA:
+            return None
+        return self.java_type_inference._static_import_class_qn(name, module_qn)
+
     @property
     def java_type_inference(self) -> JavaTypeInferenceEngine:
         if self._java_type_inference is None:

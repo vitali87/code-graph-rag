@@ -696,7 +696,9 @@ class TypeReferenceResolver:
         import_mapping: Mapping[str, Mapping[str, str]],
         project_name: str,
         csharp_generic_arity: Mapping[str, int] | None = None,
+        resolve_java_type: Callable[[str, str], str | None] | None = None,
     ) -> None:
+        self._resolve_java_type = resolve_java_type
         self._registry = function_registry
         self._partial_groups: Mapping[str, list[str]] = {}
         self._imports = import_mapping
@@ -857,6 +859,12 @@ class TypeReferenceResolver:
         """
         if name.startswith(_CSHARP_GLOBAL_ROOT):
             return self._resolve_csharp_global(name[len(_CSHARP_GLOBAL_ROOT) :], arity)
+        if (
+            cs.SEPARATOR_DOT in name
+            and self._resolve_java_type is not None
+            and (qualified := self._resolve_java_type(name, module_qn))
+        ):
+            return qualified
         if arity is not None:
             found = self._resolve(name, module_qn, arity)
             if found is not None:
