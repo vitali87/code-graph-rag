@@ -105,12 +105,23 @@ class _Unit:
 
     def scan(self, root: Node) -> None:
         stack: list[tuple[Node, _Scope]] = [(root, {})]
+        range_bodies: dict[Node, Node] = {}
         while stack:
             node, scope = stack.pop()
+            # In `for (auto cb : cb())` the range still calls the outer
+            # pointer. Only the body sees the item, even without braces.
+            if range_bodies and (loop := range_bodies.pop(node, None)) is not None:
+                self._declaration(loop, scope)
             match node.type:
                 case cs.TS_CPP_FUNCTION_DEFINITION:
                     scope = scope.copy()
                     self._parameters(node, scope)
+                case cs.TS_CPP_FOR_RANGE_LOOP:
+                    # A C++20 init-statement binds names in the range and
+                    # body, but must leave the enclosing scope untouched.
+                    scope = scope.copy()
+                    if body := node.child_by_field_name(cs.FIELD_BODY):
+                        range_bodies[body] = node
                 case cs.TS_CPP_COMPOUND_STATEMENT | cs.TS_CPP_FOR_STATEMENT:
                     scope = scope.copy()
                 case cs.CppNodeType.TYPE_DEFINITION | cs.CppNodeType.ALIAS_DECLARATION:

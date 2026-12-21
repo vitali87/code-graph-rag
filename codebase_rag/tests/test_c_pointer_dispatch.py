@@ -123,6 +123,40 @@ def test_cpp_separates_owners_and_follows_pointer_and_wrapper_assignments(
     } | {("dispatch.bump", "heuristic"), ("dispatch.twice", "heuristic")}
 
 
+def test_range_for_binds_the_item_after_the_range_and_restores_the_outer_pointer(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    _index(
+        temp_repo,
+        mock_ingestor,
+        {
+            "range.cpp": """using Hook = void (*)();
+struct Hooks { Hook *begin(); Hook *end(); };
+Hooks source() { return {}; }
+void outer() {}
+void inner() {}
+void visit() {
+    using Factory = Hooks (*)();
+    Factory item = source;
+    for (auto item : item())
+        item();
+    Hook cb = outer;
+    for (Hook cb = inner; auto h : item())
+        cb();
+    cb();
+}
+""",
+        },
+    )
+    for line in (9, 12):
+        assert _targets(mock_ingestor, "range.visit", line) == {
+            ("range.source", "heuristic")
+        }
+    assert not _targets(mock_ingestor, "range.visit", 10)
+    assert _targets(mock_ingestor, "range.visit", 13) == {("range.inner", "heuristic")}
+    assert _targets(mock_ingestor, "range.visit", 14) == {("range.outer", "heuristic")}
+
+
 def test_callback_forwarding_and_nested_fields_respect_declaration_scope(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
