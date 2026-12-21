@@ -74,7 +74,7 @@ from .io_access import IOAccessProcessor
 from .java import type_inference as java_ti
 from .java import utils as java_utils
 from .java.method_resolver import java_signature_accepts
-from .js_ts import dynamic_imports
+from .js_ts import dynamic_imports, prototypes
 from .js_ts import utils as js_ts_utils
 from .js_ts.type_inference import module_factory_constants, returned_local_function
 from .julia import utils as julia_utils
@@ -9204,6 +9204,17 @@ class CallProcessor:
             return None
         class_qn = self._resolver._follow_reexports(declared.qn)
         if callee_info is None or not self._js_class_owns(class_qn, callee_info):
+            if (
+                self._resolver.function_registry.get(class_qn) == NodeType.FUNCTION
+                and (prop := func.child_by_field_name(cs.FIELD_PROPERTY))
+                and (method := safe_decode_text(prop))
+                and (target := self._resolver._js_instance_member(class_qn, method))
+                and self._js_member_is_exposed(
+                    target[1].rpartition(cs.SEPARATOR_DOT)[0], method
+                )
+            ):
+                self._resolver.last_resolution = cs.EdgeResolution.EXACT
+                return target
             # The declaration brings its class into view for this receiver,
             # as importing the class would: an imported alias may be all that
             # names it here (`h: Handler` for `type Handler = Box`), and
@@ -18346,6 +18357,14 @@ class CallProcessor:
         # function qn is a factory, not a type.
         registry = self._resolver.function_registry
         candidates = [name, *self._js_name_candidates(name, module_qn)]
+        if allow_constructor_function:
+            imports = self._resolver.import_processor
+            if imported := imports.import_mapping.get(module_qn, {}).get(name):
+                constructor = imports.commonjs_direct_exports.get(
+                    self._resolver._js_module_key(imported)
+                ) or self._resolver._follow_reexports(imported)
+                if registry.get(constructor) == NodeType.FUNCTION:
+                    candidates.insert(0, constructor)
         for candidate in candidates:
             if candidate not in registry:
                 continue
@@ -18385,6 +18404,8 @@ class CallProcessor:
         # assignment for that SPECIFIC member. Without it, `module.fn.name`
         # registry entries under the function are its NESTED helpers, not
         # methods, and accepting them would manufacture edges.
+        if member is None and self._resolver.class_inheritance.get(fn_qn):
+            return True
         fn_module, _, fn_leaf = fn_qn.rpartition(cs.SEPARATOR_DOT)
         type_inference = self._resolver.type_inference
         file_path = type_inference.module_qn_to_file_path.get(fn_module)
@@ -18394,6 +18415,12 @@ class CallProcessor:
         stack: list[Node] = [root_node]
         while stack:
             node = stack.pop()
+            if (
+                (slot := prototypes.literal_member(node))
+                and slot[0] == fn_leaf
+                and (member is None or slot[1] == member)
+            ):
+                return True
             if node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION and (
                 self._js_prototype_assignment_matches(node, fn_leaf, member)
             ):

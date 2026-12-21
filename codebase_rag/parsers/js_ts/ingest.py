@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from loguru import logger
-from tree_sitter import QueryCursor
+from tree_sitter import Language, QueryCursor
 
 from ... import constants as cs
 from ...types_defs import (
     ASTNode,
+    DeferredInherit,
     FunctionRegistryTrieProtocol,
     NodeType,
     PropertyDict,
@@ -20,11 +21,11 @@ from ..utils import (
     get_cached_query,
     mark_js_ts_module_private,
     module_function_props,
-    node_site_properties,
     safe_decode_text,
     safe_decode_with_fallback,
     sorted_captures,
 )
+from . import prototypes
 from .module_system import JsTsModuleSystemMixin
 from .utils import (
     arrow_binding_name,
@@ -52,6 +53,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
     import_processor: ImportProcessor
     class_inheritance: dict[str, list[str]]
     class_owner_module: dict[str, str]
+    _deferred_inherits: list[DeferredInherit]
     _handler: LanguageHandler
 
     @abstractmethod
@@ -123,54 +125,70 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
 
         try:
             self._process_prototype_inheritance_captures(
-                language_obj, root_node, module_qn
+                language_obj, root_node, module_qn, language
             )
         except Exception as e:
             logger.debug("Failed to detect prototype inheritance: {error}", error=e)
 
     def _process_prototype_inheritance_captures(
-        self, language_obj, root_node, module_qn
-    ):
+        self,
+        language_obj: Language,
+        root_node: ASTNode,
+        module_qn: str,
+        language: cs.SupportedLanguage,
+    ) -> None:
+        from ..class_ingest.parent_extraction import (
+            _node_site,
+            js_ts_namespace_member_qn,
+        )
+
         query = get_cached_query(language_obj, cs.JS_PROTOTYPE_INHERITANCE_QUERY)
         cursor = QueryCursor(query)
         captures = sorted_captures(cursor, root_node)
 
-        child_classes = captures.get("child_class", [])
-        parent_classes = captures.get("parent_class", [])
-
-        if child_classes and parent_classes:
-            for child_node, parent_node in zip(child_classes, parent_classes):
-                if not child_node.text or not parent_node.text:
-                    continue
-                child_name = safe_decode_text(child_node)
-                parent_name = safe_decode_text(parent_node)
-
-                child_qn = f"{module_qn}{cs.SEPARATOR_DOT}{child_name}"
-                parent_qn = f"{module_qn}{cs.SEPARATOR_DOT}{parent_name}"
-
-                if child_qn not in self.class_inheritance:
-                    self.class_inheritance[child_qn] = []
-                # JS prototype inheritance writes class_inheritance WITHOUT
-                # going through class ingest, so the owner has to be recorded
-                # here too or the entry survives its file's deletion (#1772).
-                # `child_qn` is built from `module_qn` directly above, so the
-                # declaring module is exact rather than inferred.
-                self.class_owner_module[child_qn] = module_qn
-                if parent_qn not in self.class_inheritance[child_qn]:
-                    self.class_inheritance[child_qn].append(parent_qn)
-
-                self.ingestor.ensure_relationship_batch(
-                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, child_qn),
+        imports = self.import_processor.import_mapping.get(module_qn, {})
+        for expression in captures.get("prototype_link", []):
+            link = prototypes.prototype_link(expression, imports)
+            if not link:
+                continue
+            child_node, parent_node = link
+            child_name = safe_decode_text(child_node)
+            parent_name = safe_decode_text(parent_node)
+            if not child_name or not parent_name:
+                continue
+            child_qn = f"{module_qn}{cs.SEPARATOR_DOT}{child_name}"
+            parent_qn = (
+                imports.get(parent_name)
+                or js_ts_namespace_member_qn(parent_name, imports)
+                or f"{module_qn}{cs.SEPARATOR_DOT}{parent_name}"
+            )
+            if child_qn == parent_qn:
+                continue
+            bases = self.class_inheritance.setdefault(child_qn, [])
+            # The class sweep must prune the entry on a file deletion (#1772).
+            self.class_owner_module[child_qn] = module_qn
+            if parent_qn in bases:
+                continue
+            bases.append(parent_qn)
+            # A require can name a module whose exported function is not
+            # registered yet. Resolve it with the class bases after pass 2.
+            self._deferred_inherits.append(
+                DeferredInherit(
                     cs.RelationshipType.INHERITS,
-                    (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, parent_qn),
-                    node_site_properties(parent_node),
+                    child_qn,
+                    parent_qn,
+                    module_qn,
+                    len(bases) - 1,
+                    language,
+                    child_label=cs.NodeLabel.FUNCTION,
+                    site=_node_site(parent_node),
                 )
-
-                logger.debug(
-                    "Prototype inheritance: {child_qn} INHERITS {parent_qn}",
-                    child_qn=child_qn,
-                    parent_qn=parent_qn,
-                )
+            )
+            logger.debug(
+                "Prototype inheritance: {child_qn} INHERITS {parent_qn}",
+                child_qn=child_qn,
+                parent_qn=parent_qn,
+            )
 
     def _ingest_prototype_method_assignments(
         self,
@@ -369,7 +387,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         lang_config,
         language: cs.SupportedLanguage,
     ) -> None:
-        if not method_name_node.text:
+        if not method_name_node.text or prototypes.literal_member(method_func_node):
             return
 
         method_name = safe_decode_text(method_name_node)
@@ -546,7 +564,7 @@ class JsTsIngestMixin(JsTsModuleSystemMixin):
         language: cs.SupportedLanguage,
     ) -> None:
         for method_name, arrow_function in zip(method_names, arrow_functions):
-            if not method_name.text:
+            if not method_name.text or prototypes.literal_member(arrow_function):
                 continue
 
             function_name = safe_decode_text(method_name)

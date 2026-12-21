@@ -53,6 +53,7 @@ from .endpoints import emit_endpoints, queue_endpoints
 from .go import interfaces as go_interfaces
 from .go import utils as go_utils
 from .go.builds import GoBuilds
+from .js_ts import prototypes
 from .js_ts import utils as js_ts_utils
 from .lean import utils as lean_utils
 from .lean.names import lean_candidates
@@ -773,6 +774,13 @@ class FunctionIngestMixin:
         lang_config: LanguageSpec,
         file_path: Path | None,
     ) -> FunctionResolution | None:
+        if language in cs.JS_TS_LANGUAGES and (
+            member := prototypes.literal_member(func_node)
+        ):
+            owner, key = member
+            return FunctionResolution(
+                cs.SEPARATOR_DOT.join((module_qn, owner, key)), key, False
+            )
         resolution = self._try_unified_fqn_resolution(
             func_node, module_qn, language, file_path
         )
@@ -2113,6 +2121,17 @@ class FunctionIngestMixin:
         ):
             return
 
+        if language in cs.JS_TS_LANGUAGES and (
+            member := prototypes.literal_member(func_node)
+        ):
+            self._emit_or_defer_defines(
+                cs.NodeLabel.FUNCTION,
+                f"{module_qn}{cs.SEPARATOR_DOT}{member[0]}",
+                cs.NodeLabel.FUNCTION,
+                resolution.qualified_name,
+                module_qn,
+            )
+            return
         parent_type, parent_qn, parent_span = self._determine_function_parent(
             func_node, resolution.qualified_name, module_qn, lang_config, language
         )
