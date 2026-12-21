@@ -71,6 +71,7 @@ class ProtobufFileIngestor:
     __slots__ = (
         "output_dir",
         "_nodes",
+        "_file_ids_by_abs_path",
         "_relationships",
         "split_index",
         "_repo_prefix",
@@ -89,6 +90,7 @@ class ProtobufFileIngestor:
         # kind plus identity, so the writer must too or one of the pair is lost
         # (local review of #1899). Sorted output stays deterministic.
         self._nodes: dict[tuple[str, str], pb.Node] = {}
+        self._file_ids_by_abs_path: dict[str, str] = {}
         self._relationships: dict[_RelKey, pb.Relationship] = {}
         self.split_index = split_index
         # File/Folder identities are ABSOLUTE paths in the live graph (the
@@ -166,6 +168,10 @@ class ProtobufFileIngestor:
             payload_message = getattr(node, payload_field_name)
             self._nodes[node_key] = node
 
+        if node_label == cs.NodeLabel.FILE and (
+            abs_path := properties.get(cs.KEY_ABSOLUTE_PATH)
+        ):
+            self._file_ids_by_abs_path[str(abs_path)] = node_id
         self._assign_payload_fields(payload_message, properties)
 
     def update_node_properties(self, label: str, properties: PropertyDict) -> None:
@@ -271,8 +277,22 @@ class ProtobufFileIngestor:
             rel.properties.update(properties)
         self._relationships[unique_key] = rel
 
+    def indexed_file_id(
+        self, path: str, relative_path: str | None = None
+    ) -> str | None:
+        """The buffered File node's id for `path`, with or without `repo_path`."""
+        if (file_id := self._file_ids_by_abs_path.get(path)) is not None:
+            return file_id
+        for candidate in (path, relative_path):
+            if candidate is None:
+                continue
+            canonical = self._canonical_ref(candidate)
+            if (cs.NodeLabel.FILE, canonical) in self._nodes:
+                return canonical
+        return None
+
     def has_indexed_file(self, path: str) -> bool:
-        return (cs.NodeLabel.FILE, self._canonical_ref(path)) in self._nodes
+        return self.indexed_file_id(path) is not None
 
     def resource_edges(self) -> Iterator[tuple[pb.Relationship, pb.Resource]]:
         """Join buffered resource targets to their incoming edges before export."""

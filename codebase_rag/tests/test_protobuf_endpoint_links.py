@@ -135,3 +135,27 @@ def test_rpc_requires_a_local_caller_and_one_indexed_contract(
     target = "resource::CONTRACT::billing::billing.v1.InvoiceService.Get"
     assert _edges(index, "RESOLVES_TO") == ({(qn, target)} if linked else set())
     assert sum(n.resource.kind == "CONTRACT" for n in index.nodes) == len(packages)
+
+
+def test_protobuf_ingestor_without_repo_path_links_contracts(tmp_path: Path) -> None:
+    # Codex P2, PR #4106: GraphUpdater + ProtobufFileIngestor(output_path)
+    # without optional `repo_path` must still match buffered File nodes and
+    # emit CONTRACT nodes, EXPOSES edges using the File node id, and RESOLVES_TO.
+    root, out = tmp_path / "billing", tmp_path / "out"
+    _write(root)
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ProtobufFileIngestor(str(out)),
+        root,
+        parsers,
+        queries,
+        capture=resolve_capture(["io"]),
+    ).run(force=True)
+    index = pb.GraphCodeIndex.FromString((out / cs.PROTOBUF_INDEX_FILE).read_bytes())
+    assert _edges(index, "RESOLVES_TO") == {(_URL, _ROUTE), (_ROUTE, _OP)}
+    assert {("openapi.json", _OP), ("openapi.json", _UNUSED)} <= _edges(
+        index, "EXPOSES"
+    )
+    assert {
+        n.resource.qualified_name for n in index.nodes if n.resource.kind == "CONTRACT"
+    } == {_OP, _UNUSED}

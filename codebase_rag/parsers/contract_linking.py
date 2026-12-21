@@ -11,6 +11,7 @@ carries no URL literal at all) is still joined.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from loguru import logger
@@ -132,10 +133,16 @@ def anchor_contracts(
     project_name: str,
     rpcs: dict[str, str],
     endpoints: dict[str, str],
+    file_ids: Mapping[Path, str] | None = None,
 ) -> int:
     """Declare indexed operations and resolve project-local artefacts into them."""
     for operation in operations:
-        _emit_contract(ingestor, operation, project_name)
+        _emit_contract(
+            ingestor,
+            operation,
+            project_name,
+            file_id=file_ids.get(operation.source) if file_ids is not None else None,
+        )
     created = _link_rpcs(ingestor, rpcs, operations, project_name) + _link_endpoints(
         ingestor, endpoints, operations, project_name
     )
@@ -184,7 +191,11 @@ def _contract_qn(operation: ContractOperation, project_name: str) -> str:
 
 
 def _emit_contract(
-    ingestor: IngestorProtocol, operation: ContractOperation, project_name: str
+    ingestor: IngestorProtocol,
+    operation: ContractOperation,
+    project_name: str,
+    *,
+    file_id: str | None = None,
 ) -> None:
     properties: PropertyDict = {
         cs.KEY_QUALIFIED_NAME: _contract_qn(operation, project_name),
@@ -195,11 +206,14 @@ def _emit_contract(
     # The declaring file anchors the operation: a Resource whose only edges
     # reach other Resources is pruned as unanchored (services/resource_cleanup),
     # and a contract with no file is genuinely gone.
+    file_ref = (
+        file_id if file_id is not None else cached_file_identity_posix(operation.source)
+    )
     ingestor.ensure_relationship_batch(
         (
             cs.NodeLabel.FILE,
             cs.KEY_ABSOLUTE_PATH,
-            cached_file_identity_posix(operation.source),
+            file_ref,
         ),
         cs.RelationshipType.EXPOSES,
         (
