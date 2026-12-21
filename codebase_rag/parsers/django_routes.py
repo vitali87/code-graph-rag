@@ -62,6 +62,7 @@ _ACTIONS = {
 }
 _NAMED_GROUP = re.compile(r"\(\?P<([a-zA-Z_]\w*)>[^()]+\)")
 _MAX_DEPTH = 64
+_MAX_VISITS = 20_000
 
 type _Function = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -322,6 +323,9 @@ class _Registry:
         self.packages = packages
         self.cache: dict[str, _Module] = {}
         self.names: dict[str, set[str]] = defaultdict(set)
+        self._mro_cache: dict[str, list[tuple[_Module, ast.ClassDef]]] = {}
+        self._visits = 0
+        self._budget_exceeded = False
         for qn in roots:
             parts = qn.split(".")
             for i in range(len(parts)):
@@ -347,16 +351,9 @@ class _Registry:
         head, _, name = owner.dotted(expr).rpartition(".")
         return (self.module(head) if head else owner, name)
 
-    def _c3_mro(
-        self,
-        owner: _Module,
-        view: ast.ClassDef,
-        visiting: frozenset[str] = frozenset(),
+    def _direct_bases(
+        self, owner: _Module, view: ast.ClassDef
     ) -> list[tuple[_Module, ast.ClassDef]]:
-        qn = f"{owner.name}.{view.name}"
-        if qn in visiting:
-            return []
-        next_visiting = visiting | {qn}
         bases: list[tuple[_Module, ast.ClassDef]] = []
         for base in view.bases:
             parent, name = self.symbol(owner, base)
@@ -364,15 +361,49 @@ class _Registry:
                 definition := parent.definitions.get(name), ast.ClassDef
             ):
                 bases.append((parent, definition))
+        return bases
+
+    def _c3_mro_bounded(
+        self,
+        owner: _Module,
+        view: ast.ClassDef,
+        visiting: frozenset[str],
+        depth: int,
+    ) -> tuple[list[tuple[_Module, ast.ClassDef]], bool]:
+        if depth > _MAX_DEPTH:
+            return [(owner, view)], False
+        qn = f"{owner.name}.{view.name}"
+        if qn in visiting:
+            return [], False
+        if (cached := self._mro_cache.get(qn)) is not None:
+            return cached, True
+        bases = self._direct_bases(owner, view)
         if not bases:
-            return [(owner, view)]
-        seqs = [
-            seq
-            for parent, defn in bases
-            if (seq := self._c3_mro(parent, defn, next_visiting))
-        ]
+            result = [(owner, view)]
+            self._mro_cache[qn] = result
+            return result, True
+        next_visiting = visiting | {qn}
+        seqs: list[list[tuple[_Module, ast.ClassDef]]] = []
+        complete = True
+        for parent, defn in bases:
+            seq, sub_complete = self._c3_mro_bounded(
+                parent, defn, next_visiting, depth + 1
+            )
+            complete = complete and sub_complete
+            if seq:
+                seqs.append(seq)
         seqs.append(list(bases))
-        return [(owner, view), *_c3_merge(seqs)]
+        result = [(owner, view), *_c3_merge(seqs)]
+        if complete:
+            self._mro_cache[qn] = result
+        return result, complete
+
+    def _c3_mro(
+        self,
+        owner: _Module,
+        view: ast.ClassDef,
+    ) -> list[tuple[_Module, ast.ClassDef]]:
+        return self._c3_mro_bounded(owner, view, frozenset(), 0)[0]
 
     @staticmethod
     def _methods_from_mro(
@@ -509,7 +540,11 @@ class _Registry:
         seen: frozenset[tuple[str, str]],
         depth: int,
     ) -> Iterator[Endpoint]:
-        if depth > _MAX_DEPTH:
+        if depth > _MAX_DEPTH or self._budget_exceeded:
+            return
+        self._visits += 1
+        if self._visits > _MAX_VISITS:
+            self._budget_exceeded = True
             return
         if isinstance(expr, (ast.List, ast.Tuple)):
             for item in expr.elts:
@@ -535,21 +570,72 @@ class _Registry:
         depth: int,
     ) -> Iterator[Endpoint]:
         key = (module.name, name)
-        if key in seen:
+        if key in seen or self._budget_exceeded:
             return
         for value in module.values.get(name, []):
             yield from self.expand(module, value, prefix, seen | {key}, depth + 1)
 
-    def _included_modules(self, module: _Module) -> Iterator[str]:
-        for value in module.values[_PATTERNS]:
-            for node in ast.walk(value):
-                if (
-                    isinstance(node, ast.Call)
-                    and module.short(node.func) == _INCLUDE
-                    and (raw_target := _arg(node, "arg", 0)) is not None
-                    and (target := self.included(module, raw_target))
-                ):
-                    yield target.name
+    def _included_from_expr(
+        self,
+        module: _Module,
+        expr: ast.expr,
+        seen: set[tuple[str, str]],
+        depth: int,
+    ) -> Iterator[str]:
+        if depth > _MAX_DEPTH:
+            return
+        if isinstance(expr, (ast.List, ast.Tuple)):
+            for item in expr.elts:
+                yield from self._included_from_expr(module, item, seen, depth + 1)
+        elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            for side in (expr.left, expr.right):
+                yield from self._included_from_expr(module, side, seen, depth + 1)
+        elif isinstance(expr, (ast.Name, ast.Attribute)):
+            source, name = self.symbol(module, expr)
+            if source:
+                yield from self._included_modules(source, name, seen, depth + 1)
+        elif isinstance(expr, ast.Call):
+            yield from self._included_from_call(module, expr, seen, depth)
+
+    def _included_from_call(
+        self,
+        module: _Module,
+        expr: ast.Call,
+        seen: set[tuple[str, str]],
+        depth: int,
+    ) -> Iterator[str]:
+        factory = module.short(expr.func)
+        if factory == _INCLUDE:
+            if (raw_target := _arg(expr, "arg", 0)) is None:
+                return
+            if target := self.included(module, raw_target):
+                yield target.name
+            else:
+                yield from self._included_from_expr(
+                    module, _unwrap_include(raw_target), seen, depth + 1
+                )
+            return
+        if factory in (_PATH, _REGEX):
+            view = _arg(expr, "view", 1)
+            if isinstance(view, ast.Call) and module.short(view.func) == _INCLUDE:
+                yield from self._included_from_call(module, view, seen, depth + 1)
+
+    def _included_modules(
+        self,
+        module: _Module,
+        name: str = _PATTERNS,
+        seen: set[tuple[str, str]] | None = None,
+        depth: int = 0,
+    ) -> Iterator[str]:
+        if depth > _MAX_DEPTH:
+            return
+        visited = seen if seen is not None else set()
+        key = (module.name, name)
+        if key in visited:
+            return
+        visited.add(key)
+        for value in module.values.get(name, []):
+            yield from self._included_from_expr(module, value, visited, depth + 1)
 
     def roots_of_routes(self) -> list[_Module]:
         configs: dict[str, _Module] = {}
@@ -572,14 +658,21 @@ class _Registry:
         ]
 
 
-def collect(roots: Mapping[str, Node], packages: frozenset[str]) -> list[Endpoint]:
+def collect_checked(
+    roots: Mapping[str, Node], packages: frozenset[str]
+) -> tuple[list[Endpoint], bool]:
     if not any(candidate(root) for root in roots.values()):
-        return []
+        return [], True
     registry = _Registry(roots, packages)
-    return sorted(
+    endpoints = sorted(
         {
             endpoint
             for module in registry.roots_of_routes()
             for endpoint in registry.patterns(module, _PATTERNS, "/", frozenset(), 0)
         }
     )
+    return endpoints, not registry._budget_exceeded
+
+
+def collect(roots: Mapping[str, Node], packages: frozenset[str]) -> list[Endpoint]:
+    return collect_checked(roots, packages)[0]

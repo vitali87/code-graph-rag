@@ -357,3 +357,199 @@ urlpatterns = [path("api/", include(router.router.urls))]
         )
         updater().reingest(["api.py"])
         assert endpoints() == {"GET /api/items/"}
+
+
+def test_mro_diamond_lattice_deep_chain_pattern_ref_and_dynamic_matching(
+    tmp_path: Path,
+) -> None:
+    # Greptile Security P1 & CodeRabbit QUIET, PR #4123:
+    # 1. Diamond CBV lattice is memoized (linear, not exponential) and deep
+    #    chains stay within _MAX_DEPTH without RecursionError.
+    # 2. _included_modules follows pattern-name references so included child
+    #    modules do not leak as fallback roots.
+    # 3. Unresolved DYNAMIC_TARGET segments never match concrete URLs.
+    from codebase_rag.parsers import django_routes
+    from codebase_rag.parsers.endpoints import (
+        template_mount_lead,
+        url_matches_template,
+        url_suffix_match_lead,
+    )
+
+    lattice = ["class L0:\n    def get(self, r): pass"]
+    for i in range(1, 30):
+        lattice.append(f"class A{i}(L{i - 1}): pass")
+        lattice.append(f"class B{i}(L{i - 1}): pass")
+        lattice.append(f"class L{i}(A{i}, B{i}): pass")
+    chain = ["class C0:\n    def get(self, r): pass"]
+    for i in range(1, 80):
+        chain.append(f"class C{i}(C{i - 1}): pass")
+
+    edges = _run(
+        tmp_path,
+        {
+            "views.py": "\n".join(lattice + chain) + "\n",
+            "child.py": """from django.urls import path
+from views import L29, C79
+urlpatterns = [path("lat/", L29.as_view()), path("deep/", C79.as_view())]
+""",
+            "urls.py": """from django.urls import include, path
+api_patterns = [path("v1/", include("child"))]
+urlpatterns = api_patterns
+""",
+        },
+        "python",
+    )
+    assert _endpoint(edges, ".views.L0.get", "GET /v1/lat/")
+    assert not any(ep == "GET /lat/" for _, _, ep in edges)
+    assert not url_matches_template("/users/42", "/<dynamic>")
+    assert not url_matches_template("/api/users/42", "/api/<dynamic>")
+    assert url_suffix_match_lead("/api/users", "/<dynamic>") is None
+    assert template_mount_lead("/users", "/<dynamic>/users") is None
+
+    # Exponential acyclic include fanout trips the visit budget without hanging.
+    from codebase_rag.parser_loader import load_parsers
+
+    parsers, _ = load_parsers()
+    py_parser = parsers["python"]
+    fanout_lines = ["from django.urls import include, path"]
+    fanout_lines.append("p0 = [path('leaf/', leaf)]")
+    for i in range(1, 20):
+        fanout_lines.append(
+            f"p{i} = [path('a/', include(p{i - 1})), path('b/', include(p{i - 1}))]"
+        )
+    fanout_lines.append("urlpatterns = p19")
+    fanout_lines.append("def leaf(r): pass")
+    root = py_parser.parse("\n".join(fanout_lines).encode("utf-8")).root_node
+    _eps, complete = django_routes.collect_checked({"demo.urls": root}, frozenset())
+    assert complete is False
+
+
+def test_has_django_candidate_skips_disk_parse_and_preserves_unreadable_and_flask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Greptile P1 + CodeRabbit Major/Minor, PR #4123:
+    # 1. _has_django_candidate checks in-memory cache + raw bytes without
+    #    calling ast_cache.peek() / disk parsing on non-Django files.
+    # 2. An unreadable known source during scoped re-ingest preserves prior
+    #    Django EXPOSES edges, sets _exposes_cleanup_skipped, and marks retry.
+    # 3. Removing a Django mount for a handler that also has a Flask @app.get
+    #    decorator leaves the Flask EXPOSES edge intact.
+    from codebase_rag.capture import resolve_capture
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.parser_loader import load_parsers
+    from codebase_rag.tests.test_handoff import _embedded_graph
+    from codebase_rag.tests.test_incremental_js_module_exports import _write
+
+    parsers, queries = load_parsers()
+
+    # Part 1: non-Django project must never invoke ast_cache.peek on scoped edit.
+    plain = tmp_path / "plain"
+    _write(plain, {"a.py": "def fa(): return 1\n", "b.py": "def fb(): return 2\n"})
+    with _embedded_graph(tmp_path / "plain.sqlite") as sink:
+        gu = GraphUpdater(
+            ingestor=sink,
+            repo_path=plain,
+            parsers=parsers,
+            queries=queries,
+            project_name="plain",
+            capture=resolve_capture(["io"]),
+            skip_embeddings=True,
+        )
+        gu.run(force=True)
+        gu2 = GraphUpdater(
+            ingestor=sink,
+            repo_path=plain,
+            parsers=parsers,
+            queries=queries,
+            project_name="plain",
+            capture=resolve_capture(["io"]),
+            skip_embeddings=True,
+        )
+
+        def fail_peek(_self: object, _path: Path) -> object:
+            raise AssertionError("ast_cache.peek must not be called")
+
+        monkeypatch.setattr(type(gu2.ast_cache), "peek", fail_peek)
+        _write(plain, {"a.py": "def fa(): return 2\n"})
+        gu2.reingest(["a.py"])
+        monkeypatch.undo()
+
+    # Parts 2 & 3: unreadable source preservation + Flask/Django coexistence.
+    repo = tmp_path / "mixed"
+    _write(
+        repo,
+        {
+            "app.py": """from django.views.decorators.http import require_GET
+from flask import Flask
+app = Flask(__name__)
+
+@app.get("/shared")
+@require_GET
+def shared(request=None):
+    return 1
+
+def only_django(request):
+    return 2
+""",
+            "urls.py": """from django.urls import path
+from app import only_django, shared
+urlpatterns = [path("shared", shared), path("only/", only_django)]
+""",
+            "other.py": "def touch(): return 1\n",
+        },
+    )
+    with _embedded_graph(tmp_path / "mixed.sqlite") as sink:
+
+        def mk() -> GraphUpdater:
+            return GraphUpdater(
+                ingestor=sink,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name="mixed",
+                capture=resolve_capture(["io"]),
+                skip_embeddings=True,
+            )
+
+        def endpoints() -> set[str]:
+            return {
+                str(r["endpoint"])
+                for r in sink.fetch_all(
+                    "MATCH ()-[:EXPOSES]->(e:Resource) RETURN DISTINCT e.name AS endpoint"
+                )
+            }
+
+        mk().run(force=True)
+        assert endpoints() == {"GET /shared", "ANY /only/"}
+
+        # Simulate temporarily unreadable urls.py during scoped re-ingest of other.py.
+        gu_unreadable = mk()
+        cache_cls = type(gu_unreadable.ast_cache)
+        real_load = cache_cls.load
+        urls_path = repo / "urls.py"
+
+        def fail_urls(cache_self: object, path: Path) -> object:
+            if path == urls_path:
+                return None
+            return real_load(cache_self, path)
+
+        monkeypatch.setattr(cache_cls, "load", fail_urls)
+        _write(repo, {"other.py": "def touch(): return 2\n"})
+        gu_unreadable.reingest(["other.py"])
+        monkeypatch.undo()
+        assert gu_unreadable._exposes_cleanup_skipped is True
+        assert "urls.py" in gu_unreadable._unreadable_for_retry
+        assert endpoints() == {"GET /shared", "ANY /only/"}
+
+        # Now remove Django mount for shared (where GET /shared ALSO came from Flask).
+        _write(
+            repo,
+            {
+                "urls.py": """from django.urls import path
+from app import only_django
+urlpatterns = [path("only/", only_django)]
+""",
+            },
+        )
+        mk().reingest(["urls.py"])
+        assert endpoints() == {"GET /shared", "ANY /only/"}
