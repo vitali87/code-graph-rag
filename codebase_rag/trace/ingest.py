@@ -59,7 +59,7 @@ def _resolver_for(
         return JvmFrameResolver(nodes)
     if header.language in (
         cs.TRACE_LANGUAGE_JS,
-        cs.TRACE_LANGUAGE_LUA,
+        "lua",
         cs.TRACE_LANGUAGE_DART,
         cs.TRACE_LANGUAGE_GO,
         cs.TRACE_LANGUAGE_CPP,
@@ -255,13 +255,7 @@ def ingest_trace(
         )
     ingestor.flush_all()
     logger.info(
-        cs.TRACE_MSG_INGEST_SUMMARY.format(
-            records=summary.records,
-            edges=summary.edges,
-            confirmed=summary.confirmed_static,
-            missed=summary.static_missed,
-            unresolved=summary.unresolved,
-        )
+        f"records={summary.records} edges={summary.edges} confirmed_static={summary.confirmed_static} static_missed={summary.static_missed} unresolved={summary.unresolved}"
     )
     return summary
 

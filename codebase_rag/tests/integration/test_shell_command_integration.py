@@ -17,11 +17,6 @@ _HAS_RG = shutil.which("rg") is not None
 pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 
 
-@pytest.fixture(params=["asyncio"])
-def anyio_backend(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 @pytest.fixture
 def temp_test_repo(tmp_path: Path) -> Path:
     (tmp_path / "file1.txt").write_text("content1", encoding="utf-8")

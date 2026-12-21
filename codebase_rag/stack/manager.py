@@ -1397,9 +1397,7 @@ def bundled_qdrant_url(home: Path | None = None) -> str | None:
     # graph's collection (issue #2878). The engine needs no word from Docker.
     if settings.GRAPH_BACKEND != DIALECT_MEMGRAPH:
         logger.info(
-            ls.QDRANT_BUNDLED_OTHER_GRAPH.format(
-                backend=settings.GRAPH_BACKEND, path=path
-            )
+            f"The cgr stack's Qdrant holds the embeddings of the stack's own Memgraph, and the graph in use is not in Memgraph (GRAPH_BACKEND={settings.GRAPH_BACKEND}), so embeddings stay in the embedded store at '{path}'. Set QDRANT_URL to the stack's Qdrant to share it on purpose"
         )
         return None
     try:
@@ -1408,7 +1406,9 @@ def bundled_qdrant_url(home: Path | None = None) -> str | None:
         logger.info(ls.QDRANT_BUNDLED_UNVERIFIED.format(detail=e, path=path))
         return None
     if not running:
-        logger.info(ls.QDRANT_BUNDLED_NOT_RUNNING.format(path=path))
+        logger.info(
+            f"The cgr stack's Qdrant container is not running, so embeddings stay in the embedded store at '{path}'. Run 'cgr daemon up' to store them in the stack's Qdrant"
+        )
         return None
     host, port = manager.qdrant_host, manager.qdrant_port
     url = qdrant_base_url(host, port)
@@ -1420,9 +1420,7 @@ def bundled_qdrant_url(home: Path | None = None) -> str | None:
     if not same_graph:
         memgraph = f"{manager.memgraph_host}:{manager.memgraph_port}"
         logger.info(
-            ls.QDRANT_BUNDLED_OTHER_MEMGRAPH.format(
-                url=url, memgraph=memgraph, path=path
-            )
+            f"The cgr stack's Qdrant at {url} holds the embeddings of the stack's own Memgraph, and the Memgraph in use, {memgraph}, is not it, so embeddings stay in the embedded store at '{path}'. Set QDRANT_URL={url} to share the stack's Qdrant on purpose"
         )
         return None
     timeout = cs.BUNDLED_QDRANT_PROBE_TIMEOUT_S
@@ -1432,10 +1430,14 @@ def bundled_qdrant_url(home: Path | None = None) -> str | None:
         ):
             return url
         case cs.AnonymousAccess.ALLOWED:
-            logger.warning(ls.QDRANT_BUNDLED_NOT_QDRANT.format(url=url, path=path))
+            logger.warning(
+                f"The service at {url}, where the cgr stack publishes its Qdrant, does not identify as Qdrant, so no embeddings are sent to it and they stay in the embedded store at '{path}'"
+            )
             return None
         case cs.AnonymousAccess.REFUSED:
-            logger.warning(ls.QDRANT_BUNDLED_WANTS_KEY.format(url=url, path=path))
+            logger.warning(
+                f"The cgr stack's Qdrant at {url} refuses requests without a key, so embeddings stay in the embedded store at '{path}'. Set QDRANT_URL and QDRANT_API_KEY to use the stack's Qdrant"
+            )
             return None
         case _:
             return None
