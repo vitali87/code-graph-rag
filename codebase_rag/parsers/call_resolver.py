@@ -3815,12 +3815,18 @@ class CallResolver:
             return True, result
 
         # A JS/TS chain off `super.m()` is typed hop by hop like one off
-        # `this.m()`; the super lookup reads only a single member name.
+        # `this.m()`. Dart also needs the return type of the first hop.
+        # The direct super lookup reads only a single member name.
         if self._is_super_call(call_name) and not (
-            call.language in cs.JS_TS_LANGUAGES
+            (
+                call.language in cs.JS_TS_LANGUAGES
+                or call.language == cs.SupportedLanguage.DART
+            )
             and self._is_method_chain(call_name, call.language)
         ):
-            return True, self._resolve_super_call(call_name, call.class_context)
+            return True, self._resolve_super_call(
+                call_name, call.class_context, call.language
+            )
 
         if cs.SEPARATOR_DOT in call_name and self._is_method_chain(
             call_name, call.language
@@ -10246,6 +10252,14 @@ class CallResolver:
                 call_point,
                 receiver,
             )
+        elif language == cs.SupportedLanguage.DART and base == cs.KEYWORD_SUPER:
+            if not class_context or len(parts) < 2:
+                return None
+            method = parts[1].partition(cs.CHAR_PAREN_OPEN)[0]
+            if not (hit := self._linearized_method(class_context, method)):
+                return None
+            current_type = self._dart_declared_return_type(hit[1])
+            parts = parts[1:]
         elif (
             folded := self._fold_import_prefix_hop(
                 parts, module_qn, local_var_types, call_point, language
@@ -10612,7 +10626,10 @@ class CallResolver:
             member_qn = found[1]
         else:
             return None
-        returned = return_types.get(member_qn)
+        return self._dart_declared_return_type(member_qn)
+
+    def _dart_declared_return_type(self, member_qn: str) -> str | None:
+        returned = self.type_inference.method_return_types.get(member_qn)
         if not returned:
             return None
         # Dart has no nested types: a member sits in a top-level class, mixin,
@@ -11406,7 +11423,10 @@ class CallResolver:
         return None
 
     def _resolve_super_call(
-        self, call_name: str, class_context: str | None = None
+        self,
+        call_name: str,
+        class_context: str | None = None,
+        language: cs.SupportedLanguage | None = None,
     ) -> tuple[str, str] | None:
         match call_name:
             case _ if call_name == cs.KEYWORD_SUPER:
@@ -11436,6 +11456,9 @@ class CallResolver:
                 "No parent classes found for {class_qn}", class_qn=current_class_qn
             )
             return None
+
+        if language == cs.SupportedLanguage.DART:
+            return self._linearized_method(current_class_qn, method_name)
 
         if result := self._resolve_inherited_method(
             current_class_qn, method_name, own_members=False
