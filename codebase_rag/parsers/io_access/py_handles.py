@@ -20,6 +20,7 @@ from .constants import (
     HTTP_VERB_DIRECTIONS,
     HTTPX_CLIENTS,
     PY_BASE_URL,
+    PY_HTTP_BODY_KEYWORDS,
     PY_SCOPE_BOUNDARIES,
     SQL_READ_KEYWORDS,
     SQL_WRITE_KEYWORDS,
@@ -131,6 +132,16 @@ def python_http_method(call: Node, kind: ResourceKind, callee: str) -> str | Non
         name = literal_target(call, 0, HTTP_METHOD_OPTION_KEY)
     verb = name.upper()
     return verb if verb in HTTP_VERB_DIRECTIONS else None
+
+
+def python_sends_body(call: Node, method: str | None) -> bool:
+    if method not in cs.HTTP_WRITE_VERBS:
+        return False
+    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
+    return args is not None and any(
+        (value := keyword_value(args, key)) is not None and value.type != cs.TS_PY_NONE
+        for key in PY_HTTP_BODY_KEYWORDS
+    )
 
 
 def python_request_binding(

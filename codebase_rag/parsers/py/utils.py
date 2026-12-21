@@ -434,8 +434,8 @@ def annotation_text(type_node: Node) -> str | None:
     `Annotated["APIRouter", Doc(...)]`) is read unquoted (issue #2873).
     """
     subject = type_node
-    while (inner := _annotated_subject(subject)) is not None:
-        subject = inner
+    while arguments := annotated_arguments(subject):
+        subject = arguments[0]
     if subject is type_node:
         return safe_decode_text(type_node)
     subject = _type_expression(subject)
@@ -455,8 +455,8 @@ def _type_expression(node: Node) -> Node:
     return node
 
 
-def _annotated_subject(node: Node) -> Node | None:
-    # The first argument of an `Annotated[...]`, else None. A bare head parses
+def annotated_arguments(node: Node) -> list[Node]:
+    # The type and metadata of an `Annotated[...]`. A bare head parses
     # as a `generic_type`, a dotted one (`typing.Annotated`) as a `subscript`.
     node = _type_expression(node)
     if node.type == cs.TS_PY_GENERIC_TYPE:
@@ -470,10 +470,10 @@ def _annotated_subject(node: Node) -> Node | None:
         head = node.child_by_field_name(cs.FIELD_VALUE)
         arguments = node.children_by_field_name(cs.TS_PY_FIELD_SUBSCRIPT)
     else:
-        return None
+        return []
     if not arguments or safe_decode_text(head) not in cs.PY_ANNOTATED_NAMES:
-        return None
-    return arguments[0]
+        return []
+    return arguments
 
 
 def unrun_annotation_spans(

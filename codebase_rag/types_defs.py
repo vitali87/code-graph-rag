@@ -2408,8 +2408,12 @@ RELATIONSHIP_PROPERTY_SCHEMAS: tuple[RelationshipPropertySchema, ...] = (
         "alias: string?, imported_name: string?}",
     ),
     RelationshipPropertySchema(
-        (RelationshipType.READS_FROM, RelationshipType.WRITES_TO),
+        (RelationshipType.READS_FROM,),
         "{method: string?}",
+    ),
+    RelationshipPropertySchema(
+        (RelationshipType.WRITES_TO,),
+        "{method: string?, sends_body: boolean?}",
     ),
     RelationshipPropertySchema(
         (RelationshipType.FLOWS_TO,),

@@ -132,20 +132,17 @@ that name is called, so the enclosing function is not credited with its I/O.
 ## FLOWS_TO
 
 `FLOWS_TO` records **value flow**: that a value moved from one place to another.
-It turns provenance questions into plain graph reachability. Every `FLOWS_TO`
-edge carries two properties that say *what kind of flow it is* and *how the value
-travelled*:
+It turns provenance questions into plain graph reachability. The `kind` property identifies the flow. When the channel is known, `via` names it.
 
 ```
 FLOWS_TO  ·  <kind>  ·  <via>
    │            │          │
 relationship   which of    the channel the
-type (always   the three   value crossed
+type (always   the four    value crossed
 FLOWS_TO)      shapes      through
 ```
 
-`kind` is the primary category; `via` is the precise channel, present on two of
-the three shapes. All three below come from one function body:
+The first three shapes can occur in a single function body.
 
 ```python
 def build():
@@ -199,7 +196,8 @@ inside `leak`, and once through the call to `forward`:
 ### Shape 1 — resource to resource (`kind = resource`)
 
 A value read from one resource reaches a write to another within a function
-body. No `via`.
+body. A Python HTTP write records `via = body:<method>` when that value
+reaches a `json`, `data` or `content` keyword. Other resource flows omit `via`.
 
 ```
 Resource(ENV::K) -FLOWS_TO {kind: resource, scope: flow.leak}-> Resource(STDOUT::<dynamic>)
@@ -261,6 +259,49 @@ crosses the call boundary *out of* the callee. `via = return` is simply the
 channel name. This edge is emitted both when the returned value is assigned
 (`r = build()`) and when it is returned directly (`return build()`).
 
+### Shape 4 — handler to resource (`kind = request`)
+
+A Python route handler writes its request body to a resource. The flow
+records the parameter name in `via`. The handler must bind a single explicit
+FastAPI `Body`, either as the default value or in `Annotated` metadata.
+The walk follows assignments and helper calls within the handler’s module.
+Overwriting the value kills the flow.
+The analysis does not infer a body from a parameter name, split a payload
+by field or treat a query parameter as part of the body.
+
+### Following an HTTP request body
+
+Index both projects with `--capture io`. Suppose the client posts a value from its environment.
+
+```python
+def send():
+    requests.post("http://server:8000/items", json=os.getenv("ITEM"))
+```
+
+The server binds the request body to one FastAPI parameter.
+
+```python
+@app.post("/items")
+def receive(item: str = Body(...)):
+    print(item)
+```
+
+Ask `flow_verdict` in the client project whether `resource::ENV::ITEM` can reach `resource::STDOUT::<dynamic>`. The path goes through the URL and the handler. The URL-to-handler step appears in `remote_hops`.
+
+| Evidence | What it establishes |
+|---|---|
+| `via = body:POST` on the client flow | The client sends the value in the POST body. |
+| `RESOLVES_TO` and `EXPOSES` | The server handles POST requests to that URL. |
+| `kind = request`, `via = item` on the server flow | The handler writes the body parameter to stdout. |
+
+Replacing `print(item)` with `print("ok")` leaves a write to stdout. The value has no proven path to that write, so the verdict becomes `UNKNOWN`.
+
+For a question starting at the sending function, `sends_body = true` on
+`WRITES_TO` records a Python request with an explicit payload, even a literal.
+A question starting at a resource requires the value's own body channel.
+A token sent only in headers cannot enter this path. Older indexes need a
+fresh sync of both sides with `io` to record the evidence.
+
 ### Which way the arrow points
 
 The `arg` and `return` edges can look confusing side by side, because they point
@@ -309,26 +350,28 @@ filter on `r.kind` / `r.via` only when you need the detail.
 
 ### `kind` values
 
-`kind` is one of exactly three values:
+Four values identify the flow shape.
 
 | `kind` | Endpoints | Meaning | `via` |
 |--------|-----------|---------|-------|
-| `resource` | `Resource` → `Resource` | A value read from one resource reaches a write to another. | *(none)* |
+| `resource` | `Resource` → `Resource` | A value read from one resource reaches a write to another. | `body:<method>` for known HTTP body flows, otherwise absent |
 | `arg` | code → code | A tainted value is passed into a callee as an argument. | `arg:<index>` or `kw:<name>` |
 | `return` | code → code | A callee's tainted return value flows back to its caller. | `return` |
+| `request` | handler → `Resource` | A body parameter reaches a write inside the handler. | Parameter name |
 
 "code" endpoints are `Module`, `Function`, or `Method` nodes.
 
 ### `via` values
 
-`via` names the exact channel the value crossed. It is present only on `arg` and
-`return` edges (a `resource` edge has no `via`):
+Read `via` together with `kind` to identify the channel.
 
 | `via` | Appears on | Meaning |
 |-------|-----------|---------|
 | `arg:<index>` | `kind = arg` | Passed as a positional argument; `<index>` is the 0-based position, e.g. `arg:0` for the first argument. |
 | `kw:<name>` | `kind = arg` | Passed as a keyword argument; `<name>` is the parameter name, e.g. `kw:token` for `forward(token=t)`. |
 | `return` | `kind = return` | Handed back through the callee's `return` statement. |
+| `body:<method>` | `kind = resource` | Sent in an HTTP request body with the given verb. |
+| `<name>` | `kind = request` | Received through the named body parameter. |
 
 ## Propagation and kill rules
 
@@ -659,7 +702,8 @@ the distinction queryable:
       source whose writes can go on to the sink (it writes the sink, a
       resource whose own flows lead there, or a NETWORK resource another
       handler serves), are such functions: a write records no value, so
-      `print("ok")` and `print(item)` leave the same edge. A question
+      `print("ok")` and `print(item)` leave the same write edge. Only the
+      latter can also carry a proven request flow. A question
       between two functions keeps the function-level walk: it goes on
       through what every function it reaches writes, into the handler of an
       endpoint that function calls.

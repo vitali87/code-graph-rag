@@ -1941,6 +1941,11 @@ KEY_BASE_QN = "base_qn"
 KEY_BASE_INDEX = "base_index"
 KEY_CLASS_QN = "class_qn"
 KEY_HTTP_METHOD = "method"
+KEY_SENDS_BODY = "sends_body"
+ENDPOINT_METHOD_ANY = "ANY"
+KEY_VIA = "via"
+FLOW_KIND_REQUEST = "request"
+HTTP_BODY_VIA_PREFIX = "body:"
 HTTP_WRITE_VERBS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 KEY_METHOD_QN = "method_qn"
 # Result columns of the location-rehydration and module-count queries. Named
@@ -2098,7 +2103,7 @@ FAILED_REL_ROWS_SHOWN = 10
 # Rel types where multiple semantically-distinct edges may exist between the
 # same node pair; these props join the MERGE key so parallel edges are not
 # collapsed at write time (issue #722). Props absent from a batch's rows are
-# dropped from the key at flush time, so resource-level FLOWS_TO (no `via`)
+# dropped from the key at flush time, so a resource-level FLOWS_TO without a `via`
 # dedups on its endpoints and its `scope`: one edge per function that
 # produced the flow, so each goes away with its own owner (issue #2746).
 MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {

@@ -506,3 +506,18 @@ def test_inline_modules_are_never_spurious_coverage_gaps(
         assert props.get("flow_covered") is True or str(props["path"]).startswith(
             cs.INLINE_MODULE_PATH_PREFIX
         ), props
+
+
+def test_resource_http_self_call_stays_in_its_own_project() -> None:
+    result = flow_reachability_verdict(
+        _query_fn(
+            [(TOKEN, NET, "p.api.submit")],
+            [],
+            remote=[(NET, "p.api.handler")],
+        ),
+        "p",
+        TOKEN,
+        "p.api.handler",
+    )
+    assert result.path == (TOKEN, NET, "p.api.handler")
+    assert result.remote_hops == ()
