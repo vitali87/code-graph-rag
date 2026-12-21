@@ -297,3 +297,36 @@ def test_invalid_capture_cannot_be_overridden(tmp_path: Path) -> None:
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(DiffError, match="capture metadata"):
         diff_indexes(out, out, allow_capture_mismatch=True)
+
+
+def test_diff_excludes_relationships_touching_excluded_node_labels(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4105: a relationship type enabled on both sides (such as
+    # OF_TYPE) must still be excluded when an endpoint node label (Field) is
+    # only captured on one side, while OF_TYPE edges between shared labels
+    # (Parameter -> Type) remain compared.
+    repo = tmp_path / "proj"
+    header = "class A:\n    pass\n\nclass B:\n    pass\n\nclass Item:\n    count: A\n\n"
+    source_v1 = header + "def work(x: A) -> None:\n    pass\n"
+    source_v2 = header + "def work(x: B) -> None:\n    pass\n"
+    old, new = tmp_path / "old", tmp_path / "new"
+    _write(repo, source_v1)
+    _export(repo, old, capture=resolve_capture(["defaults", "parameters", "fields"]))
+    _export(repo, new, capture=resolve_capture(["defaults", "parameters"]))
+    same = diff_indexes(old, new, allow_capture_mismatch=True)
+    assert diff_is_empty(same), same
+    assert same["capture"]["old_only"]["node_labels"] == ["Field"]
+
+    _write(repo, source_v2)
+    changed_new = tmp_path / "changed_new"
+    _export(repo, changed_new, capture=resolve_capture(["defaults", "parameters"]))
+    changed = diff_indexes(old, changed_new, allow_capture_mismatch=True)
+    of_type = changed["relationships"].get("OF_TYPE", {})
+    assert any("work" in edge and ".B" in edge for edge in of_type.get("added", [])), (
+        changed
+    )
+    assert not any(
+        "Item.count" in edge
+        for edge in [*of_type.get("added", []), *of_type.get("removed", [])]
+    ), changed

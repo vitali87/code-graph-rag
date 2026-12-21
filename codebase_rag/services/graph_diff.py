@@ -206,7 +206,11 @@ def _rel_map(
                 pb.Relationship.RelationshipType.Name(rel.type),
                 rel.target_id,
             )
-            if key[1] in excluded.relationships:
+            if (
+                key[1] in excluded.relationships
+                or rel.source_label in excluded.labels
+                or rel.target_label in excluded.labels
+            ):
                 continue
             props = {k: v for k, v in rel.properties.items() if k not in _SITE_PROPS}
             rels.setdefault(key, {}).update(props)
