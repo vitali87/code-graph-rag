@@ -712,3 +712,56 @@ def test_package_constructor_after_function_local_import(tmp_path: Path) -> None
         assert types_of(name)["client"] == CLIENT
         assert calls[name].get(f"{CLIENT}.send") == EXACT
         assert API_SEND not in calls[name]
+
+
+def test_local_package_import_stays_shadowed_under_unrelated_alias(
+    tmp_path: Path,
+) -> None:
+    # Codex P2 / Greptile P1, PR #4032: an unrelated alias whose qualified name
+    # contains `pkg` as an interior segment (`import vendor.pkg.impl as pkg`)
+    # must not be accepted as a re-import for a caller that wrote `import pkg`.
+    repo = tmp_path / PROJECT
+    files = {
+        **PKG,
+        "vendor/__init__.py": "",
+        "vendor/pkg/__init__.py": "",
+        "vendor/pkg/impl.py": (
+            "class Client:\n"
+            "    def send(self, request: str) -> str:\n"
+            "        return request\n"
+        ),
+        "app.py": (
+            "def use():\n"
+            "    import pkg\n"
+            "    client = pkg.Client()\n"
+            "    client.send('request')\n\n"
+            "def other():\n"
+            "    import vendor.pkg.impl as pkg\n"
+            "    return pkg.Client()\n"
+        ),
+    }
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    parsers, queries = load_parsers()
+    ingestor = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=ingestor, repo_path=repo, parsers=parsers, queries=queries
+    )
+    updater.run(force=True)
+    source = files["app.py"]
+    tree = parsers[cs.SupportedLanguage.PYTHON].parse(source.encode())
+    engine = updater.factory.type_inference.python_type_inference
+    use_node = next(
+        n
+        for n in _functions(tree.root_node)
+        if (n.child_by_field_name("name").text or b"").decode() == "use"
+    )
+    vendor_client = f"{PROJECT}.vendor.pkg.impl.Client"
+    assert "pkg" in engine.shadowed_import_names(use_node, f"{PROJECT}.app")
+    assert (
+        engine.build_local_variable_type_map(use_node, f"{PROJECT}.app")["client"]
+        != vendor_client
+    )
+    assert f"{vendor_client}.send" not in _app_calls(ingestor).get("use", {})

@@ -2283,6 +2283,7 @@ class ImportProcessor:
         "esm_default_exports",
         "conditional_imports",
         "python_import_rebinds",
+        "python_dotted_package_roots",
         "python_module_all",
         "python_binding_order",
         "php_function_imports",
@@ -2448,6 +2449,7 @@ class ImportProcessor:
         # module that is external on every path from one a branch binds to
         # first-party code (issue #2360).
         self.python_import_rebinds: dict[str, dict[str, set[str]]] = {}
+        self.python_dotted_package_roots: dict[str, dict[str, str]] = {}
         # A Python module's literal `__all__`, which is every name a
         # `from module import *` binds when the module defines one (issue
         # #2928). A module without one, or with one built at run time, is
@@ -3148,6 +3150,7 @@ class ImportProcessor:
         # A re-parse that drops a fallback import must not leave the binding
         # it removed standing beside the one that remains.
         self.python_import_rebinds.pop(module_qn, None)
+        self.python_dotted_package_roots.pop(module_qn, None)
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
         # A re-parse re-derives these from the current source, so the previous
@@ -4929,6 +4932,9 @@ class ImportProcessor:
         local_name = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, local_name)
         self.import_mapping[module_qn][local_name] = full_name
+        self.python_dotted_package_roots.setdefault(module_qn, {})[local_name] = (
+            self._resolve_import_full_name(local_name, local_name)
+        )
         self._record_import_site(module_qn, local_name, child.parent)
         logger.debug(ls.IMP_IMPORT, local=local_name, full=full_name)
 
@@ -4946,6 +4952,8 @@ class ImportProcessor:
         top_level = module_name.split(cs.SEPARATOR_DOT)[0]
         full_name = self._resolve_import_full_name(module_name, top_level)
         self.import_mapping[module_qn][alias] = full_name
+        if roots := self.python_dotted_package_roots.get(module_qn):
+            roots.pop(alias, None)
         self._record_import_site(module_qn, alias, child.parent)
         logger.debug(ls.IMP_ALIASED_IMPORT, alias=alias, full=full_name)
 
@@ -6657,9 +6665,12 @@ class ImportProcessor:
             logger.debug(ls.IMP_WILDCARD_IMPORT, module=base_module)
             return
 
+        roots = self.python_dotted_package_roots.get(module_qn)
         for local_name, original_name in imported_items:
             full_name = f"{base_module}{cs.SEPARATOR_DOT}{original_name}"
             self.import_mapping[module_qn][local_name] = full_name
+            if roots is not None:
+                roots.pop(local_name, None)
             self._record_import_site(module_qn, local_name, import_node, original_name)
             logger.debug(ls.IMP_FROM_IMPORT, local=local_name, full=full_name)
 
