@@ -177,6 +177,44 @@ def _target_keys(node: Node) -> Iterator[str]:
         yield from _target_keys(child)
 
 
+def _js_require_target(node: Node | None) -> str | None:
+    if node is None or node.type != cs.TS_CALL_EXPRESSION:
+        return None
+    recv, method = _call(node)
+    if recv is not None or method != "require":
+        return None
+    args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
+    if args is None or args.named_child_count != 1:
+        return None
+    raw = safe_decode_text(args.named_children[0]) or ""
+    if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
+        return raw[1:-1]
+    return None
+
+
+def _is_grpc_import_spec(spec: str | None) -> bool:
+    return spec is not None and spec.replace("/", ".") in _JS_IMPORTS
+
+
+def _js_is_grpc_module_binding(name: str, ctx: _BindingCtx, *, local: bool) -> bool:
+    if local and name in ctx.bindings:
+        return _is_grpc_import_spec(
+            _js_require_target(_unwrap_js_base(ctx.bindings[name]))
+        )
+    return ctx.imports.get(name) in _JS_IMPORTS
+
+
+def _js_is_grpc_member_binding(
+    name: str, member: str, ctx: _BindingCtx, *, local: bool
+) -> bool:
+    if local and name in ctx.bindings:
+        return _is_grpc_import_spec(
+            _js_require_target(_unwrap_js_base(ctx.bindings[name]))
+        )
+    target = ctx.imports.get(name, "")
+    return any(target == f"{imp}.{member}" for imp in _JS_IMPORTS)
+
+
 def _has_js_credentials(node: Node, ctx: _BindingCtx) -> bool:
     args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
     if args is None or args.named_child_count < 2:
@@ -186,11 +224,9 @@ def _has_js_credentials(node: Node, ctx: _BindingCtx) -> bool:
         return False
     parts = _qualified_call(credentials).split(cs.SEPARATOR_DOT)
     if len(parts) == 3 and parts[1] == _JS_CREDENTIALS:
-        return parts[0] not in ctx.bindings and ctx.imports.get(parts[0]) in _JS_IMPORTS
-    if len(parts) == 2 and parts[0] not in ctx.bindings:
-        return ctx.imports.get(parts[0]) in {
-            f"{imp}.{_JS_CREDENTIALS}" for imp in _JS_IMPORTS
-        }
+        return _js_is_grpc_module_binding(parts[0], ctx, local=True)
+    if len(parts) == 2:
+        return _js_is_grpc_member_binding(parts[0], _JS_CREDENTIALS, ctx, local=True)
     return False
 
 
@@ -212,17 +248,9 @@ def _is_js_grpc_load_call(node: Node, ctx: _BindingCtx, *, local: bool) -> bool:
     if method not in _JS_LOAD_METHODS:
         return False
     if recv is None:
-        if local and method in ctx.bindings:
-            return False
-        target = ctx.imports.get(method, "")
-        return any(
-            target == imp or target.startswith(imp + cs.SEPARATOR_DOT)
-            for imp in _JS_IMPORTS
-        )
+        return _js_is_grpc_member_binding(method, method, ctx, local=local)
     recv_name = safe_decode_text(recv) or ""
-    if local and recv_name in ctx.bindings:
-        return False
-    return ctx.imports.get(recv_name) in _JS_IMPORTS
+    return _js_is_grpc_module_binding(recv_name, ctx, local=local)
 
 
 def _may_use_grpc(
@@ -346,9 +374,16 @@ def _record_binding(
                 value = bindings[ident]
         _set_binding(key, value, end, is_block, bindings, expires)
         return
+    bound_value = (
+        rhs
+        if lang in _JS
+        and node.type == cs.TS_VARIABLE_DECLARATOR
+        and _js_require_target(rhs) is not None
+        else None
+    )
     for target in targets:
         for key in _target_keys(target):
-            _set_binding(key, None, end, is_block, bindings, expires)
+            _set_binding(key, bound_value, end, is_block, bindings, expires)
 
 
 def _is_registration_call(
@@ -439,9 +474,11 @@ class GrpcBindings:
             return False
         next_seen = seen | {root}
         if local and root in ctx.bindings:
-            return self._is_js_grpc_expr(
-                ctx.bindings[root], anchor, ctx, next_seen, local=True
-            )
+            bound = ctx.bindings[root]
+            req = _js_require_target(_unwrap_js_base(bound))
+            if req is not None and not _is_grpc_import_spec(req):
+                return True
+            return self._is_js_grpc_expr(bound, anchor, ctx, next_seen, local=True)
         if root in ctx.imports:
             return True
         found, mod_val = self._module_binding(anchor, root)

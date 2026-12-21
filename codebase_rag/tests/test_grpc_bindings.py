@@ -451,3 +451,63 @@ function localLoadedPkg(addr, creds) {
         "READS_FROM",
         "resource::RPC::Greeter.SayBye",
     ) in edges
+
+
+def test_module_level_js_grpc_require_bindings_and_overwrites(tmp_path: Path) -> None:
+    # Greptile P1, PR #4109: module-level `const grpc = require('@grpc/grpc-js')`
+    # recorded in ctx.bindings must still count as the gRPC import rather than a
+    # shadow, while a later overwrite of `grpc` or `pkg` must still silence calls.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "mod_client.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+const c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+c.sayHello(req);
+""",
+            "destructured_client.js": """const { loadPackageDefinition, credentials } = require('@grpc/grpc-js');
+const pkg = loadPackageDefinition(definition).greet.v1;
+const c = new pkg.Greeter(addr, credentials.createInsecure());
+c.sayBye(req);
+""",
+            "overwritten_grpc.js": """let grpc = require('@grpc/grpc-js');
+grpc = other;
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+const c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+c.sayHello(req);
+""",
+        },
+    )
+    assert (
+        "proj.mod_client",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.mod_client",
+        "WRITES_TO",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.destructured_client",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) in edges
+    assert not any(src.endswith("overwritten_grpc") for src, _, _ in edges)
+
+    no_proto_edges = _edges(
+        tmp_path / "proj_noproto",
+        {
+            "mod_client.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+const c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+c.sayHello(req);
+""",
+        },
+    )
+    assert (
+        "proj_noproto.mod_client",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in no_proto_edges
