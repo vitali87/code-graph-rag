@@ -8546,11 +8546,6 @@ class CallProcessor:
         call_name: str,
         call_var_types: dict[str, str] | None,
     ) -> tuple[bool, tuple[str, str] | None]:
-        if (
-            ctx.language == cs.SupportedLanguage.SCALA
-            and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
-        ):
-            return True, scala.callee
         if ctx.is_java and call_node.type == cs.TS_METHOD_INVOCATION:
             return True, self._resolve_java_callee(ctx, call_node, call_var_types)
         if ctx.language == cs.SupportedLanguage.LUA:
@@ -8575,13 +8570,6 @@ class CallProcessor:
             return True, self._resolve_go_callee(
                 ctx, call_node, call_name, call_var_types
             )
-        if (
-            ctx.language == cs.SupportedLanguage.PHP
-            and (
-                php := self._resolve_php_class_callee(ctx, call_node, call_name)
-            ).decided
-        ):
-            return True, php.callee
         return False, None
 
     def _resolve_call_callee(
@@ -8591,11 +8579,23 @@ class CallProcessor:
         call_name: str,
         call_var_types: dict[str, str] | None,
     ) -> tuple[str, str] | None:
+        if (
+            ctx.language == cs.SupportedLanguage.SCALA
+            and (scala := self._resolve_scala_callee(ctx, call_node, call_name)).decided
+        ):
+            return scala.callee
         handled, result = self._resolve_language_specific_callee(
             ctx, call_node, call_name, call_var_types
         )
         if handled:
             return result
+        if (
+            ctx.language == cs.SupportedLanguage.PHP
+            and (
+                php := self._resolve_php_class_callee(ctx, call_node, call_name)
+            ).decided
+        ):
+            return php.callee
         callee_info = ctx.resolve_func(
             call_name,
             ctx.module_qn,
