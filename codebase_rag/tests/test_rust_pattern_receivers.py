@@ -262,3 +262,57 @@ pub fn draw() {
     )
     assert ("draw", "Other.render") in calls
     assert ("draw", "Widget.render") not in calls
+
+
+def test_shadowed_wrapper_invalidates_older_payload_and_element_entries(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # Codex P2 & CodeRabbit Major, PR #4134: shadowing a wrapper or collection
+    # parameter with a local binding must replace or invalidate the older
+    # payloads/elements entry within the local's scope while preserving it
+    # outside nested blocks.
+    calls = _render_calls(
+        tmp_path,
+        mock_ingestor,
+        """
+fn unknown_vec() -> Vec<Other> { vec![Other] }
+
+pub fn unwrap_shadowed(o: Option<Widget>) {
+    let o = Some(Other);
+    let w: Other = o.unwrap();
+    w.render();
+}
+
+pub fn rebind_vec(w: Other, ws: Vec<Widget>, ys: Vec<Other>) {
+    let ws = ys;
+    for w in ws {
+        w.render();
+    }
+}
+
+pub fn unknown_shadow_preserves_outer(o: Option<Widget>) {
+    {
+        let o = Some(Other);
+        if let Some(inner_w) = o {
+            let _: Other = inner_w;
+        }
+    }
+    if let Some(outer_w) = o {
+        outer_w.render();
+    }
+}
+
+pub fn shadow_option_inside_block(o: Option<Widget>) {
+    let o = Some(Other);
+    if let Some(w) = o {
+        w.render();
+    }
+}
+""",
+    )
+    assert ("unwrap_shadowed", "Other.render") in calls
+    assert ("unwrap_shadowed", "Widget.render") not in calls
+    assert ("rebind_vec", "Other.render") in calls
+    assert ("rebind_vec", "Widget.render") not in calls
+    assert ("unknown_shadow_preserves_outer", "Widget.render") in calls
+    assert ("shadow_option_inside_block", "Widget.render") not in calls

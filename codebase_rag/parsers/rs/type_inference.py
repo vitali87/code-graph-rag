@@ -424,9 +424,9 @@ class RustTypeInferenceEngine:
         body = caller.child_by_field_name(cs.FIELD_BODY)
         if body is None:
             return []
+        elements = list(elements)
         payloads: list[_Entry] = []
-        params = caller.child_by_field_name(cs.FIELD_PARAMETERS)
-        if params:
+        if params := caller.child_by_field_name(cs.FIELD_PARAMETERS):
             for param in params.named_children:
                 self._wrapper_entry(param, body, elements, payloads)
         bindings: list[_Binding] = []
@@ -437,18 +437,56 @@ class RustTypeInferenceEngine:
                 continue
             if node.type == cs.TS_RS_BLOCK:
                 scope = node
-            if node.type == cs.TS_RS_LET_DECLARATION:
-                self._wrapper_entry(node, scope, elements, payloads)
-            if node.type in _PATTERN_NODES and (
-                payloads or node.type != cs.TS_RS_CALL_EXPRESSION
-            ):
-                binding = self._pattern_binding(node, scope, elements, payloads)
-                if binding:
-                    bindings.append(binding)
-                elif node.type == cs.TS_RS_LET_DECLARATION:
-                    self._shadow_pattern_bindings(node, scope, bindings)
+            self._step_pattern_node(node, scope, elements, payloads, bindings)
             stack.extend((child, scope) for child in reversed(node.named_children))
         return bindings
+
+    def _step_pattern_node(
+        self,
+        node: Node,
+        scope: Node,
+        elements: list[_Entry],
+        payloads: list[_Entry],
+        bindings: list[_Binding],
+    ) -> None:
+        if node.type == cs.TS_RS_CLOSURE_EXPRESSION:
+            self._shadow_closure_wrappers(node, elements, payloads)
+        elif node.type == cs.TS_RS_LET_DECLARATION:
+            self._wrapper_entry(node, scope, elements, payloads)
+        if node.type not in _PATTERN_NODES or (
+            not payloads and node.type == cs.TS_RS_CALL_EXPRESSION
+        ):
+            return
+        if binding := self._pattern_binding(node, scope, elements, payloads):
+            bindings.append(binding)
+            if node.type in (
+                cs.TS_RS_FOR_EXPRESSION,
+                cs.TS_RS_LET_CONDITION,
+                cs.TS_RS_MATCH_ARM,
+            ):
+                b_start, b_end, b_name, _ = binding
+                shadow = (b_name, "", b_start, b_end, b_start)
+                elements.append(shadow)
+                payloads.append(shadow)
+        elif node.type == cs.TS_RS_LET_DECLARATION:
+            self._shadow_pattern_bindings(node, scope, bindings)
+
+    def _shadow_closure_wrappers(
+        self, closure: Node, elements: list[_Entry], payloads: list[_Entry]
+    ) -> None:
+        params = closure.child_by_field_name(cs.FIELD_PARAMETERS)
+        if params is None:
+            return
+        for name in self._closure_bound_names(params):
+            shadow = (
+                name,
+                "",
+                closure.start_byte,
+                closure.end_byte,
+                closure.start_byte,
+            )
+            elements.append(shadow)
+            payloads.append(shadow)
 
     def _let_binding_type(self, node: Node) -> str | None:
         if annotation := node.child_by_field_name(cs.FIELD_TYPE):
@@ -481,37 +519,88 @@ class RustTypeInferenceEngine:
                 updated.append((scope.end_byte, b_end, b_name, b_type))
         bindings[:] = updated
 
+    @staticmethod
+    def _annotation_wrapper(annotation: Node) -> tuple[str | None, str | None]:
+        if not (wrapper := _wrapper_type(annotation)):
+            return None, None
+        kind, inner = wrapper
+        if kind in cs.RS_PAYLOAD_VARIANTS:
+            return None, f"{kind}<{inner}>"
+        return inner, None
+
+    def _inferred_wrapper(
+        self, node: Node, elements: list[_Entry], payloads: list[_Entry]
+    ) -> tuple[str | None, str | None]:
+        if annotation := node.child_by_field_name(cs.FIELD_TYPE):
+            return self._annotation_wrapper(annotation)
+        value = node.child_by_field_name(cs.FIELD_VALUE)
+        if value is None:
+            return None, None
+        while value.type == cs.TS_RS_REFERENCE_EXPRESSION:
+            referent = value.child_by_field_name(cs.FIELD_VALUE)
+            if referent is None:
+                return None, None
+            value = referent
+        parts = self._callee_chain_segments(value)
+        if not parts:
+            return None, None
+        if value.type == cs.TS_RS_CALL_EXPRESSION:
+            if parts[-1] in cs.RS_ITER_NEUTRAL_HOPS:
+                return (
+                    self._sequence_element(parts, value.start_byte, elements, []),
+                    None,
+                )
+            return None, None
+        elem = self._sequence_element(parts, value.start_byte, elements, [])
+        payload = (
+            self._element_at(parts[0], value.start_byte, payloads, [])
+            if len(parts) == 1
+            else None
+        )
+        return elem, payload
+
+    def _shadow_pattern_names(
+        self,
+        pattern: Node,
+        span: tuple[int, int, int],
+        elements: list[_Entry],
+        payloads: list[_Entry],
+    ) -> None:
+        for bound in self._descendants_of_type(pattern, cs.TS_IDENTIFIER):
+            if bname := safe_decode_text(bound):
+                shadow = (bname, "", *span)
+                elements.append(shadow)
+                payloads.append(shadow)
+
     def _wrapper_entry(
         self, node: Node, scope: Node, elements: list[_Entry], payloads: list[_Entry]
     ) -> None:
         pattern = node.child_by_field_name(cs.TS_FIELD_PATTERN)
-        if (
-            pattern is None
-            or pattern.type != cs.TS_IDENTIFIER
-            or not (name := safe_decode_text(pattern))
-        ):
+        if pattern is None:
             return
-        annotation = node.child_by_field_name(cs.FIELD_TYPE)
-        start = (
-            node.end_byte if node.type == cs.TS_RS_LET_DECLARATION else scope.start_byte
+        is_let = node.type == cs.TS_RS_LET_DECLARATION
+        span = (
+            scope.start_byte,
+            scope.end_byte,
+            node.end_byte if is_let else scope.start_byte,
         )
-        span = scope.start_byte, scope.end_byte, start
-        if annotation is not None:
-            if wrapper := _wrapper_type(annotation):
-                kind, inner = wrapper
-                if kind in cs.RS_PAYLOAD_VARIANTS:
-                    payloads.append((name, f"{kind}<{inner}>", *span))
-                else:
-                    elements.append((name, inner, *span))
+        ident = self._pattern_identifier(pattern)
+        if ident is None:
+            if is_let:
+                self._shadow_pattern_names(pattern, span, elements, payloads)
             return
-        value = node.child_by_field_name(cs.FIELD_VALUE)
-        if value is not None and value.type == cs.TS_RS_CALL_EXPRESSION:
-            parts = self._callee_chain_segments(value)
-            if parts and parts[-1] in cs.RS_ITER_NEUTRAL_HOPS:
-                if elem := self._sequence_element(
-                    parts, value.start_byte, elements, []
-                ):
-                    elements.append((name, elem, *span))
+        name = safe_decode_text(ident)
+        if not name:
+            return
+        new_elem, new_payload = self._inferred_wrapper(node, elements, payloads)
+        if new_elem is not None:
+            elements.append((name, new_elem, *span))
+        elif is_let:
+            elements.append((name, "", *span))
+        if new_payload is not None:
+            payloads.append((name, new_payload, *span))
+        elif is_let:
+            payloads.append((name, "", *span))
 
     def _pattern_binding(
         self,
@@ -687,7 +776,7 @@ class RustTypeInferenceEngine:
             rank = (end - start, -decl_end)
             if best is None or rank < (best[0], best[1]):
                 best = (end - start, -decl_end, elem)
-        return best[2] if best is not None else None
+        return (best[2] or None) if best is not None else None
 
     def _guard_inner_type(self, type_node: Node) -> str | None:
         # `Mutex<State>` / `Arc<Mutex<State>>` -> State; None for a non-guard type.
