@@ -733,6 +733,80 @@ def dart_member_read_name(selector_node: Node) -> str | None:
     return _assemble_chain([*receiver, member])
 
 
+_VALUE_CONTAINERS = frozenset(
+    {
+        cs.TS_DART_FUNCTION_BODY,
+        cs.TS_DART_FUNCTION_EXPRESSION_BODY,
+        cs.TS_DART_ARGUMENT,
+        cs.TS_DART_NAMED_ARGUMENT,
+        cs.TS_RETURN_STATEMENT,
+        cs.TS_DART_OPTIONAL_FORMAL_PARAMETERS,
+        cs.TS_DART_IF_NULL_EXPRESSION,
+        cs.TS_DART_LIST_LITERAL,
+        cs.TS_DART_SET_OR_MAP_LITERAL,
+    }
+)
+
+
+def _tearoff_operands(node: Node) -> list[Node]:
+    if node.type in _VALUE_CONTAINERS:
+        return node.named_children
+    if node.type == cs.TS_DART_ASSIGNMENT_EXPRESSION:
+        return node.children_by_field_name(cs.FIELD_RIGHT)
+    if node.type == cs.TS_DART_INITIALIZED_VARIABLE_DEFINITION:
+        return node.children_by_field_name(cs.FIELD_VALUE)
+    if node.type == cs.TS_DART_PAIR:
+        return node.children_by_field_name(cs.FIELD_VALUE)
+    if node.type == cs.TS_DART_FOR_ELEMENT:
+        return node.children_by_field_name(cs.FIELD_BODY)
+    if node.type in (cs.TS_PY_CONDITIONAL_EXPRESSION, cs.TS_DART_IF_ELEMENT):
+        return node.children_by_field_name(
+            cs.FIELD_CONSEQUENCE
+        ) + node.children_by_field_name(cs.FIELD_ALTERNATIVE)
+    if node.type in (
+        cs.TS_DART_STATIC_FINAL_DECLARATION,
+        cs.TS_DART_INITIALIZED_IDENTIFIER,
+    ):
+        return dart_binding_name_and_rhs(node)[1]
+    return []
+
+
+def dart_tearoff_values(scope: Node, body: Node | None) -> Iterator[tuple[Node, str]]:
+    """Yield the terminal name of a value chain, excluding invocations."""
+    # A default lives in the signature, a return in its sibling body.
+    initializer = (
+        scope.type == cs.TS_DART_PROGRAM
+        or scope.type in cs.DART_TYPE_DECLARATION_NODE_TYPES
+    )
+    stack = [scope] if body is None else [scope, body]
+    while stack:
+        node = stack.pop()
+        if node is not scope and node.type in cs.DART_TYPE_DECLARATION_NODE_TYPES:
+            continue
+        if initializer and (
+            node.type in cs.DART_SIGNATURE_TYPES
+            or node.type == cs.TS_DART_FUNCTION_BODY
+        ):
+            continue
+        stack.extend(node.named_children)
+        values = _tearoff_operands(node)
+        while values:
+            value = values.pop()
+            # In tree-sitter-dart the base, each .member and the final
+            # argument list are siblings, even in a single conditional arm.
+            following = value.next_named_sibling
+            if following is not None and following.type == cs.TS_DART_SELECTOR:
+                continue
+            if value.type == cs.TS_DART_PARENTHESIZED_EXPRESSION:
+                values.extend(value.named_children)
+            elif value.type == cs.TS_DART_IDENTIFIER and value.text:
+                yield value, decode_node_text(value.text)
+            elif value.type == cs.TS_DART_SELECTOR and (
+                name := dart_member_read_name(value)
+            ):
+                yield value, name
+
+
 def dart_cascade_read_name(section: Node) -> str | None:
     """The dotted name a cascade member READ targets (`m..startYr`), or None.
 

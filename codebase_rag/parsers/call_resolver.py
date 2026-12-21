@@ -973,6 +973,8 @@ class CallResolver:
         constructing: bool = False,
         receiver: cs.CallReceiver = cs.CallReceiver.OTHER,
         call_node: Node | None = None,
+        *,
+        require_bound_receiver: bool = False,
     ) -> tuple[str, str] | None:
         """`constructing`: the call is a Java/C# `new X(...)`, so `call_name`
         names a TYPE and the simple-name fallback must not offer a method or
@@ -984,7 +986,8 @@ class CallResolver:
         call with none may. For a chain (`make()->label()`) it says the same
         of the chain's first call. `call_node`: the call itself, by which a
         Go call is answered from the Rust engine's callees while they are
-        held (`go_engine_callees`)."""
+        held (`go_engine_callees`). A Dart tear-off sets
+        `require_bound_receiver` to stop before external or untyped guesses."""
         self.last_resolution = cs.EdgeResolution.EXACT
         self.last_bound_member = None
         if (
@@ -1004,6 +1007,7 @@ class CallResolver:
                     call_point,
                     constructing,
                     receiver,
+                    require_bound_receiver=require_bound_receiver,
                 )
             ),
             call_name,
@@ -2812,6 +2816,8 @@ class CallResolver:
         call_point: int | None = None,
         constructing: bool = False,
         receiver: cs.CallReceiver = cs.CallReceiver.OTHER,
+        *,
+        require_bound_receiver: bool = False,
     ) -> tuple[str, str] | None:
         call = _CallSite(
             call_name,
@@ -2830,7 +2836,9 @@ class CallResolver:
         if handled:
             return result
 
-        cache_key = self._resolution_cache_key(call)
+        # A Dart value may be a field or constant (e.g. Icons.clear).
+        # Never reuse a call's guess at a same-named method for a tear-off.
+        cache_key = None if require_bound_receiver else self._resolution_cache_key(call)
         if cache_key is not None and cache_key in self._simple_resolution_cache:
             self.last_resolution = self._resolution_labels.get(
                 cache_key, cs.EdgeResolution.EXACT
@@ -2857,6 +2865,8 @@ class CallResolver:
         handled, result = self._resolve_imported_or_module_member(call, cache_key)
         if handled:
             return result
+        if require_bound_receiver:
+            return None
         handled, result = self._resolve_external_target(call, cache_key)
         if handled:
             return result

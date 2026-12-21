@@ -515,7 +515,7 @@ _ARG_REF_ONLY_LANGUAGES = frozenset(
     }
 )
 _DART_VALUE_WRAPPER_TYPES = frozenset(
-    {cs.TS_DART_LIST_LITERAL, "set_or_map_literal", cs.TS_DART_ARGUMENT}
+    {cs.TS_DART_LIST_LITERAL, cs.TS_DART_SET_OR_MAP_LITERAL, cs.TS_DART_ARGUMENT}
 )
 # Scopes that bound a Dart local/parameter declaration for getter-read
 # shadowing; a declaration hides a same-name getter only inside them. A loop
@@ -1307,7 +1307,7 @@ def _dart_collection_values(node: Node) -> list[Node]:
     for child in node.named_children:
         if child.type == cs.TS_DART_TYPE_ARGUMENTS:
             continue
-        if child.type == "pair":
+        if child.type == cs.TS_DART_PAIR:
             if (pair_value := child.child_by_field_name(cs.FIELD_VALUE)) is not None:
                 children.append(pair_value)
             continue
@@ -4279,14 +4279,12 @@ class CallProcessor:
         combined_captures: dict[str, list[Node]],
         sorted_func_nodes: list[Node] | None,
     ) -> None:
-        if language == cs.SupportedLanguage.DART and (
-            dart_prop_names := self._resolver.function_registry.property_names()
-        ):
+        if language == cs.SupportedLanguage.DART:
             self._ingest_dart_module_initializer_reads(
                 root_node,
                 module_qn,
                 queries[language][cs.QUERY_CONFIG],
-                dart_prop_names,
+                self._resolver.function_registry.property_names(),
             )
         if language == cs.SupportedLanguage.PYTHON or language in _JS_TS_LANGUAGES:
             self._ingest_py_js_module_references(
@@ -7480,9 +7478,70 @@ class CallProcessor:
                 caller_node, caller_spec, caller_qn, module_qn
             )
             self._ingest_cpp_declaration_ctor_calls(caller_node, caller_spec, module_qn)
-        if language == cs.SupportedLanguage.DART and class_context:
-            self._ingest_dart_constructor_delegations(
-                caller_node, caller_spec, class_context, module_qn
+        if language == cs.SupportedLanguage.DART:
+            self._ingest_dart_tearoffs(
+                caller_node, caller_spec, module_qn, local_var_types, class_context
+            )
+            if class_context:
+                self._ingest_dart_constructor_delegations(
+                    caller_node, caller_spec, class_context, module_qn
+                )
+
+    @_site_scoped
+    def _ingest_dart_tearoffs(
+        self,
+        caller_node: Node,
+        caller_spec: tuple[str, str, str],
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        class_context: str | None,
+    ) -> None:
+        body = dart_utils.dart_body_node(caller_node)
+        shadows = None
+        registry = self._resolver.function_registry
+        fields = self._resolver.type_inference.class_field_types.get(
+            class_context or "", {}
+        )
+        for site, name in dart_utils.dart_tearoff_values(caller_node, body):
+            if name in fields:
+                continue
+            if site.type == cs.TS_DART_IDENTIFIER:
+                if shadows is None:
+                    shadows = self._dart_shadow_spans(
+                        caller_node,
+                        body or caller_node,
+                        skip_owned_members=caller_spec[0] == cs.NodeLabel.MODULE,
+                    )
+                if any(lo <= site.start_byte < hi for lo, hi in shadows.get(name, ())):
+                    continue
+            resolved = self._resolver.resolve_function_call(
+                name,
+                module_qn,
+                local_var_types,
+                class_context,
+                caller_spec[2],
+                cs.SupportedLanguage.DART,
+                call_point=site.start_byte,
+                require_bound_receiver=True,
+            )
+            if not resolved:
+                continue
+            kind, target = resolved
+            if (
+                kind not in (cs.NodeLabel.FUNCTION, cs.NodeLabel.METHOD)
+                or target not in registry
+                or registry.is_property(target)
+            ):
+                continue
+            self._site_node = site
+            self._emit_callback_targets(
+                caller_spec,
+                kind,
+                target,
+                cs.RelationshipType.REFERENCES,
+                self._emit_rel,
+                module_qn,
+                cs.SupportedLanguage.DART,
             )
 
     @_site_scoped
@@ -14978,6 +15037,13 @@ class CallProcessor:
             # the passed functions one level down; each expanded value is a
             # first-class reference exactly like a bare-name argument.
             for value_node in self._expand_py_first_class_values(arg_node, language):
+                # Dart's value pass owns named tear-offs even in arguments.
+                # Keep inline functions on the callback path.
+                if (
+                    language == cs.SupportedLanguage.DART
+                    and value_node.type == cs.TS_DART_IDENTIFIER
+                ):
+                    continue
                 # `obj.method` / `obj.prop` through a rebound local, once per
                 # class that reaches it (caller_node is set for Python only).
                 for var_types in self._python_read_views(
@@ -15388,6 +15454,11 @@ class CallProcessor:
         class_name = safe_decode_text(name_node) if name_node is not None else None
         owner_qn = parent_qn if parent_qn is not None else module_qn
         class_ctx = f"{owner_qn}{cs.SEPARATOR_DOT}{class_name}" if class_name else None
+        self._ingest_dart_tearoffs(
+            class_node, caller_spec, module_qn, local_var_types, class_ctx
+        )
+        if not prop_names:
+            return
         seen: set[str] = set()
         shadow_cell: list[dict[str, list[tuple[int, int]]]] = []
 
@@ -15564,7 +15635,8 @@ class CallProcessor:
             # locals must not join the shadow map either: a method parameter
             # scopes its own body, never a sibling field initializer.
             if skip_owned_members and (
-                node.type in cs.DART_SIGNATURE_TYPES
+                node.type in cs.DART_TYPE_DECLARATION_NODE_TYPES
+                or node.type in cs.DART_SIGNATURE_TYPES
                 or _dart_is_owned_function_body(node)
             ):
                 continue
