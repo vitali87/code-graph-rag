@@ -91,10 +91,10 @@ def _annotated_class(text: str) -> str:
     # a qualifier: `type["A"]` / `typing.Type[A]` name the class `A` itself,
     # as a classmethod's `cls` holds it (CodeRabbit, PR #2908).
     spelled = text.strip().strip(cs.PY_ANNOTATION_QUOTES).strip()
-    head, _, rest = spelled.partition(cs.PY_ANNOTATION_ARGS_OPEN)
+    head, _, rest = spelled.partition("[")
     head = head.strip()
     if rest and head.rsplit(cs.SEPARATOR_DOT, 1)[-1] in cs.PY_CLASS_OBJECT_TYPES:
-        return _annotated_class(rest.rsplit(cs.PY_ANNOTATION_ARGS_CLOSE, 1)[0])
+        return _annotated_class(rest.rsplit("]", 1)[0])
     return head
 
 

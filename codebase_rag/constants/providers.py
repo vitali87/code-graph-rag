@@ -28,8 +28,6 @@ ENV_OPENAI_API_KEY = "OPENAI_API_KEY"
 ENV_GOOGLE_API_KEY = "GOOGLE_API_KEY"
 ENV_ANTHROPIC_API_KEY = "ANTHROPIC_API_KEY"
 ENV_AZURE_API_KEY = "AZURE_API_KEY"
-ENV_AZURE_ENDPOINT = "AZURE_OPENAI_ENDPOINT"
-ENV_AZURE_API_VERSION = "AZURE_API_VERSION"
 ENV_MINIMAX_API_KEY = "MINIMAX_API_KEY"
 
 
@@ -42,17 +40,10 @@ class GoogleProviderType(StrEnum):
 OPENAI_DEFAULT_ENDPOINT = "https://api.openai.com/v1"
 MINIMAX_DEFAULT_ENDPOINT = "https://api.minimax.io/v1"
 LITELLM_DEFAULT_ENDPOINT = "http://localhost:4000/v1"
-# pydantic-ai module whose presence decides whether the LiteLLM provider registers.
-PYDANTIC_AI_LITELLM_MODULE = "pydantic_ai.providers.litellm"
 MINIMAX_ANTHROPIC_SDK_PATH = "/anthropic"
 OLLAMA_HEALTH_PATH = "/api/tags"
-# `/api/tags` answers {"models": [{"name": "llama3.2:latest", ...}, ...]}.
-OLLAMA_TAGS_MODELS = "models"
 OLLAMA_TAGS_NAME = "name"
 OLLAMA_TAG_SEPARATOR = ":"
-OLLAMA_LATEST_TAG = "latest"
-GOOGLE_CLOUD_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
-V1_PATH = "/v1"
 
 # The endpoint each provider serves its own published catalogue from. A
 # config pointing somewhere else (vLLM, an OpenAI-compatible proxy) serves
@@ -81,9 +72,6 @@ HTTP_OK = 200
 UNIXCODER_MODEL = "microsoft/unixcoder-base"
 EMBEDDING_DEFAULT_BATCH_SIZE = 64
 EMBEDDING_CACHE_FILENAME = ".embedding_cache.json"
-
-OPENAI_EMBEDDING_DEFAULT_MODEL = "text-embedding-3-small"
-OPENAI_EMBEDDINGS_PATH = "/embeddings"
 
 
 class EmbeddingProvider(StrEnum):
@@ -118,22 +106,9 @@ VECTOR_DIM_SETTINGS: dict[VectorStoreBackend, str] = {
 EMBEDDING_MPS_CACHE_DROP_INTERVAL = 64
 
 
-# ModelConfig field names
-FIELD_PROVIDER = "provider"
-FIELD_MODEL_ID = "model_id"
-FIELD_API_KEY = "api_key"
-FIELD_ENDPOINT = "endpoint"
-
-ANTHROPIC_COUNT_TOKENS_URL = "https://api.anthropic.com/v1/messages/count_tokens"
-ANTHROPIC_API_VERSION = "2023-06-01"
-ANTHROPIC_HEADER_API_KEY = "x-api-key"
-
 # HTTP statuses meaning the credential was REJECTED. Retrying cannot help,
 # so these are reported differently from transient failures (issue #1493).
 HTTP_AUTH_FAILURE_STATUSES: frozenset[int] = frozenset({401, 403})
-ANTHROPIC_HEADER_VERSION = "anthropic-version"
-HEADER_CONTENT_TYPE = "content-type"
-CONTENT_TYPE_JSON = "application/json"
 ANTHROPIC_COUNT_TIMEOUT_S = 10.0
 
 DEFAULT_CONTEXT_WINDOW = 200_000
@@ -183,8 +158,6 @@ LEGACY_MAX_OUTPUT_TOKENS: dict[str, int] = {
 # 4 and later models accept 16000, which also stays within what a
 # non-streaming request should ask for. claude-3 ids keep the configured budget.
 ANTHROPIC_MIN_OUTPUT_TOKENS = 16_000
-ANTHROPIC_PRE_THINKING_PREFIX = "claude-3"
-MODEL_MAX_TOKENS_FIELD = "MODEL_MAX_TOKENS"
 
 MODULE_TORCH = "torch"
 MODULE_TRANSFORMERS = "transformers"
@@ -198,9 +171,6 @@ MODULE_SQLITE_VEC = "sqlite_vec"
 ENV_MILVUS_URI = "MILVUS_URI"
 MILVUS_SERVER_URI_SCHEMES = frozenset({"http", "https", "tcp"})
 
-# qdrant-client sends the `api-key` header in the clear only when the URL
-# names this scheme; a URL without a scheme switches to https once a key is set.
-QDRANT_INSECURE_URL_SCHEME = "http"
 # The embedded store's folder when QDRANT_DB_PATH is left alone; left alone
 # too, and with the bundled stack running, the stack's Qdrant is used instead
 # (issue #2355).
@@ -216,15 +186,6 @@ QDRANT_CONNECTION_SETTINGS = ("QDRANT_URL", SETTING_QDRANT_DB_PATH, "QDRANT_API_
 # into: the default then.
 EMBEDDINGS_STORE_UNSTAMPED = VectorStoreBackend.QDRANT
 
-SEMANTIC_DEPENDENCIES = (
-    MODULE_PYMILVUS,
-    MODULE_QDRANT_CLIENT,
-    MODULE_SQLITE_VEC,
-    MODULE_TORCH,
-    MODULE_TRANSFORMERS,
-)
-ML_DEPENDENCIES = (MODULE_TORCH, MODULE_TRANSFORMERS)
-
 
 class UniXcoderMode(StrEnum):
     ENCODER_ONLY = "<encoder-only>"
@@ -232,7 +193,6 @@ class UniXcoderMode(StrEnum):
     ENCODER_DECODER = "<encoder-decoder>"
 
 
-UNIXCODER_MASK_TOKEN = "<mask0>"
 UNIXCODER_BUFFER_BIAS = "bias"
 UNIXCODER_MAX_CONTEXT = 1024
 
@@ -241,7 +201,3 @@ UNIXCODER_MAX_CONTEXT = 1024
 # `-a`, MCP's ask_agent; issue #2657). A model that asks again after every
 # answer would otherwise loop forever.
 NONINTERACTIVE_APPROVAL_ROUNDS = 10
-NONINTERACTIVE_APPROVAL_LOOP = (
-    "The agent still requested tool approval after {rounds} rounds of answers; "
-    "stopped without a text answer."
-)

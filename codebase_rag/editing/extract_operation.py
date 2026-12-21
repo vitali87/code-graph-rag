@@ -64,7 +64,7 @@ _FUNCTION_SCOPES = frozenset(
 _JS_RECEIVER_SCOPES = _FUNCTION_SCOPES - {cs.TS_ARROW_FUNCTION}
 # `await` (Python and JS), the `async` of `async for`/`async with`, and the
 # `await (X)()` call the JS grammar spells with an identifier.
-_AWAIT_TOKENS = frozenset({cs.JS_AWAIT_IDENTIFIER, cs.JS_ASYNC_KEYWORD})
+_AWAIT_TOKENS = frozenset({cs.JS_AWAIT_IDENTIFIER, "async"})
 # A name inside a TypeScript type's text: a type parameter it may refer to.
 _TS_NAME = re.compile(r"[A-Za-z_$][\w$]*")
 
@@ -91,7 +91,7 @@ class Extractor:
         language = get_language_for_extension(Path(path).suffix)
         parser = self._parsers.get(language) if language is not None else None
         if parser is None:
-            raise ExtractRefused(cs.EXTRACT_NO_GRAMMAR.format(path=path))
+            raise ExtractRefused(f"No grammar for {path}; the span cannot be extracted")
         return language, parser.parse(source).root_node
 
     def _locate(
@@ -102,7 +102,9 @@ class Extractor:
             raise ExtractRefused(cs.EXTRACT_UNKNOWN.format(qn=qn))
         if row["label"] not in _CALLABLE_LABELS:
             raise ExtractRefused(
-                cs.EXTRACT_NOT_CALLABLE.format(qn=qn, label=row["label"])
+                "{qn} is a {label}, not a function or method; only a function body can be extracted".format(
+                    qn=qn, label=row["label"]
+                )
             )
         path = row["path"]
         source = patcher.source(path)
@@ -202,7 +204,7 @@ class Extractor:
             transaction_id="",
             files=(path,),
             diff="",
-            message=cs.EXTRACT_PLANNED.format(inputs=len(inputs), outputs=len(outputs)),
+            message=f"{len(inputs)} input(s) become parameters, {len(outputs)} output(s) are returned",
         )
         return report, patcher
 
@@ -211,7 +213,9 @@ class Extractor:
         outcome, broken = _commit(patcher, self.repo_root, self.verify, self.project)
         if broken:
             return report._replace(
-                message=cs.EXTRACT_PARSE_FAILED.format(files=", ".join(broken))
+                message="Extract rolled back: {files} would no longer parse".format(
+                    files=", ".join(broken)
+                )
             )
         # `_commit` returns no outcome only alongside broken files.
         assert outcome is not None
@@ -271,9 +275,7 @@ def _refuse_await(parts: _Span) -> None:
         # The helper would be synchronous and its call un-awaited, which
         # neither parser accepts (Greptile, PR #2062).
         raise ExtractRefused(
-            cs.EXTRACT_AWAITS.format(
-                token=_text(awaited), line=awaited.start_point[0] + 1
-            )
+            f"The span awaits (`{_text(awaited)}` at line {awaited.start_point[0] + 1}); a synchronous helper cannot hold it"
         )
 
 
@@ -474,7 +476,9 @@ def _refuse_destination_collision(
     else:
         _enclosing_scope_bindings(holder, bound)
     if new_name in bound:
-        raise ExtractRefused(cs.EXTRACT_EXISTING_NAME.format(name=new_name))
+        raise ExtractRefused(
+            f"The enclosing scope already defines `{new_name}`; extracting a helper with that name would overwrite or collide with it"
+        )
 
 
 def _refuse_shadowed_helper(definition: Node, new_name: str) -> None:
@@ -487,7 +491,9 @@ def _refuse_shadowed_helper(definition: Node, new_name: str) -> None:
     for statement in _body_statements(definition):
         _binds(statement, bound)
     if new_name in bound:
-        raise ExtractRefused(cs.EXTRACT_SHADOWED_NAME.format(name=new_name))
+        raise ExtractRefused(
+            f"The function already binds `{new_name}`; a call to the extracted function by that name would reach that binding instead"
+        )
 
 
 def _refuse_shared_lines(source: bytes, first: Node, last: Node) -> None:
@@ -577,9 +583,7 @@ def _refuse_shared_names(definition: Node, parts: _Span) -> None:
     )
     if moved is not None:
         raise ExtractRefused(
-            cs.EXTRACT_SHARED_DECLARATION.format(
-                keyword=moved.children[0].type, line=moved.start_point[0] + 1
-            )
+            f"The span holds the {moved.children[0].type} declaration at line {moved.start_point[0] + 1}, which the rest of the function would lose"
         )
     declared: dict[str, str] = {}
     stack = list(_body_statements(definition))
@@ -597,7 +601,7 @@ def _refuse_shared_names(definition: Node, parts: _Span) -> None:
         _binds(statement, written)
     if hit := next((name for name in written if name in declared), None):
         raise ExtractRefused(
-            cs.EXTRACT_SHARED_NAME.format(name=hit, keyword=declared[hit])
+            f"The span writes `{hit}`, which the function declares {declared[hit]}; the extracted function would bind a local of its own"
         )
 
 
@@ -637,13 +641,13 @@ def _refuse_lost_js_context(parts: _Span, receiver_kept: bool) -> None:
         parts.statements,
         lambda n: (
             (n.type == cs.TS_THIS and not receiver_kept)
-            or (n.type == cs.TS_IDENTIFIER and _text(n) == cs.JS_ARGUMENTS_OBJECT)
+            or (n.type == cs.TS_IDENTIFIER and _text(n) == "arguments")
         ),
         _JS_RECEIVER_SCOPES,
     )
     if used is not None:
         raise ExtractRefused(
-            cs.EXTRACT_JS_CONTEXT.format(word=_text(used), line=used.start_point[0] + 1)
+            f"The span uses `{_text(used)}` at line {used.start_point[0] + 1}, which the extracted function would not see"
         )
 
 
@@ -657,7 +661,9 @@ def _refuse_outer_writes(definition: Node, parts: _Span) -> None:
         (n for n in _assigned_names(parts.statements) if n not in declared), None
     )
     if outer is not None:
-        raise ExtractRefused(cs.EXTRACT_JS_OUTER_WRITE.format(name=outer))
+        raise ExtractRefused(
+            f"The span writes `{outer}`, which the function does not declare; the extracted function would write a local of its own instead"
+        )
 
 
 _JS_NAMED_DECLARATIONS = frozenset(
@@ -895,8 +901,8 @@ def _declaration_keyword(parts: _Span, fresh: list[str]) -> str:
         return cs.TS_JS_VAR_KIND
     written = _written_names(parts.after)
     if cs.TS_VARIABLE_DECLARATION in kinds or any(n in written for n in fresh):
-        return cs.JS_LET_KIND
-    return cs.JS_CONST_KIND
+        return "let"
+    return "const"
 
 
 def _written_names(statements: list[Node]) -> set[str]:
@@ -947,7 +953,9 @@ def _ts_input_types(
             else None
         )
         if annotation is None:
-            raise ExtractRefused(cs.EXTRACT_TS_UNTYPED_INPUT.format(name=name))
+            raise ExtractRefused(
+                f"The span reads `{name}`, whose type is not declared; the extracted function's parameter would be an implicit any"
+            )
         typed[name] = _text(annotation)
     return typed
 
