@@ -227,3 +227,75 @@ void nested_proto(void) {
     )
     assert ("proj.proto.invoke", "proj.proto.target") in calls
     assert ("proj.proto.invoke_inner", "proj.proto.target") in calls
+
+
+def test_c_shadowed_callback_parameter_does_not_add_false_call(tmp_path: Path) -> None:
+    # Greptile P1, PR #4207: calling a block-local shadowing function pointer
+    # inside a C/C++ callback wrapper must not attribute the call to the outer
+    # parameter, while unshadowed calls outside the block still resolve.
+    calls = _index(
+        tmp_path,
+        {
+            "shadow_param.c": """
+static void never(void) {}
+static void actual(void) {}
+static void real_target(void) {}
+static void invoke_shadowed(void (*cb)(void)) {
+    {
+        void (*cb)(void) = actual;
+        cb();
+    }
+}
+static void invoke_after_block(void (*cb)(void)) {
+    {
+        void (*cb)(void) = actual;
+        cb();
+    }
+    cb();
+}
+void run(void) {
+    invoke_shadowed(never);
+    invoke_after_block(real_target);
+}
+"""
+        },
+    )
+    assert ("proj.shadow_param.invoke_shadowed", "proj.shadow_param.never") not in calls
+    assert (
+        "proj.shadow_param.invoke_after_block",
+        "proj.shadow_param.real_target",
+    ) in calls
+
+
+def test_c_recovered_header_restores_includes_with_c_language(tmp_path: Path) -> None:
+    # CodeRabbit Major, PR #4207: unchanged C-recovered .h files must restore
+    # their #include imports using the C language returned by ast_cache rather
+    # than the default CPP language from _imports_language.
+    parsers, queries = load_parsers()
+    if not {cs.SupportedLanguage.C, cs.SupportedLanguage.CPP} <= parsers.keys():
+        pytest.skip("C and C++ parsers required")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    dep = proj / "dep.h"
+    hdr = proj / "api.h"
+    dep.write_text("void helper(void);\n", encoding="utf-8")
+    hdr.write_text(
+        '#include "dep.h"\nstatic int new;\nstatic void run(void) { helper(); }\n',
+        encoding="utf-8",
+    )
+    updater = GraphUpdater(
+        ingestor=MagicMock(), repo_path=proj, parsers=parsers, queries=queries
+    )
+    dp = updater.factory.definition_processor
+    dp.module_qn_to_file_path["proj.dep"] = dep
+    dp.module_qn_to_file_path["proj.api"] = hdr
+    assert updater._restore_module_imports("proj.api", hdr) is True
+    assert updater.factory.import_processor.import_mapping.get("proj.api")
+
+    # Also verify _project_index_import_state restores from the peeked C entry.
+    updater.factory.import_processor.import_mapping.clear()
+    updater._is_full_build = False
+    detached = updater._project_index_import_state(
+        {"proj.dep": "dep.h", "proj.api": "api.h"}
+    )
+    assert detached.import_mapping.get("proj.api")

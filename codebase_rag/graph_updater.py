@@ -4261,14 +4261,14 @@ class GraphUpdater:
 
     def _restore_module_imports(self, module_qn: str, path: Path) -> bool:
         """Parse one unchanged module's imports; False when Pass 2 would not."""
-        language = self._imports_language(path)
-        if language is None:
+        if self._imports_language(path) is None:
             return False
         entry = self.ast_cache.load(path)
         if entry is None:
             return False
+        root_node, language = entry
         self.factory.import_processor.restore_unparsed_imports(
-            entry[0],
+            root_node,
             module_qn,
             language,
             self.queries,
@@ -4276,9 +4276,9 @@ class GraphUpdater:
         )
         if language in cs.JS_TS_LANGUAGES:
             dp = self.factory.definition_processor
-            dp.record_esm_default_export(entry[0], module_qn)
+            dp.record_esm_default_export(root_node, module_qn)
             dp.record_commonjs_direct_export(
-                entry[0], module_qn, language, self.queries
+                root_node, module_qn, language, self.queries
             )
         return True
 
@@ -11690,11 +11690,14 @@ class GraphUpdater:
         siblings = detached.stem_sibling_modules(module_paths)
         for module_qn in unheld:
             path = module_paths[module_qn]
-            language = self._imports_language(path)
-            if language is None or (entry := self.ast_cache.peek(path)) is None:
+            if (
+                self._imports_language(path) is None
+                or (entry := self.ast_cache.peek(path)) is None
+            ):
                 continue
+            root_node, language = entry
             detached.restore_unparsed_imports(
-                entry[0],
+                root_node,
                 module_qn,
                 language,
                 self.queries,
