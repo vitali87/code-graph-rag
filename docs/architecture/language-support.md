@@ -195,13 +195,20 @@ in a lambda belong to that function, and repeated names in anonymous
 scopes get a location suffix.
 
 Haskell equations in the same binding group form a single function
-spanning all its clauses. Helpers in a `where` or `let` belong to their
-enclosing function, so `total.go` and `count.go` remain separate.
+spanning the adjacent type signature and all its clauses. Helpers in a
+`where` or `let` belong to their enclosing function, so `total.go` and `count.go` remain separate.
 
 Elixir functions use the enclosing module and declared arity. For example,
 `Shapes.scale/1` and `Shapes.scale/2` share a lookup name, `scale`, and each
 has its own span covering all clauses. Guarded and keyword-form definitions,
 delegates and guard macros follow the same rule.
+
+Haskell typeclass methods and Elixir protocol functions stay under their
+own instances. For example, `Shape[Circle].area` (Haskell) and
+`Shape.Circle.area/1` (Elixir) identify implementations for `Circle`.
+An `IMPLEMENTS` edge links a local Haskell type to its typeclass or an
+Elixir implementation module to its protocol when the two are present
+in the same file.
 
 The other languages here keep flat `<module>.<name>` names. The structural tier requires the `ast-grep`
 extra (`pip install 'code-graph-rag[ast-grep]'`).
