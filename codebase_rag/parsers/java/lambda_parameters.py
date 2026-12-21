@@ -74,7 +74,10 @@ def inferred_lambda_parameters(lam: ASTNode) -> dict[str, str | None]:
     result: dict[str, str | None] = {}
     for i, param in enumerate(names):
         if param.type == cs.TS_FORMAL_PARAMETER:
-            if safe_decode_text(param.child_by_field_name(cs.FIELD_TYPE)) != "var":
+            if (
+                safe_decode_text(param.child_by_field_name(cs.FIELD_TYPE))
+                != cs.JAVA_INFERRED_LOCAL_TYPE
+            ):
                 continue
             name = safe_decode_text(param.child_by_field_name(cs.FIELD_NAME))
         else:

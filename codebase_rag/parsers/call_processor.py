@@ -58,6 +58,7 @@ from .cpp.type_inference import CppTypeInferenceEngine
 from .csharp import type_inference as csharp_ti
 from .csharp import utils as csharp_utils
 from .dart import utils as dart_utils
+from .dart.loop_elements import loop_bindings as dart_loop_bindings
 from .definition_docstring import extract_definition_docstring
 from .dispatch_registry import DispatchRegistryProcessor
 from .engine_io_view import find_caller
@@ -5761,6 +5762,10 @@ class CallProcessor:
         if local_var_types is None:
             return []
         type_inference = self._resolver.type_inference
+        if language == cs.SupportedLanguage.DART:
+            return dart_loop_bindings(
+                caller_node, module_qn, local_var_types, self._resolver
+            )
         if language == cs.SupportedLanguage.RUST:
             return type_inference.collect_rust_span_bindings(
                 caller_node, module_qn, class_context, caller_qn
