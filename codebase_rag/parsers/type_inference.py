@@ -1874,7 +1874,7 @@ class TypeInferenceEngine:
         # guard accessor to unwrap next. None when the hop names nothing known.
         if field_type := self.class_field_types.get(class_qn, {}).get(hop):
             return field_type, self.class_field_guard_inner.get(class_qn, {}).get(hop)
-        next_type = self.method_return_types.get(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
+        next_type = self.rust_callable_return_type(f"{class_qn}{cs.SEPARATOR_DOT}{hop}")
         if next_type:
             # A method returning its own type (`fn new() -> Get`) keeps the
             # caller's spelling of it: through `pub use inner::Get as
@@ -1970,7 +1970,7 @@ class TypeInferenceEngine:
         import_mapping = self.import_processor.import_mapping
         for owner in (*scope.scopes, module_qn):
             if (item := self._rust_scope_item(owner, name, call_point)) is not None:
-                return self._rust_fn_return_type(item)
+                return self.rust_callable_return_type(item)
             if target := import_mapping.get(owner, {}).get(name):
                 return self._rust_imported_fn_return_type(target, module_qn)
         return None
@@ -2003,17 +2003,23 @@ class TypeInferenceEngine:
                 target, node_types=(NodeType.FUNCTION,)
             )
         # A crate::/super::/self:: use target is already a project qn.
-        return self._rust_fn_return_type(target)
+        return self.rust_callable_return_type(target)
 
-    def _rust_fn_return_type(self, fn_qn: str) -> str | None:
+    def rust_callable_return_type(self, fn_qn: str) -> str | None:
         # A helper's recorded return type is the name as the helper's module
         # spells it, so it is read there: the caller may have a same-named
         # type of its own in scope. Left bare when that module neither
         # defines it nor imports it from the project, as before.
         return_type = self.method_return_types.get(fn_qn)
-        if return_type is None:
-            return None
+        if return_type is None or return_type in cs.RS_PRIMITIVE_TYPES:
+            # `use core::str` names the module, leaving the primitive intact.
+            return return_type
         owner = fn_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        if self.function_registry.get(fn_qn) == NodeType.METHOD:
+            owner, _, receiver = owner.rpartition(cs.SEPARATOR_DOT)
+            if return_type == receiver:
+                # The caller may know the receiver only under a local alias.
+                return return_type
         # A type the helper's module imports from an outside crate (`use
         # tempfile::TempDir;`) is no project type: left bare, the caller would
         # read it in its own module and could take a same-named one there
@@ -2061,7 +2067,7 @@ class TypeInferenceEngine:
                 f"{module}{cs.SEPARATOR_DOT}{item}", imports, self.function_registry
             )
             if fn_qn in self.function_registry:
-                return self._rust_fn_return_type(fn_qn)
+                return self.rust_callable_return_type(fn_qn)
             if module in imports:
                 return None
         return None

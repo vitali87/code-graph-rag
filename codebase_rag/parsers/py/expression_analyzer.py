@@ -493,14 +493,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         ) or object_type
 
         method_qn = f"{full_object_type}{cs.SEPARATOR_DOT}{final_method}"
-        returned = self._get_method_return_type_from_ast(method_qn)
-        if returned and cs.SEPARATOR_DOT not in returned:
-            # A bare name is the one the method's own module sees. The next hop
-            # reads it in the caller's, where it may not be imported and a
-            # same-named class elsewhere can answer instead.
-            declaring_module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
-            return self._resolve_class_name(returned, declaring_module) or returned
-        return returned
+        return self._get_method_return_type_from_ast(method_qn)
 
     def _infer_object_type_for_chained_call(
         self,
@@ -612,6 +605,12 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             if method_node and not _is_coroutine_function(method_node)
             else None
         )
+        if result and cs.SEPARATOR_DOT not in result:
+            # A bare name is the one the method's own module sees. The next hop
+            # reads it in the caller's, where it may not be imported and a
+            # same-named class elsewhere can answer instead.
+            declaring_module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
+            result = self._resolve_class_name(result, declaring_module) or result
         self._method_return_type_cache[method_qn] = result
         return result
 
@@ -622,15 +621,12 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         local_var_types: dict[str, str] | None = None,
     ) -> str | None:
         try:
-            if (
-                method_qn := self._resolve_method_qualified_name(
-                    method_call, module_qn, local_var_types
-                )
-            ) and (method_node := self._find_method_ast_node(method_qn)):
-                if _is_coroutine_function(method_node):
-                    return None
-                return self._analyze_method_return_statements(method_node, method_qn)
-            return None
+            method_qn = self._resolve_method_qualified_name(
+                method_call, module_qn, local_var_types
+            )
+            return (
+                self._get_method_return_type_from_ast(method_qn) if method_qn else None
+            )
         except Exception as e:
             logger.debug(
                 "Failed to infer return type for {method}: {error}",

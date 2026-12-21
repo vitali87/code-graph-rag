@@ -10624,6 +10624,8 @@ class CallResolver:
         # declaration on demand (issue #2468), and a `this` return names the
         # class it is called through (`receiver`). A hop's receiver is an
         # instance, so it reaches the instance member unless told otherwise.
+        if language == cs.SupportedLanguage.RUST:
+            return self.type_inference.rust_callable_return_type(callable_qn)
         recorded = self.type_inference.method_return_types.get(callable_qn)
         if recorded is None and language in cs.JS_TS_LANGUAGES:
             return _bind_receiver(self._js_return_class(callable_qn, static), receiver)
@@ -11576,7 +11578,7 @@ class CallResolver:
             )
         else:
             class_qn = self._chain_class_qn(type_name, module_qn, rust_caller)
-        ret = self.type_inference.method_return_types.get(
+        ret = self.type_inference.rust_callable_return_type(
             f"{class_qn}{cs.SEPARATOR_DOT}{method}"
         )
         if (
