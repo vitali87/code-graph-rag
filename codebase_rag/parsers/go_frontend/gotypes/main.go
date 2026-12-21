@@ -9,7 +9,7 @@
 // satisfied structurally, so there is no syntactic base list to read -- the
 // compiler is the only source of these IMPLEMENTS edges). A call through a
 // variable (a method-value or func-value binding) resolves to a *types.Var,
-// not a *types.Func, so it is left to tree-sitter -- never a wrong edge.
+// so it too suppresses the fallback to a same-named declaration.
 //
 // Packages load WITH their tests (issue #2571): a `_test.go` file is compiled
 // only into a test variant, so without them every test file stayed on the
@@ -479,11 +479,22 @@ func (c *collector) collectCall(call *ast.CallExpr, pkg *packages.Package, fset 
 	if name == nil {
 		return
 	}
-	fn, ok := pkg.TypesInfo.Uses[name].(*types.Func)
+	rel, line, col, ok := c.position(fset, name.Pos())
 	if !ok {
 		return
 	}
-	rel, line, col, ok := c.position(fset, name.Pos())
+	obj := pkg.TypesInfo.Uses[name]
+	if _, variable := obj.(*types.Var); variable {
+		if typ := pkg.TypesInfo.TypeOf(call.Fun); typ != nil {
+			if _, callable := typ.Underlying().(*types.Signature); callable {
+				c.out.Externals = append(c.out.Externals, externalFact{
+					File: rel, Line: line, Col: col, Name: name.Name,
+				})
+			}
+		}
+		return
+	}
+	fn, ok := obj.(*types.Func)
 	if !ok {
 		return
 	}

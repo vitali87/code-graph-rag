@@ -14,8 +14,8 @@ from ..utils import conflicting_declaration_spans, safe_decode_text
 from . import utils as go_utils
 from .utils import type_identifier_text, written_type_text
 
-# Sentinel returned when the go/types frontend resolved a call OUTSIDE the module
-# (stdlib, deps): the resolver suppresses the name-trie fallback there rather than
+# Sentinel returned when the go/types frontend found no direct first-party callee
+# (stdlib, dependencies, function values): the resolver suppresses the name-trie fallback there rather than
 # fabricating a first-party edge (mirrors CSHARP_EXTERNAL_TARGET).
 GO_EXTERNAL_TARGET: tuple[str, str] = ("", "")
 
@@ -407,7 +407,7 @@ class GoTypeInferenceEngine:
     ) -> tuple[str, str] | None:
         # The go/types semantic path: an exact first-party callee (embedded-struct
         # promotion, scope shadowing) the walker cannot type, or the external
-        # sentinel for a call the compiler proved leaves the module. Any miss
+        # sentinel for external targets and calls through variables. A miss
         # returns None so the caller falls back to the tree-sitter heuristics.
         return resolve_call_site(
             call_node,
@@ -492,7 +492,16 @@ class GoTypeInferenceEngine:
             if decl.type != cs.TS_GO_FIELD_DECLARATION:
                 continue
             type_node = decl.child_by_field_name(cs.FIELD_TYPE)
-            if type_node is None or not (type_name := type_identifier_text(type_node)):
+            if type_node is None:
+                continue
+            # A callback has no receiver type. Keep the field even for func(),
+            # and never type it as its first argument.
+            type_name = (
+                safe_decode_text(type_node)
+                if type_node.type == cs.TS_GO_FUNCTION_TYPE
+                else type_identifier_text(type_node)
+            )
+            if not type_name:
                 continue
             for child in decl.children:
                 if child.type == cs.TS_GO_FIELD_IDENTIFIER and (

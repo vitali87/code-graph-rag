@@ -9951,8 +9951,8 @@ class CallProcessor:
     ) -> tuple[str, str] | None:
         # The go/types frontend (issue #1179): a HIT is the compiler's
         # exact first-party callee (promotion, shadowing) the heuristic
-        # cannot type; the external sentinel proves the call leaves the
-        # module and suppresses trie fabrication. Any miss (incl. the
+        # cannot type; the sentinel suppresses name guessing for external
+        # calls and function values. Any miss (incl. the
         # frontend being off, so both fact maps are empty) falls back to
         # today's Go resolver with call_point preserved.
         callee_info = self._resolver.resolve_go_call_site(call_node, ctx.module_qn)
