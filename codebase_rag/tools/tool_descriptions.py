@@ -556,6 +556,16 @@ MCP_PARAM_INCLUDE_DIFF = (
     "Include each transaction's unified diff in the output (default false)."
 )
 
+MCP_PARAM_RETRIEVAL_PLAN = (
+    'Ordered steps, e.g. [{"step":1,"type":"semantic","query":"process a payment"},'
+    '{"step":2,"type":"graph","query":"callers"},'
+    '{"step":3,"type":"graph","query":"tests_reaching"}]. '
+    "Graph operations: resolve NAME, endpoints TEXT, callers, callees, implementors, "
+    "overrides, tests_reaching. extract: symbols (default), file_paths or entity_ids. "
+    "depends_on defaults to the previous step. Use [] for an independent branch."
+)
+MCP_PARAM_RETRIEVAL_STOPS = "Optional early stops: enough_results (top_k hits) or confidence>0.85 (best semantic score)."
+MCP_PARAM_RETRIEVAL_CONFIDENCE = "Optional planner confidence between zero and one."
 
 MCP_FIND_DUPLICATE_CODE = FIND_DUPLICATE_CODE
 
@@ -695,6 +705,11 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.EDITS_SHOW: "List the most recent recorded edit transactions for this repository, newest first, with transaction IDs, timestamps, touched files, and verification status. Set `include_diff` to true to include each transaction's unified diff.",
     MCPToolName.EDITS_UNDO: "Reverse the last `count` recorded edit transactions for this repository, newest first, stopping at the first file that changed on disk since it was edited. Re-ingests every restored or removed file into the graph so subsequent graph queries immediately see the reverted state.",
     MCPToolName.LIST_DIRECTORY: "List contents of a directory in the project.",
+    MCPToolName.INTELLIGENT_CODE_SEARCH: (
+        "Follow an ordered graph and semantic retrieval plan in one project. "
+        "Returns per-hop results, merged provenance, final hits and any partial failure. "
+        "Without a plan, try exact symbol lookup then semantic search."
+    ),
     MCPToolName.SEMANTIC_SEARCH: "Performs a semantic search for functions based on a natural language query describing their purpose, returning a list of potential matches with similarity scores. Requires the 'semantic' extra to be installed. Pass `project` to restrict results to one indexed project; use list_projects for the available names. Omit it to search them all.",
     MCPToolName.STRUCTURAL_SEARCH: "Search code structurally by AST pattern using ast-grep syntax (not text/regex). Returns file paths, line and column numbers, and the matched code. Requires the 'ast-grep' extra to be installed.",
     MCPToolName.STRUCTURAL_REPLACE: MCP_STRUCTURAL_REPLACE,

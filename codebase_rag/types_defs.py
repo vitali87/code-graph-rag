@@ -1343,10 +1343,29 @@ class LanguageQueries(TypedDict):
     parser: Parser
 
 
+class RetrievalHopInput(TypedDict):
+    step: int
+    type: str
+    query: str
+    extract: NotRequired[str]
+    depends_on: NotRequired[list[int]]
+    notes: NotRequired[str]
+
+
 # float admits find_duplicate_code's 0-1 similarity threshold (issue #1342).
 # bool is listed for documentation only, being already a subtype of int, and
 # structural_replace's dry_run default has relied on that since it was added.
-MCPToolArguments = dict[str, str | int | float | bool | dict[str, str] | None]
+MCPToolArguments = dict[
+    str,
+    str
+    | int
+    | float
+    | bool
+    | dict[str, str]
+    | list[str]
+    | list[RetrievalHopInput]
+    | None,
+]
 
 
 class MCPInputSchemaProperty(TypedDict, total=False):
@@ -1355,7 +1374,10 @@ class MCPInputSchemaProperty(TypedDict, total=False):
     default: str | int | float | bool
     # JSON Schema's lower bound for a number, enforced by the MCP layer.
     minimum: int
-    items: dict[str, str]
+    maximum: int
+    minItems: int
+    maxItems: int
+    items: dict[str, JsonValue]
     # JSON Schema's key for the value type of an object used as a map.
     additionalProperties: dict[str, str]
 
