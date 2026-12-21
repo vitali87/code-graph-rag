@@ -6212,6 +6212,13 @@ class CallProcessor:
         # Attribute arguments share the token_tree shape (`skip(self)` in
         # `#[instrument(skip(self))]`) but name no function; binding them
         # by bare name invented module-level CALLS (issue #2541).
+        # Expansion bodies are token trees. A literal function declaration
+        # inside one must not call the generated function it introduces.
+        previous = ident.prev_sibling
+        while previous and previous.type in cs.RS_COMMENT_TYPES:
+            previous = previous.prev_sibling
+        if previous and previous.type == cs.TS_RS_KEYWORD_FN:
+            return None
         if rs_utils.in_attribute_arguments(ident):
             return None
         if not _macro_turbofish_reaches_args(ident):
@@ -7968,6 +7975,18 @@ class CallProcessor:
             else:
                 # Keep callback references, but an external proof rules
                 # out the unresolved this.method() fallback.
+                self._ingest_unresolved_call(ctx, call_node, "")
+            return
+        if ctx.language == cs.SupportedLanguage.RUST and (
+            rust := self._resolver.import_processor.rust_scip.call(
+                ctx.module_qn, call_node
+            )
+        ):
+            if rust.target:
+                self._ingest_resolved_call(
+                    ctx, call_node, call_name or rust.target[1], rust.target
+                )
+            else:
                 self._ingest_unresolved_call(ctx, call_node, "")
             return
         if ctx.is_js_ts and self._ingest_dynamic_import_call(ctx, call_node, call_name):

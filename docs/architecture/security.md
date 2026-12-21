@@ -110,6 +110,10 @@ and important external-tool paths include:
   The helper reads project sources, configurations and dependency declarations.
   It does not load project plugins, run project code or write build outputs.
   Set `TS_FRONTEND=treesitter` to disable both the download and the checker.
+- **Rust** uses tree-sitter by default. Only enable `RUST_FRONTEND=scip`
+  or `auto` for a trusted checkout. Cargo and rust-analyzer honor project
+  toolchain settings and can fetch dependencies, execute build scripts and
+  load procedural macros. Keep `$CGR_HOME/rust-scip` outside the checkout.
 - **PHP** uses tree-sitter by default. Both opt-in modes execute PHP and load
   packages from `$CGR_HOME/php/vendor`. Keep that installation outside the
   project and under your control. PHPStan reads installed dependency sources

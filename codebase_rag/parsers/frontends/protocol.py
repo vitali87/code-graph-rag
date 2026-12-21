@@ -14,6 +14,7 @@ from ...services import IngestorProtocol
 from ...types_defs import FunctionRegistryTrieProtocol, SimpleNameLookup
 from ..csharp_frontend.schemas import MemberFacts
 from ..emissions import FrontendEmitResult
+from ..scip.schema import GeneratedItem, Point
 
 # Call-site join key: (rel_file, name_token_line, name_token_byte_col, simple_name).
 # The NAME token, not the expression start: nested invocations (`Make().Handle(x)`)
@@ -58,12 +59,13 @@ class QueryCall:
 
 @dataclass(frozen=True)
 class ImplementsPair:
-    """A compiler-proven IMPLEMENTS edge for a structurally-typed language, where
-    there is no syntactic base list to read (Go today). A pure position-join like
-    QueryCall: both the implementer and the interface carry their declaring
-    identifier's (file, line, col), which the consumer resolves to graph nodes
-    through the type-location map -- never by simple name, which Go reuses across
-    packages. Languages with a syntactic base list use `base_kinds` instead."""
+    """A compiler-proven IMPLEMENTS edge between two declarations.
+
+    Join by relative path, line and byte column. Both sides supply the
+    location their language indexes, such as a Go type identifier or
+    the start of a Rust declaration. An impl block can live apart from
+    either declaration.
+    """
 
     impl_file: str
     impl_line: int
@@ -146,6 +148,8 @@ class SemanticFacts:
     out_writes: dict[CallSiteKey, dict[int, str]] = field(default_factory=dict)
 
     members: MemberFacts | None = None
+    invisible_constructs: list[GeneratedItem] = field(default_factory=list)
+    override_pairs: set[tuple[Point, Point]] = field(default_factory=set)
 
     def is_empty(self) -> bool:
         return not (
@@ -164,6 +168,8 @@ class SemanticFacts:
             or self.bind_flows
             or self.out_writes
             or self.members
+            or self.invisible_constructs
+            or self.override_pairs
         )
 
 

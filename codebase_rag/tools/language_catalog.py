@@ -32,6 +32,7 @@ from ..parsers import (
     java_frontend,
     php_frontend,
     py_frontend,
+    rust_frontend,
     ts_frontend,
 )
 from ..parsers.ast_grep_tier import (
@@ -232,6 +233,15 @@ def frontend_catalog() -> list[FrontendEntry]:
             cs.TsFrontend.TREESITTER,
             ts_frontend.resolve_ts_frontend,
             ts_frontend.ts_frontend_available,
+        ),
+        _frontend_entry(
+            cs.FrontendName.SCIP,
+            (cs.SupportedLanguage.RUST,),
+            cs.SETTING_RUST_FRONTEND,
+            settings.RUST_FRONTEND,
+            cs.RustFrontend.TREESITTER,
+            rust_frontend.resolve_rust_frontend,
+            rust_frontend.rust_frontend_available,
         ),
         _frontend_entry(
             cs.FrontendName.JEDI,

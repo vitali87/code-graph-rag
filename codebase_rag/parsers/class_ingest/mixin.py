@@ -1171,6 +1171,10 @@ class ClassIngestMixin:
         the indexed tree, and dropping it would lose a syntactic inheritance
         fact the source declares.
         """
+        if entry.language == cs.SupportedLanguage.RUST and (
+            rust_trait := self.import_processor.rust_scip.trait(entry)
+        ):
+            return rust_trait, False
         if entry.language == cs.SupportedLanguage.PHP:
             return self._resolve_php_base(entry)
         if entry.language == cs.SupportedLanguage.LEAN:
@@ -2052,6 +2056,18 @@ class ClassIngestMixin:
         class_start_col: int,
     ) -> dict[str, str] | None:
         csharp_base_kinds: dict[str, str] | None = None
+        if (
+            language == cs.SupportedLanguage.RUST
+            and file_path
+            and self.import_processor.rust_scip.facts
+        ):
+            self.import_processor.rust_scip.register_type(
+                cached_relative_path(file_path, self.repo_path).as_posix(),
+                class_start_line,
+                class_start_col,
+                str(node_type),
+                class_qn,
+            )
         if language == cs.SupportedLanguage.CSHARP and file_path is not None:
             rel_path = cached_relative_path(file_path, self.repo_path).as_posix()
             # Reverse index for the Roslyn frontend's location-keyed facts:

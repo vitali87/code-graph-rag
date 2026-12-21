@@ -351,6 +351,7 @@ class AppConfig(BaseSettings):
     # go toolchain is on PATH and degrades to pure tree-sitter otherwise. GOTYPES
     # augments exact first-party call binding and external-site suppression;
     # tree-sitter stays the standalone-correct backbone.
+    RUST_FRONTEND: cs.RustFrontend = cs.RustFrontend.TREESITTER
     GO_FRONTEND: cs.GoFrontend = cs.GoFrontend.AUTO
     PYTHON_FRONTEND: cs.PythonFrontend = cs.PythonFrontend.HEURISTIC
     JAVA_FRONTEND: cs.JavaFrontend = cs.JavaFrontend.HEURISTIC
