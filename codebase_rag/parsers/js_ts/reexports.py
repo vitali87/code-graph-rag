@@ -403,12 +403,12 @@ class _ReexportWalk:
         star, walked = self._star_source(barrel, name)
         if star is None:
             return None, walked
-        # Strict namespace lookup already checked the local definition behind an
-        # alias. Ordinary lookups still follow a second export of that name.
+        # A namespace another module exports, passed on by `export *`.
+        # Any other resolved star target already completed `follow()`, so it is
+        # a terminal local definition (possibly reached through an alias) and
+        # must not be re-checked under its own declaration name.
         is_module = star in self._modules
-        return _Step(
-            star, local=self._require_exported and not is_module, module=is_module
-        ), walked
+        return _Step(star, local=not is_module, module=is_module), walked
 
     def _binding(self, qn: str) -> _Step | None:
         # A binding the module exports but does not define is an import of

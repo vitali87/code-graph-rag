@@ -53,7 +53,7 @@ def _follow(
     return follow_js_reexports(qn, imports, exports or {}, paths, registry)
 
 
-def test_star_export_rechecks_aliases_only_for_ordinary_lookups() -> None:
+def test_star_export_keeps_resolved_local_alias_terminal() -> None:
     registry = FunctionRegistryTrie()
     registry["p.a.Item"] = NodeType.CLASS
     registry["p.b.Other"] = NodeType.CLASS
@@ -66,7 +66,7 @@ def test_star_export_rechecks_aliases_only_for_ordinary_lookups() -> None:
         }
     }
     args = ("p.index.Alias", imports, exports, paths, registry)
-    assert follow_js_reexports(*args) == "p.b.Other"
+    assert follow_js_reexports(*args) == "p.a.Item"
     assert follow_js_reexports(*args, require_exported=True) == "p.a.Item"
 
 
@@ -283,7 +283,8 @@ class _OracleWalk:
         star, cut = self._star_source(barrel, name)
         if star is None:
             return None, cut
-        return _OracleStep(star, local=False, module=star in self._modules), cut
+        is_module = star in self._modules
+        return _OracleStep(star, local=not is_module, module=is_module), cut
 
     def _binding(self, qn: str) -> _OracleStep | None:
         module_qn, _separator, name = qn.rpartition(cs.SEPARATOR_DOT)
