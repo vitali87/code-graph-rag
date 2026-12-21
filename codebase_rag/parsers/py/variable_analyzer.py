@@ -1283,10 +1283,8 @@ class PythonVariableAnalyzerMixin(_VarBase):
         bases in declaration order, so `Child(A, B)` with `A(X)` resolves
         `Child, A, X, B` -- the order the interpreter uses -- rather than the
         breadth-first `Child, A, B, X` that put a base's operator ahead of a
-        grandparent's. A hierarchy C3 rejects (inconsistent bases, a cycle, or
-        one it cannot see all of) falls back to breadth-first, which is what
-        CallResolver._mro still uses; a wrong order there costs an operator's
-        result type, never a crash.
+        grandparent's. As in the call resolver, cycles and inconsistent
+        bases fall back to breadth-first. Type inference also limits depth.
         """
         return c3_linearize(
             class_qn,
