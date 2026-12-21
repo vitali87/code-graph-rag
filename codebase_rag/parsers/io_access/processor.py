@@ -52,6 +52,7 @@ from .extract import (
     mode_direction,
     positional_arg_node,
     python_globally_rebound_before,
+    python_lambda_local_names,
     python_locally_assigned_names,
     registry_match,
     scope_seed_nodes,
@@ -76,7 +77,6 @@ from .py_handles import (
     inherited_python_handles,
     inline_python_handle,
     python_binding_from_node,
-    python_in_lambda_body,
     python_stream_target,
     sql_direction,
 )
@@ -101,6 +101,15 @@ from .shared import (
     stream_chain,
 )
 from .url_folding import module_url_constants, url_target
+
+
+class _PyScopeCtx(NamedTuple):
+    caller_node: Node
+    caller_spec: tuple[str, str, str]
+    import_map: dict[str, str]
+    sink_by_name: dict[str, IOSink]
+    ctor_by_name: dict[str, HandleConstructor]
+
 
 _DIRECTION_REL = {
     IODirection.READ: cs.RelationshipType.READS_FROM,
@@ -398,32 +407,78 @@ class IOAccessProcessor:
         for name in locally_assigned:
             if cs.SEPARATOR_DOT not in name:
                 handles.pop(name, None)
+        ctx = _PyScopeCtx(
+            caller_node, caller_spec, import_map, sink_by_name, ctor_by_name
+        )
+        self._walk_py_nodes(
+            scope_seed_nodes(caller_node), ctx, handles, locally_assigned
+        )
+
+    def _walk_py_nodes(
+        self,
+        seeds: list[Node],
+        ctx: _PyScopeCtx,
+        handles: dict[str, HandleBinding],
+        locally_assigned: set[str],
+    ) -> None:
         # Forward source-order DFS over caller's own scope; nested defs contribute
-        # only their definition-time headers (defaults/annotations/bases/decorators).
-        stack = list(reversed(scope_seed_nodes(caller_node)))
+        # only their definition-time headers (defaults/annotations/bases/decorators),
+        # and lambdas walk their defaults in the enclosing scope and their body
+        # with an isolated handle map (Greptile P1, #4045).
+        stack = list(reversed(seeds))
         while stack:
             node = stack.pop()
             if node.type in PY_SCOPE_BOUNDARIES:
                 stack.extend(reversed(definition_header_nodes(node)))
                 continue
-            bound = (
-                None
-                if node.type == cs.TS_PY_NAMED_EXPRESSION
-                and python_in_lambda_body(node)
-                else python_binding_from_node(node, import_map, ctor_by_name, handles)
+            if node.type == cs.TS_PY_LAMBDA:
+                self._walk_py_lambda(node, ctx, handles, locally_assigned)
+                continue
+            bound = python_binding_from_node(
+                node, ctx.import_map, ctx.ctor_by_name, handles
             )
             if bound is not None:
                 var, binding = bound
                 handles[var] = binding
             elif node.type == cs.TS_PY_CALL:
                 self._emit_call(
-                    node, caller_spec, import_map, sink_by_name, handles, ctor_by_name
+                    node,
+                    ctx.caller_spec,
+                    ctx.import_map,
+                    ctx.sink_by_name,
+                    handles,
+                    ctx.ctor_by_name,
                 )
             elif node.type == cs.TS_PY_SUBSCRIPT:
                 self._emit_py_env_subscript(
-                    node, caller_spec, import_map, caller_node, locally_assigned
+                    node,
+                    ctx.caller_spec,
+                    ctx.import_map,
+                    ctx.caller_node,
+                    locally_assigned,
                 )
             stack.extend(reversed(node.children))
+
+    def _walk_py_lambda(
+        self,
+        lambda_node: Node,
+        ctx: _PyScopeCtx,
+        handles: dict[str, HandleBinding],
+        locally_assigned: set[str],
+    ) -> None:
+        if (params := lambda_node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+            self._walk_py_nodes([params], ctx, handles, locally_assigned)
+        if (body := lambda_node.child_by_field_name(cs.FIELD_BODY)) is None:
+            return
+        lambda_locals = python_lambda_local_names(lambda_node)
+        lambda_handles = {
+            name: binding
+            for name, binding in handles.items()
+            if name not in lambda_locals
+        }
+        self._walk_py_nodes(
+            [body], ctx, lambda_handles, locally_assigned | lambda_locals
+        )
 
     def _locally_assigned_names(self, caller_node: Node) -> set[str]:
         return python_locally_assigned_names(caller_node)

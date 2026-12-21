@@ -206,6 +206,27 @@ def python_locally_assigned_names(scope_node: Node) -> set[str]:
     return names
 
 
+def python_lambda_local_names(lambda_node: Node) -> set[str]:
+    """Plain names local to a lambda body (its parameters and own-body walruses)."""
+    names = python_names_bound_by(lambda_node)
+    body = lambda_node.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return names
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type in PY_SCOPE_BOUNDARIES:
+            continue
+        if node.type == cs.TS_PY_LAMBDA:
+            if (params := node.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+                stack.append(params)
+            continue
+        if (target := _binding_target(node)) is not None:
+            names |= _binding_identifiers(target)
+        stack.extend(node.children)
+    return names
+
+
 def python_names_bound_by(node: Node) -> set[str]:
     """The plain names this one node binds, whatever the binding form.
 

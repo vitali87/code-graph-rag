@@ -518,3 +518,48 @@ def emit():
         "resource::ENV::CLEARED_DEFAULT_TOKEN",
         "resource::FILE::/tmp/cleared_default",
     ) not in flows
+
+
+def test_lambda_body_walrus_handle_keeps_its_own_io_without_overwriting_outer(
+    temp_repo: Path,
+) -> None:
+    source = """\
+from pathlib import Path
+
+load = lambda: (p := Path("/tmp/input")) and p.read_text()
+load()
+
+
+def outer():
+    p = Path("/tmp/outer")
+    inner = lambda: (p := Path("/tmp/inner")) and p.read_text()
+    inner()
+    return p.read_text()
+"""
+    (temp_repo / "app.py").write_text(source, encoding="utf-8")
+    parsers, queries = load_parsers()
+    mock = MagicMock()
+    GraphUpdater(
+        ingestor=mock,
+        repo_path=temp_repo,
+        parsers=parsers,
+        queries=queries,
+        capture=_CAPTURE_IO,
+    ).run()
+    reads = {
+        (str(c.args[0][2]), str(c.args[2][2]))
+        for c in mock.ensure_relationship_batch.call_args_list
+        if str(c.args[1]) == cs.RelationshipType.READS_FROM.value
+    }
+    assert any(
+        caller.endswith(".app") and target == "resource::FILE::/tmp/input"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".outer") and target == "resource::FILE::/tmp/inner"
+        for caller, target in reads
+    ), reads
+    assert any(
+        caller.endswith(".outer") and target == "resource::FILE::/tmp/outer"
+        for caller, target in reads
+    ), reads
