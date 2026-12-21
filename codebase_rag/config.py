@@ -26,7 +26,13 @@ from . import instructions_trust, logs
 from .graph_dialects import DIALECT_SQLITE, available_dialects
 from .index_engine import parse_index_engine
 from .types_defs import CgrignorePatterns, ModelConfigKwargs
-from .utils.path_utils import ignore_line_error, ordered_ignore_block
+from .utils.path_utils import (
+    ignore_line_error,
+    is_utf8_name,
+    ordered_ignore_block,
+    should_keep_dir,
+    walk_tree,
+)
 
 # Taken before `.env` is merged into the environment, so a refused value can be
 # traced to the shell that exported it or to the file (#2474).
@@ -1064,7 +1070,7 @@ def load_cgrignore_patterns(repo_path: Path) -> CgrignorePatterns:
 
 
 def _gitignore_excludes(lines: tuple[str, ...], cancelled: frozenset[str]) -> set[str]:
-    """The root .gitignore's excludes, read the way git reads them.
+    """Git excludes in increasing order of precedence.
 
     Git lets a later `!` line re-include what an earlier line excluded, the
     last matching line deciding (issue #2835). With no `!` line left, each
@@ -1075,55 +1081,123 @@ def _gitignore_excludes(lines: tuple[str, ...], cancelled: frozenset[str]) -> se
     of the same string undoes, or that .cgrignore re-includes, is dropped, and
     so is a `!` line no exclude precedes: neither changes what is ignored.
     """
+    # Checking the entire suffix per exclude becomes quadratic when a
+    # monorepo contributes thousands of rules.
+    later = set(cancelled)
     kept: list[str] = []
-    seen_exclude = False
-    for index, line in enumerate(lines):
-        if line.startswith("!"):
-            if seen_exclude:
-                kept.append(line)
-        elif line not in cancelled and f"!{line}" not in lines[index + 1 :]:
-            kept.append(line)
-            seen_exclude = True
+    for line in reversed(lines):
+        if line.startswith(cs.GITIGNORE_NEGATION):
+            later.add(line[1:])
+        elif line in later:
+            continue
+        kept.append(line)
+    while kept and kept[-1].startswith(cs.GITIGNORE_NEGATION):
+        kept.pop()
+    kept.reverse()
     if all(not line.startswith("!") for line in kept):
         return set(kept)
     return {ordered_ignore_block(kept)}
 
 
-def load_ignore_patterns(repo_path: Path) -> CgrignorePatterns:
-    # Merged exclude/unignore set for indexing: root .gitignore (gitignored
-    # paths are build artifacts and generated output that pollute the graph and
-    # dead-code report) plus .cgrignore, the authoritative cgr channel. The skip
-    # check gives excludes precedence, so .cgrignore keeps its stricter rule: a
-    # `!` there rescues only a built-in exclusion, or cancels a .gitignore
-    # exclude of the same string. .gitignore's own `!` lines follow git
-    # (`_gitignore_excludes`), and also rescue built-in exclusions.
-    # ponytail: root .gitignore only.
-    cgr = _load_ignore_file(repo_path / CGRIGNORE_FILENAME, repo_path)
-    git_file = repo_path / GITIGNORE_FILENAME
-    git_lines = _read_ignore_lines(git_file, repo_path)
-    git = _split_ignore_lines(git_lines, git_file)
+def git_exclude_path(repo_path: Path) -> Path | None:
+    """The private excludes for this checkout, shared by linked worktrees."""
+    metadata = repo_path / cs.LANG_GIT_DIR
+    if metadata.is_symlink():
+        return None
+    if metadata.is_file():
+        return _git_path(repo_path, cs.GIT_INFO_EXCLUDE)
+    return metadata / cs.GIT_INFO_EXCLUDE if metadata.is_dir() else None
+
+
+def _scoped_git_line(prefix: str, line: str) -> str:
+    # A slash in the middle or at the start anchors the rule here. A
+    # trailing slash alone is a directory constraint, not an anchor.
+    negative = line.startswith(cs.GITIGNORE_NEGATION)
+    rule = line[1:] if negative else line
+    if cs.SEPARATOR_SLASH not in rule.removesuffix(cs.SEPARATOR_SLASH):
+        rule = f"{cs.GLOB_DOUBLE_STAR}/{rule}"
+    return f"{cs.GITIGNORE_NEGATION if negative else ''}{prefix}/{rule.removeprefix(cs.SEPARATOR_SLASH)}"
+
+
+def _merged_patterns(
+    cgr: CgrignorePatterns, lines: tuple[str, ...], tracked: frozenset[str]
+) -> CgrignorePatterns:
     return CgrignorePatterns(
-        exclude=cgr.exclude | _gitignore_excludes(git_lines, cgr.unignore),
-        unignore=cgr.unignore | git.unignore | _tracked_source_dirs(repo_path),
+        exclude=cgr.exclude | _gitignore_excludes(lines, cgr.unignore),
+        unignore=cgr.unignore | _ignore_patterns(lines).unignore | tracked,
     )
+
+
+def _git_rules(repo_path: Path, cgr: CgrignorePatterns) -> CgrignorePatterns:
+    tracked = _tracked_source_dirs(repo_path)
+    private: tuple[str, ...] = ()
+    if (
+        info := git_exclude_path(repo_path)
+    ) is not None and not info.parent.is_symlink():
+        private = _read_ignore_lines(info, info.parent.parent)
+    root_file = repo_path / GITIGNORE_FILENAME
+    root_lines = _read_ignore_lines(root_file, repo_path)
+    _split_ignore_lines(root_lines, root_file)
+    base = private + root_lines
+    initial = _merged_patterns(cgr, base, tracked)
+    # A rule found below an excluded directory cannot bring it back. Only
+    # retain ancestor rules while pruning, then combine all scoped lines for
+    # every consumer of the usual immutable pattern sets.
+    scopes = [(repo_path, base, initial)]
+    combined = list(base)
+    for directory, dirs, files in walk_tree(repo_path):
+        folder = Path(directory)
+        while not folder.is_relative_to(scopes[-1][0]):
+            scopes.pop()
+        _, lines, patterns = scopes[-1]
+        relative = (
+            folder.relative_to(repo_path).as_posix() if folder != repo_path else ""
+        )
+        if relative and GITIGNORE_FILENAME in files:
+            prefix = "".join(
+                cs.SEPARATOR_BACKSLASH + char
+                if char in cs.GITIGNORE_SCOPE_CHARS
+                else char
+                for char in relative
+            )
+            nested = tuple(
+                _scoped_git_line(prefix, line)
+                for line in _read_ignore_lines(folder / GITIGNORE_FILENAME, repo_path)
+            )
+            if nested:
+                combined.extend(nested)
+                lines += nested
+                patterns = _merged_patterns(cgr, lines, tracked)
+                scopes.append((folder, lines, patterns))
+        parent = f"{relative}/" if relative else ""
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if name not in cs.VCS_METADATA_DIRS
+            and is_utf8_name(name)
+            and cs.IGNORE_BLOCK_SEPARATOR not in name
+            and should_keep_dir(name, parent, patterns.exclude, patterns.unignore)
+        )
+    return (
+        initial
+        if len(combined) == len(base)
+        else _merged_patterns(cgr, tuple(combined), tracked)
+    )
+
+
+def load_ignore_patterns(repo_path: Path) -> CgrignorePatterns:
+    """Merge root CGR rules with Git's local, root and nested excludes."""
+    return _git_rules(repo_path, load_cgrignore_patterns(repo_path))
 
 
 def excludes_once_kept(repo_path: Path, keeps: frozenset[str]) -> frozenset[str]:
-    """The excludes `load_ignore_patterns` returns once `keeps` are saved.
-
-    Interactive setup saves each keep as a `.cgrignore` `!` line and drops a
-    `.cgrignore` exclude of the same string (#2448). Reading both files the
-    way a later sync will, `.gitignore` `!` lines and the lines a `!` line
-    cancels included, tells it which keeps another line still excludes
-    before it reports them saved.
-    """
+    """The excludes a sync will see after interactive setup saves its keeps."""
     cgr = _ignore_patterns(
         _read_ignore_lines(repo_path / CGRIGNORE_FILENAME, repo_path)
     )
-    git_lines = _read_ignore_lines(repo_path / GITIGNORE_FILENAME, repo_path)
-    return frozenset(
-        (cgr.exclude - keeps) | _gitignore_excludes(git_lines, cgr.unignore | keeps)
-    )
+    return _git_rules(
+        repo_path, CgrignorePatterns(cgr.exclude - keeps, cgr.unignore | keeps)
+    ).exclude
 
 
 _TRACKED_SOURCE_LOGGED: set[tuple[Path, frozenset[str]]] = set()
@@ -1200,9 +1274,13 @@ def git_index_path(repo_path: Path) -> Path | None:
     file. It lies outside the checkout for a linked worktree. None outside a
     git checkout, or when git cannot answer.
     """
+    return _git_path(repo_path, cs.GIT_INDEX_FILENAME)
+
+
+def _git_path(repo_path: Path, name: str) -> Path | None:
     try:
         answer = subprocess.run(
-            [cs.SHELL_CMD_GIT, "rev-parse", "--git-path", cs.GIT_INDEX_FILENAME],
+            [cs.SHELL_CMD_GIT, "rev-parse", "--git-path", name],
             cwd=repo_path,
             capture_output=True,
             encoding=cs.ENCODING_UTF8,

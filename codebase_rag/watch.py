@@ -35,6 +35,7 @@ from .cli_runtime import connect_memgraph
 from .config import (
     CGRIGNORE_FILENAME,
     GITIGNORE_FILENAME,
+    git_exclude_path,
     git_index_path,
     load_ignore_patterns,
 )
@@ -199,7 +200,7 @@ def _marked_run(
 class IgnoreRules:
     """The ignore rules the watcher applies, and the files they derive from.
 
-    `load_ignore_patterns` reads the root `.cgrignore` and `.gitignore` and
+    `load_ignore_patterns` reads the root `.cgrignore`, nested Git rules and local excludes, and
     asks git which files it tracks. Read once at start-up, a tracked file
     renamed within `out/` was refused as untracked and an edited ignore file
     left later events filtered by the old rules (review of PR 2490), so the
@@ -214,14 +215,16 @@ class IgnoreRules:
         inputs = {repo_path / CGRIGNORE_FILENAME, repo_path / GITIGNORE_FILENAME}
         if (index := git_index_path(repo_path)) is not None:
             inputs.add(index)
+        if (exclude := git_exclude_path(repo_path)) is not None:
+            inputs.add(exclude)
         self.inputs = frozenset(inputs)
 
     def outside_dirs(self) -> frozenset[Path]:
-        """Directories of inputs the repository watch misses (a worktree's index)."""
+        """Worktree inputs outside the repository, including shared excludes."""
         return frozenset(
             path.parent
             for path in self.inputs
-            if not path.is_relative_to(self.repo_path)
+            if not path.is_relative_to(self.repo_path) and path.parent.is_dir()
         )
 
     def build_updater(self) -> GraphUpdater:
@@ -435,13 +438,17 @@ class CodeChangeEventHandler(FileSystemEventHandler):
         """Re-read the rules when the event changes an input; False to drop it.
 
         Only the repository's own files go further: the extra watch on a
-        linked worktree's git directory exists for its index alone.
+        linked worktree's metadata covers the index and shared excludes.
         """
         paths = [Path(_event_path(event.src_path))]
         if event.event_type == EventType.MOVED:
             paths.append(Path(_event_path(event.dest_path)))
         if event.event_type in RULE_INPUT_EVENT_TYPES and any(
-            path in rules.inputs for path in paths
+            path in rules.inputs
+            or (
+                path.name == GITIGNORE_FILENAME and path.is_relative_to(rules.repo_path)
+            )
+            for path in paths
         ):
             self._apply_ignore_rules(rules)
         return any(path.is_relative_to(rules.repo_path) for path in paths)

@@ -574,6 +574,8 @@ TRACKED_SOURCE_DIR_NAMES = frozenset(
 TRACKED_PATH_PATTERN_CHARS = re.compile(r"[*?\[\]\\!]")
 GIT_LS_FILES_TIMEOUT_S = 30
 GIT_INDEX_FILENAME = "index"
+GIT_INFO_EXCLUDE = "info/exclude"
+GITIGNORE_SCOPE_CHARS = frozenset("!#*?[]\\")
 
 # Patterns detected at repo root and offered as exclude candidates (user picks which)
 IGNORE_PATTERNS = frozenset(
