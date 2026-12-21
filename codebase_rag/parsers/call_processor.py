@@ -292,6 +292,7 @@ class _CallScanContext:
     cpp_indirection: dict[str, int] | None = None
     generics: generic_receivers.CallerGenerics | None = None
     py_flow: FlowBindings | None = None
+    py_comprehensions: dict[int, tuple[Node, ...]] | None = None
     py_param_types: dict[str, str] | None = None
     span_bindings_by_name: dict[str, list[tuple[int, int, str]]] | None = None
 
@@ -8303,6 +8304,18 @@ class CallProcessor:
                 ctx.span_bindings_by_name,
             )
         receiver = call_name.partition(cs.SEPARATOR_DOT)[0]
+        if (
+            ctx.language == cs.SupportedLanguage.PYTHON
+            and call_var_types is not None
+            and cs.SEPARATOR_DOT in call_name
+        ):
+            if ctx.py_comprehensions is None:
+                ctx.py_comprehensions = py_utils.comprehension_clauses(ctx.caller_node)
+            if clauses := ctx.py_comprehensions.get(call_node.id):
+                engine = self._resolver.type_inference.python_type_inference
+                call_var_types = engine.comprehension_receiver(
+                    clauses, receiver, call_var_types, ctx.module_qn
+                )
         if (
             call_var_types
             and (rebinding := self._receiver_rebinding_at(ctx, call_node, call_name))
