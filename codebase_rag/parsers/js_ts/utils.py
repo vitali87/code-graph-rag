@@ -102,6 +102,42 @@ def find_method_in_class_body(class_body_node: Node, method_name: str) -> Node |
     return None
 
 
+def callable_property(member: Node) -> bool:
+    """A property declared with a function type, including optional methods."""
+    if member.type != cs.TS_PROPERTY_SIGNATURE:
+        return False
+    annotation = member.child_by_field_name(cs.FIELD_TYPE)
+    while annotation is not None and annotation.type in (
+        cs.TS_TYPE_ANNOTATION,
+        cs.TS_PARENTHESIZED_TYPE,
+    ):
+        annotation = next(
+            (c for c in annotation.named_children if c.type != cs.TS_COMMENT), None
+        )
+    return annotation is not None and annotation.type == cs.TS_FUNCTION_TYPE
+
+
+def named_type_methods(body: Node) -> list[Node]:
+    """Only object literals contributing members directly to the named type.
+
+    A literal inside a property, a parameter or a union arm does not describe
+    the named type itself. In an intersection each constituent contributes.
+    """
+    methods: list[Node] = []
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type in (cs.TS_INTERSECTION_TYPE, cs.TS_PARENTHESIZED_TYPE):
+            stack.extend(reversed(node.named_children))
+        elif node.type in (cs.TS_OBJECT_TYPE, cs.TS_INTERFACE_BODY):
+            methods.extend(
+                child
+                for child in node.named_children
+                if child.type == cs.TS_METHOD_SIGNATURE or callable_property(child)
+            )
+    return methods
+
+
 def repeats_member_signature(member_node: Node, seen_names: set[str]) -> bool:
     # An overloaded interface or abstract member is one signature per overload,
     # but a single member: only the first names it, so a later one registering

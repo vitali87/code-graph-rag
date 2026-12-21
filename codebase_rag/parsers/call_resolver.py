@@ -4857,8 +4857,15 @@ class CallResolver:
             # Member-like: the parent is itself a registered node (a class, a
             # prototype constructor Function, an object scope); a free
             # function's parent is a module, which is never in the registry.
-            if parent_qn in self.function_registry:
-                candidates.append(qn)
+            if parent_qn not in self.function_registry:
+                continue
+            # Only a receiver declared with this type (or a subtype) can
+            # use a signature. An unrelated object may have the same key.
+            if self._ts_type_signature(qn) and (
+                in_view is None or parent_qn not in self._mro(in_view)
+            ):
+                continue
+            candidates.append(qn)
         # Only candidates VISIBLE to the calling module count: parent module
         # imported here or defined here (express's tryRender imports ./view, so
         # View.render qualifies; an unrelated example's GithubView.render does
@@ -4903,14 +4910,24 @@ class CallResolver:
             return self.function_registry[visible[0]], visible[0]
         return None
 
+    def _ts_type_signature(self, qn: str) -> bool:
+        return (
+            self.function_registry.get(qn) == NodeType.METHOD
+            and self.function_registry.get(self._parent_qn(qn))
+            in (NodeType.INTERFACE, NodeType.TYPE)
+            and self._module_language(qn) in cs.JS_TS_LANGUAGES
+        )
+
     def _is_bodiless_declaration(self, qn: str) -> bool:
-        # Interface ownership is read from the owner's label, which an
-        # incremental run rehydrates for unchanged files; the abstract mark
-        # exists only for members this run parsed.
+        # The owner label survives a caller-only sync. Members of an
+        # interface or named object type have no implementation body.
         if self.function_registry.is_abstract(qn):
             return True
         owner_qn = qn.rpartition(cs.SEPARATOR_DOT)[0]
-        return self.function_registry.get(owner_qn) == NodeType.INTERFACE
+        return self.function_registry.get(owner_qn) in (
+            NodeType.INTERFACE,
+            NodeType.TYPE,
+        )
 
     def _is_external_path_import(self, call_name: str, module_qn: str) -> bool:
         # True when the dotted call's object segment is imported from a target
@@ -8565,6 +8582,8 @@ class CallResolver:
             # (issue #1061); by simple name it is never a candidate.
             and not self._rust_block_item_hidden(qn, module_qn, call_point)
             and self._rust_crate_reaches(module_qn, qn)
+            # A type signature cannot hide a callable value by name (#3603).
+            and not self._ts_type_signature(qn)
         ]
         # A definition scoped inside another function's body is named from
         # elsewhere only when it escapes (a factory returns it, CommonJS
