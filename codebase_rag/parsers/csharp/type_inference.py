@@ -1805,26 +1805,6 @@ class CSharpTypeInferenceEngine:
             return None
         return safe_decode_text(collection.child_by_field_name(cs.FIELD_NAME))
 
-    def _foreach_field_element_text(
-        self, loop: Node, name: str, caller_qn: str | None
-    ) -> str | None:
-        if class_qn := self._containing_class_qn(caller_qn):
-            if not (field := self._declared_field(class_qn, name)):
-                return None
-            owner, written = field
-            element = self._element_text(written)
-            if not element:
-                return None
-            bounds = (
-                _type_parameter_bounds_at(loop)
-                if owner in self._partial_roots(class_qn)
-                else {}
-            )
-            return self._qualify_field_element(element, owner, bounds)
-        # A local function may have no registered containing class.
-        declared = self._field_type_text(loop, name)
-        return self._element_text(declared) if declared else None
-
     def _qualify_field_element(
         self, element: str, owner: str, bounds: Mapping[str, tuple[str, ...]]
     ) -> str | None:
@@ -1856,6 +1836,26 @@ class CSharpTypeInferenceEngine:
         if resolved := self._resolve_in(owner_module, stripped, arity):
             return type_ref(resolved, arity)
         return None if self._may_name_project_type(stripped) else element
+
+    def _foreach_field_element_text(
+        self, loop: Node, name: str, caller_qn: str | None
+    ) -> str | None:
+        if class_qn := self._containing_class_qn(caller_qn):
+            if not (field := self._declared_field(class_qn, name)):
+                return None
+            owner, written = field
+            element = self._element_text(written)
+            if not element:
+                return None
+            bounds = (
+                _type_parameter_bounds_at(loop)
+                if owner in self._partial_roots(class_qn)
+                else {}
+            )
+            return self._qualify_field_element(element, owner, bounds)
+        # A local function may have no registered containing class.
+        declared = self._field_type_text(loop, name)
+        return self._element_text(declared) if declared else None
 
     def _element_text(self, declared: str) -> str | None:
         # An array's element type is the array's own, whatever type it names.
