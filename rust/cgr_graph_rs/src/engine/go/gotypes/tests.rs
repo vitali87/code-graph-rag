@@ -843,7 +843,7 @@ fn a_failed_anchor_degrades_only_itself() {
     assert_eq!(
         errors,
         vec![
-            Field::Text("exit 2".into()),
+            Field::Text("exit 2: boom".into()),
             Field::Text(format!(
                 "Command '['{binary}', '{}']' timed out after 0.3 seconds",
                 repo.join("slow").display()

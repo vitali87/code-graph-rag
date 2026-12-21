@@ -31,6 +31,7 @@ from codebase_rag.parser_fingerprint import compute_parser_fingerprint
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.cpp_frontend import frontend as cpp_fe
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_fe
+from codebase_rag.parsers.go_frontend import frontend as go_fe
 from codebase_rag.tests.conftest import is_module_delete, module_delete_paths
 from codebase_rag.types_defs import IndexEngineSelection, PropertyDict
 from codebase_rag.utils.path_utils import base_module_qn
@@ -544,3 +545,23 @@ def test_staleness_warnings_and_equivalent_engine_selections(
     warnings_sink.clear()
     _make_updater(py_project, mock_ingestor, resolve_capture(["io"])).run()
     assert not any(ls.PARSER_FINGERPRINT_MISMATCH in m for m in warnings_sink)
+
+
+def test_go_analysis_toolchain_changes_only_active_fingerprints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(go_fe, "go_frontend_available", lambda: True)
+    monkeypatch.setattr(config.settings, "GO_FRONTEND", cs.GoFrontend.GOTYPES)
+    monkeypatch.setenv("GOENV", str(tmp_path / "goenv"))
+    monkeypatch.delenv("GOTOOLCHAIN", raising=False)
+    (tmp_path / "goenv").write_text("GOTOOLCHAIN=local\n")
+    (tmp_path / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
+    local = compute_parser_fingerprint(repo_path=tmp_path)
+    monkeypatch.setenv("GOTOOLCHAIN", "local")
+    assert compute_parser_fingerprint(repo_path=tmp_path) == local
+    monkeypatch.setenv("GOTOOLCHAIN", "auto")
+    assert compute_parser_fingerprint(repo_path=tmp_path) != local
+    monkeypatch.setattr(config.settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
+    inactive = compute_parser_fingerprint(repo_path=tmp_path)
+    monkeypatch.setenv("GOTOOLCHAIN", "path")
+    assert compute_parser_fingerprint(repo_path=tmp_path) == inactive

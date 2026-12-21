@@ -370,6 +370,16 @@ def _global_options(
             backtrace=False,
             diagnose=False,
         )
+        if settings.GO_FRONTEND == cs.GoFrontend.GOTYPES:
+            # An explicitly requested type check may fail while sync succeeds.
+            logger.add(
+                sys.stderr,
+                level="WARNING",
+                format="{message}",
+                filter=lambda record: record["extra"].get("go_types_failure", False),
+                backtrace=False,
+                diagnose=False,
+            )
     else:
         _default_log_level_to_info()
 

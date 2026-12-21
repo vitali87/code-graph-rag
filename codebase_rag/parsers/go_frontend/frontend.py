@@ -166,12 +166,15 @@ _LOCK_POLL_SECONDS = 0.5
 # frontend's _BUILD_TIMEOUT, which had this from the start.
 _BUILD_TIMEOUT = 300
 _RUN_TIMEOUT = 900
-# GOTOOLCHAIN=local pins the installed toolchain (never a network upgrade);
+# Pin the installed toolchain for building the helper and probing its floor.
+# Analysis inherits Go's toolchain selection for the indexed module (#3027).
 # CGO off keeps the binary portable across the machines a shared cache may span.
 # Deps are fetched from the module cache at build time (pinned by go.sum), the
 # same restore-at-build posture as the C# frontend: an offline failure degrades
 # to tree-sitter, never worse.
-_GO_ENV = {"GOTOOLCHAIN": "local", "CGO_ENABLED": "0"}
+_ANALYSIS_ENV = {"CGO_ENABLED": "0"}
+_GO_ENV = {**_ANALYSIS_ENV, cs.GO_ENV_GOTOOLCHAIN: cs.GO_ENV_GOTOOLCHAIN_LOCAL}
+_DIAGNOSTIC_LIMIT = 512
 # Where a binary runs, which the helper's own build must leave to the host.
 _TARGET_ENV = frozenset({"GOOS", "GOARCH"})
 # The `go build -overlay` file the helper hands its loads, named in this
@@ -484,7 +487,7 @@ def _build_tool(go: str) -> Path | None:
     """
     version = _toolchain_version(go)
     if (required := _too_old(version)) is not None:
-        logger.warning(
+        logger.bind(go_types_failure=True).warning(
             ls.GO_FRONTEND_TOOLCHAIN_TOO_OLD.format(
                 required=_dotted(required), found=(version or "").removeprefix(_GO)
             )
@@ -879,7 +882,7 @@ def _go_output(go: str, args: list[str], folder: str | None = None) -> str | Non
     """What `go` prints for `args`, run in `folder` when one is given, or
     None after a debug line when it fails."""
     command = [go, *args]
-    env = {**os.environ, **_GO_ENV}
+    env = {**os.environ, **_ANALYSIS_ENV}
     if folder is not None:
         env["PWD"] = folder
     try:
@@ -1184,6 +1187,20 @@ def _overlay_without(paths: list[str]) -> Generator[Path | None]:
         yield overlay
 
 
+def _exit_error(code: int, stderr: str) -> str:
+    # The tool can print several lines (and file names outside UTF-8).
+    # Keep one bounded diagnostic even when its output cannot be parsed.
+    decoded = stderr.encode(
+        cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_SURROGATEESCAPE
+    ).decode(cs.ENCODING_UTF8, errors=cs.DECODE_ERRORS_BACKSLASHREPLACE)
+    line = "".join(
+        " " if ord(c) < 32 or 127 <= ord(c) <= 159 else c
+        for c in decoded[:_DIAGNOSTIC_LIMIT]
+    )
+    reason = " ".join(line.split())
+    return f"exit {code}: {reason}" if reason else f"exit {code}"
+
+
 def _run_tool_once(
     binary: Path,
     module_root: Path,
@@ -1203,7 +1220,7 @@ def _run_tool_once(
     module = os.path.abspath(module_root)
     env = {
         **_without_modfile(os.environ, module),
-        **_GO_ENV,
+        **_ANALYSIS_ENV,
         "CGR_IGNORE_DIRS": ",".join(sorted(ignored_dirs)),
         _MODFILE_ENV: _modfile_flag(module),
     }
@@ -1224,14 +1241,19 @@ def _run_tool_once(
             env=env,
         )
     except (subprocess.SubprocessError, OSError) as error:
-        logger.warning(ls.GO_FRONTEND_RUN_FAILED.format(error=error))
+        logger.bind(go_types_failure=True).warning(
+            ls.GO_FRONTEND_RUN_FAILED.format(anchor=module_root, error=error)
+        )
         return None
     if proc.returncode != 0:
         # The tool's own exit code was never consulted, so a crashed run whose
         # stdout happened to parse -- or was simply empty -- looked exactly
         # like a module with nothing to report (issue #1462).
-        logger.warning(
-            ls.GO_FRONTEND_RUN_FAILED.format(error=f"exit {proc.returncode}")
+        logger.bind(go_types_failure=True).warning(
+            ls.GO_FRONTEND_RUN_FAILED.format(
+                anchor=module_root,
+                error=_exit_error(proc.returncode, proc.stderr or ""),
+            )
         )
         return None
     if not _is_utf8(proc.stdout, proc.stderr):

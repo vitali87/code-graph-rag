@@ -13,7 +13,7 @@
 //!   leaves no fresh helper is warned of (#3800).
 //! - **The runs**: one per module anchor, in sorted order, as `gotypes
 //!   <anchor>` with `CGR_IGNORE_DIRS`, `CGR_GO_OVERLAY` when there is an
-//!   overlay, `GOTOOLCHAIN=local` and `CGO_ENABLED=0` over this process's
+//!   overlay, `CGO_ENABLED=0` and the caller's `GOTOOLCHAIN` in this process's
 //!   environment, each stopped at its timeout (`process`). A GOFLAGS
 //!   `-modfile` is cut out of the run's GOFLAGS and handed over in
 //!   `CGR_GO_MODFILE` instead, which the helper makes a build flag (#3805).
@@ -61,14 +61,19 @@ use events::{Events, Field};
 use payload::{Facts, InRepoModules};
 use process::{Env, Finished};
 use pypath::abspath;
-use pytext::{os_text, spawn_error_text, timeout_text};
+use pytext::{backslashed_text, os_text, spawn_error_text, timeout_text};
 
 use crate::engine::state::resolve;
 
-/// What the helper's build and runs set over the caller's environment:
-/// the installed toolchain, never a download of another, and no cgo, so a
-/// binary in a shared cache runs on every machine it may span.
-pub const GO_ENV: [(&str, &str); 2] = [("GOTOOLCHAIN", "local"), ("CGO_ENABLED", "0")];
+/// The helper and the queries that find its inputs use the module's
+/// toolchain selection. Only the helper build and its version probe pin
+/// GOTOOLCHAIN to local (#3027).
+fn analysis_env() -> Env {
+    let mut env = Env::inherited();
+    env.set("CGO_ENABLED", "0");
+    env
+}
+
 /// The ignored folder names the helper leaves out of its facts.
 const IGNORE_DIRS_ENV: &str = "CGR_IGNORE_DIRS";
 const IGNORE_DIRS_SEPARATOR: &str = ",";
@@ -173,7 +178,7 @@ fn in_repo_modules(modules: &[(String, PathBuf)]) -> InRepoModules {
 /// is its own.
 fn run_env(ignored_dirs: &[String], overlay: Option<&Path>, anchor: &Path) -> Env {
     let module = abspath(anchor);
-    let mut env = build::go_env();
+    let mut env = analysis_env();
     goflags::without_modfile(&mut env, &module);
     let mut names: Vec<&str> = ignored_dirs.iter().map(String::as_str).collect();
     names.sort_unstable();
@@ -184,6 +189,22 @@ fn run_env(ignored_dirs: &[String], overlay: Option<&Path>, anchor: &Path) -> En
         env.set(OVERLAY_ENV, overlay.as_os_str());
     }
     env
+}
+
+/// Keep one line of the diagnostic, including a go.mod version mismatch.
+fn exit_error(code: i64, stderr: &[u8]) -> String {
+    const LIMIT: usize = 512;
+    let message: String = backslashed_text(stderr)
+        .chars()
+        .take(LIMIT)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let reason = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if reason.is_empty() {
+        format!("{EXIT_PREFIX}{code}")
+    } else {
+        format!("{EXIT_PREFIX}{code}: {reason}")
+    }
 }
 
 /// `_run_tool_once`: one anchor's facts, or `None` when its run failed.
@@ -197,7 +218,13 @@ fn run_tool_once(
 ) -> Option<Facts> {
     let args: Vec<OsString> = vec![anchor.as_os_str().to_owned()];
     let failed = |error: String, events: &mut Events| {
-        events.warn(events::RUN_FAILED, vec![("error", events::text(error))]);
+        events.warn(
+            events::RUN_FAILED,
+            vec![
+                ("error", events::text(error)),
+                ("anchor", Field::Path(anchor.to_owned())),
+            ],
+        );
         None
     };
     match process::run(binary, &args, None, env, limits.run) {
@@ -206,7 +233,7 @@ fn run_tool_once(
             stdout,
             stderr,
         } => payload::read_output(&stdout, &stderr, in_repo, events),
-        Finished::Exited { code, .. } => failed(format!("{EXIT_PREFIX}{code}"), events),
+        Finished::Exited { code, stderr, .. } => failed(exit_error(code, &stderr), events),
         Finished::TimedOut => {
             let argv = [os_text(binary.as_os_str()), os_text(anchor.as_os_str())];
             failed(timeout_text(&argv, limits.run), events)
@@ -262,10 +289,12 @@ pub fn type_facts(request: &Request<'_>) -> Outcome {
                         "the overlay keeping {} special files out of its loads could not be written: {why}",
                         hidden.len()
                     )),
-                )],
+                ), ("anchor", Field::Path(request.repo.to_owned()))],
             );
             for anchor in &anchors {
-                merged.degraded_modules.push(recorded_anchor(request.repo, anchor).1);
+                merged
+                    .degraded_modules
+                    .push(recorded_anchor(request.repo, anchor).1);
                 events.warn(
                     events::ANCHOR_DEGRADED,
                     vec![("anchor", Field::Path(anchor.clone()))],

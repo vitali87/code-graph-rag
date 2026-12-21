@@ -169,6 +169,11 @@ type collector struct {
 	compared map[string]positionFact
 }
 
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		emit(payload{
@@ -181,7 +186,7 @@ func main() {
 	}
 	root, err := filepath.Abs(os.Args[1])
 	if err != nil {
-		os.Exit(1)
+		fail(err)
 	}
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
@@ -207,7 +212,7 @@ func main() {
 	}
 	pkgs, err := packages.Load(cfg, "./...")
 	if err != nil {
-		os.Exit(1)
+		fail(err)
 	}
 	// A test variant's ID carries the test binary in brackets (`p [p.test]`)
 	// while its PkgPath does not; the plain package's ID IS its PkgPath.
@@ -565,7 +570,7 @@ func (c *collector) position(fset *token.FileSet, pos token.Pos) (string, int, i
 func emit(out payload) {
 	data, err := json.Marshal(out)
 	if err != nil {
-		os.Exit(1)
+		fail(err)
 	}
 	os.Stdout.Write(data)
 	os.Stdout.Write([]byte("\n"))
