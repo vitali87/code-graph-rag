@@ -2782,7 +2782,14 @@ class CallResolver:
         # same-module, class, import and trie stages below would bind it to
         # the definition it shadows (issue #2666). Before the cache, whose
         # answers are caller-independent.
-        if self._is_python_local_name(call) or self._is_js_parameter_name(call):
+        if self._is_python_local_name(call):
+            return True, None
+        if self._is_js_parameter_name(call):
+            # Leave dotted member calls open to annotation-based recovery in
+            # `_judge_js_member_pick` (e.g. `math: Local`), while blocking
+            # lookup through the shadowed namespace import (CodeRabbit, PR #4047).
+            if cs.SEPARATOR_DOT in call.call_name:
+                self.last_resolution = cs.EdgeResolution.HEURISTIC
             return True, None
         if (result := self._resolve_python_self_method(call)) is not None:
             return True, result

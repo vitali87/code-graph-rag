@@ -381,7 +381,7 @@ def test_parameter_shadows_namespace_only_in_its_caller(
     )
     assert calls.get("app.direct") == {("ops.add", cs.EdgeResolution.EXACT)}
     assert not calls.get("app.viaParam")
-    assert ("ops.add", cs.EdgeResolution.EXACT) not in calls.get("app.typed", set())
+    assert calls.get("app.typed") == {("app.Local.add", cs.EdgeResolution.EXACT)}
 
 
 def test_incremental_sync_restores_namespace_reexport_targets(temp_repo: Path) -> None:
