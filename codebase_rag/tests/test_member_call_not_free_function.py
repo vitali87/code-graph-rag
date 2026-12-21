@@ -449,6 +449,28 @@ def test_python_member_lookups_skip_free_functions(tmp_path: Path) -> None:
     }
 
 
+def test_script_import_uses_its_sibling_and_does_not_borrow_other_modules(
+    tmp_path: Path,
+) -> None:
+    calls = _calls(
+        tmp_path,
+        {
+            "tasks/tool.py": (
+                "import helper as local\nimport external\n"
+                "def main():\n    local.run()\n    external.flush()\n"
+            ),
+            "tasks/helper.py": "def run(): pass\n",
+            "other/helper.py": "def run(): pass\n",
+            "other/external.py": "def flush(): pass\n",
+            "other/client.py": "class Client:\n    def run(self): pass\n",
+        },
+        "python",
+    )
+    assert {dst for src, dst in calls if src == "tasks.tool.main"} == {
+        "tasks.helper.run"
+    }
+
+
 def test_php_member_lookups_skip_free_functions(tmp_path: Path) -> None:
     calls = _calls(tmp_path, _PHP_MEMBERS, "php")
     assert not {dst for src, dst in calls if src.endswith((".shut", ".optional"))}

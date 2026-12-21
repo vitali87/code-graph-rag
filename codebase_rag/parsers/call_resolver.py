@@ -5296,6 +5296,41 @@ class CallResolver:
         )
         return True
 
+    def _python_imported_functions(
+        self,
+        call_name: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+    ) -> set[str]:
+        # The import pass can leave a script's sibling import bare or keep
+        # only the last arm of an ImportError fallback. Require a real module
+        # binding before admitting any free function to the heuristic lookup.
+        head, _, member = call_name.partition(cs.SEPARATOR_DOT)
+        if not member.isidentifier() or head in (local_var_types or {}):
+            return set()
+        imports = self.import_processor.import_mapping.get(module_qn, {})
+        if not (target := imports.get(head)):
+            return set()
+        rebinds = self.import_processor.python_import_rebinds.get(module_qn, {})
+        root = module_qn.partition(cs.SEPARATOR_DOT)[0]
+        package = self._parent_qn(module_qn)
+        modules = self.type_inference.module_qn_to_file_path
+        functions: set[str] = set()
+        for bound in {target, *rebinds.get(head, ())}:
+            owners = (
+                (bound,)
+                if bound in modules
+                else (f"{package}.{bound}", f"{root}.{bound}")
+            )
+            for owner in owners:
+                if owner not in modules:
+                    continue
+                qn = self._follow_python_reexports(f"{owner}.{member}")
+                if qn and self.function_registry.get(qn) == cs.NodeLabel.FUNCTION:
+                    functions.add(qn)
+                break
+        return functions
+
     def _import_target_is_external(
         self, target: str, call_name: str, module_qn: str
     ) -> bool:
@@ -8856,9 +8891,10 @@ class CallResolver:
             else None
         )
         if member_language == cs.SupportedLanguage.PYTHON:
-            # A module import could name a function, but that binding was
-            # checked above. A suffix alone never makes it a method.
-            possible_matches = [
+            imported = self._python_imported_functions(
+                call_name, module_qn, local_var_types
+            )
+            possible_matches = [qn for qn in possible_matches if qn in imported] or [
                 qn
                 for qn in possible_matches
                 if self.function_registry[qn] != cs.NodeLabel.FUNCTION
