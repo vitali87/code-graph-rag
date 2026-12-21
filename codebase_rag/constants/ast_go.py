@@ -85,6 +85,7 @@ TS_GO_POINTER_TYPE = "pointer_type"
 # external package's type stays TYPED (and drops) instead of trie-guessed.
 TS_GO_QUALIFIED_TYPE = "qualified_type"
 TS_GO_GENERIC_TYPE = "generic_type"
+TS_GO_TYPE_INSTANTIATION_EXPRESSION = "type_instantiation_expression"
 # Field names of a `qualified_type` (`pkg.Name`): the package identifier and
 # the type name; a `composite_literal` carries its constructed type in `type`.
 FIELD_GO_PACKAGE = "package"

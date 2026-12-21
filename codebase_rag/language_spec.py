@@ -800,6 +800,11 @@ LANGUAGE_SPECS: dict[cs.SupportedLanguage, LanguageSpec] = {
         class_node_types=cs.SPEC_GO_CLASS_TYPES,
         module_node_types=cs.SPEC_GO_MODULE_TYPES,
         call_node_types=cs.SPEC_GO_CALL_TYPES,
+        # With one value argument F[T](x) parses like a conversion (#3104).
+        call_query="""
+        (call_expression) @call
+        (type_conversion_expression type: (generic_type)) @call
+        """,
         import_node_types=cs.SPEC_GO_IMPORT_TYPES,
         import_from_node_types=cs.SPEC_GO_IMPORT_TYPES,
     ),

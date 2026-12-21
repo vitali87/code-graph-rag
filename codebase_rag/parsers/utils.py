@@ -732,6 +732,33 @@ def has_internal_linkage(props: Mapping[str, object]) -> bool:
 _MEMBER_NAME_FIELDS = (cs.FIELD_PROPERTY, cs.TS_PY_FIELD_ATTRIBUTE, cs.FIELD_FIELD)
 
 
+def go_instantiated_value(node: Node | None) -> Node | None:
+    """The name in a possible Go function value F[T] or pkg.F[T]."""
+    if node is None:
+        return None
+    if node.type == cs.TS_GO_INDEX_EXPRESSION:
+        base = node.child_by_field_name(cs.TS_GO_FIELD_OPERAND)
+        if base and base.type in (cs.TS_GO_IDENTIFIER, cs.TS_GO_SELECTOR_EXPRESSION):
+            return base
+    if node.type == cs.TS_GO_TYPE_INSTANTIATION_EXPRESSION:
+        return node.child_by_field_name(cs.FIELD_TYPE)
+    return None
+
+
+def go_instantiated_callee(call: Node) -> Node | None:
+    """The function name shared by the index and conversion parses (#3104).
+
+    Syntax alone cannot distinguish an instantiation from indexing a
+    slice or converting a value. Only a resolved function licenses a call.
+    """
+    if call.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION:
+        typ = call.child_by_field_name(cs.FIELD_TYPE)
+        if typ and typ.type == cs.TS_GO_GENERIC_TYPE:
+            return typ.child_by_field_name(cs.FIELD_TYPE)
+        return None
+    return go_instantiated_value(call.child_by_field_name(cs.FIELD_FUNCTION))
+
+
 def member_call_name(node: Node) -> Node | None:
     """The method name a member call invokes, or None for any other call."""
     # Java `method_invocation` / PHP `member_call_expression`: the call
@@ -741,6 +768,12 @@ def member_call_name(node: Node) -> Node | None:
     ):
         return name
     func = node.child_by_field_name(cs.FIELD_FUNCTION)
+    if node.type == cs.TS_GO_TYPE_CONVERSION_EXPRESSION or (
+        func and func.type == cs.TS_GO_INDEX_EXPRESSION
+    ):
+        func = go_instantiated_callee(node)
+        if func and func.type == cs.TS_GO_QUALIFIED_TYPE:
+            return func.child_by_field_name(cs.FIELD_NAME)
     if func is not None and func.type == cs.TS_GENERIC_FUNCTION:
         # Rust turbofish `x.parse::<u64>()`.
         func = func.child_by_field_name(cs.FIELD_FUNCTION)

@@ -10,7 +10,11 @@ from ...types_defs import FunctionLocation, FunctionSpanKey, SpanBinding
 from ..csharp_frontend import CallSiteKey
 from ..frontends.protocol import ResolvedCallSite
 from ..semantic_call_join import call_site_key, resolve_call_site
-from ..utils import conflicting_declaration_spans, safe_decode_text
+from ..utils import (
+    conflicting_declaration_spans,
+    go_instantiated_callee,
+    safe_decode_text,
+)
 from . import utils as go_utils
 from .utils import type_identifier_text, written_type_text
 
@@ -437,14 +441,18 @@ class GoTypeInferenceEngine:
         # The callee NAME token, matching the gotypes tool's `calleeName`: a bare
         # identifier for `Foo()`, the `field` child for `x.M()` / `pkg.F()`, and
         # the inner name for generic (`Gen[T]()`) and parenthesised callees.
-        func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        func = go_instantiated_callee(call_node) or call_node.child_by_field_name(
+            cs.TS_FIELD_FUNCTION
+        )
         return self._name_from_callee(func)
 
     def _name_from_callee(self, node: Node | None) -> Node | None:
         if node is None:
             return None
-        if node.type == cs.TS_GO_IDENTIFIER:
+        if node.type in (cs.TS_GO_IDENTIFIER, cs.TS_GO_TYPE_IDENTIFIER):
             return node
+        if node.type == cs.TS_GO_QUALIFIED_TYPE:
+            return node.child_by_field_name(cs.FIELD_NAME)
         if node.type == cs.TS_GO_SELECTOR_EXPRESSION:
             return node.child_by_field_name(cs.FIELD_FIELD)
         if node.type == cs.TS_GO_INDEX_EXPRESSION:

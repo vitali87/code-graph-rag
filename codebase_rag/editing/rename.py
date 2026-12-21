@@ -57,6 +57,7 @@ from ..parsers.go.module_paths import read_package_clause
 from ..parsers.java import utils as java_utils
 from ..parsers.js_ts.overloads import overload_signatures
 from ..parsers.py.overloads import overload_stub_names
+from ..parsers.utils import go_instantiated_callee
 from ..types_defs import PropertyParams, ResultRow
 from ..utils import qn_markers
 from ..utils.path_utils import (
@@ -1177,6 +1178,8 @@ def _callee_span(
     best = call_node_at(root, line, col, recorded_end)
     if best is None:
         return None
+    if language == cs.SupportedLanguage.GO and (base := go_instantiated_callee(best)):
+        return base.start_byte, base.end_byte
     func = best.child_by_field_name(cs.FIELD_FUNCTION)
     if func is not None:
         return func.start_byte, func.end_byte

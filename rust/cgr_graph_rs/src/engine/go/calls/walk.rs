@@ -22,11 +22,12 @@ use crate::engine::go::syntax::{
     COMMUNICATION_CASE, COMPOSITE_LITERAL, DEFAULT_CASE, EXPRESSION_CASE, EXPRESSION_LIST,
     FIELD_ARGUMENTS, FIELD_BODY, FIELD_FIELD, FIELD_FUNCTION, FIELD_NAME, FIELD_OPERAND,
     FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RIGHT, FIELD_TYPE, FIELD_VALUE, FUNCTION_DECLARATION,
-    FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, KEYED_ELEMENT, LITERAL_ELEMENT, LITERAL_VALUE,
-    METHOD_DECLARATION, PARAMETER_DECLARATION, PARENTHESIZED_EXPRESSION, POINTER_TYPE,
-    QUALIFIED_TYPE, RETURN_STATEMENT, SELECTOR_EXPRESSION, SHORT_VAR_DECLARATION, SOURCE_FILE,
-    TYPE_ALIAS, TYPE_ASSERTION_EXPRESSION, TYPE_CASE, TYPE_IDENTIFIER, TYPE_SPEC, UNARY_EXPRESSION,
-    VARIADIC_ARGUMENT, VAR_SPEC,
+    FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, INDEX_EXPRESSION, KEYED_ELEMENT, LITERAL_ELEMENT,
+    LITERAL_VALUE, METHOD_DECLARATION, PARAMETER_DECLARATION, PARENTHESIZED_EXPRESSION,
+    POINTER_TYPE, QUALIFIED_TYPE, RETURN_STATEMENT, SELECTOR_EXPRESSION, SHORT_VAR_DECLARATION,
+    SOURCE_FILE, TYPE_ALIAS, TYPE_ASSERTION_EXPRESSION, TYPE_CASE, TYPE_CONVERSION_EXPRESSION,
+    TYPE_IDENTIFIER, TYPE_INSTANTIATION_EXPRESSION, TYPE_SPEC, UNARY_EXPRESSION, VARIADIC_ARGUMENT,
+    VAR_SPEC,
 };
 use crate::engine::merge::Label;
 
@@ -171,12 +172,7 @@ fn site_properties(node: Node<'_>) -> SiteProps {
         (KEY_END_LINE, Property::Number(end.row + 1)),
         (KEY_END_COL, Property::Number(end.column)),
     ];
-    if let Some(args) = field(node, FIELD_ARGUMENTS).or_else(|| {
-        named_children(node)
-            .into_iter()
-            .find(|child| child.kind() == ARGUMENT_LIST)
-    }) {
-        let positional = named_children(args);
+    if let Some((args, positional)) = arguments_and_values(node) {
         props.push((KEY_ARG_COUNT, Property::Number(positional.len())));
         props.push((KEY_KWARG_NAMES, Property::List(Vec::new())));
         let spread = positional.iter().any(|arg| arg.kind() == VARIADIC_ARGUMENT)
@@ -208,15 +204,57 @@ fn set_entry<K: PartialEq, V>(map: &mut Vec<(K, V)>, key: K, value: V) {
     }
 }
 
+fn instantiated_value(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        INDEX_EXPRESSION => field(node, FIELD_OPERAND)
+            .filter(|base| matches!(base.kind(), IDENTIFIER | SELECTOR_EXPRESSION)),
+        TYPE_INSTANTIATION_EXPRESSION => field(node, FIELD_TYPE),
+        _ => None,
+    }
+}
+
+fn instantiated_callee(call: Node<'_>) -> Option<Node<'_>> {
+    if call.kind() == TYPE_CONVERSION_EXPRESSION {
+        let typ = field(call, FIELD_TYPE).filter(|typ| typ.kind() == GENERIC_TYPE)?;
+        return field(typ, FIELD_TYPE);
+    }
+    instantiated_value(field(call, FIELD_FUNCTION)?)
+}
+
+fn function_node(call: Node<'_>) -> Option<Node<'_>> {
+    instantiated_callee(call).or_else(|| field(call, FIELD_FUNCTION))
+}
+
+fn arguments_and_values(node: Node<'_>) -> Option<(Node<'_>, Vec<Node<'_>>)> {
+    if node.kind() == TYPE_CONVERSION_EXPRESSION && instantiated_callee(node).is_some() {
+        return Some((node, field(node, FIELD_OPERAND).into_iter().collect()));
+    }
+    let args = field(node, FIELD_ARGUMENTS).or_else(|| {
+        named_children(node)
+            .into_iter()
+            .find(|child| child.kind() == ARGUMENT_LIST)
+    })?;
+    Some((args, named_children(args)))
+}
+
+fn call_arguments(call: Node<'_>) -> Vec<Node<'_>> {
+    arguments_and_values(call)
+        .map(|(_, values)| values)
+        .unwrap_or_default()
+}
+
 /// `member_call_name` for a Go node: the selector's field.
 fn member_call_name(node: Node<'_>) -> Option<Node<'_>> {
-    let func = field(node, FIELD_FUNCTION)?;
+    let func = function_node(node)?;
+    if func.kind() == QUALIFIED_TYPE {
+        return field(func, FIELD_NAME);
+    }
     field(func, FIELD_FIELD)
 }
 
 /// `_passes_every_result`: `f(pair())` under a Go source file.
 fn passes_every_result(args: Node<'_>, positional: &[Node<'_>]) -> bool {
-    if args.kind() != ARGUMENT_LIST
+    if !matches!(args.kind(), ARGUMENT_LIST | TYPE_CONVERSION_EXPRESSION)
         || positional.len() != 1
         || positional[0].kind() != CALL_EXPRESSION
     {
@@ -974,7 +1012,11 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     ) {
         let saved = (self.site.clone(), self.resolution);
         self.set_site(Some(arg));
-        if !matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION) || arg.byte_range().is_empty() {
+        let base = instantiated_value(arg);
+        let arg = base.unwrap_or(arg);
+        if (base.is_none() && !matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION))
+            || arg.byte_range().is_empty()
+        {
             (self.site, self.resolution) = saved;
             return;
         }
@@ -982,14 +1024,17 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         // The value's own site, as a call's: with none, a local declared in
         // any block of the caller, before or after the value, would hide the
         // package function it names (PR #3829 review).
-        let resolved = self.resolver.resolve(
-            &arg_text,
-            &self.module_qn.clone(),
-            caller.locals.as_ref(),
-            caller.class_context.as_deref(),
-            caller_qn,
-            Some(arg.start_byte()),
-        );
+        let resolved = self
+            .resolver
+            .resolve(
+                &arg_text,
+                &self.module_qn.clone(),
+                caller.locals.as_ref(),
+                caller.class_context.as_deref(),
+                caller_qn,
+                Some(arg.start_byte()),
+            )
+            .filter(|target| base.is_none() || self.exact_function(target));
         if let Some((res_label, res_qn)) = resolved {
             let target = if res_label == Label::Class {
                 let variants = self.view().variants(&res_qn);
@@ -1053,11 +1098,9 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         rel_type: &'static str,
     ) {
         let saved = self.resolver.last_resolution;
-        if let Some(args) = field(call, FIELD_ARGUMENTS) {
-            for arg in named_children(args) {
-                for value in first_class_values(arg) {
-                    self.callback_edge(caller, label, value, rel_type);
-                }
+        for arg in call_arguments(call) {
+            for value in first_class_values(arg) {
+                self.callback_edge(caller, label, value, rel_type);
             }
         }
         self.resolver.last_resolution = saved;
@@ -1157,18 +1200,17 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     /// `_collect_callable_flow`, the resolver's verdict kept.
     fn collect_callable_flow(&mut self, caller: &Caller<'_>, call: Node<'_>, callee_qn: &str) {
         let saved = self.resolver.last_resolution;
-        let positional = field(call, FIELD_ARGUMENTS)
-            .map(named_children)
-            .unwrap_or_default();
+        let positional = call_arguments(call);
         for (position, raw) in positional.into_iter().enumerate() {
-            let arg = raw;
-            if !matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
+            let base = instantiated_value(raw);
+            let arg = base.unwrap_or(raw);
+            if base.is_none() && !matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION) {
                 continue;
             }
             let Some(arg_text) = name_text(arg, self.source) else {
                 continue;
             };
-            if arg.kind() == IDENTIFIER && caller.params.contains(&arg_text) {
+            if base.is_none() && arg.kind() == IDENTIFIER && caller.params.contains(&arg_text) {
                 self.out.flow.args.push(FlowArg {
                     callee_qn: callee_qn.to_owned(),
                     position,
@@ -1178,14 +1220,17 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 });
                 continue;
             }
-            let resolved = self.resolver.resolve(
-                &arg_text,
-                &self.module_qn.clone(),
-                caller.locals.as_ref(),
-                caller.class_context.as_deref(),
-                caller.resolve_as.as_deref(),
-                Some(arg.start_byte()),
-            );
+            let resolved = self
+                .resolver
+                .resolve(
+                    &arg_text,
+                    &self.module_qn.clone(),
+                    caller.locals.as_ref(),
+                    caller.class_context.as_deref(),
+                    caller.resolve_as.as_deref(),
+                    Some(arg.start_byte()),
+                )
+                .filter(|target| base.is_none() || self.exact_function(target));
             if let Some((Label::Function | Label::Method | Label::Class, qn)) = resolved {
                 self.out.flow.args.push(FlowArg {
                     callee_qn: callee_qn.to_owned(),
@@ -1212,27 +1257,30 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             return;
         };
         let saved = self.resolver.last_resolution;
-        let positional = field(call, FIELD_ARGUMENTS)
-            .map(named_children)
-            .unwrap_or_default();
+        let positional = call_arguments(call);
         for (param_name, index) in params {
             let Some(arg) = positional.get(index).copied() else {
                 continue;
             };
             let saved_site = (self.site.clone(), self.resolution);
             self.set_site(Some(arg));
-            if matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION)
+            let base = instantiated_value(arg);
+            let arg = base.unwrap_or(arg);
+            if (base.is_some() || matches!(arg.kind(), IDENTIFIER | SELECTOR_EXPRESSION))
                 && !arg.byte_range().is_empty()
             {
                 let arg_text = self.text(arg);
-                let resolved = self.resolver.resolve(
-                    &arg_text,
-                    &self.module_qn.clone(),
-                    caller.locals.as_ref(),
-                    caller.class_context.as_deref(),
-                    caller.resolve_as.as_deref(),
-                    Some(arg.start_byte()),
-                );
+                let resolved = self
+                    .resolver
+                    .resolve(
+                        &arg_text,
+                        &self.module_qn.clone(),
+                        caller.locals.as_ref(),
+                        caller.class_context.as_deref(),
+                        caller.resolve_as.as_deref(),
+                        Some(arg.start_byte()),
+                    )
+                    .filter(|target| base.is_none() || self.exact_function(target));
                 if let Some((res_label, res_qn)) = resolved {
                     self.record_passed(callee_label, callee_qn, &param_name, res_label, &res_qn);
                 }
@@ -1321,9 +1369,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         else {
             return;
         };
-        let positional = field(call, FIELD_ARGUMENTS)
-            .map(named_children)
-            .unwrap_or_default();
+        let positional = call_arguments(call);
         let mut qns = Vec::new();
         for arg in positional {
             let found = if arg.kind() == IDENTIFIER {
@@ -1423,6 +1469,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         };
         let locals = self.overlay_span_binding(caller, &call_name, call);
         let callee = self.go_callee(caller, call, &call_name, locals.as_ref());
+        if instantiated_callee(call).is_some()
+            && !callee
+                .as_ref()
+                .is_some_and(|target| self.exact_function(target))
+        {
+            return;
+        }
         match callee {
             None => {
                 if !call_name.contains(DOT) {
@@ -1437,9 +1490,14 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         }
     }
 
+    // An index or conversion only counts as a call with an exact function target.
+    fn exact_function(&self, target: &Callee) -> bool {
+        target.0 == Label::Function && self.resolver.last_resolution == Resolution::Exact
+    }
+
     /// `_get_call_target_name` for a Go call.
     fn call_target_name(&self, call: Node<'_>) -> Option<String> {
-        let func = field(call, FIELD_FUNCTION)?;
+        let func = function_node(call)?;
         match func.kind() {
             PARENTHESIZED_EXPRESSION => None,
             SELECTOR_EXPRESSION => {
@@ -1448,7 +1506,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 }
                 Some(self.text(func))
             }
-            IDENTIFIER => Some(self.text(func)),
+            IDENTIFIER | TYPE_IDENTIFIER | QUALIFIED_TYPE => Some(self.text(func)),
             _ => None,
         }
         .filter(|name| !name.is_empty())
@@ -1533,7 +1591,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         if view.facts.calls.is_empty() && view.facts.externals.is_empty() {
             return None;
         }
-        let name_node = callee_name_node(field(call, FIELD_FUNCTION))?;
+        let name_node = callee_name_node(function_node(call))?;
         let name = name_text(name_node, self.source)?;
         let rel = view.module_path(&self.module_qn)?.to_owned();
         let point = name_node.start_position();
@@ -2141,6 +2199,7 @@ fn captures(root: Node<'_>) -> (Vec<Node<'_>>, Vec<Node<'_>>, Vec<Node<'_>>) {
             FUNCTION_DECLARATION | METHOD_DECLARATION => functions.push(node),
             TYPE_SPEC | TYPE_ALIAS => classes.push(node),
             CALL_EXPRESSION => calls.push(node),
+            TYPE_CONVERSION_EXPRESSION if instantiated_callee(node).is_some() => calls.push(node),
             _ => {}
         }
         stack.extend(children(node).into_iter().rev());
@@ -2281,9 +2340,10 @@ fn asserted_receiver_call_name(selector: Node<'_>, source: &[u8]) -> Option<Stri
 pub(super) fn callee_name_node(node: Option<Node<'_>>) -> Option<Node<'_>> {
     let node = node?;
     match node.kind() {
-        IDENTIFIER => Some(node),
+        IDENTIFIER | TYPE_IDENTIFIER => Some(node),
+        QUALIFIED_TYPE => field(node, FIELD_NAME),
         SELECTOR_EXPRESSION => field(node, FIELD_FIELD),
-        crate::engine::go::syntax::INDEX_EXPRESSION => callee_name_node(field(node, FIELD_OPERAND)),
+        INDEX_EXPRESSION => callee_name_node(field(node, FIELD_OPERAND)),
         PARENTHESIZED_EXPRESSION => callee_name_node(named_children(node).first().copied()),
         _ => None,
     }
