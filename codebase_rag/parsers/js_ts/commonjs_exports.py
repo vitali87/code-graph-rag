@@ -73,19 +73,33 @@ _FUNCTIONS = frozenset(
         cs.TS_METHOD_DEFINITION,
     }
 )
-# Scopes across which a `var` declaration does not hoist.
-_VAR_SCOPE_BOUNDARIES = _FUNCTIONS | {cs.TS_CLASS_STATIC_BLOCK}
+# Non-function scopes that create their own `var` scope rather than hoisting
+# into the enclosing function or module.
+_ISOLATED_VAR_SCOPES = frozenset(
+    {
+        cs.TS_CLASS_STATIC_BLOCK,
+        cs.TS_INTERNAL_MODULE,
+        cs.TS_MODULE,
+    }
+)
+# Nodes across which a `var` declaration does not hoist (including ambient
+# `declare ...` statements, which describe globals rather than local bindings).
+_VAR_SCOPE_BOUNDARIES = _FUNCTIONS | _ISOLATED_VAR_SCOPES | {cs.TS_AMBIENT_DECLARATION}
 # A function invoked where it is written, directly or through `.call` /
 # `.apply`, runs its body at once.
 _INVOKABLE = frozenset({cs.TS_FUNCTION_EXPRESSION, cs.TS_ARROW_FUNCTION})
 _INVOKE_METHODS = frozenset({cs.JS_METHOD_CALL, cs.JS_METHOD_APPLY})
-_SCOPES = _FUNCTIONS | {
-    cs.TS_STATEMENT_BLOCK,
-    cs.TS_JS_SWITCH_BODY,
-    cs.TS_JS_CATCH_CLAUSE,
-    cs.TS_JS_FOR_STATEMENT,
-    cs.TS_JS_FOR_IN_STATEMENT,
-}
+_SCOPES = (
+    _FUNCTIONS
+    | _ISOLATED_VAR_SCOPES
+    | {
+        cs.TS_STATEMENT_BLOCK,
+        cs.TS_JS_SWITCH_BODY,
+        cs.TS_JS_CATCH_CLAUSE,
+        cs.TS_JS_FOR_STATEMENT,
+        cs.TS_JS_FOR_IN_STATEMENT,
+    }
+)
 _PATTERNS = frozenset(
     {
         cs.TS_OBJECT_PATTERN,
@@ -821,15 +835,22 @@ class _Module:
             names = _module_names(scope)
         elif scope.type in _FUNCTIONS:
             names = _function_scope_names(scope, strict)
+        elif scope.type in _ISOLATED_VAR_SCOPES:
+            names = _declared_names(scope, strict)
         else:
             names = _declared_names(scope, strict)
-            function = scope.parent
+            owner = scope.parent
             if (
-                function is not None
-                and function.type in _FUNCTIONS
-                and function.child_by_field_name(cs.FIELD_BODY) == scope
+                owner is not None
+                and owner.type in (_FUNCTIONS | _ISOLATED_VAR_SCOPES)
+                and owner.child_by_field_name(cs.FIELD_BODY) == scope
             ):
-                names = chain(names, _function_scope_names(function, strict))
+                extra = (
+                    _function_scope_names(owner, strict)
+                    if owner.type in _FUNCTIONS
+                    else _declared_names(owner, strict)
+                )
+                names = chain(names, extra)
         return sum(1 for bound in names if bound == name)
 
     def _is_strict(self, scope: Node) -> bool:
@@ -1187,13 +1208,30 @@ def _declared_names(scope: Node, strict: bool = False) -> Iterator[str]:
         if initializer is not None:
             yield from _declarator_names(initializer)
         return
+    if scope.type in _ISOLATED_VAR_SCOPES:
+        body = scope.child_by_field_name(cs.FIELD_BODY)
+        if body is not None and body.type == cs.TS_STATEMENT_BLOCK:
+            yield from _hoisted_var_names(list(body.named_children))
+        return
     yield from _function_names(scope, strict)
+
+
+def _hoisted_var_names(pending: list[Node]) -> Iterator[str]:
+    while pending:
+        node = pending.pop()
+        if node.type == cs.TS_VARIABLE_DECLARATION:
+            yield from _declarator_names(node)
+        elif node.type == cs.TS_JS_FOR_IN_STATEMENT and _declares_var(node):
+            yield from _pattern_names(node.child_by_field_name(cs.FIELD_LEFT))
+        if node.type not in _VAR_SCOPE_BOUNDARIES:
+            pending.extend(node.named_children)
 
 
 def _module_names(root: Node) -> Iterator[str]:
     # The names the module's own statements declare or import, once per
     # declaration, including `var` declarations hoisted from module-level
-    # blocks and statements.
+    # blocks and statements (stopping at functions, static blocks, TypeScript
+    # namespaces/modules, and ambient declarations).
     pending: list[Node] = []
     for statement in root.named_children:
         node = statement
@@ -1205,16 +1243,9 @@ def _module_names(root: Node) -> Iterator[str]:
             yield from _declarator_names(node)
         elif node.type in _NAMED_DECLARATIONS:
             yield from _pattern_names(node.child_by_field_name(cs.FIELD_NAME))
-        else:
+        elif node.type not in _VAR_SCOPE_BOUNDARIES:
             pending.append(node)
-    while pending:
-        node = pending.pop()
-        if node.type == cs.TS_VARIABLE_DECLARATION:
-            yield from _declarator_names(node)
-        elif node.type == cs.TS_JS_FOR_IN_STATEMENT and _declares_var(node):
-            yield from _pattern_names(node.child_by_field_name(cs.FIELD_LEFT))
-        if node.type not in _VAR_SCOPE_BOUNDARIES:
-            pending.extend(node.named_children)
+    yield from _hoisted_var_names(pending)
 
 
 def _function_names(function: Node, strict: bool = False) -> Iterator[str]:
@@ -1458,6 +1489,8 @@ def _block_names(block: Node) -> Iterator[str]:
         else block.named_children
     )
     for statement in statements:
+        if statement.type == cs.TS_EXPORT_STATEMENT:
+            statement = statement.child_by_field_name(cs.FIELD_DECLARATION) or statement
         if statement.type == cs.TS_LEXICAL_DECLARATION:
             yield from _declarator_names(statement)
         elif statement.type in _NAMED_DECLARATIONS:
@@ -1671,8 +1704,8 @@ def _rebinds_module_name(node: Node, root: Node) -> bool:
         cs.TS_GENERATOR_FUNCTION_DECLARATION,
     ):
         return False
-    return _nearest_function(node) is None and not any(
-        ancestor.type == cs.TS_ARROW_FUNCTION for ancestor in _ancestors(node)
+    return not any(
+        ancestor.type in _VAR_SCOPE_BOUNDARIES for ancestor in _ancestors(node)
     )
 
 

@@ -470,3 +470,53 @@ def test_destructuring_defaults_stay_exact_while_targets_invalidate(
         if verdict == cs.EdgeResolution.EXACT
     }
     assert exact == {"destructure.run", "destructure.keep"}
+
+
+def test_namespace_ambient_and_static_block_var_scopes_stay_isolated() -> None:
+    from codebase_rag.parsers.js_ts.commonjs_exports import LocalBindings
+
+    parsers, _ = load_parsers()
+    if "typescript" not in parsers:
+        pytest.skip("typescript parser not available")
+    parser = parsers["typescript"]
+
+    def require_bases(source: str) -> dict[str, str | None]:
+        tree = parser.parse(source.encode("utf-8"))
+        bindings = LocalBindings(tree.root_node)
+        found: dict[str, str | None] = {}
+        pending = [tree.root_node]
+        while pending:
+            node = pending.pop()
+            if node.type == cs.TS_CALL_EXPRESSION:
+                callee = node.child_by_field_name(cs.FIELD_FUNCTION)
+                args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
+                if (
+                    callee is not None
+                    and callee.text == b"require"
+                    and args is not None
+                    and args.named_children
+                ):
+                    spec = (
+                        (args.named_children[0].text or b"")
+                        .decode("utf-8")
+                        .strip("\"'")
+                    )
+                    found[spec] = bindings.loader_base(callee)
+            pending.extend(node.named_children)
+        return found
+
+    ns_bases = require_bases(
+        'namespace N { var require = customLoader; require("./inner"); }\n'
+        "module M { var require = customLoader; }\n"
+        "declare var require: any;\n"
+        'require("./outer");\n'
+    )
+    assert ns_bases == {"./inner": None, "./outer": cs.PATH_CURRENT_DIR}
+
+    static_bases = require_bases(
+        "function outer() {\n"
+        '  class C { static { var require = fake; require("./inner"); } }\n'
+        '  require("./outer");\n'
+        "}\n"
+    )
+    assert static_bases == {"./inner": None, "./outer": cs.PATH_CURRENT_DIR}
