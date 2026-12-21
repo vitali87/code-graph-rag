@@ -97,112 +97,80 @@ def _ingestor() -> MemgraphIngestor:
     return MemgraphIngestor(host="localhost", port=7687)
 
 
-_DELIBERATE_EXITS = [
-    pytest.param(typer.Exit(), 0, id="typer-exit-0"),
-    pytest.param(typer.Exit(1), 1, id="typer-exit-1"),
-    pytest.param(typer.Exit(code=3), 3, id="typer-exit-3-keyword"),
-    pytest.param(SystemExit(0), 0, id="system-exit-0"),
-    pytest.param(SystemExit(4), 4, id="system-exit-4"),
-    pytest.param(typer.Abort(), None, id="typer-abort"),
-    pytest.param(click.UsageError("no such project"), 2, id="click-usage-error"),
-    pytest.param(click.ClickException("refused"), 1, id="click-exception"),
-]
+_DELIBERATE_EXITS: tuple[tuple[BaseException, int | None], ...] = (
+    (typer.Exit(), 0),
+    (typer.Exit(1), 1),
+    (typer.Exit(code=3), 3),
+    (SystemExit(0), 0),
+    (SystemExit(4), 4),
+    (typer.Abort(), None),
+    (click.UsageError("no such project"), 2),
+    (click.ClickException("refused"), 1),
+)
 
 
 def _exit_code(error: BaseException) -> int | str | None:
     match error:
         case SystemExit():
             return error.code
-        # typer's own Exit is listed: a typer that vendors click raises a type
-        # that is not click's (review of PR 2496).
         case typer.Exit() | click.exceptions.Exit() | click.ClickException():
             return error.exit_code
         case _:
             return None
 
 
-class TestDeliberateExitInsideTheConnection:
-    @pytest.mark.parametrize(("stop", "code"), _DELIBERATE_EXITS)
-    def test_is_not_logged_as_a_failure(
-        self,
-        stop: BaseException,
-        code: int | None,
-        conn: MagicMock,
-        logged: list[_Logged],
-    ) -> None:
+async def test_deliberate_exits_not_logged_as_failures_sync_async_and_cause(
+    conn: MagicMock, logged: list[_Logged]
+) -> None:
+    for stop, code in _DELIBERATE_EXITS:
+        logged.clear()
         with pytest.raises(type(stop)) as raised, _ingestor():
             raise stop
-
-        assert _alarming(logged) == []
-        # The exit itself is untouched: same object, so the same exit code.
+        assert _alarming(logged) == [], stop
         assert raised.value is stop
         assert _exit_code(raised.value) == code
 
-    async def test_is_not_logged_as_a_failure_from_async_with(
-        self, conn: MagicMock, logged: list[_Logged]
-    ) -> None:
-        # `cgr start` holds its connection with `async with`.
-        stop = typer.Exit(1)
-        with pytest.raises(typer.Exit) as raised:
-            async with _ingestor():
-                raise stop
+    # `async with` behaves identically.
+    logged.clear()
+    cm = _ingestor()
+    err = typer.Exit(1)
+    with pytest.raises(typer.Exit) as raised:
+        async with cm:
+            raise err
+    assert _alarming(logged) == []
+    assert raised.value.exit_code == 1
 
-        assert _alarming(logged) == []
-        assert raised.value.exit_code == 1
-
-    def test_keeps_its_cause_for_a_debug_log(
-        self, conn: MagicMock, logged: list[_Logged]
-    ) -> None:
-        # A command may turn a real failure into its own message and an exit
-        # (the sync marker write does); the cause must stay reachable with
-        # LOGURU_LEVEL=DEBUG rather than vanish.
-        cause = ConnectionError("marker write failed")
-        with pytest.raises(typer.Exit), _ingestor():
-            raise typer.Exit(1) from cause
-
-        debug = [r for r in logged if r.level == "DEBUG" and r.error is not None]
-        assert len(debug) == 1
-        assert debug[0].error is not None
-        assert debug[0].error.__cause__ is cause
+    # Chained cause stays visible at DEBUG.
+    logged.clear()
+    cause = ConnectionError("marker write failed")
+    with pytest.raises(typer.Exit), _ingestor():
+        raise typer.Exit(1) from cause
+    debug = [r for r in logged if r.level == "DEBUG" and r.error is not None]
+    assert len(debug) == 1
+    assert debug[0].error is not None
+    assert debug[0].error.__cause__ is cause
 
 
-class TestWhatMustNotChange:
-    @pytest.mark.parametrize(
-        "error",
-        [
-            pytest.param(ConnectionError("bolt connection lost"), id="connection"),
-            pytest.param(ValueError("bad row"), id="value"),
-            # typer.Exit and click.Abort are RuntimeErrors; the check must not
-            # widen to their base and swallow real runtime failures.
-            pytest.param(RuntimeError("query failed"), id="runtime"),
-            pytest.param(
-                RenameRefused("refused", [], []), id="refusal-not-turned-into-exit"
-            ),
-        ],
-    )
-    def test_a_real_error_is_still_logged_with_its_traceback_and_propagates(
-        self, error: Exception, conn: MagicMock, logged: list[_Logged]
-    ) -> None:
+def test_real_errors_logged_and_connection_flushed_and_closed(
+    conn: MagicMock, logged: list[_Logged]
+) -> None:
+    for error in (
+        ConnectionError("bolt connection lost"),
+        ValueError("bad row"),
+        RuntimeError("query failed"),
+        RenameRefused("refused", [], []),
+    ):
+        logged.clear()
         with pytest.raises(type(error)) as raised, _ingestor():
             raise error
-
         assert raised.value is error
         errors = [r for r in logged if r.level == "ERROR"]
         assert [r.message for r in errors] == [ls.MG_EXCEPTION.format(error=error)]
         assert errors[0].error is error
 
-    @pytest.mark.parametrize(
-        "stop",
-        [
-            pytest.param(None, id="normal-exit"),
-            pytest.param(typer.Exit(1), id="deliberate-exit"),
-            pytest.param(SystemExit(2), id="system-exit"),
-            pytest.param(RuntimeError("query failed"), id="real-error"),
-        ],
-    )
-    def test_the_connection_is_flushed_and_closed_on_every_way_out(
-        self, stop: BaseException | None, conn: MagicMock
-    ) -> None:
+    # Connection flushes and closes on normal exit, deliberate exit, SystemExit, and errors.
+    for stop in (None, typer.Exit(1), SystemExit(2), RuntimeError("query failed")):
+        conn.close.reset_mock()
         ingestor = _ingestor()
         with patch.object(MemgraphIngestor, "flush_all") as flush:
             if stop is None:
@@ -211,65 +179,85 @@ class TestWhatMustNotChange:
             else:
                 with pytest.raises(type(stop)), ingestor:
                     raise stop
-
-        # A deliberate exit ends the command like a return does, so what it
-        # buffered is still written.
         flush.assert_called_once_with()
         conn.close.assert_called_once_with()
         assert ingestor._executor is None
 
-    def test_a_flush_failure_on_a_deliberate_exit_is_reported_and_keeps_the_exit(
-        self, conn: MagicMock, logged: list[_Logged]
-    ) -> None:
-        lost = RuntimeError("write lost")
-        with (
-            patch.object(MemgraphIngestor, "flush_all", side_effect=lost),
-            pytest.raises(typer.Exit) as raised,
-            _ingestor(),
-        ):
-            raise typer.Exit(3)
-
-        assert raised.value.exit_code == 3
-        assert (
-            "ERROR",
-            ls.MG_FLUSH_ERROR.format(error=lost),
-        ) in {(r.level, r.message) for r in logged}
-        conn.close.assert_called_once_with()
+    # Flush error during deliberate exit is logged without swallowing the exit code.
+    logged.clear()
+    conn.close.reset_mock()
+    lost = RuntimeError("write lost")
+    with (
+        patch.object(MemgraphIngestor, "flush_all", side_effect=lost),
+        pytest.raises(typer.Exit) as raised,
+        _ingestor(),
+    ):
+        raise typer.Exit(3)
+    assert raised.value.exit_code == 3
+    assert ("ERROR", ls.MG_FLUSH_ERROR.format(error=lost)) in {
+        (r.level, r.message) for r in logged
+    }
+    conn.close.assert_called_once_with()
 
 
 def _with_projects(*names: str) -> AbstractContextManager[MagicMock]:
     return patch.object(MemgraphIngestor, "list_projects", return_value=list(names))
 
 
-class TestDeletingAProjectThatIsNotThere:
-    def test_prints_only_the_not_found_message(
-        self, conn: MagicMock, logged: list[_Logged]
-    ) -> None:
-        with (
-            _with_projects(_STORED_NAME, _OTHER_PROJECT),
-            patch("codebase_rag.cli.delete_project_embeddings") as embeddings,
-        ):
-            result = runner.invoke(app, ["delete-project", "-n", "click"])
+def test_cli_delete_project_and_rename_refusal_exit_cleanly(
+    conn: MagicMock, logged: list[_Logged], tmp_path: Path
+) -> None:
+    # Deleting unknown project exits 1 with clean message, no ERROR log.
+    with (
+        _with_projects(_STORED_NAME, _OTHER_PROJECT),
+        patch("codebase_rag.cli.delete_project_embeddings") as embeddings,
+    ):
+        result = runner.invoke(app, ["delete-project", "-n", "click"])
+    assert result.exit_code == 1
+    assert "Project 'click' is not indexed" in _plain(result.output)
+    assert _alarming(logged) == []
+    embeddings.assert_not_called()
+    conn.close.assert_called_once_with()
 
-        assert result.exit_code == 1, result.output
-        assert "Project 'click' is not indexed" in _plain(result.output)
-        assert _alarming(logged) == []
-        embeddings.assert_not_called()
-        conn.close.assert_called_once_with()
+    # Real graph failure during delete-project still logs ERROR.
+    logged.clear()
+    conn.close.reset_mock()
+    failure = ConnectionError("bolt connection lost")
+    with patch.object(MemgraphIngestor, "list_projects", side_effect=failure):
+        res_err = runner.invoke(app, ["delete-project", "-n", "click"])
+    assert res_err.exit_code == 1
+    assert "bolt connection lost" in _plain(res_err.output)
+    assert ls.MG_EXCEPTION.format(error=failure) in {
+        r.message for r in logged if r.level == "ERROR"
+    }
+    conn.close.assert_called_once_with()
 
-    def test_a_graph_failure_is_still_reported_as_one(
-        self, conn: MagicMock, logged: list[_Logged]
-    ) -> None:
-        failure = ConnectionError("bolt connection lost")
-        with patch.object(MemgraphIngestor, "list_projects", side_effect=failure):
-            result = runner.invoke(app, ["delete-project", "-n", "click"])
-
-        assert result.exit_code == 1, result.output
-        assert "bolt connection lost" in _plain(result.output)
-        assert ls.MG_EXCEPTION.format(error=failure) in {
-            r.message for r in logged if r.level == "ERROR"
-        }
-        conn.close.assert_called_once_with()
+    # Refused rename exits 1 cleanly without ERROR log.
+    logged.clear()
+    conn.close.reset_mock()
+    refusal = RenameRefused("Refusing to rename proj.ov.fmt@3", [], [])
+    with (
+        patch("codebase_rag.cli.load_parsers", return_value=({}, {})),
+        patch("codebase_rag.graph_updater.GraphUpdater"),
+        patch("codebase_rag.editing.rename.rename", side_effect=refusal),
+    ):
+        res_ren = runner.invoke(
+            app,
+            [
+                "rename",
+                "proj.ov.fmt@3",
+                "format",
+                "--repo-path",
+                str(tmp_path),
+                "--project",
+                "proj",
+                "--dry-run",
+            ],
+        )
+    assert res_ren.exit_code == 1
+    assert "Refusing to rename proj.ov.fmt@3" in _plain(res_ren.output)
+    assert _alarming(logged) == []
+    conn.close.assert_called_once_with()
 
 
 def _clean_args(repo: Path) -> list[str]:
@@ -283,90 +271,24 @@ def _clean_args(repo: Path) -> list[str]:
     ]
 
 
-class TestCleanThatDoesNotGoAhead:
-    @pytest.fixture(autouse=True)
-    def wipe(self, conn: MagicMock) -> Generator[MagicMock, None, None]:
-        with (
-            _with_projects(_OTHER_PROJECT, _THIS_PROJECT),
-            patch.object(MemgraphIngestor, "clean_database") as wipe,
+def test_cli_clean_declined_aborted_or_non_interactive_exits_cleanly(
+    conn: MagicMock, logged: list[_Logged], tmp_path: Path
+) -> None:
+    with (
+        _with_projects(_OTHER_PROJECT, _THIS_PROJECT),
+        patch.object(MemgraphIngestor, "clean_database") as wipe,
+    ):
+        for interactive, user_input, expected_text in (
+            (True, "n\n", cs.CLI_MSG_CLEAN_ABORTED),
+            (True, "", "Aborted"),
+            (False, None, "Refusing to run --clean without a terminal"),
         ):
-            yield wipe
-
-    def test_declining_the_prompt_prints_only_the_abort_message(
-        self,
-        wipe: MagicMock,
-        conn: MagicMock,
-        logged: list[_Logged],
-        tmp_path: Path,
-    ) -> None:
-        with patch("codebase_rag.cli._stdin_is_interactive", return_value=True):
-            result = runner.invoke(app, _clean_args(tmp_path), input="n\n")
-
-        assert result.exit_code == 1, result.output
-        assert cs.CLI_MSG_CLEAN_ABORTED in _plain(result.output)
-        assert _alarming(logged) == []
-        wipe.assert_not_called()
-        conn.close.assert_called_once_with()
-
-    def test_closing_the_prompt_prints_only_the_abort_message(
-        self,
-        wipe: MagicMock,
-        conn: MagicMock,
-        logged: list[_Logged],
-        tmp_path: Path,
-    ) -> None:
-        # Ctrl+D (or Ctrl+C) at the prompt makes click raise Abort, which is
-        # the user saying no as surely as typing it.
-        with patch("codebase_rag.cli._stdin_is_interactive", return_value=True):
-            result = runner.invoke(app, _clean_args(tmp_path), input="")
-
-        assert result.exit_code == 1, result.output
-        assert "Aborted" in _plain(result.output)
-        assert _alarming(logged) == []
-        wipe.assert_not_called()
-
-    def test_refusing_without_a_terminal_prints_only_the_refusal(
-        self,
-        wipe: MagicMock,
-        conn: MagicMock,
-        logged: list[_Logged],
-        tmp_path: Path,
-    ) -> None:
-        with patch("codebase_rag.cli._stdin_is_interactive", return_value=False):
-            result = runner.invoke(app, _clean_args(tmp_path))
-
-        assert result.exit_code == 1, result.output
-        assert "Refusing to run --clean without a terminal" in _plain(result.output)
-        assert _alarming(logged) == []
-        wipe.assert_not_called()
-        conn.close.assert_called_once_with()
-
-
-class TestRenameRefusal:
-    def test_prints_only_the_refusal(
-        self, conn: MagicMock, logged: list[_Logged], tmp_path: Path
-    ) -> None:
-        refusal = RenameRefused("Refusing to rename proj.ov.fmt@3", [], [])
-        with (
-            patch("codebase_rag.cli.load_parsers", return_value=({}, {})),
-            patch("codebase_rag.graph_updater.GraphUpdater"),
-            patch("codebase_rag.editing.rename.rename", side_effect=refusal),
-        ):
-            result = runner.invoke(
-                app,
-                [
-                    "rename",
-                    "proj.ov.fmt@3",
-                    "format",
-                    "--repo-path",
-                    str(tmp_path),
-                    "--project",
-                    "proj",
-                    "--dry-run",
-                ],
-            )
-
-        assert result.exit_code == 1, result.output
-        assert "Refusing to rename proj.ov.fmt@3" in _plain(result.output)
-        assert _alarming(logged) == []
-        conn.close.assert_called_once_with()
+            logged.clear()
+            with patch(
+                "codebase_rag.cli._stdin_is_interactive", return_value=interactive
+            ):
+                result = runner.invoke(app, _clean_args(tmp_path), input=user_input)
+            assert result.exit_code == 1, result.output
+            assert expected_text in _plain(result.output)
+            assert _alarming(logged) == []
+            wipe.assert_not_called()

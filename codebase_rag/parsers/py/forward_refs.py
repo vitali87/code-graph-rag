@@ -31,10 +31,10 @@ class _ForwardRefReader(ast.NodeTransformer):
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
         head = _head_name(node.value)
-        if head == cs.PY_TYPING_LITERAL:
+        if head == "Literal":
             # `Literal["a"]` holds values, not types.
             return node
-        if head == cs.PY_TYPING_ANNOTATED and isinstance(node.slice, ast.Tuple):
+        if head == "Annotated" and isinstance(node.slice, ast.Tuple):
             # `Annotated[T, metadata]`: only `T` is a type.
             elements = node.slice.elts
             if elements:
@@ -61,7 +61,7 @@ def unquote_forward_refs(annotation: str) -> str:
     not a type expression, or text that does not parse) is returned exactly
     as written, so its spelling, spacing included, never changes.
     """
-    if cs.PY_DOUBLE_QUOTE not in annotation and cs.PY_SINGLE_QUOTE not in annotation:
+    if '"' not in annotation and "'" not in annotation:
         return annotation
     try:
         tree = ast.parse(annotation.strip(), mode=cs.PY_AST_EVAL_MODE)

@@ -207,23 +207,12 @@ JS_FUNCTION_PROTOTYPE_METHODS = frozenset(
 PY_STDLIB_SUBMODULE_ATTRS: frozenset[tuple[str, str]] = frozenset(
     {("os", "path"), ("collections", "abc")}
 )
-PY_DUNDER_ALL = "__all__"
 PY_SYSCONFIG_STDLIB_KEY = "stdlib"
-PY_SYSCONFIG_PLATSTDLIB_KEY = "platstdlib"
-PY_SYSCONFIG_PURELIB_KEY = "purelib"
-PY_SYSCONFIG_PLATLIB_KEY = "platlib"
-PY_SYSCONFIG_DESTSHARED_VAR = "DESTSHARED"
-PY_LIB_DYNLOAD_DIR = "lib-dynload"
-PY_WINDOWS_DLLS_DIR = "DLLs"
 PY_EXT_PYI = ".pyi"
 PY_PKG_INIT_PYI = "__init__.pyi"
-PY_WILDCARD_IMPORT = "*"
 PY_WILDCARD_MAX_DEPTH = 2
 PY_MULTIPROCESSING_MOD = "multiprocessing"
-PY_MULTIPROCESSING_CONTEXT_FILE = "context.py"
 PY_MULTIPROCESSING_CONTEXT_CLASSES = frozenset({"BaseContext", "DefaultContext"})
-TOOL_VERSION_FLAG = "--version"
-GO_TOOL_NAME = "go"
 GO_ENV_GOTOOLCHAIN = "GOTOOLCHAIN"
 GO_ENV_GOTOOLCHAIN_LOCAL = "local"
 
@@ -427,10 +416,6 @@ LUA_STDLIB_MEMBERS: dict[str, frozenset[str]] = {
     ),
 }
 
-# C++ stdlib namespace and type inference prefixes
-CPP_STD_NAMESPACE = "std"
-CPP_PREFIX_IS = "is_"
-CPP_PREFIX_HAS = "has_"
 
 # C++ stdlib entity names for heuristic detection
 CPP_STDLIB_ENTITIES = frozenset(
@@ -494,10 +479,6 @@ JAVA_STDLIB_CLASSES = frozenset(
 # Java type inference constants
 JAVA_LANG_PREFIX = "java.lang."
 JAVA_ARRAY_SUFFIX = "[]"
-JAVA_SUFFIX_EXCEPTION = "Exception"
-JAVA_SUFFIX_ERROR = "Error"
-JAVA_SUFFIX_INTERFACE = "Interface"
-JAVA_SUFFIX_BUILDER = "Builder"
 JAVA_PRIMITIVE_TYPES = frozenset(
     {
         "int",

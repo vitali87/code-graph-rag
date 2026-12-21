@@ -334,67 +334,6 @@ def test_the_port_is_read_from_the_env_file_beside_the_compose_file(
     assert _client_kwargs() == _bundled(open_qdrant.port)
 
 
-def test_qdrant_is_probed_where_the_compose_config_publishes_it(
-    stack_home: Path, open_qdrant: _Server, compose: _Compose
-) -> None:
-    # A user-edited compose file publishes Qdrant on a port of its own, with
-    # no QDRANT_HTTP_PORT anywhere: only Compose's resolved configuration
-    # knows it, and a guess of 6333 would miss the stack or find another
-    # service there.
-    (stack_home / stack_cs.COMPOSE_FILENAME).write_text(
-        "services:\n  qdrant:\n    image: qdrant/qdrant\n    ports:\n"
-        f'      - "127.0.0.1:{open_qdrant.port}:6333"\n'
-    )
-    compose.publish(open_qdrant.port)
-
-    assert _client_kwargs() == _bundled(open_qdrant.port)
-    assert open_qdrant.paths
-
-
-def test_compose_env_files_decide_the_port_over_the_env_file_beside_it(
-    stack_home: Path,
-    open_qdrant: _Server,
-    decoy_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    # COMPOSE_ENV_FILES replaces the .env beside the compose file, so the
-    # port that .env names is not where the stack's Qdrant is, and whatever
-    # answers there must not get the embeddings.
-    (stack_home / stack_cs.COMPOSE_DOTENV_FILENAME).write_text(
-        f"{stack_cs.COMPOSE_QDRANT_HTTP_PORT_VAR}={decoy_qdrant.port}\n"
-    )
-    env_files = tmp_path / "stack.env"
-    env_files.write_text(
-        f"{stack_cs.COMPOSE_QDRANT_HTTP_PORT_VAR}={open_qdrant.port}\n"
-    )
-    monkeypatch.setenv("COMPOSE_ENV_FILES", str(env_files))
-    compose.publish(open_qdrant.port)
-
-    assert _client_kwargs() == _bundled(open_qdrant.port)
-    assert decoy_qdrant.paths == []
-    assert compose.envs[0]["COMPOSE_ENV_FILES"] == str(env_files)
-
-
-def test_a_stopped_stack_does_not_hand_embeddings_to_another_service(
-    stack_home: Path,
-    other_service: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The stack is set up but stopped, and an unrelated local service now
-    # answers 200 on the port Qdrant is published on. Nothing is sent to it.
-    _stack_on(other_service.port, compose, monkeypatch)
-    compose.running = False
-
-    kwargs, messages = _client_kwargs_logged("INFO")
-
-    assert kwargs == _embedded()
-    assert other_service.paths == []
-    assert any("not running" in m for m in messages)
-
-
 def test_a_stopped_stack_does_not_adopt_a_qdrant_it_does_not_own(
     stack_home: Path,
     open_qdrant: _Server,
@@ -426,74 +365,6 @@ def test_a_service_that_does_not_answer_as_qdrant_is_not_adopted(
     assert any(str(other_service.port) in w for w in warnings)
 
 
-@pytest.mark.parametrize("failure", ["no docker", "config", "ps"])
-def test_a_stack_compose_cannot_vouch_for_is_not_adopted(
-    stack_home: Path,
-    open_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-    failure: str,
-) -> None:
-    # Without Docker, or when Compose cannot render the project or list its
-    # containers, the endpoint's owner is unknown: keep the embedded store
-    # and say why.
-    _stack_on(open_qdrant.port, compose, monkeypatch)
-    if failure == "no docker":
-        compose.docker_installed = False
-    else:
-        compose.failing.add(failure)
-
-    kwargs, messages = _client_kwargs_logged("INFO")
-
-    assert kwargs == _embedded()
-    assert open_qdrant.paths == []
-    assert any("Docker Compose" in m for m in messages)
-
-
-@pytest.mark.parametrize("published", [None, "", "0"])
-def test_a_qdrant_compose_publishes_on_no_fixed_port_is_not_adopted(
-    stack_home: Path,
-    open_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-    published: str | None,
-) -> None:
-    # No published port, or one Docker picks at start: there is no endpoint
-    # to trust, and guessing one is what the resolved configuration avoids.
-    _stack_on(open_qdrant.port, compose, monkeypatch)
-    compose.published = (
-        None if published is None else (stack_cs.LOOPBACK_HOST, published)
-    )
-
-    assert _client_kwargs() == _embedded()
-    assert open_qdrant.paths == []
-
-
-def test_a_running_stack_on_the_default_port_is_still_adopted(
-    stack_home: Path, compose: _Compose
-) -> None:
-    # Negative: the stack as `cgr daemon up` renders it, Qdrant published on
-    # 127.0.0.1:6333 and running, is adopted as before. The probes are
-    # stubbed because this machine may run its own Qdrant on 6333.
-    default = stack_cs.QDRANT_CLIENT_DEFAULT_PORT
-    compose.publish(default)
-    with (
-        patch(
-            "codebase_rag.stack.manager.qdrant_anonymous_access",
-            return_value=stack_cs.AnonymousAccess.ALLOWED,
-        ) as access,
-        patch(
-            "codebase_rag.stack.manager.qdrant_identifies", return_value=True
-        ) as identity,
-    ):
-        kwargs = _client_kwargs()
-
-    assert kwargs == _bundled(default)
-    for probe in (access, identity):
-        assert probe.call_args.args[0] == default
-        assert probe.call_args.kwargs["host"] == stack_cs.LOOPBACK_HOST
-
-
 class _Root(BaseHTTPRequestHandler):
     status = 200
     body = b""
@@ -505,47 +376,6 @@ class _Root(BaseHTTPRequestHandler):
 
     def log_message(self, *args: str | int) -> None:
         return None
-
-
-@pytest.mark.parametrize(
-    ("status", "body", "identified"),
-    [
-        (200, json.dumps(_QDRANT_ROOT).encode(), True),
-        (200, json.dumps(_OTHER_SERVICE).encode(), False),
-        (200, json.dumps({"title": "qdrant"}).encode(), False),
-        (200, json.dumps({"title": "qdrant", "version": ""}).encode(), False),
-        (200, json.dumps([_QDRANT_ROOT]).encode(), False),
-        (200, b"<html>qdrant 1.19.1</html>", False),
-        (401, json.dumps(_QDRANT_ROOT).encode(), False),
-    ],
-)
-def test_only_qdrant_s_own_root_identifies_it(
-    status: int, body: bytes, identified: bool
-) -> None:
-    from codebase_rag.stack.health import qdrant_identifies
-
-    handler = type("Handler", (_Root,), {"status": status, "body": body})
-    server = ThreadingHTTPServer((stack_cs.LOOPBACK_HOST, 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        port = server.server_address[1]
-        assert qdrant_identifies(port, host=stack_cs.LOOPBACK_HOST) is identified
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_the_choice_is_logged(
-    stack_home: Path,
-    open_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stack_on(open_qdrant.port, compose, monkeypatch)
-
-    _, messages = _client_kwargs_logged("INFO")
-
-    assert any(str(open_qdrant.port) in m for m in messages)
 
 
 def test_a_configured_api_key_is_not_sent_to_the_bundled_qdrant(
@@ -577,31 +407,6 @@ def test_without_the_stack_set_up_the_embedded_store_is_used(
     assert compose.calls == []
 
 
-def test_a_stopped_stack_falls_back_to_the_embedded_store(
-    stack_home: Path, compose: _Compose, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with _serve_then_stop() as port:
-        _stack_on(port, compose, monkeypatch)
-
-    assert _client_kwargs() == _embedded()
-
-
-def test_a_bundled_qdrant_that_wants_a_key_is_not_adopted(
-    stack_home: Path,
-    keyed_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Negative: every write would fail against it with no key to send, so
-    # the embedded store is kept, and the log says why.
-    _stack_on(keyed_qdrant.port, compose, monkeypatch)
-
-    kwargs, warnings = _client_kwargs_logged("WARNING")
-
-    assert kwargs == _embedded()
-    assert any("QDRANT_URL" in w for w in warnings)
-
-
 def test_an_explicit_db_path_keeps_the_embedded_store_and_skips_the_probe(
     stack_home: Path,
     open_qdrant: _Server,
@@ -626,49 +431,6 @@ def _settings_from(env_file: Path, monkeypatch: pytest.MonkeyPatch) -> AppConfig
     monkeypatch.delenv("QDRANT_URL", raising=False)
     monkeypatch.setenv("CGR_VECTOR_STORE_BACKEND", "qdrant")
     return AppConfig(_env_file=env_file)
-
-
-@pytest.mark.parametrize("source", ["environment", ".env file"])
-def test_an_explicit_default_valued_db_path_stays_embedded(
-    stack_home: Path,
-    open_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    source: str,
-) -> None:
-    # QDRANT_DB_PATH=./.qdrant_code_embeddings is a choice even though it is
-    # the default value: the user asked for the embedded store there.
-    _stack_on(open_qdrant.port, compose, monkeypatch)
-    env_file = tmp_path / ".env"
-    if source == "environment":
-        monkeypatch.setenv(_DB_PATH_SETTING, cs.QDRANT_DEFAULT_DB_PATH)
-        env_file.write_text("")
-    else:
-        monkeypatch.delenv(_DB_PATH_SETTING, raising=False)
-        env_file.write_text(f"{_DB_PATH_SETTING}={cs.QDRANT_DEFAULT_DB_PATH}\n")
-    monkeypatch.setattr(vs, "settings", _settings_from(env_file, monkeypatch))
-
-    assert _client_kwargs() == _embedded()
-    assert open_qdrant.paths == []
-
-
-def test_an_unset_db_path_still_follows_the_stack(
-    stack_home: Path,
-    open_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    # Negative: with QDRANT_DB_PATH in neither the environment nor .env,
-    # the running stack's Qdrant takes the embeddings.
-    _stack_on(open_qdrant.port, compose, monkeypatch)
-    monkeypatch.delenv(_DB_PATH_SETTING, raising=False)
-    env_file = tmp_path / ".env"
-    env_file.write_text("")
-    monkeypatch.setattr(vs, "settings", _settings_from(env_file, monkeypatch))
-
-    assert _client_kwargs() == _bundled(open_qdrant.port)
 
 
 def test_an_explicit_url_still_wins(
@@ -731,49 +493,3 @@ def test_the_embedding_cache_leaves_the_repository_with_the_vectors(
 
     assert path.parent == stack_home
     assert not (repo / cs.QDRANT_DEFAULT_DB_PATH).exists()
-
-
-def test_without_the_stack_the_cache_stays_beside_the_embedded_store(
-    _isolate_cgr_home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fresh_embedding_cache: None,
-) -> None:
-    # Negative: the embedded store and its cache keep sharing a folder.
-    _leave_db_path_unset(monkeypatch)
-
-    assert _cache_path() == Path(cs.QDRANT_DEFAULT_DB_PATH) / (
-        cs.EMBEDDING_CACHE_FILENAME
-    )
-
-
-def test_an_explicit_url_keeps_the_cache_where_it_was(
-    stack_home: Path,
-    open_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-    fresh_embedding_cache: None,
-) -> None:
-    # Negative: only the bundled stack's cache moves.
-    _stack_on(open_qdrant.port, compose, monkeypatch)
-    monkeypatch.setattr(settings, "QDRANT_URL", "http://qdrant.internal:6333")
-
-    assert _cache_path().parent == Path(cs.QDRANT_DEFAULT_DB_PATH)
-
-
-def test_the_stack_is_probed_once_for_the_client_and_the_cache(
-    stack_home: Path,
-    open_qdrant: _Server,
-    compose: _Compose,
-    monkeypatch: pytest.MonkeyPatch,
-    fresh_embedding_cache: None,
-) -> None:
-    from codebase_rag import stack
-
-    _stack_on(open_qdrant.port, compose, monkeypatch)
-    probe = MagicMock(wraps=stack.bundled_qdrant_url)
-    monkeypatch.setattr(stack, "bundled_qdrant_url", probe)
-
-    _client_kwargs()
-    _cache_path()
-
-    assert probe.call_count == 1

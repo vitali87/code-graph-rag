@@ -7,7 +7,6 @@ from typing import ClassVar, NamedTuple
 from loguru import logger
 
 from .. import constants as cs
-from .. import logs as ls
 from ..models import Dependency
 from ..types_defs import JsonValue
 from ..utils import safe_xml
@@ -103,9 +102,11 @@ class DependencyParser:
             self._collect(file_path, dependencies)
         except _CONTENT_ERRORS as e:
             if _is_blank(file_path):
-                logger.debug(ls.DEP_MANIFEST_EMPTY.format(path=file_path))
+                logger.debug(
+                    f"Dependency manifest {file_path} is empty; it declares no dependencies"
+                )
                 return ManifestParse(dependencies)
-            logger.debug(ls.DEP_MANIFEST_UNPARSABLE.format(path=file_path, error=e))
+            logger.debug(f"Dependency manifest {file_path} could not be parsed: {e}")
             return ManifestParse(dependencies, str(e))
         except Exception as e:
             logger.error(self.failure_message.format(path=file_path, error=e))
@@ -117,38 +118,38 @@ class DependencyParser:
 
 class PyProjectTomlParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_PYPROJECT
+    failure_message = "Error parsing pyproject.toml {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         data = _load_toml(file_path)
 
-        poetry = _table(_table(data.get(cs.DEP_KEY_TOOL)).get(cs.DEP_KEY_POETRY))
+        poetry = _table(_table(data.get("tool")).get("poetry"))
         dependencies.extend(
             Dependency(dep_name, str(dep_spec))
             for dep_name, dep_spec in _table(
                 poetry.get(cs.DEP_KEY_DEPENDENCIES)
             ).items()
-            if dep_name.lower() != cs.DEP_EXCLUDE_PYTHON
+            if dep_name.lower() != "python"
         )
-        project = _table(data.get(cs.DEP_KEY_PROJECT))
+        project = _table(data.get("project"))
         for dep_line in _lines(project.get(cs.DEP_KEY_DEPENDENCIES)):
             dep_name, _ = _extract_pep508_package_name(dep_line)
             if dep_name:
                 dependencies.append(Dependency(dep_name, dep_line))
 
-        optional_deps = _table(project.get(cs.DEP_KEY_OPTIONAL_DEPS))
+        optional_deps = _table(project.get("optional-dependencies"))
         for group_name, deps in optional_deps.items():
             for dep_line in _lines(deps):
                 dep_name, _ = _extract_pep508_package_name(dep_line)
                 if dep_name:
                     dependencies.append(
-                        Dependency(dep_name, dep_line, {cs.DEP_KEY_GROUP: group_name})
+                        Dependency(dep_name, dep_line, {"group": group_name})
                     )
 
 
 class RequirementsTxtParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_REQUIREMENTS
+    failure_message = "Error parsing requirements.txt {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
@@ -164,7 +165,7 @@ class RequirementsTxtParser(DependencyParser):
 
 class PackageJsonParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_PACKAGE_JSON
+    failure_message = "Error parsing package.json {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
@@ -174,8 +175,8 @@ class PackageJsonParser(DependencyParser):
             Dependency(dep_name, _version(dep_spec))
             for key in (
                 cs.DEP_KEY_DEPENDENCIES,
-                cs.DEP_KEY_DEV_DEPS_JSON,
-                cs.DEP_KEY_PEER_DEPS,
+                "devDependencies",
+                "peerDependencies",
             )
             for dep_name, dep_spec in _table(data.get(key)).items()
         )
@@ -183,24 +184,22 @@ class PackageJsonParser(DependencyParser):
 
 class CargoTomlParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_CARGO
+    failure_message = "Error parsing Cargo.toml {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         data = _load_toml(file_path)
 
-        for key in (cs.DEP_KEY_DEPENDENCIES, cs.DEP_KEY_DEV_DEPENDENCIES):
+        for key in (cs.DEP_KEY_DEPENDENCIES, "dev-dependencies"):
             for dep_name, dep_spec in _table(data.get(key)).items():
                 version = (
-                    dep_spec.get(cs.DEP_KEY_VERSION)
-                    if isinstance(dep_spec, dict)
-                    else dep_spec
+                    dep_spec.get("version") if isinstance(dep_spec, dict) else dep_spec
                 )
                 dependencies.append(Dependency(dep_name, _version(version)))
 
 
 class GoModParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_GOMOD
+    failure_message = "Error parsing go.mod {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
@@ -208,10 +207,10 @@ class GoModParser(DependencyParser):
             for line in f:
                 line = line.strip()
 
-                if line.startswith(cs.GOMOD_REQUIRE_BLOCK_START):
+                if line.startswith("require ("):
                     in_require_block = True
                     continue
-                if line == cs.GOMOD_BLOCK_END and in_require_block:
+                if line == ")" and in_require_block:
                     in_require_block = False
                     continue
                 dep = (
@@ -225,7 +224,7 @@ class GoModParser(DependencyParser):
 
 def _gomod_require_line(line: str) -> Dependency | None:
     # A single-line `require module version`.
-    if not line.startswith(cs.GOMOD_REQUIRE_LINE_PREFIX):
+    if not line.startswith("require "):
         return None
     parts = line.split()[1:]
     return Dependency(parts[0], parts[1]) if len(parts) >= 2 else None
@@ -244,13 +243,13 @@ def _gomod_block_entry(line: str) -> Dependency | None:
 
 class GemfileParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_GEMFILE
+    failure_message = "Error parsing Gemfile {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
             for line in f:
                 line = line.strip()
-                if line.startswith(cs.GEMFILE_GEM_PREFIX):
+                if line.startswith("gem "):
                     if gem_match := re.match(
                         r'gem\s+["\']([^"\']+)["\'](?:\s*,\s*["\']([^"\']+)["\'])?',
                         line,
@@ -262,19 +261,19 @@ class GemfileParser(DependencyParser):
 
 class ComposerJsonParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_COMPOSER
+    failure_message = "Error parsing composer.json {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         with open(file_path, encoding=cs.ENCODING_UTF8_SIG) as f:
             data = _table(json.load(f))
 
-        deps = _table(data.get(cs.DEP_KEY_REQUIRE))
+        deps = _table(data.get("require"))
         dependencies.extend(
             Dependency(dep_name, _version(dep_spec))
             for dep_name, dep_spec in deps.items()
-            if dep_name != cs.DEP_EXCLUDE_PHP
+            if dep_name != "php"
         )
-        dev_deps = _table(data.get(cs.DEP_KEY_REQUIRE_DEV))
+        dev_deps = _table(data.get("require-dev"))
         dependencies.extend(
             Dependency(dep_name, _version(dep_spec))
             for dep_name, dep_spec in dev_deps.items()
@@ -283,12 +282,12 @@ class ComposerJsonParser(DependencyParser):
 
 class CsprojParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_CSPROJ
+    failure_message = "Error parsing .csproj {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
-        for pkg_ref in safe_xml.find_all(file_path, cs.DEP_XML_PACKAGE_REF):
-            include = pkg_ref.get(cs.DEP_ATTR_INCLUDE)
-            version = pkg_ref.get(cs.DEP_ATTR_VERSION)
+        for pkg_ref in safe_xml.find_all(file_path, "PackageReference"):
+            include = pkg_ref.get("Include")
+            version = pkg_ref.get("Version")
 
             if include:
                 dependencies.append(Dependency(include, version or ""))
@@ -296,7 +295,7 @@ class CsprojParser(DependencyParser):
 
 class PubspecYamlParser(DependencyParser):
     __slots__ = ()
-    failure_message = ls.DEP_PARSE_ERROR_PUBSPEC
+    failure_message = "Error parsing pubspec.yaml {path}: {error}"
 
     def _collect(self, file_path: Path, dependencies: list[Dependency]) -> None:
         # pubspec.yaml is flat enough that a line scanner beats adding a YAML
@@ -325,7 +324,7 @@ class _PubspecScanner:
         self.entry_indent: int | None = None
 
     def feed(self, line: str) -> Dependency | None:
-        if not line or line.lstrip().startswith(cs.PUBSPEC_COMMENT_PREFIX):
+        if not line or line.lstrip().startswith("#"):
             return None
         indent = len(line) - len(line.lstrip())
         stripped = line.strip()
@@ -347,19 +346,19 @@ class _PubspecScanner:
 
 def _parser_for(file_path: Path) -> DependencyParser | None:
     match file_path.name.lower():
-        case cs.DEP_FILE_PYPROJECT:
+        case "pyproject.toml":
             return PyProjectTomlParser()
-        case cs.DEP_FILE_REQUIREMENTS:
+        case "requirements.txt":
             return RequirementsTxtParser()
         case cs.DEP_FILE_PACKAGE_JSON:
             return PackageJsonParser()
-        case cs.DEP_FILE_CARGO:
+        case "cargo.toml":
             return CargoTomlParser()
         case cs.DEP_FILE_GOMOD:
             return GoModParser()
-        case cs.DEP_FILE_GEMFILE:
+        case "gemfile":
             return GemfileParser()
-        case cs.DEP_FILE_COMPOSER:
+        case "composer.json":
             return ComposerJsonParser()
         case cs.DEP_FILE_PUBSPEC:
             return PubspecYamlParser()

@@ -26,11 +26,9 @@ from loguru import logger
 
 from .. import constants as cs
 from .records import (
-    CallRecord,
     FramePoint,
     TraceFormatError,
-    TraceHeader,
-    write_trace_file,
+    write_edge_trace,
 )
 
 if TYPE_CHECKING:
@@ -210,7 +208,7 @@ def _default_symbolizer() -> Symbolizer:
         return _atos_symbolizer
     if shutil.which("addr2line"):
         return _addr2line_symbolizer
-    raise TraceFormatError(cs.TRACE_ERR_NO_SYMBOLIZER)
+    raise TraceFormatError("Neither atos nor addr2line is available to symbolise.")
 
 
 def _parse_addrs(addrs_path: Path) -> tuple[str, int, list[tuple[int, int, int]]]:
@@ -242,7 +240,7 @@ def _parse_addrs(addrs_path: Path) -> tuple[str, int, list[tuple[int, int, int]]
             if len(parts) == 3:
                 pairs.append((int(parts[0], 16), int(parts[1], 16), int(parts[2])))
     if not exe or not pairs:
-        raise TraceFormatError(cs.TRACE_ERR_BAD_ADDRS.format(path=addrs_path))
+        raise TraceFormatError(f"{addrs_path} is not a cgr instrumented address trace.")
     if dropped:
         # The shim lost caller/callee pairs, so the exact invocation-count
         # contract can no longer hold. Refuse the trace rather than pass off
@@ -295,28 +293,15 @@ def convert_instrumented(
 
     if unresolved:
         logger.warning(
-            cs.TRACE_MSG_ADDRS_UNRESOLVED.format(
-                count=len(unresolved), total=len(addresses)
-            )
+            f"{len(unresolved)} of {len(addresses)} instrumented addresses did not symbolise to a source position (missing debug info or stripped symbols); their edges were dropped."
         )
 
-    workloads = (workload,) if workload else ()
-    records = [
-        CallRecord(
-            caller=caller,
-            callee=callee,
-            count=count,
-            workloads=workloads,
-            receiver_types=(),
-        )
-        for (caller, callee), count in edges.items()
-    ]
-    header = TraceHeader(
-        version=cs.TRACE_FORMAT_VERSION,
+    return write_edge_trace(
+        output,
+        edges,
         language=cs.TRACE_LANGUAGE_CPP,
-        repo_root=str(repo_root),
-        tracer=cs.TRACE_TOOL_NAME_INSTRUMENTED,
+        repo_root=repo_root,
+        tracer="cgr-trace-instrumented",
         sampled=False,
+        workload=workload,
     )
-    write_trace_file(output, header, records)
-    return len(records)

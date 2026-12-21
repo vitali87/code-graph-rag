@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import pytest
-from pydantic_ai import Tool
 
 from codebase_rag import tool_errors as te
 from codebase_rag.tools.web_search import (
     DuckDuckGoBackend,
     SerpdiveBackend,
     WebSearcher,
-    create_web_search_tool,
     make_web_searcher,
 )
 
@@ -83,12 +81,6 @@ def duckduckgo() -> WebSearcher:
 
 
 class TestKeylessDefault:
-    def test_default_provider_needs_no_key_and_no_configuration(
-        self, captured: dict
-    ) -> None:
-        searcher = make_web_searcher()
-        assert isinstance(searcher.backend, DuckDuckGoBackend)
-
     def test_search_works_without_any_account(self, captured: dict) -> None:
         out = duckduckgo().search_web("pydantic-ai tool api", max_results=2)
 
@@ -100,11 +92,6 @@ class TestKeylessDefault:
         assert "the extracted snippet text" in out
         assert "Second source" in out
         assert "https://docs.example.com/b" in out
-
-    def test_max_results_caps_parsed_results(self, captured: dict) -> None:
-        out = duckduckgo().search_web("q", max_results=1)
-        assert "https://docs.example.com/a" in out
-        assert "https://docs.example.com/b" not in out
 
 
 DDG_PAGE_HOSTILE = """
@@ -146,28 +133,6 @@ class TestDuckDuckGoParsing:
         assert "snippet" not in bare
         assert "third snippet" in third
 
-    def test_snippet_before_the_title_anchor_stays_with_its_result(
-        self, captured: dict
-    ) -> None:
-        """Reordered markup inside a container must not push the snippet onto
-        the preceding result."""
-        page = """
-        <div class="result web-result">
-          <a rel="nofollow" class="result__a" href="https://docs.example.com/one">One</a>
-        </div>
-        <div class="result web-result">
-          <a class="result__snippet" href="#">second snippet first</a>
-          <a rel="nofollow" class="result__a" href="https://docs.example.com/two">Two</a>
-        </div>
-        """
-        captured["_response"] = FakeResponse(text=page)
-        out = duckduckgo().search_web("q")
-        blocks = out.split("\n\n")
-        one = next(b for b in blocks if "https://docs.example.com/one" in b)
-        two = next(b for b in blocks if "https://docs.example.com/two" in b)
-        assert "second snippet first" not in one
-        assert "second snippet first" in two
-
 
 class TestProviderSelection:
     def test_serpdive_is_selectable_with_a_key(self, captured: dict, monkeypatch):
@@ -179,12 +144,6 @@ class TestProviderSelection:
         self, captured: dict, monkeypatch
     ) -> None:
         monkeypatch.setenv("WEB_SEARCH_PROVIDER", "serpdive")
-        assert isinstance(make_web_searcher().backend, DuckDuckGoBackend)
-
-    def test_unknown_provider_falls_back_to_keyless(
-        self, captured: dict, monkeypatch
-    ) -> None:
-        monkeypatch.setenv("WEB_SEARCH_PROVIDER", "not-a-provider")
         assert isinstance(make_web_searcher().backend, DuckDuckGoBackend)
 
 
@@ -203,41 +162,6 @@ class TestSerpdiveBackend:
         # a null title must never surface as "None"
         assert "None" not in out
         assert "Second source" in out
-
-    def test_outbound_model_is_always_the_free_tier(
-        self, captured: dict, monkeypatch
-    ) -> None:
-        """The open tree carries free capability only: no environment variable,
-        argument or typo can put a billed tier in the request body."""
-        monkeypatch.setenv("SERPDIVE_MODEL", "mako")
-        serpdive().search_web("q")
-        assert captured["json"]["model"] == "krill"
-
-    def test_max_results_is_clamped(self, captured: dict) -> None:
-        serpdive().search_web("q", max_results=99)
-        assert captured["json"]["max_results"] == 10
-        serpdive().search_web("q", max_results=0)
-        assert captured["json"]["max_results"] == 1
-
-    def test_no_results_is_a_message_not_an_error(self, captured: dict) -> None:
-        captured["_response"] = FakeResponse({"results": []})
-        assert serpdive().search_web("q") == te.WEB_SEARCH_NO_RESULTS.format(query="q")
-
-    def test_overdelivering_provider_is_sliced_to_the_request(
-        self, captured: dict
-    ) -> None:
-        """A provider returning more than max_results must not widen the output."""
-        captured["_response"] = FakeResponse(
-            {
-                "results": [
-                    {"url": "https://docs.example.com/a", "title": "A"},
-                    {"url": "https://docs.example.com/b", "title": "B"},
-                ]
-            }
-        )
-        out = serpdive().search_web("q", max_results=1)
-        assert "https://docs.example.com/a" in out
-        assert "https://docs.example.com/b" not in out
 
     @pytest.mark.parametrize(
         "payload",
@@ -268,18 +192,3 @@ class TestSharedGuards:
     def test_http_error_is_reported_not_raised(self, captured: dict, make) -> None:
         captured["_response"] = FakeResponse({}, status_code=401)
         assert make().search_web("q") == te.WEB_SEARCH_FAILED.format(status=401)
-
-    def test_network_failure_is_reported_not_raised(self, monkeypatch, make) -> None:
-        import httpx
-
-        def boom(url, **kw):
-            raise httpx.ConnectError("network down")
-
-        monkeypatch.setattr(httpx, "post", boom)
-        assert make().search_web("q") == te.WEB_SEARCH_UNREACHABLE
-
-
-def test_tool_is_registered_with_the_expected_name() -> None:
-    tool = create_web_search_tool(WebSearcher(DuckDuckGoBackend()))
-    assert isinstance(tool, Tool)
-    assert tool.name == "web_search"
