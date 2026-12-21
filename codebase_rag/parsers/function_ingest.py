@@ -447,11 +447,16 @@ class FunctionIngestMixin:
         qualified_name: str,
     ) -> None:
         if language == cs.SupportedLanguage.LUA and (
-            table := lua_utils.factory_table(func_node)
+            returned := lua_utils.factory_table(func_node)
         ):
-            self.method_return_types[qualified_name] = self._lua_factory_owner(
-                module_qn, table
-            )
+            owner = self._lua_factory_owner(module_qn, returned.table)
+            if returned.constructor_sep is None:
+                self.method_return_types[qualified_name] = owner
+            else:
+                self.import_processor.lua_factory_delegates[qualified_name] = (
+                    owner,
+                    returned.constructor_sep,
+                )
         if language == cs.SupportedLanguage.LEAN:
             self.import_processor.lean_declaration_modules[qualified_name] = module_qn
             self._defer_lean_instance(func_node, module_qn)

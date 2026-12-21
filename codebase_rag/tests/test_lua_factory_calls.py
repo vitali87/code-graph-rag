@@ -153,3 +153,51 @@ return { unknown_chain = unknown_chain, known_chain = known_chain }
         "chain.T:run": "exact",
     }
     assert _callees(calls, "chain.unknown_chain").get("chain.T:run") != "exact"
+
+
+def test_delegated_constructor_follows_actual_return_table(tmp_path: Path) -> None:
+    # Codex P2, PR #4080: `Builder.new()` constructs `Actual` via `setmetatable`,
+    # so a delegating factory `make()` returning `Builder.new()` must resolve to
+    # `Actual:run` rather than `Builder:run`, regardless of declaration or file order.
+    calls = _calls(
+        tmp_path,
+        {
+            "app.lua": """local Remote = require("zbuilder")
+local Actual = {}
+function Actual:run() return 1 end
+local Builder = {}
+function Builder:run() return 2 end
+local function make_before() return Builder.new() end
+function Builder.new() return setmetatable({}, Actual) end
+local function make_after() return Builder.new() end
+local function make_remote() return Remote.new() end
+local function use_before() return make_before():run() end
+local function use_after()
+  local x = make_after()
+  return x:run()
+end
+local function use_remote() return make_remote():run() end
+return { use_before = use_before, use_after = use_after, use_remote = use_remote }
+""",
+            "zbuilder.lua": """local Product = {}
+function Product:run() return 3 end
+local Builder = {}
+function Builder:run() return 4 end
+function Builder.new() return setmetatable({}, Product) end
+return Builder
+""",
+        },
+        "lua",
+    )
+    assert _callees(calls, "app.use_before") == {
+        "app.make_before": "exact",
+        "app.Actual:run": "exact",
+    }
+    assert _callees(calls, "app.use_after") == {
+        "app.make_after": "exact",
+        "app.Actual:run": "exact",
+    }
+    assert _callees(calls, "app.use_remote") == {
+        "app.make_remote": "exact",
+        "zbuilder.Product:run": "exact",
+    }

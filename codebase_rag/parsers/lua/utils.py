@@ -1,3 +1,5 @@
+from typing import NamedTuple
+
 from tree_sitter import Node
 
 from ... import constants as cs
@@ -369,7 +371,14 @@ def _setmetatable_table(call: Node, self_owner: str | None = None) -> str | None
     return name if name and not rebinds_locally(table, name) else None
 
 
-def _returned_table(statement: Node, self_owner: str | None = None) -> str | None:
+class LuaFactoryReturn(NamedTuple):
+    table: str
+    constructor_sep: str | None = None
+
+
+def _returned_table(
+    statement: Node, self_owner: str | None = None
+) -> LuaFactoryReturn | None:
     values = next(
         (c for c in statement.named_children if c.type == cs.TS_LUA_EXPRESSION_LIST),
         None,
@@ -387,14 +396,19 @@ def _returned_table(statement: Node, self_owner: str | None = None) -> str | Non
         if parts is None or parts[2] != cs.LUA_CONSTRUCTOR:
             return None
         if parts[0] == cs.KEYWORD_SELF:
-            return self_owner
-        return parts[0] if not rebinds_locally(callee, parts[0]) else None
+            owner = self_owner
+        elif not rebinds_locally(callee, parts[0]):
+            owner = parts[0]
+        else:
+            owner = None
+        return LuaFactoryReturn(owner, parts[1]) if owner else None
     if safe_decode_text(callee) == cs.LUA_SETMETATABLE:
-        return _setmetatable_table(call, self_owner)
+        table = _setmetatable_table(call, self_owner)
+        return LuaFactoryReturn(table) if table else None
     return None
 
 
-def factory_table(function: Node) -> str | None:
+def factory_table(function: Node) -> LuaFactoryReturn | None:
     """The table built by every return of this function, excluding callbacks."""
     body = function.child_by_field_name(cs.FIELD_BODY)
     if body is None or not any(
@@ -402,7 +416,7 @@ def factory_table(function: Node) -> str | None:
     ):
         return None
     self_owner = method_self_owner(function)
-    table = None
+    returned: LuaFactoryReturn | None = None
     stack = body.named_children
     while stack:
         node = stack.pop()
@@ -410,12 +424,12 @@ def factory_table(function: Node) -> str | None:
             continue
         if node.type == cs.TS_RETURN_STATEMENT:
             owner = _returned_table(node, self_owner)
-            if owner is None or (table is not None and table != owner):
+            if owner is None or (returned is not None and returned != owner):
                 return None
-            table = owner
+            returned = owner
         else:
             stack.extend(node.named_children)
-    return table
+    return returned
 
 
 def member_spellings(

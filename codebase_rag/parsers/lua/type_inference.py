@@ -141,19 +141,52 @@ class LuaTypeInferenceEngine:
             return f"{owner}{cs.SEPARATOR_DOT}{returned}"
         return owner
 
+    def _resolve_factory_function(
+        self, func_qn: str, seen: frozenset[str] = frozenset()
+    ) -> str | None:
+        if func_qn in seen:
+            return None
+        if direct := self.method_return_types.get(func_qn):
+            return self._resolve_factory_owner(direct)
+        delegate = self.import_processor.lua_factory_delegates.get(func_qn)
+        if delegate is None:
+            return None
+        owner_raw, separator = delegate
+        table = self._resolve_factory_owner(owner_raw)
+        if not table:
+            return None
+        next_seen = seen | {func_qn}
+        for candidate in lua_utils.member_spellings(
+            table, cs.LUA_CONSTRUCTOR, separator
+        ):
+            if candidate in self.function_registry:
+                if candidate in next_seen:
+                    return None
+                # Prefer the delegated constructor's recorded result over its
+                # receiver table (Codex P2, #4080).
+                if resolved := self._resolve_factory_function(candidate, next_seen):
+                    return resolved
+                return table
+        return table
+
+    def _resolve_table_factory(
+        self, table: str, member: str, separator: str
+    ) -> str | None:
+        for candidate in lua_utils.member_spellings(table, member, separator):
+            if candidate in self.function_registry:
+                return self._resolve_factory_function(candidate)
+        return None
+
     def _factory_result(self, node: Node, module_qn: str) -> str | None:
         callee = node.child_by_field_name(cs.FIELD_NAME)
         if callee is None:
             return None
         if callee.type == cs.TS_LUA_IDENTIFIER:
             name = safe_decode_text(callee)
-            result = self.method_return_types.get(
+            if not name or lua_utils.is_local_value(callee):
+                return None
+            return self._resolve_factory_function(
                 f"{module_qn}{cs.SEPARATOR_DOT}{name}"
-            )
-            return (
-                self._resolve_factory_owner(result)
-                if result and not lua_utils.is_local_value(callee)
-                else None
             )
         if not (name := lua_utils.table_call_name(callee)):
             return None
@@ -162,21 +195,16 @@ class LuaTypeInferenceEngine:
         alias, separator, member = parts
         if lua_utils.rebinds_locally(callee, alias):
             return None
-        if result := self.method_return_types.get(
-            f"{module_qn}{cs.SEPARATOR_DOT}{name}"
-        ):
-            return self._resolve_factory_owner(result)
+        local_table = f"{module_qn}{cs.SEPARATOR_DOT}{alias}"
+        if result := self._resolve_table_factory(local_table, member, separator):
+            return result
         imported = self.import_processor.import_mapping.get(module_qn, {}).get(alias)
         if not imported:
             return None
-        name = self.import_processor.lua_returned_tables.get(imported, alias)
-        table = f"{imported}{cs.SEPARATOR_DOT}{name}"
-        for candidate in lua_utils.member_spellings(table, member, separator):
-            if candidate in self.function_registry:
-                return self._resolve_factory_owner(
-                    self.method_return_types.get(candidate)
-                )
-        return None
+        table_name = self.import_processor.lua_returned_tables.get(imported, alias)
+        return self._resolve_table_factory(
+            f"{imported}{cs.SEPARATOR_DOT}{table_name}", member, separator
+        )
 
     def known_call_result_type(
         self,
