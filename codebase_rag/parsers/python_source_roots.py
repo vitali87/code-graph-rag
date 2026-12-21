@@ -203,10 +203,14 @@ def _collect_root_module_names(
     for directory, files in modules.items():
         if directory in roots:
             names.update(Path(f).stem for f in files if f != cs.INIT_PY)
-        # Bare directories (docs, data, ...) are not evidence of a package.
+        # Bare directories (docs, data, ...) and PEP 420 namespace fragments
+        # without `__init__.py` cannot shadow an installed regular package
+        # (Codex P2, #4102).
         for parent in directory.parents:
             if parent in roots:
-                names.add(directory.relative_to(parent).parts[0])
+                top = directory.relative_to(parent).parts[0]
+                if is_regular_file(parent / top / cs.INIT_PY):
+                    names.add(top)
             if parent == repo_path:
                 break
     return names
@@ -241,7 +245,7 @@ def python_import_paths(repo_path: Path) -> tuple[list[str], frozenset[str]]:
         if (
             cs.INIT_PY in sources
             and current != repo_path
-            and not is_regular_file(current.parent / cs.INIT_PY)
+            and not _inside_package(current.parent, repo_path)
         ):
             roots.add(current.parent)
         if current.name == cs.LANG_SRC_DIR and not _inside_package(current, repo_path):

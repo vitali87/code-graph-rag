@@ -237,6 +237,38 @@ def test_nested_src_inside_package_does_not_shadow_installed_module(
     assert ("caller.py", 2, 6, "echo") not in facts.resolved_call_sites
 
 
+def test_nested_package_under_package_ancestor_does_not_become_root(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4102: `pkg/__init__.py` + `pkg/src/json/__init__.py` must
+    # not promote `pkg/src` into an implicit search root that shadows stdlib `json`.
+    (tmp_path / "pkg/src/json").mkdir(parents=True)
+    (tmp_path / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg/src/json/__init__.py").write_text(
+        "def loads(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import json\njson.loads("{}")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 5, "loads") in facts.external_sites
+    assert ("caller.py", 2, 5, "loads") not in facts.resolved_call_sites
+
+
+def test_namespace_fragment_preserves_external_stdlib_fact(tmp_path: Path) -> None:
+    # Codex P2, PR #4102: `json/example.py` without `json/__init__.py` is a
+    # namespace fragment that cannot shadow stdlib `json`, so Jedi's external
+    # fact for `json.loads` must be preserved.
+    (tmp_path / "json").mkdir()
+    (tmp_path / "json/example.py").write_text(
+        "def loads(s): return s\n", encoding="utf-8"
+    )
+    caller = tmp_path / "caller.py"
+    caller.write_text('import json\njson.loads("{}")\n', encoding="utf-8")
+    facts = run_python_frontend(tmp_path, [caller])
+    assert ("caller.py", 2, 5, "loads") in facts.external_sites
+    assert ("caller.py", 2, 5, "loads") not in facts.resolved_call_sites
+
+
 def test_stdlib_call_is_proven_external(tmp_path: Path) -> None:
     repo = tmp_path / "proj"
     repo.mkdir()
