@@ -1115,6 +1115,29 @@ class PythonVariableAnalyzerMixin(_VarBase):
         reflected method, exactly as the interpreter would; if that answers
         nothing either the receiver stays untyped rather than guessing.
         """
+        right_methods = self._reflected_operator_methods(right, dunder, module_qn)
+        results: dict[str, None] = {}
+        left_members = _union_members(left) if left else []
+        if not left_members:
+            results.update(
+                dict.fromkeys(
+                    method.returned
+                    for method in right_methods.values()
+                    if method.returned
+                )
+            )
+        for member in left_members:
+            left_qn = self._get_project_class_qn(member, module_qn)
+            for right_qn, method in right_methods.items():
+                if returned := self._operator_pair_result(
+                    member, left_qn, dunder, right_qn, method
+                ):
+                    results.setdefault(returned, None)
+        return f" {cs.PY_UNION_SEPARATOR} ".join(results) or None
+
+    def _reflected_operator_methods(
+        self, right: str | None, dunder: str, module_qn: str
+    ) -> dict[str | None, _DunderLookup]:
         # A non-project member still takes part in dispatch. In particular,
         # `str % (Template | str)` has a str branch even when Template
         # overrides __rmod__. All external right types share that lookup.
@@ -1123,27 +1146,12 @@ class PythonVariableAnalyzerMixin(_VarBase):
             for member in (_union_members(right) if right else [])
         )
         reflected = _reflected_dunder(dunder)
-        right_methods = {
+        return {
             qn: self._get_dunder_return_type(qn, reflected)
             if qn is not None
             else _DunderLookup(None, None)
             for qn in right_classes or [None]
         }
-        results: dict[str, None] = {}
-        left_members = _union_members(left) if left else []
-        if not left_members:
-            for method in right_methods.values():
-                if method.returned:
-                    results.setdefault(method.returned, None)
-        for member in left_members:
-            left_qn = self._get_project_class_qn(member, module_qn)
-            for right_qn, method in right_methods.items():
-                returned = self._operator_pair_result(
-                    member, left_qn, dunder, right_qn, method
-                )
-                if returned:
-                    results.setdefault(returned, None)
-        return f" {cs.PY_UNION_SEPARATOR} ".join(results) or None
 
     def _operator_pair_result(
         self,
