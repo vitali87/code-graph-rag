@@ -48,6 +48,25 @@ def build_qualified_name(node: Node, module_qn: str, name: str) -> str:
     return cs.SEPARATOR_DOT.join([module_qn, name])
 
 
+def anonymous_typedef_name(node: Node) -> str | None:
+    """The first direct alias for a tagless definition, as in
+    `typedef struct { ... } *pointer, value;`. A pointer, array or function
+    declarator names a different type.
+    """
+    if (
+        (parent := node.parent) is None
+        or parent.type != cs.CppNodeType.TYPE_DEFINITION
+        or node.child_by_field_name(cs.FIELD_BODY) is None
+        or node.child_by_field_name(cs.FIELD_NAME) is not None
+        or node != parent.child_by_field_name(cs.FIELD_TYPE)
+    ):
+        return None
+    for declarator in parent.children_by_field_name(cs.FIELD_DECLARATOR):
+        if declarator.type == cs.TS_TYPE_IDENTIFIER and declarator.text:
+            return safe_decode_text(declarator)
+    return None
+
+
 def type_name_text(name_node: Node) -> str | None:
     """The single-line name a class's `name` node spells (issue #2434).
 
