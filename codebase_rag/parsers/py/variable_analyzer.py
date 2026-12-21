@@ -8,8 +8,6 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from ... import constants as cs
-from ... import exceptions as ex
-from ... import logs as lg
 from ...types_defs import (
     AliasRules,
     ASTNode,
@@ -19,6 +17,7 @@ from ...types_defs import (
     NodeType,
 )
 from .. import native_trees
+from ..class_ingest.utils import bfs_mro, c3_linearize
 from ..import_processor import ImportProcessor
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
 from .ast_analyzer import _homogeneous_element
@@ -87,7 +86,7 @@ def aliases_from_native(
         for index in indices:
             cursor.goto_descendant(index)
             if (node := cursor.node) is None:
-                raise native_trees.NotBorrowed(ex.NO_DESCENDANT.format(index=index))
+                raise native_trees.NotBorrowed(f"no node at descendant index {index}")
             nodes.append(node)
         return nodes
 
@@ -269,13 +268,78 @@ else:
     _VarBase = object
 
 
+_UNION_WRAPPER_RE = re.compile(r"^(?:[\w.]+\.)?(?:Union|Optional)\[(.+)\]$")
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    """Split `text` on `sep` only outside `[...]` / `(...)` nesting."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+        elif ch == sep and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _strip_outer_parens(text: str) -> str:
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        balanced = True
+        for idx, ch in enumerate(text[:-1]):
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth -= 1
+                if depth == 0:
+                    balanced = False
+                    break
+        if not balanced:
+            break
+        text = text[1:-1].strip()
+    return text
+
+
+def _collect_union_parts(text: str, out: list[str]) -> None:
+    cleaned = _strip_outer_parens(text.strip())
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = _strip_outer_parens(cleaned[1:-1].strip())
+    if not cleaned or cleaned == cs.PY_NONE:
+        return
+    pipe_parts = _split_top_level(cleaned, cs.PY_UNION_SEPARATOR)
+    if len(pipe_parts) > 1:
+        for part in pipe_parts:
+            _collect_union_parts(part, out)
+        return
+    if match := _UNION_WRAPPER_RE.match(cleaned):
+        for part in _split_top_level(match.group(1), ","):
+            _collect_union_parts(part, out)
+        return
+    if cleaned not in out:
+        out.append(cleaned)
+
+
+def python_union_members(type_str: str) -> list[str]:
+    """Non-None members of a Python union annotation, preserving order (#3639).
+
+    Handles PEP 604 `A | B`, `A | None`, `Union[A, B]`, `typing.Union[A, B]`,
+    `Optional[A | B]`, quoted forward refs, and nested generics without
+    splitting inside brackets.
+    """
+    out: list[str] = []
+    _collect_union_parts(type_str, out)
+    return out
+
+
 def _union_members(type_str: str) -> list[str]:
     """The non-None members of a type as written, in order: `A | None | B` -> [A, B]."""
-    return [
-        member
-        for part in type_str.split(cs.PY_UNION_SEPARATOR)
-        if (member := part.strip()) and member != cs.PY_NONE
-    ]
+    return python_union_members(type_str)
 
 
 def _non_none_members(type_str: str) -> frozenset[str]:
@@ -369,7 +433,7 @@ def _builtin_annotation(annotation: ASTNode) -> str | None:
     member = _optional_member(annotation)
     if member is None:
         return None
-    text = (safe_decode_text(member) or "").split(cs.PY_GENERIC_ARGS_OPEN, 1)[0]
+    text = (safe_decode_text(member) or "").split("[", 1)[0]
     name = text.strip()
     return name if name in cs.PY_BUILTIN_VALUE_TYPES else None
 
@@ -402,6 +466,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
     _class_member_type_cache: dict[str, dict[str, str]]
     class_inheritance: dict[str, list[str]]
 
+    def annotated_parameter_types(self, caller_node: ASTNode) -> dict[str, str]:
+        """Declared parameter annotations on `caller_node` (excluding name guesses)."""
+        params_node = caller_node.child_by_field_name(cs.TS_FIELD_PARAMETERS)
+        if not params_node:
+            return {}
+        declared: dict[str, str] = {}
+        for param in params_node.children:
+            self._process_parameter(param, declared)
+        return declared
+
     def _infer_parameter_types(
         self, caller_node: ASTNode, local_var_types: dict[str, str], module_qn: str
     ) -> None:
@@ -416,7 +490,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
         guessed = self.name_typed_parameters(caller_node, module_qn)
         for param_name, class_name in guessed.items():
             local_var_types[param_name] = class_name
-            logger.debug(lg.PY_PARAM_TYPE_INFERRED, param=param_name, type=class_name)
+            logger.debug(
+                "Inferred parameter type: {param} -> {type}",
+                param=param_name,
+                type=class_name,
+            )
 
     def _process_parameter(
         self, param: ASTNode, local_var_types: dict[str, str]
@@ -481,9 +559,15 @@ class PythonVariableAnalyzerMixin(_VarBase):
         # ("self".endswith("f")) took every receiver in the module (#2608).
         if param_name in cs.PY_RECEIVER_PARAM_NAMES:
             return None
-        logger.debug(lg.PY_TYPE_INFER_ATTEMPT, param=param_name, module=module_qn)
+        logger.debug(
+            "Attempting to infer type for parameter '{param}' in module '{module}'",
+            param=param_name,
+            module=module_qn,
+        )
         available_class_names = self._collect_available_classes(module_qn)
-        logger.debug(lg.PY_AVAILABLE_CLASSES, classes=available_class_names)
+        logger.debug(
+            "Available classes in scope: {classes}", classes=available_class_names
+        )
         return self._find_best_class_match(param_name, available_class_names)
 
     def _collect_available_classes(self, module_qn: str) -> list[str]:
@@ -526,7 +610,9 @@ class PythonVariableAnalyzerMixin(_VarBase):
             and class_spelling == spelled
         }
         match = next(iter(matches)) if len(matches) == 1 else None
-        logger.debug(lg.PY_NAME_MATCH, param=param_name, match=match)
+        logger.debug(
+            "Class named by parameter '{param}': {match}", param=param_name, match=match
+        )
         return match
 
     def _analyze_comprehension(
@@ -565,7 +651,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
             right_node, local_var_types, module_qn
         ):
             local_var_types[loop_var] = element_type
-            logger.debug(lg.PY_LOOP_VAR_INFERRED, var=loop_var, type=element_type)
+            logger.debug(
+                "Inferred loop variable type: {var} -> {type}",
+                var=loop_var,
+                type=element_type,
+            )
 
     def _infer_iterable_element_type(
         self, iterable_node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -722,7 +812,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not assigned_type:
             return
         local_var_types[attr_name] = assigned_type
-        logger.debug(lg.PY_INSTANCE_VAR_INFERRED, attr=attr_name, type=assigned_type)
+        logger.debug(
+            "Inferred instance variable: {attr} -> {type}",
+            attr=attr_name,
+            type=assigned_type,
+        )
 
     def _analyze_self_assignments(
         self, node: ASTNode, local_var_types: dict[str, str], module_qn: str
@@ -731,7 +825,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
         py_lang_obj = py_lang_queries["language"] if py_lang_queries else None
         if py_lang_obj is not None:
             try:
-                q = get_cached_query(py_lang_obj, cs.PY_ASSIGNMENT_QUERY)
+                q = get_cached_query(py_lang_obj, "(assignment) @assignment")
                 cursor = QueryCursor(q)
                 captures = sorted_captures(cursor, node)
                 assignments = captures.get("assignment", [])
@@ -1194,50 +1288,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
         CallResolver._mro still uses; a wrong order there costs an operator's
         result type, never a crash.
         """
-        return self._get_c3_mro(class_qn, ()) or self._get_bfs_mro(class_qn)
-
-    def _get_c3_mro(self, class_qn: str, stack: tuple[str, ...]) -> list[str] | None:
-        if class_qn in stack or len(stack) > _MAX_ALIAS_DEPTH:
-            return None
-        bases = list(self.class_inheritance.get(class_qn, []))
-        sequences: list[list[str]] = []
-        for base in bases:
-            linear = self._get_c3_mro(base, (*stack, class_qn))
-            if linear is None:
-                return None
-            sequences.append(linear)
-        sequences.append(bases)
-        order = [class_qn]
-        while any(sequences):
-            sequences = [seq for seq in sequences if seq]
-            head = next(
-                (
-                    seq[0]
-                    for seq in sequences
-                    if not any(seq[0] in other[1:] for other in sequences)
-                ),
-                None,
-            )
-            if head is None:
-                return None
-            order.append(head)
-            for seq in sequences:
-                if seq[0] == head:
-                    seq.pop(0)
-        return order
-
-    def _get_bfs_mro(self, class_qn: str) -> list[str]:
-        seen: set[str] = set()
-        order: list[str] = []
-        queue = [class_qn]
-        while queue:
-            cur = queue.pop(0)
-            if cur in seen:
-                continue
-            seen.add(cur)
-            order.append(cur)
-            queue.extend(self.class_inheritance.get(cur, []))
-        return order
+        return c3_linearize(
+            class_qn,
+            lambda cls: list(self.class_inheritance.get(cls, ())),
+            max_depth=_MAX_ALIAS_DEPTH,
+        ) or bfs_mro(class_qn, self.class_inheritance)
 
     def _get_assignment_alias(self, right: ASTNode) -> _Alias | None:
         return assignment_alias(right)
@@ -1297,22 +1352,20 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _infer_method_return_element_type(
         self, var_name: str, module_qn: str
     ) -> str | None:
-        if cs.PY_VAR_PATTERN_ALL in var_name or var_name.endswith(
-            cs.PY_VAR_SUFFIX_PLURAL
-        ):
+        if "all_" in var_name or var_name.endswith("s"):
             return self._analyze_repository_item_type(module_qn)
         return None
 
     def _analyze_repository_item_type(self, module_qn: str) -> str | None:
         repo_qn_patterns = [
-            f"{module_qn.split(cs.SEPARATOR_DOT, maxsplit=1)[0]}{cs.PY_MODELS_BASE_PATH}{cs.PY_CLASS_REPOSITORY}",
+            f"{module_qn.split(cs.SEPARATOR_DOT, maxsplit=1)[0]}{'.models.base.'}{cs.PY_CLASS_REPOSITORY}",
             cs.PY_CLASS_REPOSITORY,
         ]
 
         for repo_qn in repo_qn_patterns:
-            create_method = f"{repo_qn}{cs.SEPARATOR_DOT}{cs.PY_METHOD_CREATE}"
+            create_method = f"{repo_qn}{cs.SEPARATOR_DOT}{'create'}"
             if create_method in self.function_registry:
-                return cs.TYPE_INFERENCE_BASE_MODEL
+                return "BaseModel"
 
         return None
 

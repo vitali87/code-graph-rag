@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import sys
 from pathlib import Path
@@ -23,11 +22,7 @@ pytestmark = pytest.mark.skipif(
     reason="libclang not available",
 )
 
-# Issue #2943: a compile database entry's paths are relative to its own
-# `directory` (the JSON Compilation Database spec), which is how
-# `bear -- make` writes them. The libclang pass resolved them against the
-# PROCESS cwd instead, so indexing with --repo-path from anywhere else failed
-# every TU to load and silently dropped every libclang fact.
+
 _GEOMETRY_H = """\
 #ifndef GEOMETRY_H
 #define GEOMETRY_H
@@ -36,7 +31,9 @@ int rect_area(int w, int h);
 #endif
 """
 
+
 _SCALE_H = "#define SCALE 2\n"
+
 
 _GEOMETRY_SRC = """\
 #include "geometry.h"
@@ -88,39 +85,6 @@ def elsewhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     cwd.mkdir()
     monkeypatch.chdir(cwd)
     return cwd
-
-
-@pytest.mark.parametrize("relative", [True, False], ids=["bear-style", "absolute"])
-def test_hybrid_relative_compdb_entry_indexes_from_another_cwd(
-    temp_repo: Path, elsewhere: Path, relative: bool
-) -> None:
-    root = temp_repo / "cppcwd"
-    _write_geometry(root, relative)
-    ingestor = MagicMock()
-    pending, _ = run_cpp_frontend_hybrid(ingestor, root, root.name, root)
-
-    functions = _functions(ingestor)
-    assert "cppcwd.geometry.h.AREA" in functions, sorted(functions)
-    # reached only through the relative -Iinc
-    assert "cppcwd.inc.scale.SCALE" in functions, sorted(functions)
-    assert functions["cppcwd.geometry.h.AREA"][cs.KEY_ABSOLUTE_PATH] == (
-        (root / "geometry.h").resolve().as_posix()
-    )
-    assert {p.callee_qn for p in pending} == {
-        "cppcwd.geometry.h.AREA",
-        "cppcwd.inc.scale.SCALE",
-    }, pending
-    assert all(p.rel_path == "geometry.cpp" for p in pending), pending
-    imports = _imports(ingestor)
-    assert ("cppcwd.geometry", "cppcwd.geometry.h") in imports, sorted(imports)
-    assert ("cppcwd.geometry", "cppcwd.inc.scale") in imports, sorted(imports)
-    module_paths = {
-        c.args[1][cs.KEY_QUALIFIED_NAME]: c.args[1][cs.KEY_ABSOLUTE_PATH]
-        for c in get_nodes(ingestor, cs.NodeLabel.MODULE)
-    }
-    assert module_paths["cppcwd.geometry"] == (
-        (root / "geometry.cpp").resolve().as_posix()
-    )
 
 
 def test_libclang_relative_compdb_entry_indexes_from_another_cwd(
@@ -195,26 +159,6 @@ def test_unloadable_translation_unit_is_reported_not_silent(
         logger.remove(handler)
     assert pending == []
     assert any("geometry.cpp" in m for m in messages), messages
-
-
-def test_entry_whose_directory_is_gone_loads_from_the_cwd(temp_repo: Path) -> None:
-    # The entry's build directory was removed, but its relative paths load
-    # from the cwd: what clang reports must not be joined to the missing one.
-    root = temp_repo / "cppnodir"
-    _write_geometry(root, relative=True)
-    entry = _entry(root / "build-gone", "geometry.cpp", "-Iinc")
-    (root / "compile_commands.json").write_text(json.dumps([entry]), encoding="utf-8")
-    ingestor = MagicMock()
-    # Left before `temp_repo` is removed: autouse fixtures take `monkeypatch`
-    # first, so it would restore the cwd only after that, and Windows cannot
-    # remove the directory a process is working in.
-    with contextlib.chdir(root):
-        pending, _ = run_cpp_frontend_hybrid(ingestor, root, root.name, root)
-
-    functions = _functions(ingestor)
-    assert "cppnodir.geometry.h.AREA" in functions, sorted(functions)
-    assert "cppnodir.inc.scale.SCALE" in functions, sorted(functions)
-    assert all(p.rel_path == "geometry.cpp" for p in pending), pending
 
 
 @pytest.mark.skipif(

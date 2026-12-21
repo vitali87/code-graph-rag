@@ -203,6 +203,19 @@ JS_FUNCTION_PROTOTYPE_METHODS = frozenset(
     {JS_METHOD_BIND, JS_METHOD_CALL, JS_METHOD_APPLY}
 )
 
+# Python stdlib module attributes that are themselves submodules (not leaf entities).
+PY_STDLIB_SUBMODULE_ATTRS: frozenset[tuple[str, str]] = frozenset(
+    {("os", "path"), ("collections", "abc")}
+)
+PY_SYSCONFIG_STDLIB_KEY = "stdlib"
+PY_EXT_PYI = ".pyi"
+PY_PKG_INIT_PYI = "__init__.pyi"
+PY_WILDCARD_MAX_DEPTH = 2
+PY_MULTIPROCESSING_MOD = "multiprocessing"
+PY_MULTIPROCESSING_CONTEXT_CLASSES = frozenset({"BaseContext", "DefaultContext"})
+GO_ENV_GOTOOLCHAIN = "GOTOOLCHAIN"
+GO_ENV_GOTOOLCHAIN_LOCAL = "local"
+
 # Lua stdlib module names
 LUA_STDLIB_MODULES = frozenset(
     {
@@ -219,10 +232,190 @@ LUA_STDLIB_MODULES = frozenset(
     }
 )
 
-# C++ stdlib namespace and type inference prefixes
-CPP_STD_NAMESPACE = "std"
-CPP_PREFIX_IS = "is_"
-CPP_PREFIX_HAS = "has_"
+# Static Lua 5.1-5.4 stdlib table members so Lua classification never spawns `lua -e`.
+LUA_STDLIB_MEMBERS: dict[str, frozenset[str]] = {
+    "string": frozenset(
+        {
+            "byte",
+            "char",
+            "dump",
+            "find",
+            "format",
+            "gfind",
+            "gmatch",
+            "gsub",
+            "len",
+            "lower",
+            "match",
+            "pack",
+            "packsize",
+            "rep",
+            "reverse",
+            "sub",
+            "unpack",
+            "upper",
+        }
+    ),
+    "math": frozenset(
+        {
+            "abs",
+            "acos",
+            "asin",
+            "atan",
+            "atan2",
+            "ceil",
+            "cos",
+            "cosh",
+            "deg",
+            "exp",
+            "floor",
+            "fmod",
+            "frexp",
+            "huge",
+            "ldexp",
+            "log",
+            "log10",
+            "max",
+            "maxinteger",
+            "min",
+            "mininteger",
+            "modf",
+            "pi",
+            "pow",
+            "rad",
+            "random",
+            "randomseed",
+            "sin",
+            "sinh",
+            "sqrt",
+            "tan",
+            "tanh",
+            "tointeger",
+            "type",
+            "ult",
+        }
+    ),
+    "table": frozenset(
+        {
+            "concat",
+            "insert",
+            "maxn",
+            "move",
+            "pack",
+            "remove",
+            "sort",
+            "unpack",
+        }
+    ),
+    "os": frozenset(
+        {
+            "clock",
+            "date",
+            "difftime",
+            "execute",
+            "exit",
+            "getenv",
+            "remove",
+            "rename",
+            "setlocale",
+            "time",
+            "tmpname",
+        }
+    ),
+    "io": frozenset(
+        {
+            "close",
+            "flush",
+            "input",
+            "lines",
+            "open",
+            "output",
+            "popen",
+            "read",
+            "stderr",
+            "stdin",
+            "stdout",
+            "tmpfile",
+            "type",
+            "write",
+        }
+    ),
+    "debug": frozenset(
+        {
+            "debug",
+            "getfenv",
+            "gethook",
+            "getinfo",
+            "getlocal",
+            "getmetatable",
+            "getregistry",
+            "getupvalue",
+            "getuservalue",
+            "setfenv",
+            "sethook",
+            "setlocal",
+            "setmetatable",
+            "setupvalue",
+            "setuservalue",
+            "traceback",
+            "upvalueid",
+            "upvaluejoin",
+        }
+    ),
+    "package": frozenset(
+        {
+            "config",
+            "cpath",
+            "loaded",
+            "loaders",
+            "loadlib",
+            "path",
+            "preload",
+            "searchers",
+            "searchpath",
+            "seeall",
+        }
+    ),
+    "coroutine": frozenset(
+        {
+            "close",
+            "create",
+            "isyieldable",
+            "resume",
+            "running",
+            "status",
+            "wrap",
+            "yield",
+        }
+    ),
+    "utf8": frozenset(
+        {
+            "char",
+            "charpattern",
+            "codepoint",
+            "codes",
+            "len",
+            "offset",
+        }
+    ),
+    "bit32": frozenset(
+        {
+            "arshift",
+            "band",
+            "bnot",
+            "bor",
+            "btest",
+            "bxor",
+            "extract",
+            "lrotate",
+            "lshift",
+            "replace",
+            "rrotate",
+            "rshift",
+        }
+    ),
+}
+
 
 # C++ stdlib entity names for heuristic detection
 CPP_STDLIB_ENTITIES = frozenset(
@@ -286,10 +479,6 @@ JAVA_STDLIB_CLASSES = frozenset(
 # Java type inference constants
 JAVA_LANG_PREFIX = "java.lang."
 JAVA_ARRAY_SUFFIX = "[]"
-JAVA_SUFFIX_EXCEPTION = "Exception"
-JAVA_SUFFIX_ERROR = "Error"
-JAVA_SUFFIX_INTERFACE = "Interface"
-JAVA_SUFFIX_BUILDER = "Builder"
 JAVA_PRIMITIVE_TYPES = frozenset(
     {
         "int",

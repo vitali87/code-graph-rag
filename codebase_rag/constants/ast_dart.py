@@ -27,11 +27,6 @@ TS_DART_LIST_LITERAL = "list_literal"
 # awaited value carries the chain's taint and handle (issue #1224).
 TS_DART_UNARY_EXPRESSION = "unary_expression"
 TS_DART_AWAIT_EXPRESSION = "await_expression"
-TS_DART_SET_OR_MAP_LITERAL = "set_or_map_literal"
-# Inside a set_or_map_literal: a MAP entry is a `pair` whose `value` field
-# holds the stored expression; `type_arguments` (`<String, T>{...}`) carry
-# types, never values.
-TS_DART_PAIR = "pair"
 TS_DART_TYPE_ARGUMENTS = "type_arguments"
 TS_DART_CASCADE_SECTION = "cascade_section"
 TS_DART_CASCADE_SELECTOR = "cascade_selector"
@@ -65,17 +60,6 @@ TS_DART_PARENTHESIZED_EXPRESSION = "parenthesized_expression"
 DART_ANGLE_OPEN = "<"
 DART_ANGLE_CLOSE = ">"
 
-DART_CALL_QUERY = """
-(selector (argument_part)) @call
-(cascade_section (argument_part)) @call
-(new_expression) @call
-(const_object_expression) @call
-(constructor_invocation) @call
-(relational_expression
-  (relational_expression)
-  (relational_operator)
-  (parenthesized_expression)) @call
-"""
 
 # Declaration shapes for receiver typing: a class field is
 # declaration(type_identifier, initialized_identifier_list); a body local is
@@ -95,12 +79,7 @@ TS_DART_TRY_STATEMENT = "try_statement"
 TS_DART_CATCH_PARAMETERS = "catch_parameters"
 TS_DART_PATTERN_VARIABLE_DECLARATION = "pattern_variable_declaration"
 DART_PATTERN_NODE_SUFFIX = "_pattern"
-# The grammar's flat operator nodes (additive_expression, if_null_expression,
-# logical_and_expression, ...) share this suffix; a low-precedence operator
-# swallows a trailing ternary as its LAST named child.
-DART_EXPRESSION_NODE_SUFFIX = "_expression"
 TS_DART_FUNCTION_EXPRESSION = "function_expression"
-TS_DART_FUNCTION_EXPRESSION_BODY = "function_expression_body"
 TS_DART_LOCAL_FUNCTION_DECLARATION = "local_function_declaration"
 
 # Nodes opening their OWN variable scope: the local-type walk must not descend,
@@ -112,11 +91,6 @@ DART_NESTED_SCOPE_NODE_TYPES = frozenset(
     }
 )
 TS_DART_INITIALIZED_IDENTIFIER_LIST = "initialized_identifier_list"
-TS_DART_STATIC_FINAL_DECLARATION_LIST = "static_final_declaration_list"
-TS_DART_STATIC_FINAL_DECLARATION = "static_final_declaration"
-TS_DART_CONST_BUILTIN = "const_builtin"
-TS_DART_FINAL_BUILTIN = "final_builtin"
-TS_DART_LATE = "late"
 TS_DART_INITIALIZED_IDENTIFIER = "initialized_identifier"
 TS_DART_INITIALIZED_VARIABLE_DEFINITION = "initialized_variable_definition"
 TS_DART_FORMAL_PARAMETER = "formal_parameter"
@@ -127,15 +101,10 @@ TS_DART_FORMAL_PARAMETER = "formal_parameter"
 TS_DART_STRING_LITERAL = "string_literal"
 TS_DART_INDEX_SELECTOR = "index_selector"
 TS_DART_ASSIGNMENT_EXPRESSION = "assignment_expression"
-TS_DART_EXPRESSION_STATEMENT = "expression_statement"
-TS_DART_LOCAL_VARIABLE_DECLARATION = "local_variable_declaration"
-TS_DART_ASSIGNABLE_EXPRESSION = "assignable_expression"
 TS_DART_FORMAL_PARAMETER_LIST = "formal_parameter_list"
 TS_DART_SWITCH_STATEMENT_CASE = "switch_statement_case"
 TS_DART_SWITCH_STATEMENT_DEFAULT = "switch_statement_default"
 TS_DART_TEMPLATE_SUBSTITUTION = "template_substitution"
-# The bare `$name` interpolation form wraps its name in this node type.
-TS_DART_IDENTIFIER_DOLLAR_ESCAPED = "identifier_dollar_escaped"
 # `[String m]` (optional positional) and `{String? m}` (named) both wrap their
 # `formal_parameter`s in an `optional_formal_parameters` node (issue #1173).
 TS_DART_OPTIONAL_FORMAL_PARAMETERS = "optional_formal_parameters"
@@ -144,10 +113,6 @@ TS_DART_OPTIONAL_FORMAL_PARAMETERS = "optional_formal_parameters"
 TS_DART_CLASS_DEFINITION = "class_definition"
 TS_DART_MIXIN_DECLARATION = "mixin_declaration"
 TS_DART_ENUM_DECLARATION = "enum_declaration"
-# An enum's constants (issue #2583), plain or enhanced: `earth(1.0)` is still
-# one `enum_constant`; constructors, fields and methods are other body nodes.
-TS_DART_ENUM_BODY = "enum_body"
-TS_DART_ENUM_CONSTANT = "enum_constant"
 TS_DART_EXTENSION_DECLARATION = "extension_declaration"
 TS_DART_EXTENSION_TYPE_DECLARATION = "extension_type_declaration"
 
@@ -183,40 +148,18 @@ TS_DART_FUNCTION_BODY = "function_body"
 # `@override`-style metadata: a preceding SIBLING of the (wrapped)
 # signature, not a child, so the highlights walk collects it explicitly.
 TS_DART_ANNOTATION = "annotation"
-# The decorator string as captured on Method nodes; when the enclosing class
-# has an external base, a method carrying it is framework-invoked and roots
-# the dead-code walk.
-DART_OVERRIDE_ANNOTATION = "@override"
 
 # Module and import/directive nodes
 TS_DART_PROGRAM = "program"
 TS_DART_IMPORT_OR_EXPORT = "import_or_export"
 TS_DART_PART_DIRECTIVE = "part_directive"
 TS_DART_PART_OF_DIRECTIVE = "part_of_directive"
-# `export '...';` sits under `import_or_export` as this child; with a
-# `part` directive it is how a library exposes ANOTHER file's names to
-# its importers (issue #2482).
-TS_DART_LIBRARY_EXPORT = "library_export"
-TS_DART_URI = "uri"
-TS_DART_IDENTIFIER_LIST = "dotted_identifier_list"
 
 # Inheritance clause nodes: `extends A`, `with M`, `implements I`, `on T`.
 TS_DART_SUPERCLASS = "superclass"
-TS_DART_MIXINS = "mixins"
-TS_DART_INTERFACES = "interfaces"
 TS_DART_TYPE_IDENTIFIER = "type_identifier"
 
-# `import '...' as name;` alias
-TS_DART_IMPORT_SPECIFICATION = "import_specification"
-DART_IMPORT_ALIAS_KEYWORD = "as"
-# `show A, B` / `hide C` after a directive's URI: the keyword is the
-# combinator's first child, the names it lists are its identifiers.
-TS_DART_COMBINATOR = "combinator"
-TS_DART_SHOW = "show"
 
-# URI scheme prefixes distinguishing external (dart:/package:) from
-# first-party (relative path) imports.
-DART_SCHEME_DART = "dart:"
 DART_SCHEME_PACKAGE = "package:"
 DART_QUOTE_CHARS = "'\""
 DART_EXT = ".dart"
@@ -224,9 +167,6 @@ DART_EXT = ".dart"
 # pubspec whose top-level `name:` is `<name>` (issue #3278). The name is a
 # Dart identifier, optionally quoted, optionally followed by a comment.
 DART_PACKAGE_LIB_DIR = "lib"
-DART_PUBSPEC_NAME_PATTERN = (
-    r"^name:[ \t]*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?[ \t]*(?:#.*)?$"
-)
 
 # Node types whose captured signature needs the sibling-body span fix.
 DART_SIGNATURE_TYPES = frozenset(
@@ -256,12 +196,6 @@ DART_CONSTRUCTOR_DELEGATION_TYPES = frozenset(
     {TS_DART_REDIRECTION, TS_DART_INITIALIZER_LIST_ENTRY}
 )
 
-# `extension E on T { ... }` names its extended type after this keyword
-# token; the call resolver reaches E's members through a `T` receiver.
-DART_EXTENSION_ON_KEYWORD = "on"
-# `class C extends B with M`: the `superclass` node names B after this
-# keyword token; only B declares constructors a `: super(...)` can run.
-DART_EXTENDS_KEYWORD = "extends"
 
 # Constructor signatures whose grammar `name` field is the CLASS identifier,
 # not the declared name: `C.named` must take its LAST bare identifier or every
@@ -274,14 +208,5 @@ DART_CONSTRUCTOR_SIGNATURE_TYPES = frozenset(
     }
 )
 
-# `C(this.x)`: an initialising formal, named after the field it assigns.
-TS_DART_CONSTRUCTOR_PARAM = "constructor_param"
 # Keywords that may precede a formal parameter's type and are not part of it.
 DART_PARAMETER_MODIFIERS = frozenset({"final", "const", "var", "covariant"})
-
-# `C(super.x)`: an initialising formal forwarded to the superclass constructor.
-TS_DART_SUPER_FORMAL_PARAMETER = "super_formal_parameter"
-
-# The static type that opts out of typing: a `dynamic p` has no type a
-# member call on it can resolve through.
-DART_DYNAMIC_TYPE = "dynamic"

@@ -12,6 +12,16 @@ from .contract import (
     rename_expectation,
     verify,
 )
+from .crud import (
+    AddSymbolReport,
+    CrudRefused,
+    DeleteSymbolReport,
+    ReplaceSymbolReport,
+    SymbolUsage,
+    add_symbol,
+    delete_symbol,
+    replace_symbol,
+)
 from .extract import (
     ExtractRefused,
     ExtractReport,
@@ -45,13 +55,21 @@ from .transaction import (
 )
 
 __all__ = [
+    "AddSymbolReport",
+    "CrudRefused",
+    "DeleteSymbolReport",
     "Expectation",
     "ExtractRefused",
     "ExtractReport",
     "InlineRefused",
     "InlineReport",
+    "ReplaceSymbolReport",
+    "SymbolUsage",
+    "add_symbol",
+    "delete_symbol",
     "extract",
     "inline",
+    "replace_symbol",
     "Verdict",
     "change_signature_expectation",
     "measure",

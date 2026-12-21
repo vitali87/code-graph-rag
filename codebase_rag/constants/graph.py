@@ -2,6 +2,8 @@
 
 from enum import StrEnum
 
+from .languages import SupportedLanguage
+
 KEY_NODES = "nodes"
 KEY_RELATIONSHIPS = "relationships"
 KEY_NODE_ID = "node_id"
@@ -14,8 +16,6 @@ KEY_FROM_ID = "from_id"
 KEY_TO_ID = "to_id"
 KEY_TYPE = "type"
 KEY_METADATA = "metadata"
-# Shown for a graph file whose informational metadata has no timestamp.
-GRAPH_EXPORTED_AT_UNKNOWN = "unknown"
 KEY_TOTAL_NODES = "total_nodes"
 KEY_TOTAL_RELATIONSHIPS = "total_relationships"
 KEY_NODE_LABELS = "node_labels"
@@ -72,7 +72,6 @@ KEY_START_COL = "start_col"
 # Parameter node properties (issue #1804).
 KEY_INDEX = "index"
 # An enum variant's discriminant as written (issue #1807).
-KEY_VALUE = "value"
 KEY_TYPE_NAME = "type_name"
 KEY_IS_STATIC = "is_static"
 KEY_IS_VARIADIC = "is_variadic"
@@ -247,6 +246,11 @@ KEY_UNRESOLVED_REFERENCES = "unresolved_references"
 # `use function App\\Util\\slug` matches it, and only a parse of the file
 # gives it, so an incremental run reads it back from here (issue #3277).
 KEY_PHP_NAMESPACE = "php_namespace"
+# Shadowed or aliased Python runtime module-namespace re-export dependencies
+# (`alias|imported_name|target_module_qn`) not already represented by a runtime
+# `IMPORTS` edge, so incremental sync and scoped re-ingest still invalidate
+# chained consumers without altering rename's `IMPORTS` edge safeguards.
+KEY_PYTHON_RUNTIME_REEXPORTS = "python_runtime_reexports"
 KEY_ABSOLUTE_PATH = "absolute_path"
 # Whether flow analysis covered a Module: its language is in the source/sink
 # registry AND the FLOWS_TO capture group was enabled at indexing. Read by
@@ -267,7 +271,6 @@ KEY_PROPS = "props"
 # The `$id` a per-node query addresses its node by.
 KEY_ID = "id"
 # A shared node's inbound-edge count in the isolated check's snapshot.
-KEY_INBOUND = "inbound"
 KEY_CREATED = "created"
 KEY_FROM_VAL = "from_val"
 KEY_TO_VAL = "to_val"
@@ -342,52 +345,16 @@ ERR_SUBSTR_ALREADY_EXISTS = "already exists"
 # 0.8 s, 1.6 s, then the error stands (issue #2441).
 MG_TRANSIENT_RETRY_ATTEMPTS = 5
 MG_TRANSIENT_RETRY_BASE_DELAY_S = 0.2
-ERR_SUBSTR_CONSTRAINT = "constraint"
 
 PROTOBUF_INDEX_FILE = "index.bin"
 PROTOBUF_PAYLOAD_ONEOF = "payload"
 PROTOBUF_NODES_FILE = "nodes.bin"
 PROTOBUF_RELS_FILE = "relationships.bin"
 
-DIFF_ERR_NO_MANIFEST = (
-    "schema metadata missing: no readable manifest in {path}; "
-    "re-export with a manifest before diffing"
-)
-DIFF_ERR_NO_SCHEMA_HASH = (
-    "schema metadata missing: {manifest} records no codec_schema_sha256 because "
-    "the cgr that wrote it could not find codec/schema.proto; "
-    "upgrade code-graph-rag and re-index before diffing"
-)
 
-ONEOF_PROJECT = "project"
-ONEOF_PACKAGE = "package"
-ONEOF_FOLDER = "folder"
 ONEOF_MODULE = "module"
-ONEOF_CLASS = "class_node"
-ONEOF_FUNCTION = "function"
-ONEOF_METHOD = "method"
-ONEOF_FILE = "file"
-ONEOF_EXTERNAL_PACKAGE = "external_package"
-ONEOF_EXTERNAL_MODULE = "external_module"
-ONEOF_MODULE_IMPLEMENTATION = "module_implementation"
-ONEOF_MODULE_INTERFACE = "module_interface"
-ONEOF_INTERFACE = "interface_node"
-ONEOF_ENUM = "enum_node"
-ONEOF_TYPE = "type_node"
-ONEOF_UNION = "union_node"
 ONEOF_RESOURCE = "resource"
-ONEOF_SECTION = "section"
-# ast-grep findings (issue #413). Without these mappings the three finding
-# labels have no protobuf payload, and ensure_node_batch drops the node
-# entirely rather than storing it untyped (issue #1452).
-ONEOF_PATTERN = "pattern"
-ONEOF_CODE_SMELL = "code_smell"
-ONEOF_SECURITY_ISSUE = "security_issue"
-ONEOF_GLOSS = "gloss"
-ONEOF_PARAMETER = "parameter"
 ONEOF_FIELD = "field"
-ONEOF_ENUM_VARIANT = "enum_variant"
-ONEOF_CONSTANT = "constant"
 
 
 class UniqueKeyType(StrEnum):
@@ -552,6 +519,18 @@ class RelationshipType(StrEnum):
     # DEFINES / DEFINES_METHOD, because a module DEFINES its constants;
     # HAS_FIELD reads from the owner's side because a field is part of it.
     DEFINES_CONSTANT = "DEFINES_CONSTANT"
+
+
+# The relationships out of a language's files that its link writes again on
+# every run, from every file's declarations, unchanged ones included, so an
+# incremental run restores none it captured: restored, one an edit took away
+# stayed beside the link's (docs/reports/PHASE3_GO.md, section 4). Go's
+# implicit interfaces and the overrides they join (issue #2483).
+RELINKED_EVERY_RUN: dict[SupportedLanguage, frozenset[RelationshipType]] = {
+    SupportedLanguage.GO: frozenset(
+        {RelationshipType.IMPLEMENTS, RelationshipType.OVERRIDES}
+    ),
+}
 
 
 class CaptureGroup(StrEnum):
@@ -815,7 +794,6 @@ CAPTURE_TOKEN_ALL = "all"
 CAPTURE_TOKEN_NONE = "none"
 CAPTURE_DROP_PREFIX = "-"
 CAPTURE_ADD_PREFIX = "+"
-CAPTURE_TOKEN_SEPARATORS = ",; "
 
 _capture_covered = frozenset().union(*CAPTURE_GROUP_RELS.values())
 _capture_missing = set(RelationshipType) - _capture_covered
@@ -844,31 +822,11 @@ AUDIT_BOOKKEEPING_LABELS = frozenset({"IncompleteRun"})
 # Graph audit violation details (issue #646)
 AUDIT_DETAIL_ORPHAN = "{label} '{key}' has no relationships"
 AUDIT_DETAIL_UNDOCUMENTED_LABEL = "label '{label}' is not documented in NODE_SCHEMAS"
-AUDIT_DETAIL_UNDOCUMENTED_PROPERTY = (
-    "{label} '{key}' has undocumented property '{prop}'"
-)
-AUDIT_DETAIL_MISSING_REQUIRED = "{label} '{key}' is missing required property '{prop}'"
 AUDIT_DETAIL_UNDOCUMENTED_RELATIONSHIP = (
     "({from_label})-[:{rel_type}]->({to_label}) is not documented"
     " in RELATIONSHIP_SCHEMAS"
 )
-AUDIT_DETAIL_DANGLING = (
-    "({from_label} '{from_key}')-[:{rel_type}]->({to_label} '{to_key}')"
-    " references a nonexistent node and would be dropped by the database"
-)
 
-# Live-graph audit details (doctor)
-AUDIT_DETAIL_ORPHAN_COUNT = "{count} {label} node(s) have no relationships"
-AUDIT_DETAIL_UNDOCUMENTED_PROPERTY_LIVE = (
-    "{label} nodes carry undocumented property '{prop}'"
-)
-AUDIT_DETAIL_MISSING_REQUIRED_LIVE = (
-    "{count} {label} node(s) are missing required properties"
-)
-
-# Node schema property-string tokens ("{name: string, extension: string?}")
-SCHEMA_PROPS_BRACES = "{}"
-SCHEMA_OPTIONAL_SUFFIX = "?"
 
 NODE_PROJECT = NodeLabel.PROJECT
 
@@ -1069,32 +1027,27 @@ PAYLOAD_QUALIFIED_NAME = "qualified_name"
 # The project a Qdrant point belongs to. Points written before issue #2447
 # have none and are keyed by Memgraph's internal node id instead.
 PAYLOAD_PROJECT = "project"
-# The UUIDv5 namespace a Qdrant point id is derived in, from the project, the
-# symbol's label and its qualified name. Changing it re-keys every stored point.
-EMBEDDING_POINT_ID_NAMESPACE = "4c6a2f1e-8d3b-5e7a-9f10-2b6c8d4e0a17"
-# A project's Milvus rows are the qualified names in [name + ".", name + "/"):
-# "/" is the character after ".", so the range holds exactly the names under
-# the prefix. LIKE would read the `_` of many project names as a wildcard.
-QN_PREFIX_RANGE_END = "/"
-MILVUS_PREFIX_RANGE_EXPR = "{field} >= {low} and {field} < {high}"
-MILVUS_STALE_ROWS_EXPR = "({scope}) and not ({field} in {ids})"
-MILVUS_EXCLUDE_EXPR = "({scope}) and not ({excluded})"
-MILVUS_IDS_EXPR = "{field} in {ids}"
-# Milvus answers a delete with the deleted keys or with this count.
-MILVUS_DELETE_COUNT_KEY = "delete_count"
 
 # The tail of the module and project deletes: `owned` lists every node the
 # delete removes. A resource-to-resource FLOWS_TO joins two shared Resource
 # nodes, so detaching the owned nodes never reaches it; the flows whose
 # `scope` names an owned node go first (issue #2746).
-CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS = (
+_CYPHER_DELETE_OWNED_FLOWS = (
     "WITH owned, [n IN owned | n.qualified_name] AS owners "
     f"OPTIONAL MATCH (:{NodeLabel.RESOURCE.value})-[rf:{RelationshipType.FLOWS_TO.value}]->"
     f"(:{NodeLabel.RESOURCE.value}) "
     "WHERE rf.scope IN owners "
     "WITH owned, collect(rf) AS flows "
     "FOREACH (r IN flows | DELETE r) "
-    "FOREACH (n IN owned | DETACH DELETE n)"
+)
+CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS = (
+    _CYPHER_DELETE_OWNED_FLOWS + "FOREACH (n IN owned | DETACH DELETE n)"
+)
+# The same with the owned nodes unwound into rows: a batch of modules owns
+# thousands, and the embedded store copies a FOREACH's whole list into every
+# row it iterates, so deleting them took time the square of their number.
+_CYPHER_DELETE_OWNED_ROWS = (
+    _CYPHER_DELETE_OWNED_FLOWS + "WITH owned UNWIND owned AS n WITH n DETACH DELETE n"
 )
 # The ownership relations a Module's subtree hangs off, walked by the
 # re-parse delete, by the inbound-edge capture that mirrors it (so the two
@@ -1172,17 +1125,16 @@ _CYPHER_OWN_MODULE_PREDICATE = (
     "WITH m, nested WHERE nested IS NULL "
 )
 _CYPHER_OWN_MODULE = "WHERE " + _CYPHER_OWN_MODULE_PREDICATE
-# This project's Module at `$path` and the subtree its re-parse delete
-# removes, bound to `c`: shared by the delete and by the read of the resource
-# flows it takes, so the two cannot disagree on what goes.
-_CYPHER_MODULE_SUBTREE = (
+# Whether the matched Module `m` is this project's, and the subtree its
+# re-parse delete removes, bound to `c`: shared by the deletes and by the
+# read of the resource flows they take, so none can disagree on what goes.
+_CYPHER_MODULE_SUBTREE_WALK = (
     # Scoped to the project: two projects in the shared graph can hold the
     # same relative path, and a path-only match would take the sibling's
     # module subtree with it. A repository-root __init__.py's module qn IS
     # the bare project name (no trailing dot), so the prefix test alone
     # would miss it.
-    "MATCH (m:Module {path: $path}) "
-    + _CYPHER_OWN_MODULE
+    _CYPHER_OWN_MODULE
     # CONTAINS_SECTION is in the walk because document headings hang off the
     # Module through it, not DEFINES; without it a re-indexed document keeps
     # every Section from its previous parse (issue #1426).
@@ -1199,12 +1151,31 @@ _CYPHER_MODULE_SUBTREE = (
     # the edited source no longer matches (issue #2536).
     + f"OPTIONAL MATCH (m)-[:{MODULE_SUBTREE_REL_PATTERN}*0..]->(c) "
 )
+# This project's Module at `$path` and its subtree.
+_CYPHER_MODULE_SUBTREE = "MATCH (m:Module {path: $path}) " + _CYPHER_MODULE_SUBTREE_WALK
 CYPHER_DELETE_MODULE = (
     _CYPHER_MODULE_SUBTREE
     # The walk starts at length 0, so `owned` includes the module itself.
     + "WITH m, collect(DISTINCT c) AS owned "
     + CYPHER_DELETE_OWNED_WITH_RESOURCE_FLOWS
 )
+# CYPHER_DELETE_MODULE for every module at `$paths` in one statement. A sync
+# deletes each re-parsed file's subtree before it parses any, and one
+# statement each cost a transaction, and on the embedded store a compile and
+# a commit, per file: 9 of the 47 s a sync of golang/tools took after one
+# edit, deleting 1,170 subtrees. Taking the subtrees together takes what the
+# deletes one after another take: a node one walk no longer reaches because
+# an earlier delete took the node it hung off was in that earlier subtree.
+CYPHER_DELETE_MODULES = (
+    "UNWIND $paths AS path "
+    "MATCH (m:Module {path: path}) "
+    + _CYPHER_MODULE_SUBTREE_WALK
+    + "WITH collect(DISTINCT c) AS owned "
+    + _CYPHER_DELETE_OWNED_ROWS
+)
+# How many modules one CYPHER_DELETE_MODULES statement takes at most, so a
+# server's transaction stays bounded on the largest re-parse.
+DELETE_MODULES_BATCH = 256
 _CYPHER_MODULE_RESOURCE_FLOWS_TAIL = (
     "WITH collect(DISTINCT c.qualified_name) AS owners "
     + f"MATCH (a:{NodeLabel.RESOURCE.value})-[rf:{RelationshipType.FLOWS_TO.value}]->"
@@ -1440,9 +1411,13 @@ CYPHER_PROJECT_TYPE_EDGE_TARGETS = (
     "t.qualified_name AS target_qn"
 )
 
+# Every label a definition the function registry holds is written under.
+_REGISTERED_DEFINITION = (
+    "(n:Function OR n:Method OR n:Class OR n:Interface OR n:Enum OR n:Type OR n:Union) "
+)
+
 CYPHER_ALL_DEFINITION_QNS = (
-    "MATCH (n) WHERE (n:Function OR n:Method OR n:Class OR n:Interface "
-    "OR n:Enum OR n:Type OR n:Union) "
+    f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
     "AND n.qualified_name STARTS WITH $project_prefix "
     "RETURN n.qualified_name AS qualified_name, head(labels(n)) AS label, "
     "n.name AS name, "
@@ -1597,13 +1572,23 @@ CYPHER_FOREIGN_MEMBER_PATHS_BY_PATH = (
 # $paths, such as the type a Go method in methods.go hangs off in types.go.
 # The re-parse delete of methods.go cannot reach those nodes, so its stale
 # methods and their edges go only with their owner's re-parse (issue #3781).
+# Each row names the file at $paths too, as the Go engine's rule takes a pair
+# per member file (go_engine.py).
 CYPHER_MEMBER_OWNER_PATHS = (
     "MATCH (c) WHERE c.path IN $paths "
     f"MATCH (m:Module)-[:{MODULE_SUBTREE_REL_PATTERN}*1..]->(c) "
     "WHERE m.path IS NOT NULL AND NOT m.path IN $paths "
     "AND (m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
-    "RETURN DISTINCT m.path AS path"
+    "RETURN DISTINCT c.path AS member_path, m.path AS path"
+)
+# Every definition's qualified name and file: the names a sync's re-parsed
+# files must meet as a fresh index meets them, and the files whose names
+# move with them (issue #3946, name_partners.py).
+CYPHER_PROJECT_DEFINITION_QNS = (
+    f"MATCH (n) WHERE {_REGISTERED_DEFINITION}"
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN n.qualified_name AS qualified_name, n.path AS path"
 )
 CYPHER_MEMBER_OWNER_PATHS_BY_PATH = (
     "MATCH (c) WHERE c.path IN $paths "
@@ -1612,7 +1597,7 @@ CYPHER_MEMBER_OWNER_PATHS_BY_PATH = (
     "AND m.path IS NOT NULL AND NOT m.path IN $paths "
     "AND (m.qualified_name = $project_name "
     "OR m.qualified_name STARTS WITH $project_prefix) "
-    "RETURN DISTINCT m.path AS path"
+    "RETURN DISTINCT c.path AS member_path, m.path AS path"
 )
 CYPHER_AFFECTED_CALLER_PATHS = (
     "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
@@ -1622,45 +1607,75 @@ CYPHER_AFFECTED_CALLER_PATHS = (
     "AND target.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT caller.path AS caller_path"
 )
-# The same edges with what each one ends at, for the callable-flow closure
-# (issue #3781): a holder's flow edges are written from the bindings of the
-# calls INTO its flow functions, so only the callers holding an edge into one
-# of those need re-walking, not every caller of anything in the file.
-CYPHER_FLOW_CALLER_TARGETS = (
-    "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
-    "WHERE target.path IN $paths AND caller.path IS NOT NULL "
-    "AND NOT caller.path IN $paths "
-    "AND caller.qualified_name STARTS WITH $project_prefix "
-    "AND target.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT caller.path AS caller_path, target.path AS target_path, "
-    "target.name AS target_name"
+# Module-level IMPORTS edges into $paths with alias, imported name and scope,
+# for walking chained Python re-exports (`net/deep/__init__.py` ->
+# `net/__init__.py` -> `use.py`) during incremental sync and scoped re-ingest.
+CYPHER_PYTHON_MODULE_IMPORTERS = (
+    "MATCH (importer:Module)-[r:IMPORTS]->(target:Module) "
+    "WHERE target.path IN $paths AND importer.path IS NOT NULL "
+    "AND (importer.qualified_name = $project_name "
+    "OR importer.qualified_name STARTS WITH $project_prefix) "
+    "AND (target.qualified_name = $project_name "
+    "OR target.qualified_name STARTS WITH $project_prefix) "
+    "RETURN DISTINCT importer.path AS caller_path, "
+    "target.path AS target_path, "
+    "r.alias AS alias, "
+    "r.imported_name AS imported_name, "
+    "r.import_scope AS import_scope"
 )
-# The closure's other direction (issue #3781): what the files at $paths
-# reach, by the name and path of each node their edges end at. A file whose
-# calls changed, or that is deleted, may have handed one of those a callback
-# whose flow edge starts there.
-CYPHER_FLOW_CALLEE_TARGETS = (
-    "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
-    "WHERE caller.path IN $paths AND target.path IS NOT NULL "
-    "AND NOT target.path IN $paths "
-    "AND caller.qualified_name STARTS WITH $project_prefix "
-    "AND target.qualified_name STARTS WITH $project_prefix "
-    "RETURN DISTINCT target.path AS target_path, target.name AS target_name"
+# Modules carrying shadowed or aliased Python runtime re-export dependencies
+# that have no matching runtime IMPORTS edge (e.g. a later local/class/typing
+# import overwrote the alias in import_mapping).
+CYPHER_PYTHON_SHADOWED_REEXPORTERS = (
+    "MATCH (importer:Module) "
+    "WHERE importer.path IS NOT NULL "
+    "AND (importer.qualified_name = $project_name "
+    "OR importer.qualified_name STARTS WITH $project_prefix) "
+    "AND importer.python_runtime_reexports IS NOT NULL "
+    "AND size(importer.python_runtime_reexports) > 0 "
+    "RETURN importer.path AS caller_path, "
+    "importer.python_runtime_reexports AS reexports"
 )
-# The files defining a function or method by one of $names: a call names its
-# receiver or factory by text, which the closure reads before any file is
-# parsed, so the file is found by the name (issue #3781).
-CYPHER_FLOW_DEFINITION_PATHS = (
-    "MATCH (d) WHERE (d:Function OR d:Method) AND d.name IN $names "
+CYPHER_KEY_REEXPORTS = "reexports"
+CYPHER_MODULE_PATHS_BY_QN = (
+    "MATCH (m:Module) "
+    "WHERE m.qualified_name IN $qns AND m.path IS NOT NULL "
+    "RETURN m.qualified_name AS qualified_name, m.path AS path"
+)
+CYPHER_PARAM_QNS = "qns"
+# The same edges between two of the project's nodes with a path, for the
+# callable-flow closure (issue #3781), which reads them whole once a plan
+# (flow_reads.py): each node with a path by its id, with its path and name,
+# and each edge by the ids of its ends, which the closure joins. A holder's
+# flow edges are written from the bindings of the calls INTO its flow
+# functions, so only the callers holding an edge into one of those need
+# re-walking, not every caller of anything in the file. The other way
+# round, what an edited or deleted file reaches: it may have handed one of
+# those a callback whose flow edge starts there.
+CYPHER_FLOW_NODES = (
+    "MATCH (n) WHERE n.path IS NOT NULL "
+    "AND n.qualified_name STARTS WITH $project_prefix "
+    "RETURN id(n) AS node_id, n.path AS path, n.name AS name"
+)
+CYPHER_FLOW_REFERENCES = (
+    "MATCH (caller)-[:CALLS|REFERENCES|INSTANTIATES|IMPORTS|INHERITS|IMPLEMENTS]->(target) "
+    "WHERE caller.qualified_name STARTS WITH $project_prefix "
+    "RETURN DISTINCT id(caller) AS from_id, id(target) AS to_id"
+)
+# The file and name of every function or method: a call names its receiver
+# or factory by text, which the closure reads before any file is parsed, so
+# the file is found by the name (issue #3781).
+CYPHER_FLOW_DEFINITIONS = (
+    "MATCH (d) WHERE (d:Function OR d:Method) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.path AS path, d.name AS name"
 )
-# Functions, methods or classes named one of $names: used when deciding whether
-# an edited call site hands a callable (including a class whose invocation
-# emits INSTANTIATES) to a receiver (PR #3812 review).
-CYPHER_FLOW_CALLABLE_NAMES = (
-    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) AND d.name IN $names "
+# The name of every function, method or class: whether an edited call site
+# hands a callable (including a class whose invocation emits INSTANTIATES)
+# to a receiver (PR #3812 review).
+CYPHER_FLOW_CALLABLES = (
+    "MATCH (d) WHERE (d:Function OR d:Method OR d:Class) "
     "AND d.path IS NOT NULL "
     "AND d.qualified_name STARTS WITH $project_prefix "
     "RETURN DISTINCT d.name AS name"
@@ -1710,15 +1725,12 @@ CYPHER_INTERFACE_BOUNDARY_EDGES = (
     "inner.qualified_name AS target_qn"
 )
 CYPHER_PARAM_CALLERS = "callers"
-# The re-indexed files that hold a function invoking a callable another file
-# hands it (issue #2531). The flow edge `run -> on_done` starts in such a
-# file, so its re-parse drops the edge, and only the parse of the file that
-# passed `on_done` (directly, or through functions that forward it) writes
-# it back: whatever its fingerprint says, every dependent re-parses.
+# A callback edge starts at the invoking symbol, but the file passing
+# the callback writes it. A stable module can keep its other callers.
 CYPHER_INTERFACE_FLOW_SOURCE_PATHS = (
     "MATCH (fn)-[flow:CALLS]->() "
     "WHERE fn.path IN $paths AND flow.via_param IS NOT NULL "
-    "RETURN DISTINCT fn.path AS path"
+    "RETURN DISTINCT fn.path AS path, fn.qualified_name AS qualified_name"
 )
 KEY_INBOUND = "inbound"
 # Documents holding a link to a file that did not exist when they were parsed
@@ -1786,11 +1798,14 @@ CYPHER_LEAN_MODULES = (
     "RETURN DISTINCT module.path AS caller_path, "
     "module.qualified_name AS qualified_name"
 )
-# Modules carrying at least one unresolved relative specifier, with the
-# specifiers themselves. The specifier is relative to the IMPORTING module's
-# directory, so the match against a created file is resolved in Python rather
-# than attempted as path arithmetic in Cypher; the row count is small because
-# only modules with a dropped relative import carry the property (issue #1714).
+# Modules carrying at least one unresolved specifier, with the specifiers
+# themselves. A relative specifier is relative to the IMPORTING module's
+# directory, and a bare one is resolved by the importer's tsconfig and the
+# workspace packages, so the match against a created file is resolved in
+# Python rather than attempted in Cypher, which needs the importer's qn as
+# well; the row count is small because only modules with a dropped relative
+# import, or a bare one a project rule maps to a missing file, carry the
+# property (issue #1714).
 CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS = (
     "MATCH (importer) "
     "WHERE importer.path IS NOT NULL "
@@ -1798,6 +1813,7 @@ CYPHER_UNRESOLVED_SPECIFIER_IMPORTERS = (
     "AND importer.unresolved_specifiers IS NOT NULL "
     "AND size(importer.unresolved_specifiers) > 0 "
     "RETURN importer.path AS caller_path, "
+    "importer.qualified_name AS qualified_name, "
     "importer.unresolved_specifiers AS specifiers"
 )
 CYPHER_KEY_SPECIFIERS = "specifiers"
@@ -1822,15 +1838,21 @@ CYPHER_PARAM_PREFIXES = "prefixes"
 # SET, not merge, so a name that now resolves is gone from the list (issue
 # #1568); after a flush, so the Module nodes of a first build exist to
 # match. Two shapes because a parameter value is a scalar or a list of
-# strings: the modules with nothing unresolved (most of them) in one
-# statement, and one statement per module that recorded names.
+# strings: the modules with nothing unresolved in one statement, and those
+# that recorded names in another, each module's names joined into one
+# string by a `$separator` none of them holds, which its row splits again.
+# One statement a module cost a compile and a commit each on the embedded
+# store, for the 1,526 of golang/tools' 2,049 modules that hold one.
 CYPHER_CLEAR_UNRESOLVED_REFERENCES = (
     "UNWIND $qns AS qn MATCH (m:Module {qualified_name: qn}) "
     "SET m.unresolved_references = []"
 )
 CYPHER_SET_UNRESOLVED_REFERENCES = (
-    "MATCH (m:Module {qualified_name: $qn}) SET m.unresolved_references = $names"
+    "UNWIND range(0, size($qns) - 1) AS i "
+    "MATCH (m:Module {qualified_name: $qns[i]}) "
+    "SET m.unresolved_references = split($names[i], $separator)"
 )
+CYPHER_PARAM_SEPARATOR = "separator"
 CYPHER_ALL_INHERITS = (
     "MATCH (child)-[r:INHERITS]->(base) "
     "WHERE child.qualified_name IS NOT NULL AND base.qualified_name IS NOT NULL "
@@ -2027,6 +2049,7 @@ CYPHER_PARAM_PATHS = "paths"
 CYPHER_PARAM_MODULE_NAMES = "module_names"
 CYPHER_PARAM_TARGET_PREFIXES = "target_prefixes"
 KEY_CALLER_PATH = "caller_path"
+KEY_MEMBER_PATH = "member_path"
 KEY_CALLER_LABEL = "caller_label"
 KEY_CALLER_QN = "caller_qn"
 KEY_REL = "rel"
@@ -2163,13 +2186,9 @@ GLOSS_UNATTACHED_STATES = frozenset(
     {GlossAnchorState.AMBIGUOUS.value, GlossAnchorState.LOST.value}
 )
 
-REL_TYPE_CALLS = "CALLS"
 # How many lost rows of one flushed relationship batch the warning names, and
 # the words it names their missing endpoints with (issue #2438).
 FAILED_REL_ROWS_SHOWN = 10
-REL_ENDPOINT_SOURCE = "source"
-REL_ENDPOINT_TARGET = "target"
-REL_ENDPOINT_JOINER = " and "
 
 # Rel types where multiple semantically-distinct edges may exist between the
 # same node pair; these props join the MERGE key so parallel edges are not
@@ -2190,6 +2209,14 @@ MERGE_KEY_PROPS_BY_REL: dict[str, tuple[str, ...]] = {
     # One edge per Markdown link (issue #2458): a README linking one file
     # twice says two things, each with its own words and anchor.
     RelationshipType.LINKS_TO.value: (KEY_LINE, KEY_COL),
+    # One edge per written base/interface/annotation token (issue #2651):
+    # `def f(a: Store, b: Store) -> tuple[Store, Store]` holds distinct sites
+    # so `rename` rewrites every occurrence; site-less rows still land on the
+    # pair's site-less edge (#2879).
+    RelationshipType.INHERITS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.IMPLEMENTS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.ACCEPTS.value: (KEY_LINE, KEY_COL),
+    RelationshipType.RETURNS.value: (KEY_LINE, KEY_COL),
 }
 
 NODE_UNIQUE_CONSTRAINTS: dict[str, str] = {
@@ -2219,4 +2246,3 @@ LEGACY_NODE_CONSTRAINTS: tuple[tuple[str, str], ...] = (
 )
 
 CYPHER_MEMORY_LIMIT_SUFFIX = " QUERY MEMORY LIMIT {mb} MB"
-CYPHER_MEMORY_LIMIT_TOKEN = "QUERY MEMORY LIMIT"

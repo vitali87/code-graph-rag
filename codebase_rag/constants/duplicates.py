@@ -170,9 +170,7 @@ PY_SIGNATURE_PRESERVING_DECORATORS = frozenset(
 # (issue #3259): one entry per change in `convention_changes[].changes`.
 DELTA_CONVENTION_BECAME_ACCESSOR = "became_accessor"
 DELTA_CONVENTION_NO_LONGER_ACCESSOR = "no_longer_accessor"
-DELTA_CONVENTION_BECAME_STATIC = "became_static"
 DELTA_CONVENTION_NO_LONGER_STATIC = "no_longer_static"
-DELTA_CONVENTION_BECAME_CLASSMETHOD = "became_classmethod"
 DELTA_CONVENTION_NO_LONGER_CLASSMETHOD = "no_longer_classmethod"
 DELTA_CONVENTION_VISIBILITY_NARROWED = "visibility_narrowed"
 # Per-site verdicts of such a change; `ok` and `unknown` are the arity ones.
@@ -209,6 +207,16 @@ class DanglingImportKind(StrEnum):
     MODULE = "module"
 
 
+# What a newly introduced unresolved reference in a structural delta's
+# `unresolved_references` names (issue #3250): a missing named import from a
+# first-party module, a missing attribute called on a first-party module object,
+# or a bare-name call that binds to nothing in scope.
+class UnresolvedRefKind(StrEnum):
+    IMPORT = "import"
+    MISSING_ATTRIBUTE = "missing_attribute"
+    UNKNOWN_NAME = "unknown_name"
+
+
 # Hops the backward test-reach walk follows before giving up.
 DELTA_REACH_MAX_DEPTH = 12
 # Source files whose syntax tree the arity verdicts keep while judging one
@@ -225,42 +233,11 @@ KEY_DUPLICATE_GROUPS = "groups"
 KEY_SKIPPED_SYMBOLS = "skipped_symbols"
 KEY_TRUNCATED = "truncated"
 
-# find_duplicate_code agentic tool output.
-MSG_DUPLICATES_NO_PROJECTS = (
-    "No projects are indexed in the graph; index a repository first."
-)
-MSG_DUPLICATES_AMBIGUOUS = (
-    "Multiple projects are indexed: {projects}. Pass project=<name> to pick one."
-)
-MSG_DUPLICATES_NONE = (
-    "No duplicated functions or methods found in project '{project}' "
-    "(threshold {threshold}, min size {min_size})."
-)
-MSG_DUPLICATES_HEADER = (
-    "Found {count} duplicate group(s) in project '{project}' "
-    "(largest first; each function is in one group; 'exact' groups are "
-    "certain copies, 'similar' groups link near-copies and carry a score "
-    "range):"
-)
 MSG_DUPLICATES_GROUP = "{number}. {kind} ({similarity:.0%} similar):"
-MSG_DUPLICATES_GROUP_RANGE = (
-    "{number}. {kind} ({similarity:.0%}-{max_similarity:.0%} similar):"
-)
-MSG_DUPLICATES_MEMBER = "   - {qualified_name}  {path}:{start}-{end}"
 MSG_DUPLICATES_EXACT_SUBGROUP = "   exact copies: {names}"
-MSG_DUPLICATES_TRUNCATED = "... {count} more group(s); raise limit to see them."
-MSG_DUPLICATES_SKIPPED = (
-    "{count} symbol(s) had no structural fingerprint and were not analyzed."
-)
-MSG_DUPLICATES_GROUPS_TRUNCATED = (
-    "Similar-group enumeration reached its cap; some qualifying groups may be "
-    "missing. Narrow the scan with a higher threshold or min_size."
-)
 MSG_DUPLICATES_UNKNOWN_PROJECT = (
     "Project '{project}' is not indexed. Indexed projects: {projects}."
 )
 MSG_DUPLICATES_BAD_THRESHOLD = (
     "threshold must be between 0 and 1 inclusive; got {threshold}."
 )
-MSG_DUPLICATES_BAD_MIN_SIZE = "min_size must be at least 1; got {min_size}."
-MSG_DUPLICATES_BAD_LIMIT = "limit must be at least 1; got {limit}."

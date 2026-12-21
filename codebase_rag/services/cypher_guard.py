@@ -26,11 +26,24 @@ from .. import constants as cs
 from .. import exceptions as ex
 
 _BACKTICK = cs.CYPHER_BACKTICK
-_PLAN_OPERATOR = re.compile(cs.CYPHER_PLAN_OPERATOR_PATTERN)
-_PLAN_PROCEDURE = re.compile(cs.CYPHER_PLAN_PROCEDURE_PATTERN)
+_PLAN_OPERATOR = re.compile("[A-Za-z]+")
+_PLAN_PROCEDURE = re.compile("CallProcedure<([^>]*)>")
 
 
-def mask_literals_and_comments(query: str, *, unquote_identifiers: bool = True) -> str:
+def _preserve_span(query: str, start: int, end: int) -> str:
+    width = end - start
+    head = query[start]
+    if head in cs.CYPHER_STRING_QUOTES or head == _BACKTICK:
+        return head + " " * (width - 2) + head
+    return " " * width
+
+
+def mask_literals_and_comments(
+    query: str,
+    *,
+    unquote_identifiers: bool = True,
+    preserve_length: bool = False,
+) -> str:
     """Blank string literals, drop comments and unquote backtick identifiers.
 
     The result is for inspection only, never for execution. A literal
@@ -45,6 +58,9 @@ def mask_literals_and_comments(query: str, *, unquote_identifiers: bool = True) 
     placeholder instead, for a check that reads the query's structure: a
     name holding `]` or `*` would otherwise read as syntax, so
     ``-[`r]x`*]->`` would hide its range and ``-[`*`]->`` invent one.
+
+    With `preserve_length` on, every masked span keeps its exact character
+    length so regex offsets into the masked string map 1-to-1 to `query`.
     """
     out: list[str] = []
     i = 0
@@ -53,6 +69,8 @@ def mask_literals_and_comments(query: str, *, unquote_identifiers: bool = True) 
         if end == -1:
             out.append(query[i:])
             break
+        if preserve_length and end > i + 1:
+            masked = _preserve_span(query, i, end)
         out.append(masked)
         i = end
     return "".join(out)
@@ -79,7 +97,7 @@ def _mask_token(query: str, start: int, unquote_identifiers: bool) -> tuple[str,
     if query[start] == _BACKTICK:
         end, name = _backtick_identifier(query, start)
         if not unquote_identifiers:
-            name = cs.CYPHER_MASKED_IDENTIFIER
+            name = "_"
         return name, -1 if end == -1 else end + 1
     return query[start], start + 1
 
@@ -160,7 +178,7 @@ def neo4j_plan_operators(plan: list[tuple[str, str]]) -> list[PlanOperator]:
     """
     operators = []
     for operator_type, details in plan:
-        name = operator_type.split(cs.CYPHER_PLAN_OPERATOR_RUNTIME_SEPARATOR, 1)[0]
+        name = operator_type.split("@", 1)[0]
         procedure = None
         if name in cs.CYPHER_PLAN_PROCEDURE_OPERATORS and details:
             procedure = details.split(cs.CYPHER_PLAN_PROCEDURE_ARGS_OPEN, 1)[0].strip()
@@ -183,15 +201,11 @@ def check_plan(operators: list[PlanOperator], query: str) -> None:
                 operator.procedure
             ):
                 raise ex.ReadOnlyQueryError(
-                    ex.READ_ONLY_PROCEDURE.format(
-                        name=operator.procedure or operator.name, query=query
-                    )
+                    f"Refused to run a generated query: the database plans a CALL to procedure '{operator.procedure or operator.name}', which is outside the read-only allowlist. Query rejected: {query}"
                 )
         elif not _is_read_operator(operator.name):
             raise ex.ReadOnlyQueryError(
-                ex.READ_ONLY_UNKNOWN_OPERATOR.format(
-                    operator=operator.name, query=query
-                )
+                f"Refused to run a generated query: the database plans the operation '{operator.name}', which is not known to be read-only. Query rejected: {query}"
             )
 
 

@@ -37,7 +37,6 @@ EXT_GO = ".go"
 EXT_SCALA = ".scala"
 EXT_SC = ".sc"
 EXT_JAVA = ".java"
-EXT_CLASS = ".class"
 EXT_CPP = ".cpp"
 EXT_H = ".h"
 EXT_HPP = ".hpp"
@@ -118,7 +117,6 @@ PKG_CMAKE_LISTS = "CMakeLists.txt"
 PKG_MAKEFILE = "Makefile"
 PKG_VCXPROJ_GLOB = "*.vcxproj"
 PKG_CONANFILE = "conanfile.txt"
-PKG_PUBSPEC_YAML = "pubspec.yaml"
 
 
 class CppFrontend(StrEnum):
@@ -175,6 +173,12 @@ class GoFrontend(StrEnum):
 # an hour (PR #2417 review).
 GO_FRONTEND_BUILD_FAILURE_TTL_S = 60 * 60
 
+# The Go toolchain's command, found on PATH, and the folder of the go/types
+# helper's sources within the package, which the Rust engine's driver builds
+# from (go_type_checker.py; docs/reports/PHASE3_GO.md, section 2).
+GO_TOOLCHAIN_COMMAND = "go"
+GO_HELPER_SOURCE_PARTS = ("parsers", "go_frontend", "gotypes")
+
 # The go/types helper's loads read a replaced module's source from the folder
 # a local `replace` names (issue #3744), and in a workspace also every module
 # the go.work uses and the folders its own `replace` names. `go mod edit
@@ -188,20 +192,10 @@ GO_MOD_EDIT_JSON_ARGS = ("mod", "edit", "-json")
 GO_WORK_EDIT_JSON_ARGS = ("work", "edit", "-json")
 GO_ENV_GOWORK_ARGS = ("env", "GOWORK")
 GO_QUERY_TIMEOUT_S = 30
-GO_MOD_JSON_REPLACE = "Replace"
-GO_MOD_JSON_NEW = "New"
-GO_MOD_JSON_PATH = "Path"
-GO_MOD_JSON_VERSION = "Version"
-GO_WORK_JSON_USE = "Use"
-GO_WORK_JSON_DISK_PATH = "DiskPath"
-GO_WORK_FILE = "go.work"
 GO_ENV_GOWORK = "GOWORK"
 GO_WORK_OFF = "off"
 # The GOWORK values that have Go look for a go.work in the folders above.
 GO_WORK_SEARCH = frozenset({"", "auto"})
-# Go spells its working folder as PWD does when PWD names that folder, and
-# the helper's loads set PWD, so a query run for them sets it too.
-GO_ENV_PWD = "PWD"
 # A -modfile in GOFLAGS has the loads read that module file in place of the
 # module's go.mod (issue #3797). Go takes a flag there only as `-name=value`
 # or `--name=value`, and the last one given wins.
@@ -220,12 +214,8 @@ GO_FLAG_MODCACHERW = frozenset({"-modcacherw", "--modcacherw"})
 GO_ENV_GOENV = "GOENV"
 GO_ENV_FILE_OFF = "off"
 GO_ENV_FILE_PARTS = ("go", "env")
-GO_ENV_WINDOWS_CONFIG = "APPDATA"
-GO_ENV_HOME = "HOME"
-GO_ENV_XDG_CONFIG_HOME = "XDG_CONFIG_HOME"
 GO_ENV_APPLE_PLATFORMS = frozenset({"darwin", "ios"})
 GO_ENV_APPLE_CONFIG_PARTS = ("Library", "Application Support")
-GO_ENV_UNIX_CONFIG = ".config"
 # A `replace` can name any folder, `/` or a home directory included, so the
 # listing of one for the pipes, sockets and devices Go would open there stops
 # after this many entries.
@@ -265,6 +255,9 @@ TSCONFIG_FILENAMES: tuple[str, ...] = (
     "tsconfig.base.json",
     "jsconfig.json",
 )
+# How many folders below the repository root the search for those files goes
+# (a monorepo's `frontend/` or `packages/web/`).
+TSCONFIG_SEARCH_DEPTH = 2
 # When searching subdirectories for tsconfig files (monorepo `frontend/`,
 # `packages/*`), skip dependency/build/VCS trees: their tsconfigs carry
 # unrelated aliases and node_modules holds thousands of them.
@@ -276,31 +269,18 @@ TS_ALIAS_SKIP_DIRS: frozenset[str] = frozenset(
 # so the JSON and YAML a repo is otherwise full of is never read as a spec.
 CONTRACT_JSON_EXTENSION = EXT_JSON
 CONTRACT_SPEC_EXTENSIONS: frozenset[str] = frozenset({EXT_JSON, ".yaml", ".yml"})
-CONTRACT_PROTO_EXTENSION = ".proto"
 CONTRACT_SPEC_VERSION_KEYS: tuple[str, ...] = ("openapi", "swagger")
 CONTRACT_SPEC_MARKERS: tuple[str, ...] = ("openapi", "swagger")
-CONTRACT_PATHS_KEY = "paths"
 # The keys under an OpenAPI path item that name an operation; every other key
 # there (parameters, servers, summary) describes the path, not an operation.
 CONTRACT_OPERATION_METHODS: frozenset[str] = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 )
-CONTRACT_OPERATION_ID_KEY = "operationId"
-# The mount a spec states its paths are relative to: `basePath` in Swagger 2,
-# the path component of each server URL in OpenAPI 3.
-CONTRACT_BASE_PATH_KEY = "basePath"
-CONTRACT_SERVERS_KEY = "servers"
-CONTRACT_SERVER_URL_KEY = "url"
 # A spec is a document, not a data dump; anything larger is not one, and the
 # cap keeps the walk from parsing a huge generated file.
 CONTRACT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 JS_INDEX_STEM = "index"
-# package.json fields read when mapping a workspace package name to the source
-# file a specifier names (issue #945). `exports` is the modern declaration and
-# may nest condition objects and `*` patterns; the entry keys are the legacy
-# root-only fallbacks.
-JS_PACKAGE_NAME_KEY = "name"
 JS_PACKAGE_EXPORTS_KEY = "exports"
 JS_PACKAGE_ENTRY_KEYS: tuple[str, ...] = ("main", "module", "types")
 JS_EXPORTS_WILDCARD = "*"
@@ -323,15 +303,7 @@ JS_SOURCE_DIR = "src"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"
-TS_EXTENDS_KEY = "extends"
-# TypeScript 5 conditions a tsconfig adds to the `exports` keys it selects
-# (issue #2935).
-TS_CUSTOM_CONDITIONS_KEY = "customConditions"
 TSCONFIG_EXTENSION = EXT_JSON
-PATH_RELATIVE_PREFIX = "./"
-PATH_PARENT_PREFIX = "../"
-CPP_IMPORT_PARTITION_PREFIX = "import :"
-CPP_PARTITION_PREFIX = "partition_"
 
 
 class SupportedLanguage(StrEnum):
@@ -559,18 +531,12 @@ INDEX_RS_LIB = "lib"
 # an import of the whole module, or of `*`, reaches what it imports.
 REEXPORT_FACADE_STEMS = MODULE_INDEX_FILE_STEMS | {INDEX_RS_LIB}
 
-# Parser loader paths and args
-GRAMMARS_DIR = "grammars"
 TREE_SITTER_PREFIX = "tree-sitter-"
 TREE_SITTER_MODULE_PREFIX = "tree_sitter_"
-BINDINGS_DIR = "bindings"
 SETUP_PY = "setup.py"
-BUILD_EXT_CMD = "build_ext"
-INPLACE_FLAG = "--inplace"
 LANG_ATTR_PREFIX = "language_"
 LANG_ATTR_TYPESCRIPT = "language_typescript"
 LANG_ATTR_TSX = "language_tsx"
-LANG_ATTR_PHP = "language_php"
 
 
 class TreeSitterModule(StrEnum):

@@ -1,0 +1,309 @@
+"""Regression tests for Lua colon methods and table functions in rename and resolve (#3065)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from codebase_rag import graph_query
+from codebase_rag.editing.rename import RenameRefused, rename
+from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from evals.cgr_graph import _StatefulIngestor
+
+PROJECT = "luaoop"
+
+
+ACCOUNT_LUA = """local Account = {}
+Account.__index = Account
+
+function Account.new(balance)
+  local self = setmetatable({}, Account)
+  self.balance = balance
+  return self
+end
+
+function Account:deposit(v)
+  self.balance = self.balance + v
+  return self:fmt()
+end
+
+function Account:fmt()
+  return tostring(self.balance)
+end
+
+return Account
+"""
+
+
+MAIN_LUA = """local Account = require("lib.account")
+local a = Account.new(10)
+print(a:deposit(5))
+print(Account.deposit(a, 2))
+"""
+
+
+def _index_lua(temp_repo: Path) -> tuple[Path, _StatefulIngestor, GraphUpdater]:
+    root = temp_repo / PROJECT
+    (root / "lib").mkdir(parents=True)
+    (root / "lib/account.lua").write_text(ACCOUNT_LUA, encoding="utf-8")
+    (root / "main.lua").write_text(MAIN_LUA, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+    return root, store, updater
+
+
+def test_lua_colon_method_resolves_by_bare_name_and_qualified_colon_name(
+    temp_repo: Path,
+) -> None:
+    _root, store, _updater = _index_lua(temp_repo)
+
+    by_bare = graph_query.resolve(store.fetch_all, PROJECT, "deposit")
+    assert [r["qualified_name"] for r in by_bare] == [
+        f"{PROJECT}.lib.account.Account:deposit"
+    ]
+
+    by_colon = graph_query.resolve(store.fetch_all, PROJECT, "Account:deposit")
+    assert [r["qualified_name"] for r in by_colon] == [
+        f"{PROJECT}.lib.account.Account:deposit"
+    ]
+
+
+def test_lua_colon_method_and_table_function_rename_with_contract(
+    temp_repo: Path,
+) -> None:
+    root, store, updater = _index_lua(temp_repo)
+
+    # Colon method: Account:fmt -> format (internal self:fmt() call site)
+    fmt_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.account.Account:fmt",
+        "format",
+        reingest=updater.reingest,
+    )
+    assert fmt_report.applied, fmt_report.message
+    assert fmt_report.verdict is not None
+    assert fmt_report.verdict.ok
+    account_text = (root / "lib/account.lua").read_text(encoding="utf-8")
+    assert "function Account:format()" in account_text
+    assert "return self:format()" in account_text
+
+    # Colon method called via both colon (`a:deposit`) and dot (`Account.deposit`)
+    dep_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.account.Account:deposit",
+        "credit",
+        reingest=updater.reingest,
+    )
+    assert dep_report.applied, dep_report.message
+    assert dep_report.verdict is not None
+    assert dep_report.verdict.ok
+    assert "function Account:credit(v)" in (root / "lib/account.lua").read_text(
+        encoding="utf-8"
+    )
+    main_text = (root / "main.lua").read_text(encoding="utf-8")
+    assert "print(a:credit(5))" in main_text
+    assert "print(Account.credit(a, 2))" in main_text
+
+    # Table function: Account.new -> create
+    new_report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.lib.account.Account.new",
+        "create",
+        reingest=updater.reingest,
+    )
+    assert new_report.applied, new_report.message
+    assert new_report.verdict is not None
+    assert new_report.verdict.ok
+    assert "function Account.create(balance)" in (root / "lib/account.lua").read_text(
+        encoding="utf-8"
+    )
+    assert "local a = Account.create(10)" in (root / "main.lua").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_lua_colon_method_rename_refuses_uncovered_dot_read_reference(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    (root / "lib").mkdir(parents=True)
+    account_src = ACCOUNT_LUA.replace(
+        "return Account\n",
+        "local f = Account.fmt\nreturn Account\n",
+    )
+    (root / "lib/account.lua").write_text(account_src, encoding="utf-8")
+    (root / "main.lua").write_text(MAIN_LUA, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="account.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.lib.account.Account:fmt",
+            "format",
+            dry_run=False,
+        )
+    assert (root / "lib/account.lua").read_text(encoding="utf-8") == account_src
+
+
+def test_lua_plain_function_and_stdlib_member_reads_are_not_blocked(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    (root / "util.lua").write_text(
+        "local builtin = string.format\n"
+        "local function format(x)\n"
+        '  return builtin("%s", x)\n'
+        "end\n"
+        "return format(1)\n",
+        encoding="utf-8",
+    )
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater.run(force=True)
+
+    report = rename(
+        root,
+        store.fetch_all,
+        PROJECT,
+        f"{PROJECT}.util.format",
+        "render",
+        reingest=updater.reingest,
+    )
+    assert report.applied, report.message
+    text = (root / "util.lua").read_text(encoding="utf-8")
+    assert "local builtin = string.format" in text
+    assert "local function render(x)" in text
+    assert "return render(1)" in text
+
+
+def test_lua_shadowed_stdlib_receiver_refuses_uncovered_dot_read(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    src = (
+        "local string = {}\n"
+        'function string.fmt() return "ok" end\n'
+        "local f = string.fmt\n"
+        "return string\n"
+    )
+    (root / "custom.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="custom.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.custom.string.fmt",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "custom.lua").read_text(encoding="utf-8") == src
+
+
+def test_lua_global_env_table_dot_read_refuses_while_global_env_stdlib_passes(
+    temp_repo: Path,
+) -> None:
+    root = temp_repo / PROJECT
+    root.mkdir(parents=True)
+    src = (
+        "Account = {}\n"
+        'function Account:format() return "ok" end\n'
+        "local f = _G.Account.format\n"
+        "return Account, f\n"
+    )
+    (root / "account.lua").write_text(src, encoding="utf-8")
+    parsers, queries = load_parsers()
+    store = _StatefulIngestor()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    ).run(force=True)
+
+    with pytest.raises(RenameRefused, match="account.lua"):
+        rename(
+            root,
+            store.fetch_all,
+            PROJECT,
+            f"{PROJECT}.account.Account:format",
+            "render",
+            dry_run=False,
+        )
+    assert (root / "account.lua").read_text(encoding="utf-8") == src
+
+    # `_G.string.format` still resolves to stdlib even when a local `string` exists.
+    safe_src = (
+        "Account = {}\n"
+        "local string = {}\n"
+        "local builtin = _G.string.format\n"
+        'function Account:format() return builtin("%s", "ok") end\n'
+        "return Account, string\n"
+    )
+    (root / "account.lua").write_text(safe_src, encoding="utf-8")
+    store2 = _StatefulIngestor()
+    updater2 = GraphUpdater(
+        ingestor=store2,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name=PROJECT,
+    )
+    updater2.run(force=True)
+    report = rename(
+        root,
+        store2.fetch_all,
+        PROJECT,
+        f"{PROJECT}.account.Account:format",
+        "render",
+        reingest=updater2.reingest,
+    )
+    assert report.applied, report.message
+    assert "local builtin = _G.string.format" in (root / "account.lua").read_text(
+        encoding="utf-8"
+    )

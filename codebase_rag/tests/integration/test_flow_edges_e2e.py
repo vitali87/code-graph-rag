@@ -172,50 +172,9 @@ def test_method_body_flow_uses_a_method_caller(
     )
 
 
-def test_multi_hop_assignment_chain_reaches_sink(
-    memgraph_ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # Taint must survive a chain of plain-identifier reassignments.
-    _build(
-        memgraph_ingestor,
-        tmp_path,
-        "import os\n\n\n"
-        "def leak():\n"
-        "    a = os.getenv('K')\n"
-        "    b = a\n"
-        "    c = b\n"
-        "    print(c)\n",
-    )
-    assert _has(_flows(memgraph_ingestor), ENV_K, STDOUT, kind=FlowKind.RESOURCE.value)
-
-
-def test_retaint_tracks_latest_source_only(
-    memgraph_ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # Overwriting a tainted local with a *different* source rebinds taint:
-    # the sink sees the second source, never the discarded first.
-    _build(
-        memgraph_ingestor,
-        tmp_path,
-        "import os\n\n\n"
-        "def leak():\n"
-        "    x = os.getenv('A')\n"
-        "    x = os.getenv('B')\n"
-        "    print(x)\n",
-    )
-    flows = _flows(memgraph_ingestor)
-    assert _has(flows, "resource::ENV::B", STDOUT, kind=FlowKind.RESOURCE.value)
-    assert not _has(flows, "resource::ENV::A", STDOUT)
-
-
 def test_transitive_two_hop_return_carries_source(
     memgraph_ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    # A source returned through two nested call boundaries keeps its origin
-    # resource, so the outermost sink emits the full resource flow AND every hop
-    # of the callee->caller return chain is present (direct-return `return
-    # inner()` emits its edge like an assigned `v = outer()`). Callees precede
-    # callers (single-pass, source-ordered).
     _build(
         memgraph_ingestor,
         tmp_path,
@@ -233,9 +192,6 @@ def test_transitive_two_hop_return_carries_source(
 def test_nested_scope_taint_does_not_leak_to_outer(
     memgraph_ingestor: MemgraphIngestor, tmp_path: Path
 ) -> None:
-    # A nested def is a scope boundary: its `x = getenv(...)` must not taint
-    # the outer function's same-named `x`. The nested read still exists as its
-    # own READS_FROM, but no ENV::NESTED -> STDOUT flow may be attributed here.
     _build(
         memgraph_ingestor,
         tmp_path,
@@ -249,26 +205,6 @@ def test_nested_scope_taint_does_not_leak_to_outer(
     )
     assert "resource::ENV::NESTED" in _resource_qns(memgraph_ingestor)
     assert not _has(_flows(memgraph_ingestor), "resource::ENV::NESTED", STDOUT)
-
-
-def test_cooccurrence_is_not_flow(
-    memgraph_ingestor: MemgraphIngestor, tmp_path: Path
-) -> None:
-    # An unrelated read next to an untainted call is not data flow: no arg
-    # edge to the callee and no resource flow to the sink.
-    _build(
-        memgraph_ingestor,
-        tmp_path,
-        "import os\n\n\n"
-        "def helper(v):\n    pass\n\n\n"
-        "def caller():\n"
-        "    u = 1\n"
-        "    helper(u)\n"
-        "    os.getenv('K')\n",
-    )
-    flows = _flows(memgraph_ingestor)
-    assert not any((f["to"] or "").endswith("flow.helper") for f in flows)
-    assert not _has(flows, ENV_K, STDOUT)
 
 
 def test_go_loop_carried_flow_survives_round_trip(

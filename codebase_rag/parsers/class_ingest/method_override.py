@@ -11,6 +11,7 @@ from loguru import logger
 
 from ... import constants as cs
 from ... import logs
+from ... import logs as ls
 from ...types_defs import (
     CSharpCallShape,
     CSharpGenericShape,
@@ -106,7 +107,7 @@ def process_all_method_overrides(
     # `linked_apart`: the types whose overrides another pass links (Go's
     # interfaces, link_go_interfaces), which neither walk below visits. A
     # walk per type up a chain of embeds was quadratic in its length.
-    logger.info(logs.CLASS_PASS_4)
+    logger.info(ls.CLASS_PASS_4)
 
     facts = csharp or CSharpOverrideFacts()
     implemented_interfaces = _invert_implementers(interface_implementers or {})
@@ -144,18 +145,21 @@ def process_all_method_overrides(
             # otherwise hand it the first trait the type implements that
             # happens to declare this name.
             continue
-        check_method_overrides(
-            method_qn,
-            method_name,
-            class_qn,
-            function_registry,
-            class_inheritance,
-            ingestor,
-            implemented_interfaces,
-            facts,
-            members,
-            type_scopes,
-        )
+        # A base's overloads are the overriding method's language's only: a
+        # namesake another language holds has no signature to match (#3954).
+        with function_registry.in_language_of(method_qn):
+            check_method_overrides(
+                method_qn,
+                method_name,
+                class_qn,
+                function_registry,
+                class_inheritance,
+                ingestor,
+                implemented_interfaces,
+                facts,
+                members,
+                type_scopes,
+            )
     _process_mro_shadow_overrides(
         function_registry, class_inheritance, ingestor, linked_apart
     )

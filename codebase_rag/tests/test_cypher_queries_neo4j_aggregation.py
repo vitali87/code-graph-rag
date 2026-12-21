@@ -9,8 +9,6 @@ checked.
 
 from __future__ import annotations
 
-import pytest
-
 from codebase_rag import cypher_queries as cq
 from codebase_rag.constants import EG_AGGREGATES
 from codebase_rag.embedded_graph import cypher_ast as a
@@ -58,14 +56,14 @@ def ambiguous_aggregates(proj: a.Projection) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("name", _QUERY_NAMES)
-def test_no_aggregate_is_mixed_with_an_ungrouped_variable(name: str) -> None:
-    query = parse(getattr(cq, name))
-    assert isinstance(query, a.Query)
-    for part in query.parts:
-        for clause in part.clauses:
-            if isinstance(clause, a.Projection):
-                assert ambiguous_aggregates(clause) == []
+def test_no_aggregate_is_mixed_with_an_ungrouped_variable() -> None:
+    for name in _QUERY_NAMES:
+        query = parse(getattr(cq, name))
+        assert isinstance(query, a.Query), name
+        for part in query.parts:
+            for clause in part.clauses:
+                if isinstance(clause, a.Projection):
+                    assert ambiguous_aggregates(clause) == [], name
 
 
 def test_the_check_flags_the_shape_neo4j_rejects() -> None:

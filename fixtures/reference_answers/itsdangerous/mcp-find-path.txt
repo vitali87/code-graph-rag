@@ -1,0 +1,19 @@
+> tools/call find_path {"sink": "itsdangerous.src.itsdangerous.encoding.want_bytes", "source": "itsdangerous.src.itsdangerous.signer.Signer.sign"}
+isError: false
+--- text
+{
+  "found": true,
+  "source": "itsdangerous.src.itsdangerous.signer.Signer.sign",
+  "sink": "itsdangerous.src.itsdangerous.encoding.want_bytes",
+  "length": 1,
+  "hops": [
+    {
+      "source": "itsdangerous.src.itsdangerous.signer.Signer.sign",
+      "target": "itsdangerous.src.itsdangerous.encoding.want_bytes",
+      "relationship": "CALLS",
+      "path": "src/itsdangerous/signer.py",
+      "line": 224,
+      "col": 16
+    }
+  ]
+}

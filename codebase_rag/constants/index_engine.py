@@ -4,6 +4,7 @@
 from enum import StrEnum
 
 from .ast_nodes import JS_TS_LANGUAGES
+from .graph import NodeLabel, RelationshipType
 from .languages import C_FAMILY_LANGUAGES, SupportedLanguage
 
 
@@ -18,10 +19,6 @@ class IndexEngine(StrEnum):
 # The environment variable the setting is read from.
 INDEX_ENGINE_ENV = "CGR_INDEX_ENGINE"
 
-# One language's resolved engine as the parser fingerprint hashes it: the
-# engine that indexed a file decides what its unchanged source produces, so a
-# language moving engine must re-parse its files (issue #3725).
-INDEX_ENGINE_FINGERPRINT_FMT = "index-engine:{language}={engine}"
 
 # `LANGUAGE=ENGINE` in the setting's value.
 INDEX_ENGINE_ASSIGN = "="
@@ -62,3 +59,33 @@ class FileTier(StrEnum):
     AST_GREP = "ast_grep"
     DOCUMENT = "document"
     NONE = "none"
+
+
+# What Python's pass 2 and stage 6 write for a Go file that the Rust engine's
+# rows replace while Go is on the engine (go_engine.py): the file's Module,
+# each definition's node, and what contains each of them.
+GO_ENGINE_DEFINITION_LABELS = frozenset(
+    {
+        NodeLabel.MODULE,
+        NodeLabel.FUNCTION,
+        NodeLabel.METHOD,
+        NodeLabel.CLASS,
+        NodeLabel.INTERFACE,
+        NodeLabel.TYPE,
+    }
+)
+GO_ENGINE_DEFINITION_RELATIONSHIPS = frozenset(
+    {
+        RelationshipType.CONTAINS_MODULE,
+        RelationshipType.DEFINES,
+        RelationshipType.DEFINES_METHOD,
+    }
+)
+# And the members the `parameters` and `fields` capture groups ask pass 2
+# for, which the engine's rows replace too when it writes them: each
+# callable's Parameter nodes and each struct's Field nodes, and what declares
+# each.
+GO_ENGINE_MEMBER_LABELS = frozenset({NodeLabel.PARAMETER, NodeLabel.FIELD})
+GO_ENGINE_MEMBER_RELATIONSHIPS = frozenset(
+    {RelationshipType.HAS_PARAMETER, RelationshipType.HAS_FIELD}
+)

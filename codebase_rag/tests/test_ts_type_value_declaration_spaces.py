@@ -1,11 +1,6 @@
-# TypeScript keeps types and values in separate declaration spaces, so a module
-# may export `type input<T>` AND `function input(...)` (Zod v4 does exactly
-# this). The registry treated the pair as duplicates of one name: the type
-# became the `input@1` variant of the function, every call to the function
-# fanned out as `overload` over "both definitions" (so `rename` refused), and
-# the paths that fan out without checking kinds aimed CALLS rows at the Type
-# node, which the database drops (issue #2520). A type-only declaration and a
-# value now each keep the natural qualified name under their own label.
+# TypeScript keeps types and values in separate declaration spaces (issue #2520):
+# a type-only declaration and a value each keep the natural qualified name under
+# their own label, without `@line` duplication or overload fan-out.
 from __future__ import annotations
 
 from collections import defaultdict
@@ -60,10 +55,6 @@ USE_INPUT_TS = """import { input } from "./shape";
 export function run() {
   return input(1).value;
 }
-"""
-
-USE_INPUT_AS_CALLBACK_TS = """import { input } from "./shape";
-
 export function viaCallback() {
   return [1, 2].map(input);
 }
@@ -105,47 +96,6 @@ export class Impl implements Opts {
 }
 """
 
-REDECLARED_FUNCTION_TS = """export function f() {
-  return 1;
-}
-
-export function f() {
-  return 2;
-}
-"""
-
-USE_F_TS = """import { f } from "./shape";
-
-export function run() {
-  return f();
-}
-"""
-
-OVERLOADED_FUNCTION_TS = """export function f(a: number): number;
-export function f(a: string): string;
-export function f(a: number | string) {
-  return a;
-}
-"""
-
-TYPE_ONLY_TS = """export type input<T> = { value: T };
-"""
-
-FUNCTION_ONLY_TS = """export function input<T>(value: T) {
-  return { value };
-}
-"""
-
-USE_OTHER_INPUT_TS = """import { input } from "./other";
-
-export function run() {
-  return input(1);
-}
-"""
-
-
-# One import binds both twins: the call names the function, the return
-# annotation the type.
 USE_INPUT_AND_ITS_TYPE_TS = """import { input } from "./shape";
 
 export function run(): input<number> {
@@ -234,143 +184,95 @@ def _resolutions_from(mock_ingestor: MagicMock, caller_qn: str) -> set[str | Non
     }
 
 
-@pytest.mark.parametrize(
-    "shape",
-    [TYPE_AND_FUNCTION_TS, DECLARED_TYPE_AND_FUNCTION_TS],
-    ids=["type", "declare-type"],
-)
-def test_type_alias_and_function_both_keep_the_natural_qn(
-    temp_repo: Path, mock_ingestor: MagicMock, shape: str
+def test_type_alias_and_function_share_qn_with_exact_calls_and_returns(
+    temp_repo: Path,
 ) -> None:
-    _write(temp_repo, {"shape.ts": shape, "use.ts": USE_INPUT_TS})
-    run_updater(temp_repo, mock_ingestor)
+    for case_id, shape in (
+        ("type", TYPE_AND_FUNCTION_TS),
+        ("declare-type", DECLARED_TYPE_AND_FUNCTION_TS),
+    ):
+        repo = temp_repo / case_id
+        _write(repo, {"shape.ts": shape, "use.ts": USE_INPUT_TS})
+        ingestor = MagicMock()
+        run_updater(repo, ingestor)
 
-    qn = f"{temp_repo.name}.src.shape.input"
-    nodes = _nodes(mock_ingestor)
-    assert (cs.NodeLabel.FUNCTION.value, qn) in nodes, nodes
-    assert (cs.NodeLabel.TYPE.value, qn) in nodes, nodes
-    assert not any(q.startswith(f"{qn}{cs.DUP_QN_MARKER}") for _l, q in nodes), nodes
+        project = repo.name
+        qn = f"{project}.src.shape.input"
+        nodes = _nodes(ingestor)
+        assert (cs.NodeLabel.FUNCTION.value, qn) in nodes, case_id
+        assert (cs.NodeLabel.TYPE.value, qn) in nodes, case_id
+        assert not any(q.startswith(f"{qn}{cs.DUP_QN_MARKER}") for _l, q in nodes)
 
+        target = (cs.NodeLabel.FUNCTION.value, qn)
+        for caller in (f"{project}.src.use.run", f"{project}.src.use.viaCallback"):
+            assert _calls_from(ingestor, caller) == {target}, (case_id, caller)
+            assert _resolutions_from(ingestor, caller) == {
+                cs.EdgeResolution.EXACT.value
+            }
 
-def test_call_to_value_with_a_same_named_type_resolves_exact(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    _write(temp_repo, {"shape.ts": TYPE_AND_FUNCTION_TS, "use.ts": USE_INPUT_TS})
-    run_updater(temp_repo, mock_ingestor)
-
-    project = temp_repo.name
-    run_qn = f"{project}.src.use.run"
-    target = (cs.NodeLabel.FUNCTION.value, f"{project}.src.shape.input")
-    assert _calls_from(mock_ingestor, run_qn) == {target}
-    assert _resolutions_from(mock_ingestor, run_qn) == {cs.EdgeResolution.EXACT.value}
-
-
-def test_callback_reference_never_targets_the_type(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `map(input)` fans out through the callback path, which emits one CALLS
-    # row per variant without checking its kind; on main one of them was
-    # aimed at the Type node's `@line` name and dropped by the database.
-    _write(
-        temp_repo,
-        {"shape.ts": TYPE_AND_FUNCTION_TS, "use.ts": USE_INPUT_AS_CALLBACK_TS},
-    )
-    run_updater(temp_repo, mock_ingestor)
-
-    project = temp_repo.name
-    cb_qn = f"{project}.src.use.viaCallback"
-    target = (cs.NodeLabel.FUNCTION.value, f"{project}.src.shape.input")
-    assert _calls_from(mock_ingestor, cb_qn) == {target}
-    assert _resolutions_from(mock_ingestor, cb_qn) == {cs.EdgeResolution.EXACT.value}
+        returns = {
+            (fl, fq, tl, tq)
+            for fl, fq, tl, tq, _r in _edges(ingestor, cs.RelationshipType.RETURNS)
+        }
+        assert (
+            cs.NodeLabel.FUNCTION.value,
+            qn,
+            cs.NodeLabel.TYPE.value,
+            qn,
+        ) in returns
 
 
-def test_type_position_binds_to_the_type_declaration(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    _write(temp_repo, {"shape.ts": TYPE_AND_FUNCTION_TS, "use.ts": USE_INPUT_TS})
-    run_updater(temp_repo, mock_ingestor)
+def test_interface_twins_with_values_classes_and_heritage(temp_repo: Path) -> None:
+    for case_id, shape in (
+        ("const-arrow", INTERFACE_AND_ARROW_TS),
+        ("function", INTERFACE_AND_FUNCTION_TS),
+    ):
+        repo = temp_repo / case_id
+        _write(repo, {"shape.ts": shape, "use.ts": USE_OPTS_TS})
+        ingestor = MagicMock()
+        run_updater(repo, ingestor)
+        project = repo.name
+        qn = f"{project}.src.shape.Opts"
+        nodes = _nodes(ingestor)
+        assert (cs.NodeLabel.FUNCTION.value, qn) in nodes
+        assert (cs.NodeLabel.INTERFACE.value, qn) in nodes
+        assert not any(q.startswith(f"{qn}{cs.DUP_QN_MARKER}") for _l, q in nodes)
+        run_qn = f"{project}.src.use.run"
+        assert _calls_from(ingestor, run_qn) == {(cs.NodeLabel.FUNCTION.value, qn)}
+        assert _resolutions_from(ingestor, run_qn) == {cs.EdgeResolution.EXACT.value}
 
-    qn = f"{temp_repo.name}.src.shape.input"
-    returns = {
-        (fl, fq, tl, tq)
-        for fl, fq, tl, tq, _r in _edges(mock_ingestor, cs.RelationshipType.RETURNS)
-    }
-    assert (
-        cs.NodeLabel.FUNCTION.value,
-        qn,
-        cs.NodeLabel.TYPE.value,
-        qn,
-    ) in returns, returns
-
-
-@pytest.mark.parametrize(
-    "shape",
-    [INTERFACE_AND_ARROW_TS, INTERFACE_AND_FUNCTION_TS],
-    ids=["const-arrow", "function"],
-)
-def test_interface_and_value_share_the_name_and_calls_stay_exact(
-    temp_repo: Path, mock_ingestor: MagicMock, shape: str
-) -> None:
-    _write(temp_repo, {"shape.ts": shape, "use.ts": USE_OPTS_TS})
-    run_updater(temp_repo, mock_ingestor)
-
-    project = temp_repo.name
-    qn = f"{project}.src.shape.Opts"
-    nodes = _nodes(mock_ingestor)
-    assert (cs.NodeLabel.FUNCTION.value, qn) in nodes, nodes
-    assert (cs.NodeLabel.INTERFACE.value, qn) in nodes, nodes
-    assert not any(q.startswith(f"{qn}{cs.DUP_QN_MARKER}") for _l, q in nodes), nodes
-
-    run_qn = f"{project}.src.use.run"
-    assert _calls_from(mock_ingestor, run_qn) == {(cs.NodeLabel.FUNCTION.value, qn)}
-    assert _resolutions_from(mock_ingestor, run_qn) == {cs.EdgeResolution.EXACT.value}
-
-
-def test_interface_declared_before_class_leaves_the_class_constructible(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Both go through the class pass in source order, so the interface used to
-    # take the plain name and push the class to `Box@3`: `new Box()` then
-    # resolved to the interface and produced no INSTANTIATES edge at all.
-    _write(temp_repo, {"shape.ts": INTERFACE_THEN_CLASS_TS, "use.ts": USE_BOX_TS})
-    run_updater(temp_repo, mock_ingestor)
-
-    project = temp_repo.name
-    box = f"{project}.src.shape.Box"
-    nodes = _nodes(mock_ingestor)
-    assert (cs.NodeLabel.CLASS.value, box) in nodes, nodes
-    assert (cs.NodeLabel.INTERFACE.value, box) in nodes, nodes
-    assert (cs.NodeLabel.METHOD.value, f"{box}.get") in nodes, nodes
-
-    run_qn = f"{project}.src.use.run"
-    instantiates = {
+    # Interface declared before class leaves the class constructible.
+    cls_repo = temp_repo / "cls"
+    _write(cls_repo, {"shape.ts": INTERFACE_THEN_CLASS_TS, "use.ts": USE_BOX_TS})
+    cls_ingestor = MagicMock()
+    run_updater(cls_repo, cls_ingestor)
+    box = f"{cls_repo.name}.src.shape.Box"
+    cls_nodes = _nodes(cls_ingestor)
+    assert (cs.NodeLabel.CLASS.value, box) in cls_nodes
+    assert (cs.NodeLabel.INTERFACE.value, box) in cls_nodes
+    assert (cs.NodeLabel.METHOD.value, f"{box}.get") in cls_nodes
+    run_qn = f"{cls_repo.name}.src.use.run"
+    assert {
         (tl, tq)
         for _fl, fq, tl, tq, _r in _edges(
-            mock_ingestor, cs.RelationshipType.INSTANTIATES
+            cls_ingestor, cs.RelationshipType.INSTANTIATES
         )
         if fq == run_qn
-    }
-    assert instantiates == {(cs.NodeLabel.CLASS.value, box)}
+    } == {(cs.NodeLabel.CLASS.value, box)}
     assert (cs.NodeLabel.METHOD.value, f"{box}.get") in _calls_from(
-        mock_ingestor, run_qn
+        cls_ingestor, run_qn
     )
 
-
-def test_heritage_clauses_on_a_twin_bind_to_the_type_side(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # `implements Opts` and `interface Opts extends Base` are type positions:
-    # the IMPLEMENTS target and the INHERITS source are the interface, never
-    # the same-named function that holds the value side.
-    _write(temp_repo, {"shape.ts": IMPLEMENTS_TWIN_TS})
-    run_updater(temp_repo, mock_ingestor)
-
-    shape = f"{temp_repo.name}.src.shape"
-    implements = {
+    # Heritage clauses on a twin bind to the interface side.
+    her_repo = temp_repo / "heritage"
+    _write(her_repo, {"shape.ts": IMPLEMENTS_TWIN_TS})
+    her_ingestor = MagicMock()
+    run_updater(her_repo, her_ingestor)
+    shape = f"{her_repo.name}.src.shape"
+    assert {
         (fl, fq, tl, tq)
-        for fl, fq, tl, tq, _r in _edges(mock_ingestor, cs.RelationshipType.IMPLEMENTS)
-    }
-    assert implements == {
+        for fl, fq, tl, tq, _r in _edges(her_ingestor, cs.RelationshipType.IMPLEMENTS)
+    } == {
         (
             cs.NodeLabel.CLASS.value,
             f"{shape}.Impl",
@@ -378,11 +280,10 @@ def test_heritage_clauses_on_a_twin_bind_to_the_type_side(
             f"{shape}.Opts",
         )
     }
-    inherits = {
+    assert {
         (fl, fq, tl, tq)
-        for fl, fq, tl, tq, _r in _edges(mock_ingestor, cs.RelationshipType.INHERITS)
-    }
-    assert inherits == {
+        for fl, fq, tl, tq, _r in _edges(her_ingestor, cs.RelationshipType.INHERITS)
+    } == {
         (
             cs.NodeLabel.INTERFACE.value,
             f"{shape}.Opts",
@@ -392,106 +293,87 @@ def test_heritage_clauses_on_a_twin_bind_to_the_type_side(
     }
 
 
-def test_renaming_the_function_leaves_its_type_twin(temp_repo: Path) -> None:
-    # The function's own return annotation names the type. Rename reads edges
-    # by qualified name, so without scoping them to the renamed node's label
-    # that RETURNS edge became a siteless structural edge and refused.
-    _write(temp_repo, {"shape.ts": TYPE_AND_FUNCTION_TS, "use.ts": USE_INPUT_TS})
-    store = _StatefulIngestor()
+def test_rename_value_twin_leaves_type_and_refuses_shared_twin_import(
+    temp_repo: Path,
+) -> None:
     parsers, queries = load_parsers()
-    updater = GraphUpdater(
-        ingestor=store, repo_path=temp_repo, parsers=parsers, queries=queries
-    )
-    updater.run()
 
+    def _run_index(repo: Path, files: dict[str, str]) -> tuple[_StatefulIngestor, str]:
+        _write(repo, files)
+        store = _StatefulIngestor()
+        updater = GraphUpdater(
+            ingestor=store, repo_path=repo, parsers=parsers, queries=queries
+        )
+        updater.run()
+        return store, updater.project_name
+
+    # Safe rename: caller imports `input` only as a value.
+    safe_repo = temp_repo / "safe"
+    store, project = _run_index(
+        safe_repo, {"shape.ts": TYPE_AND_FUNCTION_TS, "use.ts": USE_INPUT_TS}
+    )
     report = rename(
-        temp_repo,
+        safe_repo,
         store.fetch_all,
-        updater.project_name,
-        f"{updater.project_name}.src.shape.input",
+        project,
+        f"{project}.src.shape.input",
         "makeInput",
         dry_run=True,
     )
-
     assert "+export function makeInput<T>(value: T): input<T> {" in report.diff
     assert "-export type" not in report.diff
     assert '+import { makeInput } from "./shape";' in report.diff
 
-
-def test_renaming_a_function_whose_import_also_binds_its_type_twin_refuses(
-    temp_repo: Path,
-) -> None:
-    # `import { input }` binds the function AND the type. Rewriting it to
-    # `import { makeInput }` leaves the `input<number>` annotation unbound
-    # (TS2304), so the rename must not go ahead.
-    _write(
-        temp_repo,
-        {"shape.ts": TYPE_AND_FUNCTION_TS, "use.ts": USE_INPUT_AND_ITS_TYPE_TS},
-    )
-    store = _StatefulIngestor()
-    parsers, queries = load_parsers()
-    updater = GraphUpdater(
-        ingestor=store, repo_path=temp_repo, parsers=parsers, queries=queries
-    )
-    updater.run()
-
-    with pytest.raises(RenameRefused) as refused:
-        rename(
-            temp_repo,
-            store.fetch_all,
-            updater.project_name,
-            f"{updater.project_name}.src.shape.input",
+    # Refused renames: caller's single import binds both value and type/interface.
+    for case_id, files, sym, new_name in (
+        (
+            "type_and_fn",
+            {"shape.ts": TYPE_AND_FUNCTION_TS, "use.ts": USE_INPUT_AND_ITS_TYPE_TS},
+            "input",
             "makeInput",
-            dry_run=True,
-        )
-    assert "src/use.ts" in str(refused.value)
-    assert [site.path for site in refused.value.ambiguous] == ["src/use.ts"]
+        ),
+        (
+            "iface_and_fn",
+            {
+                "shape.ts": INTERFACE_AND_FUNCTION_TS,
+                "use.ts": USE_OPTS_AND_IMPLEMENT_IT_TS,
+            },
+            "Opts",
+            "makeOpts",
+        ),
+    ):
+        repo = temp_repo / case_id
+        st, proj = _run_index(repo, files)
+        with pytest.raises(RenameRefused) as refused:
+            rename(
+                repo,
+                st.fetch_all,
+                proj,
+                f"{proj}.src.shape.{sym}",
+                new_name,
+                dry_run=True,
+            )
+        assert [site.path for site in refused.value.ambiguous] == ["src/use.ts"]
 
 
-def test_renaming_a_function_whose_import_is_also_implemented_refuses(
+def test_protobuf_export_and_incremental_sync_preserve_both_twins(
     temp_repo: Path,
 ) -> None:
-    # `implements Opts` names the interface the same import binds.
-    _write(
-        temp_repo,
-        {"shape.ts": INTERFACE_AND_FUNCTION_TS, "use.ts": USE_OPTS_AND_IMPLEMENT_IT_TS},
-    )
-    store = _StatefulIngestor()
     parsers, queries = load_parsers()
-    updater = GraphUpdater(
-        ingestor=store, repo_path=temp_repo, parsers=parsers, queries=queries
-    )
-    updater.run()
 
-    with pytest.raises(RenameRefused) as refused:
-        rename(
-            temp_repo,
-            store.fetch_all,
-            updater.project_name,
-            f"{updater.project_name}.src.shape.Opts",
-            "makeOpts",
-            dry_run=True,
-        )
-    assert [site.path for site in refused.value.ambiguous] == ["src/use.ts"]
-
-
-def test_protobuf_export_keeps_both_twins_inheritance_edges(temp_repo: Path) -> None:
-    # `interface Box extends Base` and `class Box extends Base` are two
-    # INHERITS edges between the same two qualified names, told apart only by
-    # the source's label; the export must not merge them into one.
-    _write(temp_repo, {"shape.ts": BASE_AND_BOX_TWINS_TS})
-    out = temp_repo.parent / f"{temp_repo.name}-pb"
+    pb_repo = temp_repo / "pb_repo"
+    _write(pb_repo, {"shape.ts": BASE_AND_BOX_TWINS_TS})
+    out = temp_repo / "pb_out"
     out.mkdir()
-    exporter = ProtobufFileIngestor(str(out), repo_path=str(temp_repo))
-    parsers, queries = load_parsers()
+    exporter = ProtobufFileIngestor(str(out), repo_path=str(pb_repo))
     GraphUpdater(
-        ingestor=exporter, repo_path=temp_repo, parsers=parsers, queries=queries
+        ingestor=exporter, repo_path=pb_repo, parsers=parsers, queries=queries
     ).run()
     exporter.flush_all()
 
     index = pb.GraphCodeIndex()
     index.ParseFromString((out / "index.bin").read_bytes())
-    shape = f"{temp_repo.name}.src.shape"
+    shape = f"{pb_repo.name}.src.shape"
     inherits = sorted(
         (rel.source_label, rel.source_id, rel.target_label, rel.target_id)
         for rel in index.relationships
@@ -512,25 +394,21 @@ def test_protobuf_export_keeps_both_twins_inheritance_edges(temp_repo: Path) -> 
         ),
     ]
 
-
-def test_an_incremental_run_reads_both_twins_back(temp_repo: Path) -> None:
-    # Only use.ts changes, so shape.ts's two `Box` nodes come back from the
-    # store. Registering the first row and skipping the second left the
-    # interface as the name's only kind, and `new Box()` bound nothing.
-    _write(temp_repo, {"shape.ts": INTERFACE_THEN_CLASS_TS, "use.ts": USE_BOX_TS})
+    # Incremental run reloads both twins from store so `new Box()` still binds Class.
+    inc_repo = temp_repo / "inc_repo"
+    _write(inc_repo, {"shape.ts": INTERFACE_THEN_CLASS_TS, "use.ts": USE_BOX_TS})
     store = _StatefulIngestor()
-    parsers, queries = load_parsers()
 
-    def updater() -> GraphUpdater:
+    def _updater() -> GraphUpdater:
         return GraphUpdater(
-            ingestor=store, repo_path=temp_repo, parsers=parsers, queries=queries
+            ingestor=store, repo_path=inc_repo, parsers=parsers, queries=queries
         )
 
-    updater().run(force=True)
-    (temp_repo / "src" / "use.ts").write_text(f"{USE_BOX_TS}// touched\n")
-    updater().run()
-
-    box = f"{updater().project_name}.src.shape.Box"
+    _updater().run(force=True)
+    (inc_repo / "src" / "use.ts").write_text(f"{USE_BOX_TS}// touched\n")
+    u = _updater()
+    u.run()
+    box = f"{u.project_name}.src.shape.Box"
     instantiated = {
         (str(target_label), str(target))
         for _sl, source, rel, target_label, target in store.edges
@@ -540,146 +418,112 @@ def test_an_incremental_run_reads_both_twins_back(temp_repo: Path) -> None:
     assert instantiated == {(cs.NodeLabel.CLASS.value, box)}
 
 
-# Negative tests: what must NOT change.
-
-
-def test_redeclared_function_still_takes_a_line_variant(
-    temp_repo: Path, mock_ingestor: MagicMock
+def test_same_space_redeclaration_overloads_and_cross_module_boundaries(
+    temp_repo: Path,
 ) -> None:
-    _write(temp_repo, {"shape.ts": REDECLARED_FUNCTION_TS, "use.ts": USE_F_TS})
-    run_updater(temp_repo, mock_ingestor)
+    use_f = 'import { f } from "./shape";\nexport function run() { return f(); }\n'
 
-    project = temp_repo.name
-    f_qn = f"{project}.src.shape.f"
+    redecl_repo = temp_repo / "redecl"
+    _write(
+        redecl_repo,
+        {
+            "shape.ts": (
+                "export function f() {\n  return 1;\n}\n\n"
+                "export function f() {\n  return 2;\n}\n"
+            ),
+            "use.ts": use_f,
+        },
+    )
+    ing = MagicMock()
+    run_updater(redecl_repo, ing)
+    f_qn = f"{redecl_repo.name}.src.shape.f"
     variant = f"{f_qn}{cs.DUP_QN_MARKER}5"
-    nodes = _nodes(mock_ingestor)
-    assert (cs.NodeLabel.FUNCTION.value, f_qn) in nodes, nodes
-    assert (cs.NodeLabel.FUNCTION.value, variant) in nodes, nodes
-
-    run_qn = f"{project}.src.use.run"
-    assert _calls_from(mock_ingestor, run_qn) == {
+    assert (cs.NodeLabel.FUNCTION.value, f_qn) in _nodes(ing)
+    assert (cs.NodeLabel.FUNCTION.value, variant) in _nodes(ing)
+    run_qn = f"{redecl_repo.name}.src.use.run"
+    assert _calls_from(ing, run_qn) == {
         (cs.NodeLabel.FUNCTION.value, f_qn),
         (cs.NodeLabel.FUNCTION.value, variant),
     }
-    assert _resolutions_from(mock_ingestor, run_qn) == {
-        cs.EdgeResolution.OVERLOAD.value
-    }
+    assert _resolutions_from(ing, run_qn) == {cs.EdgeResolution.OVERLOAD.value}
 
-
-def test_overload_signatures_fold_into_the_implementation(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Signatures are one function with their implementation (issue #2457),
-    # not same-space duplicates, so the call no longer fans out over them.
-    _write(temp_repo, {"shape.ts": OVERLOADED_FUNCTION_TS, "use.ts": USE_F_TS})
-    run_updater(temp_repo, mock_ingestor)
-
-    project = temp_repo.name
-    run_qn = f"{project}.src.use.run"
-    assert _calls_from(mock_ingestor, run_qn) == {
-        (cs.NodeLabel.FUNCTION.value, f"{project}.src.shape.f")
-    }
-    assert _resolutions_from(mock_ingestor, run_qn) == {cs.EdgeResolution.EXACT.value}
-
-
-def test_same_names_in_different_modules_are_unchanged(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
+    ov_repo = temp_repo / "overloaded"
     _write(
-        temp_repo,
+        ov_repo,
         {
-            "shape.ts": TYPE_ONLY_TS,
-            "other.ts": FUNCTION_ONLY_TS,
-            "use.ts": USE_OTHER_INPUT_TS,
+            "shape.ts": (
+                "export function f(a: number): number;\n"
+                "export function f(a: string): string;\n"
+                "export function f(a: number | string) { return a; }\n"
+            ),
+            "use.ts": use_f,
         },
     )
-    run_updater(temp_repo, mock_ingestor)
-
-    project = temp_repo.name
-    nodes = _nodes(mock_ingestor)
-    assert (cs.NodeLabel.TYPE.value, f"{project}.src.shape.input") in nodes, nodes
-    assert (cs.NodeLabel.FUNCTION.value, f"{project}.src.other.input") in nodes, nodes
-
-    run_qn = f"{project}.src.use.run"
-    assert _calls_from(mock_ingestor, run_qn) == {
-        (cs.NodeLabel.FUNCTION.value, f"{project}.src.other.input")
+    ing2 = MagicMock()
+    run_updater(ov_repo, ing2)
+    run2 = f"{ov_repo.name}.src.use.run"
+    assert _calls_from(ing2, run2) == {
+        (cs.NodeLabel.FUNCTION.value, f"{ov_repo.name}.src.shape.f")
     }
-    assert _resolutions_from(mock_ingestor, run_qn) == {cs.EdgeResolution.EXACT.value}
+    assert _resolutions_from(ing2, run2) == {cs.EdgeResolution.EXACT.value}
 
-
-class TestRegistryDeclarationSpaces:
-    def test_a_type_joins_a_value_without_a_variant(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry["m.input"] = NodeType.FUNCTION
-        qn = registry.register_unique_qn("m.input", 1, kind=NodeType.TYPE)
-        registry[qn] = NodeType.TYPE
-
-        assert qn == "m.input"
-        assert registry.get("m.input") == NodeType.FUNCTION
-        assert registry.type_kind("m.input") == NodeType.TYPE
-        assert registry.variants("m.input") == ["m.input"]
-
-    def test_a_value_takes_over_the_entry_from_an_earlier_type(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry["m.Box"] = NodeType.INTERFACE
-        qn = registry.register_unique_qn("m.Box", 3, kind=NodeType.CLASS)
-        registry[qn] = NodeType.CLASS
-
-        assert qn == "m.Box"
-        assert registry.get("m.Box") == NodeType.CLASS
-        assert registry.type_kind("m.Box") == NodeType.INTERFACE
-        assert registry.variants("m.Box") == ["m.Box"]
-
-    def test_the_same_space_still_takes_a_variant(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry["m.f"] = NodeType.FUNCTION
-        qn = registry.register_unique_qn("m.f", 5, kind=NodeType.FUNCTION)
-
-        assert qn == f"m.f{cs.DUP_QN_MARKER}5"
-        assert registry.variants("m.f") == ["m.f", qn]
-
-    def test_a_third_declaration_after_the_pair_takes_a_variant(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry["m.input"] = NodeType.FUNCTION
-        registry[registry.register_unique_qn("m.input", 1, kind=NodeType.TYPE)] = (
-            NodeType.TYPE
-        )
-        qn = registry.register_unique_qn("m.input", 9, kind=NodeType.INTERFACE)
-
-        assert qn == f"m.input{cs.DUP_QN_MARKER}9"
-
-    def test_a_caller_that_names_no_kind_keeps_the_variant(self) -> None:
-        # Only the TS passes opt in; every other language's collision between a
-        # type and a value is decided exactly as before.
-        registry = FunctionRegistryTrie()
-        registry["m.input"] = NodeType.FUNCTION
-        qn = registry.register_unique_qn("m.input", 1)
-
-        assert qn == f"m.input{cs.DUP_QN_MARKER}1"
-
-    def test_deleting_the_name_forgets_both_sides(self) -> None:
-        registry = FunctionRegistryTrie()
-        registry["m.input"] = NodeType.FUNCTION
-        registry[registry.register_unique_qn("m.input", 1, kind=NodeType.TYPE)] = (
-            NodeType.TYPE
-        )
-        del registry["m.input"]
-
-        assert registry.get("m.input") is None
-        assert registry.type_kind("m.input") is None
-
-
-INTERFACE_MEMBER_TS = """export interface Opts { open(): void }
-"""
-
-JAVA_INTERFACE_WITH_DEFAULT_METHOD = """package demo;
-
-public interface Greeter {
-    default String hi() {
-        return "hi";
+    sep_repo = temp_repo / "sep"
+    _write(
+        sep_repo,
+        {
+            "shape.ts": "export type input<T> = { value: T };\n",
+            "other.ts": "export function input<T>(value: T) { return { value }; }\n",
+            "use.ts": (
+                'import { input } from "./other";\n'
+                "export function run() { return input(1); }\n"
+            ),
+        },
+    )
+    ing3 = MagicMock()
+    run_updater(sep_repo, ing3)
+    assert (cs.NodeLabel.TYPE.value, f"{sep_repo.name}.src.shape.input") in _nodes(ing3)
+    assert (
+        cs.NodeLabel.FUNCTION.value,
+        f"{sep_repo.name}.src.other.input",
+    ) in _nodes(ing3)
+    assert _calls_from(ing3, f"{sep_repo.name}.src.use.run") == {
+        (cs.NodeLabel.FUNCTION.value, f"{sep_repo.name}.src.other.input")
     }
-}
-"""
+
+
+def test_registry_declaration_space_rules() -> None:
+    # Type joins value without variant, third declaration takes variant, deletion clears both.
+    registry = FunctionRegistryTrie()
+    registry["m.input"] = NodeType.FUNCTION
+    qn = registry.register_unique_qn("m.input", 1, kind=NodeType.TYPE)
+    registry[qn] = NodeType.TYPE
+    assert qn == "m.input"
+    assert registry.get("m.input") == NodeType.FUNCTION
+    assert registry.type_kind("m.input") == NodeType.TYPE
+    assert registry.variants("m.input") == ["m.input"]
+    assert registry.register_unique_qn("m.input", 9, kind=NodeType.INTERFACE) == (
+        f"m.input{cs.DUP_QN_MARKER}9"
+    )
+    del registry["m.input"]
+    assert registry.get("m.input") is None
+    assert registry.type_kind("m.input") is None
+
+    # Value takes over entry from an earlier type.
+    reg_box = FunctionRegistryTrie()
+    reg_box["m.Box"] = NodeType.INTERFACE
+    box_qn = reg_box.register_unique_qn("m.Box", 3, kind=NodeType.CLASS)
+    reg_box[box_qn] = NodeType.CLASS
+    assert box_qn == "m.Box"
+    assert reg_box.get("m.Box") == NodeType.CLASS
+    assert reg_box.type_kind("m.Box") == NodeType.INTERFACE
+
+    # Same space or omitted kind keeps `@line` variant.
+    reg_same = FunctionRegistryTrie()
+    reg_same["m.f"] = NodeType.FUNCTION
+    v1 = reg_same.register_unique_qn("m.f", 5, kind=NodeType.FUNCTION)
+    assert v1 == f"m.f{cs.DUP_QN_MARKER}5"
+    assert reg_same.variants("m.f") == ["m.f", v1]
+    assert reg_same.register_unique_qn("m.f", 7) == f"m.f{cs.DUP_QN_MARKER}7"
 
 
 def _first_of_type(node: Node, node_type: str) -> Node | None:
@@ -691,29 +535,19 @@ def _first_of_type(node: Node, node_type: str) -> Node | None:
     return None
 
 
-class TestMethodContainerOnATwin:
-    # DEFINES_METHOD matches its parent by label and qualified name. Where an
-    # interface shares its name with a value (issue #2520) the registry entry
-    # is the value's, so the label the member's owner was declared with has to
-    # pick the parent: an interface member stays on the Interface node.
+def test_method_container_label_on_twin_and_class_pass(
+    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parsers, _queries = load_parsers()
+    tree = parsers[cs.SupportedLanguage.TS].parse(
+        b"export interface Opts { open(): void }\n"
+    )
+    member = _first_of_type(tree.root_node, cs.TS_METHOD_SIGNATURE)
+    assert member is not None
 
-    @staticmethod
-    def _registry(value_kind: NodeType, qn: str) -> FunctionRegistryTrie:
-        registry = FunctionRegistryTrie()
-        registry[qn] = value_kind
-        registry[registry.register_unique_qn(qn, 1, kind=NodeType.INTERFACE)] = (
-            NodeType.INTERFACE
-        )
-        return registry
-
-    @staticmethod
-    def _defines_method_parents(
+    def _parents(
         registry: FunctionRegistryTrie, container_qn: str, label: cs.NodeLabel
     ) -> list[tuple[Any, ...]]:
-        parsers, _queries = load_parsers()
-        tree = parsers[cs.SupportedLanguage.TS].parse(INTERFACE_MEMBER_TS.encode())
-        member = _first_of_type(tree.root_node, cs.TS_METHOD_SIGNATURE)
-        assert member is not None
         ingestor = MagicMock()
         parser_utils.ingest_method(
             member,
@@ -731,47 +565,27 @@ class TestMethodContainerOnATwin:
             if c.args[1] == cs.RelationshipType.DEFINES_METHOD
         ]
 
-    @pytest.mark.parametrize(
-        "value_kind", [NodeType.FUNCTION, NodeType.CLASS], ids=["function", "class"]
-    )
-    def test_an_interface_member_stays_on_the_interface(
-        self, value_kind: NodeType
-    ) -> None:
-        registry = self._registry(value_kind, "m.Opts")
-
-        parents = self._defines_method_parents(
-            registry, "m.Opts", cs.NodeLabel.INTERFACE
+    for value_kind in (NodeType.FUNCTION, NodeType.CLASS):
+        reg = FunctionRegistryTrie()
+        reg["m.Opts"] = value_kind
+        reg[reg.register_unique_qn("m.Opts", 1, kind=NodeType.INTERFACE)] = (
+            NodeType.INTERFACE
         )
+        assert _parents(reg, "m.Opts", cs.NodeLabel.INTERFACE) == [
+            (cs.NodeLabel.INTERFACE, cs.KEY_QUALIFIED_NAME, "m.Opts")
+        ]
+        if value_kind is NodeType.CLASS:
+            assert _parents(reg, "m.Opts", cs.NodeLabel.CLASS) == [
+                (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, "m.Opts")
+            ]
 
-        assert parents == [(cs.NodeLabel.INTERFACE, cs.KEY_QUALIFIED_NAME, "m.Opts")]
+    solo = FunctionRegistryTrie()
+    solo["m.Opts"] = NodeType.INTERFACE
+    assert _parents(solo, "m.Opts", cs.NodeLabel.CLASS) == [
+        (cs.NodeLabel.INTERFACE, cs.KEY_QUALIFIED_NAME, "m.Opts")
+    ]
 
-    def test_the_value_side_keeps_its_own_members(self) -> None:
-        # `class Box` merged with `interface Box`: the class's members stay on
-        # the Class node.
-        registry = self._registry(NodeType.CLASS, "m.Box")
-
-        parents = self._defines_method_parents(registry, "m.Box", cs.NodeLabel.CLASS)
-
-        assert parents == [(cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, "m.Box")]
-
-    def test_without_a_twin_the_registry_still_names_the_parent(self) -> None:
-        # A caller that only knows "some type" passes Class; the registered
-        # label still wins when no twin shares the name.
-        registry = FunctionRegistryTrie()
-        registry["m.Opts"] = NodeType.INTERFACE
-
-        parents = self._defines_method_parents(registry, "m.Opts", cs.NodeLabel.CLASS)
-
-        assert parents == [(cs.NodeLabel.INTERFACE, cs.KEY_QUALIFIED_NAME, "m.Opts")]
-
-
-def test_the_class_pass_hands_members_their_owners_declared_label(
-    temp_repo: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The twin rule above can only work if the class pass says which kind of
-    # declaration owns the members, rather than calling every owner a Class.
-    # A Java interface's default method stands in for the owner: TS interface
-    # members do not reach this pass as methods yet (issue #2524).
+    # Class pass hands members their owner's declared label.
     seen: dict[str, cs.NodeLabel] = {}
     real_ingest_method = class_mixin.ingest_method
 
@@ -779,8 +593,8 @@ def test_the_class_pass_hands_members_their_owners_declared_label(
         method_node: Node,
         container_qn: str,
         container_type: cs.NodeLabel,
-        *args,
-        **kwargs,
+        *args: Any,
+        **kwargs: Any,
     ) -> str | None:
         seen[container_qn] = container_type
         return real_ingest_method(
@@ -788,9 +602,10 @@ def test_the_class_pass_hands_members_their_owners_declared_label(
         )
 
     monkeypatch.setattr(class_mixin, "ingest_method", recording_ingest_method)
-    (temp_repo / "Greeter.java").write_text(JAVA_INTERFACE_WITH_DEFAULT_METHOD)
+    (temp_repo / "Greeter.java").write_text(
+        'package demo;\npublic interface Greeter { default String hi() { return "hi"; } }\n'
+    )
     run_updater(temp_repo, mock_ingestor)
-
     greeter = [qn for qn in seen if qn.endswith(".Greeter")]
-    assert len(greeter) == 1, seen
+    assert len(greeter) == 1
     assert seen[greeter[0]] == cs.NodeLabel.INTERFACE

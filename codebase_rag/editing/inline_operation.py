@@ -141,7 +141,7 @@ _TYPE_NAMES = frozenset({*_IDENTIFIERS, cs.TS_TYPE_IDENTIFIER})
 # property reads its variable, and a type name (`x as User`) must resolve at
 # the call site too or the caller stops type-checking (bot review).
 _FREE_EXTRA = frozenset({cs.TS_SHORTHAND_PROPERTY_IDENTIFIER, cs.TS_TYPE_IDENTIFIER})
-_IMPLICIT_NAMES = frozenset({cs.KEYWORD_SUPER, cs.TS_JS_ARGUMENTS_NAME})
+_IMPLICIT_NAMES = frozenset({cs.KEYWORD_SUPER, "arguments"})
 _SCOPES = frozenset(
     {
         cs.TS_PY_FUNCTION_DEFINITION,
@@ -243,7 +243,9 @@ def _refuse_guessed(callers: list[graph_query.CallSiteRow]) -> None:
     ]
     if guessed:
         raise InlineRefused(
-            cs.INLINE_GUESSED_CALLERS.format(sites=", ".join(sorted(guessed))),
+            "Refusing to inline: callers resolved by guesswork or trace only: {sites}".format(
+                sites=", ".join(sorted(guessed))
+            ),
             guessed,
         )
 
@@ -303,7 +305,7 @@ class Inliner:
         # so a base method and an override both refuse (bot review).
         if related := graph_query.overrides(self.fetch_all, self.project, qn):
             raise InlineRefused(
-                cs.INLINE_REFUSED_OVERRIDDEN.format(
+                "{qn} overrides or is overridden by {others}; a call may dispatch to another body at runtime".format(
                     qn=qn, others=", ".join(r["qualified_name"] for r in related)
                 )
             )
@@ -334,7 +336,7 @@ class Inliner:
             transaction_id="",
             files=tuple(sorted(patcher.pending)),
             diff="",
-            message=cs.INLINE_PLANNED.format(count=len(sites), removed=removed),
+            message=f"{len(sites)} call site(s) would be inlined; definition removed: {removed}",
         )
         return report, patcher
 
@@ -530,10 +532,12 @@ class Inliner:
 
     def apply(self, qn: str) -> InlineReport:
         report, patcher = self.plan(qn)
-        outcome, broken = _commit(patcher, self.repo_root, self.verify)
+        outcome, broken = _commit(patcher, self.repo_root, self.verify, self.project)
         if broken:
             return report._replace(
-                message=cs.INLINE_PARSE_FAILED.format(files=", ".join(broken))
+                message="Inline rolled back: {files} would no longer parse".format(
+                    files=", ".join(broken)
+                )
             )
         # `_commit` returns no outcome only alongside broken files.
         assert outcome is not None
@@ -549,7 +553,7 @@ class Inliner:
             # by its body, so "callers of the removed symbol" is the plan,
             # not a dangling reference.
             expectation = Expectation(
-                operation=cs.CONTRACT_OP_INLINE,
+                operation="inline",
                 removed=(qn,) if report.definition_removed else (),
                 caller_count_unchanged=False,
                 no_dangling=False,
@@ -563,7 +567,7 @@ class Inliner:
                 self.project,
                 self.repo_root,
                 self.reingest,
-                cs.INLINE_CONTRACT_FAILED,
+                "Inline rolled back, postcondition failed: {reasons}",
             )
             report = report._replace(**enforced._asdict())
         return report
@@ -621,12 +625,16 @@ def _refuse_unsupported(qn: str, definition: Node, returned: Node) -> None:
     ):
         # A decorator decides what calling the name does; the bare returned
         # expression would skip it (Greptile, PR #2932).
-        raise InlineRefused(cs.INLINE_REFUSED_DECORATED.format(qn=qn))
+        raise InlineRefused(
+            f"{qn} is decorated; inlining would replace the decorated call with its bare body"
+        )
     tokens = {c.type for c in definition.children if not c.is_named}
-    if cs.TS_ASYNC_KEYWORD in tokens:
-        raise InlineRefused(cs.INLINE_REFUSED_ASYNC.format(qn=qn))
+    if "async" in tokens:
+        raise InlineRefused(
+            f"{qn} is async; inlining would replace its coroutine or promise with a bare value"
+        )
     if (
-        cs.TS_GENERATOR_STAR in tokens
+        "*" in tokens
         or definition.type
         in (cs.TS_GENERATOR_FUNCTION_DECLARATION, cs.TS_GENERATOR_FUNCTION)
         or any(
@@ -634,20 +642,24 @@ def _refuse_unsupported(qn: str, definition: Node, returned: Node) -> None:
             for n in _walk(returned)
         )
     ):
-        raise InlineRefused(cs.INLINE_REFUSED_GENERATOR.format(qn=qn))
+        raise InlineRefused(
+            f"{qn} is a generator; inlining would replace its iterator with a bare value"
+        )
     generics = _type_parameter_names(definition)
     for n in _walk(returned):
         if n.type in _IMPLICIT_TYPES or (
             n.type in _IDENTIFIERS and _text(n) in _IMPLICIT_NAMES
         ):
-            raise InlineRefused(cs.INLINE_REFUSED_IMPLICIT.format(qn=qn, name=_text(n)))
+            raise InlineRefused(
+                f"{qn} reads `{_text(n)}`, which would bind to the call site instead of the callee"
+            )
         if n.type in _TYPE_NAMES and _text(n) in generics:
             # `identity<T>`'s `x as T` copied into a caller names a `T`
             # nothing there declares (TS2304); the call site's type
             # arguments are often inferred, so there is nothing to put in
             # its place (Greptile, PR #2932).
             raise InlineRefused(
-                cs.INLINE_REFUSED_TYPE_PARAMETER.format(qn=qn, name=_text(n))
+                f"{qn} returns an expression naming its type parameter `{_text(n)}`, which no call site declares"
             )
 
 
@@ -691,7 +703,7 @@ def _parameters(qn: str, definition: Node) -> list[_Param]:
         name, default = _parameter(child)
         if name is None:
             raise InlineRefused(
-                cs.INLINE_REFUSED_PARAMETER.format(qn=qn, parameter=_text(child))
+                f"{qn} has a parameter inlining cannot bind: {_text(child)}"
             )
         out.append(_Param(name, default, not keyword_only, True))
     return out

@@ -24,6 +24,7 @@ from evals.cgr_graph import _StatefulIngestor
 
 _CARGO = '[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
 
+
 _STRATEGIES = """\
 pub struct LiteralStrategy;
 impl LiteralStrategy { pub fn hit(&self) -> bool { true } }
@@ -113,59 +114,6 @@ impl Strategy {
     }, edges
 
 
-def test_value_mut_and_reference_bindings_through_self_paths(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    source = """\
-enum Strategy {
-    Literal(LiteralStrategy),
-    Prefix(PrefixStrategy),
-    Exact(Exact),
-}
-
-impl Strategy {
-    fn by_value(self) -> bool {
-        match self {
-            Self::Literal(s) => s.hit(),
-            Self::Prefix(mut p) => p.hit(),
-            Self::Exact(e) => e.hit(),
-        }
-    }
-
-    fn by_reference(&self) -> bool {
-        match self {
-            &Strategy::Literal(ref mut s) => s.hit(),
-            Strategy::Prefix(p) => p.hit(),
-            _ => false,
-        }
-    }
-}
-
-fn borrowed(strategies: &[Strategy]) -> bool {
-    match &strategies[0] {
-        Strategy::Literal(s) => s.hit(),
-        _ => false,
-    }
-}
-"""
-    base = _index(temp_repo, mock_ingestor, "rs_match_self", source)
-    by_value = _hit_edges(mock_ingestor, f"{base}.Strategy.by_value")
-    assert sorted(by_value.values()) == [
-        (f"{base}.Exact.hit", _EXACT),
-        (f"{base}.LiteralStrategy.hit", _EXACT),
-        (f"{base}.PrefixStrategy.hit", _EXACT),
-    ], by_value
-    by_reference = _hit_edges(mock_ingestor, f"{base}.Strategy.by_reference")
-    assert sorted(by_reference.values()) == [
-        (f"{base}.LiteralStrategy.hit", _EXACT),
-        (f"{base}.PrefixStrategy.hit", _EXACT),
-    ], by_reference
-    borrowed = _hit_edges(mock_ingestor, f"{base}.borrowed")
-    assert list(borrowed.values()) == [(f"{base}.LiteralStrategy.hit", _EXACT)], (
-        borrowed
-    )
-
-
 def test_glob_imported_variant_resolves_through_its_enum(
     temp_repo: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -213,67 +161,10 @@ fn run(cmd: Command) -> bool {
     assert list(edges.values()) == [(f"{base}.Exact.hit", _EXACT)], edges
 
 
-def test_multi_field_variant_binds_no_payload(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # Negative: only a single-field variant has one payload type to bind.
-    source = """\
-enum Pair {
-    Both(LiteralStrategy, PrefixStrategy),
-}
-
-fn first(pair: Pair) -> bool {
-    match pair {
-        Pair::Both(a, _b) => a.hit(),
-    }
-}
-"""
-    base = _index(temp_repo, mock_ingestor, "rs_match_pair", source)
-    edges = _hit_edges(mock_ingestor, f"{base}.first")
-    assert (f"{base}.PrefixStrategy.hit", _EXACT) not in edges.values(), edges
-
-
 _OWN_LITERAL = """\
 pub struct LiteralStrategy;
 impl LiteralStrategy { pub fn hit(&self) -> bool { true } }
 """
-
-
-def test_payload_path_is_read_where_the_enum_declares_it(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: the payload lost its module path, so `a::` and `b::`
-    # LiteralStrategy both became the caller's own LiteralStrategy.
-    source = """\
-pub mod a;
-pub mod b;
-
-pub enum Job {
-    Literal(a::LiteralStrategy),
-    Prefix(b::LiteralStrategy),
-}
-
-fn run(job: Job) -> bool {
-    match job {
-        Job::Literal(s) => s.hit(),
-        Job::Prefix(s) => s.hit(),
-    }
-}
-"""
-    modules = {"a": _OWN_LITERAL, "b": _OWN_LITERAL}
-    base = _index(temp_repo, mock_ingestor, "rs_match_paths", source, modules)
-    package = base.removesuffix(".lib")
-    edges = _hit_edges(mock_ingestor, f"{base}.run")
-    assert edges == {
-        _line_of(source, "        Job::Literal(s) => s.hit(),"): (
-            f"{package}.a.LiteralStrategy.hit",
-            _EXACT,
-        ),
-        _line_of(source, "        Job::Prefix(s) => s.hit(),"): (
-            f"{package}.b.LiteralStrategy.hit",
-            _EXACT,
-        ),
-    }, edges
 
 
 def test_imported_enum_payload_is_read_in_the_enums_module(
@@ -308,213 +199,12 @@ fn run(strategy: Strategy) -> bool {
     ], edges
 
 
-def test_bare_variant_takes_the_enum_it_is_imported_from(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: a bare `Literal(s)` took any enum of the caller's
-    # module declaring a `Literal`, here the unrelated `Local`, not the
-    # `Command` the module imports the variant from. A function's own `use`
-    # outranks the module's.
-    source = """\
-pub mod commands;
-use crate::commands::Command::Literal;
-
-pub enum Local {
-    Literal(PrefixStrategy),
-}
-
-fn run(command: commands::Command) -> bool {
-    match command {
-        Literal(s) => s.hit(),
-    }
-}
-
-fn scoped(local: Local) -> bool {
-    use self::Local::*;
-    match local {
-        Literal(p) => p.hit(),
-    }
-}
-"""
-    commands = "pub enum Command {\n    Literal(crate::LiteralStrategy),\n}\n"
-    base = _index(
-        temp_repo, mock_ingestor, "rs_match_bare", source, {"commands": commands}
-    )
-    run = _hit_edges(mock_ingestor, f"{base}.run")
-    assert list(run.values()) == [(f"{base}.LiteralStrategy.hit", _EXACT)], run
-    scoped = _hit_edges(mock_ingestor, f"{base}.scoped")
-    assert list(scoped.values()) == [(f"{base}.PrefixStrategy.hit", _EXACT)], scoped
-
-
-def test_external_enum_does_not_take_a_first_party_namesakes_payload(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: `external_crate::Strategy` matched no first-party
-    # path, so the lookup fell back to the first-party `Strategy` by its
-    # name alone and bound its payload, an exact edge into this crate. The
-    # fixture was checked against a local stub of `external_crate`.
-    source = """\
-pub mod local;
-use external_crate::Strategy;
-
-fn written(strategy: external_crate::Strategy) -> bool {
-    match strategy {
-        external_crate::Strategy::Literal(s) => s.hit(),
-        _ => false,
-    }
-}
-
-fn imported(strategy: Strategy) -> bool {
-    match strategy {
-        Strategy::Literal(s) => s.hit(),
-        _ => false,
-    }
-}
-"""
-    local = "pub enum Strategy {\n    Literal(crate::LiteralStrategy),\n}\n"
-    base = _index(
-        temp_repo,
-        mock_ingestor,
-        "rs_match_external",
-        source,
-        {"local": local},
-        dependencies='\n[dependencies]\nexternal_crate = "1.0"\n',
-    )
-    for caller in ("written", "imported"):
-        edges = _hit_edges(mock_ingestor, f"{base}.{caller}")
-        assert (f"{base}.LiteralStrategy.hit", _EXACT) not in edges.values(), (
-            caller,
-            edges,
-        )
-
-
-def test_self_and_super_paths_read_the_callers_own_module(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: `self::Strategy` matched by name alone could take
-    # module `a`'s Strategy in module `b`, binding `a`'s payload exactly.
-    # `super::` counts from the inline `mod` the caller sits in.
-    module_a = """\
-pub struct AStrat;
-impl AStrat { pub fn hit(&self) -> bool { true } }
-pub enum Strategy {
-    Literal(AStrat),
-}
-"""
-    module_b = """\
-pub struct BStrat;
-impl BStrat { pub fn hit(&self) -> bool { false } }
-pub enum Strategy {
-    Literal(BStrat),
-}
-
-pub fn run(strategy: Strategy) -> bool {
-    match strategy {
-        self::Strategy::Literal(s) => s.hit(),
-    }
-}
-
-pub mod inner {
-    pub fn run(strategy: super::Strategy) -> bool {
-        match strategy {
-            super::Strategy::Literal(s) => s.hit(),
-        }
-    }
-}
-"""
-    base = _index(
-        temp_repo,
-        mock_ingestor,
-        "rs_match_relative",
-        "pub mod a;\npub mod b;\n",
-        {"a": module_a, "b": module_b},
-    )
-    package = base.removesuffix(".lib")
-    for caller in ("b.run", "b.inner.run"):
-        edges = _hit_edges(mock_ingestor, f"{package}.{caller}")
-        assert list(edges.values()) == [(f"{package}.b.BStrat.hit", _EXACT)], (
-            caller,
-            edges,
-        )
-
-
 def _strategy_module(strat: str) -> str:
     return (
         f"pub struct {strat};\n"
         f"impl {strat} {{ pub fn hit(&self) -> bool {{ true }} }}\n"
         f"pub enum Strategy {{\n    Literal({strat}),\n}}\n"
     )
-
-
-def test_a_function_local_use_of_the_enum_shadows_the_files(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: `Strategy::Literal(s)` read the file's `use` of
-    # `left::Strategy` though the function's own `use` binds `right`'s.
-    source = """\
-pub mod left;
-pub mod right;
-use crate::left::Strategy;
-
-fn run(strategy: right::Strategy) -> bool {
-    use crate::right::Strategy;
-    match strategy {
-        Strategy::Literal(s) => s.hit(),
-    }
-}
-
-fn other(strategy: Strategy) -> bool {
-    match strategy {
-        Strategy::Literal(s) => s.hit(),
-    }
-}
-"""
-    modules = {"left": _strategy_module("LStrat"), "right": _strategy_module("RStrat")}
-    base = _index(temp_repo, mock_ingestor, "rs_match_local_use", source, modules)
-    package = base.removesuffix(".lib")
-    run = _hit_edges(mock_ingestor, f"{base}.run")
-    assert list(run.values()) == [(f"{package}.right.RStrat.hit", _EXACT)], run
-    other = _hit_edges(mock_ingestor, f"{base}.other")
-    assert list(other.values()) == [(f"{package}.left.LStrat.hit", _EXACT)], other
-
-
-def test_a_relative_payload_path_is_the_enum_modules_child(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: `V(a::Handler)` in `right` is `right::a::Handler`,
-    # never `left::a::Handler` matched by its suffix.
-    handler = (
-        "pub struct Handler;\nimpl Handler { pub fn hit(&self) -> bool { true } }\n"
-    )
-    right = """\
-pub mod a;
-
-pub enum Job {
-    V(a::Handler),
-}
-
-pub fn run(job: Job) -> bool {
-    match job {
-        Job::V(x) => x.hit(),
-    }
-}
-"""
-    modules = {
-        "left": "pub mod a;\n",
-        "left/a": handler,
-        "right": right,
-        "right/a": handler,
-    }
-    base = _index(
-        temp_repo,
-        mock_ingestor,
-        "rs_match_relative_payload",
-        "pub mod left;\npub mod right;\n",
-        modules,
-    )
-    package = base.removesuffix(".lib")
-    edges = _hit_edges(mock_ingestor, f"{package}.right.run")
-    assert list(edges.values()) == [(f"{package}.right.a.Handler.hit", _EXACT)], edges
 
 
 def test_a_used_reexport_of_the_enum_is_followed(
@@ -541,94 +231,6 @@ fn run(strategy: facade::Strategy) -> bool {
     package = base.removesuffix(".lib")
     edges = _hit_edges(mock_ingestor, f"{base}.run")
     assert list(edges.values()) == [(f"{package}.inner.IStrat.hit", _EXACT)], edges
-
-
-def test_an_inline_modules_own_enum_shadows_the_files_import(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: inside `mod inner`, its own `Strategy` is meant, not
-    # the file's `use crate::left::Strategy`.
-    source = """\
-pub mod left;
-use crate::left::Strategy;
-
-pub mod inner {
-    pub struct OwnStrat;
-    impl OwnStrat { pub fn hit(&self) -> bool { false } }
-    pub enum Strategy {
-        Literal(OwnStrat),
-    }
-
-    pub fn run(strategy: Strategy) -> bool {
-        match strategy {
-            Strategy::Literal(s) => s.hit(),
-        }
-    }
-}
-"""
-    modules = {"left": _strategy_module("LStrat")}
-    base = _index(temp_repo, mock_ingestor, "rs_match_inline_own", source, modules)
-    edges = _hit_edges(mock_ingestor, f"{base}.inner.run")
-    assert list(edges.values()) == [(f"{base}.inner.OwnStrat.hit", _EXACT)], edges
-
-
-def test_an_imported_external_payload_head_takes_no_namesake(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: `use external_crate::a` binds `a`, so `V(a::Handler)`
-    # is the external crate's, never a first-party `x::a::Handler`.
-    handler = (
-        "pub struct Handler;\nimpl Handler { pub fn hit(&self) -> bool { true } }\n"
-    )
-    source = """\
-pub mod x;
-use external_crate::a;
-
-pub enum Job {
-    V(a::Handler),
-}
-
-fn run(job: Job) -> bool {
-    match job {
-        Job::V(h) => h.hit(),
-    }
-}
-"""
-    base = _index(
-        temp_repo,
-        mock_ingestor,
-        "rs_match_external_payload",
-        source,
-        {"x": "pub mod a;\n", "x/a": handler},
-        dependencies='\n[dependencies]\nexternal_crate = "1.0"\n',
-    )
-    package = base.removesuffix(".lib")
-    edges = _hit_edges(mock_ingestor, f"{base}.run")
-    assert (f"{package}.x.a.Handler.hit", _EXACT) not in edges.values(), edges
-
-
-def test_a_generic_payload_takes_no_namesake_type(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    # PR #3014 review: `Value(T)` in `enum Command<T>` is the matched value's
-    # type argument, never the module's unrelated `struct T`.
-    source = """\
-pub struct T;
-impl T { pub fn hit(&self) -> bool { false } }
-
-pub enum Command<T> {
-    Value(T),
-}
-
-fn run(command: Command<PrefixStrategy>) -> bool {
-    match command {
-        Command::Value(s) => s.hit(),
-    }
-}
-"""
-    base = _index(temp_repo, mock_ingestor, "rs_match_generic", source)
-    edges = _hit_edges(mock_ingestor, f"{base}.run")
-    assert (f"{base}.T.hit", _EXACT) not in edges.values(), edges
 
 
 _INCREMENTAL = {

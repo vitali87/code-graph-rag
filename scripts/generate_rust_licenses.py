@@ -83,6 +83,17 @@ SQLITE_CRATE = "libsqlite3-sys"
 WITHOUT_LICENCE_FILE = frozenset({"tree-sitter-lean4"})
 TEMPLATES_DIR = REPO_ROOT / "scripts" / "license_texts"
 TEMPLATES = {"MIT": TEMPLATES_DIR / "MIT.txt"}
+# Crates published without the licence file their repository keeps, and
+# with no crate of that repository among the linked ones to take it from:
+# tree-sitter-typescript 0.23.2's `include` list leaves out the LICENSE at
+# the repository's root. The text is that file, copied from the repository
+# at the release's tag. Listed by release, after looking, so a new release
+# is looked at again rather than given an old release's notice.
+REPOSITORY_TEXTS = {
+    ("tree-sitter-typescript", "0.23.2"): (
+        TEMPLATES_DIR / "crates" / "tree-sitter-typescript-0.23.2.txt"
+    ),
+}
 TEMPLATE_HOLDER = re.compile(r"<year>\s*<copyright holders>")
 TEMPLATE_NOTE = (
     "(This crate ships no licence file; the canonical {licence} text is "
@@ -247,14 +258,18 @@ def crate_licence_text(
     found: dict[tuple[str, str], Source],
 ) -> str:
     """The text the notice reproduces for `crate`: the file it ships, or its
-    repository's, and the SPDX template only for a crate listed as shipping
-    none."""
+    repository's, a copy of its repository's for a release listed as
+    leaving it out, and the SPDX template only for a crate listed as
+    shipping none."""
     directories = text_directories(crate, licence, crates, found)
-    if crate.name not in WITHOUT_LICENCE_FILE or licence not in TEMPLATES:
-        return licence_text(crate, licence, directories)
     shipped = shipped_text(licence, directories)
     if shipped is not None:
         return shipped
+    copied = REPOSITORY_TEXTS.get((crate.name, crate.version))
+    if copied is not None:
+        return copied.read_text(encoding=ENCODING).strip()
+    if crate.name not in WITHOUT_LICENCE_FILE or licence not in TEMPLATES:
+        return licence_text(crate, licence, directories)
     return template_text(crate, licence, found[(crate.name, crate.version)].authors)
 
 

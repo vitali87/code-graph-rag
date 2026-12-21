@@ -7,14 +7,20 @@
 # addition half of #1567).
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import graph_updater
 from codebase_rag.checkout_state import state_file
+from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.graph_updater import GraphUpdater
+from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_incremental_deleted_dependents import (
     CPP,
     JAVA,
@@ -524,3 +530,101 @@ def test_a_duplicate_marker_is_not_part_of_a_known_simple_name(
     updater.ingestor.fetch_all = lambda *_a, **_k: rows  # type: ignore[method-assign]
 
     assert updater._known_simple_names_by_path(["m.py"]) == {"m.py": {"Foo", "Bar"}}
+
+
+def _embedded_unresolved(path: Path) -> dict[str, list[str]]:
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return {
+            key: json.loads(props).get(cs.KEY_UNRESOLVED_REFERENCES)
+            for key, props in connection.execute(
+                "SELECT key, props FROM cgr_nodes WHERE label = ?",
+                (cs.NodeLabel.MODULE.value,),
+            )
+        }
+    finally:
+        connection.close()
+
+
+def _reference_unresolved(root: Path, state: Path) -> dict[str, list[str]]:
+    """Each module's list as a fresh index on the eval store writes it, its
+    hashes kept in `state`, apart from the checkout's own."""
+    store = _StatefulIngestor()
+    parsers, queries = load_parsers()
+    GraphUpdater(
+        ingestor=store,
+        repo_path=root,
+        parsers=parsers,
+        queries=queries,
+        project_name="proj",
+        skip_embeddings=True,
+        state_dir=state,
+    ).run(force=True)
+    return {
+        str(uid): props[cs.KEY_UNRESOLVED_REFERENCES]
+        for (label, uid), props in store.nodes.items()
+        if label == cs.NodeLabel.MODULE.value
+    }
+
+
+def test_the_embedded_store_holds_each_modules_list_and_clears_it(
+    temp_repo: Path,
+) -> None:
+    # Every module's list goes in one statement, its names joined by a
+    # character none of them holds and split again, on the store a user's
+    # sync writes: a fresh index, then a sync that empties one module's list
+    # and changes another's. The reference index keeps its hashes apart, so
+    # the sync still finds both files changed.
+    root = temp_repo / "proj"
+    _materialise(
+        root,
+        {
+            "a.py": "class A(Missing):\n    pass\n",
+            "b.py": "class B(Unknown, Other):\n    pass\n",
+            "c.py": "def ok():\n    return 1\n",
+        },
+    )
+    graph = temp_repo / "graph.sqlite"
+    parsers, queries = load_parsers()
+    edits = {"a.py": "class A:\n    pass\n", "b.py": "class B(Gone):\n    pass\n"}
+    for force in (True, False):
+        if not force:
+            for rel, text in edits.items():
+                _add_after_cache(root, rel, text)
+        with MemgraphIngestor(
+            host="unused",
+            port=0,
+            dialect=get_dialect(DIALECT_SQLITE),
+            sqlite_path=str(graph),
+        ) as embedded:
+            embedded.ensure_constraints()
+            updater = GraphUpdater(
+                embedded,
+                root,
+                parsers,
+                queries,
+                project_name="proj",
+                skip_embeddings=True,
+            )
+            updater.run(force=force)
+
+        assert set(edits) <= updater._reparsed_file_keys
+        expected = _reference_unresolved(root, temp_repo / f"reference-{force}")
+        assert _embedded_unresolved(graph) == expected
+    assert expected["proj.a"] == []
+    assert expected["proj.b"] == ["Gone"]
+
+
+@pytest.mark.parametrize(
+    ("texts", "absent"),
+    [
+        (["run", "pkg.Call"], "\x1f"),
+        (["a\x1fb", "c\x1e"], "\x1d"),
+        (["".join(map(chr, range(1, 0x20)))], ""),
+        ([], "\x1f"),
+    ],
+)
+def test_the_names_are_joined_by_a_character_none_of_them_holds(
+    texts: list[str], absent: str
+) -> None:
+    assert graph_updater._absent_character(texts) == absent

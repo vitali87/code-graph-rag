@@ -312,7 +312,7 @@ fn set(rules: &Bound<'_, PyDict>, key: &str) -> PyResult<NodeTypes> {
     Ok(list(rules, key)?.into_iter().collect())
 }
 
-fn rules_from(rules: &Bound<'_, PyDict>) -> PyResult<Rules> {
+pub(crate) fn rules_from(rules: &Bound<'_, PyDict>) -> PyResult<Rules> {
     let digest_size: usize = item(rules, "digest_size")?.extract()?;
     if digest_size != DIGEST_SIZE {
         return Err(PyValueError::new_err(format!("digest_size {digest_size}, not {DIGEST_SIZE}")));

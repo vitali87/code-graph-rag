@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,7 +45,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 # pytester drives the cgr-trace pytest plugin end-to-end in its own sessions;
 # check_isolation_helpers holds the `indexed` fixture the `cgr check --isolated`
 # test modules share (a module's own `indexed` fixture still takes precedence).
-pytest_plugins = ["pytester", "check_isolation_helpers"]
+pytest_plugins = ["pytester", "check_isolation_helpers", "fake_go_toolchain"]
 
 # The milvus-lite tests start gRPC in the worker. Where a child is a real fork
 # (macOS), gRPC's fork handlers then log "FD from fork parent still in poll
@@ -200,64 +200,94 @@ def assert_no_pass_failures(failures: list[str]) -> None:
     assert not failures, "a per-file pass failed:\n" + "\n".join(failures)
 
 
-@pytest.fixture(params=[True, False], ids=["rust_scopes", "python_scopes"])
-def both_scope_walks(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+def module_delete_paths(write_calls: Iterable[Any]) -> list[str]:
+    """The paths whose module subtrees the recorded `execute_write` calls
+    delete, once for each delete that names the path: CYPHER_DELETE_MODULE
+    names one, and CYPHER_DELETE_MODULES, the re-parse's, a batch."""
+    paths: list[str] = []
+    for write in write_calls:
+        if not write.args:
+            continue
+        query, params = write.args[0], write.args[1] if len(write.args) > 1 else {}
+        if query in (
+            rag_cs.CYPHER_DELETE_MODULE,
+            rag_cs.CYPHER_DELETE_FILE_DEFINITIONS,
+        ):
+            paths.append(params[rag_cs.KEY_PATH])
+        elif query == rag_cs.CYPHER_DELETE_MODULES:
+            paths.extend(params[rag_cs.CYPHER_PARAM_PATHS])
+    return paths
+
+
+def is_module_delete(query: str) -> bool:
+    """Whether `query` deletes module subtrees, one or a batch."""
+    return query in (
+        rag_cs.CYPHER_DELETE_MODULE,
+        rag_cs.CYPHER_DELETE_MODULES,
+        rag_cs.CYPHER_DELETE_FILE_DEFINITIONS,
+    )
+
+
+def _toggle_native_walk(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: Callable[[], object],
+    missing_reason: str,
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust scope walks and once on their Python
-    twins (issue #3473), so each behaviour the walks carry holds on both. A
-    build without the walks skips the Rust run."""
-    if request.param and native_trees.scope_bridge() is None:
-        pytest.skip("cgr_graph_rs without the scope walks is installed")
+    if request.param and bridge() is None:
+        pytest.skip(missing_reason)
     monkeypatch.setattr(native_trees, "ENABLED", request.param)
     clear_scope_facts()
     yield
     clear_scope_facts()
+
+
+@pytest.fixture(params=[True, False], ids=["rust_scopes", "python_scopes"])
+def both_scope_walks(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Generator[None, None, None]:
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.scope_bridge,
+        "cgr_graph_rs without the scope walks is installed",
+    )
 
 
 @pytest.fixture(params=[True, False], ids=["rust_interface", "python_interface"])
 def both_interface_walks(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust interface fingerprint and once on its
-    Python twin (issue #3473), so each rule the fingerprint applies holds on
-    both. A build without the walk skips the Rust run."""
-    if request.param and native_trees.interface_bridge() is None:
-        pytest.skip("cgr_graph_rs without the interface fingerprint is installed")
-    monkeypatch.setattr(native_trees, "ENABLED", request.param)
-    clear_scope_facts()
-    yield
-    clear_scope_facts()
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.interface_bridge,
+        "cgr_graph_rs without the interface fingerprint is installed",
+    )
 
 
 @pytest.fixture(params=[True, False], ids=["rust_aliases", "python_aliases"])
 def both_alias_walks(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust alias walk and once on its Python twin,
-    so each alias form type inference reads holds on both. A build without
-    the walk skips the Rust run."""
-    if request.param and native_trees.alias_bridge() is None:
-        pytest.skip("cgr_graph_rs without the alias walk is installed")
-    monkeypatch.setattr(native_trees, "ENABLED", request.param)
-    clear_scope_facts()
-    yield
-    clear_scope_facts()
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.alias_bridge,
+        "cgr_graph_rs without the alias walk is installed",
+    )
 
 
 @pytest.fixture(params=[True, False], ids=["rust_callables", "python_callables"])
 def both_callable_scans(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[None, None, None]:
-    """Runs a test once on the Rust callable-parameter scan and once on its
-    Python twin, so each way a parameter is called holds on both. A build
-    without the scan skips the Rust run."""
-    if request.param and native_trees.callable_bridge() is None:
-        pytest.skip("cgr_graph_rs without the callable-parameter scan is installed")
-    monkeypatch.setattr(native_trees, "ENABLED", request.param)
-    clear_scope_facts()
-    yield
-    clear_scope_facts()
+    yield from _toggle_native_walk(
+        request,
+        monkeypatch,
+        native_trees.callable_bridge,
+        "cgr_graph_rs without the callable-parameter scan is installed",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -451,9 +481,24 @@ def _isolate_home(patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory) ->
     return home
 
 
+def _isolate_jedi_cache(
+    patch: pytest.MonkeyPatch, factory: pytest.TempPathFactory
+) -> None:
+    # parso saves typeshed pickles in place (`open(..., "wb")`), so concurrent
+    # xdist workers and nested pytest subprocesses sharing the user cache race
+    # each other (`EOFError`) and silently degrade Jedi to heuristics.
+    try:
+        import jedi
+    except ImportError:
+        return
+    patch.setattr(
+        jedi.settings, "cache_directory", str(factory.mktemp("jedi-cache-iso"))
+    )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
-    """CGR_HOME and the vector stores isolated for the whole session (#3808).
+    """CGR_HOME, vector stores, and Jedi cache isolated for the session (#3808).
 
     The fixtures below give each test its own, but they are function-scoped,
     so collection and every module- and session-scoped fixture ran on the
@@ -467,6 +512,7 @@ def pytest_configure(config: pytest.Config) -> None:
     factory: pytest.TempPathFactory = config._tmp_path_factory
     _isolate_vector_stores(patch, factory)
     _isolate_home(patch, factory)
+    _isolate_jedi_cache(patch, factory)
 
 
 @pytest.fixture(autouse=True)
@@ -550,8 +596,10 @@ def one_go_helper_per_session(
     and a link apiece, slowest on Windows. Tests of the helper's own build
     and cache keep their isolation by not using this."""
     from codebase_rag.parsers.go_frontend import frontend
+    from codebase_rag.tests.fake_go_toolchain import share_go_helper_cache
 
     monkeypatch.setattr(frontend, "_cache_dir", lambda: _shared_go_helper_cache)
+    share_go_helper_cache(_shared_go_helper_cache)
     return _shared_go_helper_cache
 
 
@@ -569,6 +617,17 @@ def no_engine_preview(monkeypatch: pytest.MonkeyPatch) -> None:
     from codebase_rag import index_engine
 
     monkeypatch.setattr(index_engine, "PREVIEW", frozenset())
+
+
+@pytest.fixture
+def engine_lists_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build whose engine indexes no language (`Engine.languages()` empty),
+    as every build was before phase 3's step 10 listed Go: for a test of
+    what cgr does with a language the Rust engine cannot index, which every
+    language but Go still is."""
+    from codebase_rag import engine_frame
+
+    monkeypatch.setattr(engine_frame, "engine_languages", frozenset)
 
 
 @pytest.fixture
@@ -1324,3 +1383,38 @@ def mgclient_in_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
     from codebase_rag.stack import health
 
     monkeypatch.setattr(health, "_mgclient_own_c_runtime", lambda: None)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from codebase_rag import index_engine
+
+    monkeypatch.setattr(
+        index_engine, "PREVIEW", frozenset({rag_cs.SupportedLanguage.GO})
+    )
+
+
+@pytest.fixture
+def temp_project_root(tmp_path: Path) -> Path:
+    return tmp_path
+
+
+@pytest.fixture(scope="module")
+def parsers_and_queries() -> tuple[dict, dict]:
+    return load_parsers()
+
+
+@pytest.fixture
+def mock_memgraph_connect() -> Generator[MagicMock, None, None]:
+    from unittest.mock import patch
+
+    with patch("codebase_rag.cli.connect_memgraph") as mock_connect:
+        mock_ingestor = MagicMock()
+        mock_connect.return_value.__enter__ = MagicMock(return_value=mock_ingestor)
+        mock_connect.return_value.__exit__ = MagicMock(return_value=False)
+        yield mock_connect

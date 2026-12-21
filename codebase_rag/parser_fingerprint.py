@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from . import constants as cs
-from . import logs as ls
 from .utils.json_io import loads_json
 
 if TYPE_CHECKING:
@@ -135,7 +134,10 @@ def _probe_version(
             binary, argument, cwd, cs.TOOL_VERSION_PROBE_RETRY_TIMEOUT
         )
     if answer is None:
-        logger.debug(ls.FINGERPRINT_TOOL_UNANSWERED, tool=executable)
+        logger.debug(
+            "{tool} could not be asked for its version (timed out, or not started for want of a resource), twice; the parser fingerprint treats its version as unchanged",
+            tool=executable,
+        )
         return cs.TOOL_VERSION_UNKNOWN
     # A non-zero exit is not kept: it may be transient, and a binary that
     # recovers must be asked again rather than held absent.
@@ -149,6 +151,11 @@ def _ask_version(
     binary: str, argument: str, cwd: Path | None, timeout: float
 ) -> str | None:
     """The tool's first output line, `absent` when it has none, None if unasked."""
+    env: dict[str, str] | None = None
+    if Path(binary).stem.casefold() == "go":
+        # Keep `go version` from honoring a repository's `toolchain` directive
+        # over the network while probing the installed Go version.
+        env = {**os.environ, cs.GO_ENV_GOTOOLCHAIN: cs.GO_ENV_GOTOOLCHAIN_LOCAL}
     try:
         proc = subprocess.run(
             [binary, argument],
@@ -158,6 +165,7 @@ def _ask_version(
             check=False,
             timeout=timeout,
             cwd=None if cwd is None else str(cwd),
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return None
@@ -445,9 +453,7 @@ def _engine_entries(
         else resolve_index_engines(default_index_engine())
     )
     return [
-        cs.INDEX_ENGINE_FINGERPRINT_FMT.format(
-            language=language.value, engine=engine.value
-        )
+        f"index-engine:{language.value}={engine.value}"
         for language, engine in sorted(resolved.items(), key=lambda item: item[0].value)
     ]
 
@@ -538,7 +544,7 @@ def _fingerprint_sources(root: Path) -> list[Path]:
     sources: list[Path] = []
     for dirname in cs.PARSER_FINGERPRINT_SOURCE_DIRS:
         sources.extend(
-            path for path in (root / dirname).rglob(cs.PY_SOURCE_GLOB) if path.is_file()
+            path for path in (root / dirname).rglob("*.py") if path.is_file()
         )
     sources.extend(
         path
@@ -576,7 +582,9 @@ def _grammar_entry(dist: metadata.Distribution) -> str | None:
             return None
         return cs.GRAMMAR_VERSION_FMT.format(name=name, version=dist.version)
     except Exception:
-        logger.debug(ls.FINGERPRINT_DIST_UNREADABLE)
+        logger.debug(
+            "Skipping a distribution whose metadata could not be read while computing the parser fingerprint"
+        )
         return None
 
 
