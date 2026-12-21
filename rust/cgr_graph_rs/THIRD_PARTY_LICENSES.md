@@ -1546,7 +1546,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## windows-link 0.2.1
+## windows-link 0.101.0
 
 Licence: MIT OR Apache-2.0 (used under MIT)
 
@@ -1574,7 +1574,7 @@ MIT License
     SOFTWARE
 ```
 
-## windows-sys 0.61.2
+## windows-sys 0.101.0
 
 Licence: MIT OR Apache-2.0 (used under MIT)
 
