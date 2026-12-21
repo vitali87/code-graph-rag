@@ -29,7 +29,7 @@ status: 0
     "line": 178,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -44,7 +44,7 @@ status: 0
     "line": 186,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -59,7 +59,7 @@ status: 0
     "line": 191,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -74,7 +74,7 @@ status: 0
     "line": 192,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -89,7 +89,7 @@ status: 0
     "line": 193,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -104,7 +104,7 @@ status: 0
     "line": 199,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -119,7 +119,7 @@ status: 0
     "line": 205,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -134,7 +134,7 @@ status: 0
     "line": 211,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -149,7 +149,7 @@ status: 0
     "line": 223,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -164,7 +164,7 @@ status: 0
     "line": 235,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -179,7 +179,7 @@ status: 0
     "line": 239,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   },
   {
@@ -194,7 +194,7 @@ status: 0
     "line": 245,
     "path": "test/equatable_utils_test.dart",
     "qualified_name": "equatable.test.equatable_utils_test.main",
-    "resolution": "heuristic",
+    "resolution": "exact",
     "through": "equatable.lib.src.equatable_utils.mapEquals"
   }
 ]

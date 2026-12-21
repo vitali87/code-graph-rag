@@ -2479,7 +2479,7 @@ class ImportProcessor:
         self.rust_block_item_qns: set[str] = set()
         # Dart prefix shadow spans, aliased imports, bare/export directives, parts, and exposed libraries (#2033, #2482, #3286).
         self.dart_prefix_shadows: dict[str, dict[str, list[tuple[int, int]]]] = {}
-        self.dart_import_aliases: dict[str, dict[str, list[str]]] = {}
+        self.dart_import_aliases: dict[str, dict[str, list[DartDirective]]] = {}
         self.dart_bare_imports: dict[str, list[DartDirective]] = {}
         self.dart_exports: dict[str, list[DartDirective]] = {}
         self.dart_part_of: dict[str, str] = {}
@@ -9072,7 +9072,6 @@ class ImportProcessor:
         # files resolve to a project-internal module qn. A `part of my.library;`
         # directive names a dotted library, not a file, so it has no URI and is
         # skipped.
-        prefixes: set[str] = set()
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
             uri = dart_extract_uri(import_node)
             if not uri:
@@ -9096,7 +9095,6 @@ class ImportProcessor:
                     self._bind_dart_import_prefix(
                         module_qn, prefix, full_name, import_node, uri
                     )
-                    prefixes.add(prefix)
                 else:
                     self._record_dart_unprefixed(module_qn, import_node, full_name)
         # A local or parameter of the same name SHADOWS the prefix inside its
@@ -9104,10 +9102,10 @@ class ImportProcessor:
         # local_var_types, so the type map cannot answer this. The binding is
         # syntactic, so record its span here and let the fold check the call
         # site against it (issue #2033).
-        if root_node is not None and prefixes:
-            self.dart_prefix_shadows[module_qn] = dart_binding_spans(
-                root_node, frozenset(prefixes)
-            )
+        if root_node is not None:
+            # Parameters and closures shadow bare function names as well
+            # as prefixes. The whole file includes signature/body siblings.
+            self.dart_prefix_shadows[module_qn] = dart_binding_spans(root_node)
 
     def _record_dart_unprefixed(
         self, module_qn: str, directive: Node, full_name: str
@@ -9169,7 +9167,7 @@ class ImportProcessor:
         # PR #2040).
         self.dart_import_aliases.setdefault(module_qn, {}).setdefault(
             prefix, []
-        ).append(full_name)
+        ).append(DartDirective(full_name, dart_combinators(import_node)))
         # An alias must not clobber a key another import already
         # owns: `import 'helper.dart'; import 'other.dart' as helper;`
         # would otherwise drop the first import entirely, since the
