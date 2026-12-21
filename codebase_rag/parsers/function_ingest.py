@@ -381,7 +381,7 @@ class FunctionIngestMixin:
     csharp_methods: set[str]
     csharp_override_methods: set[str]
     csharp_extension_methods: dict[str, list[tuple[str, str, str, int]]]
-    csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]]
+    csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
     csharp_generic_methods: set[str]
     csharp_call_shapes: dict[str, CSharpCallShape]
     csharp_method_return_types: dict[str, tuple[str, int]]
@@ -1977,9 +1977,20 @@ class FunctionIngestMixin:
             return
         shape = csharp_call_shape(func_node)
         self.csharp_call_shapes[qualified_name] = shape
+        scope = func_node.parent
+        while scope is not None and scope != host:
+            if scope.type in (
+                cs.TS_CSHARP_BLOCK,
+                "switch_body",
+                cs.TS_CSHARP_COMPILATION_UNIT,
+            ):
+                break
+            scope = scope.parent
+        scope_node = scope if scope is not None else host
         self.csharp_local_functions[qualified_name] = (
             function_span_key(module_qn, host),
             len(shape.names),
+            (scope_node.start_byte, scope_node.end_byte),
         )
 
     def _record_java_anon_override(

@@ -242,6 +242,36 @@ class Incomplete {
     assert not _call_pairs(mock_ingestor)
 
 
+def test_out_of_block_local_function_does_not_shadow_enclosing_method(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "BlockScope.cs").write_text(
+        """
+class BlockScope {
+    void L() { }
+    void M() {
+        {
+            void L(int a = 0) { }
+            L();
+        }
+        L();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    sites = sorted(
+        ((edge.kwargs.get("properties") or edge.args[3])[cs.KEY_LINE], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, "CALLS")
+        if edge.args[0][2].endswith(".BlockScope.M")
+    )
+    assert sites == [
+        (7, "csharp_calls.BlockScope.BlockScope.M.L"),
+        (9, "csharp_calls.BlockScope.BlockScope.L"),
+    ]
+
+
 def test_method_group_argument_is_referenced(
     csharp_project: Path, mock_ingestor: MagicMock
 ) -> None:

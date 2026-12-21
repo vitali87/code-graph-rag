@@ -325,7 +325,8 @@ class TypeInferenceEngine:
         csharp_bind_flows: dict[CallSiteKey, frozenset[str]] | None = None,
         csharp_out_writes: dict[CallSiteKey, dict[int, str]] | None = None,
         csharp_external_sites: set[CallSiteKey] | None = None,
-        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int]] | None = None,
+        csharp_local_functions: dict[str, tuple[FunctionSpanKey, int, tuple[int, int]]]
+        | None = None,
         csharp_generic_methods: set[str] | None = None,
         csharp_call_shapes: dict[str, CSharpCallShape] | None = None,
         csharp_class_generic_arity: dict[str, int] | None = None,
