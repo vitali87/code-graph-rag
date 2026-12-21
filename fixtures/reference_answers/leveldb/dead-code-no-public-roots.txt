@@ -156,6 +156,22 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "FindShortSuccessor",
+    "qualified_name": "leveldb.benchmarks.db_bench.leveldb.CountComparator.FindShortSuccessor",
+    "path": "benchmarks/db_bench.cc",
+    "start_line": 143,
+    "end_line": 145
+  },
+  {
+    "label": "Method",
+    "name": "FindShortestSeparator",
+    "qualified_name": "leveldb.benchmarks.db_bench.leveldb.CountComparator.FindShortestSeparator",
+    "path": "benchmarks/db_bench.cc",
+    "start_line": 138,
+    "end_line": 141
+  },
+  {
+    "label": "Method",
     "name": "Name",
     "qualified_name": "leveldb.benchmarks.db_bench.leveldb.CountComparator.Name",
     "path": "benchmarks/db_bench.cc",
@@ -244,6 +260,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "Merge",
+    "qualified_name": "leveldb.benchmarks.db_bench.leveldb.Stats.Merge",
+    "path": "benchmarks/db_bench.cc",
+    "start_line": 255,
+    "end_line": 265
+  },
+  {
+    "label": "Method",
     "name": "Stats",
     "qualified_name": "leveldb.benchmarks.db_bench.leveldb.Stats.Stats",
     "path": "benchmarks/db_bench.cc",
@@ -268,19 +292,35 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "FindShortSuccessor",
+    "qualified_name": "leveldb.db.c.leveldb_comparator_t.FindShortSuccessor",
+    "path": "db/c.cc",
+    "start_line": 100,
+    "end_line": 100
+  },
+  {
+    "label": "Method",
+    "name": "FindShortestSeparator",
+    "qualified_name": "leveldb.db.c.leveldb_comparator_t.FindShortestSeparator",
+    "path": "db/c.cc",
+    "start_line": 99,
+    "end_line": 99
+  },
+  {
+    "label": "Method",
+    "name": "Name",
+    "qualified_name": "leveldb.db.c.leveldb_comparator_t.Name",
+    "path": "db/c.cc",
+    "start_line": 96,
+    "end_line": 96
+  },
+  {
+    "label": "Method",
     "name": "Name",
     "qualified_name": "leveldb.db.c.leveldb_filterpolicy_t.Name",
     "path": "db/c.cc",
     "start_line": 112,
     "end_line": 112
-  },
-  {
-    "label": "Method",
-    "name": "Add",
-    "qualified_name": "leveldb.db.db_impl.h.leveldb.DBImpl.CompactionStats.Add",
-    "path": "db/db_impl.h",
-    "start_line": 93,
-    "end_line": 97
   },
   {
     "label": "Method",
@@ -297,14 +337,6 @@ status: 0
     "path": "db/db_impl.cc",
     "start_line": 1162,
     "end_line": 1172
-  },
-  {
-    "label": "Method",
-    "name": "ReleaseSnapshot",
-    "qualified_name": "leveldb.db.db_impl.h.leveldb.DBImpl.ReleaseSnapshot",
-    "path": "db/db_impl.cc",
-    "start_line": 1186,
-    "end_line": 1189
   },
   {
     "label": "Method",
@@ -372,6 +404,22 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "FindShortSuccessor",
+    "qualified_name": "leveldb.db.dbformat.h.leveldb.InternalKeyComparator.FindShortSuccessor",
+    "path": "db/dbformat.cc",
+    "start_line": 84,
+    "end_line": 97
+  },
+  {
+    "label": "Method",
+    "name": "FindShortestSeparator",
+    "qualified_name": "leveldb.db.dbformat.h.leveldb.InternalKeyComparator.FindShortestSeparator",
+    "path": "db/dbformat.cc",
+    "start_line": 65,
+    "end_line": 82
+  },
+  {
+    "label": "Method",
     "name": "Name",
     "qualified_name": "leveldb.db.dbformat.h.leveldb.InternalKeyComparator.Name",
     "path": "db/dbformat.cc",
@@ -425,14 +473,6 @@ status: 0
     "path": "db/snapshot.h",
     "start_line": 19,
     "end_line": 20
-  },
-  {
-    "label": "Method",
-    "name": "Delete",
-    "qualified_name": "leveldb.db.snapshot.leveldb.SnapshotList.Delete",
-    "path": "db/snapshot.h",
-    "start_line": 79,
-    "end_line": 86
   },
   {
     "label": "Method",
@@ -564,14 +604,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "NewLogger",
-    "qualified_name": "leveldb.helpers.memenv.memenv.leveldb.InMemoryEnv.NewLogger",
-    "path": "helpers/memenv/memenv.cc",
-    "start_line": 373,
-    "end_line": 376
-  },
-  {
-    "label": "Method",
     "name": "LRU_Append",
     "qualified_name": "leveldb.include.leveldb.cache.leveldb.Cache.LRU_Append",
     "path": "include/leveldb/cache.h",
@@ -588,27 +620,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "NewId",
-    "qualified_name": "leveldb.include.leveldb.cache.leveldb.Cache.NewId",
-    "path": "include/leveldb/cache.h",
-    "start_line": 87,
-    "end_line": 87
-  },
-  {
-    "label": "Method",
     "name": "Prune",
     "qualified_name": "leveldb.include.leveldb.cache.leveldb.Cache.Prune",
     "path": "include/leveldb/cache.h",
     "start_line": 94,
     "end_line": 94
-  },
-  {
-    "label": "Method",
-    "name": "TotalCharge",
-    "qualified_name": "leveldb.include.leveldb.cache.leveldb.Cache.TotalCharge",
-    "path": "include/leveldb/cache.h",
-    "start_line": 98,
-    "end_line": 98
   },
   {
     "label": "Method",
@@ -620,19 +636,19 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "ReleaseSnapshot",
-    "qualified_name": "leveldb.include.leveldb.db.leveldb.DB.ReleaseSnapshot",
-    "path": "include/leveldb/db.h",
-    "start_line": 106,
-    "end_line": 106
+    "name": "FindShortSuccessor",
+    "qualified_name": "leveldb.include.leveldb.comparator.leveldb.Comparator.FindShortSuccessor",
+    "path": "include/leveldb/comparator.h",
+    "start_line": 54,
+    "end_line": 54
   },
   {
     "label": "Method",
-    "name": "NewLogger",
-    "qualified_name": "leveldb.include.leveldb.env.leveldb.Env.NewLogger",
-    "path": "include/leveldb/env.h",
-    "start_line": 211,
-    "end_line": 211
+    "name": "FindShortestSeparator",
+    "qualified_name": "leveldb.include.leveldb.comparator.leveldb.Comparator.FindShortestSeparator",
+    "path": "include/leveldb/comparator.h",
+    "start_line": 48,
+    "end_line": 49
   },
   {
     "label": "Method",
@@ -641,14 +657,6 @@ status: 0
     "path": "include/leveldb/env.h",
     "start_line": 202,
     "end_line": 202
-  },
-  {
-    "label": "Method",
-    "name": "NewLogger",
-    "qualified_name": "leveldb.include.leveldb.env.leveldb.EnvWrapper.NewLogger",
-    "path": "include/leveldb/env.h",
-    "start_line": 393,
-    "end_line": 395
   },
   {
     "label": "Method",
@@ -708,14 +716,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "Append",
-    "qualified_name": "leveldb.include.leveldb.write_batch.leveldb.WriteBatch.Append",
-    "path": "db/write_batch.cc",
-    "start_line": 111,
-    "end_line": 113
-  },
-  {
-    "label": "Method",
     "name": "ApproximateSize",
     "qualified_name": "leveldb.include.leveldb.write_batch.leveldb.WriteBatch.ApproximateSize",
     "path": "db/write_batch.cc",
@@ -729,6 +729,14 @@ status: 0
     "path": "port/port_example.h",
     "start_line": 45,
     "end_line": 45
+  },
+  {
+    "label": "Method",
+    "name": "Signal",
+    "qualified_name": "leveldb.port.port_example.leveldb.port.CondVar.Signal",
+    "path": "port/port_example.h",
+    "start_line": 55,
+    "end_line": 55
   },
   {
     "label": "Method",
@@ -764,11 +772,27 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "Lock",
+    "qualified_name": "leveldb.port.port_example.leveldb.port.Mutex.Lock",
+    "path": "port/port_example.h",
+    "start_line": 31,
+    "end_line": 31
+  },
+  {
+    "label": "Method",
     "name": "Mutex",
     "qualified_name": "leveldb.port.port_example.leveldb.port.Mutex.Mutex",
     "path": "port/port_example.h",
     "start_line": 26,
     "end_line": 26
+  },
+  {
+    "label": "Method",
+    "name": "Unlock",
+    "qualified_name": "leveldb.port.port_example.leveldb.port.Mutex.Unlock",
+    "path": "port/port_example.h",
+    "start_line": 35,
+    "end_line": 35
   },
   {
     "label": "Method",
@@ -793,14 +817,6 @@ status: 0
     "path": "table/block.cc",
     "start_line": 116,
     "end_line": 125
-  },
-  {
-    "label": "Method",
-    "name": "Finish",
-    "qualified_name": "leveldb.table.filter_block.h.leveldb.FilterBlockBuilder.Finish",
-    "path": "table/filter_block.cc",
-    "start_line": 35,
-    "end_line": 49
   },
   {
     "label": "Method",
@@ -892,11 +908,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "Remove",
-    "qualified_name": "leveldb.util.cache.leveldb.HandleTable.Remove",
+    "name": "Lookup",
+    "qualified_name": "leveldb.util.cache.leveldb.HandleTable.Lookup",
     "path": "util/cache.cc",
-    "start_line": 95,
-    "end_line": 103
+    "start_line": 75,
+    "end_line": 77
   },
   {
     "label": "Method",
@@ -916,22 +932,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "Erase",
-    "qualified_name": "leveldb.util.cache.leveldb.LRUCache.Erase",
-    "path": "util/cache.cc",
-    "start_line": 319,
-    "end_line": 322
-  },
-  {
-    "label": "Method",
-    "name": "FinishErase",
-    "qualified_name": "leveldb.util.cache.leveldb.LRUCache.FinishErase",
-    "path": "util/cache.cc",
-    "start_line": 308,
-    "end_line": 317
-  },
-  {
-    "label": "Method",
     "name": "Insert",
     "qualified_name": "leveldb.util.cache.leveldb.LRUCache.Insert",
     "path": "util/cache.cc",
@@ -945,22 +945,6 @@ status: 0
     "path": "util/cache.cc",
     "start_line": 198,
     "end_line": 204
-  },
-  {
-    "label": "Method",
-    "name": "LRU_Append",
-    "qualified_name": "leveldb.util.cache.leveldb.LRUCache.LRU_Append",
-    "path": "util/cache.cc",
-    "start_line": 245,
-    "end_line": 251
-  },
-  {
-    "label": "Method",
-    "name": "LRU_Remove",
-    "qualified_name": "leveldb.util.cache.leveldb.LRUCache.LRU_Remove",
-    "path": "util/cache.cc",
-    "start_line": 240,
-    "end_line": 243
   },
   {
     "label": "Method",
@@ -985,22 +969,6 @@ status: 0
     "path": "util/cache.cc",
     "start_line": 218,
     "end_line": 224
-  },
-  {
-    "label": "Method",
-    "name": "Release",
-    "qualified_name": "leveldb.util.cache.leveldb.LRUCache.Release",
-    "path": "util/cache.cc",
-    "start_line": 262,
-    "end_line": 265
-  },
-  {
-    "label": "Method",
-    "name": "Unref",
-    "qualified_name": "leveldb.util.cache.leveldb.LRUCache.Unref",
-    "path": "util/cache.cc",
-    "start_line": 226,
-    "end_line": 238
   },
   {
     "label": "Method",
@@ -1036,11 +1004,11 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "TotalCharge",
-    "qualified_name": "leveldb.util.cache.leveldb.ShardedLRUCache.TotalCharge",
+    "name": "Value",
+    "qualified_name": "leveldb.util.cache.leveldb.ShardedLRUCache.Value",
     "path": "util/cache.cc",
-    "start_line": 388,
-    "end_line": 394
+    "start_line": 376,
+    "end_line": 378
   },
   {
     "label": "Function",
@@ -1057,6 +1025,22 @@ status: 0
     "path": "util/comparator.cc",
     "start_line": 23,
     "end_line": 23
+  },
+  {
+    "label": "Method",
+    "name": "FindShortSuccessor",
+    "qualified_name": "leveldb.util.comparator.leveldb.BytewiseComparatorImpl.FindShortSuccessor",
+    "path": "util/comparator.cc",
+    "start_line": 54,
+    "end_line": 66
+  },
+  {
+    "label": "Method",
+    "name": "FindShortestSeparator",
+    "qualified_name": "leveldb.util.comparator.leveldb.BytewiseComparatorImpl.FindShortestSeparator",
+    "path": "util/comparator.cc",
+    "start_line": 31,
+    "end_line": 52
   },
   {
     "label": "Method",
@@ -1124,6 +1108,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "StartThread",
+    "qualified_name": "leveldb.util.env_posix.leveldb.PosixEnv.StartThread",
+    "path": "util/env_posix.cc",
+    "start_line": 666,
+    "end_line": 670
+  },
+  {
+    "label": "Method",
     "name": "~PosixEnv",
     "qualified_name": "leveldb.util.env_posix.leveldb.PosixEnv.~PosixEnv",
     "path": "util/env_posix.cc",
@@ -1180,14 +1172,6 @@ status: 0
   },
   {
     "label": "Method",
-    "name": "NewLogger",
-    "qualified_name": "leveldb.util.env_windows.leveldb.WindowsEnv.NewLogger",
-    "path": "util/env_windows.cc",
-    "start_line": 624,
-    "end_line": 633
-  },
-  {
-    "label": "Method",
     "name": "StartThread",
     "qualified_name": "leveldb.util.env_windows.leveldb.WindowsEnv.StartThread",
     "path": "util/env_windows.cc",
@@ -1228,6 +1212,14 @@ status: 0
   },
   {
     "label": "Method",
+    "name": "Merge",
+    "qualified_name": "leveldb.util.histogram.h.leveldb.Histogram.Merge",
+    "path": "util/histogram.cc",
+    "start_line": 196,
+    "end_line": 205
+  },
+  {
+    "label": "Method",
     "name": "~Histogram",
     "qualified_name": "leveldb.util.histogram.h.leveldb.Histogram.~Histogram",
     "path": "util/histogram.h",
@@ -1257,22 +1249,6 @@ status: 0
     "path": "util/testutil.cc",
     "start_line": 34,
     "end_line": 48
-  },
-  {
-    "label": "Method",
-    "name": "WindowsLogger",
-    "qualified_name": "leveldb.util.windows_logger.leveldb.WindowsLogger.WindowsLogger",
-    "path": "util/windows_logger.h",
-    "start_line": 26,
-    "end_line": 26
-  },
-  {
-    "label": "Method",
-    "name": "~WindowsLogger",
-    "qualified_name": "leveldb.util.windows_logger.leveldb.WindowsLogger.~WindowsLogger",
-    "path": "util/windows_logger.h",
-    "start_line": 28,
-    "end_line": 28
   }
 ]
 --- stderr

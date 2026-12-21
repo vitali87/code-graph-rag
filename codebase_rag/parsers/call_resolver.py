@@ -2198,6 +2198,74 @@ class CallResolver:
                 targets.add((node_type, qn))
         return targets
 
+    def cpp_field_type(self, owner: str, name: str, module_qn: str) -> str | None:
+        classes = self._cpp_type_candidates(owner, module_qn)
+        if not classes or len(classes) != 1:
+            return None
+        fields = self.type_inference.class_field_types
+        for base in self._mro(classes[0]):
+            if field := fields.get(base, {}).get(name):
+                return field.rstrip(cs.CPP_FIELD_INDIRECTION)
+        return None
+
+    def cpp_factory_result(
+        self, call: Node, module_qn: str, class_context: str | None
+    ) -> str | None:
+        """Require a unique visible class or agreement on a factory return type."""
+        func = call.child_by_field_name(cs.FIELD_FUNCTION)
+        if func is None or func.type not in (
+            cs.TS_IDENTIFIER,
+            cs.CppNodeType.QUALIFIED_IDENTIFIER,
+        ):
+            return None
+        spelling = safe_decode_text(func)
+        if not spelling:
+            return None
+        path = spelling.removeprefix(cs.SEPARATOR_DOUBLE_COLON).replace(
+            cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT
+        )
+        leaf = path.rsplit(cs.SEPARATOR_DOT, 1)[-1]
+        if (
+            leaf == path
+            and class_context
+            and (owners := self._cpp_member_definers(class_context, leaf))
+        ):
+            method = self._cpp_unique_member_method(owners, leaf)
+            return (
+                self.type_inference.method_return_types.get(method[1])
+                if method
+                else None
+            )
+        candidates = self._linkable_from(
+            self._trie_candidates(leaf, module_qn, call.start_byte), module_qn
+        )
+        results: set[str | None] = set()
+        for qn in candidates:
+            if not qn_markers.natural_qn(qn).endswith(cs.SEPARATOR_DOT + path):
+                continue
+            kind = self.function_registry[qn]
+            if kind == cs.NodeLabel.CLASS:
+                results.add(qn)
+            elif kind == cs.NodeLabel.FUNCTION or (
+                kind == cs.NodeLabel.METHOD and leaf != path
+            ):
+                results.add(self.type_inference.method_return_types.get(qn))
+        return results.pop() if len(results) == 1 else None
+
+    def cpp_projected_member(
+        self, type_name: str, name: str, module_qn: str
+    ) -> tuple[str, str] | None:
+        if type_name.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
+            return None
+        owners = self._cpp_type_candidates(type_name, module_qn)
+        if not owners or len(owners) != 1:
+            return None
+        owner = owners[0]
+        self.last_resolution = self.cpp_class_resolution(owner, module_qn)
+        return self._cpp_unique_member_method(
+            self._cpp_member_definers(owner, name), name
+        )
+
     def cpp_member_callee(
         self,
         name: str,
@@ -2206,6 +2274,8 @@ class CallResolver:
         previous: tuple[str, str],
         this_class: str | None,
     ) -> tuple[str, str] | None:
+        # A receiver without a type can reach the trie with multiple
+        # methods of the same name. Keep a method only when it is unique.
         # A compound receiver (info->socket.swap) or a chain off an
         # untyped factory (make().swap) can reach bare-name lookup as
         # just "swap". Its free-function pick is impossible with member
@@ -2214,8 +2284,10 @@ class CallResolver:
         if previous[1] not in self.function_registry:
             return previous
         declaring = self.cpp_callable_fields.get(name)
-        if declaring and (
-            not this_class or declaring.intersection(self._mro(this_class))
+        if (
+            previous[0] == cs.NodeLabel.FUNCTION
+            and declaring
+            and (not this_class or declaring.intersection(self._mro(this_class)))
         ):
             return previous
         if this_class:
@@ -2358,7 +2430,7 @@ class CallResolver:
         # possible target. A concrete type is left to the precise path (a first-party
         # class dispatches exactly; an external `std::string` receiver must NOT be
         # rebound to an unrelated first-party method). An untyped receiver is left to
-        # the single-best trie fallback; fanning every untyped call out to all
+        # the unique-method fallback; fanning every untyped call out to all
         # same-named methods would flood the graph with false edges.
         if (local_var_types or {}).get(object_name) not in template_params:
             return set()

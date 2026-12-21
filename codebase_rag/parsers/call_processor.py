@@ -53,6 +53,7 @@ from .cpp.function_values import (
 )
 from .cpp.included_tables import TableReader
 from .cpp.pointer_calls import PointerCalls
+from .cpp.receiver_types import projected_receiver
 from .cpp.type_inference import CppTypeInferenceEngine
 from .csharp import type_inference as csharp_ti
 from .csharp import utils as csharp_utils
@@ -6967,6 +6968,16 @@ class CallProcessor:
                 cpp_spans = self._bind_cpp_local_types(
                     caller_node, module_qn, local_var_types
                 )
+            if language == cs.SupportedLanguage.CPP:
+                cpp_spans.extend(
+                    self._resolver.type_inference.cpp_type_inference.receiver_bindings(
+                        caller_node,
+                        local_var_types or {},
+                        lambda node: self._resolver.cpp_factory_result(
+                            node, module_qn, class_context
+                        ),
+                    )
+                )
             # Rust match arms and iterator-adaptor closures both reuse one
             # binding name for different types at different byte ranges (`cmd`
             # per arm; `|x|` per collection); the flat map keeps only one. These
@@ -8630,6 +8641,30 @@ class CallProcessor:
             ).decided
         ):
             return php.callee
+        if (
+            ctx.is_cpp
+            and (member := call_node.child_by_field_name(cs.FIELD_FUNCTION)) is not None
+            and member.type == cs.TS_CPP_FIELD_EXPRESSION
+            and (method := safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD)))
+            and (
+                owner := projected_receiver(
+                    member,
+                    call_var_types or {},
+                    lambda node: self._resolver.cpp_factory_result(
+                        node, ctx.module_qn, ctx.class_context
+                    ),
+                    lambda owner, name: self._resolver.cpp_field_type(
+                        owner, name, ctx.module_qn
+                    ),
+                )
+            )
+        ):
+            projected = self._resolver.cpp_projected_member(
+                owner, method, ctx.module_qn
+            )
+            # A function-pointer field still uses callable-field lookup.
+            if projected or method not in self._resolver.cpp_callable_fields:
+                return projected
         callee_info = ctx.resolve_func(
             call_name,
             ctx.module_qn,
@@ -8649,7 +8684,14 @@ class CallProcessor:
         if ctx.language == cs.SupportedLanguage.CPP:
             if (
                 callee_info
-                and callee_info[0] == cs.NodeLabel.FUNCTION
+                and (
+                    callee_info[0] == cs.NodeLabel.FUNCTION
+                    or (
+                        callee_info[0] == cs.NodeLabel.METHOD
+                        and self._resolver.last_resolution
+                        == cs.EdgeResolution.HEURISTIC
+                    )
+                )
                 and (func := call_node.child_by_field_name(cs.TS_FIELD_FUNCTION))
                 is not None
                 and func.type == cs.TS_CPP_FIELD_EXPRESSION
@@ -10261,7 +10303,7 @@ class CallProcessor:
                 return self._resolver.cpp_operand_class_qn(
                     safe_decode_text(node), var_types, module_qn
                 )
-            case "compound_literal_expression":
+            case cs.TS_CPP_COMPOUND_LITERAL_EXPRESSION:
                 type_node = node.child_by_field_name(cs.FIELD_TYPE)
             case cs.TS_CPP_CALL_EXPRESSION:
                 type_node = node.child_by_field_name(cs.TS_FIELD_FUNCTION)
