@@ -854,7 +854,6 @@ class _Exports:
             self._module_ref = self._object_of(value)
             if (binding := _named_value(value)) is not None:
                 self._set(self._module_ref, cs.TS_EXPORT_ASSIGNMENT_TOKEN, binding)
-                self._set(self._module_ref, cs.TS_EXPORT_DEFAULT, binding)
         elif publication.type == cs.TS_CALL_EXPRESSION:
             self._call(publication)
         else:

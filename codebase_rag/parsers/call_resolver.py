@@ -8948,10 +8948,12 @@ class CallResolver:
         # did not, and bound nothing (issue #2933).
         if language not in cs.JS_TS_LANGUAGES:
             return None
+        module_paths = self.type_inference.module_qn_to_file_path
         followed = self.import_processor.follow_js_reexports(
             f"{module_qn}{cs.SEPARATOR_DOT}{member}",
-            self.type_inference.module_qn_to_file_path,
+            module_paths,
             self.function_registry,
+            member=js_ts_module_qn(module_qn, module_paths) is not None,
         )
         if followed not in self.function_registry:
             return None

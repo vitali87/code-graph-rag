@@ -41,6 +41,8 @@ def follow_js_reexports(
     exports: Mapping[str, Mapping[str, JsExport]],
     module_paths: Mapping[str, Path],
     function_registry: FunctionRegistryTrieProtocol,
+    *,
+    member: bool = False,
 ) -> str:
     """Where the import of `qn` (`<module>.<name>`) leads through barrels.
 
@@ -51,7 +53,7 @@ def follow_js_reexports(
     """
     return _ReexportWalk(
         import_mapping, exports, module_paths, function_registry
-    ).follow(qn)[0]
+    ).follow(qn, member=member)[0]
 
 
 def js_ts_module_qn(module_qn: str, module_paths: Mapping[str, Path]) -> str | None:
@@ -77,6 +79,7 @@ class _Step(NamedTuple):
     qn: str
     local: bool
     module: bool = False
+    member: bool = False
 
 
 class _Walked(NamedTuple):
@@ -216,11 +219,11 @@ class _ReexportWalk:
         self._cut: dict[_Step, _CutWalk] = {}
         self._kept = 0
 
-    def follow(self, qn: str) -> tuple[str, _Walked]:
+    def follow(self, qn: str, *, member: bool = False) -> tuple[str, _Walked]:
         # `qn` names a module's export, then possibly one of its own bindings
         # (`local`). Also says what the walk read of the path. A registered
         # export the module publishes for another binding does not end it.
-        step = _Step(qn, local=False)
+        step = _Step(qn, local=False, member=member)
         places: list[int] = []
         walks: list[_Walked] = []
         end = _UNCUT
@@ -327,9 +330,9 @@ class _ReexportWalk:
     def _next(self, step: _Step) -> tuple[_Step | None, _Walked]:
         if step.local:
             return self._binding(step.qn), _UNCUT
-        return self._export(step.qn)
+        return self._export(step.qn, member=step.member)
 
-    def _export(self, qn: str) -> tuple[_Step | None, _Walked]:
+    def _export(self, qn: str, *, member: bool = False) -> tuple[_Step | None, _Walked]:
         module_qn, separator, name = qn.rpartition(cs.SEPARATOR_DOT)
         if not separator:
             return None, _UNCUT
@@ -345,10 +348,22 @@ class _ReexportWalk:
             ):
                 return None, walked
             return (
-                _Step(f"{namespace}{cs.SEPARATOR_DOT}{name}", local=False),
+                _Step(f"{namespace}{cs.SEPARATOR_DOT}{name}", local=False, member=True),
                 walked,
             )
-        if (export := self._exports.get(barrel, {}).get(name)) is not None:
+        barrel_exports = self._exports.get(barrel, {})
+        # Under TypeScript `esModuleInterop`, an ES default import (`import ops
+        # from "./obj"`, `member=False`) reads the module's whole `export =`
+        # value, while a property lookup on that object (`ops.default()`,
+        # `member=True`) reads the property named `default` (Greptile P1, #4093).
+        lookup = (
+            cs.TS_EXPORT_ASSIGNMENT_TOKEN
+            if not member
+            and name == cs.TS_EXPORT_DEFAULT
+            and cs.TS_EXPORT_ASSIGNMENT_TOKEN in barrel_exports
+            else name
+        )
+        if (export := barrel_exports.get(lookup)) is not None:
             return (
                 _Step(
                     export.target,

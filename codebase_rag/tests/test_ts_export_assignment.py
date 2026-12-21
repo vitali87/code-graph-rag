@@ -40,7 +40,23 @@ export function object() { return ops.trim() + ops.pad(); }
 """,
     "src/default.ts": """import Size from "./box";
 import format from "./fns";
+import ops from "./obj";
+import asConst from "./wrapped_const";
+import withDef from "./with_default";
+import API from "./barrel";
 export function interop() { return format("ok") + new Size().size(); }
+export function interopObject() {
+  return ops.trim() + ops.pad() + asConst.pad();
+}
+export function interopDefaultProp() {
+  return withDef.pad() + withDef.default();
+}
+export function interopCallWholeObject() {
+  return withDef();
+}
+export function interopForwarded() {
+  return new API().size() + API.make().size();
+}
 """,
     "src/alias.ts": """import Size = require("./box");
 import format = require("./fns");
@@ -175,4 +191,27 @@ def test_import_assignment_object_with_default_property(graph: MagicMock) -> Non
     ) == {
         "with_default.adjust",
         "with_default.fallback",
+    }
+
+
+def test_default_import_interop_object_and_default_property(graph: MagicMock) -> None:
+    assert _targets(graph, cs.RelationshipType.CALLS, "default.interopObject") == {
+        "obj.trim",
+        "obj.adjust",
+        "wrapped_const.adjust",
+    }
+    assert _targets(graph, cs.RelationshipType.CALLS, "default.interopDefaultProp") == {
+        "with_default.adjust",
+        "with_default.fallback",
+    }
+    assert (
+        _targets(graph, cs.RelationshipType.CALLS, "default.interopCallWholeObject")
+        == set()
+    )
+    assert _targets(
+        graph, cs.RelationshipType.INSTANTIATES, "default.interopForwarded"
+    ) == {"box.Box"}
+    assert _targets(graph, cs.RelationshipType.CALLS, "default.interopForwarded") == {
+        "box.Box.make",
+        "box.Box.size",
     }
