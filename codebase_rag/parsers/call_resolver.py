@@ -9913,6 +9913,18 @@ class CallResolver:
             current_type = local_var_types.get(base)
         else:
             return None
+        if language == cs.SupportedLanguage.RUST and current_type:
+            # Use the same field, guard and result hops as a let binding
+            # for a direct chain like self.m.lock().unwrap().count() (#3089).
+            hops = [part.partition(cs.CHAR_PAREN_OPEN)[0].strip() for part in parts[1:]]
+            if any(
+                hop in cs.RS_GUARD_ACCESSORS or hop in cs.RS_RESULT_UNWRAP_METHODS
+                for hop in hops
+            ):
+                if result := self.type_inference._walk_rust_hops(
+                    current_type, hops, module_qn
+                ):
+                    return result
         for part in parts[1:]:
             if not current_type or cs.CHAR_PAREN_OPEN not in part:
                 return None

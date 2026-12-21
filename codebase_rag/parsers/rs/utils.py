@@ -325,7 +325,10 @@ def _rust_return_type_name(node: Node, impl_target: str | None) -> str | None:
 def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     outer = node.child_by_field_name(cs.FIELD_TYPE)
     outer_name = _rust_return_type_name(outer, impl_target) if outer else None
-    if outer_name not in cs.RS_RETURN_STRIP_WRAPPERS:
+    if (
+        outer_name not in cs.RS_RETURN_STRIP_WRAPPERS
+        and outer_name not in cs.RS_GUARD_WRAPPERS
+    ):
         return outer_name
     # Result<T>/Option<T>/Arc<T>: the useful type is the inner argument.
     args = node.child_by_field_name(cs.TS_RS_TYPE_ARGUMENTS)
@@ -334,7 +337,10 @@ def _rust_generic_type_name(node: Node, impl_target: str | None) -> str | None:
     inner = next(
         (c for c in args.children if c.type in cs.RS_RETURN_TYPE_NODE_TYPES), None
     )
-    return _rust_return_type_name(inner, impl_target) if inner else outer_name
+    result = _rust_return_type_name(inner, impl_target) if inner else outer_name
+    if result and outer_name in cs.RS_GUARD_WRAPPERS:
+        return f"{outer_name}<{result}>"
+    return result
 
 
 def extract_impl_target(impl_node: Node) -> str | None:

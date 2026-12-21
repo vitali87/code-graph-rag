@@ -1795,15 +1795,21 @@ class TypeInferenceEngine:
         for hop in hops:
             if current_type is None:
                 return None
-            if guard_inner is not None and hop in cs.RS_GUARD_ACCESSORS:
+            outer, _, payload = current_type.partition(cs.CHAR_ANGLE_OPEN)
+            if payload.endswith(cs.CHAR_ANGLE_CLOSE):
+                if outer in cs.RS_GUARD_WRAPPERS:
+                    guard_inner = payload[:-1]
+                elif (
+                    outer in cs.RS_RESULT_WRAPPERS
+                    and hop in cs.RS_RESULT_UNWRAP_METHODS
+                ):
+                    current_type = payload[:-1]
+                    continue
+            if guard_inner is not None and hop in cs.RS_GUARD_METHODS.get(outer, ()):
                 current_type, guard_inner = guard_inner, None
                 continue
             guard_inner = None
-            # A bare guard-wrapper type not immediately guard-accessed can't
-            # continue: its inner is only reachable at runtime, unrecoverable from
-            # the bare name. Bail so the trie fallback resolves the downstream call
-            # (matching a direct wrapper-method call).
-            if current_type in cs.RS_GUARD_WRAPPERS:
+            if outer in cs.RS_GUARD_WRAPPERS:
                 return None
             class_qn = self._resolve_rust_type_qn(current_type, module_qn)
             step = self._rust_member_hop(current_type, class_qn, hop)
