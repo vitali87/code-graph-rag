@@ -529,3 +529,27 @@ class UnshadowedFactory:
     } == {
         ("cases.UnshadowedFactory.read", "cases.LocalStore.get"): "exact",
     }
+
+
+def test_shadowed_conditional_call_branch_stays_ambiguous(tmp_path: Path) -> None:
+    # Greptile P1, PR #4128: rejecting a locally shadowed call branch in a
+    # conditional expression must keep an unknown branch in the candidate union
+    # so the other branch is not promoted to an exact call, while `Cache() if
+    # flag else None` still resolves as exact.
+    calls = _calls(
+        tmp_path,
+        """def run(Store, flag):
+    value = Store() if flag else Cache()
+    return value.get()
+def run_unshadowed(flag):
+    value = Store() if flag else Cache()
+    return value.get()
+def run_optional(flag):
+    value = Cache() if flag else None
+    return value.get()
+""",
+    )
+    assert calls.get(("cases.run", "models.Cache.get")) == "overload", calls
+    assert calls.get(("cases.run_unshadowed", "models.Store.get")) == "overload", calls
+    assert calls.get(("cases.run_unshadowed", "models.Cache.get")) == "overload", calls
+    assert calls.get(("cases.run_optional", "models.Cache.get")) == "exact", calls

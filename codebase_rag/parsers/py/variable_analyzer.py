@@ -40,6 +40,7 @@ from .utils import (
 # SILENT: the caller runs inside a broad `except Exception` that would drop the
 # enclosing function's whole type map, which is the very defect #1868 fixes.
 _MAX_ALIAS_DEPTH = 32
+_UNKNOWN_CANDIDATE_TYPE = "<unknown>"
 
 
 class _Alias(NamedTuple):
@@ -1469,15 +1470,22 @@ class PythonVariableAnalyzerMixin(_VarBase):
         module_qn: str,
     ) -> str | None:
         found: dict[frozenset[str], str] = {}
+        has_unknown_call = False
         for node in candidates:
             if node.type == cs.TS_PY_CALL:
                 inferred = self._infer_type_from_expression(node, module_qn, node)
+                if inferred is None:
+                    has_unknown_call = True
             else:
                 inferred = local_var_types.get(safe_decode_text(node) or "")
             if inferred:
                 found.setdefault(_non_none_members(inferred), inferred)
         if not found:
             return None
+        if has_unknown_call:
+            found.setdefault(
+                frozenset({_UNKNOWN_CANDIDATE_TYPE}), _UNKNOWN_CANDIDATE_TYPE
+            )
         return f" {cs.PY_UNION_SEPARATOR} ".join(found.values())
 
     def _get_operator_result_type(
