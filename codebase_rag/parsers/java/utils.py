@@ -53,6 +53,17 @@ def extract_package_name(package_node: ASTNode) -> str | None:
     )
 
 
+def declared_package(root: ASTNode) -> str:
+    for child in root.children:
+        if child.type == cs.TS_PACKAGE_DECLARATION:
+            return extract_package_name(child) or ""
+    return ""
+
+
+def package_member(package: str, name: str) -> str:
+    return f"{package}{cs.SEPARATOR_DOT}{name}" if package else name
+
+
 def _extract_superclass(class_node: ASTNode) -> str | None:
     superclass_node = class_node.child_by_field_name(cs.TS_FIELD_SUPERCLASS)
     if not superclass_node:

@@ -25,14 +25,15 @@ from ..utils import (
 )
 from .type_resolver import JAVA_TYPE_DECL_NODE_TYPES
 from .utils import (
+    declared_package,
     enum_constants,
     extract_class_info,
     extract_method_call_info,
     extract_method_info,
-    extract_package_name,
     indexed_element,
     java_written_supertype_count,
     method_reference_receiver_text,
+    package_member,
 )
 
 if TYPE_CHECKING:
@@ -664,6 +665,7 @@ class JavaMethodResolverMixin:
     class_inheritance: dict[str, list[str]]
     simple_name_lookup: SimpleNameLookup
     _fqn_to_module_qn: dict[str, list[str]]
+    _declared_fqns: dict[str, str]
     # The overload family each pick of the call being resolved was weighed
     # in, by the picked method: the call's ties come from the same family.
     _family_picks: dict[str, list[tuple[str, str]]]
@@ -688,6 +690,9 @@ class JavaMethodResolverMixin:
     def _rank_module_candidates(
         self, candidates: list[str], class_qn: str, current_module_qn: str | None
     ) -> list[str]: ...
+
+    @abstractmethod
+    def _declared_java_package(self, module_qn: str) -> str: ...
 
     @abstractmethod
     def _module_qn_to_java_fqn(self, module_qn: str) -> str | None: ...
@@ -815,12 +820,6 @@ class JavaMethodResolverMixin:
             NodeType.ENUM,
         ):
             return nested_qn
-
-        # An unqualified class-name receiver for a static call (`T.make()`) defined in
-        # a sibling file: imports and the current module were checked above, so the
-        # remaining unqualified case is a same-package class.
-        if sibling_class_qn := self._resolve_sibling_class_qn(object_ref, module_qn):
-            return sibling_class_qn
 
         return None
 
@@ -958,30 +957,6 @@ class JavaMethodResolverMixin:
     def _find_parent_class(self, class_qn: str) -> str | None:
         parent_classes = self.class_inheritance.get(class_qn, [])
         return parent_classes[0] if parent_classes else None
-
-    def _resolve_sibling_class_qn(self, class_name: str, module_qn: str) -> str | None:
-        # Resolve a bare class name to a registered Class/Interface in a SIBLING file
-        # of the same package (directory), so an unqualified same-package reference
-        # resolves without an import. A bare receiver with no import is only valid for
-        # the current package in Java, so a class in another package is NOT a match:
-        # linking it would be a wrong cross-package edge, so leave the receiver
-        # unresolved instead.
-        if not (candidate_modules := self._fqn_to_module_qn.get(class_name)):
-            return None
-        if not (current_file := self.module_qn_to_file_path.get(module_qn)):
-            return None
-        current_dir = current_file.parent
-        for candidate_module in candidate_modules:
-            candidate_qn = f"{candidate_module}{cs.SEPARATOR_DOT}{class_name}"
-            # An enum is a receiver too: `Level.HIGH.weight()` (issue #2700).
-            if candidate_qn not in self.function_registry or self.function_registry[
-                candidate_qn
-            ] not in (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM):
-                continue
-            candidate_file = self.module_qn_to_file_path.get(candidate_module)
-            if candidate_file and candidate_file.parent == current_dir:
-                return candidate_qn
-        return None
 
     def _resolve_static_or_local_method(
         self,
@@ -1252,18 +1227,14 @@ class JavaMethodResolverMixin:
         # package declaration. The layout-inferred one is None in a flat
         # layout, where an indexed suffix (foo.Foo of com/foo/Foo.java) is
         # no evidence of the package at all.
+        if cached := self._declared_fqns.get(module_qn):
+            return cached
         if (root := self._module_root(module_qn)) is None:
             return self._module_qn_to_java_fqn(module_qn)
         file_name = module_qn.rsplit(cs.SEPARATOR_DOT, 1)[-1]
-        package = next(
-            (
-                extract_package_name(child)
-                for child in root.children
-                if child.type == cs.TS_PACKAGE_DECLARATION
-            ),
-            None,
-        )
-        return f"{package}{cs.SEPARATOR_DOT}{file_name}" if package else file_name
+        fqn = package_member(declared_package(root), file_name)
+        self._declared_fqns[module_qn] = fqn
+        return fqn
 
     def _module_root(self, module_qn: str) -> ASTNode | None:
         # A repo file's parsed tree; the cache re-parses one it evicted.
@@ -1822,29 +1793,38 @@ class JavaMethodResolverMixin:
         # The registered project type `type_name` names from `module_qn`, or
         # the name itself for a JDK or other external type.
         base = type_name.split(cs.CHAR_ANGLE_OPEN, 1)[0].strip()
-        resolved = self._resolve_java_type_name(base, module_qn)
-        if self.function_registry.get(resolved) in _JAVA_TYPE_NODE_TYPES:
-            return resolved
-        if resolved == base and (sibling := self.same_package_type_qn(base, module_qn)):
-            return sibling
-        return resolved
+        return self._resolve_java_type_name(base, module_qn)
 
     def same_package_type_qn(self, type_name: str, module_qn: str) -> str | None:
-        # A package-private top-level type declared in a sibling file (`class
-        # Square` inside Names.java) is visible to its whole package without an
-        # import, yet no file is named after it, so the per-file lookups miss
-        # it. Used only when exactly one sibling file declares the name.
-        if not (current_file := self.module_qn_to_file_path.get(module_qn)):
+        # Files in src/test/java and src/main/java can declare the same
+        # package. A secondary top-level type need not share its file's name.
+        # Nested types are not package members, even with a unique name.
+        if module_qn not in self.module_qn_to_file_path:
             return None
-        found = [
-            qn
-            for qn in self.simple_name_lookup.get(type_name, ())
-            if self.function_registry.get(qn) in _JAVA_TYPE_NODE_TYPES
-            and (owner := module_qn_for_entity(qn, self.module_qn_to_file_path))
-            and qn == f"{owner}{cs.SEPARATOR_DOT}{type_name}"
-            and self.module_qn_to_file_path[owner].parent == current_file.parent
-        ]
-        return found[0] if len(found) == 1 else None
+        found: str | None = None
+        other_package = False
+        for qn in self.simple_name_lookup.get(type_name, ()):
+            if self.function_registry.get(qn) not in _JAVA_TYPE_NODE_TYPES:
+                continue
+            owner = module_qn_for_entity(qn, self.module_qn_to_file_path)
+            if not owner or qn != f"{owner}{cs.SEPARATOR_DOT}{type_name}":
+                continue
+            if self._declared_java_package(owner) != self._declared_java_package(
+                module_qn
+            ):
+                other_package = True
+                continue
+            if found is not None and found != qn:
+                return None
+            found = qn
+        if found is None and other_package:
+            # The type can move into this package without gaining a single
+            # simple name. Wait for that declaration as well as the callee.
+            self.import_processor.note_unresolved(
+                module_qn,
+                package_member(self._declared_java_package(module_qn), type_name),
+            )
+        return found
 
     def _java_type_declaration(self, type_qn: str, owner: str) -> ASTNode | None:
         # A registered type's declaration, top-level or nested

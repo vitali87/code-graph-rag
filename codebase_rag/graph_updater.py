@@ -146,6 +146,7 @@ from .parsers.go.interfaces import GoInterfaceDecl, GoMethodSpec, GoSignature
 from .parsers.go_frontend import find_go_module
 from .parsers.import_processor import ImportProcessor
 from .parsers.interface_fingerprint import INTERFACE_LANGUAGES, interface_fingerprint
+from .parsers.java import utils as java_utils
 from .parsers.java_generated import (
     discover_generated_source_roots,
     generated_prefixes_for,
@@ -1523,6 +1524,16 @@ def _offered_names(node: Node, language: cs.SupportedLanguage) -> set[str]:
         # `Util`.
         simple = lean_utils.lean_simple_name(node)
         return {simple} if simple else set()
+    if (
+        language == cs.SupportedLanguage.JAVA
+        and (parent := node.parent) is not None
+        and parent.type == cs.TS_PROGRAM
+    ):
+        # A package edit alone can make these types visible to callers
+        # in another source root, even though every simple name stayed.
+        names = _definition_names(node)
+        package = java_utils.declared_package(parent)
+        return names | {java_utils.package_member(package, name) for name in names}
     return _definition_names(node)
 
 
