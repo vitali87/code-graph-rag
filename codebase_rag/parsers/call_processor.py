@@ -17692,6 +17692,11 @@ class CallProcessor:
     def _js_function_return_class(
         self, fn_node: Node, fn_qn: str, factory_module: str
     ) -> str | None:
+        if fn_node.type in (
+            cs.TS_GENERATOR_FUNCTION,
+            cs.TS_GENERATOR_FUNCTION_DECLARATION,
+        ) or any(child.type == cs.TS_JS_ASYNC_KEYWORD for child in fn_node.children):
+            return None
         decided, direct = self._js_direct_return_class(fn_node, factory_module)
         if decided:
             return direct

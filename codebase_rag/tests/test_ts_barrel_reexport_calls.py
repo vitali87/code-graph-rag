@@ -839,15 +839,19 @@ export function makeEitherLocal(flag) {
 export function makeShadowed(Alpha) {
     return new Alpha()
 }
+export const makeAsyncArrow = async () => new Alpha()
+export async function makeAsyncFn() {
+    return new Alpha()
+}
 export function makeNullable(flag) {
     if (!flag) return null
     return new Alpha()
 }
 """,
             "lib/index.js": (
-                "export { makeEither, makeEitherLocal, makeShadowed, makeNullable } from './impl'"
+                "export { makeEither, makeEitherLocal, makeShadowed, makeAsyncArrow, makeAsyncFn, makeNullable } from './impl'"
             ),
-            "app.js": """import { makeEither, makeEitherLocal, makeShadowed, makeNullable } from './lib'
+            "app.js": """import { makeEither, makeEitherLocal, makeShadowed, makeAsyncArrow, makeAsyncFn, makeNullable } from './lib'
 export function useEither(flag) {
     const h = makeEither(flag)
     return h.run()
@@ -860,6 +864,14 @@ export function useShadowed(ctor) {
     const h = makeShadowed(ctor)
     return h.run()
 }
+export function useAsyncArrow() {
+    const h = makeAsyncArrow()
+    return h.run()
+}
+export function useAsyncFn() {
+    const h = makeAsyncFn()
+    return h.run()
+}
 export function useNullable(flag) {
     const h = makeNullable(flag)
     return h.run()
@@ -867,7 +879,13 @@ export function useNullable(flag) {
 """,
         },
     )
-    for caller in ("useEither", "useEitherLocal", "useShadowed"):
+    for caller in (
+        "useEither",
+        "useEitherLocal",
+        "useShadowed",
+        "useAsyncArrow",
+        "useAsyncFn",
+    ):
         assert not any(
             target.endswith(".run") and res == EXACT
             for target, res in _calls(store, f"proj.app.{caller}").values()
