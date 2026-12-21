@@ -512,9 +512,7 @@ class PythonTypeInferenceEngine(
         result = factory_result(
             annotation,
             bindings,
-            is_defined=lambda name: (
-                f"{module_qn}{cs.SEPARATOR_DOT}{name}" in self.function_registry
-            ),
+            is_defined=lambda name: self._is_defined_in_module(name, module_qn),
         )
         if not result:
             return None

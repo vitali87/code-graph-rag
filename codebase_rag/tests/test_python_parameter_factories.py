@@ -112,3 +112,25 @@ def shadow(cls: type[Client]):
     )
     assert "c" not in types("custom")
     assert "c" not in types("shadow")
+
+
+def test_reassigned_factory_wrappers_do_not_type_the_result(tmp_path: Path) -> None:
+    _, types = _analyze(
+        tmp_path,
+        """from typing import Callable
+from pkg import Client
+
+class Custom: pass
+Callable = Custom
+type = Custom
+
+def build(make: Callable[..., Client]):
+    c = make()
+
+def construct(cls: type[Client]):
+    c = cls()
+""",
+        managers=False,
+    )
+    assert "c" not in types("build")
+    assert "c" not in types("construct")
