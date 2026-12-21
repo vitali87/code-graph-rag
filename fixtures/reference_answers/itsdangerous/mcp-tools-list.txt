@@ -534,6 +534,9 @@
         "dry_run": {
           "type": "boolean"
         },
+        "include_details": {
+          "type": "boolean"
+        },
         "new_name": {
           "type": "string"
         },
@@ -558,7 +561,16 @@
         "allow_heuristic": {
           "type": "boolean"
         },
+        "body_replacements": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
         "dry_run": {
+          "type": "boolean"
+        },
+        "include_details": {
           "type": "boolean"
         },
         "mapping": {

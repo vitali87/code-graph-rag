@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import constants as cs
-from .records import CallRecord, FramePoint, TraceHeader, write_trace_file
+from .records import CallRecord, FramePoint, write_trace_records
 
 if TYPE_CHECKING:
     from types import CodeType
@@ -165,13 +165,11 @@ class CallGraphTracer:
 
     def write(self, output: Path) -> int:
         """Flush aggregated observations to ``output``; returns record count."""
-        records = self.records()
-        header = TraceHeader(
-            version=cs.TRACE_FORMAT_VERSION,
+        return write_trace_records(
+            output,
+            self.records(),
             language=cs.TRACE_LANGUAGE_PYTHON,
-            repo_root=str(self._repo_root),
+            repo_root=self._repo_root,
             tracer=cs.TRACE_TOOL_NAME,
             sampled=False,
         )
-        write_trace_file(output, header, records)
-        return len(records)

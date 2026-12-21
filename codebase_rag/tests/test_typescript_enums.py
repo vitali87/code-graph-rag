@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -924,13 +923,6 @@ console.log(demo.getColor());
     )
 
     run_updater(typescript_enums_project, mock_ingestor)
-
-    all_relationships = cast(
-        MagicMock, mock_ingestor.ensure_relationship_batch
-    ).call_args_list
-
-    [c for c in all_relationships if c.args[1] == "CALLS"]
-    [c for c in all_relationships if c.args[1] == "DEFINES"]
 
     class_calls = get_nodes(mock_ingestor, "Class")
 

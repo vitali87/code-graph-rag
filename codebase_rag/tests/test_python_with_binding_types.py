@@ -765,3 +765,54 @@ def test_local_package_import_stays_shadowed_under_unrelated_alias(
         != vendor_client
     )
     assert f"{vendor_client}.send" not in _app_calls(ingestor).get("use", {})
+
+
+def test_split_namespace_package_local_dotted_import_keeps_class_type(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4032: when a namespace package spans two source roots
+    # (`packages/a/src/common` and `packages/b/src/common`), a local
+    # `import common.only_in_b` must derive its package root from the resolved
+    # child target rather than re-resolving bare `common` to the first root.
+    repo = tmp_path / PROJECT
+    files = {
+        "packages/a/pyproject.toml": '[project]\nname = "a"\n',
+        "packages/a/src/common/only_in_a.py": "VALUE = 1\n",
+        "packages/b/pyproject.toml": '[project]\nname = "b"\n',
+        "packages/b/src/common/only_in_b.py": (
+            "class Client:\n"
+            "    def send(self, request: str) -> str:\n"
+            "        return request\n"
+        ),
+        "app.py": (
+            "def use():\n"
+            "    import common.only_in_b\n"
+            "    client = common.only_in_b.Client()\n"
+            "    client.send('request')\n"
+        ),
+    }
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    parsers, queries = load_parsers()
+    ingestor = _StatefulIngestor()
+    updater = GraphUpdater(
+        ingestor=ingestor, repo_path=repo, parsers=parsers, queries=queries
+    )
+    updater.run(force=True)
+    source = files["app.py"]
+    tree = parsers[cs.SupportedLanguage.PYTHON].parse(source.encode())
+    engine = updater.factory.type_inference.python_type_inference
+    use_node = next(
+        n
+        for n in _functions(tree.root_node)
+        if (n.child_by_field_name("name").text or b"").decode() == "use"
+    )
+    expected_client = f"{PROJECT}.packages.b.src.common.only_in_b.Client"
+    assert "common" not in engine.shadowed_import_names(use_node, f"{PROJECT}.app")
+    assert (
+        engine.build_local_variable_type_map(use_node, f"{PROJECT}.app")["client"]
+        == expected_client
+    )
+    assert _app_calls(ingestor)["use"].get(f"{expected_client}.send") == EXACT

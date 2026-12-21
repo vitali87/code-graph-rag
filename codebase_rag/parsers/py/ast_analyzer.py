@@ -137,7 +137,7 @@ def _match_pattern_class(pattern: Node) -> str | None:
         if len(children) != 1:
             return None
         return _match_pattern_class(children[0])
-    if pattern.type == cs.TS_PY_CLASS_PATTERN:
+    if pattern.type == "class_pattern":
         if not pattern.named_children:
             return None
         class_name = safe_decode_text(pattern.named_children[0])
@@ -2824,7 +2824,7 @@ class PythonAstAnalyzerMixin(_AstBase):
                 (
                     child
                     for child in return_node.children
-                    if child.type not in (cs.TS_PY_RETURN, cs.TS_PY_KEYWORD)
+                    if child.type not in ("return", "keyword")
                 ),
                 None,
             )
@@ -2911,7 +2911,7 @@ class PythonAstAnalyzerMixin(_AstBase):
         py_lang_obj = py_lang_queries["language"] if py_lang_queries else None
         if py_lang_obj is not None:
             try:
-                q = get_cached_query(py_lang_obj, cs.PY_RETURN_QUERY)
+                q = get_cached_query(py_lang_obj, "(return_statement) @return_stmt")
                 cursor = QueryCursor(q)
                 captures = sorted_captures(cursor, node)
                 return_nodes.extend(captures.get("return_stmt", []))
@@ -3009,11 +3009,13 @@ class PythonAstAnalyzerMixin(_AstBase):
             )
             if identifier in local_vars:
                 logger.debug(
-                    lg.PY_VAR_FROM_CONTEXT, var=identifier, type=local_vars[identifier]
+                    "Found variable type from method context: {var} -> {type}",
+                    var=identifier,
+                    type=local_vars[identifier],
                 )
                 return local_vars[identifier]
 
-        logger.debug(lg.PY_VAR_CANNOT_INFER, var=identifier)
+        logger.debug("Cannot infer type for variable reference: {var}", var=identifier)
         return None
 
     def _analyze_attribute_return(self, expr_node: Node, method_qn: str) -> str | None:
