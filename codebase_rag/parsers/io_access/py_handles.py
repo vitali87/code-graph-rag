@@ -7,7 +7,8 @@ so a handle the one sees is the handle the other sees (issue #2751).
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Mapping
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -412,34 +413,262 @@ def _python_scope(node: Node) -> Node | None:
     return scope
 
 
-def _common_ancestor(first: Node, second: Node, limit: Node) -> Node:
-    ancestor = first.parent
-    while ancestor is not None and ancestor != limit:
+_TS_PY_EXCEPT_GROUP_CLAUSE = "except_group_clause"
+_PY_EXCEPT_CLAUSES = frozenset({cs.TS_PY_EXCEPT_CLAUSE, _TS_PY_EXCEPT_GROUP_CLAUSE})
+
+
+def _is_py_except_group(node: Node) -> bool:
+    return node.type == _TS_PY_EXCEPT_GROUP_CLAUSE or any(
+        child.type == "*" for child in node.children
+    )
+
+
+class _StreamWalkCtx(NamedTuple):
+    target: Node
+    import_map: dict[str, str]
+    ctor_by_name: dict[str, HandleConstructor]
+
+
+class _StreamState(NamedTuple):
+    handles: dict[str, frozenset[HandleBinding]]
+    unset: set[str]
+
+    def copy(self) -> _StreamState:
+        return _StreamState(dict(self.handles), set(self.unset))
+
+
+def _merge_stream_states(target: _StreamState, branches: list[_StreamState]) -> None:
+    keys = {name for branch in branches for name in branch.handles}
+    merged_handles = {
+        name: merged
+        for name in keys
         if (
-            ancestor.start_byte <= second.start_byte
-            and second.end_byte <= ancestor.end_byte
+            merged := frozenset[HandleBinding]().union(
+                *(branch.handles.get(name, frozenset()) for branch in branches)
+            )
+        )
+    }
+    merged_unset = set[str]().union(*(branch.unset for branch in branches))
+    target.handles.clear()
+    target.handles.update(merged_handles)
+    target.unset.clear()
+    target.unset.update(merged_unset)
+
+
+def _apply_stream_node(current: Node, ctx: _StreamWalkCtx, state: _StreamState) -> None:
+    bound = python_bindings_from_node(
+        current, ctx.import_map, ctx.ctor_by_name, state.handles
+    )
+    if bound is not None:
+        name, bindings = bound
+        if current.type == cs.TS_PY_NAMED_EXPRESSION and python_walrus_may_not_run(
+            current
         ):
-            return ancestor
-        ancestor = ancestor.parent
-    return limit
-
-
-def _apply_stream_rebind(
-    rebound: tuple[str, bool],
-    conditional: bool,
-    handles: dict[str, frozenset[HandleBinding]],
-    unset: set[str],
-) -> None:
-    name, to_none = rebound
-    if conditional:
-        if to_none:
-            unset.add(name)
+            state.handles[name] = state.handles.get(name, frozenset()) | bindings
+        else:
+            state.handles[name] = bindings
+            state.unset.discard(name)
         return
-    handles.pop(name, None)
-    if to_none:
-        unset.add(name)
-    else:
-        unset.discard(name)
+    if (rebound := _rebound_name(current)) is not None:
+        name, to_none = rebound
+        state.handles.pop(name, None)
+        if to_none:
+            state.unset.add(name)
+        else:
+            state.unset.discard(name)
+
+
+def _walk_stream_if(if_node: Node, ctx: _StreamWalkCtx, state: _StreamState) -> None:
+    if (cond := if_node.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
+        _walk_stream_nodes([cond], ctx, state)
+    fallthrough = state.copy()
+    arms: list[_StreamState] = []
+    if (body := if_node.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)) is not None:
+        arm = fallthrough.copy()
+        _walk_stream_nodes([body], ctx, arm)
+        arms.append(arm)
+    has_else = False
+    for child in if_node.named_children:
+        if child.type == cs.TS_PY_ELIF_CLAUSE:
+            if (ec := child.child_by_field_name(cs.TS_FIELD_CONDITION)) is not None:
+                _walk_stream_nodes([ec], ctx, fallthrough)
+            arm = fallthrough.copy()
+            if (eb := child.child_by_field_name(cs.TS_FIELD_CONSEQUENCE)) is not None:
+                _walk_stream_nodes([eb], ctx, arm)
+            arms.append(arm)
+        elif child.type == cs.TS_PY_ELSE_CLAUSE:
+            has_else = True
+            arm = fallthrough.copy()
+            _walk_stream_nodes([child], ctx, arm)
+            arms.append(arm)
+    if not has_else:
+        arms.append(fallthrough)
+    _merge_stream_states(state, arms)
+
+
+def _walk_stream_try(
+    try_node: Node,
+    ctx: _StreamWalkCtx,
+    state: _StreamState,
+    *,
+    run_finally: bool = True,
+) -> None:
+    before = state.copy()
+    try_end = before.copy()
+    if (body := try_node.child_by_field_name(cs.FIELD_BODY)) is not None:
+        _walk_stream_nodes([body], ctx, try_end)
+    except_entry = _StreamState({}, set())
+    _merge_stream_states(except_entry, [before, try_end])
+    normal_exit = try_end.copy()
+    except_arms: list[_StreamState] = []
+    finally_clause: Node | None = None
+    for child in try_node.named_children:
+        if child.type == cs.TS_PY_ELSE_CLAUSE:
+            _walk_stream_nodes([child], ctx, normal_exit)
+        elif child.type in _PY_EXCEPT_CLAUSES:
+            arm = except_entry.copy()
+            _walk_stream_nodes([child], ctx, arm)
+            except_arms.append(arm)
+            if _is_py_except_group(child):
+                _merge_stream_states(except_entry, [except_entry, arm])
+        elif child.type == cs.TS_PY_FINALLY_CLAUSE:
+            finally_clause = child
+    _merge_stream_states(state, [normal_exit, *except_arms])
+    if run_finally and finally_clause is not None:
+        _walk_stream_nodes([finally_clause], ctx, state)
+
+
+def _walk_stream_enclosing_try(
+    try_node: Node, ctx: _StreamWalkCtx, state: _StreamState
+) -> None:
+    target_byte = ctx.target.start_byte
+    enclosing = next(
+        (
+            c
+            for c in try_node.named_children
+            if c.start_byte <= target_byte < c.end_byte
+        ),
+        None,
+    )
+    if enclosing is None:
+        return
+    if enclosing.type == cs.TS_PY_FINALLY_CLAUSE:
+        _walk_stream_try(try_node, ctx, state, run_finally=False)
+        _walk_stream_nodes([enclosing], ctx, state)
+        return
+    if enclosing.type in _PY_EXCEPT_CLAUSES:
+        before = state.copy()
+        try_end = before.copy()
+        if (body := try_node.child_by_field_name(cs.FIELD_BODY)) is not None:
+            _walk_stream_nodes([body], ctx, try_end)
+        _merge_stream_states(state, [before, try_end])
+        _walk_stream_nodes([enclosing], ctx, state)
+        return
+    if (body := try_node.child_by_field_name(cs.FIELD_BODY)) is not None:
+        _walk_stream_nodes([body], ctx, state)
+    if enclosing.type == cs.TS_PY_ELSE_CLAUSE:
+        _walk_stream_nodes([enclosing], ctx, state)
+
+
+def _is_irrefutable_case(case_node: Node) -> bool:
+    if any(c.type == cs.TS_PY_IF_CLAUSE for c in case_node.named_children):
+        return False
+    patterns = [c for c in case_node.named_children if c.type == cs.TS_PY_CASE_PATTERN]
+    if len(patterns) != 1:
+        return False
+    pat = patterns[0]
+    if not pat.named_children:
+        return pat.text == b"_"
+    if len(pat.named_children) == 1:
+        child = pat.named_children[0]
+        return child.type == cs.TS_PY_DOTTED_NAME and len(child.named_children) == 1
+    return False
+
+
+def _walk_stream_match(
+    match_node: Node, ctx: _StreamWalkCtx, state: _StreamState
+) -> None:
+    if (subject := match_node.child_by_field_name(cs.FIELD_SUBJECT)) is not None:
+        _walk_stream_nodes([subject], ctx, state)
+    before = state.copy()
+    body = match_node.child_by_field_name(cs.FIELD_BODY)
+    cases = (
+        [c for c in body.named_children if c.type == cs.TS_PY_CASE_CLAUSE]
+        if body is not None
+        else []
+    )
+    arms: list[_StreamState] = []
+    exhaustive = False
+    for case in cases:
+        arm = before.copy()
+        _walk_stream_nodes([case], ctx, arm)
+        arms.append(arm)
+        if _is_irrefutable_case(case):
+            exhaustive = True
+    if not exhaustive:
+        arms.append(before)
+    _merge_stream_states(state, arms)
+
+
+def _walk_stream_branch(node: Node, ctx: _StreamWalkCtx, state: _StreamState) -> None:
+    if node.type == cs.TS_PY_IF_STATEMENT:
+        _walk_stream_if(node, ctx, state)
+        return
+    if node.type == cs.TS_PY_TRY_STATEMENT:
+        _walk_stream_try(node, ctx, state)
+        return
+    if node.type == cs.TS_PY_MATCH_STATEMENT:
+        _walk_stream_match(node, ctx, state)
+        return
+    header_field = _PY_BRANCH_HEADERS.get(node.type)
+    header = (
+        node.child_by_field_name(header_field) if header_field is not None else None
+    )
+    if header is not None:
+        _walk_stream_nodes([header], ctx, state)
+    before = state.copy()
+    arm = before.copy()
+    rest = [c for c in node.children if header is None or c.id != header.id]
+    _walk_stream_nodes(rest, ctx, arm)
+    _merge_stream_states(state, [before, arm])
+
+
+def _walk_stream_nodes(
+    seeds: list[Node], ctx: _StreamWalkCtx, state: _StreamState
+) -> None:
+    # Walk the scope's own body up to `ctx.target.start_byte` in source order.
+    # Completed branching statements merge each branch's exit bindings so
+    # full-branch replacements drop prior handles; enclosing branches skip
+    # sibling arms that cannot reach `ctx.target`.
+    target_byte = ctx.target.start_byte
+    stack: list[tuple[bool, Node]] = [(False, n) for n in reversed(seeds)]
+    while stack:
+        apply_after, current = stack.pop()
+        if apply_after:
+            _apply_stream_node(current, ctx, state)
+            continue
+        if current.type in PY_SCOPE_BOUNDARIES or current.start_byte >= target_byte:
+            continue
+        if current.type == cs.TS_PY_LAMBDA and current.end_byte <= target_byte:
+            if (params := current.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
+                stack.append((False, params))
+            continue
+        if current.end_byte <= target_byte:
+            if current.type in _PY_BRANCHING:
+                _walk_stream_branch(current, ctx, state)
+                continue
+            stack.append((True, current))
+            children = current.children
+        elif current.type == cs.TS_PY_TRY_STATEMENT:
+            _walk_stream_enclosing_try(current, ctx, state)
+            continue
+        else:
+            children = [
+                c
+                for c in current.children
+                if not _sibling_branch(current, c, ctx.target)
+            ]
+        stack.extend((False, c) for c in reversed(children))
 
 
 def _python_handles_before(
@@ -449,53 +678,19 @@ def _python_handles_before(
     ctor_by_name: dict[str, HandleConstructor],
 ) -> tuple[dict[str, frozenset[HandleBinding]], set[str]]:
     # The handle bindings visible at `node`: the scope's own bindings that end
-    # before `node`, in source order (unconditional rebinds replace, conditional
-    # ones union), over the inherited ones, plus names rebound to `None`. A plain
-    # name assigned anywhere in the scope is local to all of it, so its inherited
-    # binding is dropped, as in the I/O walk. Rebinding a name unconditionally to
-    # anything but a handle drops its handle (`f = None` after `f = open(...)`).
+    # before `node`, in source order with branch-aware merges, over the
+    # inherited ones, plus names rebound to `None`. A plain name assigned
+    # anywhere in the scope is local to all of it, so its inherited binding is
+    # dropped, as in the I/O walk. Rebinding a name to anything but a handle
+    # drops its handle (`f = None` after `f = open(...)`).
     handles = inherited_python_handle_sets(scope, import_map, ctor_by_name)
     for name in python_locally_assigned_names(scope):
         if cs.SEPARATOR_DOT not in name:
             handles.pop(name, None)
-    unset: set[str] = set()
-    for current in _python_nodes_before(scope, node):
-        conditional = python_binding_is_conditional(
-            current, _common_ancestor(current, node, scope)
-        )
-        bound = python_bindings_from_node(current, import_map, ctor_by_name, handles)
-        if bound is not None:
-            name, bindings = bound
-            if conditional:
-                handles[name] = handles.get(name, frozenset()) | bindings
-            else:
-                handles[name] = bindings
-                unset.discard(name)
-        elif (rebound := _rebound_name(current)) is not None:
-            _apply_stream_rebind(rebound, conditional, handles, unset)
-    return handles, unset
-
-
-def _python_nodes_before(scope: Node, node: Node) -> Iterator[Node]:
-    # The nodes of the scope's own body that end before `node` starts, in
-    # source order. Only one branch of an if/elif/else, and one case of a
-    # match, runs, so a sibling of the branch holding `node` is left out:
-    # nothing bound there can reach it.
-    stack = list(reversed(scope_seed_nodes(scope)))
-    while stack:
-        current = stack.pop()
-        if current.type in PY_SCOPE_BOUNDARIES or current.start_byte >= node.start_byte:
-            continue
-        if current.type == cs.TS_PY_LAMBDA and current.end_byte <= node.start_byte:
-            if (params := current.child_by_field_name(cs.FIELD_PARAMETERS)) is not None:
-                stack.append(params)
-            continue
-        children = current.children
-        if current.end_byte <= node.start_byte:
-            yield current
-        else:
-            children = [c for c in children if not _sibling_branch(current, c, node)]
-        stack.extend(reversed(children))
+    state = _StreamState(handles, set())
+    ctx = _StreamWalkCtx(node, import_map, ctor_by_name)
+    _walk_stream_nodes(scope_seed_nodes(scope), ctx, state)
+    return state.handles, state.unset
 
 
 def _sibling_branch(parent: Node, child: Node, node: Node) -> bool:

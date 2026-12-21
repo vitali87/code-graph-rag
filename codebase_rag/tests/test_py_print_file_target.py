@@ -249,3 +249,70 @@ def inside_branch_print(cond):
         "resource::ENV::INSIDE_SECRET",
         "resource::FILE::/tmp/branch_old",
     ) not in flows
+
+
+def test_print_drops_replaced_file_when_all_branches_rebind(tmp_path: Path) -> None:
+    # Greptile P1, PR #4045: when both `if` and `else` replace `f`, `/tmp/old`
+    # cannot be written by `print(..., file=f)` and must not receive a FLOWS_TO
+    # or WRITES_TO edge from `print`.
+    source = """\
+import os
+
+f = open("/tmp/old", "w")
+
+
+def both_branches_replace(cond):
+    g = open("/tmp/old_local", "w")
+    if cond:
+        g = open("/tmp/a", "w")
+    else:
+        g = open("/tmp/b", "w")
+    print(os.getenv("BOTH_SECRET"), file=g)
+
+
+def both_branches_replace_inherited(cond):
+    if cond:
+        h = open("/tmp/a2", "w")
+    else:
+        h = open("/tmp/b2", "w")
+    print(os.getenv("BOTH_INHERITED"), file=h)
+
+
+def partial_branch_keeps_old(cond):
+    g = open("/tmp/keep_old", "w")
+    if cond:
+        g = open("/tmp/maybe_new", "w")
+    print(os.getenv("PARTIAL_SECRET"), file=g)
+
+
+def match_all_cases_replace(mode):
+    g = open("/tmp/match_old", "w")
+    match mode:
+        case 1:
+            g = open("/tmp/match_a", "w")
+        case _:
+            g = open("/tmp/match_b", "w")
+    print(os.getenv("MATCH_SECRET"), file=g)
+"""
+    edges = _edges(tmp_path, source)
+    flows = {(src, dst) for src, rel, dst in edges if rel == "FLOWS_TO"}
+
+    assert ("resource::ENV::BOTH_SECRET", "resource::FILE::/tmp/a") in flows
+    assert ("resource::ENV::BOTH_SECRET", "resource::FILE::/tmp/b") in flows
+    assert (
+        "resource::ENV::BOTH_SECRET",
+        "resource::FILE::/tmp/old_local",
+    ) not in flows
+
+    assert ("resource::ENV::BOTH_INHERITED", "resource::FILE::/tmp/a2") in flows
+    assert ("resource::ENV::BOTH_INHERITED", "resource::FILE::/tmp/b2") in flows
+
+    assert ("resource::ENV::PARTIAL_SECRET", "resource::FILE::/tmp/keep_old") in flows
+    assert ("resource::ENV::PARTIAL_SECRET", "resource::FILE::/tmp/maybe_new") in flows
+
+    assert ("resource::ENV::MATCH_SECRET", "resource::FILE::/tmp/match_a") in flows
+    assert ("resource::ENV::MATCH_SECRET", "resource::FILE::/tmp/match_b") in flows
+    assert (
+        "resource::ENV::MATCH_SECRET",
+        "resource::FILE::/tmp/match_old",
+    ) not in flows
