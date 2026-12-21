@@ -773,34 +773,44 @@ class JsTypeInferenceEngine:
         )
         declarations: dict[str, list[tuple[int, int, str | None]]] = {}
         for event in sorted(events, key=lambda ev: (ev.site, ev.write)):
-            name = event.name
-            held = names.spans.setdefault(name, [])
-            if event.write:
-                value_type = self._assigned_value_type(event.node, names)
-                if value_type and value_type == names.type_at(
-                    name, event.node.start_byte
-                ):
-                    continue
-                held.extend(
-                    local_write_spans(
-                        declarations.get(name, ()),
-                        event.node,
-                        event.end,
-                        value_type,
-                    )
+            self._apply_binding_event(event, names, declarations)
+        return self._finalize_scoped_bindings(names)
+
+    def _apply_binding_event(
+        self,
+        event: _BindingEvent,
+        names: _ScopedNames,
+        declarations: dict[str, list[tuple[int, int, str | None]]],
+    ) -> None:
+        name = event.name
+        held = names.spans.setdefault(name, [])
+        if event.write:
+            value_type = self._assigned_value_type(event.node, names)
+            if value_type and value_type == names.type_at(name, event.node.start_byte):
+                return
+            held.extend(
+                local_write_spans(
+                    declarations.get(name, ()),
+                    event.node,
+                    event.end,
+                    value_type,
                 )
-                continue
-            # A hoisted var owns writes even before its initializer runs.
-            typed = (
-                None
-                if event.site < event.node.start_byte
-                else self._scoped_declaration_type(event.node, name, names)
             )
-            if typed is None and name in names.assigned:
-                typed = cs.UNTYPED_SPAN_BINDING
-            span = (event.site, event.end, typed)
-            declarations.setdefault(name, []).append(span)
-            held.append(span)
+            return
+        # A hoisted var owns writes even before its initializer runs.
+        typed = (
+            None
+            if event.site < event.node.start_byte
+            else self._scoped_declaration_type(event.node, name, names)
+        )
+        if typed is None and name in names.assigned:
+            typed = cs.UNTYPED_SPAN_BINDING
+        span = (event.site, event.end, typed)
+        declarations.setdefault(name, []).append(span)
+        held.append(span)
+
+    @staticmethod
+    def _finalize_scoped_bindings(names: _ScopedNames) -> list[SpanBinding]:
         bindings: list[SpanBinding] = []
         for name, spans in names.spans.items():
             # A single loop binding can still differ from the flat map
@@ -836,24 +846,12 @@ class JsTypeInferenceEngine:
     ) -> None:
         # The scope rules are the binding index's; a declaration starts where
         # it ends, so its initialiser still reads the binding outside it.
+        if node.type == cs.TS_VARIABLE_DECLARATOR:
+            self._scoped_declarator_binding(node, owner, found)
+            return
         names: list[str] = []
         span: tuple[int, int] | None = None
-        if node.type == cs.TS_VARIABLE_DECLARATOR and (
-            (target := node.child_by_field_name(cs.FIELD_NAME)) is not None
-        ):
-            names = self._js_binding_names(target)
-            span = (node.end_byte, self._js_declarator_span(node, owner)[1])
-            if (
-                node.parent is not None
-                and node.parent.type == cs.TS_VARIABLE_DECLARATION
-            ):
-                for name in names:
-                    found.setdefault(name, []).append(
-                        (owner.start_byte, owner.end_byte, node)
-                    )
-                if node.child_by_field_name(cs.FIELD_VALUE) is None:
-                    return
-        elif node.type == cs.TS_JS_FOR_IN_STATEMENT and (
+        if node.type == cs.TS_JS_FOR_IN_STATEMENT and (
             (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None
             and (loop := self._js_loop_span(node, owner)) is not None
         ):
@@ -866,6 +864,27 @@ class JsTypeInferenceEngine:
             span = (param.end_byte, node.end_byte)
         if span is None:
             return
+        for name in names:
+            found.setdefault(name, []).append((span[0], span[1], node))
+
+    def _scoped_declarator_binding(
+        self,
+        node: ASTNode,
+        owner: ASTNode,
+        found: dict[str, list[tuple[int, int, ASTNode]]],
+    ) -> None:
+        target = node.child_by_field_name(cs.FIELD_NAME)
+        if target is None:
+            return
+        names = self._js_binding_names(target)
+        span = (node.end_byte, self._js_declarator_span(node, owner)[1])
+        if node.parent is not None and node.parent.type == cs.TS_VARIABLE_DECLARATION:
+            for name in names:
+                found.setdefault(name, []).append(
+                    (owner.start_byte, owner.end_byte, node)
+                )
+            if node.child_by_field_name(cs.FIELD_VALUE) is None:
+                return
         for name in names:
             found.setdefault(name, []).append((span[0], span[1], node))
 
@@ -958,22 +977,31 @@ class JsTypeInferenceEngine:
         # A local function is hoisted, but a variable's initializer and any
         # subsequent replacement run at their own sites. Only writes to this
         # binding in an enclosing callable reach the call.
+        binding, target = self._initial_factory_target(site, name, names)
+        target = self._assigned_factory_target(site, name, binding, target, names)
+        return unparenthesized(target)
+
+    def _initial_factory_target(
+        self, site: ASTNode, name: str, names: _ScopedNames
+    ) -> tuple[ASTNode | None, ASTNode | None]:
         binding = names.binding(name, site.start_byte)
         declared = ut.enclosing_value_declaration(site, name)
-        if declared is not None and declared.type in _JS_HOISTED_DECLARATIONS:
-            block = ut.declaring_block(declared)
-            if not self._js_bound_by_enclosing_callable(
-                site, name, names.language, block
-            ):
-                binding = declared
-        target = binding if binding == declared else None
+        if (
+            declared is not None
+            and declared.type in _JS_HOISTED_DECLARATIONS
+            and not self._js_bound_by_enclosing_callable(
+                site, name, names.language, ut.declaring_block(declared)
+            )
+        ):
+            binding = declared
         if binding is not None and binding.type == cs.TS_VARIABLE_DECLARATOR:
             target = (
                 binding.child_by_field_name(cs.FIELD_VALUE)
                 if binding.end_byte <= site.start_byte
                 else None
             )
-        elif binding is None and not self._js_bound_by_enclosing_callable(
+            return binding, target
+        if binding is None and not self._js_bound_by_enclosing_callable(
             site, name, names.language
         ):
             target = next(
@@ -984,27 +1012,51 @@ class JsTypeInferenceEngine:
                 ),
                 None,
             )
+            return None, target
+        return binding, binding if binding == declared else None
+
+    @staticmethod
+    def _assigned_factory_target(
+        site: ASTNode,
+        name: str,
+        binding: ASTNode | None,
+        target: ASTNode | None,
+        names: _ScopedNames,
+    ) -> ASTNode | None:
+        prior_init = (
+            binding is not None
+            and binding.type == cs.TS_VARIABLE_DECLARATOR
+            and binding.end_byte <= site.start_byte
+            and binding.child_by_field_name(cs.FIELD_VALUE) is not None
+        )
         for assignment, owner in names.assigned.get(name, ()):
-            if not assignment.end_byte <= site.start_byte < owner.end_byte:
-                continue
-            if names.binding(name, assignment.start_byte) != binding:
-                continue
             if (
-                binding is not None
-                and binding.type == cs.TS_VARIABLE_DECLARATOR
-                and assignment.end_byte < binding.end_byte <= site.start_byte
-                and binding.child_by_field_name(cs.FIELD_VALUE) is not None
+                not assignment.end_byte <= site.start_byte < owner.end_byte
+                or names.binding(name, assignment.start_byte) != binding
+                or (
+                    prior_init
+                    and binding is not None
+                    and assignment.end_byte < binding.end_byte
+                )
             ):
                 continue
-            for start, end, certain in write_reach(assignment, owner.end_byte):
-                if start <= site.start_byte < end:
-                    target = (
-                        assignment.child_by_field_name(cs.FIELD_RIGHT)
-                        if certain
-                        else None
-                    )
-                    break
-        return unparenthesized(target)
+            reached = JsTypeInferenceEngine._reaching_assignment_value(
+                assignment, owner.end_byte, site.start_byte
+            )
+            if reached is not None:
+                target = reached[0]
+        return target
+
+    @staticmethod
+    def _reaching_assignment_value(
+        assignment: ASTNode, owner_end: int, site_start: int
+    ) -> tuple[ASTNode | None] | None:
+        for start, end, certain in write_reach(assignment, owner_end):
+            if start <= site_start < end:
+                return (
+                    assignment.child_by_field_name(cs.FIELD_RIGHT) if certain else None,
+                )
+        return None
 
     def _scoped_method_result(self, callee: ASTNode, names: _ScopedNames) -> str | None:
         receiver = callee.child_by_field_name(cs.FIELD_OBJECT)
@@ -1664,36 +1716,46 @@ class JsTypeInferenceEngine:
         for child in return_node.children:
             if child.type == cs.TS_RETURN:
                 continue
-
-            if inferred_type := ut.analyze_return_expression(child, method_qn):
-                if child.type == cs.TS_NEW_EXPRESSION:
-                    return (
-                        self._scoped_class(child, inferred_type, module_qn)
-                        or inferred_type
-                    )
-                return inferred_type
-
-            if not owner_is_method:
-                # An IIFE's `return x` reads the IIFE's OWN locals; the
-                # method-body binding index says nothing about them.
-                continue
-
-            # `return x` where the METHOD'S OWN body binds `x = new C(...)`
-            # (the cache-then-construct factory, fastify's ContentType.from,
-            # issue #992): the CONSTRUCTED class types the return when every
-            # construction reaching THIS return's variable agrees. Bindings
-            # resolve by SCOPE SPAN: the innermost declarator whose scope
-            # encloses the return is the variable, so a nested-block shadow
-            # neither erases an outer construction nor inherits it.
-            # Unknown-value assignments (the cache hit) do not veto; a second
-            # DIFFERENT class does.
-            if child.type != cs.TS_IDENTIFIER or not (name := safe_decode_text(child)):
-                continue
-            if resolved := self._constructed_return_type(
-                name, child.start_byte, ctor_index(), module_qn
+            if inferred := self._return_child_type(
+                child, method_qn, module_qn, owner_is_method, ctor_index
             ):
-                return resolved
+                return inferred
         return None
+
+    def _return_child_type(
+        self,
+        child: ASTNode,
+        method_qn: str,
+        module_qn: str,
+        owner_is_method: bool,
+        ctor_index: Callable[[], _CtorBindingIndex],
+    ) -> str | None:
+        if inferred_type := ut.analyze_return_expression(child, method_qn):
+            if child.type == cs.TS_NEW_EXPRESSION:
+                return (
+                    self._scoped_class(child, inferred_type, module_qn) or inferred_type
+                )
+            return inferred_type
+
+        if not owner_is_method:
+            # An IIFE's `return x` reads the IIFE's OWN locals; the
+            # method-body binding index says nothing about them.
+            return None
+
+        # `return x` where the METHOD'S OWN body binds `x = new C(...)`
+        # (the cache-then-construct factory, fastify's ContentType.from,
+        # issue #992): the CONSTRUCTED class types the return when every
+        # construction reaching THIS return's variable agrees. Bindings
+        # resolve by SCOPE SPAN: the innermost declarator whose scope
+        # encloses the return is the variable, so a nested-block shadow
+        # neither erases an outer construction nor inherits it.
+        # Unknown-value assignments (the cache hit) do not veto; a second
+        # DIFFERENT class does.
+        if child.type != cs.TS_IDENTIFIER or not (name := safe_decode_text(child)):
+            return None
+        return self._constructed_return_type(
+            name, child.start_byte, ctor_index(), module_qn
+        )
 
     def _constructed_return_type(
         self,

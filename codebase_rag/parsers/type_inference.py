@@ -843,25 +843,7 @@ class TypeInferenceEngine:
 
         @cache
         def value_type(value: ASTNode) -> str | None:
-            if (typed := engine.infer_value_type(value)) is not None:
-                return typed
-            segments = (
-                engine.callee_segments(value)
-                if value.type == cs.TS_GO_CALL_EXPRESSION
-                else None
-            )
-            if not segments:
-                return None
-            receiver_types = dict(var_types or {})
-            # `x := src.Make()` calls the `src` declared where the call is;
-            # the flat map may hold another block's `src`.
-            if len(segments) > 1:
-                for start, end, declared in reversed(resolved.get(segments[0], ())):
-                    if start <= value.start_byte < end:
-                        if in_scope := self._go_span_type(declared, module_qn):
-                            receiver_types[segments[0]] = in_scope
-                        break
-            return self._infer_go_call_return_type(segments, module_qn, receiver_types)
+            return self._go_scoped_value_type(value, module_qn, var_types, resolved)
 
         def span_type(type_name: str) -> str:
             return self._go_span_type(type_name, module_qn)
@@ -869,6 +851,44 @@ class TypeInferenceEngine:
         for start, end, name, typed in go_ti.typed_redeclarations(bindings, value_type):
             resolved.setdefault(name, []).append((start, end, typed))
         return engine.collect_local_span_bindings(caller_node, value_type, span_type)
+
+    def _go_scoped_value_type(
+        self,
+        value: ASTNode,
+        module_qn: str,
+        var_types: dict[str, str] | None,
+        resolved: dict[str, list[tuple[int, int, str]]],
+    ) -> str | None:
+        engine = self.go_type_inference
+        if (typed := engine.infer_value_type(value)) is not None:
+            return typed
+        if value.type != cs.TS_GO_CALL_EXPRESSION:
+            return None
+        segments = engine.callee_segments(value)
+        if not segments:
+            return None
+        receiver_types = dict(var_types or {})
+        # `x := src.Make()` calls the `src` declared where the call is;
+        # the flat map may hold another block's `src`.
+        if len(segments) > 1 and (
+            in_scope := self._go_scoped_receiver_type(
+                segments[0], value.start_byte, module_qn, resolved
+            )
+        ):
+            receiver_types[segments[0]] = in_scope
+        return self._infer_go_call_return_type(segments, module_qn, receiver_types)
+
+    def _go_scoped_receiver_type(
+        self,
+        name: str,
+        site: int,
+        module_qn: str,
+        resolved: dict[str, list[tuple[int, int, str]]],
+    ) -> str | None:
+        for start, end, declared in reversed(resolved.get(name, ())):
+            if start <= site < end:
+                return self._go_span_type(declared, module_qn)
+        return None
 
     def _go_span_type(self, type_name: str, module_qn: str) -> str:
         # A qn a call's return type resolved to already is one; a written type
