@@ -624,6 +624,10 @@ HELP_NO_INSTRUCTIONS = (
 )
 
 HELP_REPO_PATH_RETRIEVAL = "Repository to open. Defaults to the current directory."
+HELP_PROJECT_NAME_INDEX = (
+    "Project prefix for this snapshot. Defaults to the repository name from "
+    "the Git origin, then the directory name. Use the same name for both sides of a diff."
+)
 HELP_REPO_PATH_INDEX = "Repository to index. Defaults to the current directory."
 HELP_REPO_PATH_OPTIMIZE = "Repository to optimise. Defaults to the current directory."
 HELP_REPO_PATH_WATCH = "Repository to watch. Defaults to the current directory."

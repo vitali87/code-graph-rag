@@ -324,6 +324,7 @@ cgr index -o ./index-output --repo-path ./my-project
 | Option | Description |
 |------|-----------|
 | `--repo-path` | Repository to index. Defaults to the current directory. |
+| `--project-name` | Project prefix for this snapshot. Defaults to the repository name from the Git origin, then the directory name. Use the same name for both sides of a diff. |
 | `--output-proto-dir`, `-o` | Write protobuf index files under DIRECTORY. [required] |
 | `--split-index` | Write separate nodes.bin and relationships.bin files. |
 | `--exclude` | Exclude paths matching PATTERN from indexing. Repeat the option to add patterns. |
