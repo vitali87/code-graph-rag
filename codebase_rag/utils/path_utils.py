@@ -769,6 +769,9 @@ def base_module_qn(rel_path: Path, project_name: str) -> str:
     """
     if rel_path.name in (*cs.PY_PACKAGE_INIT_FILES, cs.MOD_RS):
         parts = rel_path.parent.parts
+    elif rel_path.suffix in cs.COMPONENT_EXTENSIONS:
+        # An explicit `./Card.vue` import must never bind a sibling `Card.ts`.
+        parts = rel_path.parts
     else:
         parts = (*rel_path.parent.parts, module_stem(rel_path.name))
     return cs.SEPARATOR_DOT.join([project_name, *parts])

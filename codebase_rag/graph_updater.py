@@ -1094,6 +1094,8 @@ def _specifier_wanted_keys(present_keys: Iterable[str]) -> set[str]:
     for key in present_keys:
         module_key = _module_key(key)
         wanted.add(module_key)
+        if key.endswith(cs.COMPONENT_EXTENSIONS):
+            wanted.add(str(PurePosixPath(key).with_suffix("")))
         # A created `pkg/index.ts` also satisfies `./pkg`, the directory form.
         as_path = PurePosixPath(module_key)
         parent = as_path.parent.as_posix()
@@ -8618,7 +8620,10 @@ class GraphUpdater:
         extension, `pkg/index` for a folder's entry.
         """
         modules = {
-            module for key in present_keys if (module := _module_key(key)) != key
+            module
+            for key in present_keys
+            if (module := _module_key(key)) != key
+            or key.endswith(cs.COMPONENT_EXTENSIONS)
         }
         if not awaiting or not modules:
             return set()

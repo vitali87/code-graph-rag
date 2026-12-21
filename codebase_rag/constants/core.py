@@ -431,6 +431,7 @@ PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     # Decides which bytes the grammar reads for a Python source, so every name
     # in a declared-encoding file depends on it (issue #2445).
     "utils/source_encoding.py",
+    "utils/component_source.py",
 )
 # The bundled Roslyn C# frontend tool is parser code too, though .cs/.csproj
 # rather than Python: an edit changes the semantic edges it produces, so its

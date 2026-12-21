@@ -89,7 +89,7 @@ def find_tsconfig_files(repo_path: Path) -> list[Path]:
     found: list[Path] = []
     for directory, subdirs, filenames in walk_tree(repo_path):
         subdirs[:] = sorted(name for name in subdirs if is_tsconfig_folder(name))
-        for name in cs.TSCONFIG_FILENAMES:
+        for name in cs.JS_RESOLUTION_CONFIGS:
             if name not in filenames:
                 continue
             candidate = Path(directory, name)
@@ -284,6 +284,8 @@ class TsconfigIndex:
         repo_path: Path,
         files: Iterable[Path],
         package_bases: PackageBases | None = None,
+        vite_aliases: Callable[[Path, str], tuple[tuple[str, str, bool], ...]]
+        | None = None,
     ) -> None:
         configs: list[TsconfigRules] = []
         extended_keys: set[str] = set()
@@ -296,13 +298,37 @@ class TsconfigIndex:
 
         for cfg in files:
             directory = tsconfig_dir_prefix(cfg, repo_path)
-            rule = _tsconfig_rules(
-                cfg, repo_path, directory not in self._governing, parents
-            )
+            if cfg.name in cs.VITE_CONFIG_FILENAMES:
+                if not vite_aliases or not (aliases := vite_aliases(cfg, directory)):
+                    continue
+                if owner := self._governing.get(directory):
+                    # TS paths win ties, including when a jsconfig coexists.
+                    self._governing[directory] = owner._replace(
+                        aliases=owner.aliases + aliases
+                    )
+                    continue
+                inherited = self.nearest(cfg.parent.relative_to(repo_path).parts)
+                rule = TsconfigRules(
+                    path=cfg.relative_to(repo_path).as_posix(),
+                    directory=directory,
+                    aliases=inherited.aliases + aliases if inherited else aliases,
+                    governs=True,
+                    base_url=inherited.base_url if inherited else None,
+                    custom_conditions=inherited.custom_conditions
+                    if inherited
+                    else frozenset(),
+                )
+            else:
+                rule = _tsconfig_rules(
+                    cfg, repo_path, directory not in self._governing, parents
+                )
             configs.append(rule)
             if rule.governs:
                 self._governing[directory] = rule
-        self.configs = tuple(configs)
+        self.configs = tuple(
+            self._governing[rule.directory] if rule.governs else rule
+            for rule in configs
+        )
         self.extended_keys = frozenset(extended_keys)
 
     def nearest(self, parts: Sequence[str]) -> TsconfigRules | None:

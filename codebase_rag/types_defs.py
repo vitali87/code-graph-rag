@@ -2603,7 +2603,7 @@ RELATIONSHIP_SCHEMAS: tuple[RelationshipSchema, ...] = (
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
         RelationshipType.REFERENCES,
-        (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),
+        (NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS, NodeLabel.MODULE),
     ),
     RelationshipSchema(
         (NodeLabel.MODULE, NodeLabel.FUNCTION, NodeLabel.METHOD, NodeLabel.CLASS),

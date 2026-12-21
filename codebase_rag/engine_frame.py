@@ -1561,7 +1561,10 @@ def naming_rules() -> ModuleNaming | None:
         extension: language
         for spec in LANGUAGE_SPECS.values()
         for extension in spec.file_extensions
-        if (language := get_language_for_extension(extension)) is not None
+        # A component keeps its full name (Card.vue and Card.ts can coexist).
+        # Only suffixes stripped for naming belong in the native plan.
+        if extension not in cs.COMPONENT_EXTENSIONS
+        and (language := get_language_for_extension(extension)) is not None
     }
     return naming_type(
         sorted(languages.items()),

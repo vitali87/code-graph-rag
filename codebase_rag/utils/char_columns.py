@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .. import constants as cs
 from ..language_spec import get_language_for_extension
-from .source_encoding import grammar_bytes
+from .source_encoding import encoded_source
 
 
 class CharColumns:
@@ -84,4 +84,4 @@ def _parsed_lines(root: Path, path: str) -> list[bytes] | None:
         if isinstance(notebook, NotebookSkipped):
             return None
         source, language = notebook.source, cs.SupportedLanguage.PYTHON
-    return grammar_bytes(source, language, file).split(b"\n")
+    return encoded_source(source, language, file).split(b"\n")

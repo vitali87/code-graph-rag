@@ -646,14 +646,14 @@ _tsconfig_extends = tc.tsconfig_extends
 
 def _is_js_resolution_config(key: str) -> bool:
     """Whether the rules a JS/TS import resolves by are read from the file at
-    the repo-relative `key` by its name and place alone: a tsconfig or
+    the repo-relative `key` by its name and place alone: a Vite config, tsconfig or
     jsconfig the search (`_find_tsconfig_files`) finds, or a package.json the
     workspace walk (`discover_js_workspace_packages`) reads. A base that
     only an `extends` names is in `tc.TsconfigIndex.extended_keys` instead."""
     *folders, name = PurePosixPath(key).parts
     if name == cs.DEP_FILE_PACKAGE_JSON:
         return not any(folder in cs.IGNORE_PATTERNS for folder in folders)
-    return name in cs.TSCONFIG_FILENAMES and all(
+    return name in cs.JS_RESOLUTION_CONFIGS and all(
         tc.is_tsconfig_folder(folder) for folder in folders
     )
 
@@ -1364,7 +1364,9 @@ def _is_known_js_module(qn: str, known_module_paths: Mapping[str, str]) -> bool:
     # same qn (`pkg/__init__.py` is `proj.pkg`), and a JS/TS import must never
     # bind to it.
     path = known_module_paths.get(qn)
-    return path is not None and path.endswith(cs.JS_TS_MODULE_EXTENSIONS)
+    return path is not None and path.endswith(
+        (*cs.JS_TS_MODULE_EXTENSIONS, *cs.COMPONENT_EXTENSIONS)
+    )
 
 
 def _lua_relative_module(import_path: str, current_module: str) -> str:
@@ -6898,6 +6900,8 @@ class ImportProcessor:
         # import map AND the IMPORTS edge with a phantom `.js` segment
         # (issue #652). Bare package specifiers are exempt: a package can
         # legitimately be NAMED with the extension (p5.js, highlight.js).
+        if import_path.endswith(cs.COMPONENT_EXTENSIONS):
+            return import_path
         for ext in cs.JS_TS_ALL_EXTENSIONS:
             if import_path.endswith(ext) and len(import_path) > len(ext):
                 return import_path[: -len(ext)]
@@ -6925,11 +6929,17 @@ class ImportProcessor:
         # Never raises: `Path.is_file` and `is_dir` did on Python 3.12 and
         # 3.13 inside a folder cgr may not enter, and the import parse lost
         # every import of the file (#3750).
+        if normalized.endswith(cs.COMPONENT_EXTENSIONS):
+            return normalized if is_regular_file(self.repo_path / normalized) else None
         if any(
             is_regular_file(self.repo_path / f"{normalized}{ext}")
             for ext in cs.JS_TS_MODULE_EXTENSIONS
         ):
             return normalized
+        for extension in cs.COMPONENT_EXTENSIONS:
+            candidate = f"{normalized}{extension}"
+            if is_regular_file(self.repo_path / candidate):
+                return candidate
         directory = self.repo_path / normalized
         if os.path.isdir(directory) and any(
             is_regular_file(directory / f"{cs.JS_INDEX_STEM}{ext}")
@@ -7040,7 +7050,7 @@ class ImportProcessor:
         config = self._js_governing_config(current_module)
         # TypeScript tries paths, then baseUrl, then the package. A catch-all
         # alias must not claim an external package without an on-disk match.
-        for path in self._js_rule_paths(import_path, config):
+        for path in self._js_rule_paths(import_path, current_module, config):
             if (module_rel := self._js_module_rel_on_disk(path)) is not None:
                 return module_rel
         return self._map_js_workspace_import(
@@ -7048,6 +7058,24 @@ class ImportProcessor:
         )
 
     def _js_rule_paths(
+        self, import_path: str, current_module: str, config: TsconfigRules | None
+    ) -> list[str]:
+        paths = self._js_config_paths(import_path, config)
+        if import_path.startswith(cs.SVELTE_LIB_PREFIX) and (
+            current_module.endswith(cs.EXT_SVELTE)
+            or import_path.endswith(cs.EXT_SVELTE)
+        ):
+            parts = self._js_module_directory_parts(current_module)[1:]
+            if cs.JS_SOURCE_DIR in parts:
+                source = parts[: len(parts) - parts[::-1].index(cs.JS_SOURCE_DIR)]
+                base = cs.SEPARATOR_SLASH.join([*source, cs.SVELTE_LIB_DIRECTORY])
+                if library := self._js_base_url_path(
+                    import_path.removeprefix(cs.SVELTE_LIB_PREFIX), base
+                ):
+                    paths.append(library)
+        return paths
+
+    def _js_config_paths(
         self, import_path: str, config: TsconfigRules | None
     ) -> list[str]:
         if config is None:
@@ -7070,7 +7098,9 @@ class ImportProcessor:
         # Whether a project rule maps the bare specifier to a path in the
         # repository, a file there or not (`JsImportTarget.awaits_file`).
         return bool(
-            self._js_rule_paths(import_path, self._js_governing_config(current_module))
+            self._js_rule_paths(
+                import_path, current_module, self._js_governing_config(current_module)
+            )
         ) or names_js_workspace_package(self.js_workspace_packages, import_path)
 
     def js_packages_holding(self, modules: Collection[str]) -> list[tuple[str, Path]]:
@@ -7108,9 +7138,10 @@ class ImportProcessor:
         """
         reachable = any(
             path in modules
+            or any(f"{path}{ext}" in modules for ext in cs.COMPONENT_EXTENSIONS)
             or f"{path}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}" in modules
             for path in self._js_rule_paths(
-                specifier, self._js_governing_config(module_qn)
+                specifier, module_qn, self._js_governing_config(module_qn)
             )
         ) or names_js_workspace_package(packages, specifier)
         return reachable and any(
@@ -7163,7 +7194,8 @@ class ImportProcessor:
         on_disk = self._js_module_rel_on_disk(rel)
         if on_disk is None or on_disk == rel:
             return module_qn
-        return f"{module_qn}{cs.SEPARATOR_DOT}{cs.JS_INDEX_STEM}"
+        dotted = on_disk.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
+        return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
 
     def _parse_js_import_clause(
         self,
