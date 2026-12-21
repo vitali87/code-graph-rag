@@ -702,3 +702,44 @@ export function shadowFactory(make) { const job = make(); return job.run() }
     }
     for caller in ("shadowClass", "shadowFactory"):
         assert not _calls(store, f"proj.app.{caller}")
+
+
+def test_shadowed_destructured_factory_does_not_reach_barrel_export(
+    tmp_path: Path,
+) -> None:
+    # Greptile P1, PR #4172: a parameter or local binding shadowing a barrel-
+    # reexported destructured factory must not attribute `job.run()` to Worker.
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """export class Worker {
+    run() { return 2 }
+}
+export function makeWorker() { return { job: new Worker() } }
+""",
+            "lib/index.js": "export { makeWorker as make } from './worker'",
+            "app.js": """import { make } from './lib'
+export function unshadowed() {
+    const { job } = make()
+    return job.run()
+}
+export function shadowParam(make) {
+    const { job } = make()
+    return job.run()
+}
+export function shadowLocal() {
+    const make = () => ({ job: {} })
+    const { job } = make()
+    return job.run()
+}
+""",
+        },
+    )
+    assert set(_calls(store, "proj.app.unshadowed").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+    assert not _calls(store, "proj.app.shadowParam")
+    assert set(_calls(store, "proj.app.shadowLocal").values()) == {
+        ("proj.app.shadowLocal.make", EXACT)
+    }

@@ -17697,7 +17697,8 @@ class CallProcessor:
         if func is None or func.type != cs.TS_IDENTIFIER:
             return None
         fn_name = safe_decode_text(func)
-        if not fn_name:
+        js = self._resolver.type_inference.js_type_inference
+        if not fn_name or js._js_bound_by_enclosing_callable(call_value, fn_name, None):
             return None
         fn_qn = self._js_symbol_name_qn(fn_name, module_qn)
         registry = self._resolver.function_registry
