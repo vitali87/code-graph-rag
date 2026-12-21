@@ -225,3 +225,71 @@ def use_guard(obj: GuardBeforeWrites): return obj.store.get()
         ("cases.GuardBeforeWrites.read", "models.Cache.get"): "exact",
         ("cases.use_guard", "models.Cache.get"): "exact",
     }
+
+
+def test_equivalent_type_spellings_do_not_conflict(tmp_path: Path) -> None:
+    # Codex P2, PR #4128: `Store()` and `models.Store()` (and `models.Store`
+    # annotation) refer to the same class and must not cancel each other out.
+    calls = _calls(
+        tmp_path,
+        """import models
+from models import Store as StoreAlias
+class Client:
+    def __init__(self):
+        self.store = Store()
+    def reset(self):
+        self.store = models.Store()
+    def swap_alias(self):
+        self.store = StoreAlias()
+    def read(self):
+        return self.store.get()
+def fetch(client: Client):
+    return client.store.get()
+""",
+    )
+    assert calls.get(("cases.Client.read", "models.Store.get")) == "exact", calls
+    assert calls.get(("cases.fetch", "models.Store.get")) == "exact", calls
+
+
+def test_rebound_annotated_parameter_does_not_leak_stale_attribute_type(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4128: reassigning an annotated parameter before assigning
+    # `self.store = client` must not propagate the stale parameter type.
+    calls = _calls(
+        tmp_path,
+        """class Rebound:
+    def setup(self, client: Store):
+        client = Cache()
+        self.store = client
+    def read(self):
+        return self.store.get()
+class ReboundInLoop:
+    def setup(self, client: Store, items):
+        for _ in items:
+            self.store = client
+            client = Cache()
+    def read(self):
+        return self.store.get()
+class BoundBeforeRebind:
+    def setup(self, client: Store):
+        self.store = client
+        client = Cache()
+    def read(self):
+        return self.store.get()
+def use_rebound(obj: Rebound):
+    return obj.store.get()
+def use_loop(obj: ReboundInLoop):
+    return obj.store.get()
+def use_before(obj: BoundBeforeRebind):
+    return obj.store.get()
+""",
+    )
+    assert {
+        (caller, callee): resolution
+        for (caller, callee), resolution in calls.items()
+        if callee.endswith(".get") and resolution == "exact"
+    } == {
+        ("cases.BoundBeforeRebind.read", "models.Store.get"): "exact",
+        ("cases.use_before", "models.Store.get"): "exact",
+    }

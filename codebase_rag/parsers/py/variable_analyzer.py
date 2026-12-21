@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loguru import logger
@@ -68,8 +68,22 @@ _EXIT_STATEMENT_TYPES = frozenset(
 _UNKNOWN_MEMBER_TYPE = ""
 
 
+_PY_LOOP_TYPES = frozenset({cs.TS_PY_FOR_STATEMENT, cs.TS_PY_WHILE_STATEMENT})
+_TARGET_WRAPPERS = frozenset(
+    {
+        "pattern_list",
+        "tuple_pattern",
+        "list_pattern",
+        "list_splat_pattern",
+        "as_pattern_target",
+    }
+)
+
+
 class _MethodWriteContext(NamedTuple):
     parameters: dict[str, str]
+    param_rebinds: dict[str, list[tuple[int, frozenset[int]]]]
+    body: ASTNode
     module_qn: str
     rebound: set[str]
     prefix: str
@@ -95,6 +109,91 @@ def _body_statement_for(node: ASTNode, body: ASTNode) -> ASTNode | None:
     while current is not None and current.parent != body:
         current = current.parent
     return current
+
+
+def _bound_target_names(node: ASTNode | None) -> Iterator[str]:
+    if node is None:
+        return
+    if node.type == cs.TS_PY_IDENTIFIER:
+        if text := safe_decode_text(node):
+            yield text
+        return
+    if node.type in _TARGET_WRAPPERS:
+        for child in node.named_children:
+            yield from _bound_target_names(child)
+
+
+def _binding_target_nodes(node: ASTNode) -> list[ASTNode]:
+    ntype = node.type
+    if ntype in (
+        cs.TS_PY_ASSIGNMENT,
+        cs.TS_PY_AUGMENTED_ASSIGNMENT,
+        cs.TS_PY_FOR_STATEMENT,
+    ):
+        target = node.child_by_field_name(cs.TS_FIELD_LEFT)
+        return [target] if target is not None else []
+    if ntype in (_ALIAS_BOUNDARIES | {"named_expression"}):
+        target = node.child_by_field_name(cs.FIELD_NAME)
+        return [target] if target is not None else []
+    if ntype == "as_pattern":
+        target = node.child_by_field_name(cs.FIELD_ALIAS)
+        return [target] if target is not None else []
+    if ntype == "delete_statement":
+        return list(node.named_children)
+    return []
+
+
+def _record_target_rebinds(
+    node: ASTNode,
+    params: Collection[str],
+    loop_ids: frozenset[int],
+    rebinds: dict[str, list[tuple[int, frozenset[int]]]],
+) -> None:
+    for target in _binding_target_nodes(node):
+        for name in _bound_target_names(target):
+            if name in params:
+                rebinds.setdefault(name, []).append((target.start_byte, loop_ids))
+
+
+def _collect_parameter_rebinds(
+    body: ASTNode, params: Collection[str]
+) -> dict[str, list[tuple[int, frozenset[int]]]]:
+    if not params:
+        return {}
+    rebinds: dict[str, list[tuple[int, frozenset[int]]]] = {}
+    stack: list[tuple[ASTNode, frozenset[int]]] = [(body, frozenset())]
+    while stack:
+        node, loop_ids = stack.pop()
+        _record_target_rebinds(node, params, loop_ids, rebinds)
+        if node.type in _EXIT_SCOPE_BOUNDARIES:
+            continue
+        next_loops = loop_ids | {node.id} if node.type in _PY_LOOP_TYPES else loop_ids
+        stack.extend((child, next_loops) for child in node.named_children)
+    return rebinds
+
+
+def _enclosing_loop_ids(node: ASTNode, body: ASTNode) -> frozenset[int]:
+    loops: set[int] = set()
+    current = node.parent
+    while current is not None and current != body:
+        if current.type in _PY_LOOP_TYPES:
+            loops.add(current.id)
+        current = current.parent
+    return frozenset(loops)
+
+
+def _live_parameters(assignment: ASTNode, ctx: _MethodWriteContext) -> dict[str, str]:
+    if not ctx.param_rebinds:
+        return ctx.parameters.copy()
+    assign_loops = _enclosing_loop_ids(assignment, ctx.body)
+    return {
+        name: param_type
+        for name, param_type in ctx.parameters.items()
+        if not any(
+            start < assignment.start_byte or (loops & assign_loops)
+            for start, loops in ctx.param_rebinds.get(name, ())
+        )
+    }
 
 
 def local_aliases(caller_node: ASTNode) -> dict[str, _Alias]:
@@ -983,8 +1082,11 @@ class PythonVariableAnalyzerMixin(_VarBase):
         body = method.child_by_field_name(cs.FIELD_BODY)
         if body is None:
             return {}
+        parameters = self.annotated_parameter_types(method)
         ctx = _MethodWriteContext(
-            parameters=self.annotated_parameter_types(method),
+            parameters=parameters,
+            param_rebinds=_collect_parameter_rebinds(body, parameters),
+            body=body,
             module_qn=module_qn,
             rebound=_attributes_bound_to_non_literals(assignments),
             prefix=receiver[0] + cs.SEPARATOR_DOT,
@@ -1017,6 +1119,31 @@ class PythonVariableAnalyzerMixin(_VarBase):
         else:
             ctx.types.setdefault(member, set()).add(assigned)
 
+    def _normalize_member_type(self, type_name: str, module_qn: str) -> str:
+        # Resolve equivalent spellings (`Store`, `models.Store`, alias imports)
+        # to one canonical class QN so sibling writes agree (Codex P2, #4128).
+        if not type_name or type_name in self.function_registry:
+            return type_name
+        if cs.SEPARATOR_DOT in type_name:
+            return (
+                resolve_dotted_class(
+                    type_name,
+                    module_qn,
+                    self.import_processor,
+                    self.function_registry,
+                )
+                or type_name
+            )
+        return (
+            resolve_class_name(
+                type_name,
+                module_qn,
+                self.import_processor,
+                self.function_registry,
+            )
+            or type_name
+        )
+
     def _assignment_member_type(
         self, assignment: ASTNode, ctx: _MethodWriteContext
     ) -> tuple[str, str] | None:
@@ -1027,12 +1154,12 @@ class PythonVariableAnalyzerMixin(_VarBase):
         if not attr_name or not attr_name.startswith(ctx.prefix):
             return None
         member = cs.PY_SELF_PREFIX + attr_name[len(ctx.prefix) :]
-        local = ctx.parameters.copy()
+        local = _live_parameters(assignment, ctx)
         self._process_self_assignment(
             assignment, local, ctx.module_qn, ctx.rebound, ctx.prefix
         )
         if attr_name in local:
-            return member, local[attr_name]
+            return member, self._normalize_member_type(local[attr_name], ctx.module_qn)
         # Untyped writes (other than unannotated `self.x = None` placeholders)
         # record an unknown sentinel so an earlier or sibling method's type
         # cannot look certain (Greptile P1, #4128).
