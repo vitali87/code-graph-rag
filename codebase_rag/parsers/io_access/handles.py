@@ -32,6 +32,7 @@ from .registry import (
     IO_TYPE_HANDLE_CONSTRUCTORS,
 )
 from .shared import resolve_sink
+from .url_resolution import RequestUrls
 
 
 class LeanHandleTables(NamedTuple):
@@ -74,6 +75,7 @@ class HandleResolveEnv(NamedTuple):
     branch-merged handle sets and filters out READ-only handles.
     """
 
+    urls: RequestUrls
     descriptor: LanguageDescriptor
     tables: LeanHandleTables
     import_map: dict[str, str]
@@ -178,29 +180,21 @@ def _is_identity_carrier(
 
 
 def ctor_identity(
-    call_node: Node,
-    ctor: HandleConstructor,
-    descriptor: LanguageDescriptor,
-    tables: LeanHandleTables,
-    import_map: dict[str, str],
-    *,
-    allow_unnamed_new_type: bool = True,
+    call_node: Node, ctor: HandleConstructor, env: HandleResolveEnv
 ) -> str:
-    """Resolve a constructor's literal target, unwrapping one factory/`new File` level."""
-    identity = literal_target(
-        call_node, ctor.target_arg, ctor.target_kw, descriptor=descriptor
-    )
+    """Resolve a constructor target, unwrapping one factory or new File level."""
+    identity = env.urls.target_identity(call_node, ctor, env.descriptor, env.import_map)
     if identity != DYNAMIC_TARGET or ctor.target_arg != 0:
         return identity
     arg = positional_arg_node(call_node, 0, None)
     if arg is not None and _is_identity_carrier(
         arg,
-        descriptor,
-        tables,
-        import_map,
-        allow_unnamed_new_type=allow_unnamed_new_type,
+        env.descriptor,
+        env.tables,
+        env.import_map,
+        allow_unnamed_new_type=env.allow_unnamed_new_type,
     ):
-        return literal_target(arg, 0, descriptor=descriptor)
+        return literal_target(arg, 0, descriptor=env.descriptor)
     return identity
 
 
@@ -263,14 +257,7 @@ def _handles_from_call(node: Node, env: HandleResolveEnv) -> frozenset[HandleBin
     ctor = _resolve_in_env(raw, env.tables.ctors, env)
     if ctor is None or (env.skip_read_only and ctor.direction == IODirection.READ):
         return frozenset()
-    identity = ctor_identity(
-        node,
-        ctor,
-        env.descriptor,
-        env.tables,
-        env.import_map,
-        allow_unnamed_new_type=env.allow_unnamed_new_type,
-    )
+    identity = ctor_identity(node, ctor, env)
     return frozenset({HandleBinding(kind=ctor.kind, identity=identity)})
 
 
@@ -303,12 +290,5 @@ def _handles_from_new(node: Node, env: HandleResolveEnv) -> frozenset[HandleBind
         return frozenset(
             HandleBinding(kind=ctor.kind, identity=p.identity) for p in parents
         )
-    identity = ctor_identity(
-        node,
-        ctor,
-        d,
-        env.tables,
-        env.import_map,
-        allow_unnamed_new_type=env.allow_unnamed_new_type,
-    )
+    identity = ctor_identity(node, ctor, env)
     return frozenset({HandleBinding(kind=ctor.kind, identity=identity)})

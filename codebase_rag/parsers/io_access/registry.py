@@ -642,9 +642,8 @@ _PYTHON_HANDLE_CONSTRUCTORS: tuple[HandleConstructor, ...] = (
     # attribute to the path literal passed to Path(...). Non-I/O methods (.exists,
     # .parent) are not in IO_HANDLE_METHODS, so no false edge.
     HandleConstructor("pathlib.Path", ResourceKind.FILE, target_arg=0),
-    # httpx/aiohttp client objects are NETWORK handles; later client.get/post
-    # resolve through cross-scope handle resolution (the URL is on the method call,
-    # not the constructor, so the resource identity is <dynamic>).
+    # The method supplies the URL. An HTTPX constructor can also supply
+    # the base for a relative path, even across a scope boundary.
     HandleConstructor("httpx.Client", ResourceKind.NETWORK),
     HandleConstructor("httpx.AsyncClient", ResourceKind.NETWORK),
     HandleConstructor("aiohttp.ClientSession", ResourceKind.NETWORK),

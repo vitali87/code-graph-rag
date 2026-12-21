@@ -3,7 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ... import constants as cs
-from .models import JS_TS_URL_GRAMMAR, UrlGrammar
+from .models import (
+    CSHARP_URL_GRAMMAR,
+    GO_URL_GRAMMAR,
+    JAVA_URL_GRAMMAR,
+    JS_TS_URL_GRAMMAR,
+    UrlGrammar,
+)
 
 
 @dataclass(frozen=True)
@@ -248,6 +254,7 @@ _JS_TS_DESCRIPTOR = LanguageDescriptor(
 )
 
 _GO_DESCRIPTOR = LanguageDescriptor(
+    url_grammar=GO_URL_GRAMMAR,
     call_type=cs.TS_GO_CALL_EXPRESSION,
     string_type=cs.TS_GO_INTERPRETED_STRING,
     string_content_type=cs.TS_GO_INTERPRETED_STRING_CONTENT,
@@ -292,9 +299,10 @@ _GO_DESCRIPTOR = LanguageDescriptor(
 )
 
 _JAVA_DESCRIPTOR = LanguageDescriptor(
+    url_grammar=JAVA_URL_GRAMMAR,
     call_type=cs.TS_JAVA_METHOD_INVOCATION,
-    string_type="string_literal",
-    string_content_type=cs.TS_STRING_FRAGMENT,
+    string_type=JAVA_URL_GRAMMAR.string_type,
+    string_content_type=JAVA_URL_GRAMMAR.content_type,
     keyword_arg_type=None,
     nested_scope_types=frozenset(
         {
@@ -423,10 +431,11 @@ _CPP_DESCRIPTOR = LanguageDescriptor(
 )
 
 _CSHARP_DESCRIPTOR = LanguageDescriptor(
+    url_grammar=CSHARP_URL_GRAMMAR,
     taint_transparent_methods=cs.CSHARP_TAINT_TRANSPARENT_METHODS,
     call_type=cs.TS_CSHARP_INVOCATION_EXPRESSION,
-    string_type="string_literal",
-    string_content_type="string_literal_content",
+    string_type=CSHARP_URL_GRAMMAR.string_type,
+    string_content_type=CSHARP_URL_GRAMMAR.content_type,
     keyword_arg_type=None,
     nested_scope_types=frozenset(
         {

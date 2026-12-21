@@ -8,28 +8,44 @@ renders as a `{expr}` placeholder, exactly as an f-string or template
 literal substitution already does (#876, #884), so endpoint linking can
 match the path.
 
-Folding is conservative. A constant qualifies only when the module binds its
-name exactly once: a plain module-level assignment (Python) or `const`
-declaration (JS/TS) whose value is itself static. A parameter, local,
-import or second assignment of the same name anywhere in the module leaves
-it unfolded, since that may be the binding a call site actually sees. A
-Python star import anywhere in the module leaves every name unfolded: it may
-bind any of them, and which binding a call sees then depends on when the
-call runs, which indexing cannot know. An unfolded name stays a placeholder,
-so a URL built from it is never guessed.
+A name must have just one binding. Local shadowing, another assignment
+or a Python star import prevents substitution. Imported constants come
+from their defining trees, so the constants capture group is optional.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 
 from tree_sitter import Node
 
 from ... import constants as cs
+from ...types_defs import ASTCacheProtocol
+from ..go.utils import _bound_names
 from ..js_ts.utils import js_ts_pattern_names
-from .constants import DYNAMIC_TARGET, URL_CONCAT_OPERATOR, UrlSyntax
-from .extract import placeholder, python_names_bound_by, string_parts
+from ..utils import safe_decode_text
+from .constants import (
+    DYNAMIC_TARGET,
+    JS_AXIOS_CREATE,
+    JS_AXIOS_DEFAULT_CREATE,
+    JS_BASE_URL,
+    JS_CREATE,
+    URL_CONCAT_OPERATOR,
+    URL_NETWORK_PATH,
+    URL_PLACEHOLDER_START,
+    URL_SCHEME_SEPARATOR,
+    UrlSyntax,
+)
+from .extract import (
+    call_name,
+    normalise,
+    placeholder,
+    python_names_bound_by,
+    string_parts,
+    target_arg_node,
+)
 from .models import RenderedText, UrlGrammar
 
 
@@ -47,22 +63,139 @@ def url_target(
     return rendered.text if rendered.literal else DYNAMIC_TARGET
 
 
-def module_url_constants(root: Node, grammar: UrlGrammar) -> dict[str, str]:
+def imported_url_constants(
+    imports: Mapping[str, str],
+    paths: Mapping[str, Path],
+    cache: ASTCacheProtocol | None,
+    grammar: UrlGrammar,
+) -> dict[str, str]:
+    """Read named first-party imports from syntax trees, independent of constants capture."""
+    if cache is None or grammar.syntax not in (UrlSyntax.PYTHON, UrlSyntax.JS_TS):
+        return {}
+    result: dict[str, str] = {}
+    sources: dict[str, dict[str, str]] = {}
+    for local, target in imports.items():
+        owner, _, name = target.rpartition(cs.SEPARATOR_DOT)
+        if target in paths or not (path := paths.get(owner)):
+            continue
+        if owner not in sources:
+            entry = cache.load(path)
+            sources[owner] = module_url_constants(entry[0], grammar) if entry else {}
+        if name in sources[owner]:
+            result[local] = sources[owner][name]
+    return result
+
+
+def _go_candidates(root: Node) -> list[tuple[str, Node]]:
+    candidates: list[tuple[str, Node]] = []
+    for statement in root.named_children:
+        if statement.type not in cs.TS_GO_SPEC_DECLARATIONS:
+            continue
+        for spec in statement.named_children:
+            if spec.type != cs.TS_GO_CONST_SPEC:
+                continue
+            names = spec.children_by_field_name(cs.FIELD_NAME)
+            values = spec.child_by_field_name(cs.FIELD_VALUE)
+            if values and len(names) == len(values.named_children):
+                for name, value in zip(names, values.named_children, strict=True):
+                    if text := safe_decode_text(name):
+                        candidates.append((text, value))
+    return candidates
+
+
+def _go_names_bound_by(node: Node) -> set[str]:
+    return set(_bound_names(node))
+
+
+def _class_candidates(root: Node, grammar: UrlGrammar) -> list[tuple[str, Node]]:
+    """Only fields declared on the enclosing class, in source order."""
+    body = root.child_by_field_name(cs.FIELD_BODY)
+    if body is None:
+        return []
+    candidates: list[tuple[str, Node]] = []
+    for field in body.named_children:
+        if field.type != cs.TS_FIELD_DECLARATION:
+            continue
+        if grammar.syntax is UrlSyntax.JAVA:
+            modifiers = {
+                c.type
+                for m in field.named_children
+                if m.type == cs.TS_MODIFIERS
+                for c in m.children
+            }
+            if not {cs.JAVA_MODIFIER_STATIC, cs.JAVA_MODIFIER_FINAL} <= modifiers:
+                continue
+            declaration = field
+        else:
+            if not any(
+                c.type == cs.TS_CSHARP_MODIFIER
+                and safe_decode_text(c) == cs.CSHARP_CONST_MODIFIER
+                for c in field.named_children
+            ):
+                continue
+            declaration = next(
+                (
+                    c
+                    for c in field.named_children
+                    if c.type == cs.TS_CSHARP_VARIABLE_DECLARATION
+                ),
+                None,
+            )
+            if declaration is None:
+                continue
+        for part in declaration.named_children:
+            if part.type != cs.TS_VARIABLE_DECLARATOR:
+                continue
+            name = safe_decode_text(part.child_by_field_name(cs.FIELD_NAME))
+            value = part.child_by_field_name(cs.FIELD_VALUE)
+            if (
+                not value
+                and grammar.syntax is UrlSyntax.CSHARP
+                and part.named_child_count == 2
+            ):
+                value = part.named_child(1)
+            if name and value:
+                candidates.append((name, value))
+    return candidates
+
+
+def _class_names_bound_by(node: Node) -> set[str]:
+    if node.type in (
+        cs.TS_VARIABLE_DECLARATOR,
+        cs.TS_CSHARP_PARAMETER,
+        cs.TS_FORMAL_PARAMETER,
+    ):
+        if name := safe_decode_text(node.child_by_field_name(cs.FIELD_NAME)):
+            return {name}
+    return set()
+
+
+def module_url_constants(
+    root: Node, grammar: UrlGrammar, imported: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """Module-level string constants a request URL may fold, by name."""
     if grammar.syntax is UrlSyntax.PYTHON:
         candidates = _python_candidates(root)
         binder: Callable[[Node], set[str]] = python_names_bound_by
-    else:
+    elif grammar.syntax is UrlSyntax.GO:
+        candidates = _go_candidates(root)
+        binder = _go_names_bound_by
+    elif grammar.syntax is UrlSyntax.JS_TS:
         candidates = _js_candidates(root)
         binder = _js_names_bound_by
-    if not candidates:
+    else:
+        candidates = _class_candidates(root, grammar)
+        binder = _class_names_bound_by
+    if not candidates and not imported:
         return {}
     bound: Counter[str] = Counter()
     for node in _walk(root):
         if _is_python_star_import(node):
             return {}
         bound.update(binder(node))
-    constants: dict[str, str] = {}
+    constants = {
+        name: value for name, value in (imported or {}).items() if bound[name] == 1
+    }
     # Source order, so a constant built from an earlier one
     # (`API = HOST + "/api"`) folds too.
     for name, value in candidates:
@@ -100,8 +233,15 @@ def _render_operand(
     node: Node, grammar: UrlGrammar, constants: Mapping[str, str]
 ) -> RenderedText:
     text = node.text.decode(cs.ENCODING_UTF8) if node.text is not None else ""
-    if node.type == cs.TS_IDENTIFIER and text in constants:
+    if (
+        node.type in (cs.TS_IDENTIFIER, cs.TS_SHORTHAND_PROPERTY_IDENTIFIER)
+        and text in constants
+    ):
         return RenderedText(constants[text], True, True)
+    if grammar.syntax is UrlSyntax.GO and node.type == cs.TS_GO_RAW_STRING:
+        raw = string_parts(node, cs.TS_GO_RAW_STRING, cs.TS_GO_RAW_STRING_CONTENT)
+        if raw is not None:
+            return raw
     rendered = string_parts(
         node,
         grammar.string_type,
@@ -268,3 +408,94 @@ def _js_names_bound_by(node: Node) -> set[str]:
             if child.type == cs.TS_IDENTIFIER and child.text is not None
         }
     return set()
+
+
+def client_url(
+    target: Node | None,
+    base: Node | None,
+    grammar: UrlGrammar,
+    constants: Mapping[str, str],
+) -> str:
+    """Join a known relative path as HTTPX and axios do, keeping any base path."""
+    path = url_target(target, grammar, constants)
+    if (
+        path == DYNAMIC_TARGET
+        or URL_SCHEME_SEPARATOR in path
+        or path.startswith(URL_NETWORK_PATH)
+    ):
+        return path
+    if base is None:
+        return DYNAMIC_TARGET
+    prefix = url_target(base, grammar, constants)
+    if prefix == DYNAMIC_TARGET or path.startswith(URL_PLACEHOLDER_START):
+        return DYNAMIC_TARGET
+    return (
+        prefix.rstrip(cs.SEPARATOR_SLASH)
+        + cs.SEPARATOR_SLASH
+        + path.lstrip(cs.SEPARATOR_SLASH)
+    )
+
+
+def axios_clients(root: Node, imports: dict[str, str]) -> dict[str, tuple[Node, Node]]:
+    """Single const bindings, with their lexical scope and baseURL expression."""
+    factories = {
+        name
+        for name, module in imports.items()
+        if module + cs.SEPARATOR_DOT + JS_CREATE
+        in (JS_AXIOS_CREATE, JS_AXIOS_DEFAULT_CREATE)
+    }
+    if not factories:
+        return {}
+    clients: dict[str, tuple[Node, Node]] = {}
+    counts: Counter[str] = Counter()
+    for node in _walk(root):
+        counts.update(_js_names_bound_by(node))
+        if node.type != cs.TS_VARIABLE_DECLARATOR or not (
+            binding := _js_declarator_binding(node)
+        ):
+            continue
+        name, value = binding
+        declaration = node.parent
+        if (
+            not declaration
+            or not _js_const_declaration(declaration)
+            or value.type != cs.TS_CALL_EXPRESSION
+        ):
+            continue
+        scope = declaration.parent
+        if scope and scope.type == cs.TS_EXPORT_STATEMENT:
+            scope = scope.parent
+        raw = call_name(value)
+        if (
+            not scope
+            or not raw
+            or raw.partition(cs.SEPARATOR_DOT)[0] not in factories
+            or normalise(raw, imports) not in (JS_AXIOS_CREATE, JS_AXIOS_DEFAULT_CREATE)
+        ):
+            continue
+        if base := _axios_base(value):
+            clients[name] = scope, base
+    if any(counts[name] > 1 for name in factories):
+        return {}
+    return {name: binding for name, binding in clients.items() if counts[name] == 1}
+
+
+def _axios_base(call: Node) -> Node | None:
+    options = target_arg_node(call, 0)
+    if not options or options.type != cs.TS_OBJECT:
+        return None
+    base = None
+    for field in options.named_children:
+        if field.type == cs.TS_SPREAD_ELEMENT:
+            base = None
+        if (
+            field.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER
+            and safe_decode_text(field) == JS_BASE_URL
+        ):
+            base = field
+        if (
+            field.type == cs.TS_PAIR
+            and safe_decode_text(field.child_by_field_name(cs.FIELD_KEY)) == JS_BASE_URL
+        ):
+            base = field.child_by_field_name(cs.FIELD_VALUE)
+    return base
