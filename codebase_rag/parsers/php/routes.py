@@ -190,6 +190,16 @@ def _attributes(node: Node) -> list[Node]:
     ]
 
 
+def _symfony_methods(node: Node) -> list[str]:
+    if (verb := php_literal_text(node)) is not None:
+        return [verb.upper()] if verb.upper() in _VERBS else []
+    if node.type != cs.TS_PHP_ARRAY_CREATION_EXPRESSION:
+        return []
+    if not any(c.type != cs.TS_COMMENT for c in node.named_children):
+        return [METHOD_ANY]
+    return _literals(node)
+
+
 def _attribute(attr: Node) -> tuple[str | None, list[str]]:
     path: str | None = ""
     methods = [METHOD_ANY]
@@ -198,7 +208,7 @@ def _attribute(attr: Node) -> tuple[str | None, list[str]]:
         if name == "path" or (index == 0 and name is None):
             path = php_literal_text(_value(arg))
         elif name == "methods":
-            methods = _literals(_value(arg))
+            methods = _symfony_methods(_value(arg))
     return path, methods
 
 

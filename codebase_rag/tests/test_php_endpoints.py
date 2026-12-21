@@ -178,6 +178,31 @@ class EmptyController {
     }
 
 
+def test_symfony_string_and_empty_array_methods(tmp_path: Path) -> None:
+    routes = _routes(
+        tmp_path,
+        "app/Status.php",
+        r"""<?php
+namespace App;
+use Symfony\Component\Routing\Attribute\Route;
+class StatusController {
+    #[Route('/health', methods: 'GET')]
+    public function health() {}
+    #[Route('/any', methods: [])]
+    public function anyMethod() {}
+    #[Route('/dynamic', methods: $verbs)]
+    public function dynamicMethods() {}
+    #[Route('/bad', methods: 'UNKNOWN')]
+    public function invalidMethod() {}
+}
+""",
+    )
+    assert routes == {
+        ("app.Status.StatusController.health", "GET /health"),
+        ("app.Status.StatusController.anyMethod", "ANY /any"),
+    }
+
+
 @pytest.mark.parametrize(
     "make",
     [
