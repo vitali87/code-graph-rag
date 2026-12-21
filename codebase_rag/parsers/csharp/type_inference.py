@@ -1681,16 +1681,37 @@ class CSharpTypeInferenceEngine:
 
     # --- variable/field/parameter type map -------------------------------
 
+    @staticmethod
+    def _is_static_member(scope_node: Node) -> bool:
+        current: Node | None = scope_node
+        while (
+            current is not None and current.type not in cs.CSHARP_TYPE_DECLARATION_NODES
+        ):
+            if any(
+                child.type == cs.TS_CSHARP_MODIFIER
+                and safe_decode_text(child) == cs.TS_CSHARP_MODIFIER_STATIC
+                for child in current.children
+            ):
+                return True
+            current = current.parent
+        return False
+
     def build_variable_type_map(self, scope_node: Node) -> dict[str, str]:
         # Parameters and locals only. Field types are looked up at resolve
         # time against class_field_types (keyed by class qn), which also
         # reaches fields inherited from a base class in another file; the
         # enclosing class qn is not known here, only at the call site.
         types: dict[str, str] = {}
-        if (body := _enclosing_type_body(scope_node)) and (owner := body.parent):
-            types.update(primary_parameter_types(owner))
         self._collect_parameters(scope_node, types)
-        self._collect_locals(scope_node, types)
+        bound_locals = self._collect_locals(scope_node, types)
+        if (
+            not self._is_static_member(scope_node)
+            and (body := _enclosing_type_body(scope_node))
+            and (owner := body.parent)
+        ):
+            for name, typ in primary_parameter_types(owner):
+                if name not in types and name not in bound_locals:
+                    types[name] = typ
         return types
 
     def _collect_parameters(self, scope_node: Node, types: dict[str, str]) -> None:
@@ -1717,7 +1738,7 @@ class CSharpTypeInferenceEngine:
             if name and type_text:
                 types[name] = annotate_type_ref(type_text)
 
-    def _collect_locals(self, scope_node: Node, types: dict[str, str]) -> None:
+    def _collect_locals(self, scope_node: Node, types: dict[str, str]) -> set[str]:
         # One type map per method (as every language engine here builds), so
         # sibling blocks are not distinguished: two `{ var x = ... }` blocks
         # declaring `x` as DIFFERENT types cannot both be modelled. Rather than
@@ -1726,11 +1747,17 @@ class CSharpTypeInferenceEngine:
         # bare-name resolution. Full block-scoped precision needs the Roslyn
         # semantic model (follow-up).
         conflicted: set[str] = set()
+        bound: set[str] = set()
         for decl in self._local_variable_declarations(scope_node):
             declared = self._declared_type_name(decl)
             for declarator in decl.children:
                 if declarator.type == cs.TS_CSHARP_VARIABLE_DECLARATOR:
+                    if name := safe_decode_text(
+                        declarator.child_by_field_name(cs.FIELD_NAME)
+                    ):
+                        bound.add(name)
                     self._record_local(declarator, declared, types, conflicted)
+        return bound
 
     def site_types(self, site: Node, types: dict[str, str]) -> dict[str, str]:
         """The method's type map as seen at `site`.

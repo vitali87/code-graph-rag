@@ -32,6 +32,11 @@ public record Person(string Name, Logger Sink) {
 public class Service(Logger logger) {
     public void Run() => logger.Log("run");
     public void Override(Audit logger) => logger.Log("audit");
+    public void LocalShadow() {
+        var logger = new Audit();
+        logger.Log("audit");
+    }
+    public static void StaticCall() => logger.Log("static");
 }
 public struct Pt(int x, int y, Logger logger) {
     public void Draw() => logger.Log((x + y).ToString());
@@ -60,10 +65,15 @@ public class Decoy { public int f() => 0; }
         ("Pt.Draw", "Logger.Log(string)", "exact"),
         ("Person.Greet", "Logger.Log(string)", "exact"),
         ("Service.Override(Audit)", "Audit.Log(string)", "exact"),
+        ("Service.LocalShadow", "Audit.Log(string)", "exact"),
         ("Shadow.Run", "Audit.Log(string)", "exact"),
         ("Repo.Put(T)", "IStore.Save(T)", "exact"),
     } <= calls
     assert not any(src == "Invoke.Read" for src, _, _ in calls)
+    assert not any(
+        src == "Service.StaticCall" and dst == "Logger.Log(string)"
+        for src, dst, _ in calls
+    )
     assert not any(
         src in {"Service.Run", "Pt.Draw"} and dst == "Audit.Log(string)"
         for src, dst, _ in calls
