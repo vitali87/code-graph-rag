@@ -4,23 +4,6 @@ isError: false
 [
   {
     "label": "Function",
-    "qualified_name": "zustand.src.react.useStore",
-    "path": "src/react.ts",
-    "callee_path": "src/react.ts",
-    "line": 56,
-    "col": 49,
-    "col_char": 49,
-    "end_line": 56,
-    "end_col": 72,
-    "end_col_char": 72,
-    "arg_count": 2,
-    "kwarg_names": [],
-    "resolution": "exact",
-    "depth": 1,
-    "through": "zustand.src.react.createImpl"
-  },
-  {
-    "label": "Function",
     "qualified_name": "zustand.src.vanilla.createStore",
     "path": "src/react.ts",
     "callee_path": "src/vanilla.ts",

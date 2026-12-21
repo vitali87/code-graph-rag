@@ -214,7 +214,9 @@ def test_def_time_and_default_value_calls_stay_in_their_scopes(
     # top-level or class-body `def`, and when `outer` runs for `inner`.
     assert DOC_INIT in _edges(graph, "m")
     assert DOC_INIT in _edges(graph, "m.outer")
-    assert "m.build" in _edges(graph, "m.User.with_default")
+    # The class body evaluates the default once, when the module runs.
+    assert _edges(graph, "m").get("m.build") == "exact"
+    assert "m.build" not in _edges(graph, "m.User.with_default")
 
 
 WITH_ONLY = """from typing import Annotated
