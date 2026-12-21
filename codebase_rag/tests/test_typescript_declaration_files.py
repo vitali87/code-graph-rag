@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -388,13 +387,6 @@ export {};
         call
         for call in all_nodes
         if call[0][0] == NodeType.INTERFACE
-        and "ambient_declarations" in call[0][1].get("qualified_name", "")
-    ]
-
-    [
-        call
-        for call in all_nodes
-        if call[0][0] == NodeType.CLASS
         and "ambient_declarations" in call[0][1].get("qualified_name", "")
     ]
 
@@ -1234,20 +1226,6 @@ export {};
         and "global_augmentations" in call[0][1].get("qualified_name", "")
     ]
 
-    [
-        call
-        for call in all_nodes
-        if call[0][0] == NodeType.CLASS
-        and "global_augmentations" in call[0][1].get("qualified_name", "")
-    ]
-
-    [
-        call
-        for call in all_nodes
-        if call[0][0] == NodeType.FUNCTION
-        and "global_augmentations" in call[0][1].get("qualified_name", "")
-    ]
-
     assert len(interface_calls) >= 5, (
         f"Expected at least 5 global interfaces, found {len(interface_calls)}"
     )
@@ -1344,12 +1322,7 @@ export {};
 
     run_updater(typescript_declarations_project, mock_ingestor)
 
-    all_relationships = cast(
-        MagicMock, mock_ingestor.ensure_relationship_batch
-    ).call_args_list
-
     calls_relationships = get_relationships(mock_ingestor, "CALLS")
-    [c for c in all_relationships if c.args[1] == "DEFINES"]
 
     comprehensive_calls = [
         call

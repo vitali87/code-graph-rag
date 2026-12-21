@@ -250,7 +250,11 @@ def _discard(legacy: Path) -> None:
     try:
         legacy.unlink(missing_ok=True)
     except OSError as error:
-        logger.debug(ls.CHECKOUT_STATE_LEGACY_LEFT, legacy=legacy, error=error)
+        logger.debug(
+            "Could not remove {legacy} from the working tree: {error}",
+            legacy=legacy,
+            error=error,
+        )
 
 
 # --- the edit history an older cgr records in the tree ------------------------
@@ -282,7 +286,7 @@ class TreeLockUnavailable(OSError):
 
     def __init__(self, path: Path, error: OSError) -> None:
         super().__init__(
-            ls.CHECKOUT_STATE_TREE_LOCK_UNAVAILABLE.format(path=path, error=error)
+            f"Cannot take the edit lock an older cgr left at {path} ({error}). Edits of this checkout wait for it, so as never to run beside that cgr: fix the cause, or remove {path} once no older cgr runs against the checkout."
         )
 
 
@@ -358,7 +362,10 @@ def _adopt_history(repo_path: Path, directory: Path) -> None:
     try:
         recorded = _history_entries(legacy)
         if recorded is None:
-            logger.info(ls.CHECKOUT_STATE_HISTORY_DROPPED, legacy=legacy)
+            logger.info(
+                "Removed {legacy} from the working tree: it is not an edit history cgr wrote",
+                legacy=legacy,
+            )
             _discard(legacy)
             return
         kept = _history_entries(target) if target.exists() else []
@@ -366,7 +373,7 @@ def _adopt_history(repo_path: Path, directory: Path) -> None:
             raise EditHistoryPending(
                 legacy,
                 target,
-                ls.CHECKOUT_STATE_HISTORY_NOT_CGRS.format(target=target),
+                f"{target} is not an edit history cgr wrote",
             )
         known = _settled_ids(directory) | {entry[cs.EDIT_KEY_ID] for entry in kept}
         root = repo_path.resolve()
@@ -378,7 +385,7 @@ def _adopt_history(repo_path: Path, directory: Path) -> None:
         if added:
             write_history(repo_path, [*kept, *added])
             logger.info(
-                ls.CHECKOUT_STATE_HISTORY_MERGED,
+                "Added {count} edit history entries an older cgr recorded in {legacy} to {target}",
                 count=len(added),
                 legacy=legacy,
                 target=target,

@@ -69,7 +69,8 @@ async def test_mcp_traceback_chain(temp_repo: Path, link: str, anchor: str) -> N
     assert _short(ranked["causes"][0]["failing"]) == "read_path"
     candidates = [_short(c["qualified_name"]) for c in ranked["candidates"]]
     if link == "cause":
-        assert "load" in candidates and candidates.count("start") == 1
+        assert "load" in candidates
+        assert candidates.count("start") == 1
         assert "read_path" not in candidates
     else:
         assert "load" not in candidates
@@ -117,7 +118,8 @@ RuntimeError: final"""
         result = tool(lambda query, params=None: [], "p", temp_repo, text)
         assert result.exception_type == "RuntimeError"
         assert result.omitted_causes == 1
-        assert result.note and "skipped 1" in result.note
+        assert result.note is not None
+        assert "skipped 1" in result.note
 
 
 def test_long_chain_and_nested_group_cause_stay_flat() -> None:

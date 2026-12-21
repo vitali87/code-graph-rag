@@ -63,7 +63,7 @@ def _strip_bold_spans(query: str) -> str:
         if end == -1:
             break
         after = end + len(cs.CYPHER_BOLD)
-        if after < len(query) and query[after] == cs.CYPHER_COLON:
+        if after < len(query) and query[after] == ":":
             after += 1
         query = query[:start] + query[after:].lstrip()
     return query
@@ -164,7 +164,7 @@ _QPP_PRECEDING_KEYWORDS = frozenset(
     }
 )
 _PRECEDING_IDENTIFIER = re.compile(r"([A-Za-z_]\w*)\s*$")
-_MEMORY_LIMIT_CLAUSE_PATTERN = _build_keyword_pattern(cs.CYPHER_MEMORY_LIMIT_TOKEN)
+_MEMORY_LIMIT_CLAUSE_PATTERN = _build_keyword_pattern("QUERY MEMORY LIMIT")
 # Runs on masked text, where comments are spaces and backtick identifiers
 # are bare, so `CALL /*x*/ `mg.x`()` is seen as `CALL mg.x()`. Whitespace
 # around the dots is legal Cypher and removed before the allowlist check.
@@ -177,14 +177,16 @@ def _validate_cypher_read_only(query: str) -> None:
     for keyword, pattern in _CYPHER_DANGEROUS_PATTERNS:
         if pattern.search(upper_query):
             raise ex.LLMGenerationError(
-                ex.LLM_DANGEROUS_QUERY.format(keyword=keyword, query=query)
+                f"LLM generated a destructive Cypher query (found '{keyword}'). Query rejected: {query}"
             )
 
 
 def _validate_no_memory_limit_override(query: str) -> None:
     upper_query = mask_literals_and_comments(query).upper()
     if _MEMORY_LIMIT_CLAUSE_PATTERN.search(upper_query):
-        raise ex.LLMGenerationError(ex.LLM_MEMORY_LIMIT_OVERRIDE.format(query=query))
+        raise ex.LLMGenerationError(
+            f"LLM generated a QUERY MEMORY LIMIT clause; query rejected: {query}"
+        )
 
 
 def _check_quantifier_bounds(
@@ -325,7 +327,7 @@ def _validate_call_procedures(query: str) -> None:
         name = _WHITESPACE.sub("", match.group(1))
         if not is_allowed_procedure(name):
             raise ex.LLMGenerationError(
-                ex.LLM_DISALLOWED_PROCEDURE.format(name=name, query=query)
+                f"LLM generated a CALL to procedure '{name}' which is outside the read-only MAGE allowlist. Query rejected: {query}"
             )
 
 
@@ -362,15 +364,17 @@ class CypherGenerator:
 
     async def generate(self, natural_language_query: str) -> str:
         """Translate a natural-language question into a read-only Cypher query."""
-        logger.info(ls.CYPHER_GENERATING.format(query=natural_language_query))
+        logger.info(
+            f"  [CypherGenerator] Generating query for: '{natural_language_query}'"
+        )
         try:
             result = await self.agent.run(natural_language_query)
             if (
                 not isinstance(result.output, str)
-                or cs.CYPHER_MATCH_KEYWORD not in result.output.upper()
+                or "MATCH" not in result.output.upper()
             ):
                 raise ex.LLMGenerationError(
-                    ex.LLM_INVALID_QUERY.format(output=result.output)
+                    f"LLM did not generate a valid query. Output: {result.output}"
                 )
 
             query = _clean_cypher_response(result.output)
@@ -378,7 +382,7 @@ class CypherGenerator:
             _validate_no_memory_limit_override(query)
             _validate_no_unbounded_paths(query)
             _validate_call_procedures(query)
-            logger.info(ls.CYPHER_GENERATED.format(query=query))
+            logger.info(f"  [CypherGenerator] Generated Cypher: {query}")
             return query
         except ModelAPIError as e:
             # The request never got an answer: the provider was unreachable,
@@ -391,7 +395,7 @@ class CypherGenerator:
             ) from e
         except Exception as e:
             logger.error(ls.CYPHER_ERROR.format(error=e))
-            raise ex.LLMGenerationError(ex.LLM_GENERATION_FAILED.format(error=e)) from e
+            raise ex.LLMGenerationError(f"Cypher generation failed: {e}") from e
 
     async def repair(
         self, natural_language_query: str, failed_query: str, error: str
@@ -471,7 +475,9 @@ def create_research_agent(tools: list[Tool]) -> Agent:
             output_type=str,
         )
     except Exception as e:
-        raise ex.LLMGenerationError(ex.LLM_INIT_RESEARCH.format(error=e)) from e
+        raise ex.LLMGenerationError(
+            f"Failed to initialize research sub-agent: {e}"
+        ) from e
 
 
 async def run_to_text_answer(
@@ -494,7 +500,9 @@ async def run_to_text_answer(
     rounds = 0
     while isinstance(output, DeferredToolRequests):
         if rounds == cs.NONINTERACTIVE_APPROVAL_ROUNDS:
-            raise RuntimeError(cs.NONINTERACTIVE_APPROVAL_LOOP.format(rounds=rounds))
+            raise RuntimeError(
+                f"The agent still requested tool approval after {rounds} rounds of answers; stopped without a text answer."
+            )
         rounds += 1
         settled = DeferredToolResults()
         for call in output.approvals:
@@ -544,4 +552,6 @@ def create_rag_orchestrator(
         )
         return agent, system_prompt
     except Exception as e:
-        raise ex.LLMGenerationError(ex.LLM_INIT_ORCHESTRATOR.format(error=e)) from e
+        raise ex.LLMGenerationError(
+            f"Failed to initialize RAG Orchestrator: {e}"
+        ) from e

@@ -248,6 +248,7 @@ def test_a_name_passed_on_binds_the_definition_it_reaches(tmp_path: Path) -> Non
                 "app.py": _app("from api import *", "helper()"),
             },
             "impl.helper",
+            "heuristic",
         ),
         (
             {
@@ -256,6 +257,7 @@ def test_a_name_passed_on_binds_the_definition_it_reaches(tmp_path: Path) -> Non
                 "app.py": _app("from api import *", "helper()"),
             },
             "impl.helper",
+            "heuristic",
         ),
         (
             {
@@ -264,6 +266,7 @@ def test_a_name_passed_on_binds_the_definition_it_reaches(tmp_path: Path) -> Non
                 "app.py": _app("from api import helper", "helper()"),
             },
             "impl.helper",
+            "exact",
         ),
         (
             {
@@ -273,6 +276,7 @@ def test_a_name_passed_on_binds_the_definition_it_reaches(tmp_path: Path) -> Non
                 "app.py": _app("from api import helper", "helper()"),
             },
             "impl.helper",
+            "exact",
         ),
         (
             {
@@ -282,6 +286,7 @@ def test_a_name_passed_on_binds_the_definition_it_reaches(tmp_path: Path) -> Non
                 "app.py": _app("from pkg import *", "helper()"),
             },
             "pkg.sub.impl.helper",
+            "heuristic",
         ),
         (
             {
@@ -290,11 +295,12 @@ def test_a_name_passed_on_binds_the_definition_it_reaches(tmp_path: Path) -> Non
                 "app.py": _app("from api import log", "log('x')"),
             },
             "build._make_logger.log",
+            "heuristic",
         ),
     )
-    for idx, (files, target) in enumerate(cases):
+    for idx, (files, target, resolution) in enumerate(cases):
         graph = _index_files(tmp_path / f"rx_{idx}" / "rx", files)
-        assert _targets(graph, "app.main") == {target: "heuristic"}, (idx, target)
+        assert _targets(graph, "app.main") == {target: resolution}, (idx, target)
 
 
 def test_a_name_no_hop_binds_stays_unbound(tmp_path: Path) -> None:

@@ -13,11 +13,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from ..constants.embedded_graph import EG_RUST_TOML_DUMPS
 from ..embedded_graph.extension import require_rust_extension
 
 __all__ = ["dumps"]
 
 dumps: Callable[[Mapping[str, object]], str] = getattr(
-    require_rust_extension(), EG_RUST_TOML_DUMPS
+    require_rust_extension(), "toml_dumps"
 )

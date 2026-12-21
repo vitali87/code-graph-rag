@@ -795,12 +795,7 @@ def _nothing_resolved_note(stack: _ResolvedStack, repo_root: Path) -> str | None
     )
     if not outside:
         return None
-    return cs.TRACEBACK_NOTE_NOTHING_RESOLVED.format(
-        total=len(stack.frames),
-        outside=outside,
-        root=repo_root.resolve().as_posix(),
-        param=cs.MCPParamName.PATH_PREFIX_MAP,
-    )
+    return f'0 of {len(stack.frames)} frames resolved: {outside} lie outside the indexed checkout {repo_root.resolve().as_posix()}, and no checkout root they share matches a file the graph indexes. If the traceback comes from another machine, a container or a CI runner, pass {cs.MCPParamName.PATH_PREFIX_MAP} to map its checkout root onto the repository, e.g. {{"/app": "."}}.'
 
 
 def _group_note(parsed: ParsedTraceback) -> str | None:
@@ -808,28 +803,30 @@ def _group_note(parsed: ParsedTraceback) -> str | None:
     if not parsed.members and not parsed.omitted_members:
         return None
     listed = len(parsed.members)
-    note = cs.TRACEBACK_NOTE_EXCEPTION_GROUP.format(
+    note = "{type} with {listed} sub-exception{plural}: frames is the stack that raised the group, and each sub-exception is analysed on its own under members.".format(
         type=parsed.exception_type,
         listed=listed,
         plural="" if listed == 1 else "s",
     )
     if parsed.omitted_members:
-        note += cs.TRACEBACK_NOTE_MEMBERS_OMITTED.format(omitted=parsed.omitted_members)
+        note += f" The traceback itself left out {parsed.omitted_members} more, past its max_group_width or max_group_depth."
     return note
 
 
 def _section_note(
     parsed: ParsedTraceback, stack: _ResolvedStack, repo_root: Path
 ) -> str | None:
+    omitted_note: str | None = None
+    if parsed.omitted_causes:
+        plural = "" if parsed.omitted_causes == 1 else "s"
+        omitted_note = cs.TRACEBACK_NOTE_CAUSES_OMITTED.format(
+            omitted=parsed.omitted_causes,
+            plural=plural,
+        )
     notes = (
         _nothing_resolved_note(stack, repo_root),
         _group_note(parsed),
-        cs.TRACEBACK_NOTE_CAUSES_OMITTED.format(
-            omitted=parsed.omitted_causes,
-            plural="" if parsed.omitted_causes == 1 else "s",
-        )
-        if parsed.omitted_causes
-        else None,
+        omitted_note,
     )
     return " ".join(note for note in notes if note) or None
 

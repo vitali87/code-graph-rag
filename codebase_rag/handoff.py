@@ -114,14 +114,14 @@ def write_file_plan(
             file.path,
             {
                 cs.HANDOFF_KEY_LANGUAGE: file.route.language,
-                cs.HANDOFF_KEY_ROUTE: file.route.tier,
-                cs.HANDOFF_KEY_MD5: file.md5,
+                "route": file.route.tier,
+                "md5": file.md5,
             },
         )
         for file in files
     ]
     lines.extend(
-        _line(cs.HandoffKind.REPARSE, path, {cs.HANDOFF_KEY_REASON: reason})
+        _line(cs.HandoffKind.REPARSE, path, {"reason": reason})
         for path, reason in sorted((reparse or {}).items())
     )
     lines.extend(
@@ -166,7 +166,7 @@ def _go_lines(
     holds none of it, and the Rust engine re-reads every Go file each run.
     """
     lines = [
-        _line(cs.HandoffKind.GO_PACKAGE, module_qn, {cs.HANDOFF_KEY_CLAUSE: clause})
+        _line(cs.HandoffKind.GO_PACKAGE, module_qn, {"clause": clause})
         for module_qn, clause in go.packages.items()
         if module_qn in modules
     ]
@@ -177,8 +177,8 @@ def _go_lines(
             {
                 cs.HANDOFF_KEY_FILE: spec.file,
                 cs.HANDOFF_KEY_PACKAGE: spec.package,
-                cs.HANDOFF_KEY_PARAMS: [*spec.signature.params],
-                cs.HANDOFF_KEY_RESULTS: None
+                "params": [*spec.signature.params],
+                "results": None
                 if spec.signature.results is None
                 else [*spec.signature.results],
             },
@@ -191,7 +191,7 @@ def _go_lines(
             cs.HandoffKind.GO_INTERFACE,
             interface_qn,
             {
-                cs.HANDOFF_KEY_EMBEDS: [*decl.embeds],
+                "embeds": [*decl.embeds],
                 cs.HANDOFF_KEY_FILE: decl.file,
                 cs.HANDOFF_KEY_PACKAGE: decl.package,
             },
@@ -208,18 +208,18 @@ def _go_lines(
             cs.HandoffKind.GO_IMPLEMENTS,
             implementer,
             {
-                cs.HANDOFF_KEY_BUILDS: canonical_text(
+                "builds": canonical_text(
                     go.pair_builds.get((interface_qn, implementer), ALWAYS)
                 ),
-                cs.HANDOFF_KEY_INTERFACE: interface_qn,
-                cs.HANDOFF_KEY_SOURCE: source,
+                "interface": interface_qn,
+                "source": source,
             },
         )
         for source, pairs in sources
         for interface_qn, implementer in pairs
     )
     lines.extend(
-        _line(cs.HandoffKind.GO_RETURN_TYPE, qn, {cs.HANDOFF_KEY_TYPE: return_type})
+        _line(cs.HandoffKind.GO_RETURN_TYPE, qn, {"type": return_type})
         for qn, return_type in go.return_types.items()
         if qn in definitions
     )
@@ -234,7 +234,7 @@ def _go_lines(
                 _line(
                     cs.HandoffKind.GO_BUILD,
                     rel_path,
-                    {cs.HANDOFF_KEY_CONSTRAINT: canonical_text(constraint)},
+                    {"constraint": canonical_text(constraint)},
                 )
             )
     return lines
@@ -264,8 +264,8 @@ def _js_module_lines(
             module_qn,
             {
                 cs.HANDOFF_KEY_BINDING: export.target,
-                cs.HANDOFF_KEY_KIND: _js_export_kind(export),
-                cs.HANDOFF_KEY_NAME: name,
+                "kind": _js_export_kind(export),
+                "name": name,
             },
         )
         for module_qn, exported in js.exports.items()
@@ -313,14 +313,14 @@ def _js_star_sources(mapping: Mapping[str, str]) -> list[JsonValue]:
 
 def _tsconfig_value(order: int, rules: TsconfigRules) -> JsonValue:
     value: dict[str, JsonValue] = {
-        cs.HANDOFF_KEY_ORDER: order,
-        cs.HANDOFF_KEY_PATHS: [[*alias] for alias in rules.aliases],
+        "order": order,
+        "paths": [[*alias] for alias in rules.aliases],
     }
     # Only the file its folder takes them from says what they are.
     if rules.governs_base_url:
-        value[cs.HANDOFF_KEY_BASE_URL] = rules.base_url
+        value["base_url"] = rules.base_url
     if rules.governs_conditions:
-        value[cs.HANDOFF_KEY_CUSTOM_CONDITIONS] = [*sorted(rules.custom_conditions)]
+        value["custom_conditions"] = [*sorted(rules.custom_conditions)]
     return value
 
 
@@ -358,7 +358,7 @@ def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -
     ]
     definitions = dict(index.definitions)
     lines.extend(
-        _line(cs.HandoffKind.DEFINITION, qn, {cs.HANDOFF_KEY_LABEL: label})
+        _line(cs.HandoffKind.DEFINITION, qn, {"label": label})
         for qn, label in definitions.items()
     )
     for name, qns in index.simple_names.items():
