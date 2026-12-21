@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from importlib import metadata
 from pathlib import Path
 from typing import IO
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from loguru import logger
@@ -31,6 +31,7 @@ from codebase_rag.parser_fingerprint import compute_parser_fingerprint
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.cpp_frontend import frontend as cpp_fe
 from codebase_rag.parsers.csharp_frontend import frontend as csharp_fe
+from codebase_rag.tests.conftest import is_module_delete, module_delete_paths
 from codebase_rag.types_defs import IndexEngineSelection, PropertyDict
 from codebase_rag.utils.path_utils import base_module_qn
 from evals.cgr_graph import _StatefulIngestor
@@ -399,8 +400,11 @@ def test_stale_stamp_reparses_reindexes_and_drops_deleted_files(
 
     def spy_write(query: str, params: PropertyDict | None = None) -> None:
         path = str((params or {}).get(cs.KEY_PATH, ""))
-        if query == cs.CYPHER_DELETE_MODULE:
-            events.append(("delete_module", path))
+        if is_module_delete(query):
+            events.extend(
+                ("delete_module", deleted)
+                for deleted in module_delete_paths([call(query, params)])
+            )
         elif query == cs.CYPHER_DELETE_FILE:
             events.append(("delete_file", path))
         real_write(query, params)
