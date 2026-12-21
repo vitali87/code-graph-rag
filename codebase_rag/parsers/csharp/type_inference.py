@@ -3640,9 +3640,18 @@ class CSharpTypeInferenceEngine:
             return _IndexChoice()
         if expr.type == cs.TS_CSHARP_IDENTIFIER:
             written = self._written_receiver_type(expr)
+            name = safe_decode_text(expr)
+            if not written and name and not self._binds_local(expr, name):
+                written = self._field_type_text(expr, name)
         elif expr.type == cs.TS_CSHARP_MEMBER_ACCESS_EXPRESSION:
-            written = self._member_field_type(
-                expr, local_var_types, module_qn, caller_qn
+            owner = expr.child_by_field_name(cs.TS_CSHARP_FIELD_EXPRESSION)
+            name = safe_decode_text(expr.child_by_field_name(cs.FIELD_NAME))
+            written = (
+                self._field_type_text(expr, name)
+                if owner and owner.type == cs.TS_CSHARP_THIS and name
+                else self._member_field_type(
+                    expr, local_var_types, module_qn, caller_qn
+                )
             )
         else:
             return _IndexChoice()

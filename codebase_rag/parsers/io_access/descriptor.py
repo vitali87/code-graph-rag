@@ -331,7 +331,7 @@ _JAVA_DESCRIPTOR = LanguageDescriptor(
     # field_access (object/field) and array_access (index) shapes.
     macro_type=None,
     member_expression_type=cs.TS_FIELD_ACCESS,
-    subscript_type="array_access",
+    subscript_type=cs.TS_JAVA_ARRAY_ACCESS,
     object_field=cs.FIELD_OBJECT,
     property_field="field",
     subscript_index_field="index",

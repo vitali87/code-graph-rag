@@ -13,16 +13,17 @@ use tree_sitter::Node;
 use crate::engine::go::syntax::{
     ARRAY_TYPE, BLOCK, CALL_EXPRESSION, CHANNEL_TYPE, COMMENT, COMMUNICATION_CASE,
     COMPOSITE_LITERAL, CONST_DECLARATION, CONST_SPEC, DECLARE_ASSIGN, DEFAULT_CASE,
-    EXPRESSION_CASE, EXPRESSION_SWITCH_STATEMENT, FIELD_ALIAS, FIELD_BODY, FIELD_ELEMENT,
-    FIELD_FIELD, FIELD_FUNCTION, FIELD_IDENTIFIER, FIELD_INITIALIZER, FIELD_KEY, FIELD_LEFT,
-    FIELD_NAME, FIELD_OPERAND, FIELD_PACKAGE, FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT,
-    FIELD_RIGHT, FIELD_TYPE, FIELD_TYPE_ARGUMENTS, FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT,
-    FUNCTION_DECLARATION, FUNCTION_TYPE, FUNC_LITERAL, GENERIC_TYPE, IDENTIFIER, IF_STATEMENT,
-    MAP_TYPE, METHOD_DECLARATION, PARAMETER_DECLARATION, PARAMETER_LIST, PARENTHESIZED_EXPRESSION,
-    POINTER_TYPE, QUALIFIED_TYPE, RANGE_CLAUSE, RECEIVE_STATEMENT, SELECTOR_EXPRESSION,
-    SELECT_STATEMENT, SHORT_VAR_DECLARATION, SLICE_TYPE, SOURCE_FILE, TYPE_ASSERTION_EXPRESSION,
-    TYPE_CASE, TYPE_ELEM, TYPE_IDENTIFIER, TYPE_SWITCH_STATEMENT, UNARY_EXPRESSION,
-    VARIADIC_PARAMETER_DECLARATION, VAR_DECLARATION, VAR_SPEC, VAR_SPEC_LIST,
+    EXPRESSION_CASE, EXPRESSION_SWITCH_STATEMENT, FIELD_ALIAS, FIELD_BODY, FIELD_DECLARATION,
+    FIELD_DECLARATION_LIST, FIELD_ELEMENT, FIELD_FIELD, FIELD_FUNCTION, FIELD_IDENTIFIER,
+    FIELD_INITIALIZER, FIELD_KEY, FIELD_LEFT, FIELD_NAME, FIELD_OPERAND, FIELD_PACKAGE,
+    FIELD_PARAMETERS, FIELD_RECEIVER, FIELD_RESULT, FIELD_RIGHT, FIELD_TYPE, FIELD_TYPE_ARGUMENTS,
+    FIELD_VALUE, FOR_CLAUSE, FOR_STATEMENT, FUNCTION_DECLARATION, FUNCTION_TYPE, FUNC_LITERAL,
+    GENERIC_TYPE, IDENTIFIER, IF_STATEMENT, MAP_TYPE, METHOD_DECLARATION, PARAMETER_DECLARATION,
+    PARAMETER_LIST, PARENTHESIZED_EXPRESSION, POINTER_TYPE, QUALIFIED_TYPE, RANGE_CLAUSE,
+    RECEIVE_STATEMENT, SELECTOR_EXPRESSION, SELECT_STATEMENT, SHORT_VAR_DECLARATION, SLICE_TYPE,
+    SOURCE_FILE, STRUCT_TYPE, TYPE_ASSERTION_EXPRESSION, TYPE_CASE, TYPE_ELEM, TYPE_IDENTIFIER,
+    TYPE_SPEC, TYPE_SWITCH_STATEMENT, UNARY_EXPRESSION, VARIADIC_PARAMETER_DECLARATION,
+    VAR_DECLARATION, VAR_SPEC, VAR_SPEC_LIST,
 };
 
 /// A span-scoped binding: from byte `start` to `end`, `name` has the type
@@ -563,6 +564,63 @@ fn range_slots(type_node: Node<'_>, source: &[u8]) -> Option<Slots> {
         CHANNEL_TYPE => Some((element_name(field(type_node, FIELD_VALUE), source), None)),
         _ => None,
     }
+}
+
+/// Declared slice and array elements for this file. The ordinary
+/// field type table strips the container, so it cannot distinguish T from []T.
+pub fn indexed_fields(mut node: Node<'_>, source: &[u8]) -> HashMap<(String, String), String> {
+    while let Some(parent) = node.parent() {
+        node = parent;
+    }
+    let mut found = HashMap::new();
+    for spec in named_children(node)
+        .into_iter()
+        .flat_map(named_children)
+        .filter(|n| n.kind() == TYPE_SPEC)
+    {
+        let Some(body) = field(spec, FIELD_TYPE).filter(|n| n.kind() == STRUCT_TYPE) else {
+            continue;
+        };
+        let Some(owner) = field(spec, FIELD_NAME).and_then(|n| name_text(n, source)) else {
+            continue;
+        };
+        let Some(list) = named_children(body)
+            .into_iter()
+            .find(|n| n.kind() == FIELD_DECLARATION_LIST)
+        else {
+            continue;
+        };
+        for decl in named_children(list)
+            .into_iter()
+            .filter(|n| n.kind() == FIELD_DECLARATION)
+        {
+            let Some(element) = indexed_element(decl, source) else {
+                continue;
+            };
+            for name in fields(decl, FIELD_NAME) {
+                found.insert((owner.clone(), text(name, source)), element.clone());
+            }
+        }
+    }
+    found
+}
+
+fn indexed_element(decl: Node<'_>, source: &[u8]) -> Option<String> {
+    let ty = field(decl, FIELD_TYPE)?;
+    if !matches!(ty.kind(), SLICE_TYPE | ARRAY_TYPE) {
+        return None;
+    }
+    range_slots(ty, source)?.1
+}
+
+pub fn indexed_parameter(caller: Node<'_>, name: &str, source: &[u8]) -> Option<String> {
+    let params = field(caller, FIELD_PARAMETERS)?;
+    let decl = named_children(params).into_iter().find(|p| {
+        fields(*p, FIELD_NAME)
+            .into_iter()
+            .any(|n| text(n, source) == name)
+    })?;
+    indexed_element(decl, source)
 }
 
 fn declared_slots(declaration: Node<'_>, source: &[u8]) -> Option<Slots> {

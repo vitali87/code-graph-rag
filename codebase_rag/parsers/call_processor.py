@@ -41,7 +41,7 @@ from ..types_defs import (
 from ..utils import qn_markers
 from ..utils.fqn_resolver import scoped_name_parts
 from ..utils.path_utils import cached_relative_path
-from . import generic_receivers
+from . import generic_receivers, indexed_receivers
 from .call_resolver import PY_EXTERNAL_TARGET, CallResolver
 from .class_ingest.identity import build_nested_qualified_name_for_class
 from .cpp import local_types as cpp_local_types
@@ -3051,6 +3051,7 @@ def _js_named_function(node: Node) -> tuple[str, Node] | None:
 class CallProcessor:
     __slots__ = (
         "_generic_types",
+        "_elements",
         "ingestor",
         "_note_unresolved",
         "_site_node",
@@ -3223,6 +3224,7 @@ class CallProcessor:
             cpp_callable_fields=cpp_callable_fields,
         )
         self._generic_types = generic_receivers.GenericTypes(self._resolver)
+        self._elements = indexed_receivers.Elements()
         # Inter-procedural callable-parameter flow: ordered params per function and
         # the per-call-site argument bindings, resolved to a fixpoint in finalize.
         self._flow_param_names: dict[str, list[str]] = {}
@@ -7845,6 +7847,13 @@ class CallProcessor:
                     ):
                         base = func.child_by_field_name(cs.FIELD_VALUE)
                         call_name = safe_decode_text(base) if base else None
+            if (
+                not call_name
+                and ctx.language == cs.SupportedLanguage.DART
+                and call_node.type == cs.TS_DART_SELECTOR
+            ):
+                if selected := indexed_receivers.dart_access(call_node):
+                    call_name = f"{selected.container}[].{selected.member}"
             if call_name is not None and ctx.is_js_ts:
                 call_name = self._ts_utility_cast_call_name(ctx, call_node, call_name)
             if (
@@ -8351,6 +8360,18 @@ class CallProcessor:
             return cs.NodeLabel.METHOD.value, qn
         return None
 
+    def _element_owner(self, ctx: _CallScanContext, name: str) -> str:
+        namespace = (
+            ctx.class_context.rpartition(".")[0] if ctx.class_context else ctx.module_qn
+        )
+        for qn in (f"{namespace}.{name}", f"{ctx.module_qn}.{name}"):
+            if self._resolver.function_registry.get(qn) in (
+                NodeType.CLASS,
+                NodeType.INTERFACE,
+            ):
+                return qn
+        return self._resolver._chain_class_qn(name, ctx.module_qn)
+
     def _exact_go_function(self, resolved: tuple[str, str] | None) -> bool:
         # An index or conversion can also be an instantiation. A bare-name
         # guess (e.g. a local TypeFor for reflect.TypeFor[T]) is insufficient.
@@ -8379,6 +8400,31 @@ class CallProcessor:
         ):
             return
 
+        if (
+            ("[" in call_name or ctx.is_cpp)
+            and (selection := indexed_receivers.access(call_node, ctx.language))
+            and not self._has_compiler_target(ctx, call_node)
+        ):
+            element = self._elements.element(
+                selection,
+                ctx.caller_node,
+                ctx.class_context,
+                ctx.language,
+                call_var_types or {},
+            )
+            if element:
+                target = self._element_owner(ctx, element)
+                callee_info = self._generic_member(
+                    ctx, call_node, call_var_types, target, selection.member
+                )
+                if callee_info:
+                    self._resolver.last_resolution = cs.EdgeResolution.EXACT
+            elif (
+                callee_info
+                and callee_info[1] == ctx.caller_qn
+                and self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
+            ):
+                callee_info = None
         if ctx.generics and (
             not callee_info
             or self._resolver.last_resolution == cs.EdgeResolution.HEURISTIC
@@ -11587,6 +11633,14 @@ class CallProcessor:
         proven = cs.EdgeResolution.OVERLOAD if len(edges) > 1 else prev_resolution
         try:
             for target_type, target_qn, target_guessed in edges:
+                # A possible implementation on the parent is not evidence
+                # that a call on one of its children recurses.
+                if (
+                    target_qn == ctx.caller_qn
+                    and self._site_node is not None
+                    and indexed_receivers.access(self._site_node, ctx.language)
+                ):
+                    continue
                 self._resolution = (
                     cs.EdgeResolution.HEURISTIC if guessed or target_guessed else proven
                 )

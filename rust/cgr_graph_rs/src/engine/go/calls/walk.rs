@@ -148,6 +148,7 @@ pub struct Walk<'r, 'v, 'a, 's> {
     /// The type declarations of the file by name (`_go_type_declarations_by_name`).
     type_declarations: Option<HashMap<String, DeclarationSpans>>,
     file_vars: Locals,
+    indexed_fields: Option<HashMap<(String, String), String>>,
     /// Whether the I/O group's walks run, and so read each caller.
     io: bool,
 }
@@ -388,6 +389,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             out: FileCalls::default(),
             type_declarations: None,
             file_vars: Vec::new(),
+            indexed_fields: None,
             io: false,
         }
     }
@@ -1579,6 +1581,17 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             Some(SiteFact::External) => None,
             Some(SiteFact::Target(callee)) => Some(callee),
             None => {
+                let indexed = indexed_receiver(call);
+                if let Some((element, member)) = indexed.and_then(|(receiver, member)| {
+                    self.indexed_receiver_type(caller, receiver)
+                        .map(|ty| (ty, member))
+                }) {
+                    let ty = self.resolver.go_written_type(&element, &self.module_qn)?;
+                    let owner = self.resolver.resolve_class_name(&ty, &self.module_qn)?;
+                    return self
+                        .resolver
+                        .try_resolve_method(&owner, &text(member, self.source));
+                }
                 let (decided, callee) = self.value_receiver_callee(caller, call, locals);
                 if decided {
                     return callee;
@@ -1596,14 +1609,16 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                     infer::set(&mut types, head.to_owned(), ty.to_owned());
                     Some(types)
                 });
-                self.resolver.resolve(
-                    call_name,
-                    &self.module_qn.clone(),
-                    overlaid.as_ref().or(locals),
-                    caller.class_context.as_deref(),
-                    caller.resolve_as.as_deref(),
-                    Some(call.start_byte()),
-                )
+                self.resolver
+                    .resolve(
+                        call_name,
+                        &self.module_qn.clone(),
+                        overlaid.as_ref().or(locals),
+                        caller.class_context.as_deref(),
+                        caller.resolve_as.as_deref(),
+                        Some(call.start_byte()),
+                    )
+                    .filter(|(_, qn)| indexed.is_none() || *qn != caller.qn)
             }
         }
     }
@@ -1654,6 +1669,27 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
     }
 
     /// `_go_value_receiver_callee`: (decided, callee).
+    fn indexed_receiver_type(&mut self, caller: &Caller<'_>, receiver: Node<'_>) -> Option<String> {
+        let indexed = field(receiver, FIELD_OPERAND)?;
+        if indexed.kind() == IDENTIFIER {
+            return infer::indexed_parameter(caller.node, &text(indexed, self.source), self.source);
+        }
+        let owner = last(caller.class_context.as_deref()?);
+        let base = field(indexed, FIELD_OPERAND)?;
+        let receiver = field(caller.node, FIELD_RECEIVER)?;
+        let binding = named_children(receiver)
+            .into_iter()
+            .find_map(|p| field(p, FIELD_NAME))?;
+        if text(base, self.source) != text(binding, self.source) {
+            return None;
+        }
+        let name = text(field(indexed, FIELD_FIELD)?, self.source);
+        self.indexed_fields
+            .get_or_insert_with(|| infer::indexed_fields(caller.node, self.source))
+            .get(&(owner.to_owned(), name))
+            .cloned()
+    }
+
     fn value_receiver_callee(
         &mut self,
         caller: &Caller<'_>,
@@ -1988,7 +2024,13 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             return;
         }
         self.callee_targets(caller, label, call_name, callee_label, &callee_qn);
-        self.callee_fanouts(caller, label, callee_label, &callee_qn);
+        self.callee_fanouts(
+            caller,
+            label,
+            callee_label,
+            &callee_qn,
+            indexed_receiver(call).is_some(),
+        );
     }
 
     /// `_own_family_callee`: a name resolves to whatever holds it, and
@@ -2078,6 +2120,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         label: Option<Label>,
         callee_label: Label,
         callee_qn: &str,
+        indexed: bool,
     ) {
         if callee_label == Label::Function {
             self.build_variant_siblings(caller, label, callee_qn);
@@ -2089,7 +2132,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
                 .filter(|found| !found.is_empty())
                 .unwrap_or_else(|| vec![(callee_qn.to_owned(), true)]);
             for (method_qn, exact) in variants {
-                self.interface_dispatch(caller, label, &method_qn, !exact);
+                self.interface_dispatch(caller, label, &method_qn, !exact, indexed);
             }
         }
     }
@@ -2129,6 +2172,7 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
         label: Option<Label>,
         callee_qn: &str,
         guessed: bool,
+        indexed: bool,
     ) {
         if self.resolution == Resolution::Heuristic {
             return;
@@ -2152,6 +2196,9 @@ impl<'r, 'v, 'a, 's> Walk<'r, 'v, 'a, 's> {
             previous
         };
         for (target_label, target_qn, target_guessed) in edges {
+            if indexed && target_qn == caller.qn {
+                continue;
+            }
             self.resolution = if guessed || target_guessed {
                 Resolution::Heuristic
             } else {
@@ -2370,6 +2417,15 @@ pub(super) fn callee_name_node(node: Option<Node<'_>>) -> Option<Node<'_>> {
         PARENTHESIZED_EXPRESSION => callee_name_node(named_children(node).first().copied()),
         _ => None,
     }
+}
+
+fn indexed_receiver(call: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    let selector = field(call, FIELD_FUNCTION)?;
+    let base = field(selector, FIELD_OPERAND)?;
+    if base.kind() != INDEX_EXPRESSION {
+        return None;
+    }
+    Some((base, field(selector, FIELD_FIELD)?))
 }
 
 /// `call_receiver_chain`.
