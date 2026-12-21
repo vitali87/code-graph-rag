@@ -193,6 +193,13 @@ CORNERS: dict[str, dict[str, str]] = {
         "z.go": "package m\n\ntype T struct{}\n",
         "m.go": "package m\n\nfunc (T) M() {}\n",
     },
+    # A Go interface method of a file walked before a Python function of the
+    # same name: the Go file's place in pass 2 registers it first, as pass 2
+    # does, though the engine reads the file, so Python's takes the variant.
+    "python_function_after_a_go_interface_method": {
+        "a.go": "package a\n\ntype b interface {\n\tX()\n}\n",
+        "a/b.py": "def X():\n    pass\n",
+    },
     # A notebook of another language registers no module, so the Go file of
     # its stem takes the name a notebook would (#3944 review).
     "notebook_not_python_beside_go": {
@@ -225,11 +232,6 @@ CORNERS: dict[str, dict[str, str]] = {
 def _without_the_type_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     # Both sides run the same helper; the corners are about pass 2.
     monkeypatch.setattr(settings, "GO_FRONTEND", cs.GoFrontend.TREESITTER)
-
-
-@pytest.fixture
-def go_previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({L.GO}))
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -299,6 +301,7 @@ def _assert_same(python: bytes, rust: bytes) -> None:
 _HELD_CORNERS = (
     "a_variant_claims_the_line_go_asks_for",
     "go_method_beside_a_python_function",
+    "python_function_after_a_go_interface_method",
     "receiver_beside_a_held_class",
     "same_name_in_a_namespace_and_a_go_module",
 )
@@ -337,45 +340,70 @@ def handed_back(monkeypatch: pytest.MonkeyPatch) -> HandBacks:
     return made
 
 
+_CORNER_BUCKETS: dict[str, tuple[str, ...]] = {
+    "core": ("generics", "embeds", "receivers", "results", "recovered"),
+    "builds_and_imports": ("build_variants", "init_and_blank", "imports"),
+    "cross_language": (
+        "beside_another_language",
+        "namespace_beside_a_go_module",
+        "same_name_in_a_namespace_and_a_go_module",
+        "go_method_beside_a_python_function",
+        "python_function_after_a_go_interface_method",
+        "a_variant_claims_the_line_go_asks_for",
+        "receiver_beside_a_held_class",
+        "receiver_beside_a_python_class",
+        "notebook_not_python_beside_go",
+    ),
+    "handoff": tuple(sorted(f"handoff_{name}" for name in GO_SECTION_FIXTURES)),
+}
+
+
 @pytest.mark.usefixtures("go_previewed")
 class TestTheEnginesIndexIsPythons:
-    @pytest.mark.parametrize("corner", sorted(CORNERS))
+    @pytest.mark.parametrize("bucket", sorted(_CORNER_BUCKETS))
     def test_on_each_corner_of_pass_2(
-        self, corner: str, tmp_path: Path, handed_back: HandBacks
+        self, bucket: str, tmp_path: Path, handed_back: HandBacks
     ) -> None:
-        repo = _write(tmp_path / "repo", CORNERS[corner])
+        assert {c for cs_ in _CORNER_BUCKETS.values() for c in cs_} == set(CORNERS)
+        for corner in _CORNER_BUCKETS[bucket]:
+            case_dir = tmp_path / corner
+            repo = _write(case_dir / "repo", CORNERS[corner])
 
-        python = _index(repo, tmp_path / "python", L.PYTHON)
-        updater, rust = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
+            python = _index(repo, case_dir / "python", L.PYTHON)
+            updater, rust = _index_by(repo, case_dir / "rust", f"{L.GO}=rust")
 
-        assert len(handed_back.of(updater)) == 1
-        _assert_same(python, rust)
+            assert len(handed_back.of(updater)) == 1, corner
+            _assert_same(python, rust)
 
-    @pytest.mark.parametrize("corner", _HELD_CORNERS)
     def test_a_name_another_language_holds_keeps_its_duplicates(
-        self, corner: str, tmp_path: Path, handed_back: HandBacks
+        self, tmp_path: Path, handed_back: HandBacks
     ) -> None:
-        repo = _write(tmp_path / "repo", CORNERS[corner])
+        for corner in _HELD_CORNERS:
+            case_dir = tmp_path / corner
+            repo = _write(case_dir / "repo", CORNERS[corner])
 
-        python, _ = _index_by(repo, tmp_path / "python", L.PYTHON)
-        rust, _ = _index_by(repo, tmp_path / "rust", f"{L.GO}=rust")
+            python, _ = _index_by(repo, case_dir / "python", L.PYTHON)
+            rust, _ = _index_by(repo, case_dir / "rust", f"{L.GO}=rust")
 
-        assert len(handed_back.of(rust)) == 1
-        naturals = sorted(
-            {qn_markers.natural_qn(qn) for qn in python.function_registry.keys()}
-        )
-        for natural in naturals:
-            held = python.function_registry.variants(natural)
-            assert rust.function_registry.variants(natural) == held
-            # The lines and files claimed are the same: a later definition
-            # of each line, at a column no one holds, is named alike.
-            for qn in held:
-                line = qn_markers.marker_line(qn) or 1
-                assert rust.function_registry.register_unique_qn(
-                    natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
-                ) == python.function_registry.register_unique_qn(
-                    natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
+            assert len(handed_back.of(rust)) == 1, corner
+            naturals = sorted(
+                {qn_markers.natural_qn(qn) for qn in python.function_registry.keys()}
+            )
+            for natural in naturals:
+                held = python.function_registry.variants(natural)
+                assert rust.function_registry.variants(natural) == held, (
+                    corner,
+                    natural,
                 )
+                # The lines and files claimed are the same: a later definition
+                # of each line, at a column no one holds, is named alike.
+                for qn in held:
+                    line = qn_markers.marker_line(qn) or 1
+                    assert rust.function_registry.register_unique_qn(
+                        natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
+                    ) == python.function_registry.register_unique_qn(
+                        natural, line, _UNHELD_COLUMN, origin=_LATER_FILE
+                    )
 
     def test_on_every_go_snippet_the_tests_write(
         self, tmp_path: Path, handed_back: HandBacks
@@ -525,16 +553,16 @@ def snippet_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 class TestTheEnginesIndexIsTheSameEverywhere:
-    def test_on_one_thread_two_and_every_core(self, snippet_repo: Path) -> None:
+    def test_on_one_thread_two_and_every_core(
+        self, snippet_repo: Path, tmp_path: Path
+    ) -> None:
         one = _engine_index(snippet_repo, 1)
 
         assert len(one.definitions) > 1000
         assert _engine_index(snippet_repo, 2) == one
         assert _engine_index(snippet_repo, 0) == one
 
-    def test_at_another_path_and_under_another_hash_seed(
-        self, snippet_repo: Path, tmp_path: Path
-    ) -> None:
+        # Same at another path and under another hash seed.
         moved = tmp_path / "elsewhere" / "repo"
         shutil.copytree(snippet_repo, moved)
         written = []
@@ -577,7 +605,9 @@ out.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class TestTheHandBack:
-    def test_the_registry_numbers_a_later_duplicate_as_its_own_would(self) -> None:
+    def test_the_registry_numbers_a_later_duplicate_as_its_own_would(
+        self, tmp_path: Path
+    ) -> None:
         # Hold `F` and `F@3` as the engine registered them, then register a
         # third `F` at line 3 from another file, and a fourth: the
         # bookkeeping the engine's order rebuilt numbers them as a registry
@@ -611,14 +641,67 @@ class TestTheHandBack:
                 "p.a.F@3_4"
             )
 
-    def test_a_constraint_read_by_the_engine_is_held_until_the_file_changes(
-        self, tmp_path: Path
-    ) -> None:
+        # A constraint read by the engine is held until the file changes.
         (tmp_path / "a_linux.go").write_text("package a\n", encoding=cs.ENCODING_UTF8)
         builds = GoBuilds(tmp_path)
-
         builds.adopt("a_linux.go", ALWAYS)
-
         assert builds.constraint("a_linux.go") == ALWAYS
         os.utime(tmp_path / "a_linux.go", ns=(0, 0))
         assert builds.constraint("a_linux.go") == name_constraint("a_linux.go")
+
+
+class TestTheReadAhead:
+    """The read `go_engine.go_read` makes before pass 2 is of one repository,
+    for the rows and members it was asked for: `go_index` folds it only
+    where the call asks for the same, and refuses it otherwise, keeping it."""
+
+    @staticmethod
+    def _claims() -> list[engine_frame.ModuleClaim]:
+        return [engine_frame.ModuleClaim(0, "p/a.go", L.GO)]
+
+    def test_a_read_of_another_root_is_refused_and_kept(self, tmp_path: Path) -> None:
+        here = _write(tmp_path / "here", {"p/a.go": "package p\n\nfunc Here() {}\n"})
+        there = _write(tmp_path / "there", {"p/a.go": "package p\n\nfunc There() {}\n"})
+        read = go_engine.go_read(there, ["p/a.go"])
+        files = {"p/a.go": here / "p" / "a.go"}
+        claims = self._claims()
+
+        with pytest.raises(ValueError, match="another root"):
+            go_engine.go_index(here, _PROJECT, files, claims, [], None, None, read=read)
+
+        slots = go_engine.go_slot_definitions(read, ["p/a.go"])["p/a.go"]
+        assert slots is not None
+        assert [definition.name for definition in slots] == ["There"]
+        found = go_engine.go_index(
+            there,
+            _PROJECT,
+            {"p/a.go": there / "p" / "a.go"},
+            claims,
+            [],
+            None,
+            None,
+            read=read,
+        )
+        assert [d.qualified_name for d in found.parts.definitions] == [
+            f"{_PROJECT}.p.a.There"
+        ]
+
+    def test_a_read_for_other_rows_is_refused(self, tmp_path: Path) -> None:
+        repo = _write(tmp_path / "repo", {"p/a.go": "package p\n\nfunc F() {}\n"})
+        read = go_engine.go_read(repo, ["p/a.go"])
+        files = {"p/a.go": repo / "p" / "a.go"}
+        claims = self._claims()
+
+        with pytest.raises(ValueError, match="other rows or members"):
+            go_engine.go_index(
+                repo,
+                _PROJECT,
+                files,
+                claims,
+                [],
+                None,
+                None,
+                definition_props=True,
+                rows_paths=["p/a.go"],
+                read=read,
+            )

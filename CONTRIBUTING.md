@@ -240,7 +240,7 @@ workflows:
 
 | Workflow | When | What it does |
 | --- | --- | --- |
-| `cflite_pr.yml` | every pull request | 600 seconds of fuzzing on every core, in a job per language (the harnesses, and the Rust targets below) capped at 45 minutes so it never holds a PR for long. It fuzzes only the targets the change can reach, judged by the latest coverage report, or all of them when there is no report |
+| `cflite_pr.yml` | every pull request | 600 seconds of fuzzing on every core, in a job per language (the harnesses, and the Rust targets below) capped at 45 minutes so it never holds a PR for long. It fuzzes only the targets the change can reach, judged by the latest coverage report, or all of them when there is no report. A target with no corpus yet, such as one the pull request adds, is first given an empty one: ClusterFuzzLite looks a corpus up by paging through the repository's artifacts, and for one that does not exist it pages on until the API's rate limit stops it |
 | `cflite_batch.yml` | nightly at 03:17 UTC, or by hand | one job per harness, each fuzzing on every core for 7200 seconds (`fuzz-seconds` on a manual run) and growing the corpus the PR job starts from, and one job giving the Rust targets an hour between them |
 | `cflite_cron.yml` | nightly at 06:17 UTC, or by hand | prunes each corpus to the inputs that still add coverage (a job per harness, one for the Rust targets), then replays the harnesses' pruned corpora under coverage.py and uploads the report as the `cifuzz-coverage-latest` artifact |
 | `cflite_build.yml` | every push to `main` | uploads the harnesses' fuzz build, so a crash a PR meets that already happens on `main` is not blamed on the PR |
@@ -249,7 +249,8 @@ A crash fails the job with the reproducing input attached as an artifact.
 The PR jobs and the harnesses' batch jobs also upload a SARIF report to code
 scanning, so crashes appear in the Security tab. The batch report is written
 even when nothing crashed, so an alert closes on the first night its crash
-is gone.
+is gone. A PR job whose fuzzing found nothing still passes when that upload
+fails, as it does when another workflow has used up the API's rate limit.
 
 There are five targets:
 
@@ -886,42 +887,16 @@ def save_item(item):
 
 Never use `# type: ignore` comments, `cast()`, `Any` type, or `object` as a type hint. These provide no useful type information. Fix the underlying type issue using proper typing, type narrowing, specific union types (e.g., `str | int | bool | None`), or TypedDict for dict values.
 
-#### No Hardcoded Strings
+#### Shared Strings and Constants
 
-All repeated string literals should be constants or StrEnum members:
+Extract repeated string literals, public schema values, or dynamically looked-up names into `constants/` or `StrEnum` members. Do **not** create single-use constants or log templates that only add indirection; inline one-off log messages and error strings at their call site.
 
 ```python
-# Bad
-if node.type == "predicate_definition":
-    ...
-artifact_type = "srg_v1"
-
-# Good
+# Good - reused constant or StrEnum
 if node.type == ElementType.PREDICATE:
     ...
-artifact_type = ARTIFACT_SRG
-```
-
-#### Almost No Strings in Code Files
-
-Files that are NOT `config.py`, `models.py`, `constants.py`, `logs.py`, or CLI modules should have almost no string literals. Move all strings to:
-
-- `logs.py` - all log messages (info, debug, warning, error, success)
-- `constants.py` - non-log constants, StrEnums, format strings
-- `tool_descriptions.py` - tool/function descriptions (for tools modules)
-- `config.py` - configuration defaults
-
-```python
-# Bad - strings in service/tool files
+# Good - one-off log message inline
 logger.info(f"Processing file: {path}")
-description = "Reads file content from disk."
-
-# Good - import from dedicated modules
-from .. import logs
-from . import tool_descriptions as td
-
-logger.info(logs.PROCESSING_FILE.format(path=path))
-description = td.FILE_READER
 ```
 
 #### Function Signatures Use Proper Types

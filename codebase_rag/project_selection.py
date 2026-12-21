@@ -49,16 +49,12 @@ def suggestion_tail(
     if suggestions:
         return graph_query.did_you_mean(suggestions)
     if known:
-        return cs.CLI_ERR_GRAPH_INDEXED_PROJECTS.format(
-            projects=cs.SEPARATOR_COMMA_SPACE.join(sorted(known))
-        )
-    return cs.CLI_ERR_GRAPH_NOTHING_INDEXED
+        return f" Indexed projects: {cs.SEPARATOR_COMMA_SPACE.join(sorted(known))}."
+    return " No project is indexed yet; run 'cgr start --update-graph' in a repository."
 
 
 def unknown_project(name: str, known: Sequence[str]) -> str:
-    return cs.CLI_ERR_GRAPH_UNKNOWN_PROJECT.format(project=name) + suggestion_tail(
-        [name], known
-    )
+    return f"Project '{name}' is not indexed." + suggestion_tail([name], known)
 
 
 def repo_not_indexed(
@@ -70,7 +66,7 @@ def repo_not_indexed(
     hash; a project indexed from it under a name of its own is the likeliest
     thing meant.
     """
-    message = cs.CLI_ERR_GRAPH_REPO_NOT_INDEXED.format(path=repo_path.resolve())
+    message = f"No project is indexed for {repo_path.resolve()}; run 'cgr start --update-graph' there first, or pass --project."
     if not known:
         # The message already says to index this directory.
         return message
@@ -120,6 +116,6 @@ def scope_refusal(
             return repo_not_indexed(
                 repo_path, derived, known, graph.list_project_roots()
             )
-    return cs.CLI_ERR_PROJECTS_NOT_INDEXED.format(
-        missing=cs.SEPARATOR_COMMA_SPACE.join(missing)
-    ) + suggestion_tail(missing, known)
+    return f"Not indexed: {cs.SEPARATOR_COMMA_SPACE.join(missing)}." + suggestion_tail(
+        missing, known
+    )

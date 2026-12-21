@@ -35,6 +35,7 @@ from ..types_defs import (
     PropertyDict,
     SiteSpan,
 )
+from . import param_slots as ps
 from .cpp import utils as cpp_utils
 from .csharp import arity as csharp_arity
 from .csharp import utils as csharp_utils
@@ -57,19 +58,6 @@ _RUST_CRATE_ROOT = "crate" + cs.SEPARATOR_DOT
 # `global::Shop.Store`): bypasses enclosing scopes, `using` aliases and suffix
 # fallback, matching only exact declared global-namespace forms.
 _CSHARP_GLOBAL_ROOT = "global" + cs.SEPARATOR_DOUBLE_COLON
-
-# Parameter-list children that declare no parameter (`*` and `/` separators).
-_PY_SEPARATORS = frozenset({cs.TS_PY_KEYWORD_SEPARATOR, cs.TS_PY_POSITIONAL_SEPARATOR})
-_PY_TYPED = frozenset({cs.TS_PY_TYPED_PARAMETER, cs.TS_PY_TYPED_DEFAULT_PARAMETER})
-_TS_TYPED = frozenset({cs.TS_REQUIRED_PARAMETER, cs.TS_OPTIONAL_PARAMETER})
-_GO_PARAMS = frozenset(
-    {cs.TS_GO_PARAMETER_DECLARATION, cs.TS_GO_VARIADIC_PARAMETER_DECLARATION}
-)
-_JAVA_PARAMS = frozenset({cs.TS_FORMAL_PARAMETER, cs.TS_SPREAD_PARAMETER})
-# Inside a `spread_parameter` the element type is the named child that is
-# neither the `modifiers` (`final`, an annotation) nor the declarator that
-# carries the name (issue #1964: `final String... xs` read as `final...`).
-_JAVA_NOT_ELEMENT_TYPES = frozenset({cs.TS_MODIFIERS, cs.TS_VARIABLE_DECLARATOR})
 
 TYPE_NODE_TYPES = frozenset(
     {
@@ -396,148 +384,112 @@ def _field_type(node: Node) -> str:
     return _text(node.child_by_field_name(cs.FIELD_TYPE))
 
 
-def _extract_python_type_facts(node: Node) -> TypeFacts:
-    ret_node = node.child_by_field_name(cs.FIELD_RETURN_TYPE)
-    ret = _text(ret_node) or None
+def _type_facts_from_slots(
+    ret_node: Node | None,
+    slots: list[ps.ParamSlot] | None,
+    *,
+    ret_text: Callable[[Node | None], str] = _text,
+    param_text: Callable[[ps.ParamSlot], str] | None = None,
+) -> TypeFacts:
+    ret = ret_text(ret_node) or None
     ret_span = _node_span(ret_node) if ret else None
-    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
+    if slots is None:
         return TypeFacts(ret, None, ret_span, None)
-    types: list[str] = []
-    spans: list[AnnotationSpan | None] = []
-    for child in params.named_children:
-        if child.type in _PY_SEPARATORS:
-            continue
-        type_node = (
-            child.child_by_field_name(cs.FIELD_TYPE)
-            if child.type in _PY_TYPED
-            else None
-        )
-        types.append(_text(type_node))
-        spans.append(_node_span(type_node))
+    types = [
+        param_text(slot) if param_text is not None else _text(slot.type_node)
+        for slot in slots
+    ]
+    spans = [_node_span(slot.type_node) for slot in slots]
     return TypeFacts(ret, types, ret_span, spans)
+
+
+def _extract_python_type_facts(node: Node) -> TypeFacts:
+    return _type_facts_from_slots(
+        node.child_by_field_name(cs.FIELD_RETURN_TYPE),
+        ps.python_param_slots(node),
+    )
+
+
+def _js_ts_param_type_text(slot: ps.ParamSlot) -> str:
+    return _annotation_text(slot.type_node)
 
 
 def _extract_js_ts_type_facts(node: Node) -> TypeFacts:
-    ret_node = node.child_by_field_name(cs.FIELD_RETURN_TYPE)
-    ret = _annotation_text(ret_node) or None
-    ret_span = _node_span(ret_node) if ret else None
-    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return TypeFacts(ret, None, ret_span, None)
-    types: list[str] = []
-    spans: list[AnnotationSpan | None] = []
-    for child in params.named_children:
-        type_node = (
-            child.child_by_field_name(cs.FIELD_TYPE)
-            if child.type in _TS_TYPED
-            else None
-        )
-        types.append(_annotation_text(type_node))
-        spans.append(_node_span(type_node))
-    return TypeFacts(ret, types, ret_span, spans)
+    return _type_facts_from_slots(
+        node.child_by_field_name(cs.FIELD_RETURN_TYPE),
+        ps.js_ts_param_slots(node, include_single_param=False, include_comments=True),
+        ret_text=_annotation_text,
+        param_text=_js_ts_param_type_text,
+    )
+
+
+def _go_param_type_text(slot: ps.ParamSlot) -> str:
+    text = _text(slot.type_node)
+    return f"{cs.LANG_ELLIPSIS}{text}" if slot.is_variadic else text
 
 
 def _extract_go_type_facts(node: Node) -> TypeFacts:
-    ret_node = node.child_by_field_name(cs.FIELD_RESULT)
-    ret = _text(ret_node) or None
-    ret_span = _node_span(ret_node) if ret else None
-    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return TypeFacts(ret, None, ret_span, None)
-    types: list[str] = []
-    spans: list[AnnotationSpan | None] = []
-    for child in params.named_children:
-        if child.type not in _GO_PARAMS:
-            continue
-        type_node = child.child_by_field_name(cs.FIELD_TYPE)
-        type_text = _text(type_node)
-        if child.type == cs.TS_GO_VARIADIC_PARAMETER_DECLARATION:
-            type_text = f"{cs.LANG_ELLIPSIS}{type_text}"
-        type_span = _node_span(type_node)
-        # `a, b int` declares two parameters of one type; `int` alone one.
-        names = [c for c in child.children if c.type == cs.TS_IDENTIFIER]
-        count = max(1, len(names))
-        types.extend([type_text] * count)
-        spans.extend([type_span] * count)
-    return TypeFacts(ret, types, ret_span, spans)
+    raw = ps.go_param_slots(node)
+    slots = [s for s in raw if not s.is_unreadable] if raw is not None else None
+    return _type_facts_from_slots(
+        node.child_by_field_name(cs.FIELD_RESULT),
+        slots,
+        param_text=_go_param_type_text,
+    )
+
+
+def _java_param_type_text(slot: ps.ParamSlot) -> str:
+    text = _text(slot.type_node)
+    return f"{text}{cs.LANG_ELLIPSIS}" if slot.is_variadic else text
 
 
 def _extract_java_type_facts(node: Node) -> TypeFacts:
-    ret_node = node.child_by_field_name(cs.FIELD_TYPE)
-    ret = _text(ret_node) or None
-    ret_span = _node_span(ret_node) if ret else None
-    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return TypeFacts(ret, None, ret_span, None)
-    types: list[str] = []
-    spans: list[AnnotationSpan | None] = []
-    for child in params.named_children:
-        if child.type not in _JAVA_PARAMS:
-            continue
-        if child.type == cs.TS_SPREAD_PARAMETER:
-            # `String... names`: the element type is the named child that is
-            # not a modifier and not the declarator (`final String... xs`
-            # puts `modifiers` first).
-            inner = next(
-                (
-                    c
-                    for c in child.named_children
-                    if c.type not in _JAVA_NOT_ELEMENT_TYPES
-                ),
-                None,
-            )
-            types.append(f"{_text(inner)}{cs.LANG_ELLIPSIS}")
-            spans.append(_node_span(inner))
-        else:
-            type_node = child.child_by_field_name(cs.FIELD_TYPE)
-            types.append(_text(type_node))
-            spans.append(_node_span(type_node))
-    return TypeFacts(ret, types, ret_span, spans)
+    raw = ps.java_param_slots(node)
+    slots = (
+        [s for s in raw if not s.is_receiver and not s.is_unreadable]
+        if raw is not None
+        else None
+    )
+    return _type_facts_from_slots(
+        node.child_by_field_name(cs.FIELD_TYPE),
+        slots,
+        param_text=_java_param_type_text,
+    )
 
 
 def _extract_rust_type_facts(node: Node) -> TypeFacts:
-    ret_node = node.child_by_field_name(cs.FIELD_RETURN_TYPE)
-    ret = _text(ret_node) or None
-    ret_span = _node_span(ret_node) if ret else None
-    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return TypeFacts(ret, None, ret_span, None)
-    types: list[str] = []
-    spans: list[AnnotationSpan | None] = []
-    for child in params.named_children:
-        if child.type == cs.TS_RS_PARAMETER:
-            type_node = child.child_by_field_name(cs.FIELD_TYPE)
-            types.append(_text(type_node))
-            spans.append(_node_span(type_node))
-        elif child.type == cs.TS_RS_SELF_PARAMETER:
-            types.append("")
-            spans.append(None)
-    return TypeFacts(ret, types, ret_span, spans)
+    raw = ps.rust_param_slots(node)
+    slots = (
+        [
+            s
+            for s in raw
+            if s.raw_node.type in (cs.TS_RS_PARAMETER, cs.TS_RS_SELF_PARAMETER)
+        ]
+        if raw is not None
+        else None
+    )
+    return _type_facts_from_slots(
+        node.child_by_field_name(cs.FIELD_RETURN_TYPE),
+        slots,
+    )
+
+
+def _csharp_param_type_text(slot: ps.ParamSlot) -> str:
+    text = _text(slot.type_node)
+    return f"{cs.CSHARP_PARAMS_PREFIX}{text}" if slot.is_variadic else text
 
 
 def _extract_csharp_type_facts(node: Node) -> TypeFacts:
     returns = node.child_by_field_name(cs.TS_CSHARP_FIELD_RETURNS)
     if returns is None:
         returns = node.child_by_field_name(cs.FIELD_TYPE)
-    ret = _text(returns) or None
-    ret_span = _node_span(returns) if ret else None
-    params = node.child_by_field_name(cs.FIELD_PARAMETERS)
-    if params is None:
-        return TypeFacts(ret, None, ret_span, None)
-    types: list[str] = []
-    spans: list[AnnotationSpan | None] = []
-    for child in params.named_children:
-        if child.type == cs.TS_CSHARP_PARAMETER:
-            type_node = child.child_by_field_name(cs.FIELD_TYPE)
-            types.append(_text(type_node))
-            spans.append(_node_span(type_node))
-        elif child.type == cs.TS_CSHARP_ARRAY_TYPE:
-            # `params Item[] items`: the grammar puts the modifier, the
-            # array_type and the identifier straight under the list.
-            types.append(f"{cs.CSHARP_PARAMS_PREFIX}{_text(child)}")
-            spans.append(_node_span(child))
-    return TypeFacts(ret, types, ret_span, spans)
+    raw = ps.csharp_param_slots(node)
+    slots = [s for s in raw if not s.is_unreadable] if raw is not None else None
+    return _type_facts_from_slots(
+        returns,
+        slots,
+        param_text=_csharp_param_type_text,
+    )
 
 
 def _extract_c_cpp_type_facts(node: Node) -> TypeFacts:

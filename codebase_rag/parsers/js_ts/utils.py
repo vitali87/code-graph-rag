@@ -444,7 +444,7 @@ def construction_at(root: Node, start: int, text: str) -> Node | None:
     # under any parentheses, is returned: `(new Box() || other)` can
     # evaluate to something else.
     text = text.rstrip()
-    if not text.lstrip(cs.JS_RECEIVER_LEADING_CHARS).startswith(cs.JS_NEW_KEYWORD):
+    if not text.lstrip("( \t\r\n").startswith("new"):
         return None
     end = start + len(text.encode(cs.ENCODING_UTF8))
     node = root.named_descendant_for_byte_range(start, end)
@@ -930,15 +930,31 @@ _JS_TS_PATTERN_CONTAINERS = frozenset(
         cs.TS_ARRAY_PATTERN,
         cs.TS_REST_PATTERN,
         cs.TS_JS_FORMAL_PARAMETERS,
-        cs.TS_REQUIRED_PARAMETER,
-        cs.TS_OPTIONAL_PARAMETER,
     }
 )
 
 
-def js_ts_pattern_names(target: Node) -> set[str]:
+_JS_TS_PATTERN_FIELD_BY_TYPE: dict[str, str] = {
+    cs.TS_ASSIGNMENT_PATTERN: cs.FIELD_LEFT,
+    cs.TS_OBJECT_ASSIGNMENT_PATTERN: cs.FIELD_LEFT,
+    cs.TS_PAIR_PATTERN: cs.FIELD_VALUE,
+}
+
+
+def _js_ts_pattern_children(node: Node) -> list[Node]:
+    if (field := _JS_TS_PATTERN_FIELD_BY_TYPE.get(node.type)) is not None:
+        child = node.child_by_field_name(field)
+        return [child] if child is not None else []
+    if (pattern := node.child_by_field_name(cs.TS_FIELD_PATTERN)) is not None:
+        return [pattern]
+    return node.named_children if node.type in _JS_TS_PATTERN_CONTAINERS else []
+
+
+def js_ts_pattern_names(target: Node | None) -> set[str]:
     # The names a binding target binds. Binding positions only: a default's
     # right side, a computed key and a pair key read the enclosing scope.
+    if target is None:
+        return set()
     names: set[str] = set()
     stack: list[Node] = [target]
     while stack:
@@ -949,14 +965,8 @@ def js_ts_pattern_names(target: Node) -> set[str]:
         ):
             if name := safe_decode_text(node):
                 names.add(name)
-        elif node.type in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN):
-            if (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None:
-                stack.append(left)
-        elif node.type == cs.TS_PAIR_PATTERN:
-            if (value := node.child_by_field_name(cs.FIELD_VALUE)) is not None:
-                stack.append(value)
-        elif node.type in _JS_TS_PATTERN_CONTAINERS:
-            stack.extend(node.named_children)
+        else:
+            stack.extend(_js_ts_pattern_children(node))
     return names
 
 

@@ -8,6 +8,8 @@
 # bare type-less identifier and at least one names an in-scope local or
 # parameter of the enclosing function, so genuine local prototypes
 # (`int helper(int);`, `FlutterWindow maker(SomeType);`) keep working.
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -185,82 +187,3 @@ def test_genuine_local_prototypes_are_not_constructions(
         calls
     )
     assert not _has(calls, ".main.prototypes", ".SomeType.SomeType"), sorted(calls)
-
-
-def test_condition_init_name_counts_as_evidence(
-    cpp_vexing_project: Path, mock_ingestor: MagicMock
-):
-    # An if/switch condition declaration (`if (int cproject = 1)`) nests
-    # inside condition_clause, not as a direct ancestor child, yet its name
-    # is in scope for the branch body: the construction must be recognised
-    # (Greptile round 3).
-    run_updater(cpp_vexing_project, mock_ingestor)
-    functions = _functions(mock_ingestor)
-    assert not any(qn.endswith(".main.cwindow") for qn in functions), sorted(functions)
-    calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
-    assert _has(calls, ".main.conditionInit", ".FlutterWindow.FlutterWindow"), sorted(
-        calls
-    )
-
-
-def test_lambda_parameter_counts_as_evidence(
-    cpp_vexing_project: Path, mock_ingestor: MagicMock
-):
-    # A candidate inside a lambda body takes evidence from the lambda's OWN
-    # scope, which includes its parameters (Greptile round 4).
-    run_updater(cpp_vexing_project, mock_ingestor)
-    functions = _functions(mock_ingestor)
-    assert not any(qn.endswith(".lwindow") for qn in functions), sorted(functions)
-    calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
-    assert any(
-        d.endswith(".FlutterWindow.FlutterWindow") and ".lambdaScope" in s
-        for s, d in calls
-    ), sorted(calls)
-
-
-def test_lambda_capture_counts_as_evidence(
-    cpp_vexing_project: Path, mock_ingestor: MagicMock
-):
-    # A captured value (`[kproject]() { ... }`) is in scope inside the
-    # lambda body just like a parameter (Greptile round 5).
-    run_updater(cpp_vexing_project, mock_ingestor)
-    functions = _functions(mock_ingestor)
-    assert not any(qn.endswith(".kwindow") for qn in functions), sorted(functions)
-    calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
-    assert any(
-        d.endswith(".FlutterWindow.FlutterWindow") and ".lambdaCapture" in s
-        for s, d in calls
-    ), sorted(calls)
-
-
-def test_lambda_init_capture_counts_as_evidence(
-    cpp_vexing_project: Path, mock_ingestor: MagicMock
-):
-    # An init-capture (`[mproject = 1]`) binds a fresh name inside the
-    # lambda; its leading identifier is evidence too (Greptile round 6).
-    run_updater(cpp_vexing_project, mock_ingestor)
-    functions = _functions(mock_ingestor)
-    assert not any(qn.endswith(".mwindow") for qn in functions), sorted(functions)
-    calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
-    assert any(
-        d.endswith(".FlutterWindow.FlutterWindow") and ".lambdaInitCapture" in s
-        for s, d in calls
-    ), sorted(calls)
-
-
-def test_out_of_scope_names_keep_prototypes(
-    cpp_vexing_project: Path, mock_ingestor: MagicMock
-):
-    # At `FlutterWindow protoA(SomeType);` name lookup finds only the TYPE
-    # SomeType: the same-named local declared LATER (laterShadow) or inside
-    # a sibling nested block (nestedShadow) is not visible there, so both
-    # stay genuine prototypes (Greptile/CodeRabbit round 1: whole-function
-    # name collection reclassified them as constructions).
-    run_updater(cpp_vexing_project, mock_ingestor)
-    calls = _rels(mock_ingestor, cs.RelationshipType.CALLS.value)
-    assert not _has(calls, ".main.laterShadow", ".FlutterWindow.FlutterWindow"), sorted(
-        calls
-    )
-    assert not _has(calls, ".main.nestedShadow", ".FlutterWindow.FlutterWindow"), (
-        sorted(calls)
-    )

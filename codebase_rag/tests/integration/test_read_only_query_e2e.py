@@ -39,42 +39,40 @@ def test_read_query_returns_rows(ingestor: MemgraphIngestor) -> None:
     assert rows == [{"name": "delete"}]
 
 
-@pytest.mark.parametrize(
-    "query",
-    [
-        "MATCH (n) DETACH DELETE n",
-        "MATCH (n) SET n.pwned = true",
-        "MERGE (:Pwned)",
-        "MATCH (n) CALL { WITH n CREATE (x:Pwned) RETURN x } RETURN x",
-        "MATCH (n) FOREACH (i IN [1] | CREATE (:Pwned))",
-    ],
+_WRITE_QUERIES = (
+    "MATCH (n) DETACH DELETE n",
+    "MATCH (n) SET n.pwned = true",
+    "MERGE (:Pwned)",
+    "MATCH (n) CALL { WITH n CREATE (x:Pwned) RETURN x } RETURN x",
+    "MATCH (n) FOREACH (i IN [1] | CREATE (:Pwned))",
 )
+
+
 def test_write_query_is_refused_and_changes_nothing(
-    ingestor: MemgraphIngestor, query: str
+    ingestor: MemgraphIngestor,
 ) -> None:
     before = _node_count(ingestor)
     # The plan check refuses it on both engines, before anything runs; on
     # Neo4j it must not depend on the READ session, which is only routing.
-    with pytest.raises(ex.ReadOnlyQueryError):
-        ingestor.fetch_read_only(query)
-    assert _node_count(ingestor) == before
-    assert ingestor.fetch_all("MATCH (n) WHERE n.pwned RETURN n") == []
+    for query in _WRITE_QUERIES:
+        with pytest.raises(ex.ReadOnlyQueryError):
+            ingestor.fetch_read_only(query)
+        assert _node_count(ingestor) == before
+        assert ingestor.fetch_all("MATCH (n) WHERE n.pwned RETURN n") == []
 
 
-@pytest.mark.parametrize(
-    "query",
-    [
-        "MATCH (n) CALL `mg.create_module_file`('pwned.py', 'x') "
-        "YIELD path RETURN path",
-        "MATCH (n) CALL /*c*/ mg.create_module_file('pwned.py', 'x') "
-        "YIELD path RETURN path",
-    ],
+_DISGUISED_PROCEDURES = (
+    "MATCH (n) CALL `mg.create_module_file`('pwned.py', 'x') YIELD path RETURN path",
+    "MATCH (n) CALL /*c*/ mg.create_module_file('pwned.py', 'x') YIELD path RETURN path",
 )
+
+
 def test_memgraph_refuses_a_disguised_procedure_before_running_it(
-    memgraph_ingestor: MemgraphIngestor, query: str
+    memgraph_ingestor: MemgraphIngestor,
 ) -> None:
-    with pytest.raises(ex.ReadOnlyQueryError, match="mg.create_module_file"):
-        memgraph_ingestor.fetch_read_only(query)
+    for query in _DISGUISED_PROCEDURES:
+        with pytest.raises(ex.ReadOnlyQueryError, match="mg.create_module_file"):
+            memgraph_ingestor.fetch_read_only(query)
     modules = memgraph_ingestor.fetch_all(
         "CALL mg.get_module_files() YIELD path RETURN path"
     )
@@ -109,11 +107,9 @@ _ORDINARY_READS = [
 ]
 
 
-@pytest.mark.parametrize("query", _ORDINARY_READS)
-def test_ordinary_reads_pass_the_plan_guard(
-    ingestor: MemgraphIngestor, query: str
-) -> None:
-    ingestor.fetch_read_only(query)
+def test_ordinary_reads_pass_the_plan_guard(ingestor: MemgraphIngestor) -> None:
+    for query in _ORDINARY_READS:
+        ingestor.fetch_read_only(query)
 
 
 def test_breadth_first_expansion_passes_on_memgraph(
