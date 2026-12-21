@@ -139,3 +139,21 @@ def test_cpp_headers_retain_their_grammar(
         updater._c_header_root(tmp_path / filename, cs.SupportedLanguage.CPP, body)
         is None
     )
+
+
+def test_c_header_keeps_callback_tracing(tmp_path: Path) -> None:
+    # Greptile P1, PR #4207: switching a .h file to the C tree because of a C++
+    # keyword declaration must preserve callback tracing in the same header.
+    calls = _index(
+        tmp_path,
+        {
+            "cb.h": """
+static void target(void) {}
+static void invoke(void (*cb)(void)) { cb(); }
+static void run(void) { invoke(target); }
+static int new;
+"""
+        },
+    )
+    assert ("proj.cb.run", "proj.cb.invoke") in calls
+    assert ("proj.cb.invoke", "proj.cb.target") in calls

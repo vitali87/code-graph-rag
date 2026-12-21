@@ -7177,7 +7177,7 @@ class CallProcessor:
             ordered_params = go_parameter_names(caller_node)
         elif language in _JS_TS_LANGUAGES:
             ordered_params = js_ts_parameter_names(caller_node)
-        elif language == cs.SupportedLanguage.CPP:
+        elif language in _C_FAMILY_LANGUAGES:
             ordered_params = cpp_parameter_names(caller_node)
         if ordered_params is not None:
             # Every flow-traced language records its callable params and the
@@ -7541,7 +7541,7 @@ class CallProcessor:
             is_python
             or language == cs.SupportedLanguage.GO
             or language in _JS_TS_LANGUAGES
-            or is_cpp
+            or language in _C_FAMILY_LANGUAGES
         )
         # C# and Dart get the argument-REFERENCE half only (a method group or
         # tear-off passed as an argument keeps its target reachable, Polly's

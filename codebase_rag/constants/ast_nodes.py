@@ -113,6 +113,7 @@ CALLABLE_FLOW_LANGUAGES = frozenset(
     {
         SupportedLanguage.PYTHON,
         SupportedLanguage.GO,
+        SupportedLanguage.C,
         SupportedLanguage.CPP,
         *JS_TS_LANGUAGES,
     }

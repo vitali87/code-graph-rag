@@ -11244,8 +11244,9 @@ class GraphUpdater:
         language = self._tree_sitter_language(filepath)
         if language not in cs.CALLABLE_FLOW_LANGUAGES:
             return None
-        if self._c_header_root(filepath, language, file_bytes) is not None:
-            return None
+        root = self._c_header_root(filepath, language, file_bytes)
+        if root is not None:
+            language = cs.SupportedLanguage.C
         language_queries = self.queries.get(language)
         if language_queries is None:
             return None
@@ -11253,9 +11254,10 @@ class GraphUpdater:
         functions_query = language_queries.get(cs.QUERY_FUNCTIONS)
         if parser is None or functions_query is None:
             return None
-        root = parse_with_preproc_recovery(
-            parser, grammar_bytes(file_bytes, language, filepath), language
-        ).root_node
+        if root is None:
+            root = parse_with_preproc_recovery(
+                parser, grammar_bytes(file_bytes, language, filepath), language
+            ).root_node
         captures = sorted_captures(QueryCursor(functions_query), root)
         classes_query = language_queries.get(cs.QUERY_CLASSES)
         class_nodes = (

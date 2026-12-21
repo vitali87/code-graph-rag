@@ -1243,7 +1243,7 @@ def _callable_scan_inputs(
     elif language in cs.JS_TS_LANGUAGES:
         names = js_ts_parameter_names(func_node)
         scan, scope_bound = _JS_SCAN, _js_ts_scope_bound_names
-    elif language == cs.SupportedLanguage.CPP:
+    elif language in (cs.SupportedLanguage.C, cs.SupportedLanguage.CPP):
         names = cpp_parameter_names(func_node)
         scan, scope_bound = _CPP_SCAN, _cpp_scope_bound_names
     else:
