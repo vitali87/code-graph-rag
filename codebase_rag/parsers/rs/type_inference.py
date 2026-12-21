@@ -445,8 +445,41 @@ class RustTypeInferenceEngine:
                 binding = self._pattern_binding(node, scope, elements, payloads)
                 if binding:
                     bindings.append(binding)
+                elif node.type == cs.TS_RS_LET_DECLARATION:
+                    self._shadow_pattern_bindings(node, scope, bindings)
             stack.extend((child, scope) for child in reversed(node.named_children))
         return bindings
+
+    def _let_binding_type(self, node: Node) -> str | None:
+        if annotation := node.child_by_field_name(cs.FIELD_TYPE):
+            return self._binding_type_name(annotation)
+        value = node.child_by_field_name(cs.FIELD_VALUE)
+        return _constructed_type(value) if value is not None else None
+
+    def _shadow_pattern_bindings(
+        self, node: Node, scope: Node, bindings: list[_Binding]
+    ) -> None:
+        pattern = node.child_by_field_name(cs.TS_FIELD_PATTERN)
+        ident = self._pattern_identifier(pattern) if pattern is not None else None
+        name = safe_decode_text(ident) if ident is not None else None
+        if not name:
+            return
+        pos = node.start_byte
+        if not any(b[2] == name and b[0] <= pos < b[1] for b in bindings):
+            return
+        if let_type := self._let_binding_type(node):
+            bindings.append((node.end_byte, scope.end_byte, name, let_type))
+            return
+        updated: list[_Binding] = []
+        for b_start, b_end, b_name, b_type in bindings:
+            if b_name != name or not (b_start <= pos < b_end):
+                updated.append((b_start, b_end, b_name, b_type))
+                continue
+            if b_start < node.end_byte:
+                updated.append((b_start, node.end_byte, b_name, b_type))
+            if scope.end_byte < b_end:
+                updated.append((scope.end_byte, b_end, b_name, b_type))
+        bindings[:] = updated
 
     def _wrapper_entry(
         self, node: Node, scope: Node, elements: list[_Entry], payloads: list[_Entry]
@@ -1053,29 +1086,106 @@ _PATTERN_NODES = frozenset(
 )
 
 
-def _local_sequence_return(call: Node) -> str | None:
-    """Read a bare factory's declared sequence type in its own module."""
-    callee = call.child_by_field_name(cs.FIELD_FUNCTION)
-    if not callee or callee.type != cs.TS_IDENTIFIER:
-        return None
-    scope = call.parent
-    while scope and scope.type not in (cs.TS_RS_MOD_ITEM, cs.TS_RS_SOURCE_FILE):
-        scope = scope.parent
-    if scope and scope.type == cs.TS_RS_MOD_ITEM:
-        scope = scope.child_by_field_name(cs.FIELD_BODY)
-    if not scope:
-        return None
+def _matching_fn_return(container: Node, target: bytes) -> tuple[bool, str | None]:
     functions = [
         fn
-        for fn in scope.named_children
+        for fn in container.named_children
         if fn.type == cs.TS_RS_FUNCTION_ITEM
         and (name := fn.child_by_field_name(cs.FIELD_NAME))
-        and name.text == callee.text
+        and name.text == target
     ]
+    if not functions:
+        return False, None
     if len(functions) != 1:
-        return None
+        return True, None
     result = functions[0].child_by_field_name(cs.FIELD_RETURN_TYPE)
-    return _rust_element_type_name(result) if result else None
+    return True, (_rust_element_type_name(result) if result else None)
+
+
+def _use_binds_name(use_node: Node, target: bytes) -> bool:
+    stack = list(use_node.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type == cs.TS_IDENTIFIER and node.text == target:
+            return True
+        if node.type == cs.TS_SCOPED_IDENTIFIER:
+            leaf = node.child_by_field_name(cs.FIELD_NAME)
+            if leaf is not None and leaf.text == target:
+                return True
+            continue
+        if node.type == "use_as_clause":
+            alias = node.child_by_field_name(cs.FIELD_ALIAS)
+            if alias is not None and alias.text == target:
+                return True
+            continue
+        stack.extend(node.named_children)
+    return False
+
+
+def _block_shadows_fn(block: Node, target: bytes, call_pos: int) -> bool:
+    for stmt in block.named_children:
+        if stmt.type == cs.TS_RS_USE_DECLARATION and _use_binds_name(stmt, target):
+            return True
+        if stmt.type != cs.TS_RS_LET_DECLARATION or stmt.end_byte > call_pos:
+            continue
+        pattern = stmt.child_by_field_name(cs.TS_FIELD_PATTERN)
+        if (
+            pattern is not None
+            and pattern.type == cs.TS_IDENTIFIER
+            and pattern.text == target
+        ):
+            return True
+    return False
+
+
+def _param_shadows_fn(fn_item: Node, target: bytes) -> bool:
+    params = fn_item.child_by_field_name(cs.FIELD_PARAMETERS)
+    if params is None:
+        return False
+    for param in params.named_children:
+        if param.type != cs.TS_RS_PARAMETER:
+            continue
+        pattern = param.child_by_field_name(cs.TS_FIELD_PATTERN)
+        if (
+            pattern is not None
+            and pattern.type == cs.TS_IDENTIFIER
+            and pattern.text == target
+        ):
+            return True
+    return False
+
+
+def _local_sequence_return(call: Node) -> str | None:
+    """Read a bare factory's declared sequence type from the innermost visible scope."""
+    callee = call.child_by_field_name(cs.FIELD_FUNCTION)
+    if not callee or callee.type != cs.TS_IDENTIFIER or callee.text is None:
+        return None
+    target = callee.text
+    in_callable = True
+    scope = call.parent
+    while scope is not None:
+        if in_callable and scope.type == cs.TS_RS_BLOCK:
+            if _block_shadows_fn(scope, target, call.start_byte):
+                return None
+            found, elem = _matching_fn_return(scope, target)
+            if found:
+                return elem
+        elif in_callable and scope.type == cs.TS_RS_FUNCTION_ITEM:
+            if _param_shadows_fn(scope, target):
+                return None
+            in_callable = False
+        elif scope.type in (cs.TS_RS_MOD_ITEM, cs.TS_RS_SOURCE_FILE):
+            body = (
+                scope.child_by_field_name(cs.FIELD_BODY)
+                if scope.type == cs.TS_RS_MOD_ITEM
+                else scope
+            )
+            if body is None:
+                return None
+            found, elem = _matching_fn_return(body, target)
+            return elem if found else None
+        scope = scope.parent
+    return None
 
 
 def _wrapper_type(annotation: Node) -> tuple[str, str] | None:

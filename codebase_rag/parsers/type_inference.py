@@ -966,12 +966,34 @@ class TypeInferenceEngine:
         # A typed Some/Ok payload outranks the same arm's variant-name guess.
         scoped = engine.collect_pattern_bindings(caller_node, element_entries)
         for index, (start, end, name, target) in enumerate(scoped):
-            if cs.SEPARATOR_DOUBLE_COLON in target and cs.CHAR_ANGLE_OPEN not in target:
-                resolved = self._resolve_rust_type_qn(target, module_qn, exact=True)
-                if cs.SEPARATOR_DOUBLE_COLON in resolved:
-                    # An external element must not bind to a local namesake.
-                    scoped[index] = start, end, name, cs.CHAR_UNDERSCORE
+            resolved = self._resolve_rust_pattern_target(target, scope, start)
+            if resolved != target:
+                scoped[index] = start, end, name, resolved
         return scoped + bindings
+
+    def _resolve_rust_pattern_target(
+        self, target: str, scope: _RustPathScope, pos: int
+    ) -> str:
+        if cs.SEPARATOR_DOUBLE_COLON not in target or cs.CHAR_ANGLE_OPEN in target:
+            return target
+        head = target.partition(cs.SEPARATOR_DOUBLE_COLON)[0]
+        if head in _RUST_RELATIVE_PATH_HEADS:
+            candidate = self.import_processor._rewrite_rust_local_use_path(
+                target, scope.effective_module
+            )
+            resolved: str | None = follow_reexports(
+                candidate, self.import_processor.import_mapping, self.function_registry
+            )
+        else:
+            resolved = self._rust_scoped_type_path(target, scope, pos)
+        if (
+            resolved is None
+            or cs.SEPARATOR_DOUBLE_COLON in resolved
+            or resolved not in self.function_registry
+        ):
+            # An external element must not bind to a local namesake.
+            return cs.CHAR_UNDERSCORE
+        return resolved
 
     def _rust_variant_payload_type(
         self, variant_path: str, scope: _RustPathScope, arm_start: int
@@ -1029,7 +1051,7 @@ class TypeInferenceEngine:
         tail = rest.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         bound = self._rust_local_use(head, scope.module_qn, arm_start, scope.calls)
         mapping = self.import_processor.import_mapping
-        for owner in scope.calls.scopes:
+        for owner in (*scope.calls.scopes, scope.module_qn):
             if bound is not None:
                 break
             if (item := f"{owner}{cs.SEPARATOR_DOT}{head}") in self.function_registry:

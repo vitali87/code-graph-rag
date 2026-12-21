@@ -169,3 +169,96 @@ pub fn draw() { for w in widgets() { w.render(); } }
 """,
     )
     assert calls == {("draw", "Widget.render")}
+
+
+def test_inner_let_shadows_loop_binding(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4134: an inner `let w: Other = Other;` (or call-inferred
+    # `let w = make_other();`) inside a loop must shadow the loop variable `w`.
+    calls = _render_calls(
+        tmp_path,
+        mock_ingestor,
+        """
+fn make_other() -> Other { Other }
+pub fn draw_typed(ws: Vec<Widget>) {
+    for w in ws {
+        let w: Other = Other;
+        w.render();
+    }
+}
+pub fn draw_inferred(ws: Vec<Widget>) {
+    for w in ws {
+        let w = make_other();
+        w.render();
+    }
+}
+pub fn draw_nested_block(ws: Vec<Widget>) {
+    for w in ws {
+        {
+            let w: Other = Other;
+            w.render();
+        }
+        w.render();
+    }
+}
+""",
+    )
+    assert ("draw_typed", "Other.render") in calls
+    assert ("draw_typed", "Widget.render") not in calls
+    assert ("draw_inferred", "Other.render") in calls
+    assert ("draw_inferred", "Widget.render") not in calls
+    assert ("draw_nested_block", "Other.render") in calls
+    assert ("draw_nested_block", "Widget.render") in calls
+
+
+def test_aliased_module_element_path_resolves_through_imports(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4134: `use crate::models as m;` + `Vec<m::Widget>` must
+    # expand `m` through caller imports rather than treating `m::Widget` as external.
+    project = tmp_path / "patterns_alias"
+    _write(
+        project,
+        {
+            "Cargo.toml": '[package]\nname="patterns_alias"\nversion="0.1.0"\nedition="2021"\n',
+            "src/models.rs": "pub struct Widget;\nimpl Widget { pub fn render(&self) -> u32 { 1 } }\n",
+            "src/lib.rs": (
+                "mod models;\n"
+                "use crate::models as m;\n"
+                "pub fn draw(ws: Vec<m::Widget>) { for w in ws { w.render(); } }\n"
+            ),
+        },
+    )
+    create_and_run_updater(project, mock_ingestor, skip_if_missing="rust")
+    calls = {
+        (caller, target)
+        for caller, target in _calls(mock_ingestor)
+        if target.endswith(".render")
+    }
+    assert (
+        "patterns_alias.src.lib.draw",
+        "patterns_alias.src.models.Widget.render",
+    ) in calls
+
+
+def test_inner_function_shadows_module_factory(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    # Greptile P1, PR #4134: a nested `fn widgets() -> Vec<Other>` inside `draw`
+    # shadows the module-level `fn widgets() -> Vec<Widget>`.
+    calls = _render_calls(
+        tmp_path,
+        mock_ingestor,
+        """
+fn widgets() -> Vec<Widget> { vec![Widget] }
+pub fn draw() {
+    fn widgets() -> Vec<Other> { vec![Other] }
+    for w in widgets() {
+        w.render();
+    }
+}
+""",
+    )
+    assert ("draw", "Other.render") in calls
+    assert ("draw", "Widget.render") not in calls
