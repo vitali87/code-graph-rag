@@ -8695,20 +8695,9 @@ class CallResolver:
             )
         ) is not None:
             return constructed
-        cut = len(base)
-        for bracket in (cs.CHAR_ANGLE_OPEN, cs.CHAR_PAREN_OPEN):
-            idx = base.find(bracket)
-            if idx != -1 and idx < cut:
-                cut = idx
-        callee = base[:cut]
-        if not callee:
+        callee = self._extract_factory_callee(base, language)
+        if callee is None:
             return None
-        if cs.SEPARATOR_DOUBLE_COLON in callee:
-            # A `::`-qualified non-C++ callee is the Rust assoc path's job,
-            # handled by the caller; C++ namespace paths normalize to dots.
-            if language != cs.SupportedLanguage.CPP:
-                return None
-            callee = callee.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
         resolved = self.resolve_function_call(
             callee,
             module_qn,
@@ -8723,14 +8712,12 @@ class CallResolver:
             # #3240).
             receiver=receiver,
         )
-        if resolved is not None:
-            return_type = self._callee_return_type(resolved[1], language)
-            if return_type:
-                if language == cs.SupportedLanguage.RUST:
-                    return self._resolve_rust_return_type_qn(
-                        return_type, resolved[1], module_qn
-                    )
-                return self._resolve_type_to_class_qn(return_type, module_qn)
+        if resolved is not None and (
+            return_qn := self._resolve_factory_return_type(
+                resolved[1], module_qn, language
+            )
+        ):
+            return return_qn
         if language in (cs.SupportedLanguage.CPP, cs.SupportedLanguage.DART):
             # Constructor temporary: `X(...)` resolved to a ctor (never a
             # recorded return) or to nothing at all; if X names a registered
@@ -8738,6 +8725,36 @@ class CallResolver:
             # Dart `_Usage(...).generate()`).
             return self._resolve_type_to_class_qn(callee, module_qn)
         return None
+
+    @staticmethod
+    def _extract_factory_callee(
+        base: str, language: cs.SupportedLanguage | None
+    ) -> str | None:
+        cut = len(base)
+        for bracket in (cs.CHAR_ANGLE_OPEN, cs.CHAR_PAREN_OPEN):
+            idx = base.find(bracket)
+            if idx != -1 and idx < cut:
+                cut = idx
+        callee = base[:cut]
+        if not callee:
+            return None
+        if cs.SEPARATOR_DOUBLE_COLON in callee:
+            # A `::`-qualified non-C++ callee is the Rust assoc path's job,
+            # handled by the caller; C++ namespace paths normalize to dots.
+            if language != cs.SupportedLanguage.CPP:
+                return None
+            callee = callee.replace(cs.SEPARATOR_DOUBLE_COLON, cs.SEPARATOR_DOT)
+        return callee
+
+    def _resolve_factory_return_type(
+        self, callee_qn: str, module_qn: str, language: cs.SupportedLanguage | None
+    ) -> str | None:
+        return_type = self._callee_return_type(callee_qn, language)
+        if not return_type:
+            return None
+        if language == cs.SupportedLanguage.RUST:
+            return self._resolve_rust_return_type_qn(return_type, callee_qn, module_qn)
+        return self._resolve_type_to_class_qn(return_type, module_qn)
 
     def _resolve_rust_return_type_qn(
         self, return_type: str, callee_qn: str, caller_module_qn: str
