@@ -8734,6 +8734,15 @@ class CallResolver:
             possible_matches = self._csharp_prefer_imported(
                 possible_matches, module_qn, call_name
             )
+            if (
+                not constructing
+                and cs.SEPARATOR_DOT in call_name
+                and len({qn_markers.owner_and_member(qn)[0] for qn in possible_matches})
+                > 1
+            ):
+                # No receiver type distinguished the owners. Ordering the
+                # methods by qualified name cannot choose one (#3102).
+                return None
 
         best_candidate_qn = self._best_trie_candidate(possible_matches, module_qn)
         logger.debug(

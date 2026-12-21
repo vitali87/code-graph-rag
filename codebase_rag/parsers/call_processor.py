@@ -2490,7 +2490,7 @@ def _ts_cast_target(member: Node) -> tuple[Node, str] | None:
         target = receiver.named_children[-1]
     elif receiver.type == cs.TS_TYPE_ASSERTION and (
         (arguments := receiver.named_child(0)) is not None
-        and arguments.type == "type_arguments"
+        and arguments.type == cs.TS_TYPE_ARGUMENTS
     ):
         target = arguments.named_child(0)
     if target is None:
@@ -5780,9 +5780,10 @@ class CallProcessor:
                 caller_node, module_qn, language, local_var_types
             )
         if language == cs.SupportedLanguage.JAVA:
-            return type_inference.java_type_inference.collect_scoped_declarations(
+            java = type_inference.java_type_inference
+            return java.collect_scoped_declarations(
                 caller_node, module_qn, local_var_types
-            )
+            ) + java.lambda_bindings(caller_node, module_qn)
         return []
 
     @staticmethod

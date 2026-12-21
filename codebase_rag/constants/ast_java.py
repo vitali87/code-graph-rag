@@ -86,6 +86,71 @@ JAVA_LOCAL_SCOPE_TYPES = frozenset(
     }
 )
 TS_JAVA_LAMBDA_EXPRESSION = "lambda_expression"
+JAVA_LISTS = frozenset({"List", "ArrayList", "LinkedList", "CopyOnWriteArrayList"})
+JAVA_COLLECTION_TYPES = JAVA_LISTS | frozenset(
+    {"Set", "HashSet", "Collection", "Iterable"}
+)
+JAVA_GETTER_PATTERN = "get"
+JAVA_STREAM_SOURCES = frozenset({"stream", "parallelStream"})
+JAVA_STREAM_PRESERVING = frozenset(
+    {
+        "filter",
+        "peek",
+        "sorted",
+        "distinct",
+        "skip",
+        "limit",
+        "takeWhile",
+        "dropWhile",
+        "parallel",
+        "sequential",
+        "unordered",
+    }
+)
+JAVA_STREAM_CALLBACKS = frozenset(
+    {
+        "forEach",
+        "forEachOrdered",
+        "map",
+        "mapToInt",
+        "mapToDouble",
+        "mapToLong",
+        "flatMap",
+        "filter",
+        "peek",
+        "anyMatch",
+        "allMatch",
+        "noneMatch",
+        "takeWhile",
+        "dropWhile",
+    }
+)
+JAVA_OPTIONAL_CALLBACKS = frozenset(
+    {"map", "flatMap", "filter", "ifPresent", "ifPresentOrElse"}
+)
+JAVA_FUTURE_CALLBACKS = frozenset(
+    {
+        "thenApply",
+        "thenApplyAsync",
+        "thenAccept",
+        "thenAcceptAsync",
+        "thenCompose",
+        "thenComposeAsync",
+    }
+)
+JAVA_STREAM_TYPES = frozenset({"Stream"})
+JAVA_OPTIONAL_TYPES = frozenset({"Optional"})
+JAVA_FUTURE_TYPES = frozenset({"CompletableFuture", "CompletionStage"})
+JAVA_MAP_TYPES = frozenset(
+    {
+        "Map",
+        "HashMap",
+        "LinkedHashMap",
+        "TreeMap",
+        "ConcurrentMap",
+        "ConcurrentHashMap",
+    }
+)
 
 # Tree-sitter field names for child_by_field_name
 TS_FIELD_NAME = "name"
