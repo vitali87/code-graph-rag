@@ -105,6 +105,17 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         # which names are locals rather than the module's imports.
         if node.type == cs.TS_PY_CALL:
             return self._infer_call_expression_type(node, module_qn, scope)
+        if node.type == cs.TS_PY_CONDITIONAL_EXPRESSION:
+            # Only the value arms contribute a type to a field assigned here.
+            values = [
+                child for child in node.named_children if child.type != cs.TS_COMMENT
+            ]
+            if len(values) == 3 and values[0].type == values[2].type == cs.TS_PY_CALL:
+                first = self._infer_call_expression_type(values[0], module_qn, scope)
+                if first and first == self._infer_call_expression_type(
+                    values[2], module_qn, scope
+                ):
+                    return first
         if node.type == cs.TS_PY_LIST_COMPREHENSION and (
             body_node := node.child_by_field_name(cs.TS_FIELD_BODY)
         ):

@@ -217,7 +217,7 @@ def test_static_call_resolution_exact_heuristic_rebound_callbacks_and_overload(
 
 
 def test_python_property_read_write_and_receiver_resolution(tmp_path: Path) -> None:
-    # Receiver class required, writes skipped, inherited & lambda default exact, heuristic & multi-site preserved.
+    # A property needs a bound receiver at each site, including lambda defaults.
     m = _run_py(
         tmp_path / "props",
         {
@@ -229,7 +229,7 @@ def test_python_property_read_write_and_receiver_resolution(tmp_path: Path) -> N
                 "class Child(Base):\n"
                 "    def label(self):\n        return self.title.upper()\n"
                 "    def lam(self):\n        return lambda self=self.title: self\n"
-                "    def both(self, value):\n        return self.title, value.title\n\n"
+                "    def both(self, value):\n        return self.title, value.title, self.title\n\n"
                 "def free_read(value):\n    return value.name.upper()\n"
             )
         },
@@ -242,7 +242,7 @@ def test_python_property_read_write_and_receiver_resolution(tmp_path: Path) -> N
     assert not any(src.endswith(".models.Plain.update") for src, _, _ in edges)
     assert _resolutions(m, ".models.Child.label")["title"] == {cs.EdgeResolution.EXACT}
     assert _resolutions(m, ".models.Child.lam")["title"] == {cs.EdgeResolution.EXACT}
-    assert _resolutions(m, ".models.free_read")["name"] == {cs.EdgeResolution.HEURISTIC}
+    assert "name" not in _resolutions(m, ".models.free_read")
 
     reads = [
         props
@@ -252,7 +252,6 @@ def test_python_property_read_write_and_receiver_resolution(tmp_path: Path) -> N
     assert len(reads) == 2
     assert {str(p[cs.KEY_RESOLUTION]) for p in reads} == {
         cs.EdgeResolution.EXACT,
-        cs.EdgeResolution.HEURISTIC,
     }
     assert len({(p[cs.KEY_LINE], p[cs.KEY_COL]) for p in reads}) == 2
     assert (
@@ -265,7 +264,7 @@ def test_python_property_read_write_and_receiver_resolution(tmp_path: Path) -> N
                 )
             ]
         )
-        == 1
+        == 2
     )
 
     # Direct writes vs augmented assignment vs nested assignment target reads.

@@ -16090,33 +16090,94 @@ class CallProcessor:
         local_var_types: dict[str, str] | None,
         class_context: str | None,
     ) -> tuple[str, str] | None:
-        receiver, _, property_name = attr_text.rpartition(cs.SEPARATOR_DOT)
-        # Only the method's bound receiver denotes the enclosing class: an
-        # ordinary parameter that happens to be named `self` or `cls` holds a
-        # caller-supplied value, so it takes the receiver-resolution path.
-        if not (
+        obj = unparenthesized(node.child_by_field_name(cs.FIELD_OBJECT))
+        if obj is None or not (receiver := safe_decode_text(obj)):
+            return None
+        property_name = attr_text.rpartition(cs.SEPARATOR_DOT)[-1]
+        resolver = self._resolver
+        engine = resolver.type_inference.python_type_inference
+        through_class = False
+        if (
             class_context
             and receiver
             in PythonTypeInferenceEngine._receiver_parameter_names(caller_node)
             and not self._python_lambda_rebinds(node, caller_node, receiver)
         ):
-            return self._resolver.resolve_function_call(
+            through_class = PythonTypeInferenceEngine.receiver_is_the_class(caller_node)
+            owner = class_context
+        elif obj.type == cs.TS_PY_CALL:
+            # A construction or factory result is not a local. Retain its
+            # return-type lookup, but never a unique method-name guess.
+            target = resolver.resolve_function_call(
                 attr_text,
                 module_qn,
                 local_var_types,
                 class_context,
                 caller_qn,
+                cs.SupportedLanguage.PYTHON,
+                call_point=node.start_byte,
             )
-        if PythonTypeInferenceEngine.receiver_is_the_class(caller_node):
-            # `cls.name` hands back the property object: no getter runs.
+            if resolver.last_resolution == cs.EdgeResolution.EXACT:
+                return target
             return None
-        callee_info = self._resolver._try_resolve_method(class_context, property_name)
-        if callee_info is None or not self._resolver.function_registry.is_property(
-            callee_info[1]
-        ):
+        else:
+            type_name = (local_var_types or {}).get(receiver)
+            if resolver._receiver_typed_by_name(attr_text, caller_qn):
+                return None
+            through_class = type_name is None or (
+                obj.type == cs.TS_PY_IDENTIFIER
+                and self._python_class_parameter(caller_node, receiver, module_qn)
+            )
+            owner = self._python_property_owner(type_name or receiver, module_qn)
+            if owner is None:
+                return None
+        target = resolver._method_by_mro(owner, property_name)
+        if target is None or not resolver.function_registry.is_property(target[1]):
             return None
-        self._resolver.last_resolution = cs.EdgeResolution.EXACT
-        return callee_info
+        if through_class:
+            # Client.headers returns an ordinary property object. A
+            # classproperty, in contrast, invokes its getter on the class.
+            method = engine._find_method_ast_node(target[1])
+            if not method or not engine._has_decorator(
+                method, cs.PY_CLASS_PROPERTY_DECORATORS
+            ):
+                return None
+        resolver.last_resolution = cs.EdgeResolution.EXACT
+        return target
+
+    def _python_class_parameter(
+        self, caller_node: Node, receiver: str, module_qn: str
+    ) -> bool:
+        # A type[T] parameter can have the same member lookup type as a T.
+        resolver = self._resolver
+        engine = resolver.type_inference.python_type_inference
+        annotation = engine.annotated_parameter_types(caller_node).get(receiver)
+        if not annotation:
+            return False
+        wrapper, _, args = annotation.partition("[")
+        alias = resolver.import_processor.import_mapping.get(module_qn, {}).get(
+            wrapper, wrapper
+        )
+        return (
+            bool(args)
+            and alias.rpartition(cs.SEPARATOR_DOT)[-1] in cs.PY_CLASS_OBJECT_TYPES
+        )
+
+    def _python_property_owner(self, type_name: str, module_qn: str) -> str | None:
+        resolver = self._resolver
+        registry = resolver.function_registry
+        type_name = resolver._strip_optional(type_name)
+        if cs.SEPARATOR_DOT in type_name:
+            if registry.get(type_name) == cs.NodeLabel.CLASS:
+                return type_name
+            return py_utils.resolve_dotted_class(
+                type_name, module_qn, resolver.import_processor, registry
+            )
+        imports = resolver.import_processor.import_mapping.get(module_qn, {})
+        owner = resolver._follow_reexports(
+            imports.get(type_name) or f"{module_qn}{cs.SEPARATOR_DOT}{type_name}"
+        )
+        return owner if registry.get(owner) == cs.NodeLabel.CLASS else None
 
     @staticmethod
     def _python_lambda_rebinds(node: Node, caller_node: Node, name: str) -> bool:

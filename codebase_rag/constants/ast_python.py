@@ -494,6 +494,7 @@ ABSTRACT_DECORATORS: frozenset[str] = frozenset({"abstractmethod", "abstractprop
 STATIC_DECORATORS: frozenset[str] = frozenset({"staticmethod"})
 # A class method binds `cls` even when called through its class.
 CLASSMETHOD_DECORATORS: frozenset[str] = frozenset({"classmethod"})
+PY_CLASS_PROPERTY_DECORATORS = frozenset({"classproperty"})
 # Methods Python binds to the class without a decorator.
 PY_IMPLICIT_CLASS_RECEIVERS: frozenset[str] = frozenset(
     {"__new__", "__init_subclass__", "__class_getitem__"}
