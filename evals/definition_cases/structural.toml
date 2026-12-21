@@ -1,0 +1,71 @@
+[Bash]
+file = "number.sh"
+source = """
+square() { echo "$(($1*$1))"; }
+function fourth { square "$(square "$1")"; }
+"""
+expected = [["Function", "square", 1], ["Function", "fourth", 2]]
+
+[Elixir]
+file = "number.ex"
+source = """
+defmodule Number do
+  def square(x), do: x*x
+end
+"""
+expected = [["Class", "Number", 1], ["Function", "square", 2]]
+
+[Haskell]
+file = "Number.hs"
+source = """
+module Number where
+data Flag = Ready | Busy
+square x = x*x
+"""
+expected = [["Class", "Flag", 2], ["Function", "square", 3]]
+
+[Kotlin]
+file = "Number.kt"
+source = """
+class Meter
+fun square(x: Int): Int = x*x
+"""
+expected = [["Class", "Meter", 1], ["Function", "square", 2]]
+
+[Nix]
+file = "number.nix"
+source = """
+let
+  square = x: x*x;
+  fourth = x: square (square x);
+in fourth
+"""
+expected = [["Function", "square", 2], ["Function", "fourth", 3]]
+
+[Ruby]
+file = "number.rb"
+source = """
+class Number
+  def square(x)
+    x*x
+  end
+end
+"""
+expected = [["Class", "Number", 1], ["Method", "square", 2]]
+
+[Solidity]
+file = "Number.sol"
+source = """
+contract Number {
+  function square(uint x) public pure returns (uint) { return x*x; }
+}
+"""
+expected = [["Class", "Number", 1], ["Method", "square", 2]]
+
+[Swift]
+file = "Number.swift"
+source = """
+struct Meter {}
+func square(_ x: Int) -> Int { x*x }
+"""
+expected = [["Class", "Meter", 1], ["Function", "square", 2]]

@@ -5,9 +5,15 @@ from pathlib import Path
 from codebase_rag import constants as cs
 from codebase_rag import cypher_queries as cq
 from codebase_rag import graph_updater as gu
+from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.flow_access.constants import KEY_SCOPE, KEY_THROUGH
+from codebase_rag.parsers.flow_access.constants import (
+    KEY_KIND,
+    KEY_SCOPE,
+    KEY_THROUGH,
+    FlowKind,
+)
 from codebase_rag.types_defs import (
     PropertyDict,
     PropertyValue,
@@ -52,6 +58,7 @@ class _CapturingIngestor:
     def __init__(self) -> None:
         self.nodes: dict[_NodeId, PropertyDict] = {}
         self.rels: list[_RelTuple] = []
+        self.resource_flows: set[tuple[str, str, str]] = set()
 
     def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
         # Production writes are MERGE (n {qn}) SET n += props: additive. Some
@@ -71,6 +78,13 @@ class _CapturingIngestor:
     ) -> None:
         from_label, _from_key, from_val = from_spec
         to_label, _to_key, to_val = to_spec
+        if (
+            rel_type == cs.RelationshipType.FLOWS_TO
+            and properties
+            and properties.get(KEY_KIND) == FlowKind.RESOURCE
+            and (scope := properties.get(KEY_SCOPE))
+        ):
+            self.resource_flows.add((str(scope), str(from_val), str(to_val)))
         self.rels.append(
             (str(from_label), from_val, str(rel_type), str(to_label), to_val)
         )
@@ -3818,7 +3832,9 @@ class _StatefulIngestor:
                 self._in.get((edge[3], edge[4]), set()).discard(edge)
 
 
-def _capture(target: Path, project_name: str) -> _CapturingIngestor:
+def _capture(
+    target: Path, project_name: str, *, flows: bool = False
+) -> _CapturingIngestor:
     parsers, queries = load_parsers()
     ingestor = _CapturingIngestor()
     exclude_paths, unignore_paths = ignore_rules(target)
@@ -3829,6 +3845,7 @@ def _capture(target: Path, project_name: str) -> _CapturingIngestor:
         queries=queries,
         exclude_paths=exclude_paths,
         unignore_paths=unignore_paths,
+        capture=resolve_capture([cs.CaptureGroup.IO.value]) if flows else None,
         project_name=project_name,
     ).run(force=True)
     return ingestor
@@ -4013,6 +4030,15 @@ def extract_cgr_lua_nodes(target: Path, project_name: str) -> dict[NodeKey, DefN
 def extract_cgr_lua_graph(target: Path, project_name: str) -> GraphData:
     return extract_cgr_lang_graph(
         target, project_name, ec.LUA_SUFFIX, ec.LUA_SCORED_NODE_KIND_VALUES
+    )
+
+
+def extract_cgr_ruby_graph(target: Path, project_name: str) -> GraphData:
+    return extract_cgr_lang_graph(
+        target,
+        project_name,
+        ec.RUBY_SUFFIX,
+        frozenset(kind.value for kind in ec.RUBY_SCORED_NODE_KINDS),
     )
 
 

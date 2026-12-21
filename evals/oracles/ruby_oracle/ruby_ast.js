@@ -22,8 +22,8 @@
 // nested inside a module are real definitions cgr does emit; they attach to
 // whatever namespace encloses the module.
 //
-// Containment edges: DEFINES from the enclosing class/module (or the file
-// module, keyed at line 0) to the definition.
+// Class members use DEFINES_METHOD. Other lexical definitions use DEFINES
+// from their enclosing scope, with the file module keyed at line 0.
 //
 // Prism is error tolerant: a file with a syntax error still yields a tree, so a
 // malformed file in a corpus degrades to whatever was recovered rather than
@@ -43,6 +43,7 @@ const KIND_METHOD = "Method";
 const KIND_CLASS = "Class";
 
 const REL_DEFINES = "DEFINES";
+const REL_DEFINES_METHOD = "DEFINES_METHOD";
 
 const nodes = [];
 const edges = [];
@@ -116,7 +117,9 @@ function record(kind, name, file, node, parentRef, lineAt) {
     end_line: span.end_line,
   });
   edges.push({
-    rel: REL_DEFINES,
+    rel: parentRef.kind === KIND_CLASS && kind === KIND_METHOD
+      ? REL_DEFINES_METHOD
+      : REL_DEFINES,
     parent: parentRef,
     child: { kind, name, file, line: span.line },
   });

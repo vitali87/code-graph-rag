@@ -1,0 +1,150 @@
+# Hand-labelled scopes. Each triple is (label, declared name, one-based line).
+# The examples are data. The evaluator only parses them.
+["C"]
+file = "number.c"
+source = """
+int square(int x) { return x*x; }
+int fourth(int x) { return square(square(x)); }
+"""
+expected = [["Function", "square", 1], ["Function", "fourth", 2]]
+
+["C#"]
+file = "Number.cs"
+source = """
+class Number {
+    int Square(int x) => x*x;
+}
+"""
+expected = [["Class", "Number", 1], ["Method", "Square", 2]]
+
+["C++"]
+file = "number.cpp"
+source = """
+class Number {
+    int square(int x) { return x*x; }
+};
+"""
+expected = [["Class", "Number", 1], ["Method", "square", 2]]
+
+[Dart]
+file = "number.dart"
+source = """
+class Number {
+  int square(int x) => x*x;
+}
+"""
+expected = [["Class", "Number", 1], ["Method", "square", 2]]
+
+[Go]
+file = "number.go"
+source = """
+package number
+type Number struct{}
+func (Number) Square(x int) int { return x*x }
+"""
+expected = [["Class", "Number", 2], ["Method", "Square", 3]]
+
+[Java]
+file = "Number.java"
+source = """
+class Number {
+    int square(int x) { return x*x; }
+}
+"""
+expected = [["Class", "Number", 1], ["Method", "square", 2]]
+
+[JavaScript]
+file = "number.js"
+source = """
+export function square(x) { return x*x; }
+export function fourth(x) { return square(square(x)); }
+"""
+expected = [["Function", "square", 1], ["Function", "fourth", 2]]
+
+[Julia]
+file = "number.jl"
+source = """
+struct PairOfInts
+  x::Int
+  y::Int
+end
+square(x::Int) = x*x
+"""
+expected = [["Class", "PairOfInts", 1], ["Function", "square", 5]]
+
+["Lean 4"]
+file = "Number.lean"
+source = """
+structure PairOfNats where
+  x : Nat
+  y : Nat
+def square (x : Nat) : Nat := x*x
+"""
+expected = [["Class", "PairOfNats", 1], ["Function", "square", 4]]
+
+[Lua]
+file = "number.lua"
+source = """
+local function square(x) return x*x end
+local function fourth(x) return square(square(x)) end
+"""
+expected = [["Function", "square", 1], ["Function", "fourth", 2]]
+
+[PHP]
+file = "number.php"
+source = """
+<?php
+function square($x) { return $x*$x; }
+function fourth($x) { return square(square($x)); }
+"""
+expected = [["Function", "square", 2], ["Function", "fourth", 3]]
+
+[Python]
+file = "number.py"
+source = """
+class Number:
+    def square(self, x): return x*x
+"""
+expected = [["Class", "Number", 1], ["Method", "square", 2]]
+
+[Rust]
+file = "number.rs"
+source = """
+fn square(x: i32) -> i32 { x*x }
+fn fourth(x: i32) -> i32 { square(square(x)) }
+"""
+expected = [["Function", "square", 1], ["Function", "fourth", 2]]
+
+["TypeScript (TSX)"]
+file = "number.tsx"
+source = """
+export function Label() { return <span />; }
+export function Badge() { return <Label />; }
+"""
+expected = [["Function", "Label", 1], ["Function", "Badge", 2]]
+
+[TypeScript]
+file = "number.ts"
+source = """
+export interface Counter {
+  increment(): number
+}
+"""
+expected = [["Interface", "Counter", 1], ["Method", "increment", 2]]
+
+[Scala]
+file = "Number.scala"
+source = """
+class Number {
+  def square(x: Int): Int = x*x
+}
+"""
+expected = [["Class", "Number", 1], ["Method", "square", 2]]
+
+["SQL (PostgreSQL)"]
+file = "number.sql"
+source = """
+CREATE FUNCTION square(x int) RETURNS int AS $$ SELECT x*x $$ LANGUAGE sql;
+CREATE FUNCTION fourth(x int) RETURNS int AS $$ SELECT square(square(x)) $$ LANGUAGE sql;
+"""
+expected = [["Function", "square", 1], ["Function", "fourth", 2]]

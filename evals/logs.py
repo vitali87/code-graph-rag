@@ -63,6 +63,11 @@ CSHARP_CGR_DONE = "cgr C# nodes: {count}"
 CSHARP_EXTRACTING_ORACLE = "Running Roslyn syntax oracle ({binary}) over {target}"
 CSHARP_ORACLE_DONE = "C# oracle nodes: {count}"
 CSHARP_ORACLE_MISSING = "dotnet not found on PATH; cannot run the C# oracle"
+RUBY_EXTRACTING_CGR = "Building cgr Ruby nodes for {target} (project={project})"
+RUBY_CGR_DONE = "cgr Ruby nodes: {count}"
+RUBY_EXTRACTING_ORACLE = "Running Prism oracle ({binary}) over {target}"
+RUBY_ORACLE_DONE = "Prism nodes: {count}"
+RUBY_TIER_MISSING = "Install the ast-grep extra to grade Ruby structure."
 LUA_EXTRACTING_CGR = "Building cgr Lua nodes for {target} (project={project})"
 LUA_CGR_DONE = "cgr Lua nodes: {count}"
 LUA_EXTRACTING_ORACLE = "Running luaparse oracle ({binary}) over {target}"
@@ -189,3 +194,20 @@ PARITY_SUMMARY = (
 PARITY_DIFFERS = "  differs: {name}"
 PARITY_ERRORS = "  error:   {name}: {error}"
 JARVIS_FETCHING = "Fetching the JARVIS micro-benchmark at {commit}"
+
+RESOLVED_FILES = "{language} oracle covered {checked} of {selected} files, {symbols} declarations and {flows} flow scopes"
+RESOLVED_NO_FILES = "No eligible {language} sources in {target}"
+RESOLVED_INVALID = "{language} compiler oracle failed: {error}"
+RESOLVED_MISSING = "{binary} is required for the resolved-edge oracle"
+RESOLVED_EMPTY = "The compiler found no gradeable edges for this selection."
+RESOLVED_UNSUPPORTED = "Compiler resolution is unavailable for {language}."
+RESOLVED_GO_MODULE = "The Go oracle needs a go.mod at the target root."
+RESOLVED_INVALID_REFERENCES = (
+    "Compiler output contains invalid or ambiguous source references."
+)
+RUBY_ORACLE_MISSING = "Prism requires {binary} and npm on PATH."
+DEFINITION_SKIP = "No installed parser for {language}. No grade recorded."
+DEFINITION_INVALID = "Invalid or missing definition case for {language}"
+RESOLVED_JOIN = (
+    "Matched {matched} of {available} compiler declarations to indexed definitions"
+)
