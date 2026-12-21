@@ -136,7 +136,48 @@ class _BindingCtx(NamedTuple):
     bindings: dict[str, Node | None]
 
 
-def _has_js_credentials(node: Node, imports: Mapping[str, str]) -> bool:
+_JS_LOAD_METHODS = ("loadPackageDefinition", "load")
+_JS_UNWRAP_EXPR = (
+    cs.TS_PARENTHESIZED_EXPRESSION,
+    cs.TS_AS_EXPRESSION,
+    cs.TS_NON_NULL_EXPRESSION,
+    cs.TS_SATISFIES_EXPRESSION,
+)
+_SIMPLE_TARGETS = (
+    cs.TS_IDENTIFIER,
+    cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN,
+    cs.TS_PY_ATTRIBUTE,
+    cs.TS_MEMBER_EXPRESSION,
+    cs.TS_GO_SELECTOR_EXPRESSION,
+)
+_IGNORED_TARGETS = (
+    cs.TS_PY_SUBSCRIPT,
+    cs.TS_SUBSCRIPT_EXPRESSION,
+    cs.TS_GO_INDEX_EXPRESSION,
+)
+type _Expiry = tuple[int, str, bool, Node | None]
+
+
+def _target_keys(node: Node) -> Iterator[str]:
+    if node.type in _SIMPLE_TARGETS:
+        if text := safe_decode_text(node):
+            yield text
+        return
+    if node.type == cs.TS_PAIR_PATTERN:
+        if (val := node.child_by_field_name(cs.FIELD_VALUE)) is not None:
+            yield from _target_keys(val)
+        return
+    if node.type in (cs.TS_ASSIGNMENT_PATTERN, cs.TS_OBJECT_ASSIGNMENT_PATTERN):
+        if (left := node.child_by_field_name(cs.FIELD_LEFT)) is not None:
+            yield from _target_keys(left)
+        return
+    if node.type in _IGNORED_TARGETS:
+        return
+    for child in node.named_children:
+        yield from _target_keys(child)
+
+
+def _has_js_credentials(node: Node, ctx: _BindingCtx) -> bool:
     args = node.child_by_field_name(cs.FIELD_ARGUMENTS)
     if args is None or args.named_child_count < 2:
         return False
@@ -144,11 +185,44 @@ def _has_js_credentials(node: Node, imports: Mapping[str, str]) -> bool:
     if credentials.type != cs.TS_CALL_EXPRESSION:
         return False
     parts = _qualified_call(credentials).split(cs.SEPARATOR_DOT)
-    return (
-        len(parts) == 3
-        and parts[1] == _JS_CREDENTIALS
-        and imports.get(parts[0]) in _JS_IMPORTS
-    )
+    if len(parts) == 3 and parts[1] == _JS_CREDENTIALS:
+        return parts[0] not in ctx.bindings and ctx.imports.get(parts[0]) in _JS_IMPORTS
+    if len(parts) == 2 and parts[0] not in ctx.bindings:
+        return ctx.imports.get(parts[0]) in {
+            f"{imp}.{_JS_CREDENTIALS}" for imp in _JS_IMPORTS
+        }
+    return False
+
+
+def _unwrap_js_base(node: Node | None) -> Node | None:
+    while node is not None:
+        if node.type == cs.TS_MEMBER_EXPRESSION:
+            node = node.child_by_field_name(cs.FIELD_OBJECT)
+        elif node.type in _JS_UNWRAP_EXPR and node.named_children:
+            node = node.named_children[0]
+        else:
+            return node
+    return None
+
+
+def _is_js_grpc_load_call(node: Node, ctx: _BindingCtx, *, local: bool) -> bool:
+    if node.type != cs.TS_CALL_EXPRESSION:
+        return False
+    recv, method = _call(node)
+    if method not in _JS_LOAD_METHODS:
+        return False
+    if recv is None:
+        if local and method in ctx.bindings:
+            return False
+        target = ctx.imports.get(method, "")
+        return any(
+            target == imp or target.startswith(imp + cs.SEPARATOR_DOT)
+            for imp in _JS_IMPORTS
+        )
+    recv_name = safe_decode_text(recv) or ""
+    if local and recv_name in ctx.bindings:
+        return False
+    return ctx.imports.get(recv_name) in _JS_IMPORTS
 
 
 def _may_use_grpc(
@@ -193,11 +267,26 @@ def _init_param_bindings(
 def _bind_param_identifiers(
     param: Node, lang: cs.SupportedLanguage, bindings: dict[str, Node | None]
 ) -> None:
+    if lang == _L.GO:
+        for name in param.children_by_field_name(cs.FIELD_NAME):
+            for key in _target_keys(name):
+                bindings[key] = None
+        return
+    target = param.child_by_field_name(cs.FIELD_PATTERN) or param.child_by_field_name(
+        cs.FIELD_NAME
+    )
+    if target is not None:
+        for key in _target_keys(target):
+            bindings[key] = None
+        return
+    if lang in _JS:
+        for key in _target_keys(param):
+            bindings[key] = None
+        return
     for child in param.named_children:
         if child.type == cs.TS_IDENTIFIER:
             bindings[safe_decode_text(child) or ""] = None
-            if lang != _L.GO:
-                return
+            return
 
 
 def _is_block_declaration(node: Node, lang: cs.SupportedLanguage) -> bool:
@@ -208,26 +297,58 @@ def _is_block_declaration(node: Node, lang: cs.SupportedLanguage) -> bool:
     return node.type in (cs.TS_GO_VAR_SPEC, cs.TS_GO_SHORT_VAR_DECLARATION)
 
 
+def _set_binding(
+    key: str,
+    value: Node | None,
+    end: int,
+    is_block: bool,
+    bindings: dict[str, Node | None],
+    expires: list[_Expiry],
+) -> None:
+    if not key:
+        return
+    if is_block:
+        expires.append((end, key, key in bindings, bindings.get(key)))
+    bindings[key] = value
+
+
+def _assignment_targets(node: Node) -> tuple[list[Node], Node | None]:
+    if node.type in _DECLARATIONS:
+        return node.children_by_field_name(cs.FIELD_NAME), node.child_by_field_name(
+            cs.FIELD_VALUE
+        )
+    left = node.child_by_field_name(cs.FIELD_LEFT)
+    rhs = node.child_by_field_name(cs.FIELD_RIGHT)
+    if left is None:
+        return [], rhs
+    if left.type == cs.TS_GO_EXPRESSION_LIST:
+        return list(left.named_children), rhs
+    return [left], rhs
+
+
 def _record_binding(
     node: Node,
     end: int,
     lang: cs.SupportedLanguage,
     bindings: dict[str, Node | None],
-    expires: list[tuple[int, str, Node | None]],
+    expires: list[_Expiry],
 ) -> None:
-    if node.type in _DECLARATIONS:
-        key = _field(node, cs.FIELD_NAME)
-        value = _one(node.child_by_field_name(cs.FIELD_VALUE))
-    else:
-        key = safe_decode_text(_one(node.child_by_field_name(cs.FIELD_LEFT))) or ""
-        value = _one(node.child_by_field_name(cs.FIELD_RIGHT))
-    if not key:
+    targets, rhs = _assignment_targets(node)
+    if not targets:
         return
-    if _is_block_declaration(node, lang):
-        expires.append((end, key, bindings.get(key)))
-    if value and value.type == cs.TS_IDENTIFIER:
-        value = bindings.get(safe_decode_text(value) or "")
-    bindings[key] = value
+    is_block = _is_block_declaration(node, lang)
+    if len(targets) == 1 and targets[0].type in _SIMPLE_TARGETS:
+        key = safe_decode_text(targets[0]) or ""
+        value = _one(rhs)
+        if value is not None and value.type == cs.TS_IDENTIFIER:
+            ident = safe_decode_text(value) or ""
+            if ident in bindings:
+                value = bindings[ident]
+        _set_binding(key, value, end, is_block, bindings, expires)
+        return
+    for target in targets:
+        for key in _target_keys(target):
+            _set_binding(key, None, end, is_block, bindings, expires)
 
 
 def _is_registration_call(
@@ -284,15 +405,65 @@ class GrpcBindings:
         _, members = self._go_package(module, qualifier)
         return self._go_service_members(members, stem)
 
-    def _js_client(self, node: Node, imports: Mapping[str, str]) -> str | None:
-        match = _JS_CLIENT.fullmatch(_field(node, cs.FIELD_CONSTRUCTOR))
+    def _is_js_grpc_expr(
+        self,
+        expr: Node | None,
+        anchor: Node,
+        ctx: _BindingCtx,
+        seen: set[str],
+        *,
+        local: bool,
+    ) -> bool:
+        base = _unwrap_js_base(expr)
+        if base is None:
+            return False
+        if _is_js_grpc_load_call(base, ctx, local=local):
+            return True
+        if base.type != cs.TS_IDENTIFIER:
+            return False
+        ident = safe_decode_text(base) or ""
+        return bool(ident) and self._js_has_grpc_provenance(
+            ident, anchor, ctx, seen, local=local
+        )
+
+    def _js_has_grpc_provenance(
+        self,
+        root: str,
+        anchor: Node,
+        ctx: _BindingCtx,
+        seen: set[str],
+        *,
+        local: bool,
+    ) -> bool:
+        if root in seen:
+            return False
+        next_seen = seen | {root}
+        if local and root in ctx.bindings:
+            return self._is_js_grpc_expr(
+                ctx.bindings[root], anchor, ctx, next_seen, local=True
+            )
+        if root in ctx.imports:
+            return True
+        found, mod_val = self._module_binding(anchor, root)
+        if found:
+            return self._is_js_grpc_expr(mod_val, anchor, ctx, next_seen, local=False)
+        return False
+
+    def _js_client(self, node: Node, ctx: _BindingCtx) -> str | None:
+        ctor = _field(node, cs.FIELD_CONSTRUCTOR)
+        match = _JS_CLIENT.fullmatch(ctor)
         if not match:
             return None
+        root = ctor.partition(cs.SEPARATOR_DOT)[0]
+        if not self._js_has_grpc_provenance(root, node, ctx, set(), local=True):
+            if root in ctx.bindings or self._module_binding(node, root)[0]:
+                return None
+            return match[1] if _has_js_credentials(node, ctx) else None
         if self.methods(match[1]):
             return match[1]
         # A dynamic grpc-js load may read the proto at runtime. A
         # qualified constructor by itself could instantiate any class.
-        return match[1] if _has_js_credentials(node, imports) else None
+        return match[1] if _has_js_credentials(node, ctx) else None
 
     def _go_client(self, name: str, module: str) -> str | None:
         match = _GO_STUB.fullmatch(name)
@@ -311,7 +482,7 @@ class GrpcBindings:
         if node is None:
             return None
         if ctx.lang in _JS and node.type == cs.TS_NEW_EXPRESSION:
-            return self._js_client(node, ctx.imports)
+            return self._js_client(node, ctx)
         if node.type not in _CALLS:
             return None
         name = _qualified_call(node)
@@ -392,16 +563,37 @@ class GrpcBindings:
             yield from self._java_subclass(owner, caller, method, source, imports)
 
     @staticmethod
-    def _module_object(node: Node, name: str) -> Node | None:
+    def _module_declarators(node: Node) -> Iterator[Node]:
         while (parent := node.parent) is not None:
             node = parent
         for statement in node.named_children:
-            for declaration in statement.named_children:
-                if (
-                    declaration.type == cs.TS_VARIABLE_DECLARATOR
-                    and _field(declaration, cs.FIELD_NAME) == name
-                ):
-                    return declaration.child_by_field_name(cs.FIELD_VALUE)
+            target = (
+                statement.child_by_field_name(cs.FIELD_DECLARATION)
+                if statement.type == cs.TS_EXPORT_STATEMENT
+                else statement
+            )
+            if target is None:
+                continue
+            for declaration in target.named_children:
+                if declaration.type == cs.TS_VARIABLE_DECLARATOR:
+                    yield declaration
+
+    @classmethod
+    def _module_binding(cls, node: Node, name: str) -> tuple[bool, Node | None]:
+        found = False
+        value: Node | None = None
+        for declaration in cls._module_declarators(node):
+            name_node = declaration.child_by_field_name(cs.FIELD_NAME)
+            if name_node is not None and name in _target_keys(name_node):
+                found = True
+                value = declaration.child_by_field_name(cs.FIELD_VALUE)
+        return found, value
+
+    @classmethod
+    def _module_object(cls, node: Node, name: str) -> Node | None:
+        for declaration in cls._module_declarators(node):
+            if _field(declaration, cs.FIELD_NAME) == name:
+                return declaration.child_by_field_name(cs.FIELD_VALUE)
         return None
 
     def _py_registered(
@@ -512,11 +704,14 @@ class GrpcBindings:
         ):
             return
         ctx = _BindingCtx(lang, module, imports, _init_param_bindings(caller, lang))
-        expires: list[tuple[int, str, Node | None]] = []
+        expires: list[_Expiry] = []
         for node, end in _visits(caller, has_own_pass):
             while expires and expires[-1][0] <= node.start_byte:
-                _, key, old = expires.pop()
-                ctx.bindings[key] = old
+                _, key, had_key, old = expires.pop()
+                if had_key:
+                    ctx.bindings[key] = old
+                else:
+                    ctx.bindings.pop(key, None)
             if node.type not in _CALLS:
                 _record_binding(node, end, lang, ctx.bindings, expires)
                 continue

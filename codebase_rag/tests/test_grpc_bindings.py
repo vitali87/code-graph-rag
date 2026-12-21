@@ -323,3 +323,131 @@ func hello(conn any) { c := genpb.NewGreeterClient(conn); c.SayHello() }
         "WRITES_TO",
         "resource::RPC::Greeter.SayHello",
     ) in edges
+
+
+def test_destructuring_assignments_invalidate_rebound_clients(tmp_path: Path) -> None:
+    # Codex P2, PR #4109: destructuring and multi-target assignments must
+    # invalidate each rebound receiver rather than keying on the full LHS text.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "go.mod": _FILES["go.mod"],
+            "gen/greeter_grpc.pb.go": _FILES["gen/greeter_grpc.pb.go"],
+            "py/main.py": """import greeter_pb2_grpc as pb
+def overwritten_tuple(channel, local_object, req):
+    c = pb.GreeterStub(channel)
+    c, other = (local_object, None)
+    return c.SayHello(req)
+def untouched_subscript(channel, items, req):
+    c = pb.GreeterStub(channel)
+    items[0], other = (local_object, None)
+    return c.SayBye(req)
+""",
+            "js/client.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+function overwrittenObject(addr, obj) {
+  let c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+  let a = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+  ({ a: c } = obj);
+  c.sayHello({});
+  a.sayBye({});
+}
+function overwrittenArray(addr, arr) {
+  let c = new pkg.Greeter(addr, grpc.credentials.createInsecure());
+  [c] = arr;
+  c.sayHello({});
+}
+""",
+            "client/client.go": """package client
+import pb "example.com/app/gen"
+func overwrittenMulti(conn any, local any) {
+  c := pb.NewGreeterClient(conn)
+  c, _ = local, nil
+  c.SayHello()
+}
+""",
+        },
+    )
+    assert not any(src.endswith(".overwritten_tuple") for src, _, _ in edges)
+    assert (
+        "proj.py.main.untouched_subscript",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) in edges
+    assert (
+        "proj.js.client.overwrittenObject",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) not in edges
+    assert (
+        "proj.js.client.overwrittenObject",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) in edges
+    assert not any(src.endswith(".overwrittenArray") for src, _, _ in edges)
+    assert not any(src.endswith(".overwrittenMulti") for src, _, _ in edges)
+
+
+def test_js_shadowed_and_non_grpc_constructor_qualifiers_are_silent(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4109: JS client detection must verify constructor qualifier
+    # provenance and respect parameter, local, and block-scoped shadowing.
+    edges = _edges(
+        tmp_path / "proj",
+        {
+            "greeter.proto": _FILES["greeter.proto"],
+            "client.js": """const grpc = require('@grpc/grpc-js');
+const pkg = grpc.loadPackageDefinition(definition).greet.v1;
+const fakePkg = { Greeter: class {} };
+function paramShadow(pkg) {
+  new pkg.Greeter().sayHello({});
+}
+function destructuredParamShadow({ pkg }) {
+  new pkg.Greeter().sayHello({});
+}
+function localShadow(other) {
+  const pkg = other;
+  new pkg.Greeter().sayHello({});
+}
+function fakeModulePkg() {
+  new fakePkg.Greeter().sayHello({});
+}
+function unknownGlobal() {
+  new stray.Greeter().sayHello({});
+}
+function blockShadowRestoresModule(addr, other) {
+  { const pkg = other; new pkg.Greeter().sayBye({}); }
+  new pkg.Greeter(addr, grpc.credentials.createInsecure()).sayHello({});
+}
+function localLoadedPkg(addr, creds) {
+  const loaded = grpc.loadPackageDefinition(definition).greet.v1;
+  new loaded.Greeter(addr, creds).sayBye({});
+}
+""",
+        },
+    )
+    for silent in (
+        ".paramShadow",
+        ".destructuredParamShadow",
+        ".localShadow",
+        ".fakeModulePkg",
+        ".unknownGlobal",
+    ):
+        assert not any(src.endswith(silent) for src, _, _ in edges)
+    assert (
+        "proj.client.blockShadowRestoresModule",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayHello",
+    ) in edges
+    assert (
+        "proj.client.blockShadowRestoresModule",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) not in edges
+    assert (
+        "proj.client.localLoadedPkg",
+        "READS_FROM",
+        "resource::RPC::Greeter.SayBye",
+    ) in edges
