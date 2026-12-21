@@ -67,6 +67,9 @@ class _Capture(NamedTuple):
         return cs.RelationshipType.FLOWS_TO in self.relationships
 
 
+_EMPTY_CAPTURE = _Capture(frozenset(), frozenset())
+
+
 def _manifest(index_dir: Path) -> tuple[str, JsonDict]:
     # An absent/malformed manifest or missing hash means compatibility cannot
     # be verified at all; proceeding would produce a delta with unknowable
@@ -147,7 +150,7 @@ def _node_key(node: pb.Node) -> NodeKey | None:
 
 
 def _node_map(
-    indexes: list[pb.GraphCodeIndex], excluded: _Capture
+    indexes: list[pb.GraphCodeIndex], excluded: _Capture = _EMPTY_CAPTURE
 ) -> dict[NodeKey, JsonDict]:
     nodes: dict[NodeKey, JsonDict] = {}
     for index in indexes:
@@ -189,7 +192,7 @@ _SITE_PROPS = frozenset(
 
 
 def _rel_map(
-    indexes: list[pb.GraphCodeIndex], excluded: _Capture
+    indexes: list[pb.GraphCodeIndex], excluded: _Capture = _EMPTY_CAPTURE
 ) -> dict[tuple[str, str, str], JsonDict]:
     rels: dict[tuple[str, str, str], JsonDict] = {}
     for index in indexes:
