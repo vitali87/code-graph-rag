@@ -716,3 +716,44 @@ namespace Acme {
         ("ConstrainedJagged", "ISink"),
         ("ConstrainedList", "ISink"),
     }
+
+
+def test_foreach_over_field_preserves_multidimensional_array_rank(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4062: qualifying elements of `List<int[,]>` must preserve
+    # `int[,]` rather than collapsing it to `int[]`, so overload resolution
+    # dispatches `this.Pick(matrix)` to `Pick(int[,])`.
+    _write(
+        tmp_path,
+        "MatrixOverload.cs",
+        """using System.Collections.Generic;
+namespace Acme {
+    public class BaseDispatcher {
+        protected readonly List<int[,]> inheritedMatrices;
+    }
+    public class Dispatcher : BaseDispatcher {
+        readonly List<int[,]> matrices;
+        public void Pick(int[] flat) {}
+        public void Pick(int[,] grid) {}
+        public void RunOwn() {
+            foreach (var matrix in matrices)
+                this.Pick(matrix);
+        }
+        public void RunInherited() {
+            foreach (var matrix in inheritedMatrices)
+                this.Pick(matrix);
+        }
+    }
+}""",
+    )
+    indexed = _index(tmp_path, MagicMock())
+    picks = {
+        (src.split(".")[-1], dst.split(".")[-1])
+        for src, rel, dst, props in indexed.edges
+        if rel == "CALLS" and ".Pick(" in dst and props["resolution"] == "exact"
+    }
+    assert picks == {
+        ("RunOwn", "Pick(int[,])"),
+        ("RunInherited", "Pick(int[,])"),
+    }

@@ -176,16 +176,25 @@ def annotate_type_ref(text: str) -> str:
     return type_ref(_normalize_type_name(text), generic_arity_of_type_text(text))
 
 
-def array_element_text(type_text: str) -> str | None:
-    """The element type of an array type: `T[]` and `T[,]` give `T`, a
-    jagged `T[][]` gives `T[]`; a type that is no array gives None."""
+def split_array_type_text(type_text: str) -> tuple[str, str] | None:
+    """Split an array type into `(element, rank)`: `T[]` -> `('T', '[]')`,
+    `T[,]` -> `('T', '[,]')`, jagged `T[][]` -> `('T[]', '[]')`; non-arrays
+    give None."""
     text = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
     if not text.endswith(cs.CSHARP_ARRAY_RANK_CLOSE):
         return None
-    element, rank, _ = text.rpartition(cs.CSHARP_ARRAY_RANK_OPEN)
-    if not rank:
+    element, open_bracket, tail = text.rpartition(cs.CSHARP_ARRAY_RANK_OPEN)
+    element = element.strip()
+    if not open_bracket or not element:
         return None
-    return element.strip() or None
+    return element, f"{open_bracket}{''.join(tail.split())}"
+
+
+def array_element_text(type_text: str) -> str | None:
+    """The element type of an array type: `T[]` and `T[,]` give `T`, a
+    jagged `T[][]` gives `T[]`; a type that is no array gives None."""
+    split = split_array_type_text(type_text)
+    return split[0] if split is not None else None
 
 
 def collection_element_text(type_text: str) -> str | None:

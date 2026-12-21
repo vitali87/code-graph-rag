@@ -95,6 +95,7 @@ from .utils import (
     local_binder,
     nullable_lifts,
     signature_type_name,
+    split_array_type_text,
     split_type_ref,
     strip_generic_arguments,
     type_parameter_constraints,
@@ -1811,9 +1812,10 @@ class CSharpTypeInferenceEngine:
         # Resolve inherited/partial field element types in the declaring
         # owner's file while checking type parameters at every nesting level
         # before resolving project types (Greptile P1, #4062).
-        if (inner := array_element_text(element)) is not None:
+        if (array_parts := split_array_type_text(element)) is not None:
+            inner, rank = array_parts
             qualified = self._qualify_field_element(inner, owner, bounds)
-            return None if qualified is None else f"{qualified}[]"
+            return None if qualified is None else f"{qualified}{rank}"
         if (inner := collection_element_text(element)) is not None:
             head = element.partition(cs.CHAR_ANGLE_OPEN)[0].strip()
             if not self._may_name_project_type(head):
