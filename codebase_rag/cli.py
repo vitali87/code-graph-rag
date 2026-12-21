@@ -3745,7 +3745,7 @@ def _emit_dead_code(
     # saved report (CI artifact, shared review) never reads as "all clean"
     # when whole languages went unanalyzed.
     notice = (
-        f"{structural_tier_symbols} symbol(s) in structural-tier languages were not analyzed (no call graph for these languages)."
+        f"{structural_tier_symbols} symbol(s) in structural-tier languages were not analyzed (call coverage is incomplete)."
         if structural_tier_symbols
         else ""
     )

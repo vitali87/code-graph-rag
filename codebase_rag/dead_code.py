@@ -919,9 +919,8 @@ def _is_rooted_test_symbol(
 
 
 def _in_structural_tier(path: str) -> bool:
-    # The ast-grep tier emits no CALLS edges, so nothing can reach its
-    # symbols: they stay roots without public roots too, or every one of them
-    # would be reported.
+    # Incomplete call coverage would leave structural symbols unreachable
+    # even when the project uses them. They stay roots in both modes.
     from .parsers.ast_grep_tier import structural_tier_extensions
 
     return path.endswith(tuple(structural_tier_extensions()))
@@ -1532,7 +1531,7 @@ def _row_qn(row: ResultRow) -> str:
 def count_structural_tier_symbols(node_rows: list[ResultRow]) -> int:
     """Count symbols the reachability walk could never have reported.
 
-    The ast-grep tier emits no CALLS edges and marks its symbols exported, so
+    The structural tier has partial call coverage and exports its symbols, so
     they are unconditional roots. Reporting this count keeps a "no dead code"
     result honest about the languages that were never analyzed.
     """

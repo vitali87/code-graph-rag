@@ -7,10 +7,12 @@ tree-sitter traversal. The `AstGrepTier` (`../ast_grep_tier.py`) loads every
 `Module`, `Function`, and `Class` nodes plus `DEFINES` and `IMPORTS`
 relationships, using [ast-grep](https://ast-grep.github.io/) patterns.
 
-This is a **basic** tier: there is no call-graph (`CALLS`) resolution, and names
-are flat (`<module>.<name>`) unless a config sets `scoped_names` (see below).
-Languages that need calls get a full tree-sitter `LanguageSpec`. The tier is active only when the `ast-grep` extra is
-installed (`pip install code-graph-rag[ast-grep]`); otherwise it is a no-op.
+Patterns emit flat names (`<module>.<name>`) unless a config sets
+`scoped_names`. The tier requires the `ast-grep` extra. The COBOL, PL/I, RPG
+and Fortran configs use `ast_grep_id` to select dedicated readers in
+`../legacy/`. They share declaration placement and import resolution and
+report a subset of named calls. Their IDs are excluded from pattern search
+because ast-grep has no registered grammar for them.
 
 ## Config format
 

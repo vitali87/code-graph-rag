@@ -170,15 +170,11 @@ sources open but one, which the warning names.
 
 ## Structural Support (ast-grep tier)
 
-These languages have no hand-written tree-sitter parser in cgr. They are
-handled by the pluggable [ast-grep](https://ast-grep.github.io/) tier, which
-emits `Module`, `Function` and `Class` nodes plus `IMPORTS` edges from a
-single YAML pattern file per language. Which node kinds a language yields
-depends on its config: the `-` entries below mark constructs the language
-does not have (Bash and Nix declare no class-like types).
-
-This is a **basic** tier: there is **no call-graph (`CALLS`) resolution**, so
-call-graph analyses such as dead-code detection skip these files.
+The `ast-grep` extra indexes definitions and imports. A YAML file per
+language supplies extensions and matching rules. COBOL, Fortran, PL/I and
+RPG use dedicated readers for their source formats and can follow some
+named calls. Dead-code detection skips the structural tier because call
+coverage is incomplete.
 
 Kotlin, Swift and Solidity name their members the way the tree-sitter tier
 does: a function in a type is a `Method` `<module>.<Type>.<name>` defined by
@@ -295,6 +291,10 @@ without `--clean`.
 | Haskell | .hs | equations and nullary binds, including operators and backtick names | data, newtype, type, class | import |
 | Solidity | .sol | functions, constructors, modifiers, `receive`/`fallback`, events, custom errors | contracts, interfaces, libraries, structs, enums, user-defined value types | import |
 | Bash | .sh, .bash | all three `function`/`()` spellings | - | source, . |
+| COBOL | .cob, .cbl, .cobol, .cpy, .copy | programs, sections, paragraphs | record groups | COPY |
+| Fortran | .f, .for, .ftn, .f77, .f90, .f95, .f03, .f08, .f18 | programs, functions, subroutines | modules, derived types | USE, INCLUDE |
+| PL/I | .pli, .pl1, .plinc, .inc | procedures | level-one structures | %INCLUDE, %XINCLUDE |
+| RPG | .rpg, .rpgle, .sqlrpgle, .rpgleinc | procedures, subroutines | data structures | /COPY, /INCLUDE |
 | Nix | .nix | lambda bindings | - | import |
 
 ![cgr start --update-graph on JakeWharton/timber, and cgr graph resolve plant returning Kotlin methods named Timber_kt.Timber.plant, with @line suffixes on the overloads](../assets/demos/language-support-ast-grep.gif)
@@ -306,6 +306,37 @@ To add another language, drop a YAML file into
 [README](https://github.com/vitali87/code-graph-rag/blob/main/codebase_rag/parsers/ast_grep_patterns/README.md)
 there for the rule format. YAML alone works for grammars bundled with
 ast-grep. Other grammars need an installed library and a registration step.
+
+### COBOL, Fortran, PL/I and RPG
+
+Install `code-graph-rag[ast-grep]` to index these languages. Their readers
+share the structural tier's file names and definition scopes. They preserve
+source spelling and match names without regard to case. They can follow
+statically named calls. They do not provide ast-grep pattern search.
+
+| Language | Definitions and calls | Imports |
+|---|---|---|
+| COBOL | `PROGRAM-ID`, sections, paragraphs, level-one record groups, `PERFORM` and literal `CALL` | `COPY` |
+| Fortran | Programs, modules, derived types, subroutines, functions and direct `CALL` statements | `USE`, including `ONLY` and renames, and literal includes |
+| PL/I | Procedures, nested procedures, level-one structures and named `CALL` statements | `%INCLUDE` and `%XINCLUDE` |
+| RPG | Free-form procedures, data structures, subroutines, fixed RPG IV specifications, `CALLP` and `EXSR` | `/COPY` and `/INCLUDE` |
+
+For `pay/pay.cbl` containing `PROGRAM-ID. PAYROLL.`, run
+`cgr graph callees demo.pay.pay_cbl.PAYROLL -p demo` to follow a `PERFORM`
+to its paragraph. Run `cgr graph importers demo.pay.card_cpy -p demo`
+to see which programs copy `pay/card.cpy`.
+
+Fortran uses [tree-sitter-fortran](https://pypi.org/project/tree-sitter-fortran/).
+The other readers recognize statements and column layouts in text exports.
+Convert EBCDIC source to UTF-8 before indexing. A shared `.inc` file needs
+a PL/I declaration. Include members resolve beside the caller or by a
+unique name in the same language. External procedures matched by name
+alone have heuristic confidence. Tied names stay unresolved.
+
+The readers do not expand macros or copybooks, run a precompiler, resolve
+computed targets or interpret database statements. Fortran array references
+can look like function invocations, so expression calls are omitted. Changes
+to providers recheck files of the same language, including unchanged callers.
 
 ## Document Support (document tier)
 

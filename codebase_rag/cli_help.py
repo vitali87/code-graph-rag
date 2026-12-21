@@ -811,7 +811,7 @@ HELP_DEADCODE_PUBLIC_ROOTS = (
     "--no-public-roots, for an application or service, a symbol is a root "
     "only as an entry point, test, decorated handler or runtime hook, so "
     "unused public code is reported. Symbols in structural-tier languages "
-    "stay roots, having no call graph."
+    "stay roots because call coverage is incomplete."
 )
 
 HELP_DUPLICATES_THRESHOLD = (
