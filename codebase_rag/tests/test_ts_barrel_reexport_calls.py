@@ -704,6 +704,27 @@ export function shadowFactory(make) { const job = make(); return job.run() }
         assert not _calls(store, f"proj.app.{caller}")
 
 
+def test_factory_through_a_barrel_returns_a_prototype_instance(tmp_path: Path) -> None:
+    store = _index(
+        tmp_path / "proj",
+        {
+            "lib/worker.js": """function Worker() {}
+Worker.prototype.run = function() { return 1 }
+export function makeWorker() { return new Worker() }
+""",
+            "lib/index.js": "export { makeWorker as build } from './worker'",
+            "app.js": """import { build } from './lib'
+export function work() { const job = build(); return job.run() }
+""",
+            "other.js": "export class Other { run() { return 2 } }",
+        },
+    )
+    assert set(_calls(store, "proj.app.work").values()) == {
+        ("proj.lib.worker.makeWorker", EXACT),
+        ("proj.lib.worker.Worker.run", EXACT),
+    }
+
+
 def test_shadowed_destructured_factory_does_not_reach_barrel_export(
     tmp_path: Path,
 ) -> None:

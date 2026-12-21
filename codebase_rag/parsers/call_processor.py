@@ -17807,7 +17807,7 @@ class CallProcessor:
             and self._js_factory_is_shadowed(ctor_node, ctor_name)
         ):
             return None
-        return self._js_registered_class(ctor_name, factory_module)
+        return self._js_value_type_class_qn(expr, factory_module, 0)
 
     def _js_direct_return_class(
         self, fn_node: Node, factory_module: str
