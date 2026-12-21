@@ -1188,6 +1188,8 @@ RETURN labels(a)[0] AS from_label, a.qualified_name AS from_qn,
 # excluded here; their count is reported separately as "not analyzed".
 _DUPLICATES_NODE_LABELS = "|".join((NodeLabel.FUNCTION.value, NodeLabel.METHOD.value))
 
+# Fingerprint order breaks ties and determines which pairs fit the scan
+# budget. Including generated modules can change the database's scan order.
 CYPHER_DUPLICATE_FINGERPRINTS = f"""MATCH (n)
 WHERE ({_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.ast_fingerprint IS NOT NULL
        AND n.qualified_name STARTS WITH $project_prefix)
@@ -1200,7 +1202,8 @@ RETURN labels(n)[0] AS label, n.qualified_name AS qualified_name, n.generated AS
        n.end_line AS end_line,
        n.ast_fingerprint AS ast_fingerprint,
        n.ast_fingerprint_nodes AS ast_fingerprint_nodes,
-       n.ast_branch_fingerprints AS ast_branch_fingerprints"""
+       n.ast_branch_fingerprints AS ast_branch_fingerprints
+ORDER BY label, qualified_name"""
 
 CYPHER_DUPLICATE_SKIPPED_COUNT = f"""MATCH (n)
 WHERE {_any_label("n", _DUPLICATES_NODE_LABELS)} AND n.qualified_name STARTS WITH $project_prefix

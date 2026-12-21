@@ -289,3 +289,41 @@ def test_nested_project_generated_module_does_not_suppress_parent_duplicates(
             "_parent_b",
         }
         assert report.generated_symbols == 0
+
+
+def test_tied_duplicate_groups_keep_label_and_name_order(tmp_path: Path) -> None:
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "db.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+        graph.ensure_node_batch(
+            cs.NodeLabel.MODULE,
+            {"qualified_name": "proj", "path": "__init__.py", "generated": True},
+        )
+        for label, name in (
+            (cs.NodeLabel.METHOD, "a"),
+            (cs.NodeLabel.FUNCTION, "z"),
+            (cs.NodeLabel.FUNCTION, "m"),
+        ):
+            for suffix in ("first", "second"):
+                graph.ensure_node_batch(
+                    label,
+                    {
+                        "qualified_name": f"proj.{name}.{suffix}",
+                        "path": f"{name}/{suffix}.py",
+                        "ast_fingerprint": name,
+                        "ast_fingerprint_nodes": 40,
+                    },
+                )
+        graph.flush_all()
+        report = collect_duplicates_with_coverage(
+            graph, "proj", default_duplicates_config(exact_only=True)
+        )
+    assert [group["members"][0]["qualified_name"] for group in report.groups] == [
+        "proj.m.first",
+        "proj.z.first",
+        "proj.a.first",
+    ]
