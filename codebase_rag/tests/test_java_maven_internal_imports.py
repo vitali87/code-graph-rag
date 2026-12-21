@@ -258,3 +258,79 @@ def test_subproject_imports_only_consider_eligible_sources(
         f"{temp_repo.name}.lib.core.src.test.java.acme.Tool",
     ) in edges
     assert (str(cs.NodeLabel.EXTERNAL_MODULE), "acme") in edges
+
+
+def test_reingest_on_fresh_updater_preserves_nested_java_imports(
+    tmp_path: Path,
+) -> None:
+    parsers, queries = load_parsers()
+    if "java" not in parsers:
+        pytest.skip("java parser not available")
+    from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
+    from codebase_rag.graph_updater import GraphUpdater
+    from codebase_rag.services.graph_service import MemgraphIngestor
+
+    repo = tmp_path / "demo"
+    files = {
+        "core/src/main/java/com/core/Svc.java": """
+            package com.core;
+            public class Svc {
+                public void run() {}
+            }
+        """,
+        "services/app/src/main/java/com/app/Main.java": """
+            package com.app;
+            import com.core.Svc;
+            class Main {
+                void main() {
+                    new Svc().run();
+                }
+            }
+        """,
+    }
+    _write_java_files(repo, files)
+    main_rel = "services/app/src/main/java/com/app/Main.java"
+    svc_rel = "core/src/main/java/com/core/Svc.java"
+    main_qn = f"{repo.name}.services.app.src.main.java.com.app.Main"
+    svc_qn = f"{repo.name}.core.src.main.java.com.core.Svc"
+
+    with MemgraphIngestor(
+        host="unused",
+        port=0,
+        dialect=get_dialect(DIALECT_SQLITE),
+        sqlite_path=str(tmp_path / "graph.sqlite"),
+    ) as graph:
+        graph.ensure_constraints()
+
+        def updater() -> GraphUpdater:
+            return GraphUpdater(
+                ingestor=graph,
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+            )
+
+        def imports() -> list[tuple[list[str], str]]:
+            graph.flush_all()
+            rows = graph.fetch_all(
+                "MATCH (m:Module {qualified_name: $qn})-[:IMPORTS]->(t) "
+                "RETURN labels(t) AS labels, t.qualified_name AS target",
+                {"qn": main_qn},
+            )
+            return [(list(row["labels"]), str(row["target"])) for row in rows]
+
+        updater().run()
+        assert imports() == [(["Module"], svc_qn)]
+
+        (repo / main_rel).write_text(
+            "package com.app;\n"
+            "import com.core.Svc;\n"
+            "class Main { void main() { new Svc().run(); /* edit */ } }\n",
+            encoding="utf-8",
+        )
+        updater().reingest([main_rel])
+        assert imports() == [(["Module"], svc_qn)]
+
+        (repo / svc_rel).unlink()
+        updater().reingest([], deleted=[svc_rel])
+        assert imports() == [(["ExternalModule"], "com.core")]

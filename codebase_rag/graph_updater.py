@@ -14119,6 +14119,9 @@ class GraphUpdater:
         self.factory.structure_processor.settle_file_rows(list(reparse.values()))
         self._reingest_delete(reparse, gone, hashes)
         self._resync_dependencies((*reparse, *gone), reparse)
+        self.factory.import_processor.reset_java_path_caches(
+            (known_paths - gone.keys()) | present.keys()
+        )
         try:
             parsed = self._reingest_reparse(reparse, gone)
             self.factory.structure_processor.file_rows.clear()
