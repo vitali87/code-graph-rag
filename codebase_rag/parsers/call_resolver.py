@@ -3225,65 +3225,47 @@ class CallResolver:
             root, class_qn.removeprefix(module), call_name
         )
 
-    def _cpp_using_selected_owner(
-        self,
-        cls: str,
-        cls_mro: list[str],
-        covered: list[str],
-        call_name: str,
-        seen: frozenset[str],
-    ) -> tuple[bool, str | None]:
-        base = self._cpp_class_using_base(cls, call_name)
-        if not base:
-            return False, None
+    def _cpp_using_target_base(
+        self, cls: str, base: str, definers: set[str]
+    ) -> str | None:
         suffix = f"{cs.SEPARATOR_DOT}{base}"
         bases = [
             qn
-            for qn in cls_mro
+            for qn in self._mro(cls)
             if qn != cls
             and (qn == base or qn.endswith(suffix))
-            and any(definer in self._mro(qn) for definer in covered)
+            and any(definer in self._mro(qn) for definer in definers)
         ]
-        if len(bases) != 1:
-            return True, None
-        target = self._cpp_unique_member_method(
-            self._cpp_member_definers(bases[0], call_name),
-            call_name,
-            owner=bases[0],
-            seen=seen | {cls},
-        )
-        if target is None:
-            return True, None
-        return True, target[1].rsplit(cs.SEPARATOR_DOT, 1)[0]
+        return bases[0] if len(bases) == 1 else None
 
-    def _cpp_apply_using_selections(
+    def _cpp_lookup_definers(
         self,
-        owner: str,
-        found: list[str],
+        cls: str,
+        definers: set[str],
         call_name: str,
         seen: frozenset[str],
-    ) -> list[str]:
-        remaining = list(found)
-        for cls in self._mro(owner):
-            if cls in seen:
-                continue
-            cls_mro = self._mro(cls)
-            covered = [qn for qn in remaining if qn in cls_mro]
-            if len(covered) <= 1:
-                continue
-            applied, selected = self._cpp_using_selected_owner(
-                cls, cls_mro, covered, call_name, seen
-            )
-            if not applied:
-                continue
-            if selected is None:
-                return []
-            remaining = [qn for qn in remaining if qn not in covered]
-            if selected not in remaining:
-                remaining.append(selected)
-            if len(remaining) <= 1:
-                break
-        return remaining
+    ) -> set[str] | None:
+        # C++ per-branch member lookup ([class.member.lookup]): a class's own
+        # declaration or using-declaration hides other bases only within its
+        # own inheritance subtree, never across competing sibling branches
+        # (Codex P2, #4038).
+        if cls in seen:
+            return set()
+        if cls in definers:
+            return {cls}
+        next_seen = seen | {cls}
+        if base := self._cpp_class_using_base(cls, call_name):
+            target = self._cpp_using_target_base(cls, base, definers)
+            if target is None:
+                return None
+            return self._cpp_lookup_definers(target, definers, call_name, next_seen)
+        found: set[str] = set()
+        for parent in self.class_inheritance.get(cls, ()):
+            branch = self._cpp_lookup_definers(parent, definers, call_name, next_seen)
+            if branch is None:
+                return None
+            found.update(branch)
+        return found
 
     def _cpp_unique_member_method(
         self,
@@ -3291,7 +3273,6 @@ class CallResolver:
         call_name: str,
         *,
         owner: str | None = None,
-        seen: frozenset[str] = frozenset(),
     ) -> tuple[str, str] | None:
         """The method lookup of `call_name` finds among `definers`, or None
         when the name it finds is no single method (a data member, or an
@@ -3301,23 +3282,35 @@ class CallResolver:
         # virtual diamond, DB::probe over DA::probe, though a breadth-first
         # walk meets DA first (Greptile, PR #2948). A class using-declaration
         # can select one of two otherwise ambiguous bases (#3684).
-        found = [
-            class_qn
-            for class_qn in definers
-            if not any(
-                other != class_qn and class_qn in self._mro(other) for other in definers
-            )
-        ]
+        found = self._cpp_most_derived_definers(definers)
         if len(found) > 1 and owner is not None:
             # Only an otherwise ambiguous lookup needs the class body.
             # An out-of-line definition can live in a different file.
-            found = self._cpp_apply_using_selections(owner, found, call_name, seen)
+            branch_definers = self._cpp_lookup_definers(
+                owner, set(definers), call_name, frozenset()
+            )
+            found = (
+                self._cpp_most_derived_definers(branch_definers)
+                if branch_definers is not None
+                else []
+            )
         if len(found) != 1 or not self._declares_cpp_method(found[0], call_name):
             return None
         return (
             cs.NodeLabel.METHOD.value,
             f"{found[0]}{cs.SEPARATOR_DOT}{call_name}",
         )
+
+    def _cpp_most_derived_definers(self, definers: Iterable[str]) -> list[str]:
+        candidates = list(definers)
+        return [
+            class_qn
+            for class_qn in candidates
+            if not any(
+                other != class_qn and class_qn in self._mro(other)
+                for other in candidates
+            )
+        ]
 
     def _declares_cpp_method(self, class_qn: str, name: str) -> bool:
         return (

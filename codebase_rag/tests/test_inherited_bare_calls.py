@@ -614,3 +614,40 @@ struct Cond : A, B {
     assert _callees(cpp, "using_sel.Sub.run") == {"using_sel.A.ping": "exact"}
     assert not _callees(cpp, "using_sel.AmbigSub.run")
     assert _callees(cpp, "using_sel.Cond.run") == {"using_sel.B.ping": "exact"}
+
+
+def test_cpp_using_selection_preserves_competing_sibling_branch(
+    tmp_path: Path,
+) -> None:
+    # Codex P2, PR #4038: `C : A, B { using A::ping; }`, `E : B`, `D : C, E`:
+    # `C`'s using-declaration hides `B` only along `C`'s branch, leaving `D`'s
+    # bare `ping()` ambiguous with `E`'s path to `B` (both instance and static).
+    cpp = _calls(
+        tmp_path / "cpp",
+        {
+            "branches.cpp": """\
+struct A { int ping() { return 1; } static int sping() { return 1; } };
+struct B { int ping() { return 2; } static int sping() { return 2; } };
+struct C : A, B {
+  using A::ping;
+  using A::sping;
+};
+struct E : B {};
+struct D : C, E {
+  int run() { return ping(); }
+  int srun() { return sping(); }
+};
+struct DResolved : C, E {
+  using C::ping;
+  using E::sping;
+  int run() { return ping(); }
+  int srun() { return sping(); }
+};
+"""
+        },
+        "cpp",
+    )
+    assert not _callees(cpp, "branches.D.run")
+    assert not _callees(cpp, "branches.D.srun")
+    assert _callees(cpp, "branches.DResolved.run") == {"branches.A.ping": "exact"}
+    assert _callees(cpp, "branches.DResolved.srun") == {"branches.B.sping": "exact"}
