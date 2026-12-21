@@ -497,11 +497,13 @@ def _walk_chain(
     # `this`. With allow_calls, a call hop in the receiver
     # (`Base(args).m()`, `factory().m()`) contributes a `()` marker so the
     # resolver's chained path can type the receiver from the callee's return
-    # type or constructor class; without it (cascade path) a call-result
-    # receiver stays unresolvable.
+    # type or constructor class, including the shared base of a cascade.
     parts_rev: list[str] = []
     node = _skip_type_argument_selectors(node)
     while node is not None:
+        if allow_calls and (literal := cs.DART_LITERAL_TYPES.get(node.type)):
+            parts_rev.append(f"{cs.DART_LITERAL_PREFIX}{literal}")
+            break
         if allow_calls and _selector_has_argument_part(node):
             parts_rev.append(_CALL_HOP)
             node = _skip_type_argument_selectors(node.prev_named_sibling)
@@ -557,10 +559,10 @@ def _cascade_call_name(call_node: Node) -> str | None:
     base = call_node.prev_named_sibling
     while base is not None and base.type == cs.TS_DART_CASCADE_SECTION:
         base = base.prev_named_sibling
-    receiver = _walk_chain(base)
+    receiver = _walk_chain(base, allow_calls=True)
     if receiver is None:
         return None
-    return cs.SEPARATOR_DOT.join(receiver + parts)
+    return _assemble_chain(receiver + parts)
 
 
 _CHAIN_STOP = ""

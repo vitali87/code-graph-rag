@@ -3960,6 +3960,24 @@ class CallResolver:
         self, call: _CallSite
     ) -> tuple[bool, tuple[str, str] | None]:
         call_name, module_qn = call.call_name, call.module_qn
+        if call.language == cs.SupportedLanguage.DART:
+            receiver, _, member = call_name.partition(cs.SEPARATOR_DOT)
+            if receiver.startswith(cs.DART_LITERAL_PREFIX):
+                literal = receiver.removeprefix(cs.DART_LITERAL_PREFIX)
+                return True, self._dart_extension_member(literal, member, module_qn)
+            # A typed scalar with no applicable extension cannot call an
+            # unrelated free function of the same name. A project class
+            # shadowing a core type still takes the ordinary lookup path.
+            if (
+                (
+                    written := self._two_part_receiver_type(
+                        call_name, call.local_var_types
+                    )
+                )
+                and written in cs.DART_CORE_MEMBERS
+                and not self._dart_visible_type(written, module_qn)
+            ):
+                return True, self._dart_extension_member(written, member, module_qn)
         # A member call whose receiver has a known FIRST-PARTY class type that
         # defines no such method (own or inherited) is a known non-edge, not an
         # unknown one. The chained and inline receiver paths already drop this
@@ -9249,6 +9267,11 @@ class CallResolver:
             ):
                 return extension
 
+        elif language == cs.SupportedLanguage.DART and var_type != cs.DART_DYNAMIC_TYPE:
+            # SDK classes have no project node. The extension's `on` type
+            # and this receiver still share a written type (#3021).
+            return self._dart_extension_member(var_type, method_name, module_qn)
+
         if var_type in cs.JS_BUILTIN_TYPES:
             return (
                 cs.NodeLabel.FUNCTION,
@@ -10252,6 +10275,10 @@ class CallResolver:
                 call_point,
                 receiver,
             )
+        elif language == cs.SupportedLanguage.DART and base.startswith(
+            cs.DART_LITERAL_PREFIX
+        ):
+            current_type = base.removeprefix(cs.DART_LITERAL_PREFIX)
         elif language == cs.SupportedLanguage.DART and base == cs.KEYWORD_SUPER:
             if not class_context or len(parts) < 2:
                 return None
@@ -10653,7 +10680,7 @@ class CallResolver:
         ambiguous (a compile error in Dart) and bind nothing.
         """
         on_types = self.type_inference.dart_extension_on_types
-        if not on_types:
+        if not on_types or member in cs.DART_CORE_MEMBERS.get(class_qn, ()):
             return None
         # The `on` type is resolved from the extension's own library, where it
         # was written (`on p.Point` through ITS `as p` import); an extension
@@ -10672,6 +10699,10 @@ class CallResolver:
         if not candidates:
             return None
         levels = self._class_and_ancestor_levels(class_qn)
+        if class_qn in cs.DART_CORE_MEMBERS:
+            if class_qn in ("int", "double"):
+                levels.append({"num"})
+            levels.append({"Object"})
         receiver_types = set().union(*levels)
         # Applicability, then visibility, then specificity. Only an extension
         # `on` the receiver's class or an ancestor competes at all: filtering
@@ -10689,10 +10720,21 @@ class CallResolver:
         # dropped. A provable one also wins a same-level tie against an
         # unprovable one: were both visible, Dart would reject the call as
         # ambiguous, so in code that compiles the unprovable one is not.
-        visible_libraries = self._dart_visible_libraries(module_qn)
-        pool = [
-            candidate for candidate in applicable if candidate[3] in visible_libraries
-        ] or applicable
+        if class_qn in self.function_registry:
+            visible_libraries = self._dart_visible_libraries(module_qn)
+            pool = [
+                candidate
+                for candidate in applicable
+                if candidate[3] in visible_libraries
+            ] or applicable
+        else:
+            # SDK types are available everywhere. A matching `on String`
+            # alone says nothing about whether the extension is in scope.
+            pool = [
+                candidate
+                for candidate in applicable
+                if self._dart_extension_visible(candidate[1], candidate[3], module_qn)
+            ]
         for level in levels:
             matches = [
                 member_qn for member_qn, _ext, on_qn, _module in pool if on_qn in level
@@ -10702,6 +10744,23 @@ class CallResolver:
             if matches:
                 return None
         return None
+
+    def _dart_extension_visible(
+        self, extension: str, owner: str, module_qn: str
+    ) -> bool:
+        processor = self.import_processor
+        library = processor.dart_part_of.get(module_qn, module_qn)
+        if owner in self._dart_library_units(library):
+            return True
+        name = extension.rpartition(cs.SEPARATOR_DOT)[2]
+        if name.startswith(cs.CHAR_UNDERSCORE):
+            return False
+        if owner in self._dart_bare_visible_libraries(library, name):
+            return True
+        return any(
+            owner in self._dart_prefix_targets(prefix, library, name)
+            for prefix in processor.dart_import_aliases.get(library, {})
+        )
 
     def _class_and_ancestor_levels(self, class_qn: str) -> list[set[str]]:
         # The class, then each breadth-first generation of its ancestors.
@@ -10875,7 +10934,7 @@ class CallResolver:
             return False
         prefix = call_name.split(cs.SEPARATOR_DOT, 1)[0]
         typed = local_var_types.get(prefix) if local_var_types else None
-        if typed and typed != "dynamic":
+        if typed and typed != cs.DART_DYNAMIC_TYPE:
             return False
         return bool(
             self._dart_prefix_targets(prefix, module_qn)
