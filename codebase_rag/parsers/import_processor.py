@@ -77,6 +77,7 @@ from .go import discover_go_module_paths, resolve_go_import_path
 from .js_ts.commonjs_exports import (
     LocalBindings,
     commonjs_export_bindings,
+    export_assignment_is_object,
     is_commonjs_module,
 )
 from .js_ts.module_paths import (
@@ -4977,8 +4978,9 @@ class ImportProcessor:
         known_module_paths: Mapping[str, str] | None = None,
         site: PropertyDict | None = None,
     ) -> str:
-        if full_name.endswith(cs.IMPORT_DEFAULT_SUFFIX):
-            return full_name[: -len(cs.IMPORT_DEFAULT_SUFFIX)]
+        for suffix in (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX):
+            if full_name.endswith(suffix):
+                return full_name[: -len(suffix)]
 
         # A namespace import, `export *` or bare `require` binds the module
         # itself, so a real module under the full name is the target. Probing
@@ -7183,20 +7185,32 @@ class ImportProcessor:
         for child in clause_node.children:
             if child.type == cs.TS_IDENTIFIER:
                 imported_name = safe_decode_with_fallback(child)
+                is_require = clause_node.type == cs.TS_IMPORT_REQUIRE_CLAUSE
+                suffix = (
+                    cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX
+                    if is_require
+                    else cs.IMPORT_DEFAULT_SUFFIX
+                )
+                site_name = (
+                    cs.TS_EXPORT_ASSIGNMENT_TOKEN
+                    if is_require
+                    else cs.TS_EXPORT_DEFAULT
+                )
                 self.import_mapping[current_module][imported_name] = (
-                    f"{source_module}{cs.IMPORT_DEFAULT_SUFFIX}"
+                    f"{source_module}{suffix}"
                 )
                 self._record_import_site(
-                    current_module, imported_name, statement, cs.TS_EXPORT_DEFAULT
+                    current_module, imported_name, statement, site_name
                 )
                 self._note_js_bare_import(
                     current_module, imported_name, is_aliased_scheme
                 )
                 self._note_js_package_import(current_module, imported_name, is_package)
                 logger.debug(
-                    "JS default import: {name} -> {module}.default",
+                    "JS default import: {name} -> {module}{suffix}",
                     name=imported_name,
                     module=source_module,
+                    suffix=suffix,
                 )
 
             elif child.type == cs.TS_NAMED_IMPORTS:
@@ -7543,7 +7557,12 @@ class ImportProcessor:
         default. Read as `<module>.default`, a default-imported class typed
         nothing and was visible to no fallback (issue #3179).
         """
-        if not qn.endswith(cs.IMPORT_DEFAULT_SUFFIX) or qn in function_registry:
+        if (
+            not qn.endswith(
+                (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+            )
+            or qn in function_registry
+        ):
             return qn
         followed = self.follow_js_reexports(qn, module_paths, function_registry)
         return followed if followed in function_registry else qn
@@ -7569,16 +7588,14 @@ class ImportProcessor:
                 exported[cs.TS_EXPORT_DEFAULT] = JsExport(
                     f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
                 )
-        if any(
-            child.type == cs.TS_EXPORT_ASSIGNMENT_TOKEN for child in statement.children
-        ):
+        if export_assignment_is_object(statement):
             # TypeScript lowers export = { ... } to module.exports. The
             # CommonJS reader records the members and their aliases, so
-            # make its table the namespace an import assignment reads.
-            if any(child.type == cs.TS_OBJECT for child in statement.named_children):
-                exported[cs.TS_EXPORT_DEFAULT] = JsNamespaceExport(
-                    module_qn, local=False
-                )
+            # make its table the namespace an import assignment reads
+            # under `=` without colliding with a `default` property.
+            exported[cs.TS_EXPORT_ASSIGNMENT_TOKEN] = JsNamespaceExport(
+                module_qn, local=False
+            )
         for local, name in _js_export_specifiers(statement):
             if not reexport:
                 exported[name] = JsExport(

@@ -184,6 +184,16 @@ def commonjs_export_bindings(root: Node) -> dict[str, CommonjsBinding]:
     return published
 
 
+def export_assignment_is_object(statement: Node) -> bool:
+    """Whether a TypeScript `export = value` statement publishes an object literal."""
+    if statement.type != cs.TS_EXPORT_STATEMENT or not any(
+        child.type == cs.TS_EXPORT_ASSIGNMENT_TOKEN for child in statement.children
+    ):
+        return False
+    value = _final_value(statement)
+    return value is not None and value.type == cs.TS_OBJECT
+
+
 # A name and the scope (by `_key`) whose binding of it is an import.
 type _Binding = tuple[str, tuple[int, int, str]]
 
@@ -843,6 +853,7 @@ class _Exports:
             value = _final_value(publication)
             self._module_ref = self._object_of(value)
             if (binding := _named_value(value)) is not None:
+                self._set(self._module_ref, cs.TS_EXPORT_ASSIGNMENT_TOKEN, binding)
                 self._set(self._module_ref, cs.TS_EXPORT_DEFAULT, binding)
         elif publication.type == cs.TS_CALL_EXPRESSION:
             self._call(publication)
@@ -1514,9 +1525,10 @@ def _is_require(value: Node | None) -> bool:
 
 
 def _imported_names(statement: Node) -> Iterator[str]:
-    # `import D, * as ns, { x as y } from '...'` binds D, ns and y.
+    # `import D, * as ns, { x as y } from '...'` and `import D = require('...')`
+    # bind D, ns and y.
     for clause in statement.named_children:
-        if clause.type != cs.TS_IMPORT_CLAUSE:
+        if clause.type not in (cs.TS_IMPORT_CLAUSE, cs.TS_IMPORT_REQUIRE_CLAUSE):
             continue
         for part in _subtree(clause):
             local = _import_local(part)
@@ -1533,7 +1545,12 @@ def _import_local(part: Node) -> Node | None:
     if (
         part.type == cs.TS_IDENTIFIER
         and parent is not None
-        and parent.type in (cs.TS_IMPORT_CLAUSE, cs.TS_NAMESPACE_IMPORT)
+        and parent.type
+        in (
+            cs.TS_IMPORT_CLAUSE,
+            cs.TS_IMPORT_REQUIRE_CLAUSE,
+            cs.TS_NAMESPACE_IMPORT,
+        )
     ):
         return part
     return None
@@ -1698,11 +1715,10 @@ def _relative_url_directory(url: str | None) -> str | None:
 def _final_value(publication: Node) -> Node | None:
     # The value an `export =` or an assignment chain ends in.
     if publication.type == cs.TS_EXPORT_STATEMENT:
-        return (
-            _unwrapped(publication.named_children[0])
-            if publication.named_children
-            else None
+        value = next(
+            (c for c in publication.named_children if c.type != cs.TS_COMMENT), None
         )
+        return _cast_free(value)
     node: Node | None = publication
     while node is not None and node.type == cs.TS_JS_ASSIGNMENT_EXPRESSION:
         node = _unwrapped(node.child_by_field_name(cs.FIELD_RIGHT))

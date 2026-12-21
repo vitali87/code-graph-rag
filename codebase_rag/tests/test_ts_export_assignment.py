@@ -46,6 +46,47 @@ export function interop() { return format("ok") + new Size().size(); }
 import format = require("./fns");
 export function renamed() { return format("ok") + new Size().size(); }
 """,
+    "src/barrel.ts": """import Impl = require("./box");
+export = Impl;
+""",
+    "src/wrapped_paren.ts": """function adjust() { return 5; }
+export = ({ pad: adjust });
+""",
+    "src/wrapped_const.ts": """function adjust() { return 6; }
+export = ({ pad: adjust } as const);
+""",
+    "src/wrapped_angle.ts": """function adjust() { return 7; }
+export = (<const>{ pad: adjust });
+""",
+    "src/with_default.ts": """function fallback() { return 8; }
+function adjust() { return 9; }
+export = { default: fallback, pad: adjust };
+""",
+    "src/barrel_default.ts": """import raw = require("./with_default");
+export = raw;
+""",
+    "src/consumer.ts": """import API = require("./barrel");
+import paren = require("./wrapped_paren");
+import asConst = require("./wrapped_const");
+import angle = require("./wrapped_angle");
+import withDef = require("./with_default");
+import viaBarrel = require("./barrel_default");
+export function forwarded() {
+  return new API().size() + API.make().size();
+}
+export function wrapped() {
+  return paren.pad() + asConst.pad() + angle.pad();
+}
+export function defaultProp() {
+  return withDef.pad() + withDef.default();
+}
+export function callWholeObject() {
+  return withDef();
+}
+export function forwardedDefaultProp() {
+  return viaBarrel.pad() + viaBarrel.default();
+}
+""",
 }
 
 
@@ -101,3 +142,37 @@ def test_import_assignment_chained_static_factory(graph: MagicMock) -> None:
     ]
     assert calls.count(("tseq.src.box.Box.size", cs.EdgeResolution.EXACT)) == 2
     assert ("tseq.src.box.Box.make", cs.EdgeResolution.EXACT) in calls
+
+
+def test_import_assignment_forwarded_through_barrel(graph: MagicMock) -> None:
+    assert _targets(graph, cs.RelationshipType.INSTANTIATES, "consumer.forwarded") == {
+        "box.Box"
+    }
+    assert _targets(graph, cs.RelationshipType.CALLS, "consumer.forwarded") == {
+        "box.Box.make",
+        "box.Box.size",
+    }
+
+
+def test_import_assignment_wrapped_object(graph: MagicMock) -> None:
+    assert _targets(graph, cs.RelationshipType.CALLS, "consumer.wrapped") == {
+        "wrapped_paren.adjust",
+        "wrapped_const.adjust",
+        "wrapped_angle.adjust",
+    }
+
+
+def test_import_assignment_object_with_default_property(graph: MagicMock) -> None:
+    assert _targets(graph, cs.RelationshipType.CALLS, "consumer.defaultProp") == {
+        "with_default.adjust",
+        "with_default.fallback",
+    }
+    assert (
+        _targets(graph, cs.RelationshipType.CALLS, "consumer.callWholeObject") == set()
+    )
+    assert _targets(
+        graph, cs.RelationshipType.CALLS, "consumer.forwardedDefaultProp"
+    ) == {
+        "with_default.adjust",
+        "with_default.fallback",
+    }

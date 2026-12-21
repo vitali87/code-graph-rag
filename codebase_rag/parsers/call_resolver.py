@@ -8878,7 +8878,9 @@ class CallResolver:
             )
 
         target = import_map[object_name]
-        if language in cs.JS_TS_LANGUAGES and target.endswith(cs.IMPORT_DEFAULT_SUFFIX):
+        if language in cs.JS_TS_LANGUAGES and target.endswith(
+            (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
+        ):
             # Both import Box = require("./box") and a default import can
             # name an exported class. Box.make() reads its static side.
             exported = self.import_processor.follow_js_default_import(

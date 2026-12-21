@@ -357,8 +357,9 @@ class _ReexportWalk:
                 ),
                 _UNCUT,
             )
-        # `export *` passes on every name a source exports except `default`.
-        if name == cs.TS_EXPORT_DEFAULT:
+        # `export *` passes on every name a source exports except `default`
+        # (and TypeScript's whole-module `export =` slot).
+        if name in (cs.TS_EXPORT_DEFAULT, cs.TS_EXPORT_ASSIGNMENT_TOKEN):
             return None, _UNCUT
         star, walked = self._star_source(barrel, name)
         if star is None:
